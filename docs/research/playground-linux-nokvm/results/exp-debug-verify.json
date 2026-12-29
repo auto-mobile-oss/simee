@@ -1,0 +1,111 @@
+{
+ "label": "b0-explore",
+ "avd": "base",
+ "pid": 72730,
+ "startup_cold": {
+  "call_ms": 34952,
+  "rc": 0,
+  "out": "cold start of dev.jasonpearson.automobile.playground: median 10451.0 ms, p90 10632.0 ms over 3 runs",
+  "err": ""
+ },
+ "startup_warm": {
+  "call_ms": 38337,
+  "rc": 0,
+  "out": "warm start of dev.jasonpearson.automobile.playground: median 5362.0 ms, p90 6487.0 ms over 3 runs",
+  "err": ""
+ },
+ "startup_cold_json": {
+  "activity": "dev.jasonpearson.automobile.playground/.MainActivity",
+  "kind": "cold",
+  "max_ms": 10972.0,
+  "median_ms": 10898.0,
+  "method": "am start -W TotalTime (the logcat Displayed time)",
+  "min_ms": 10443.0,
+  "p90_ms": 10972.0,
+  "runs": 3,
+  "samples_ms": [
+   10972.0,
+   10443.0,
+   10898.0
+  ]
+ },
+ "startup_warm_json": {
+  "activity": "dev.jasonpearson.automobile.playground/.MainActivity",
+  "kind": "warm",
+  "max_ms": 6365.0,
+  "median_ms": 5770.0,
+  "method": "am start -W TotalTime (the logcat Displayed time)",
+  "min_ms": 5382.0,
+  "p90_ms": 6365.0,
+  "runs": 3,
+  "samples_ms": [
+   6365.0,
+   5382.0,
+   5770.0
+  ]
+ },
+ "cpu_scroll_list": {
+  "seconds": 8.9,
+  "emu_cores": 2.17,
+  "host_busy_cores": 2.45,
+  "steal_cores": 0.001
+ },
+ "scroll_frame_stats": {
+  "age_ms": 0,
+  "deadline_missed": 26,
+  "device": "base",
+  "fps_moving": 4.5,
+  "high_input_latency": 0,
+  "idle_gaps": 19,
+  "janky_frames": 26,
+  "janky_pct": 100.0,
+  "missed_vsync": 25,
+  "moving_s": 1.329,
+  "p50_ms": 650.0,
+  "p90_ms": 900.0,
+  "p95_ms": 900.0,
+  "p99_ms": 900.0,
+  "package": "dev.jasonpearson.automobile.playground",
+  "platform": "android",
+  "refresh_hz": 60.0,
+  "reset": false,
+  "slow_bitmap_uploads": 0,
+  "slow_draw_commands": 26,
+  "slow_ui_thread": 26,
+  "source": "dumpsys gfxinfo (since the app's stats were last reset)",
+  "total_frames": 26
+ },
+ "scroll_frames": "4.0 fps  long=0 (none) over 5 s  p95=23.7 ms  frames=15",
+ "cpu_transitions": {
+  "seconds": 42.1,
+  "emu_cores": 2.21,
+  "host_busy_cores": 2.41,
+  "steal_cores": 0.0
+ },
+ "transitions_frame_stats": {
+  "age_ms": 0,
+  "deadline_missed": 35,
+  "device": "base",
+  "fps_moving": null,
+  "high_input_latency": 14,
+  "idle_gaps": 3,
+  "janky_frames": 35,
+  "janky_pct": 83.33,
+  "missed_vsync": 30,
+  "moving_s": 0.0,
+  "p50_ms": 600.0,
+  "p90_ms": 3450.0,
+  "p95_ms": 3650.0,
+  "p99_ms": 4000.0,
+  "package": "dev.jasonpearson.automobile.playground",
+  "platform": "android",
+  "refresh_hz": 60.0,
+  "reset": false,
+  "slow_bitmap_uploads": 0,
+  "slow_draw_commands": 33,
+  "slow_ui_thread": 35,
+  "source": "dumpsys gfxinfo (since the app's stats were last reset)",
+  "total_frames": 42
+ },
+ "transitions_frames": "idle  long=3 (some) over 5 s  p95=122.5 ms  frames=29"
+}

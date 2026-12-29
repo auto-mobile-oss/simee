@@ -29,19 +29,21 @@ def settle(s=3): time.sleep(s)
 
 # 0. the app is installed and in front, once
 simee("launch", avd, PKG, "--wait-foreground"); settle(10)
+QUICK = os.environ.get("QUICK") == "1"   # QUICK=1: only app starts, scrolling and screen changes
 # 1. idle: 60 s, nothing sent, the launcher-less app on its first screen
-with Win() as w: time.sleep(60)
-R["cpu_idle_app_foreground"] = w.r
+if not QUICK:
+    with Win() as w: time.sleep(60)
+    R["cpu_idle_app_foreground"] = w.r
 # 2. per call
 ops = {}
-for name, args in (("observe", ["observe", avd]), ("screenshot", ["screenshot", avd, "/tmp/m.png"]),
+for name, args in () if QUICK else (("observe", ["observe", avd]), ("screenshot", ["screenshot", avd, "/tmp/m.png"]),
                    ("tap_xy", ["tap", avd, "10", "500"]), ("key_back", ["key", avd, "KEYCODE_BACK"])):
     ms = []
     for _ in range(7):
         m, rc, o, e = simee(*args)
         ms.append(m); time.sleep(1.0)
     ops[name] = stats(ms)
-R["per_call_ms"] = ops
+if ops: R["per_call_ms"] = ops
 # 3. app starts
 for kind in ("cold", "warm"):
     m, rc, o, e = simee("startup-time", avd, PKG, "--kind", kind, "--runs", "3")
@@ -75,6 +77,7 @@ with Win() as w:
 R["cpu_transitions"] = w.r; frame("transitions")
 # 6. exploring (from a fresh start of the app)
 simee("launch", avd, PKG, "--wait-foreground"); settle(8)
+if QUICK: json.dump(R, open(out, "w"), indent=1); print(json.dumps(R)[:2500]); sys.exit(0)
 with Win() as w: m, rc, o, e = simee("explore", avd, PKG, "--max-interactions", "10", "--timeout-ms", "600000")
 R["cpu_explore"] = w.r; R["explore_10"] = {"ms": round(m), "rc": rc, "out": re.sub(r"\s+", " ", o)[:300]}
 # 7. memory

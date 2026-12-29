@@ -1,0 +1,12 @@
+diff --git a/ondevice/android/playground/app/BUILD.bazel b/ondevice/android/playground/app/BUILD.bazel
+index c206bebb9..e8db0c407 100644
+--- a/ondevice/android/playground/app/BUILD.bazel
++++ b/ondevice/android/playground/app/BUILD.bazel
+@@ -4,6 +4,7 @@ load("//bazel/android:defs.bzl", "android_app_module")
+ android_app_module(
+     package = "dev.jasonpearson.automobile.playground",
+     application_id = "dev.jasonpearson.automobile.playground",
++    debuggable = False,
+     compose = True,
+     serialization = True,
+     build_config = True,

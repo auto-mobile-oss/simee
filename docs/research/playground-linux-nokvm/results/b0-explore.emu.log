@@ -625,3 +625,826 @@ emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704
 emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
 emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
 emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3812ef60
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c3d3d0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c3d3d0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4f3a9500 for application:'android framework' instance:0x7f2a44c3d3d0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4f3a9500
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c3d3d0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e627f4ba0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e627f4ba0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e627f4ba0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e627f4ba0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe4df560 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe4df560
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe4df560 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe4df560
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d39c73d80 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d39c73d80
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f20555bfb00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f20555bfb00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d57974040 for application:'android framework' instance:0x7f20555bfb00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d57974040
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f20555bfb00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f20555bfb00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f20555bfb00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d572a3f90 for application:'android framework' instance:0x7f20555bfb00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d572a3f90
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f20555bfb00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe4fb9e0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe4fb9e0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe4fb9e0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe4fb9e0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ec0d609c0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ec0d609c0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d4b081490 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d4b081490 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4b0f1b80 for application:'android framework' instance:0x7f3d4b081490. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4b0f1b80
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d4b081490 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2754e06580 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2754e06580 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2754e008e0 for application:'android framework' instance:0x7f2754e06580. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2754e008e0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2754e06580 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c3c570 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c3c570 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4f0b4450 for application:'android framework' instance:0x7f2a44c3c570. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4f0b4450
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c3c570 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d4b075a40 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d4b075a40 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4b06d590 for application:'android framework' instance:0x7f3d4b075a40. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4b06d590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d4b075a40 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c3d580 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c3d580 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4f0b4450 for application:'android framework' instance:0x7f2a44c3d580. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4f0b4450
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c3d580 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d39744240 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d39744240 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d38181740 for application:'android framework' instance:0x7f3d39744240. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d38181740
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d39744240 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d39744240 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d39744240 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3ad8c4d0 for application:'android framework' instance:0x7f3d39744240. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3ad8c4d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d39744240 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d39744240 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d39744240 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3ad7d880 for application:'android framework' instance:0x7f3d39744240. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3ad7d880
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d39744240 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d39744240 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d39744240 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3ad8c4d0 for application:'android framework' instance:0x7f3d39744240. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3ad8c4d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d39744240 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d39f29f40 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d39f29f40 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3ad8c4d0 for application:'android framework' instance:0x7f3d39f29f40. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3ad8c4d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d39f29f40 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c3c570 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c3c570 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a453b7fd0 for application:'android framework' instance:0x7f2a44c3c570. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a453b7fd0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c3c570 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d4b076020 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d4b076020 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4b06ef90 for application:'android framework' instance:0x7f3d4b076020. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4b06ef90
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d4b076020 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c61b70 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c61b70 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4f0b4450 for application:'android framework' instance:0x7f2a44c61b70. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4f0b4450
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c61b70 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d38181740 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d38181740
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367972e4d0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367972e4d0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367972e4d0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367972e4d0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe4df560 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe4df560
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d38181740 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d38181740
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367972e4d0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367972e4d0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367972e4d0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367972e4d0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ec133a610 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ec133a610
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ec0f4dd70 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ec0f4dd70
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe4fb9e0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe4fb9e0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebf60db80 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebf60db80
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ec131a370 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ec131a370
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c3c570 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c3c570 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4f0b4480 for application:'android framework' instance:0x7f2a44c3c570. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4f0b4480
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c3c570 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d4b075a40 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d4b075a40 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4b06d590 for application:'android framework' instance:0x7f3d4b075a40. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4b06d590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d4b075a40 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a4cd3d970 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a4cd3d970 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4b0786a0 for application:'android framework' instance:0x7f2a4cd3d970. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4b0786a0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a4cd3d970 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a4cea5b10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a4cea5b10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a4cd36d90 for application:'android framework' instance:0x7f2a4cea5b10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a4cd36d90
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a4cea5b10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a4e4b5310 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a4e4b5310 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a4cd36d90 for application:'android framework' instance:0x7f2a4e4b5310. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a4cd36d90
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a4e4b5310 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f205578e370 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f205578e370 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d570e6590 for application:'android framework' instance:0x7f205578e370. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d570e6590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f205578e370 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f205578e370 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f205578e370 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d570e6590 for application:'android framework' instance:0x7f205578e370. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d570e6590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f205578e370 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62858dd0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62858dd0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62858dd0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62f98280 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62f98280. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62f98280 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62f98280. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62f98280 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62f98280. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62f98280 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62f98280. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2e62f98280 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b3a220 for application:'android framework' instance:0x7f2e62f98280. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a54b3a220
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2e62f98280 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d570e6590 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d570e6590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d57dd6270 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d57dd6270
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d57de6360 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d57de6360
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f205549a670 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f205549a670
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebdfe8100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebdfe8100. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebdfe8100 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebf0cc640 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebf0cc640 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe4fb9e0 for application:'android framework' instance:0x561ebf0cc640. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe4fb9e0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebf0cc640 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebf0cc640 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebf0cc640 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebf0cc640. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebf0cc640 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebf0cc640 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebf0cc640 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebf0cc640. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebf0cc640 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x561ebf0cc640 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x561ebf0cc640 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x561ebe0054d0 for application:'android framework' instance:0x561ebf0cc640. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x561ebe0054d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x561ebf0cc640 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d572a3f90 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d572a3f90
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a4ecf6090 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a4ecf6090 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4b06d590 for application:'android framework' instance:0x7f2a4ecf6090. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4b06d590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a4ecf6090 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c3c570 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c3c570 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4f0b4450 for application:'android framework' instance:0x7f2a44c3c570. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4f0b4450
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c3c570 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c5f450 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c5f450 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4f0b4450 for application:'android framework' instance:0x7f2a44c5f450. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4f0b4450
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c5f450 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c5f450 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c5f450 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d4f0b4450 for application:'android framework' instance:0x7f2a44c5f450. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d4f0b4450
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c5f450 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a44c5f450 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a44c5f450 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a45580950 for application:'android framework' instance:0x7f2a44c5f450. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a45580950
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a44c5f450 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d572a3f90 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d572a3f90
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d572a3f90 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d572a3f90
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f205578e370 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f205578e370 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d572a3f90 for application:'android framework' instance:0x7f205578e370. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d572a3f90
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f205578e370 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2055f76c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2055f76c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d572f8640 for application:'android framework' instance:0x7f2055f76c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d572f8640
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2055f76c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f205578e370 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f205578e370 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d572f8640 for application:'android framework' instance:0x7f205578e370. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d572f8640
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f205578e370 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38121c30 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d38121c30. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38121c30 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d3aad2950 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d3aad2950 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d3aad2950. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d3aad2950 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d3aad2950 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d3aad2950 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3813b2b0 for application:'android framework' instance:0x7f3d3aad2950. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3813b2b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d3aad2950 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38d808e0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38d808e0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d398de830 for application:'android framework' instance:0x7f3d38d808e0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d398de830
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38d808e0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d3b6eff20 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d3b6eff20 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3a2b1ed0 for application:'android framework' instance:0x7f3d3b6eff20. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3a2b1ed0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d3b6eff20 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d38aa2870 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d38aa2870 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d3a38dd80 for application:'android framework' instance:0x7f3d38aa2870. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d3a38dd80
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d38aa2870 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d570e6590 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d570e6590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d570e6590 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d570e6590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d570e6590 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d570e6590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d4b081490 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d4b081490 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a4cd756f0 for application:'android framework' instance:0x7f3d4b081490. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a4cd756f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d4b081490 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2a4e26b1a0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2a4e26b1a0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a4cd756f0 for application:'android framework' instance:0x7f2a4e26b1a0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a4cd756f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2a4e26b1a0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d4b081490 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d4b081490 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a4da82a10 for application:'android framework' instance:0x7f3d4b081490. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a4da82a10
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d4b081490 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d4b081490 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d4b081490 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a4d2ecf60 for application:'android framework' instance:0x7f3d4b081490. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f2a4d2ecf60
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d4b081490 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d570e6590 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d570e6590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d91ab0 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d91ab0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f2054fbefe0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3d570e6590 for application:'android framework' instance:0x7f2054fbefe0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3d570e6590
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f2054fbefe0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682475f60 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682475f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682475f60 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682e2d320 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682e2d320 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682e2d320. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682e2d320 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682e2d320 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682e2d320 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682e2d320. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682e2d320 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3682e2d320 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3682e2d320 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f3680d58620 for application:'android framework' instance:0x7f3682e2d320. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f3680d58620
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3682e2d320 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f367aed3c10 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367aba22f0 for application:'android framework' instance:0x7f367aed3c10. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367aba22f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f367aed3c10 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d527d6120 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d527d6120 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367bf11960 for application:'android framework' instance:0x7f3d527d6120. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367bf11960
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d527d6120 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f3d527d6120 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f3d527d6120 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f367a4fb6c0 for application:'android framework' instance:0x7f3d527d6120. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f367a4fb6c0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f3d527d6120 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f27546ca620 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f27546ca620 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f2a54b53070 for application:'android framework' instance:0x7f27546ca620. ASTC emulation:on CPU decoding:off. Protected memory:off
+emu: simee's own x86-64 CPU: vcpu0 Counters { tlb_misses: 172785069, walks: 172785093, blocks: 21268456, copied: 9230470, unfit: 78800, refused: 14775, lookups: 155695340, entries: 314738535, interpreted: 59975349, polls_taken: 1519570, invalidated: 964339, watched_writes: 24329, after_retired: 0, beside_code: 878660, let_through: 867466, return_misses: 0, evictions: 427, split_locks: 0, yields: 323996, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 4688610.1 ms: 3068.4 grace (47483), 214.1 exclusive (470), 1102.5 parked (962), 50157.6 lock (4733174), 3631.0 serialize (408336), 2688.6 spinning (323996), 2692145.7 halted (569311), 1935602.2 running or not accounted for }; vcpu1 Counters { tlb_misses: 166812414, walks: 166812441, blocks: 21439237, copied: 9512005, unfit: 83967, refused: 14373, lookups: 156071670, entries: 310607948, interpreted: 63912539, polls_taken: 1441992, invalidated: 503454, watched_writes: 9286, after_retired: 0, beside_code: 1198549, let_through: 1187136, return_misses: 0, evictions: 426, split_locks: 0, yields: 383626, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 4688609.3 ms: 1824.1 grace (32924), 219.8 exclusive (458), 1167.3 parked (968), 49054.9 lock (4691045), 3641.5 serialize (413985), 2731.2 spinning (383626), 2704574.2 halted (517785), 1200.3 unstarted (2), 1924196.0 running or not accounted for }; vcpu2 Counters { tlb_misses: 163224480, walks: 163224512, blocks: 19052043, copied: 8067898, unfit: 69118, refused: 14872, lookups: 149354355, entries: 302189419, interpreted: 63160716, polls_taken: 1724166, invalidated: 765108, watched_writes: 14788, after_retired: 0, beside_code: 929482, let_through: 918776, return_misses: 0, evictions: 426, split_locks: 0, yields: 337943, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 4688611.2 ms: 2049.6 grace (37505), 175.1 exclusive (451), 1119.5 parked (1015), 48664.9 lock (4548964), 3344.2 serialize (363938), 2907.9 spinning (337943), 2815996.1 halted (561009), 1203.8 unstarted (1), 1813150.2 running or not accounted for }; vcpu3 Counters { tlb_misses: 169286366, walks: 169286390, blocks: 20529581, copied: 8568467, unfit: 77056, refused: 14220, lookups: 153410666, entries: 309966401, interpreted: 61439563, polls_taken: 1430229, invalidated: 947613, watched_writes: 23057, after_retired: 0, beside_code: 1032517, let_through: 1021753, return_misses: 0, evictions: 433, split_locks: 0, yields: 347596, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 4688604.5 ms: 2446.1 grace (42065), 193.1 exclusive (455), 1189.6 parked (1016), 48968.9 lock (4622583), 3598.9 serialize (392470), 3160.1 spinning (347596), 2737146.8 halted (474504), 1199.1 unstarted (1), 1890701.8 running or not accounted for }
+emu: gpu reset: 28 mappings removed in 11 ms, 17 contexts and 38 resources left for the next boot; 0 of 0 fences never signaled
+emu: stopped after 4689.0s: Requested
+emu:   vcpu0: mmio_read=10386 mmio_write=175379 pio_read=1832 pio_write=2434
+emu:   vcpu1: mmio_read=10389 mmio_write=184619 pio_read=15 pio_write=26
+emu:   vcpu2: mmio_read=9468 mmio_write=190905 pio_read=16 pio_write=23
+emu:   vcpu3: mmio_read=10184 mmio_write=183016 pio_read=1153 pio_write=1323
+emu:   logcat bytes dropped (its output fell behind): 0
