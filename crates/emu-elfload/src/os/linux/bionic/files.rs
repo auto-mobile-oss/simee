@@ -42,7 +42,7 @@ unsafe extern "C" {
 
 const O_CREAT: c_int = 0o100;
 /// `O_TMPFILE` is `__O_TMPFILE | O_DIRECTORY`.
-const O_TMPFILE: c_int = 0o2_000_000 | 0o200_000;
+const O_TMPFILE: c_int = 0o20_000_000 | 0o200_000;
 
 /// Runs `call` with the path that the phone's `path` stands for, or with `path` itself. The host's answer is kept as it
 /// is: what the call set `errno` to is what the caller reads, whatever freeing the redirected path does.
@@ -133,4 +133,20 @@ pub unsafe extern "C" fn faccessat(directory: c_int, path: Path, mode: c_int, fl
     }
     // SAFETY: as `open`.
     unsafe { with_path(path, |p| host_faccessat(directory, p, mode, 0)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_o_creat_and_o_tmpfile_take_a_mode() {
+        assert_eq!(O_TMPFILE, 0o20_200_000);
+        assert!(takes_mode(O_CREAT | 1));
+        assert!(takes_mode(O_TMPFILE | 2));
+        // O_DIRECTORY and O_CLOEXEC alone read none.
+        assert!(!takes_mode(0o200_000 | 0o2_000_000));
+        assert!(!takes_mode(0o200_000));
+        assert!(!takes_mode(0));
+    }
 }

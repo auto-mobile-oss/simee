@@ -186,6 +186,17 @@ fn another_path_is_the_hosts_own() {
         assert_eq!(std::fs::metadata(dir.join("made")).unwrap().permissions().mode() & 0o777, 0o600);
         clear_errno();
         assert_eq!((open(made.as_ptr(), 0x40 | 1 | 0x80, 0o600 as c_int), errno()), (-1, 17), "EEXIST");
+        // O_TMPFILE (020200000) | O_WRONLY in a directory takes a mode too; a file system without it says so.
+        let dir_c = CString::new(dir.to_str().unwrap()).unwrap();
+        let file = open(dir_c.as_ptr(), 0o20_200_000 | 1, 0o600 as c_int);
+        if file >= 0 {
+            let mut s = [0u64; 18];
+            assert_eq!(f!(c"fstat", unsafe extern "C" fn(c_int, *mut [u64; 18]) -> c_int)(file, &mut s), 0);
+            assert_eq!(shape(&s).0 & 0o777, 0o600);
+            f!(c"close", unsafe extern "C" fn(c_int) -> c_int)(file);
+        } else {
+            assert!([95, 21, 22].contains(&errno()), "O_TMPFILE: errno {}", errno());
+        }
         let mut s = [0u64; 18];
         assert_eq!(f!(c"stat", Stat)(path.as_ptr(), &mut s), 0);
         assert_eq!(shape(&s).1, 5);
