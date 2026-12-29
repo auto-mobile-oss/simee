@@ -176,7 +176,7 @@ std::arch::global_asm!(
     "or rax, gs:[{SPACE}]",
     "mov ecx, r10d",
     "shr ecx, 5",
-    "and ecx, 0x1ff80",
+    "and ecx, {SETS}",
     "test r10, r10",
     "js 21f",
     "xor rcx, gs:[{TURN}]",
@@ -833,6 +833,7 @@ std::arch::global_asm!(
     WRITE = const area::ACCESS_WRITE,
     KEPT = const area::ACCESS_KEPT,
     ACCESS_KERNEL = const area::ACCESS_KERNEL,
+    SETS = const (second::SETS - 1) * 128,
     KERNEL = const second::flag::KERNEL,
     USER = const second::flag::USER,
     WRITABLE = const second::flag::WRITABLE,
@@ -847,7 +848,7 @@ std::arch::global_asm!(
 
 const _: () = {
     assert!(second::flag::KERNEL == (area::ACCESS_KERNEL >> 16) as u64 && second::flag::USER == (area::ACCESS_USER >> 16) as u64);
-    assert!(second::SETS == 1024 && second::WAYS == 4, "the miss stub has these built in");
+    assert!(second::WAYS == 4, "the miss stub has these built in");
 };
 
 /// arch_prctl(2)'s operation, which the libc crate doesn't have.

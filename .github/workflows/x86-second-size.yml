@@ -1,0 +1,38 @@
+name: x86 second table's size
+# Throwaway (#4835): random loads with second TLBs of 4,096, 16,384 and 32,768 entries, and what a larger one costs elsewhere.
+# Rule, before the run: a table that grows is worth building when, with 16,384 or 32,768 entries, a random load in 64 MiB takes at most 0.75 of
+# what it takes with 4,096 (medians of 3 alternated rounds). What the larger tables lose at 4 MiB and below, and in a flush of everything, is why it
+# would have to grow and not be large from the start.
+on:
+  push:
+    branches: [x86-scaling/second-size]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  loads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep -E 'Model name|L2|L3'
+          for sets in 1024 4096 8192; do
+            sed -i "s|= [0-9]*; // SETS|= $sets; // SETS|" crates/emu-x86run/src/second.rs
+            touch crates/emu-x86run/src/*.rs
+            cargo test --locked --release -p simee-emu-x86soft --test speed --no-run
+            cargo test --locked --release -p simee-emu-x86run --test speed --no-run
+            cp "$(ls -t target/release/deps/speed-* | grep -v '\.d$' | xargs grep -l speed_of_random_loads | head -1)" "loads-$sets"
+            cp "$(ls -t target/release/deps/speed-* | grep -v '\.d$' | xargs grep -L speed_of_random_loads | head -1)" "own-$sets"
+          done
+          cmp loads-1024 loads-4096 && exit 1
+          for n in 1 2 3; do
+            for sets in 1024 4096 8192; do
+              "./loads-$sets" --ignored --exact --nocapture speed_of_random_loads speed_of_a_miss_with_a_walk | grep ' ns' | sed "s/^/SETS $sets $n: /"
+              "./own-$sets" --ignored --nocapture --test-threads=1 | grep -E ' (ns|cycles)' | sed "s/^/SETS $sets $n own: /"
+            done
+          done

@@ -10,32 +10,32 @@ use emu_x86walk::Size;
 use crate::second::{PAGE_MASK, SLOTS, flag};
 
 const WORDS: usize = SLOTS / 64;
-const _: () = assert!(SLOTS == area::PAGES && WORDS == 64);
+const _: () = assert!(SLOTS >= area::PAGES && WORDS.is_multiple_of(64));
 
 /// Some of a table's 4,096 slots.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Slots {
     words: [u64; WORDS],
     /// Which words aren't 0.
-    some: u64,
+    some: [u64; WORDS / 64],
 }
 
 impl Slots {
-    pub const NONE: Slots = Slots { words: [0; WORDS], some: 0 };
+    pub const NONE: Slots = Slots { words: [0; WORDS], some: [0; WORDS / 64] };
 
     pub fn is_empty(&self) -> bool {
-        self.some == 0
+        self.some == [0; WORDS / 64]
     }
 
     pub fn add(&mut self, i: usize) {
         self.words[i / 64] |= 1 << (i % 64);
-        self.some |= 1 << (i / 64);
+        self.some[i / 4096] |= 1 << (i / 64 % 64);
     }
 
     pub fn remove(&mut self, i: usize) {
         self.words[i / 64] &= !(1 << (i % 64));
         if self.words[i / 64] == 0 {
-            self.some &= !(1 << (i / 64));
+            self.some[i / 4096] &= !(1 << (i / 64 % 64));
         }
     }
 
@@ -53,11 +53,15 @@ impl Slots {
         if here != 0 {
             return Some(word * 64 + here.trailing_zeros() as usize);
         }
-        let later = self.some & (u64::MAX << word) << 1;
-        (later != 0).then(|| {
-            let word = later.trailing_zeros() as usize;
-            word * 64 + self.words[word].trailing_zeros() as usize
-        })
+        let mut later = self.some[word / 64] & (u64::MAX << (word % 64)) << 1;
+        for top in word / 64.. {
+            if later != 0 {
+                let word = top * 64 + later.trailing_zeros() as usize;
+                return Some(word * 64 + self.words[word].trailing_zeros() as usize);
+            }
+            later = *self.some.get(top + 1)?;
+        }
+        None
     }
 }
 

@@ -19,7 +19,7 @@ use crate::Error;
 use crate::held::{Pieces, Slots, page_size};
 use crate::sys::Mapping;
 
-pub(crate) const SETS: usize = 1024;
+pub(crate) const SETS: usize = 1024; // SETS
 pub(crate) const WAYS: usize = 4;
 pub(crate) const SLOTS: usize = SETS * WAYS;
 pub(crate) const PAGE_MASK: u64 = !0xfff;
