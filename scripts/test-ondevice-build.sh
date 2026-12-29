@@ -183,7 +183,7 @@ check "a release key in ~/.gradle/gradle.properties signs them too" "$([ "$(grep
 # A grant's cores reach Bazel: it reads no variable for them.
 run DEVELOPER_DIR=/none WAAAGH_BUILD_CORES=6 -- --bazel --test ios
 check "a waaagh grant caps the iOS build with Bazel" \
-  "$([ "$(grep -v cquery "$work/log" | grep -c -- '--jobs=6 --local_cpu_resources=6 --xcode_version=27.2')" = 2 ] && echo ok)"
+  "$([ "$(grep -v cquery "$work/log" | grep -c -- '--jobs=6 --local_resources=cpu=6 --xcode_version=27.2')" = 2 ] && echo ok)"
 run WAAAGH_BUILD_CORES=6 -- android
 check "a grant leaves the Android build's flags alone" "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && echo ok)"
 
