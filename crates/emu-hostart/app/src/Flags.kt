@@ -30,7 +30,7 @@ open class Flags(os: libcore.io.Os) : libcore.io.ForwardingOs(os) {
 
   init {
     // Reflection refuses a constant. ART keeps a class's static fields in the class object, at the offset its Field has.
-    val memory = field(sun.misc.Unsafe::class.java, "theUnsafe").get(null) as sun.misc.Unsafe
+    val memory = unsafe
     for ((name, number) in OPENING) {
       val constant = field(OsConstants::class.java, name)
       memory.putInt(OsConstants::class.java, method(java.lang.reflect.Field::class.java, "getOffset", 0).invoke(constant).let { (it as Int).toLong() }, number)

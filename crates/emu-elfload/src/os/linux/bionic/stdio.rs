@@ -75,6 +75,7 @@ streams! {
     getc(f: *mut c_void) -> c_int [f] = "getc";
     getc_unlocked(f: *mut c_void) -> c_int [f] = "getc_unlocked";
     fputc(c: c_int, f: *mut c_void) -> c_int [f] = "fputc";
+    putc(c: c_int, f: *mut c_void) -> c_int [f] = "putc";
     putc_unlocked(c: c_int, f: *mut c_void) -> c_int [f] = "putc_unlocked";
     fputs(s: *const c_char, f: *mut c_void) -> c_int [f] = "fputs";
     fread(to: *mut c_void, size: usize, n: usize, f: *mut c_void) -> usize [f] = "fread";

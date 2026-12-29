@@ -107,7 +107,11 @@ mod configuration;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod dl;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod gl;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod input;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod java_gl;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod jni;
 #[cfg(all(

@@ -14,6 +14,7 @@ use sim_core::platform::Platform;
 
 use crate::device::{self, Context};
 use crate::scope;
+use crate::service_link::Link;
 
 /// What one scan found.
 #[derive(Clone, Debug, Default)]
@@ -30,8 +31,10 @@ pub struct Scan {
     /// Why each listed AVD this host can't boot can't ([`sim_android::Device::boot_blocker`]),
     /// by UDID; an AVD that can boot isn't here.
     pub blockers: std::collections::BTreeMap<String, String>,
-    /// Why there's nothing to list.
+    /// Why there's nothing to list, or that the simulators aren't listed yet ([`ScanCause::Waiting`]).
     pub error: Option<ScanError>,
+    /// The simulators couldn't be asked for, so one that isn't listed may exist (#5898).
+    pub ios_unknown: bool,
     /// No Android SDK root resolved, so no image or AVD could be found.
     pub sdk_missing: bool,
     /// The SDK this scan used, for Settings to show.
@@ -48,6 +51,7 @@ impl Scan {
         self.devices == other.devices
             && self.selected == other.selected
             && self.error == other.error
+            && self.ios_unknown == other.ios_unknown
             && self.sdk_missing == other.sdk_missing
             && self.sdk_root == other.sdk_root
             && self.running == other.running
@@ -64,6 +68,8 @@ pub enum ScanCause {
     Xcode,
     /// The simulator service answered that an API it needs is unavailable.
     Service,
+    /// The simulator service hasn't answered yet, and is still being asked (#5898).
+    Waiting,
     /// This host has no iOS simulators at all (not a Mac): a platform it lacks, not a failure.
     NoIos,
     /// Anything else.
@@ -115,6 +121,7 @@ fn scan(ctx: Result<&Context, &ScanError>, android: &sim_android::Android, scope
         },
         Err(e) => out.error = Some(e.clone()),
     }
+    out.ios_unknown = out.error.as_ref().is_some_and(|e| e.cause != ScanCause::NoIos);
     out.sdk_missing = android.env.sdk_root.is_none();
     out.sdk_root = android.env.sdk_root.clone();
     let listed = android.listed_devices();
@@ -124,8 +131,9 @@ fn scan(ctx: Result<&Context, &ScanError>, android: &sim_android::Android, scope
     if scope.limits_android() {
         scope.retain_android(&mut avds, &out.running);
     }
-    // No simulator service is only worth saying when there's nothing else to show.
-    if ctx.is_err() && !avds.is_empty() {
+    // No simulator service is only worth saying when there's nothing else to show, one still to
+    // answer always: more devices are on their way.
+    if ctx.is_err_and(|e| e.cause != ScanCause::Waiting) && !avds.is_empty() {
         out.error = None;
     }
     out.devices.extend(avds.into_iter().filter(|d| d.available));
@@ -136,6 +144,22 @@ fn scan(ctx: Result<&Context, &ScanError>, android: &sim_android::Android, scope
         out.android = Some(android.device(udid));
     }
     out
+}
+
+/// One scan over `service`'s connection, or without it while it has none. A connection that can't
+/// list the simulators is let go of, so a later scan makes another.
+fn scan_linked<C>(service: &mut Link<C>, asked: bool, scan: impl FnOnce(Result<&C, &ScanError>) -> Scan) -> Scan {
+    let now = std::time::Instant::now();
+    match service.get(now, asked) {
+        Ok(ctx) => {
+            let out = scan(Ok(ctx));
+            if let Some(e) = out.error.clone().filter(|_| out.ios_unknown) {
+                service.lost(e, now);
+            }
+            out
+        }
+        Err(e) => scan(Err(&e)),
+    }
 }
 
 /// One scan with no scope and nothing selected, for tests elsewhere. Its one caller is compiled
@@ -199,17 +223,17 @@ impl Scanner {
         let stale = Arc::new(AtomicBool::new(false));
         let flag = stale.clone();
         let mut scanner = Scanner::start_with(every, waker, move || {
-            let ctx = device::open_context();
+            let mut service = Link::new(device::probe_service, device::open_context);
             let mut android = sim_android::Android::from_env();
             // A scope that can't be read lists nothing: never the owner's devices instead. It
             // remembers the AVDs it saw on its serials from one scan to the next (#659).
             let mut scope = scope::Scope::from_env();
-            move |selected: Option<&str>| {
+            move |selected: Option<&str>, asked: bool| {
                 // No SDK yet, or a pick replaced it: look again, so a folder chosen on the empty
                 // state or in Settings (`tooling_sdk`) takes effect without a restart (#2385).
                 refresh_sdk(&mut android, flag.swap(false, Ordering::AcqRel), sim_android::Android::from_env);
                 match &mut scope {
-                    Ok(scope) => scan(ctx.as_ref(), &android, scope, selected),
+                    Ok(scope) => scan_linked(&mut service, asked, |ctx| scan(ctx, &android, scope, selected)),
                     Err(e) => Scan { selected: selected.map(str::to_owned), error: Some(ScanError::other(e.clone())), ..Scan::default() },
                 }
             }
@@ -221,7 +245,7 @@ impl Scanner {
     /// [`Scanner::start`] with the scan made by `make`, on the scanner thread.
     fn start_with<S, F>(every: Duration, waker: rune::Waker, make: F) -> Result<Scanner, String>
     where
-        S: FnMut(Option<&str>) -> Scan,
+        S: FnMut(Option<&str>, bool) -> Scan,
         F: FnOnce() -> S + Send + 'static,
     {
         let shared = Arc::new(Shared {
@@ -240,7 +264,7 @@ impl Scanner {
                         Ok(mut w) => (std::mem::take(&mut w.asked), w.selected.clone()),
                         Err(_) => (false, None),
                     };
-                    let found = scan(selected.as_deref());
+                    let found = scan(selected.as_deref(), asked);
                     if asked || last.as_ref().is_none_or(|l| !l.same_as(&found)) {
                         last = Some(found.clone());
                         if let Ok(mut slot) = s.latest.lock() {
@@ -443,7 +467,7 @@ mod tests {
                 w.fetch_add(1, Ordering::Relaxed);
             }),
             move || {
-                move |selected: Option<&str>| {
+                move |selected: Option<&str>, _: bool| {
                     assert_ne!(std::thread::current().id(), ui);
                     n.fetch_add(1, Ordering::Relaxed);
                     Scan { selected: selected.map(str::to_owned), ..Scan::default() }
@@ -470,5 +494,66 @@ mod tests {
         let stopped = scans.load(Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(30));
         assert!(scans.load(Ordering::Relaxed) <= stopped + 1, "the thread stops");
+    }
+
+    /// The scanner as the window starts it, on this host's own service: the first scan has the
+    /// simulators when the service answers in time. Read-only; boots nothing.
+    /// `cd desktop && cargo test first_scan_of_this_host -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads this host's simulator set and AVDs"]
+    fn first_scan_of_this_host() {
+        let start = Instant::now();
+        let scanner = Scanner::start(Duration::from_secs(2), Arc::new(|| {})).expect("start");
+        let mut first = None;
+        wait_for("the first scan", || {
+            first = scanner.take();
+            first.is_some()
+        });
+        let first = first.expect("a scan");
+        let ios = first.devices.iter().filter(|d| d.platform == Platform::Ios).count();
+        println!("first scan after {:?}: {ios} simulators of {} devices, error {:?}", start.elapsed(), first.devices.len(), first.error);
+    }
+
+    /// A service that is slow at launch (#5898): the Android devices are listed meanwhile, the scan
+    /// says what it waits for, and the simulators are listed as soon as it answers, unasked.
+    #[test]
+    fn a_slow_service_holds_up_only_its_own_devices() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (wait, connects) = (Mutex::new(wait), Arc::new(AtomicUsize::new(0)));
+        let n = connects.clone();
+        let avd = sim_android::Android::new(sim_android::Env { sdk_root: None, avd_home: "/no/such/avds".into() });
+        let mut scanner = Scanner::start_with(Duration::from_millis(5), Arc::new(|| {}), move || {
+            let probe = move || {
+                n.fetch_add(1, Ordering::SeqCst);
+                wait.lock().expect("one").recv().map_err(|e| ScanError::other(e.to_string()))
+            };
+            let mut service = Link::new(probe, || Ok(())).first(Duration::ZERO);
+            move |selected: Option<&str>, asked: bool| {
+                scan_linked(&mut service, asked, |ctx| match ctx {
+                    Ok(()) => Scan { running: vec![("iPhone".into(), "sim".into())], ..Scan::default() },
+                    Err(e) => scan(Err(e), &avd, &mut scope::Scope::default(), selected),
+                })
+            }
+        })
+        .expect("start");
+        let mut got = None;
+        let mut next = |s: &mut Scanner, what: &str| {
+            wait_for(what, || {
+                got = s.take();
+                got.is_some()
+            });
+            got.take().expect("a scan")
+        };
+        let first = next(&mut scanner, "a scan while the service is silent");
+        assert_eq!(first.error, Some(crate::service_link::waiting()));
+        assert!(first.ios_unknown && first.sdk_missing, "the Android side was scanned");
+        // Refresh while it hangs starts no second connect.
+        scanner.ask(None);
+        assert!(next(&mut scanner, "the asked scan").ios_unknown);
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
+        go.send(()).expect("the service answers");
+        let listed = next(&mut scanner, "the simulators, unasked");
+        assert_eq!((listed.running.len(), listed.error, listed.ios_unknown), (1, None, false));
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
     }
 }

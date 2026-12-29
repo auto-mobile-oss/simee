@@ -116,6 +116,16 @@ impl Registers {
         std::array::from_fn(|i| self.x[i])
     }
 
+    /// The whole number or pointer in register `n` of the eight.
+    pub fn whole(&self, n: usize) -> u64 {
+        self.x[n]
+    }
+
+    /// The bits of the `float` in register `n` of the eight.
+    pub fn real(&self, n: usize) -> u32 {
+        self.q[n] as u32
+    }
+
     /// Answers a whole number or a pointer.
     pub fn answer(&mut self, value: i64) {
         self.result = value as u64;

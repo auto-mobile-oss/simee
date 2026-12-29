@@ -877,7 +877,7 @@ ci.yml runs each lane once between the two jobs and has no check step of its own
 | `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160), the Python client's `unittest`, `python-client.sh --require` (added later, #4126) |
 | `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs` and `tear/src/main.rs` |
 | `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/` and `tear/` |
-| `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once |
+| `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once; then `host-art/test-dex-names.sh`, which mek's machines can't run |
 
 The lychee step still ends `checks`. `script-tests` is in `ci-ok`'s `needs`, in `ci-plan.sh`'s plan
 (`checks` is named by a dispatch or by `MEK_JOBS` for it too, as it was a step of that job), in

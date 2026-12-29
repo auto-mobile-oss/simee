@@ -338,7 +338,9 @@ EXPORT uint8_t Java_simee_host_Natives_redFirst(env e, object c, object bitmaps,
 // The Surfaces an app draws into (app/src/Surfaces.kt): each has a number there where Android's has a pointer, and any
 // other goes to what answered before.
 #define OURS(h) ((h) > 0 && (h) < 1 << 20)
-enum { VALID, LOCK, POST, RELEASE, WIDTH, HEIGHT, FRAME, QUEUE, RESIZE, FROM_QUEUE, SURFACE_ANSWERS };
+enum { VALID, LOCK, POST, RELEASE, WIDTH, HEIGHT, FRAME, QUEUE, RESIZE, FROM_QUEUE,
+       FOREIGN, TEXTURE, TEXTURE_SIZE, TEXTURE_GONE, TEXTURE_RELEASED, TEXTURE_SURFACE, WINDOW, WINDOW_GONE, READER, IMAGE,
+       SURFACE_ANSWERS };
 static object keeper, ask[SURFACE_ANSWERS];
 // Surface's others, which have nothing to do for one of these.
 enum { BEHIND = QUEUE, ALLOCATE, SCALING, DISCONNECT, SHARED, REFRESH, RATE, DESTROY, SURFACE_NATIVES };
@@ -350,7 +352,9 @@ static uint8_t surface_valid(env e, object c, int64_t h) {
   return OURS(h) ? ASK(e, 117, uint8_t, VALID, h) : WAS(VALID, uint8_t, env, object, int64_t)(e, c, h);
 }
 static int64_t surface_lock(env e, object c, int64_t h, object canvas, object dirty) {
-  return OURS(h) ? ASK(e, 132, int64_t, LOCK, h, canvas, dirty) : WAS(LOCK, int64_t, env, object, int64_t, object, object)(e, c, h, canvas, dirty);
+  // An ImageReader's is Android's own, and is drawn into as one of these.
+  int64_t ours = OURS(h) ? h : ASK(e, 132, int64_t, FOREIGN, h);
+  return ours ? ASK(e, 132, int64_t, LOCK, ours, canvas, dirty) : WAS(LOCK, int64_t, env, object, int64_t, object, object)(e, c, h, canvas, dirty);
 }
 static void surface_post(env e, object c, int64_t h, object canvas) {
   if (OURS(h)) ASK(e, 141, void, POST, h, canvas);
@@ -394,13 +398,75 @@ static void queue_resize(env e, object c, int64_t h, int64_t control, int64_t w,
   ASK(e, 141, void, RESIZE, h, w, height, format);
 }
 static void queue_destroy(env e, object c, int64_t h) { ASK(e, 141, void, RELEASE, h); }
+static int64_t surface_from_texture(env e, object c, object texture) { return ASK(e, 132, int64_t, TEXTURE_SURFACE, texture); }
 static int64_t surface_from_queue(env e, object c, int64_t had, int64_t queue) { return ASK(e, 132, int64_t, FROM_QUEUE, had, queue); }
+
+// A SurfaceTexture is one of these too, and a TextureView's window is its SurfaceTexture's.
+static void texture_make(env e, object c, uint8_t detached, int32_t name, uint8_t single, object weak) { ASK(e, 141, void, TEXTURE, c, weak); }
+static void texture_size(env e, object c, int32_t w, int32_t h) { ASK(e, 141, void, TEXTURE_SIZE, c, w, h); }
+static void texture_gone(env e, object c) { ASK(e, 141, void, TEXTURE_GONE, c); }
+static uint8_t texture_released(env e, object c) { return ASK(e, 117, uint8_t, TEXTURE_RELEASED, c); }
+static void view_window(env e, object c, object texture) { ASK(e, 141, void, WINDOW, c, texture); }
+static void view_window_gone(env e, object c) { ASK(e, 141, void, WINDOW_GONE, c); }
+static uint8_t view_lock(env e, object c, int64_t h, object canvas, object dirty) { return ASK(e, 132, int64_t, LOCK, h, canvas, dirty) != 0; }
+static void view_post(env e, object c, int64_t h, object canvas) {
+  ASK(e, 141, void, POST, h, canvas);
+  ASK(e, 141, void, RELEASE, h);
+}
+// The renderer's picture of a TextureView: Surfaces draws that itself.
+static uint8_t layer_prepare(env e, object c, int64_t layer, int32_t w, int32_t h, uint8_t opaque) { return 1; }
+
+EXPORT uint8_t Java_simee_host_Natives_textures(env e, object c, object texture, object view, object layer) {
+  method t[] = {{"nativeInit", "(ZIZLjava/lang/ref/WeakReference;)V", (void *)texture_make},
+                {"nativeSetDefaultBufferSize", "(II)V", (void *)texture_size},
+                {"nativeRelease", "()V", (void *)texture_gone},
+                {"nativeFinalize", "()V", (void *)texture_gone},
+                {"nativeIsReleased", "()Z", (void *)texture_released}};
+  method v[] = {{"nCreateNativeWindow", "(Landroid/graphics/SurfaceTexture;)V", (void *)view_window},
+                {"nDestroyNativeWindow", "()V", (void *)view_window_gone},
+                {"nLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)Z", (void *)view_lock},
+                {"nUnlockCanvasAndPost", "(JLandroid/graphics/Canvas;)V", (void *)view_post}};
+  method l[] = {{"nPrepare", "(JIIZ)Z", (void *)layer_prepare},
+                {"nSetLayerPaint", "(JJ)V", (void *)nothing},
+                {"nSetTransform", "(JJ)V", (void *)nothing},
+                {"nSetSurfaceTexture", "(JLandroid/graphics/SurfaceTexture;)V", (void *)nothing},
+                {"nUpdateSurfaceTexture", "(J)V", (void *)nothing}};
+  return answer(e, texture, t, 5) && answer(e, view, v, 4) && answer(e, layer, l, 5);
+}
+
+// An ImageReader's Surface is Android's own, for its renderer; Surfaces is told of each, and of an image it is asked for.
+static int64_t reader_was[2];
+static object reader_surface(env e, object c) {
+  object surface = ((object(*)(env, object))reader_was[0])(e, c);
+  if (surface) ASK(e, 141, void, READER, c, surface);
+  return surface;
+}
+static int32_t reader_image(env e, object c, object image) {
+  // Whether there is one, and then what is in it, as Android's own code makes one always.
+  int32_t none = ASK(e, 129, int32_t, IMAGE, c, (object)0);
+  if (none) return none;
+  int32_t r = ((int32_t(*)(env, object, object))reader_was[1])(e, c, image);
+  return r ? r : ASK(e, 129, int32_t, IMAGE, c, image);
+}
+
+EXPORT uint8_t Java_simee_host_Natives_readers(env e, object c, object reader, int64_t surface, int64_t image) {
+  reader_was[0] = surface;
+  reader_was[1] = image;
+  method m[] = {{"nativeGetSurface", "()Landroid/view/Surface;", (void *)reader_surface},
+                {"nativeImageSetup", "(Landroid/media/Image;)I", (void *)reader_image}};
+  return answer(e, reader, m, 2);
+}
 
 EXPORT uint8_t Java_simee_host_Natives_surfaces(env e, object c, object surface, object queue, object answers, object was) {
   static const char *const asked[][2] = {
     {"valid", "(J)Z"}, {"lock", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J"}, {"post", "(JLandroid/graphics/Canvas;)V"},
     {"release", "(J)V"}, {"width", "(J)I"}, {"height", "(J)I"}, {"frame", "(J)J"}, {"queue", "()J"}, {"resize", "(JJJI)V"},
-    {"fromQueue", "(JJ)J"},
+    {"fromQueue", "(JJ)J"}, {"foreign", "(J)J"},
+    {"texture", "(Landroid/graphics/SurfaceTexture;Ljava/lang/ref/WeakReference;)V"}, {"textureSize", "(Landroid/graphics/SurfaceTexture;II)V"},
+    {"textureGone", "(Landroid/graphics/SurfaceTexture;)V"}, {"textureReleased", "(Landroid/graphics/SurfaceTexture;)Z"},
+    {"textureSurface", "(Landroid/graphics/SurfaceTexture;)J"}, {"window", "(Landroid/view/TextureView;Landroid/graphics/SurfaceTexture;)V"},
+    {"windowGone", "(Landroid/view/TextureView;)V"}, {"reader", "(Landroid/media/ImageReader;Landroid/view/Surface;)V"},
+    {"image", "(Landroid/media/ImageReader;Landroid/media/Image;)I"},
   };
   keeper = JNI(e, 21, object, object)(e, answers);
   for (int i = 0; i < SURFACE_ANSWERS; i++)
@@ -421,6 +487,7 @@ EXPORT uint8_t Java_simee_host_Natives_surfaces(env e, object c, object surface,
                 {"nativeSetAutoRefreshEnabled", "(JZ)I", (void *)surface_refresh},
                 {"nativeSetFrameRate", "(JFII)I", (void *)surface_rate},
                 {"nativeDestroy", "(J)V", (void *)surface_destroy},
+                {"nativeCreateFromSurfaceTexture", "(Landroid/graphics/SurfaceTexture;)J", (void *)surface_from_texture},
                 {"nativeGetFromBlastBufferQueue", "(JJ)J", (void *)surface_from_queue}};
   method q[] = {{"nativeCreate", "(Ljava/lang/String;Z)J", (void *)queue_make},
                 {"nativeUpdate", "(JJJJI)V", (void *)queue_resize},
