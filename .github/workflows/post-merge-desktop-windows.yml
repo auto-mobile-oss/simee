@@ -64,7 +64,7 @@ jobs:
       # is about 2.4x slower. windows-latest doesn't ship it.
       - name: Install nasm
         shell: bash
-        run: scripts/ci/nasm.sh
+        run: ../scripts/ci/nasm.sh
         timeout-minutes: 10
       - name: nasm version
         shell: pwsh

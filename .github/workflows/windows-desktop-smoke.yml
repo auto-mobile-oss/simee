@@ -117,7 +117,7 @@ jobs:
       # ship nasm.
       - name: Install nasm
         shell: bash
-        run: scripts/ci/nasm.sh
+        run: ../scripts/ci/nasm.sh
         timeout-minutes: 10
       # Restores the entry ci.yml's `desktop-windows` saves on main (the same `ci` profile build);
       # this job never saves one, so it adds nothing to the repository's 10 GB cache.
