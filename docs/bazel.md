@@ -55,7 +55,7 @@ took 24 to 42 minutes instead of 2 to 15. The machine was idle: no CPU, disk or 
 open. It answered again when Bazel gave up on those calls, after the 10 minutes `.bazelrc` allowed. More or bigger
 machines don't help with that. The known cause was fixed in grotz on 2026-12-28 (16:28 UTC).
 
-`--config=cache` allowed a cache call 60 s, Bazel's default, for a day after that. It cut off downloads of large files on
+Because of those stops `--config=cache` then allowed a cache call only 60 s, Bazel's default. That cut off downloads of large files on
 slow lines: 16 reads on 2026-12-28, the slowest at 0.66 MB/s, where the largest files seen (about 360 MB) need about 9
 minutes. It allows 10 minutes again. The trade-off: if grotz ever stops answering again, that can hold a build for up to 10
 minutes. If you see it, note the time in UTC; it's a bug in grotz. The limit holds for `--config=rbe` too, and doesn't count
