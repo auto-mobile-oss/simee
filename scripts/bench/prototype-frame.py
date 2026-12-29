@@ -15,7 +15,8 @@ order that turns with the round: `prototype_stamp` makes the spec an app and `ho
   again   the same app once more, in a new process
 
   patch   (with --patch) a text on the first screen changed in the running app: `prototype` on `host-art`, which needs a
-          template that takes its agent's streams. The frames are recorded there, not turned into pixels.
+          template that takes its agent's streams. The frames are recorded there, not turned into pixels. Each round is
+          the third patch of a new app: patches of one app get faster one after another, so they are no rounds of one thing.
 
 The parts of a case come from simee's own spans (`SIMEE_CALL_SPANS`, crates/sim-api/src/call_spans.rs): the host's
 steps, and in the app's process the program's (crates/emu-hostart/app/src/Spans.kt) and the sections the framework and
@@ -50,7 +51,7 @@ CASES = ['cold', 'new', 'again', 'patch']
 
 # What a patch changes, on each spec's first screen.
 CHANGED = {'small': '/state/minutes', 'chat': '/data/channels/0/name', 'network': '/data/posts/0/text'}
-# How many patches an app gets before one counts.
+# How many patches a new app gets before the one that counts: they compile and load what a change needs.
 PATCHES_BEFORE = 2
 
 
@@ -446,23 +447,24 @@ def measure(args, templates, specs, work, keep):
             # `prototype` takes the template its server was started with.
             server = Server(os.path.abspath(args.simee), work, dict(env, SIMEE_PROTOTYPE_TEMPLATE=path))
             try:
-                for spec in specs:
-                    own = dict(texts[spec], id=f'{texts[spec]["id"]}-live')
-                    shown, _ = server.call('prototype', {'device': 'host-art', 'action': 'show', 'spec': own, 'assets': images[spec]})
-                    revision = shown['revision']
-                    # The first patches are the ones that compile and load what a change needs: a case of a user's too, but another.
-                    for round_ in range(1 - PATCHES_BEFORE, args.rounds + 1):
-                        ops, new = change(own, CHANGED[spec], round_ + PATCHES_BEFORE)
-                        answer, spans = server.call('prototype', {'device': 'host-art', 'action': 'patch', 'id': own['id'], 'patch': ops, 'base_revision': revision})
-                        revision = answer['revision']
+                for round_ in range(1, args.rounds + 1):
+                    turn = (round_ - 1) % len(specs)
+                    for spec in specs[turn:] + specs[:turn]:
+                        # A new app each round: one app gets faster with every patch, and its rounds would measure that.
+                        own = dict(texts[spec], id=f'{texts[spec]["id"]}-live-{round_}')
+                        shown, _ = server.call('prototype', {'device': 'host-art', 'action': 'show', 'spec': own, 'assets': images[spec]})
+                        revision = shown['revision']
+                        for nth in range(1, PATCHES_BEFORE + 2):
+                            ops, new = change(own, CHANGED[spec], nth)
+                            answer, spans = server.call('prototype', {'device': 'host-art', 'action': 'patch', 'id': own['id'], 'patch': ops, 'base_revision': revision})
+                            revision = answer['revision']
+                            if not any(new in t for t in answer['screen']['texts']):
+                                raise SystemExit(f'{spec}: the screen does not say {new!r}: {answer["screen"]["texts"][:40]}')
                         record = {'round': round_, 'arm': f'{spec} {template} patch', 'answer': answer, 'patch': spans, 'load1': round(os.getloadavg()[0], 2)}
-                        values = patched(answer, spans)
-                        if not any(new in t for t in answer['screen']['texts']):
-                            raise SystemExit(f'{spec}: the screen does not say {new!r}: {answer["screen"]["texts"][:40]}')
-                        print(f'{record["arm"]} {round_}: {values[0][1]:.1f} ms', file=sys.stderr)
-                        if round_ > 0:
-                            records.append(record)
-                            keep.write(json.dumps(record) + '\n')
+                        records.append(record)
+                        keep.write(json.dumps(record) + '\n')
+                        keep.flush()
+                        print(f'{record["arm"]} {round_}: {patched(answer, spans)[0][1]:.1f} ms', file=sys.stderr)
             finally:
                 server.stop()
     return records
