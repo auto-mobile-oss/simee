@@ -59,4 +59,10 @@ extension PrototypeNode {
         }
         return sections.filter { !$0.isEmpty }
     }
+
+    /// The item `ios.tab.role: search` on the bar sets apart: the last one, where iOS puts its search tab.
+    var searchTab: Int? {
+        guard ios?.tab?.role == "search", let count = items?.count, count > 1 else { return nil }
+        return count - 1
+    }
 }

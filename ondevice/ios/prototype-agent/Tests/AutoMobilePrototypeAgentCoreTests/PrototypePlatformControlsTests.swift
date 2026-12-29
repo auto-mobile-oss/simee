@@ -103,4 +103,17 @@ final class PrototypePlatformControlsTests: XCTestCase {
         XCTAssertEqual(prototypePlatformSheetInset(height: 400, container: 800, floats: false), 0)
         XCTAssertEqual(prototypePlatformSheetInset(height: nil, container: 800, floats: true), 0)
     }
+
+    func testTheSearchRoleSetsTheLastTabApart() throws {
+        func search(_ labels: [String], _ fields: String) throws -> Int? {
+            let items = labels.map { "{\"label\":\"\($0)\"}" }.joined(separator: ",")
+            return try decodeSpec("""
+            {"id":"tabs","window":{"placement":{"type":"fullscreen"}},"root":{"type":"tabBar","items":[\(items)]\(fields)}}
+            """).root.searchTab
+        }
+        let role = ",\"ios\":{\"tab\":{\"role\":\"search\"}}"
+        XCTAssertEqual(try search(["Home", "Files", "Search"], role), 2)
+        XCTAssertNil(try search(["Home", "Files", "Search"], ""))
+        XCTAssertNil(try search(["Search"], role))
+    }
 }
