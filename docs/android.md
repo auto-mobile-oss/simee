@@ -416,6 +416,12 @@ needs KVM with ioeventfd, irqfd and `KVM_CAP_IMMEDIATE_EXIT` (Linux 4.13), and L
 (`fold`, `unfold` and `posture`; folded, the screen is the outer one's size) (#5274). Not there yet: `-balloon` and stdin for `-shell`. Its boot time and
 memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 
+**adb can lose its connection there** while a command copies or prints a lot, mostly in the first minute after a boot, and comes back
+about a second later ([#5894](https://github.com/auto-mobile-oss/simee/issues/5894)). `adb exec-out` then ends early with exit code 0
+and part of the output, without an error: in 59 of 1,588 copies of 64 MB in the first minute (API 35 and 36 Play Store images on
+GitHub's machines, 2026-12-28). `adb pull` (exit code 1), `adb shell` and `adb logcat` (255) fail visibly, so prefer those for a large
+file or log, or compare sizes. Other hosts and images weren't tested.
+
 **arm64.** The rest of this section. No Android image has been booted on arm64 KVM hardware yet.
 
 `emu` also runs the stock board on arm64 Linux under KVM
