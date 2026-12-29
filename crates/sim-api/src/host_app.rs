@@ -510,6 +510,10 @@ fn step_json(work: &Path, i: usize, req: &Request, done: &host_app::StepResult) 
     if done.home {
         v["home"] = json!(true);
     }
+    let (width, height) = done.screen();
+    if width > height {
+        v["screen"] = json!({"width": width, "height": height});
+    }
     if let (Some(x), Some(y)) = (done.x, done.y) {
         v["x"] = json!(x);
         v["y"] = json!(y);
@@ -524,7 +528,7 @@ fn step_json(work: &Path, i: usize, req: &Request, done: &host_app::StepResult) 
     if let (Step::Screenshot(path), true) = (&req.steps[i], done.ok) {
         let png = app::read_screenshot(work, i).map_err(|e| e.to_string())?;
         let shot = crate::params::inline_bytes(|| {
-            crate::params::png_result(host_app::WIDTH, host_app::HEIGHT, png, &path.as_ref().map_or(json!({}), |p| json!({"path": p})))
+            crate::params::png_result(width, height, png, &path.as_ref().map_or(json!({}), |p| json!({"path": p})))
         })?;
         v["screenshot"] = shot;
     }
