@@ -1139,7 +1139,8 @@ mod tests {
     #[test]
     fn output_the_guest_has_seen_used_costs_it_no_interrupt() {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x40_0000).expect("ram"));
-        let ports = vec![Port { name: String::new(), backend: Box::new(Sink), guest_open: false, pending: VecDeque::new() }];
+        let ports =
+            vec![Port { name: String::new(), backend: Box::new(Sink), shown: Shown::Spec, guest_open: false, pending: VecDeque::new() }];
         let mut q = Driver::at(RAM_BASE + 0x3000, 16);
         let queues = vec![None, Some(Queue::new(q.cfg, true))];
         let line = Arc::new(TestLine::default());
@@ -1174,7 +1175,13 @@ mod tests {
     fn a_write_as_kicks_come_back_on_is_still_taken() {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x40_0000).expect("ram"));
         let log = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let ports = vec![Port { name: "modem".into(), backend: Box::new(Modem(log.clone())), guest_open: false, pending: VecDeque::new() }];
+        let ports = vec![Port {
+            name: "modem".into(),
+            backend: Box::new(Modem(log.clone())),
+            shown: Shown::Spec,
+            guest_open: false,
+            pending: VecDeque::new(),
+        }];
         let tx = Arc::new(std::sync::Mutex::new(Driver::at(RAM_BASE + 0x3000, 16)));
         let txcfg = tx.lock().expect("tx").cfg;
         let mut txq = Queue::new(txcfg, true);
