@@ -1,9 +1,9 @@
 name: x86 share often
 
-# Throwaway (#4837): the rule is at the top of .github/x86-share.py. The first AMD machine of up to 5 tries counts.
+# Throwaway (#4837): the rule is at the top of .github/x86-share.py. The first two AMD machines of up to 8 tries count.
 on:
   push:
-    branches: [x86-scaling/share-often]
+    branches: [x86-scaling/share-often-2]
 
 permissions:
   contents: read
@@ -22,12 +22,12 @@ env:
 jobs:
   counts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
-      max-parallel: 1
+      max-parallel: 2
       fail-fast: false
       matrix:
-        try: [1, 2, 3, 4, 5]
+        try: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - id: cpu
         env:
@@ -35,7 +35,7 @@ jobs:
         run: |
           lscpu | grep 'Model name'
           measured=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[].steps[]? | select(.name == "Measure" and .conclusion == "success")] | length')
-          if grep -q AuthenticAMD /proc/cpuinfo && [ "$measured" = 0 ]; then echo go=yes >> "$GITHUB_OUTPUT"; fi
+          if grep -q AuthenticAMD /proc/cpuinfo && [ "$measured" -lt 2 ]; then echo go=yes >> "$GITHUB_OUTPUT"; fi
       - if: steps.cpu.outputs.go
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
