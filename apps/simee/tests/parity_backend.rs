@@ -1749,8 +1749,10 @@ fn observe_native_and_stock_agree_on_android() {
 }
 
 /// `a11y_tree` both ways on Settings' home (#5160): what a selector reads (role, label, value,
-/// identifier, bounds) is in the reader's tree for every element of the dump that has a name. The
-/// reader's has more: the other windows, so ids and `total` differ by design.
+/// identifier, bounds) is in the reader's tree for every element of the dump that has a name and
+/// shows on the screen. A row cut off at the list's edge is an empty box in the dump, which the
+/// reader leaves out (docs/observe.md "The tree read through the reader"). The reader's tree has
+/// more: the other windows, so ids and `total` differ by design.
 #[test]
 #[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
 fn a11y_tree_native_has_every_named_element_of_stock_on_android() {
@@ -1773,6 +1775,7 @@ fn a11y_tree_native_has_every_named_element_of_stock_on_android() {
             .expect("elements")
             .iter()
             .filter(|e| ["label", "value", "identifier"].iter().any(|k| !e[*k].is_null()))
+            .filter(|e| ["width", "height"].iter().all(|k| e["bounds"][*k].as_i64() > Some(0)))
             .map(|e| json!([e["role"], e["label"], e["value"], e["identifier"], e["bounds"]]))
             .collect();
         named
