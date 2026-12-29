@@ -66,7 +66,6 @@ static void *draw(void *w) {
   EGLSurface s = eglCreateWindowSurface(d, c, w, 0);
   EGLint three[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
   EGLContext x = eglCreateContext(d, c, 0, three);
-  SAY("swap before: %d", eglSwapBuffers(d, s));
   SAY("current: %d, error %x", eglMakeCurrent(d, s, s, x), eglGetError());
   SAY("the same: %d", eglGetCurrentSurface(EGL_DRAW) == s);
   eglQuerySurface(d, s, EGL_WIDTH, &width);

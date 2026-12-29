@@ -65,7 +65,9 @@ macro_rules! host {
             AT.store(at, Ordering::Relaxed);
         }
         // SAFETY: what the header says.
-        unsafe { std::mem::transmute::<usize, unsafe extern "C" fn($($t),*) $(-> $r)?>(at) }
+        #[allow(unused_unsafe, reason = "most callers are in a block of their own")]
+        let f = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn($($t),*) $(-> $r)?>(at) };
+        f
     }};
 }
 
