@@ -16,9 +16,9 @@ use sim_core::hid::Orientation;
 use sim_core::rotation::Rotation;
 
 #[cfg(target_os = "macos")]
-pub use crate::ios::{Context, Live, boot, list, open_context};
+pub use crate::ios::{Context, Live, boot, list, open_context, probe_service};
 #[cfg(not(target_os = "macos"))]
-pub use unavailable::{Context, Live, boot, list, open_context};
+pub use unavailable::{Context, Live, boot, list, open_context, probe_service};
 
 impl crate::controls::Pad for Live {
     fn button(&self, button: sim_core::hid::Button, direction: sim_core::hid::Direction) -> Result<(), String> {
@@ -636,6 +636,10 @@ mod unavailable {
         pub fn shutdown(&self) -> Result<(), String> {
             match self.never {}
         }
+    }
+
+    pub fn probe_service() -> Result<(), ScanError> {
+        open_context().map(drop)
     }
 
     pub fn open_context() -> Result<Context, ScanError> {
