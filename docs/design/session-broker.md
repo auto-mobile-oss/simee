@@ -105,7 +105,7 @@ journal entries for boot-volatile state carry the boot id they were made under.
 ### Requirement
 
 What a client needs, never which device: `{platform, form_factor?, sub_platform?, hardware?, os?,
-apps?, state?}`. `hardware` is `{exact: <device type or AVD profile>}`, `{family: "iPad mini"}`, `{archetype: phone |
+capabilities?, apps?, state?}`. `hardware` is `{exact: <device type or AVD profile>}`, `{family: "iPad mini"}`, `{archetype: phone |
 tablet | foldable | duo | watch | tv | ...}` (simee's form factors, validated with `Kind::new`) or
 omitted; `os` is `{exact | major | minimum: "<dotted version>"}`, on Android `{api_level |
 api_level_min: 34}`, or omitted. Versions are compared numerically as AutoMobile does (`27.0` equals
@@ -138,6 +138,10 @@ As built (#3325, `sim_core::broker::requirement`):
 - **API levels** (#5466) are compared with the image's, never turned into a release: 31 and 32 are both Android
   12. iOS refuses them (`invalid_requirement`). `api_level_min` creates the lowest installed image that
   satisfies it, the one a `minSdk` test wants, where `minimum` creates the newest.
+- **Capabilities** (#5634, `requirement/capability.rs`): `capabilities: ["real_push"]` takes only devices that can
+  receive pushes from FCM or APNs ([push.md](../push.md)): on Android a `google_apis*` image, on iOS an iOS 16 or later
+  runtime on an Apple silicon Mac with macOS 13 or later. It is read from the image's or runtime's id, so it says nothing about an app. It is in the
+  digest only when it is asked for, and without it no choice among images changes.
 - `from_automobile_v1` reads a `model-type` as a family (`iphone` `pro` is `iPhone Pro`), and refuses what simee
   has no spelling for instead of dropping it: `watchos` specs and
   `deviceProfile` (a simulated OEM effect that never selects a device). AutoMobile's `duo`

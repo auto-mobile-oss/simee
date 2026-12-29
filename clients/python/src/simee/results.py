@@ -5859,6 +5859,51 @@ class PrototypeResultScreen(TypedDict):
     texts: List[str]
 
 
+class _PrototypeRunResult(TypedDict):
+    id: str
+    ok: bool
+    screen: PrototypeRunResultScreen
+    status: Literal["done", "step_failed"]
+    steps: List[PrototypeRunResultStepsItem]
+
+
+class PrototypeRunResult(_PrototypeRunResult, total=False):
+    error: str
+
+
+class PrototypeRunResultScreen(TypedDict):
+    clock_ms: float
+    data: Any
+    nodes: List[PrototypeRunResultScreenNodesItem]
+    pages: Dict[str, Any]
+    shown: bool
+    stacks: Dict[str, Any]
+    state: Dict[str, Any]
+
+
+class _PrototypeRunResultScreenNodesItem(TypedDict):
+    type: str
+
+
+class PrototypeRunResultScreenNodesItem(_PrototypeRunResultScreenNodesItem, total=False):
+    conditional: bool
+    id: str
+    testTag: str
+    text: str
+
+
+class _PrototypeRunResultStepsItem(TypedDict):
+    clock_ms: float
+    ok: bool
+    step: str
+
+
+class PrototypeRunResultStepsItem(_PrototypeRunResultStepsItem, total=False):
+    error: str
+    event: Dict[str, Any]
+    screen: Dict[str, Any]
+
+
 class _PrototypeStampResult(TypedDict):
     assets: List[str]
     assets_missing: List[str]
@@ -5917,6 +5962,27 @@ class _PushFileResult(TypedDict):
 
 class PushFileResult(_PushFileResult, total=False):
     fallback_reason: str
+
+
+class _PushReadinessResult(TypedDict):
+    backend_used: Literal["native", "stock"]
+    bundle_id: str
+    checks: List[PushReadinessResultChecksItem]
+    failing: List[str]
+    platform: Literal["android", "ios"]
+    ready: bool
+    unknown: List[str]
+
+
+class PushReadinessResult(_PushReadinessResult, total=False):
+    fallback_reason: str
+
+
+class PushReadinessResultChecksItem(TypedDict):
+    hint: Optional[str]
+    name: str
+    ok: Optional[bool]
+    value: Any
 
 
 Rate = TypedDict("Rate", {
@@ -6862,6 +6928,25 @@ class _ScreenLockResult(TypedDict):
 
 class ScreenLockResult(_ScreenLockResult, total=False):
     fallback_reason: str
+
+
+class _ScreenReaderNavResult(TypedDict):
+    action: str
+    count: float
+    focused: Optional[Dict[str, Any]]
+    gesture: Optional[str]
+    moved: Optional[bool]
+    moves: float
+    reader: Literal["talkback", "voiceover"]
+    sent: float
+    via: Literal["gesture", "action"]
+
+
+class ScreenReaderNavResult(_ScreenReaderNavResult, total=False):
+    changed: bool
+    focus_error: str
+    note: str
+    visited: List[Dict[str, Any]]
 
 
 class ScreenResult(TypedDict):

@@ -21,6 +21,7 @@ simee_library(
     ],
     test_data = [
         "//:simee_android_repo_files",
+        "//apps/emu:testdata",
         "//crates/sim-a11y:testdata",
         "//crates/sim-core:testdata",
         "//crates/sim-trace:testdata",

@@ -100,6 +100,24 @@ filegroup(
     visibility = ["//crates/sim-core:__pkg__"],
 )
 
+# Files above crates/ that apps/emu's tests read.
+filegroup(
+    name = "simee_emu_repo_files",
+    srcs = [
+        "docs/android.md",
+    ],
+    visibility = ["//apps/emu:__pkg__"],
+)
+
+# Files above crates/ that crates/emu-x86gen's tests read.
+filegroup(
+    name = "simee_emu_x86gen_repo_files",
+    srcs = [
+        "docs/research/x86-coverage/executed.tsv",
+    ],
+    visibility = ["//crates/emu-x86gen:__pkg__"],
+)
+
 # Files above crates/ that crates/sim-host's tests read.
 filegroup(
     name = "simee_host_repo_files",

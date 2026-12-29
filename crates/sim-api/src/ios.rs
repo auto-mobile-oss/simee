@@ -59,6 +59,7 @@ mod paste;
 mod photo_library;
 mod privacy;
 mod prototype;
+mod push_readiness;
 mod ready;
 pub(crate) mod relocate;
 mod resources;
@@ -2669,13 +2670,18 @@ fn stock_app_records(d: &Device) -> Result<Vec<Value>, String> {
 
 fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "bundle_id")?;
+    crate::app_info::ios_bundle(&app_container_stock(d, id)?, id)
+}
+
+/// The installed app's bundle, as `simctl get_app_container` names it.
+fn app_container_stock(d: &Device, id: &str) -> Result<std::path::PathBuf, String> {
     let mut cmd = simctl_for(d);
     cmd.args(["get_app_container", &d.info().udid, id, "app"]);
     let out = crate::memtools::run_command(cmd, "xcrun simctl get_app_container", Duration::from_secs(30))?;
     if out.code != Some(0) {
         return Err(format!("simctl get_app_container: {}", out.stderr.trim()));
     }
-    crate::app_info::ios_bundle(Path::new(out.stdout.trim()), id)
+    Ok(out.stdout.trim().into())
 }
 
 /// The associated domains `bundle_id`'s entitlement declares, read from its installed bundle.
@@ -3957,6 +3963,27 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+/// The device's own `defaults` (through its helper), `launchctl` and `notifyutil`, as the
+/// accessibility settings run them.
+struct AccessibilityExec<'a>(Option<&'a str>, &'a Device);
+impl sim_core::accessibility::Exec for AccessibilityExec<'_> {
+    fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
+        let out = self.read(argv)?;
+        if out.contains("rror") { Err(out.trim().to_owned()) } else { Ok(out) }
+    }
+
+    fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
+        let (program, args) = argv.split_first().ok_or("an empty command")?;
+        let (out, stderr) = if program == "defaults" {
+            run_defaults(self.0, self.1, args, Some(Duration::from_secs(10)))?
+        } else {
+            let o = self.1.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
+            (o.stdout, o.stderr)
+        };
+        Ok(format!("{out}{stderr}"))
+    }
+}
+
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
 /// `InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` in the device's `com.apple.Accessibility` domain,
 /// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473;
@@ -3964,24 +3991,6 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
 /// every other field answers unavailable with its reason.
 fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
-    struct Defaults<'a>(Option<&'a str>, &'a Device);
-    impl a::Exec for Defaults<'_> {
-        fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
-            let out = self.read(argv)?;
-            if out.contains("rror") { Err(out.trim().to_owned()) } else { Ok(out) }
-        }
-
-        fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
-            let (program, args) = argv.split_first().ok_or("an empty command")?;
-            let (out, stderr) = if program == "defaults" {
-                run_defaults(self.0, self.1, args, Some(Duration::from_secs(10)))?
-            } else {
-                let o = self.1.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
-                (o.stdout, o.stderr)
-            };
-            Ok(format!("{out}{stderr}"))
-        }
-    }
     if let Some(req) = &req {
         // Refused before the device is asked anything, as on Android.
         a::check(sim_core::platform::Platform::Ios, 0, req)?;
@@ -3989,11 +3998,44 @@ fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibil
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: `accessibility` runs the device's own defaults".into());
     }
-    let mut sh = Defaults(set, d);
+    let mut sh = AccessibilityExec(set, d);
     match req {
         Some(req) => a::apply(&mut sh, sim_core::platform::Platform::Ios, 0, &req),
         None => a::reset(&mut sh, sim_core::platform::Platform::Ios, 0),
     }
+}
+
+/// Whether VoiceOver runs on the simulator `p` names now (`screen_reader_nav`, #673).
+pub(crate) fn voiceover_runs(s: &mut Session, p: &Value) -> Result<bool, String> {
+    let set = s.set()?;
+    let d = s.device(p)?;
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: a screen reader runs on a booted device".into());
+    }
+    sim_core::accessibility::reader_runs(&mut AccessibilityExec(set.as_deref(), &d), sim_core::platform::Platform::Ios)
+}
+
+/// Why the VoiceOver that runs on the simulator `p` names leaves touches to the app, if it may: one
+/// that simee didn't start, on a runtime not known to take them anyway (iOS 27.2 is, #673).
+pub(crate) fn voiceover_ignores_touches(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+    let set = s.set()?;
+    let d = s.device(p)?;
+    if sim_core::accessibility::voiceover_always_takes_touches(&d.info().runtime_id)
+        || sim_core::accessibility::voiceover_takes_touches(&mut AccessibilityExec(set.as_deref(), &d))?
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        "VoiceOver was turned on some other way, and on this runtime it may leave simee's touches to the app, so nothing was sent: \
+         `accessibility {voiceover: true}` restarts it to take them"
+            .into(),
+    ))
+}
+
+/// Why the accessibility actions aren't sent on the simulator `p` names, if they aren't
+/// (`sim_a11y::ios_act::runtime_refusal`): `screen_reader_nav`'s activate runs one (#673).
+pub(crate) fn action_refusal(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+    s.device(p).map(|d| sim_a11y::ios_act::runtime_refusal(&d.info().runtime_id))
 }
 
 /// The keyboards a simulator lists (`AppleKeyboards`), read from its global preferences on the host's
@@ -6926,6 +6968,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ),
         ),
         "push" => stock_settings::push(s, p),
+        "push_readiness" => push_readiness::call(s, p),
         "notification_post" => stock_settings::notification_post(s, p),
         // The device's own store (#5632), read on the host.
         "notifications" => crate::backend::run(
@@ -9630,7 +9673,7 @@ mod tests {
         // later boot and the device never settles (docs/farm.md).
         let slim = profile("slim").expect("slim");
         assert!(!slim.disabled.contains(&"com.apple.sleepd"));
-        assert_eq!(slim.disabled.len(), 90);
+        assert_eq!(slim.disabled.len(), 93);
         for companion in ["com.apple.companionappd", "com.apple.NPKCompanionAgent", "com.apple.brook.brookcompaniond"] {
             assert!(slim.disabled.contains(&companion), "{companion} stays in: re-applied on every boot");
         }
@@ -9895,7 +9938,8 @@ mod tests {
         com.apple.remotemanagementd com.apple.AppSSODaemon com.apple.GSSCred com.apple.finhealthd com.apple.healthcontentd \
         com.apple.ScreenTimeSettingsAgent com.apple.searchd com.apple.fileindexerd com.apple.accessibility.axassetsd \
         com.apple.amsaccountsd com.apple.mediaremoted com.apple.mobiletimerd com.apple.biomed com.apple.intelligencetasksd \
-        com.apple.askpermissiond com.apple.ind com.apple.cdpd";
+        com.apple.askpermissiond com.apple.ind com.apple.cdpd com.apple.appleaccountd com.apple.featureaccessd \
+        com.apple.ManagedSettingsAgent";
 
     #[test]
     fn boot_with_the_slim_profile_is_unchanged() {
@@ -9907,7 +9951,7 @@ mod tests {
         let dir = sim_core::scratch::Scratch::new("simee-no-such");
         let missing = dir.join("no-such/disabled.plist");
         let jobs = boot_jobs_from(&missing, slim.disabled);
-        assert_eq!(jobs.len(), 90);
+        assert_eq!(jobs.len(), 93);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
@@ -10012,29 +10056,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!(r, Applied { changed: 90, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (90, 90, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 90);
+        assert_eq!(r, Applied { changed: 93, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (93, 93, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 93);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (90, 90, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (93, 93, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, &mut lc).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 90, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (90, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 93, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (93, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (89, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (92, vec!["com.apple.linkd".to_owned()]));
     }
 
     #[test]
@@ -10043,7 +10087,7 @@ mod tests {
         let n = slim.disabled.len();
         let mut lc = FakeLaunchctl::new(slim.disabled);
         apply_jobs(slim.disabled, false, &mut lc).expect("applied");
-        // 90 labels: 12 batches of disables and 12 of bootouts, never more than 8 at once.
+        // 93 labels: 12 batches of disables and 12 of bootouts, never more than 8 at once.
         assert_eq!(lc.batches.iter().sum::<usize>(), 2 * n);
         assert!(lc.batches.iter().all(|b| (1..=LAUNCHCTL_POOL).contains(b)), "{:?}", lc.batches);
         assert_eq!(lc.batches.len(), 2 * n.div_ceil(LAUNCHCTL_POOL));

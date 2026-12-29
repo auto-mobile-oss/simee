@@ -910,6 +910,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
          backend_used: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     ("push", "null"),
+    (
+        "push_readiness",
+        r#"{platform: "android"|"ios", bundle_id: string, ready: boolean, failing: [string], unknown: [string], checks: [{name: string, ok: boolean|null, value: any, hint: string|null}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     // The fields the call set, as given, and the path that set them.
     (
         "status_bar",
@@ -1283,6 +1287,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "screen_reader_nav",
+        r#"{reader: "talkback"|"voiceover", action: string, via: "gesture"|"action", gesture: string|null, count: number, sent: number,
+            moves: number, moved: boolean|null, changed?: boolean, focused: object|null, visited?: [object], note?: string,
+            focus_error?: string}"#,
+    ),
+    (
         "ime_action",
         r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
             software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
@@ -1586,6 +1596,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{id: any, format: "compose"|"swiftui"|"embed"|"web", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
             frame?: string, images_missing?: [string], device?: string, revision?: number, revisions?: [number], device_revision?: number,
             bytes: number, sha256: string, source?: string, path?: string}"#,
+    ),
+    (
+        "prototype_run",
+        r#"{id: string, status: "done"|"step_failed", ok: boolean, steps: [{step: string, ok: boolean, clock_ms: number, event?: object, screen?: object, error?: string}],
+            screen: {shown: boolean, clock_ms: number, state: object, data: any, stacks: object, pages: object,
+            nodes: [{type: string, id?: string, testTag?: string, text?: string, conditional?: boolean}]}, error?: string}"#,
     ),
     (
         "prototype_stamp",

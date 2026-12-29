@@ -1512,6 +1512,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. `prototype {action: serve}` is a page that follows a shown prototype",
     ),
     (
+        "prototype_run",
+        "spec, steps?",
+        "Runs a prototype spec (an object, JSON text or a file path) in the host, with no emulator or simulator (#4061), and checks it by its nodes: it is shown, steps run in order, \
+         and its last screen comes back. Each step is an object with one key: {tap: node}, {type: {node, text}} (a text field's new text), {patch: ops} (as `prototype` takes), \
+         {advance_ms: ms}, {await_event: {name?, kind?, within_ms?(5000)}} (kind is emit, page_changed, screen_changed or dismissed) or {inspect: true}; node is an id or testTag. Time is the prototype's own clock, which only advance_ms and \
+         await_event move, so timers run at once and the same each time. The first step that can't be done, or an event that doesn't come, ends the run: \
+         {id, status: done|step_failed, ok, steps: [{step, ok, clock_ms, event?, screen?, error?}], screen: {shown, clock_ms, state, data, stacks, pages, nodes: [{type, id?, testTag?, text?, conditional?}]}, error?}. \
+         What needs a device is refused by name when a step reaches it: requests, platform calls, scrolling, values read from a platform, an event or the clock. A node under visibleWhen or openWhen is listed as conditional and can't be tapped; a repeat is listed once, and \
+         a switch or slider doesn't change by itself (docs/prototype.md). Nothing is drawn, so there is no screenshot and no tap by coordinates; nothing is kept after the call. At most 1000 steps",
+    ),
+    (
         "prototype_stamp",
         "spec, path, platform?(android|ios), template?, label?, icon?, icon_background?, assets?, overwrite?",
         "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a \
@@ -1558,10 +1569,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, strict?, sandbox?(true), install?, system_image?; iOS: runtime?, force?, network?",
+        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), install?, system_image?; iOS: runtime?, force?, network?",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
-         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
+         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, boot_image, no_boot_image?, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
@@ -1615,7 +1626,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "pool_set",
         "name, platform?(android|ios; default requirements' own), candidates?, requirements?, warm_min?, max?, idle_ttl_s?, reset?(journal|clean_apps|baseline|destroy; default clean_apps), max_uses?, park?, quarantine_after?",
         "Make or replace a device pool (#2466): checks the settings as the runner reads them (a name of lowercase letters, digits, `_` and `-`; `candidates` the devices the pool may \
-         boot, taken in order, none twice; `requirements` {platform, form_factor?, sub_platform?, hardware?, os?}, as `session_open`'s without `apps` and `state`: the pool creates devices that meet them once no candidate is free; \
+         boot, taken in order, none twice; `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, capabilities?}, as `session_open`'s without `apps` and `state`: the pool creates devices that meet them once no candidate is free; \
          `reset` how far a created member goes after a session, whose own close is `clean_apps`: `baseline` erases it every time, `destroy` replaces it, and whatever the setting one left dirty is erased, one whose erase fails twice quarantined; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
          `max_uses` default 20; `park` default true) and writes `<state dir>/broker/pools/<name>.json` atomically, every default filled in. A pool of that name is replaced; \
          its members stay as the book has them, and a drained pool runs again. New `requirements` are refused while the pool has devices made to the old ones: `pool_drain` it first. Answers {name, created, path, pool}. Needs no device",
@@ -1646,7 +1657,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "session_open",
         "requirements?, timeout_s?, admission?(wait|refuse), create?(auto|never), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool",
-        "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
+        "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, capabilities?, apps?, state?} and take its \
          lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last \
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
          `simee session-open` says: only the idle window ends its session, and `idle_s` (10-3600, default 120) may make it longer. Any other client may only ask for less: `idle_s` (10-120) and `owner_gone_s` (4-8, default 8: seconds without a heartbeat after which the client is gone). A server sets other windows and bounds with `SIMEE_SESSION_WINDOWS` (#5462), and `liveness` says those of the session. `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
@@ -2055,11 +2066,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "push",
         "device, bundle_id, payload; iOS: backend?(auto|native|stock), set?",
-        "Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the \
+        "Hand an app a push payload. This is injection, not delivery: it tests how the app handles the payload, and can't show what a server sent or that it sent \
+         nothing ([push.md](push.md) is about real FCM and APNs pushes, and `push_readiness` says whether the device can get one). iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the \
          app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or \
          `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, \
          body, channel_id, ..., sent as gcm.n.<field>, channel_id as gcm.n.android_channel_id) make it a notification message the Firebase SDK shows as the app's own while the app is in the \
          background. It is delivered as a normal-priority message, and a force-stopped app gets nothing, as with real FCM",
+    ),
+    (
+        "push_readiness",
+        "device, bundle_id, backend?(auto|native|stock); iOS: set?",
+        "Whether a real push (from a backend through FCM or APNs) can reach an app on this device, and what is in the way (#5631); [push.md](push.md) has what to do about each check. \
+         It only reads, needs no root and sends nothing. Answers {platform, bundle_id, ready, failing: [name], unknown: [name], checks: [{name, ok, value, hint}]}. ok is null for a check that couldn't be read, \
+         with the reason in hint; one failed read never fails the call. ready is true only when every check is ok: an unknown one makes it false, as a failing one does, so read `failing` and `unknown` to tell them apart. \
+         Android: play_services (installed, enabled, version), push_connection (Play services' connection to Google's push service), app_installed, app_can_receive (neither stopped nor disabled: Android delivers nothing to a force-stopped app), fcm_receiver (the Firebase SDK's), \
+         fcm_registration (how many FCM tokens the Firebase SDK stored in the app, counted on the device and never read out; a debuggable app only, unknown for a release build), notification_permission (POST_NOTIFICATIONS, API 33+), notifications_enabled, and \
+         notification_channels (each with its importance, and the blocked ones). backend: stock is `adb shell dumpsys` and `appops`; native (API 30+) is simee's guest agent running the same through the services' binders, with the token count over simee's own adb client. \
+         iOS simulators: host (Apple silicon, macOS 13+, Xcode 14+), runtime (iOS 16+), app_installed, aps_environment (the executable's entitlement: a simulator build's `__entitlements` section, else its signature), \
+         apns_registration (whether iOS keeps a device token for the app: `token` passes, `asked` is a token Apple's push service hasn't sent yet, `never` an app iOS has no request from since it was installed; the token is never read out), notification_authorization (granted, provisional, which is delivered quietly, or ephemeral pass; \
+         denied and not_determined fail; what `privacy` reads) and notification_settings (alerts on, and shown somewhere). backend: native finds the bundle on the host, stock through `simctl get_app_container`; both read the device's own files for the last three, which `simctl` doesn't show",
     ),
     (
         "status_bar",
@@ -3272,6 +3297,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and `input keyevent`. Apple TV has no stock path (simctl neither reads the screen nor presses the remote): backend \
          stock is refused as unsupported, as is any other Apple device, which has no remote",
     ),
+    // The screen reader's own navigation (#673).
+    (
+        "screen_reader_nav",
+        "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action); iOS: set?",
+        "Moves TalkBack (Android) or VoiceOver (iOS) as its user does, with the reader's own gestures as touches (activate on iOS is an action), and answers the \
+         element that then has its focus: focused {window, key, role, label, value, state, hint, bounds, announcement}, window and key \
+         as `act` takes them. next and previous are one-finger swipes, the scrolls two-finger (TalkBack) or three-finger (VoiceOver) \
+         swipes, activate a double tap, first VoiceOver's four-finger tap at the top or, with TalkBack, an accessibility focus on the \
+         first element. count (1-50, default 1) repeats a move or a scroll; visited lists each stop. After each move it waits up to \
+         2 s for the focus to land elsewhere: moved: false and a note say it didn't, as at the end of the screen (the note says when the \
+         screen changed instead), and no more are sent. activate and the scrolls answer changed: whether the screen did. announcement is composed in English from the \
+         element's label, value, state, role and hint in the reader's default order: not captured speech, and without usage hints or \
+         the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when \
+         the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via \
+         in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which \
+         before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no \
+         stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack)",
+    ),
     (
         "ime_action",
         "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
@@ -3705,7 +3748,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "notification_post",
         "device, text, title?, backend?(auto|native|stock); iOS: bundle_id, set?; Android: tag?, picture?, channel?, importance?(min|low|default|high), actions?",
-        "Posts a notification (#2471). Android, a local one: `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
+        "Posts a notification (#2471). This is injection: it tests what a notification does on the device, and can't show what a server sent or that it sent nothing ([push.md](push.md) is about real pushes). Android, a local one: `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
          `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as \
          `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. picture: a PNG, JPEG, GIF or WebP file on the host \
          (16 MiB at most), shown as the big picture and read back as `picture: true`. channel (an id: letters, digits, `.`, `_`, `-`) is made when it isn't there, with importance (default `default`; one that is there can be lowered, never raised, \
@@ -4554,6 +4597,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "apps",
     // One app's version, signing, filters and deep links (#2443).
     "app_info",
+    // Whether a real push can reach an app (#5631).
+    "push_readiness",
     // Android over `pm` (#2440); iOS through swcd's database (#3052).
     "app_links",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
@@ -4646,6 +4691,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "ime_action",
     // Focus moved to an element with the D-pad or Siri Remote (#2522).
     "focus_navigate",
+    // TalkBack and VoiceOver moved with their own gestures (#673).
+    "screen_reader_nav",
     // The system alert on top of the screen, and pressing its button (#3433; iOS #4560), and the
     // policy that does it around actions (#4471).
     "system_alert",
@@ -4720,6 +4767,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "prototype",
     // Writes code from a prototype spec on the host; no device (#2533).
     "prototype_export",
+    // Runs a prototype spec in this process; no device (#4061).
+    "prototype_run",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
@@ -7241,6 +7290,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Turns a prototype spec into code on the host; no device (#2533).
         m if crate::prototype_export::is_method(m) => crate::prototype_export::call(s, p),
+        // Runs a prototype spec in this process; no device (#4061).
+        m if crate::prototype_run::is_method(m) => crate::prototype_run::call(p),
         m if crate::prototype_stamp::is_method(m) => crate::prototype_stamp::call(p),
         // Shown by an app this host's ART runs (#5769): no device is looked for.
         "prototype" if crate::prototype::host_art::is_named(p) => crate::prototype::host_art::call(p),
@@ -7546,6 +7597,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
             let result = crate::focus_navigate::call(s, platform, &udid, p);
+            note_input(s, platform, &udid, method, result)
+        }
+        // The screen reader's gestures (#673): touches, and the UI reader for where its focus is.
+        "screen_reader_nav" => {
+            let (platform, udid) = resolve(s, p)?;
+            ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            let result = crate::screen_reader_nav::call(s, platform, &udid, p);
             note_input(s, platform, &udid, method, result)
         }
         // iOS's "Open in <app>?" (#4472): the URL is opened, then the prompt read and answered.
@@ -11621,6 +11679,7 @@ pub(crate) mod tests {
             | "notifications"
             | "notifications_watch"
             | "app_ops"
+            | "push_readiness"
             | "users"
             | "widgets"
             | "system"
@@ -11634,7 +11693,7 @@ pub(crate) mod tests {
             // `task | checks`: a check of the agent's answer, which reads no device; a dummy task is no file.
             "gym_check" => vec![("checks", json!([{"answer": {"equals": "x"}}]))],
             // An invalid spec, so no app is made and no key.
-            "prototype_stamp" => vec![("spec", json!({"id": 3}))],
+            "prototype_stamp" | "prototype_run" => vec![("spec", json!({"id": 3}))],
             "prototype_export" => vec![("spec", json!({"id": 3})), ("format", json!("compose"))],
             // The shipped clips and the benchmarks file: the call reads files, so it needs ones that exist.
             "demo_list" => vec![
@@ -11819,6 +11878,10 @@ pub(crate) mod tests {
         (
             "focus_navigate",
             "reads through the device's UI reader, which the shared fake adb can't run: focus_navigate_tests.rs runs it on a fake remote",
+        ),
+        (
+            "screen_reader_nav",
+            "reads through the device's UI reader, which the shared fake adb can't run: screen_reader_nav_tests.rs runs it on a fake form",
         ),
         (
             "ime_action",

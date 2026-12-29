@@ -8,7 +8,7 @@
 //! Android's commands are `settings put|get|delete`; iOS's is `defaults` in the device's
 //! `com.apple.Accessibility` domain, and only `InvertColorsEnabled`, `ReduceMotionEnabled` (with
 //! its change notification, #473) and `VoiceOverTouchEnabled` (with its own, and the launchd service
-//! it is for, #4753) are verified to take effect there (docs/api.md "Accessibility"),
+//! it is for, #4753, and `AutomationTrueTouch`, #673) are verified to take effect there (docs/api.md "Accessibility"),
 //! so the other iOS fields answer unavailable with a reason.
 
 use serde::{Serialize, Serializer};
@@ -36,6 +36,10 @@ pub const IOS_REDUCE_MOTION_CHANGED: &str = "com.apple.accessibility.reduce.moti
 pub const IOS_VOICEOVER_CHANGED: &str = "com.apple.accessibility.VoiceOverStatusDidChange";
 /// VoiceOver itself: the device's launchd service. It is on while this runs.
 const IOS_VOICEOVER: &str = "com.apple.VoiceOverTouch";
+/// The preference that has VoiceOver take a touch screen's touches (HID page 13, usage 4), which a
+/// simulator's are. VoiceOver reads it as it starts: without it, iOS 26.5's leaves every touch to the
+/// app, and its gestures do nothing (#673). iOS 27.2's takes them either way.
+const IOS_READER_TOUCHES: &str = "AutomationTrueTouch";
 /// How often, and how many times, VoiceOver is asked after a change whether it has started or
 /// ended: AutoMobile's 10 s.
 const VOICEOVER_POLL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -477,10 +481,15 @@ fn ios_key(field: Field) -> Option<&'static str> {
 
 /// The commands that put an iOS boolean field at `on`: the preference, then the notification
 /// that makes running processes reread it, when the field has one. VoiceOver ends on its own (the
-/// signal is for one that doesn't, and does nothing when there is none), but doesn't start on its own.
+/// signal is for one that doesn't, and does nothing when there is none), but doesn't start on its own,
+/// and [`IOS_READER_TOUCHES`] is written before it starts.
 fn ios_set(field: Field, on: bool) -> Vec<Argv> {
     let Some(key) = ios_key(field) else { return Vec::new() };
-    let mut cmds = vec![ios_defaults("write", key, Some(if on { "true" } else { "false" }))];
+    let write = |key| ios_defaults("write", key, Some(if on { "true" } else { "false" }));
+    let mut cmds = vec![write(key)];
+    if field == Field::VoiceOver {
+        cmds.insert(0, write(IOS_READER_TOUCHES));
+    }
     if field == Field::ReduceMotion {
         cmds.push(words(&["notifyutil", "-p", IOS_REDUCE_MOTION_CHANGED]));
     }
@@ -516,6 +525,29 @@ fn read_field(sh: &mut impl Exec, platform: Platform, field: Field) -> Result<Va
         Platform::Android => android_read(sh, field),
         Platform::Ios => ios_read(sh, field),
     }
+}
+
+/// Whether VoiceOver takes a simulator's touches on `runtime_id` however it was started: seen on iOS
+/// 27.2, and not on 26.5; what lies between wasn't tried.
+pub fn voiceover_always_takes_touches(runtime_id: &str) -> bool {
+    let version = runtime_id.rsplit_once("iOS-").map_or("", |(_, v)| v);
+    let mut parts = version.split('-').map(|n| n.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (27, 2)
+}
+
+/// Whether a VoiceOver that runs was started to take touches (`IOS_READER_TOUCHES`).
+pub fn voiceover_takes_touches(sh: &mut impl Exec) -> Result<bool, String> {
+    Ok(sh.read(&ios_defaults("read", IOS_READER_TOUCHES, None))?.trim() == "1")
+}
+
+/// Whether the platform's screen reader (TalkBack, VoiceOver) runs now (#673): the process, not a
+/// setting it may not have acted on.
+pub fn reader_runs(sh: &mut impl Exec, platform: Platform) -> Result<bool, String> {
+    let field = match platform {
+        Platform::Android => Field::TalkBack,
+        Platform::Ios => Field::VoiceOver,
+    };
+    Ok(read_field(sh, platform, field)? == json!(true))
 }
 
 /// `field` as it reads once it is `wanted`, or as it still reads when it doesn't get there: only a
@@ -588,6 +620,20 @@ pub fn apply(sh: &mut impl Exec, platform: Platform, api: u32, req: &Request) ->
     let mut ran = Vec::new();
     let mut prompt = None;
     for (field, want) in &req.changes {
+        // One started some other way may leave touches to the app, and only a new one reads the
+        // preference: it ends first.
+        if (platform, *field, *want) == (Platform::Ios, Field::VoiceOver, Want::Flag(true))
+            && read_field(sh, platform, *field)? == json!(true)
+            && !voiceover_takes_touches(sh)?
+        {
+            for cmd in ios_set(*field, false) {
+                sh.run(&cmd)?;
+                ran.push(cmd.join(" "));
+            }
+            if settled(sh, platform, *field, &json!(false))? != json!(false) {
+                return Err("voiceover runs without taking touches, and didn't end to be started again".into());
+            }
+        }
         let cmds = match (field, want) {
             // Already as asked: nothing is written, as in AutoMobile.
             (Field::TalkBack, Want::Flag(true)) if read_field(sh, platform, *field)? == json!(true) => Vec::new(),
@@ -906,6 +952,7 @@ mod tests {
         assert_eq!(
             g.log,
             [
+                "defaults write com.apple.Accessibility AutomationTrueTouch -bool true",
                 "defaults write com.apple.Accessibility VoiceOverTouchEnabled -bool true",
                 "notifyutil -p com.apple.accessibility.VoiceOverStatusDidChange",
                 "launchctl kickstart system/com.apple.VoiceOverTouch",
@@ -923,6 +970,50 @@ mod tests {
         assert_eq!(e, "voiceover reads false after setting true");
         let e = apply(&mut g, Platform::Android, 36, &req(json!({"voiceover": true}))).expect_err("android");
         assert!(e.contains("`talkback`"), "{e}");
+    }
+
+    #[test]
+    fn a_voiceover_that_leaves_touches_to_the_app_is_restarted_to_take_them() {
+        let mut g = Fake::default();
+        g.store.insert("vot".into(), "true".into());
+        assert_eq!(voiceover_takes_touches(&mut g), Ok(false));
+        g.lag = 2;
+        let on = apply(&mut g, Platform::Ios, 0, &req(json!({"voiceover": true}))).expect("on");
+        assert_eq!(value(&on, "voiceover"), true);
+        assert_eq!(voiceover_takes_touches(&mut g), Ok(true));
+        let service = |l: &&String| l.starts_with("launchctl");
+        let ran: Vec<&String> = g.log.iter().filter(service).collect();
+        assert_eq!(ran, ["launchctl kill SIGTERM system/com.apple.VoiceOverTouch", "launchctl kickstart system/com.apple.VoiceOverTouch"]);
+        let mut stuck = Fake { inert: true, ..Fake::default() };
+        stuck.store.insert("vot".into(), "true".into());
+        let e = apply(&mut stuck, Platform::Ios, 0, &req(json!({"voiceover": true}))).expect_err("still the old one");
+        assert!(e.contains("didn't end"), "{e}");
+        // One that takes them already isn't stopped.
+        g.log.clear();
+        apply(&mut g, Platform::Ios, 0, &req(json!({"voiceover": true}))).expect("still on");
+        assert!(!g.log.iter().any(|l| l.contains("SIGTERM")), "{:?}", g.log);
+        // Off, the preference goes with it.
+        apply(&mut g, Platform::Ios, 0, &req(json!({"voiceover": false}))).expect("off");
+        assert_eq!(voiceover_takes_touches(&mut g), Ok(false));
+        let runtime = |v: &str| voiceover_always_takes_touches(&format!("com.apple.CoreSimulator.SimRuntime.iOS-{v}"));
+        assert_eq!(["26-5", "27-0", "27-2", "28-0"].map(runtime), [false, false, true, true]);
+        assert!(!voiceover_always_takes_touches("com.apple.CoreSimulator.SimRuntime.tvOS-27-2"));
+    }
+
+    #[test]
+    fn a_reader_runs_when_its_service_does_not_when_its_setting_says_so() {
+        let mut g = Fake::default();
+        assert_eq!(reader_runs(&mut g, Platform::Android), Ok(false));
+        g.store.insert(format!("secure/{SERVICES_KEY}"), format!("{TALKBACK}/{TALKBACK}{TALKBACK_CLASS}"));
+        assert_eq!(reader_runs(&mut g, Platform::Android), Ok(true));
+        g.store.insert("crashes".into(), String::new());
+        assert_eq!(reader_runs(&mut g, Platform::Android), Ok(false), "the setting is there, the service isn't");
+        // The preference alone isn't VoiceOver on either.
+        g.store.insert("VoiceOverTouchEnabled".into(), "1".into());
+        assert_eq!(reader_runs(&mut g, Platform::Ios), Ok(false));
+        g.store.insert("vot".into(), "true".into());
+        assert_eq!(reader_runs(&mut g, Platform::Ios), Ok(true));
+        assert!(g.log.is_empty(), "nothing is changed: {:?}", g.log);
     }
 
     #[test]
