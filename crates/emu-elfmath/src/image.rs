@@ -65,23 +65,21 @@ fn segment_ok(s: &Segment, file_len: u64) -> bool {
 }
 
 /// Whether `b` may follow `a`: it starts at or after `a`'s end, and on a later page than `a`'s last
-/// unless both are of one kind. Both must be `segment_ok`.
+/// unless both are written or neither is. Both must be `segment_ok`.
 fn follows(a: &Segment, b: &Segment) -> bool {
     let end = a.vaddr + a.memsz;
-    if same_kind(a.kind, b.kind) { end <= b.vaddr } else { page_up(end) <= page_down(b.vaddr) }
+    if may_share(a.kind, b.kind) { end <= b.vaddr } else { page_up(end) <= page_down(b.vaddr) }
 }
 
-fn same_kind(a: SegmentKind, b: SegmentKind) -> bool {
-    match a {
-        SegmentKind::Constant => matches!(b, SegmentKind::Constant),
-        SegmentKind::Variable => matches!(b, SegmentKind::Variable),
-        SegmentKind::Code => matches!(b, SegmentKind::Code),
-    }
+/// Whether a page may hold bytes of both kinds: nothing that is written lies beside anything else.
+fn may_share(a: SegmentKind, b: SegmentKind) -> bool {
+    if matches!(a, SegmentKind::Variable) { matches!(b, SegmentKind::Variable) } else { !matches!(b, SegmentKind::Variable) }
 }
 
 /// The image's size in bytes, whole pages, for a library with these PT_LOADs in a file of
 /// `file_len` bytes. `None` when there are none, when one can't be mapped, when they aren't in
-/// order (the ELF format asks for that) or overlap, and when two of different kinds share a page.
+/// order (the ELF format asks for that) or overlap, and when one that is written shares a page with one
+/// that isn't: a library built for smaller pages, unless its caller moved it to where none do.
 pub fn plan(segments: &[Segment], file_len: u64) -> Option<u64> {
     let mut i = 0;
     let mut span = 0;

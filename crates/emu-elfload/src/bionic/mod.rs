@@ -101,19 +101,7 @@ macro_rules! same_but_errno {
 }
 pub(crate) use same_but_errno;
 
-/// A function with variable arguments: `$with` gets them all.
-macro_rules! variadic {
-    ($($name:ident, $with:ident;)*) => { $(
-        #[unsafe(naked)]
-        pub extern "C" fn $name() {
-            std::arch::naked_asm!(
-                "adrp x16, {with}@PAGE", "add x16, x16, {with}@PAGEOFF", "b {all}",
-                with = sym $with, all = sym $crate::calls::variable,
-            )
-        }
-    )* };
-}
-pub(crate) use variadic;
+pub(crate) use crate::arch::variadic;
 
 /// The host's function for a name of Android's C library, or the place of its variable.
 #[rustfmt::skip]

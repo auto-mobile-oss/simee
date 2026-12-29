@@ -992,7 +992,7 @@ class Methods:
         return self.call("type", {k: v for k, v in params.items() if v is not None})
 
     def key(self, *, device: str, android_keycode: Optional[Any] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, hold_ms: Optional[int] = None, long_press: Optional[bool] = None, modifiers: Optional[List[Any]] = None, platform: Optional[Literal["ios", "android"]] = None, repair: Optional[bool] = None, set: Optional[str] = None, system_alerts: Optional[Literal["off", "report", "allow", "deny", "allow_once"]] = None, usage: Optional[int] = None, **extra: Any) -> Optional[_r.KeyResult]:
-        """Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input` Platforms: Android, iOS."""
+        """Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP), under simee's emu; stock is `adb shell input` Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "android_keycode": android_keycode, "backend": backend, "hold_ms": hold_ms, "long_press": long_press, "modifiers": modifiers, "platform": platform, "repair": repair, "set": set, "system_alerts": system_alerts, "usage": usage}
         params.update(extra)
         return self.call("key", {k: v for k, v in params.items() if v is not None})

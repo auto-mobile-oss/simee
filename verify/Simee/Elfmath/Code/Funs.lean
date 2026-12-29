@@ -756,32 +756,34 @@ def image.segment_ok
     else ok false
   else ok false
 
-/-- [simee_emu_elfmath::image::same_kind]:
-    Source: 'crates/emu-elfmath/src/image.rs', lines 74:0-80:1 -/
-def image.same_kind
+/-- [simee_emu_elfmath::image::may_share]:
+    Source: 'crates/emu-elfmath/src/image.rs', lines 75:0-77:1 -/
+def image.may_share
   (a : image.SegmentKind) (b : image.SegmentKind) : Result Bool := do
-  match a with
-  | image.SegmentKind.Constant =>
-    match b with
-    | image.SegmentKind.Constant => ok true
-    | image.SegmentKind.Variable => ok false
+  let b1 ←
+    match a with
+    | image.SegmentKind.Constant => ok false
+    | image.SegmentKind.Variable => ok true
     | image.SegmentKind.Code => ok false
-  | image.SegmentKind.Variable =>
+  if b1
+  then
     match b with
     | image.SegmentKind.Constant => ok false
     | image.SegmentKind.Variable => ok true
     | image.SegmentKind.Code => ok false
-  | image.SegmentKind.Code =>
-    match b with
-    | image.SegmentKind.Constant => ok false
-    | image.SegmentKind.Variable => ok false
-    | image.SegmentKind.Code => ok true
+  else
+    let b2 ←
+      match b with
+      | image.SegmentKind.Constant => ok false
+      | image.SegmentKind.Variable => ok true
+      | image.SegmentKind.Code => ok false
+    ok (¬ b2)
 
 /-- [simee_emu_elfmath::image::follows]:
     Source: 'crates/emu-elfmath/src/image.rs', lines 69:0-72:1 -/
 def image.follows (a : image.Segment) (b : image.Segment) : Result Bool := do
   let «end» ← a.vaddr + a.memsz
-  let b1 ← image.same_kind a.kind b.kind
+  let b1 ← image.may_share a.kind b.kind
   if b1
   then ok («end» <= b.vaddr)
   else
@@ -790,7 +792,7 @@ def image.follows (a : image.Segment) (b : image.Segment) : Result Bool := do
     ok (i <= i1)
 
 /-- [simee_emu_elfmath::image::plan]: loop body 0:
-    Source: 'crates/emu-elfmath/src/image.rs', lines 88:4-100:1
+    Source: 'crates/emu-elfmath/src/image.rs', lines 86:4-98:1
     Visibility: public -/
 @[rust_loop_body]
 def image.plan_loop.body
@@ -828,7 +830,7 @@ def image.plan_loop.body
        else ok (done (some span))
 
 /-- [simee_emu_elfmath::image::plan]: loop 0:
-    Source: 'crates/emu-elfmath/src/image.rs', lines 88:4-100:1
+    Source: 'crates/emu-elfmath/src/image.rs', lines 86:4-98:1
     Visibility: public -/
 @[rust_loop]
 def image.plan_loop
@@ -841,7 +843,7 @@ def image.plan_loop
     (i, span)
 
 /-- [simee_emu_elfmath::image::plan]:
-    Source: 'crates/emu-elfmath/src/image.rs', lines 85:0-100:1
+    Source: 'crates/emu-elfmath/src/image.rs', lines 83:0-98:1
     Visibility: public -/
 @[reducible]
 def image.plan
@@ -851,7 +853,7 @@ def image.plan
   image.plan_loop segments file_len 0#usize 0#u64
 
 /-- [simee_emu_elfmath::image::holder]: loop body 0:
-    Source: 'crates/emu-elfmath/src/image.rs', lines 106:4-115:1 -/
+    Source: 'crates/emu-elfmath/src/image.rs', lines 104:4-113:1 -/
 @[rust_loop_body]
 def image.holder_loop.body
   (segments : Slice image.Segment) («at» : Std.U64) (len : Std.U64)
@@ -878,7 +880,7 @@ def image.holder_loop.body
   else ok (done none)
 
 /-- [simee_emu_elfmath::image::holder]: loop 0:
-    Source: 'crates/emu-elfmath/src/image.rs', lines 106:4-115:1 -/
+    Source: 'crates/emu-elfmath/src/image.rs', lines 104:4-113:1 -/
 @[rust_loop]
 def image.holder_loop
   (segments : Slice image.Segment) («at» : Std.U64) (len : Std.U64)
@@ -890,7 +892,7 @@ def image.holder_loop
     i
 
 /-- [simee_emu_elfmath::image::holder]:
-    Source: 'crates/emu-elfmath/src/image.rs', lines 104:0-115:1 -/
+    Source: 'crates/emu-elfmath/src/image.rs', lines 102:0-113:1 -/
 @[reducible]
 def image.holder
   (segments : Slice image.Segment) («at» : Std.U64) (len : Std.U64)
@@ -900,7 +902,7 @@ def image.holder
   image.holder_loop segments «at» len in_file 0#usize
 
 /-- [simee_emu_elfmath::image::kind_at]:
-    Source: 'crates/emu-elfmath/src/image.rs', lines 118:0-123:1
+    Source: 'crates/emu-elfmath/src/image.rs', lines 116:0-121:1
     Visibility: public -/
 def image.kind_at
   (segments : Slice image.Segment) («at» : Std.U64) (len : Std.U64) :
@@ -913,7 +915,7 @@ def image.kind_at
               ok (some s.kind)
 
 /-- [simee_emu_elfmath::image::code]:
-    Source: 'crates/emu-elfmath/src/image.rs', lines 127:0-135:1
+    Source: 'crates/emu-elfmath/src/image.rs', lines 125:0-133:1
     Visibility: public -/
 def image.code
   (segments : Slice image.Segment) («at» : Std.U64) : Result Bool := do
@@ -2241,7 +2243,7 @@ def layout.Layout.fill
   else ok none
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::pages]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 129:4-137:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 130:4-138:5
     Visibility: public -/
 def layout.Layout.pages
   (self : layout.Layout) (i : Std.Usize) : Result (Option layout.Pages) := do
@@ -2257,7 +2259,7 @@ def layout.Layout.pages
   else ok none
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::sealed]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 141:4-157:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 142:4-158:5
     Visibility: public -/
 def layout.Layout.sealed
   (self : layout.Layout) («at» : Std.U64) (len : Std.U64) :
@@ -2294,7 +2296,7 @@ def layout.Layout.sealed
         else ok none
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::part]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 161:4-169:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 162:4-170:5
     Visibility: public -/
 def layout.Layout.part
   (self : layout.Layout) («at» : Std.U64) (len : Std.U64) (align : Std.U64) :
@@ -2317,7 +2319,7 @@ def layout.Layout.part
         ok (some { offset := i3, len })
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::rest]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 173:4-184:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 174:4-185:5
     Visibility: public -/
 def layout.Layout.rest
   (self : layout.Layout) («at» : Std.U64) (align : Std.U64) :
@@ -2341,7 +2343,7 @@ def layout.Layout.rest
         ok (some { offset := i3, len := i4 })
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::slot]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 187:4-201:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 188:4-202:5
     Visibility: public -/
 def layout.Layout.slot
   (self : layout.Layout) («at» : Std.U64) : Result (Option layout.Slot) := do
@@ -2364,7 +2366,7 @@ def layout.Layout.slot
       else ok none
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::array]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 204:4-212:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 205:4-213:5
     Visibility: public -/
 def layout.Layout.array
   (self : layout.Layout) («at» : Std.U64) (size : Std.U64) :
@@ -2381,7 +2383,7 @@ def layout.Layout.array
                 ok (some { «at», count := i1 })
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::function]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 215:4-217:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 216:4-218:5
     Visibility: public -/
 def layout.Layout.function
   (self : layout.Layout) («at» : Std.U64) :
@@ -2393,7 +2395,7 @@ def layout.Layout.function
   else ok none
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::mapped]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 220:4-222:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 221:4-223:5
     Visibility: public -/
 def layout.Layout.mapped
   (self : layout.Layout) (base : Std.U64) (value : Std.U64) :
@@ -2405,7 +2407,7 @@ def layout.Layout.mapped
        layout.Layout.function self i
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::words]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 225:4-241:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 226:4-242:5
     Visibility: public -/
 def layout.Layout.words
   (self : layout.Layout) («at» : Std.U64) (len : Std.U64) :
@@ -2436,10 +2438,10 @@ def layout.Layout.words
       else ok none
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::room]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 244:4-253:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 245:4-258:5
     Visibility: public -/
 def layout.Layout.room
-  (self : layout.Layout) (count : Std.U64) (each : Std.U64) :
+  (self : layout.Layout) (first : Std.U64) (count : Std.U64) (each : Std.U64) :
   Result (Option layout.Room)
   := do
   if count = 0#u64
@@ -2452,18 +2454,22 @@ def layout.Layout.room
       if each > image.PAGE
       then ok none
       else
-        if self.span > i
+        if first > self.span
         then ok none
         else
-          let i1 ← count * each
-          let len ← image.page_up i1
-          let i2 ← i - self.span
-          if len > i2
+          let behind ← self.span - first
+          if behind > i
           then ok none
-          else ok (some { «at» := self.span, len })
+          else
+            let i1 ← count * each
+            let len ← image.page_up i1
+            let i2 ← i - behind
+            if len > i2
+            then ok none
+            else ok (some { «at» := self.span, len })
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Layout<'a>}::template]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 256:4-266:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 261:4-271:5
     Visibility: public -/
 def layout.Layout.template
   (self : layout.Layout) («at» : Std.U64) (filesz : Std.U64)
@@ -2490,62 +2496,62 @@ def layout.Layout.template
           ok (some { «at», part, size := memsz, align := align1 })
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Part}::offset]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 270:4-272:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 275:4-277:5
     Visibility: public -/
 def layout.Part.impl.offset (self : layout.Part) : Result Std.U64 := do
   ok self.offset
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Part}::size]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 273:4-275:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 278:4-280:5
     Visibility: public -/
 def layout.Part.size (self : layout.Part) : Result Std.U64 := do
   ok self.len
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Fill}::part]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 279:4-281:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 284:4-286:5
     Visibility: public -/
 def layout.Fill.impl.part (self : layout.Fill) : Result layout.Part := do
   ok self.part
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Fill}::to]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 282:4-284:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 287:4-289:5
     Visibility: public -/
 def layout.Fill.impl.to (self : layout.Fill) : Result Std.U64 := do
   ok self.to
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Pages}::start]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 288:4-290:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 293:4-295:5
     Visibility: public -/
 def layout.Pages.impl.start (self : layout.Pages) : Result Std.U64 := do
   ok self.start
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Pages}::size]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 291:4-293:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 296:4-298:5
     Visibility: public -/
 def layout.Pages.size (self : layout.Pages) : Result Std.U64 := do
   ok self.len
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Pages}::kind]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 294:4-296:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 299:4-301:5
     Visibility: public -/
 def layout.Pages.impl.kind
   (self : layout.Pages) : Result image.SegmentKind := do
   ok self.kind
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Slot}::at]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 300:4-302:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 305:4-307:5
     Visibility: public -/
 def layout.Slot.impl.at (self : layout.Slot) : Result Std.U64 := do
   ok self.at
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Array}::count]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 306:4-308:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 311:4-313:5
     Visibility: public -/
 def layout.Array.impl.count (self : layout.Array) : Result Std.U64 := do
   ok self.count
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Array}::item]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 310:4-312:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 315:4-317:5
     Visibility: public -/
 def layout.Array.item
   (self : layout.Array) (n : Std.U64) : Result (Option layout.Item) := do
@@ -2556,31 +2562,31 @@ def layout.Array.item
   else ok none
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Item}::at]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 316:4-318:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 321:4-323:5
     Visibility: public -/
 def layout.Item.impl.at (self : layout.Item) : Result Std.U64 := do
   ok self.at
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Function}::at]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 322:4-324:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 327:4-329:5
     Visibility: public -/
 def layout.Function.impl.at (self : layout.Function) : Result Std.U64 := do
   ok self.at
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Words}::part]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 328:4-330:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 333:4-335:5
     Visibility: public -/
 def layout.Words.impl.part (self : layout.Words) : Result layout.Part := do
   ok self.part
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Words}::count]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 331:4-333:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 336:4-338:5
     Visibility: public -/
 def layout.Words.impl.count (self : layout.Words) : Result Std.U64 := do
   ok self.count
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Words}::site]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 335:4-337:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 340:4-342:5
     Visibility: public -/
 def layout.Words.site
   (self : layout.Words) (n : Std.U64) : Result (Option layout.Site) := do
@@ -2591,44 +2597,44 @@ def layout.Words.site
   else ok none
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Site}::at]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 341:4-343:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 346:4-348:5
     Visibility: public -/
 def layout.Site.impl.at (self : layout.Site) : Result Std.U64 := do
   ok self.at
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Room}::at]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 347:4-349:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 352:4-354:5
     Visibility: public -/
 def layout.Room.impl.at (self : layout.Room) : Result Std.U64 := do
   ok self.at
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Room}::size]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 350:4-352:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 355:4-357:5
     Visibility: public -/
 def layout.Room.size (self : layout.Room) : Result Std.U64 := do
   ok self.len
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Template}::at]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 357:4-359:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 362:4-364:5
     Visibility: public -/
 def layout.Template.impl.at (self : layout.Template) : Result Std.U64 := do
   ok self.at
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Template}::part]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 360:4-362:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 365:4-367:5
     Visibility: public -/
 def layout.Template.impl.part
   (self : layout.Template) : Result layout.Part := do
   ok self.part
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Template}::size]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 363:4-365:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 368:4-370:5
     Visibility: public -/
 def layout.Template.impl.size (self : layout.Template) : Result Std.U64 := do
   ok self.size
 
 /-- [simee_emu_elfmath::layout::{simee_emu_elfmath::layout::Template}::align]:
-    Source: 'crates/emu-elfmath/src/layout.rs', lines 366:4-368:5
+    Source: 'crates/emu-elfmath/src/layout.rs', lines 371:4-373:5
     Visibility: public -/
 def layout.Template.impl.align (self : layout.Template) : Result Std.U64 := do
   ok self.align

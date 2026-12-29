@@ -108,6 +108,19 @@ impl Made {
         self.tag(27, 8 * functions.len() as u64);
     }
 
+    /// Has everything `by` bytes further along in memory, as code is behind a large library's constants.
+    pub fn behind(&mut self, by: u64) {
+        let mut add = |at: u64| self.put(at, u64::from_le_bytes(*self.bytes[at as usize..].first_chunk().unwrap()) + by);
+        for n in 0..3 {
+            add(64 + 56 * n + 16);
+        }
+        // DT_HASH, DT_STRTAB and DT_SYMTAB, the tags `new` begins with, and JNI_OnLoad.
+        for n in [0, 1, 3] {
+            add(DYNAMIC + 16 * n + 8);
+        }
+        add(SYMBOLS + 2 * 24 + 8);
+    }
+
     /// The library of host_app's fixture app: `simee.fixture.broadcasts.Own._answer()` is 42, and nothing is missing.
     pub fn fixture() -> Made {
         const NAME: &[u8] = b"Java_simee_fixture_broadcasts_Own__1answer\0";
