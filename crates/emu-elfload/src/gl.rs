@@ -20,6 +20,7 @@ static FOLDER: OnceLock<CString> = OnceLock::new();
 
 /// `Natives.openGl`.
 #[cfg_attr(in_process, unsafe(no_mangle))]
+#[cfg_attr(not(in_process), allow(dead_code))]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_simee_host_Natives_openGl(e: Env, _class: Object, folder: Object) {
     if let Some(folder) = e.text(folder) {
@@ -366,10 +367,14 @@ fn destroy_own(display: P, own: P) -> u32 {
     unsafe { (host!(c"eglDestroySurface": fn(P, P) -> u32) as OnSurface)(display, own) }
 }
 unsafe extern "C" fn destroy_surface(display: P, s: P) -> u32 {
-    if ours(s).is_none() {
+    // Found and taken out in one go: two threads may destroy the same.
+    let taken = {
+        let mut all = all();
+        all.iter().position(|&a| a == s as usize).map(|n| all.swap_remove(n))
+    };
+    if taken.is_none() {
         return destroy_own(display, s);
     }
-    all().retain(|&a| a != s as usize);
     // SAFETY: `create_window` made it, and it just left the list. The window was held for it.
     let last = unsafe { Box::from_raw(s.cast::<Surface>()) };
     let done = destroy_own(display, drawn(&last).own);
@@ -485,10 +490,10 @@ extern "C" fn swap(display: P, s: P) -> u32 {
     fit(s, &mut d);
     if INTERVAL.load(Ordering::Relaxed) != 0 {
         let now = Instant::now();
-        if let Some(left) = d.next.checked_duration_since(now) {
-            std::thread::sleep(left);
-        }
+        let left = d.next.checked_duration_since(now);
         d.next = d.next.max(now) + FRAME;
+        drop(d);
+        std::thread::sleep(left.unwrap_or_default());
     }
     1
 }
