@@ -210,6 +210,8 @@ pub struct Request<'a> {
     /// The activity's class, or the launcher's.
     pub activity: Option<&'a str>,
     pub steps: &'a [Step],
+    /// Permissions the app starts with. One its manifest doesn't ask for ends the run.
+    pub grant: &'a [String],
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
@@ -294,6 +296,9 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     for (name, signers) in [("signers.txt", mapped::signers(req.apk)?), ("platform-signers.txt", mapped::signers_in(req.host.resources)?)] {
         let lines: Vec<String> = signers.iter().map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
         put(name, lines.join("\n").as_bytes())?;
+    }
+    if !req.grant.is_empty() {
+        put("grants.txt", req.grant.join("\n").as_bytes())?;
     }
     let text = |p: &Path| p.display().to_string();
     put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;

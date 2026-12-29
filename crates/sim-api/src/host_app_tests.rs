@@ -74,6 +74,9 @@ fn a_call_is_checked_before_anything_runs() {
         (json!({"apk": "/a", "steps": ["screenshot /no/such/dir/x.png"]}), "/no/such/dir"),
         (json!({"apk": "/a", "timeout_s": 0}), "from 1 to 3600"),
         (json!({"apk": "/a", "strict": "yes"}), "strict"),
+        (json!({"apk": "/a", "grant": "android.permission.CAMERA"}), "is a list"),
+        (json!({"apk": "/a", "grant": ["CAMERA"]}), "holds permissions"),
+        (json!({"apk": "/a", "grant": ["a.b\nc.d"]}), "holds permissions"),
     ] {
         let e = Request::parse(&p).err().unwrap_or_else(|| panic!("{p} parsed"));
         assert!(e.contains(needle), "{p}: {e}");
