@@ -14,12 +14,13 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use sim_core::duo::Screen;
 use sim_core::stream::Input;
 use sim_coresim::videotoolbox::{PixelBuffer, PixelBufferPool, PixelFormat};
 use sim_coresim::{Display, FrameWatch};
 
 use crate::android_frames::{FrameReader, HeldSurface};
-use crate::seed_watch::{Gone, Probe, SeedWatcher, no_callback};
+use crate::seed_watch::{Gone, LitSeed, Probe, SeedWatcher, no_callback};
 use crate::stream::Source;
 use crate::{Error, Result};
 
@@ -55,9 +56,11 @@ impl Signal {
     }
 }
 
-/// What [`SeedWatcher`] reads off an iOS display: its callback signal and surface seed.
+/// What [`SeedWatcher`] reads off an iOS device's screen: its callback signal and surface seed.
 struct IosProbe {
     display: Display,
+    /// An iPhone Duo's inner screen, and which of the two is lit.
+    inner: Option<(Display, LitSeed)>,
     signal: Arc<Signal>,
 }
 
@@ -67,7 +70,12 @@ impl Probe for IosProbe {
     }
 
     fn seed(&mut self) -> Option<u32> {
-        self.display.surface_handle().map(|s| s.seed())
+        let seed = |d: &Display| d.surface_handle().map(|s| s.seed());
+        let outer = &self.display;
+        match &mut self.inner {
+            Some((inner, lit)) => lit.look(seed(outer), seed(inner), || (outer.lit(), inner.lit())),
+            None => seed(outer),
+        }
     }
 
     fn wait_signal(&mut self, deadline: Instant) -> Option<Instant> {
@@ -79,10 +87,11 @@ impl Probe for IosProbe {
     }
 }
 
-/// An iOS device's main display. Keep it on the thread that made the device's `Context`.
+/// An iOS device's screen: its main display or, on an iPhone Duo, whichever of its two is lit, as
+/// its framebuffer stores it. Keep it on the thread that made the device's `Context`.
 pub struct IosSource {
     watcher: SeedWatcher<IosProbe>,
-    _watch: Option<FrameWatch>,
+    _watches: Vec<FrameWatch>,
     /// The surface the current pixel buffer wraps, by address (a rotation brings a new one).
     surface: Option<(usize, sim_coresim::Surface, PixelBuffer)>,
     /// A surface has been seen; one that is gone after that means the device went away.
@@ -98,30 +107,56 @@ impl IosSource {
     /// Follows `display`'s frame callback, and its surface seed where the callback doesn't fire
     /// (or can't be registered). The surface already on screen counts as the first frame.
     pub fn new(display: Display) -> Result<IosSource> {
+        Self::builtin(display, None)
+    }
+
+    /// [`IosSource::new`] over the device's built-in screens (`Device::builtin_displays`): with an
+    /// `inner` one, the pictures come from the lit screen and follow folds (#3055). The screens
+    /// differ in size, so a swap changes the pictures' size.
+    pub fn builtin(display: Display, inner: Option<Display>) -> Result<IosSource> {
         let signal = Arc::new(Signal::default());
-        let s = signal.clone();
-        let watch = if no_callback() {
+        let watch_all = || {
+            std::iter::once(&display)
+                .chain(&inner)
+                .map(|d| {
+                    let s = signal.clone();
+                    d.watch_frames(move || s.post(Instant::now()))
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()
+        };
+        let watches = if no_callback() {
             sim_core::serve_log::info(
                 "sim_encode",
                 "simee: SIMEE_ENCODE_NO_CALLBACK is set; no frame callback, following the surface seed",
             );
-            None
+            Vec::new()
         } else {
-            match display.watch_frames(move || s.post(Instant::now())) {
-                Ok(w) => Some(w),
+            match watch_all() {
+                Ok(w) => w,
                 Err(e) => {
                     sim_core::serve_log::info("sim_encode", &format!("simee: no frame callback ({e}); following the surface seed"));
-                    None
+                    Vec::new()
                 }
             }
         };
-        let seen_surface = display.surface().is_some();
-        let watcher = SeedWatcher::new(IosProbe { display, signal }, watch.is_some(), seen_surface);
-        Ok(IosSource { watcher, _watch: watch, surface: None, seen_surface })
+        let seen_surface = display.surface().is_some() || inner.as_ref().is_some_and(|d| d.surface().is_some());
+        let inner = inner.map(|d| (d, LitSeed::default()));
+        let watcher = SeedWatcher::new(IosProbe { display, inner, signal }, !watches.is_empty(), seen_surface);
+        Ok(IosSource { watcher, _watches: watches, surface: None, seen_surface })
     }
 
     fn display(&self) -> &Display {
-        &self.watcher.probe().display
+        let probe = self.watcher.probe();
+        match &probe.inner {
+            Some((inner, lit)) if lit.shown() == Screen::Inner => inner,
+            _ => &probe.display,
+        }
+    }
+
+    /// Whether any of the device's screens has a surface.
+    fn has_surface(&self) -> bool {
+        let probe = self.watcher.probe();
+        std::iter::once(&probe.display).chain(probe.inner.as_ref().map(|(d, _)| d)).any(|d| d.surface_handle().is_some())
     }
 }
 
@@ -134,7 +169,7 @@ impl Source for IosSource {
 
     fn picture(&mut self) -> Result<Option<&PixelBuffer>> {
         let Some(surface) = self.display().surface_handle() else {
-            return if device_gone(self.seen_surface, false) {
+            return if device_gone(self.seen_surface, self.has_surface()) {
                 Err(Error::Source("the display has no surface any more (the device went away)".into()))
             } else {
                 Ok(None)

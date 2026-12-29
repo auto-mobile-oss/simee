@@ -257,8 +257,9 @@ impl Media for HostMedia {
             Platform::Ios => {
                 // The context, the display and the source stay on this thread.
                 let context = sim_coresim::Context::open(target.set.as_deref()).map_err(|e| e.to_string())?;
-                let display = context.device(&target.udid).and_then(|d| d.display()).map_err(|e| e.to_string())?;
-                let mut source = sim_encode::IosSource::new(display).map_err(text)?;
+                // An iPhone Duo has two screens; the source follows the lit one.
+                let (display, inner) = context.device(&target.udid).and_then(|d| d.builtin_displays()).map_err(|e| e.to_string())?;
+                let mut source = sim_encode::IosSource::builtin(display, inner).map_err(text)?;
                 sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text)
             }
             Platform::Android => {
