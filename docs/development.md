@@ -1923,6 +1923,10 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
+- `checks` and `script-tests` (a trial since 2026-12-29, for about 20 runs: mek runs most of them beside `ci.yml`'s jobs, and `MEK_JOBS` names
+  neither): `together` runs the `checks-*` reports on one machine, `shellTest` the script tests from the same two lists as `script-tests.sh`.
+  `ci-scope.py check`, `check-rustdoc-fresh.py`, `check-package-files.py`, `check-feature-unification.py` and the translator's planted mistakes run on
+  GitHub only. `test-dex-names.sh` needs a JDK, so it left the list and is a step of its own in `ci.yml`'s `script-tests`.
 - `ondevice-android` (a trial since 2026-12-27: mek runs it beside `ci.yml`'s job, and `MEK_JOBS` doesn't name it): mek's `bazel` job carries `report: "ondevice-android"`
   (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check

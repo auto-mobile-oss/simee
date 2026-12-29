@@ -175,4 +175,29 @@ await Promise.all([
       "//ondevice/android/control-proxy:tests",
     ],
   }),
+  // Most of ci.yml's `checks` and its `script-tests`, a trial since 2026-12-29 for about 20 runs: nothing waits for these
+  // checks, and MEK_JOBS names neither job. `together` runs its checks one by one on one machine. What only ci.yml's `checks` runs:
+  // ci-scope.py check, check-rustdoc-fresh.py, check-package-files.py, check-feature-unification.py and the translator's
+  // planted mistakes. `repoRules` above covers check-map.py, check-porting-map.py and check-fixture-provenance.py.
+  together({
+    checks: [
+      { function: "textLint", report: "checks-text", tools: ["typos"] },
+      { function: "shellLint", report: "checks-shell", tools: ["shellcheck", "shfmt", "actionlint", "yamllint"] },
+      { function: "format", report: "checks-fmt" },
+      { function: "format", report: "checks-fmt-files", files: ["desktop/src/main.rs", "tear/src/main.rs"] },
+      { function: "check", report: "checks-lock-desktop", locked: true, workspace: "desktop" },
+      { function: "check", report: "checks-lock-website", locked: true, workspace: "website" },
+      { function: "check", report: "checks-lock-tear", locked: true, workspace: "tear" },
+      { function: "pythonTest", report: "checks-python-tests", paths: ["clients/python/tests"] },
+      { function: "pythonLint", report: "checks-python-lint", workspace: "clients/python" },
+      { function: "goFormat", report: "checks-go-fmt", workspace: "clients/go" },
+      { function: "goTest", report: "checks-go-test", workspace: "clients/go" },
+    ],
+  }),
+  shellTest({
+    report: "script-tests",
+    paths: ["scripts/**/test-*.sh"],
+    excludeFile: "scripts/script-tests-exceptions.txt",
+    firstFile: "scripts/script-tests-slow.txt",
+  }),
 ]);
