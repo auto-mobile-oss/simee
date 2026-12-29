@@ -53,9 +53,13 @@ On 2026-12-27, between 07:40 and 08:11 UTC, simee's grotz stopped answering thre
 six or more `ondevice-android` jobs overlapped. Every job stopped in the same minutes ("18 actions, 0 running"), and
 took 24 to 42 minutes instead of 2 to 15. The machine was idle: no CPU, disk or network traffic, and about 160 calls
 open. It answered again when Bazel gave up on those calls, after the 10 minutes `.bazelrc` allowed. More or bigger
-machines don't help with that. `--config=cache` now allows a cache call 60 s, Bazel's default, so the same stop should cost
-about a minute; that holds for `--config=rbe` too, since the limit doesn't count the time an action runs. Bazel fails a build whose first call, for
-the server's capabilities, is never answered.
+machines don't help with that. The known cause was fixed in grotz on 2026-12-28 (16:28 UTC).
+
+Because of those stops `--config=cache` then allowed a cache call only 60 s, Bazel's default. That cut off downloads of large files on
+slow lines: 16 reads on 2026-12-28, the slowest at 0.66 MB/s, where the largest files seen (about 360 MB) need about 9
+minutes. It allows 10 minutes again. The trade-off: if grotz ever stops answering again, that can hold a build for up to 10
+minutes. If you see it, note the time in UTC; it's a bug in grotz. The limit holds for `--config=rbe` too, and doesn't count
+the time an action runs. Bazel fails a build whose first call, for the server's capabilities, is never answered.
 
 ### Rust tests from a Mac
 
