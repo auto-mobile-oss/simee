@@ -6821,6 +6821,25 @@ type ScreenLockResult struct {
 	Lock string `json:"lock"`
 }
 
+// ScreenReaderNavResult is part of a result.
+type ScreenReaderNavResult struct {
+	Action     string         `json:"action"`
+	Changed    *bool          `json:"changed,omitzero"`
+	Count      float64        `json:"count"`
+	FocusError *string        `json:"focus_error,omitzero"`
+	Focused    map[string]any `json:"focused"`
+	Gesture    *string        `json:"gesture"`
+	Moved      *bool          `json:"moved"`
+	Moves      float64        `json:"moves"`
+	Note       *string        `json:"note,omitzero"`
+	// One of "talkback", "voiceover".
+	Reader string  `json:"reader"`
+	Sent   float64 `json:"sent"`
+	// One of "gesture", "action".
+	Via     string           `json:"via"`
+	Visited []map[string]any `json:"visited,omitzero"`
+}
+
 // ScreenResult is part of a result.
 type ScreenResult struct {
 	Height float64 `json:"height"`
