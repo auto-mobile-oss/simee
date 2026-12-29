@@ -49,7 +49,9 @@ unsafe fn call(number: u64, [a, b, c, d, e, more]: [u64; 6]) -> i64 {
             87 => v::timerfd_gettime(file, at.cast()),
             93 | 94 => super::exit(file),
             98 => {
-                let left = (d as *const TimeSpec).as_ref().copied();
+                // Who wakes gives no time: what is there is whatever the register held.
+                let waits = matches!(b as c_int & !(128 | 256), 0 | 9);
+                let left = if waits { (d as *const TimeSpec).as_ref().copied() } else { None };
                 return p::futex(&*(a as *const AtomicU32), b as c_int, c as u32, left, more as u32);
             }
             113 => p::clock_gettime(file, b as *mut _),

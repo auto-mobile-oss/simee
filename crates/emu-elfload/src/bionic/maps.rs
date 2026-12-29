@@ -47,6 +47,10 @@ pub unsafe extern "C" fn mmap(at: *mut c_void, size: usize, p: c_int, flags: c_i
     }
     let host = FLAGS.iter().filter(|f| flags & f.0 != 0).fold(0, |all, f| all | f.1);
     let file = if flags & 0x20 == 0 { file } else { -1 };
+    if flags & 1 != 0 && file != -1 && p & !super::process::shared_protection(file) != 0 {
+        super::set_errno(1);
+        return FAILED;
+    }
     let Some(p) = protection("mmap", p) else { return FAILED };
     let at = mapped(unsafe { sys::mmap(at, size, p, host, file, offset) });
     if at != FAILED {
