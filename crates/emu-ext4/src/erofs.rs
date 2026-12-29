@@ -314,6 +314,27 @@ impl<'a> Editor<'a> {
         self.rewrite_dir(&parent, entries)
     }
 
+    /// Puts `edits` (byte in the file, bytes) into the compressed regular file `path` (absolute) where it is, taking no new block:
+    /// the clusters they are in are compressed again, smaller than `mkfs.erofs` does it (#5968). False, and nothing changed, when
+    /// one doesn't fit, or the file isn't compressed that way. Every other name of a hard-linked file sees the change.
+    pub fn edit_in_place(&mut self, path: &str, edits: &[(u64, Vec<u8>)]) -> io::Result<bool> {
+        let ino = self.lookup(path)?;
+        if ino.mode & S_IFMT != S_IFREG || ino.size > MAX_FILE {
+            return Err(bad(format!("{path} is not a regular file of a size this reads")));
+        }
+        if edits.iter().any(|(at, bytes)| at.checked_add(bytes.len() as u64).is_none_or(|end| end > ino.size)) {
+            return Err(bad(format!("{path}: an edit past its end")));
+        }
+        if !matches!(ino.layout(), zdata::LAYOUT_COMPRESSED_FULL | zdata::LAYOUT_COMPRESSED_COMPACT) {
+            return Ok(false);
+        }
+        let Some(clusters) = zdata::edited(self, &ino, edits)? else { return Ok(false) };
+        for (at, bytes) in clusters {
+            self.write_at(at, &bytes)?;
+        }
+        Ok(true)
+    }
+
     /// A new regular file holding `data` for the directory `parent`, named `dir` in errors: its inode number.
     fn new_file(&mut self, dir: &str, parent: &Inode, entries: &[Entry], data: &[u8]) -> io::Result<u64> {
         // The owner, mode and label of a regular file beside it, or the directory's own.
@@ -789,6 +810,7 @@ pub mod fixture {
     }
 }
 
+mod lz4;
 #[cfg(test)]
 mod tests;
 mod zdata;
