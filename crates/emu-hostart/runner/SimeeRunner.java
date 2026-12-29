@@ -464,6 +464,24 @@ public final class SimeeRunner {
     } finally {
       target.invoke(runtime, 0); // none again
     }
+    listFonts(tf, faces);
+  }
+
+  /**
+   * Fills what SystemFonts.getAvailableFonts() lists, as Typeface does for an app that gets its fonts from
+   * system_server. Without it the list is empty.
+   */
+  private static void listFonts(Class<?> tf, Map<String, ?> faces) throws Exception {
+    try {
+      Method add = tf.getDeclaredMethod("nativeAddFontCollections", long.class);
+      add.setAccessible(true);
+      Field handle = tf.getField("native_instance");
+      for (Object face : faces.values()) add.invoke(null, handle.getLong(face));
+    } catch (NoSuchMethodException e) {
+      // A framework that lists them in another way.
+    } catch (InvocationTargetException e) {
+      if (!(e.getCause() instanceof UnsatisfiedLinkError)) throw e;
+    }
   }
 
   /** A main Looper on this thread, which tests (a Handler on Looper.getMainLooper()) expect. */
