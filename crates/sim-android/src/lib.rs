@@ -2638,10 +2638,45 @@ impl Device {
     }
 
     /// Whether the console can press hardware buttons (`button`'s native path): the device is
-    /// running and the button exists on Android. Stock emulators take them too.
+    /// running under simee's emu and the button exists on Android.
     pub fn check_button(&self, button: Button) -> Result<(), String> {
-        self.running()?;
+        self.check_console_keys()?;
         button.android_key().map(drop).ok_or_else(|| format!("the {} button doesn't exist on Android", button.as_str()))
+    }
+
+    /// Whether keys pressed over the console reach the guest (the native path of `key` and `button`):
+    /// under simee's emu they do. The stock emulator's console answers `OK` to `event send EV_KEY`
+    /// and passes no key on to an image with `VirtioInput` (#5656), so there it is refused and
+    /// `auto` presses them with adb's `input`.
+    pub fn check_console_keys(&self) -> Result<(), String> {
+        self.key_console().map(drop)
+    }
+
+    /// The console port keys go to; refused under the stock emulator ([`Self::check_console_keys`]).
+    fn key_console(&self) -> Result<u16, String> {
+        let r = self.running()?;
+        if r.simee {
+            return Ok(r.console_port);
+        }
+        Err(format!(
+            "{} is running under the stock emulator ({}), whose console answers OK to a key and doesn't pass it on; keys go through adb's `input` there (backend auto or stock)",
+            self.info.name,
+            r.serial()
+        ))
+    }
+
+    /// Whether the stock emulator runs it, where keys go through adb ([`sim_core::stock_keys`]).
+    fn keys_by_adb(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| !r.simee)
+    }
+
+    /// Runs [`sim_core::stock_keys`]' `input` commands in one shell. They may type a secret, so they
+    /// stay off the host's command line and out of errors.
+    fn input_by_adb(&self, android: &Android, lines: &[String]) -> Result<(), String> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        self.adb(android).map_err(|e| format!("keys under the stock emulator need adb: {e}"))?.input_lines(lines)
     }
 
     /// The AVD, if its screen takes touch (an SDK TV's says `hw.screen=no-touch`).
@@ -2657,7 +2692,7 @@ impl Device {
     /// Presses or releases a hardware button.
     pub fn button(&self, button: Button, direction: Direction) -> Result<(), String> {
         let key = button.android_key().ok_or_else(|| format!("the {} button doesn't exist on Android", button.as_str()))?;
-        self.console(&[format!("event send EV_KEY:{key}:{}", u8::from(direction == Direction::Down))]).map(drop)
+        console::send(self.key_console()?, &[format!("event send EV_KEY:{key}:{}", u8::from(direction == Direction::Down))]).map(drop)
     }
 
     /// Presses a hardware button, holds it for `hold`, and releases it, in one console session
@@ -2667,18 +2702,24 @@ impl Device {
         self.press_key_event(key, hold)
     }
 
-    /// Presses a key by HID usage, holds it for `hold`, and releases it, in one console session.
-    pub fn press_key(&self, usage: u32, hold: Duration) -> Result<(), String> {
+    /// Presses a key by HID usage, holds it for `hold`, and releases it, in one console session;
+    /// under the stock emulator as adb's `input keyevent`, with its own short hold.
+    pub fn press_key(&self, android: &Android, usage: u32, hold: Duration) -> Result<(), String> {
+        if self.keys_by_adb() {
+            let code = sim_core::stock_keys::keycode(usage)?;
+            return self.input_by_adb(android, &[sim_core::keys::keyevents_command(&[code])]);
+        }
         let code = linux_keycode(usage).ok_or_else(|| format!("HID usage {usage:#x} has no Android key"))?;
         self.press_key_event(&code.to_string(), hold)
     }
 
     fn press_key_event(&self, key: &str, hold: Duration) -> Result<(), String> {
         let (down, up) = (format!("event send EV_KEY:{key}:1"), format!("event send EV_KEY:{key}:0"));
+        let port = self.key_console()?;
         if hold.is_zero() {
-            return self.console(&[down, up]).map(drop);
+            return console::send(port, &[down, up]).map(drop);
         }
-        let mut session = console::Session::open(self.running()?.console_port)?;
+        let mut session = console::Session::open(port)?;
         session.command(&down)?;
         sleep(hold);
         session.command(&up).map(drop)
@@ -2689,7 +2730,7 @@ impl Device {
     /// ([`sim_core::keys::console_presses`]).
     pub fn press_scancodes(&self, scancodes: &[u16], hold: Duration) -> Result<(), String> {
         let (down, up) = sim_core::keys::console_presses(scancodes);
-        let mut session = console::Session::open(self.running()?.console_port)?;
+        let mut session = console::Session::open(self.key_console()?)?;
         let mut send = |lines: &[String]| {
             lines.iter().try_for_each(|c| {
                 session.command(c)?;
@@ -2706,14 +2747,14 @@ impl Device {
         pressed.and(released)
     }
 
-    /// Presses or releases a key by HID usage.
+    /// Presses or releases a key by HID usage (simee's emu only: adb's `input` has whole presses).
     pub fn key(&self, usage: u32, direction: Direction) -> Result<(), String> {
         let code = linux_keycode(usage).ok_or_else(|| format!("HID usage {usage:#x} has no Android key"))?;
-        self.console(&[format!("event send EV_KEY:{code}:{}", u8::from(direction == Direction::Down))]).map(drop)
+        console::send(self.key_console()?, &[format!("event send EV_KEY:{code}:{}", u8::from(direction == Direction::Down))]).map(drop)
     }
 
     /// Types text. What the US keyboard has keys for goes as key events, one stroke every
-    /// [`textedit::ANDROID_KEY_GAP`]; anything else (accents, other scripts, emoji) is pasted: the
+    /// [`textedit::ANDROID_KEY_GAP`] (under the stock emulator as adb's `input text`, #5656); anything else (accents, other scripts, emoji) is pasted: the
     /// clipboard is set to the text byte for byte, emu is asked until the guest has taken it
     /// (`clipboard status` says `delivered`, at most `CLIP_WAIT`), and KEYCODE_PASTE is injected
     /// over adb ([`textedit::android_paste_command`]), which returns once the app has handled it.
@@ -2810,12 +2851,13 @@ impl Device {
         android: &Android,
         read: &mut dyn FnMut() -> Result<String, String>,
     ) -> Result<Option<ClearOutcome>, String> {
-        let ctrl = sim_core::goldfish::keyboard_has_ctrl(self.api_level(android));
-        self.key_events(&textedit::clear_events(ctrl))?;
+        // Keys injected by `input` have a Ctrl on every API level.
+        let ctrl = self.keys_by_adb() || sim_core::goldfish::keyboard_has_ctrl(self.api_level(android));
+        self.key_events(android, &textedit::clear_events(ctrl))?;
         if ctrl {
             return Ok(None);
         }
-        textedit::clear_rest(read, || self.key_events(&textedit::LINE_DELETE)).map(Some)
+        textedit::clear_rest(read, || self.key_events(android, &textedit::LINE_DELETE)).map(Some)
     }
 
     /// Extends the selection in the focused field by `count` steps of `extent` (Shift with the
@@ -2823,7 +2865,7 @@ impl Device {
     /// With the level unknown the keyboard is taken to have no Ctrl, and a word step says so.
     pub fn select_text(&self, android: &Android, extent: Extent, count: u32) -> Result<(), String> {
         let level = self.api_level(android);
-        let events = textedit::select_events(extent, count, sim_core::goldfish::keyboard_has_ctrl(level)).map_err(|e| {
+        let events = textedit::select_events(extent, count, self.keys_by_adb() || sim_core::goldfish::keyboard_has_ctrl(level)).map_err(|e| {
             if level.is_some() {
                 e
             } else {
@@ -2831,12 +2873,23 @@ impl Device {
             }
         })?;
         sleep(textedit::ANDROID_SELECT_SETTLE);
-        self.key_events(&events)
+        self.key_events(android, &events)
     }
 
     /// Sends key reports in one console session, one `event send` per report, so a held
-    /// modifier stays down across the keys after it; paced like typed keys.
-    fn key_events(&self, events: &[KeyEvent]) -> Result<(), String> {
+    /// modifier stays down across the keys after it; paced like typed keys. Under the stock
+    /// emulator they are adb's `input` commands ([`sim_core::stock_keys::events`]).
+    fn key_events(&self, android: &Android, events: &[KeyEvent]) -> Result<(), String> {
+        if self.keys_by_adb() {
+            // Every caller's events are chords (`clear`, `select`).
+            if let Some(level) = self.api_level(android).filter(|l| *l < sim_core::stock_keys::CHORD_API) {
+                return Err(format!(
+                    "selecting text under the stock emulator needs API {} or later (this is {level}): the older `input` presses no key combination, and Ctrl+A would type `a`. Boot it with simee's emu, or clear the field with key presses",
+                    sim_core::stock_keys::CHORD_API
+                ));
+            }
+            return self.input_by_adb(android, &sim_core::stock_keys::events(events)?);
+        }
         let commands = events
             .iter()
             .map(|e| {
@@ -2854,7 +2907,7 @@ impl Device {
         if commands.is_empty() {
             return Ok(());
         }
-        let mut session = console::Session::open(self.running()?.console_port)?;
+        let mut session = console::Session::open(self.key_console()?)?;
         for c in commands {
             session.command(c)?;
             sleep(textedit::ANDROID_KEY_GAP);
@@ -2873,7 +2926,7 @@ impl Device {
     ) -> Result<bool, String> {
         let runs = mode.runs(text);
         if !runs.iter().any(|r| matches!(r, Run::Pasted(_))) {
-            return self.type_keys(text).map(|()| false);
+            return self.type_keys(android, text).map(|()| false);
         }
         self.running_simee("pasting text")?;
         let adb = self.adb(android).map_err(|e| format!("pasting text needs adb (to press Paste): {e}"))?;
@@ -2881,7 +2934,7 @@ impl Device {
         let mut result = Ok(());
         for (done, run) in runs.iter().enumerate() {
             let step = match run {
-                Run::Typed(t) => self.type_keys(t),
+                Run::Typed(t) => self.type_keys(android, t),
                 Run::Pasted(t) => {
                     let hex = paste::hex_encode(t.as_bytes());
                     self.console(&[format!("clipboard set-hex {hex}")])
@@ -2964,7 +3017,10 @@ impl Device {
         }
     }
 
-    fn type_keys(&self, text: &str) -> Result<(), String> {
+    fn type_keys(&self, android: &Android, text: &str) -> Result<(), String> {
+        if self.keys_by_adb() {
+            return self.input_by_adb(android, &sim_core::stock_keys::text(text)?);
+        }
         let strokes = text
             .chars()
             .enumerate()
@@ -6480,8 +6536,8 @@ esac
         let fake = fake_emulator(&f.android, "phone");
         let d = f.android.device("phone").expect("running");
         d.press_button(Button::Home, Duration::from_millis(40)).expect("home");
-        d.press_key(0x28, Duration::ZERO).expect("return");
-        d.press_key(0x28, Duration::from_millis(15)).expect("return held");
+        d.press_key(&f.android, 0x28, Duration::ZERO).expect("return");
+        d.press_key(&f.android, 0x28, Duration::from_millis(15)).expect("return held");
         assert_eq!(
             wait_for(&fake.console, 6),
             [
@@ -6494,6 +6550,60 @@ esac
             ]
         );
         assert!(d.press_button(Button::Siri, Duration::ZERO).expect_err("no Siri").contains("doesn't exist on Android"));
+    }
+
+    /// #5656: the stock console answers OK to a key and passes none on, so keys and text go through
+    /// adb's `input`, off adb's command line (they may be a secret), and what only the console can do
+    /// is refused.
+    #[test]
+    fn keys_under_the_stock_emulator_go_through_adb() {
+        let f = fixture("stockkeys");
+        f.android.create("old", "system-images;android-33;google_apis;arm64-v8a", None).expect("old");
+        let tools = f.root.join("sdk/platform-tools");
+        std::fs::create_dir_all(&tools).expect("tools");
+        let sent = tools.join("sent");
+        crate::testing::write_script(
+            &tools.join("adb"),
+            "case \"$*\" in *'shell -T') cat >> \"${0%/*}/sent\"; [ -e \"${0%/*}/fail\" ] && echo \"Error: Unknown command: 'pw'\"; exit 0;; esac\nexit 1\n",
+        );
+        let fake = fake_stock_emulator(&f.android, "old");
+        let d = f.android.device("old").expect("running");
+        let lines = || {
+            let text = std::fs::read_to_string(&sent).unwrap_or_default();
+            std::fs::remove_file(&sent).ok();
+            text.trim_end().to_owned()
+        };
+        assert_eq!(d.type_text(&f.android, "it's\n", false, Duration::ZERO), Ok(false));
+        assert_eq!(lines(), r"input text 'it'\''s' && input keyevent 66");
+        assert_eq!(d.clear_text(&f.android), Ok(None), "injected keys have a Ctrl on API 33 too");
+        assert_eq!(lines(), "input keycombination 113 29 && input keyevent 112");
+        d.select_text(&f.android, Extent::Left, 1).expect("select");
+        assert_eq!(lines(), "input keycombination 59 21");
+        d.press_key(&f.android, 0x28, Duration::ZERO).expect("return");
+        assert_eq!(lines(), "input keyevent 66");
+        for refused in [
+            d.check_button(Button::Home),
+            d.button(Button::Home, Direction::Down),
+            d.press_button(Button::Home, Duration::ZERO),
+            d.key(0x28, Direction::Down),
+            d.press_scancodes(&[158], Duration::ZERO),
+            d.check_console_keys(),
+        ] {
+            assert!(refused.expect_err("no key").contains("stock emulator"));
+        }
+        assert!(fake.console.lock().expect("console").is_empty(), "no key was sent to the console");
+        let image = f.root.join("sdk/system-images/android-31/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&image).expect("image");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=31\nSystemImage.TagId=google_apis\n").expect("props");
+        f.android.create("older", "system-images;android-31;google_apis;arm64-v8a", None).expect("older");
+        let _older = fake_stock_emulator(&f.android, "older");
+        let older = f.android.device("older").expect("running");
+        assert!(older.clear_text(&f.android).expect_err("no chord").contains("needs API 33"), "it would type `a`");
+        assert_eq!(lines(), "", "nothing was typed");
+        std::fs::write(tools.join("fail"), "").expect("fail");
+        let e = d.type_text(&f.android, "pw", false, Duration::ZERO).expect_err("input failed and exited 0");
+        assert!(e.contains("Unknown command") && !e.contains("input text"), "{e}");
     }
 
     #[test]
