@@ -17,7 +17,7 @@
 //!
 //! What is not the same as bionic:
 //! - signals 32 and 33 are glibc's own (thread cancellation and `setuid` for all threads), which its `sigaction`
-//!   refuses: a library that asks for them ends the run naming it. Bionic reserves 32 to 41 for itself too, and its
+//!   refuses: a library that sets one ends the run naming it, and one that only asks is answered the default action. Bionic reserves 32 to 41 for itself too, and its
 //!   `sigprocmask` leaves them as `reserved_signals.h` says (done here, with 32 and 33 left to glibc, which drops them).
 //! - the restorer a library gives is not used: glibc has its own, and `sigaction` reads one back that is glibc's.
 //! - a flag the table of bionic's headers doesn't have ends the run naming it.
@@ -78,9 +78,17 @@ fn set_errno(error: c_int) {
 
 /// `sigaction(n, new, old)`; `new` and `old` may be the same object, or none.
 pub unsafe extern "C" fn sigaction(n: c_int, new: *const Action, old: *mut Action) -> c_int {
-    // Glibc keeps these two for itself and refuses them with `EINVAL`: that would be a wrong answer to a library.
+    // Glibc keeps these two for itself and refuses them with `EINVAL`: that would be a wrong answer to a library that
+    // sets one. A call that only asks is answered with the default action.
     if matches!(n, 32 | 33) {
-        super::unsupported("sigaction", "the signal", i64::from(n));
+        if !new.is_null() {
+            super::unsupported("sigaction", "the signal", i64::from(n));
+        }
+        if !old.is_null() {
+            // SAFETY: an action of Android's layout.
+            unsafe { old.write(Action { flags: 0, handler: 0, mask: 0, restorer: 0 }) };
+        }
+        return 0;
     }
     let mut asked = GlibcAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
     // SAFETY: an action of Android's layout, or none.

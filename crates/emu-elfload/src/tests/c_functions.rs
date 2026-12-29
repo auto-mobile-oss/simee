@@ -552,6 +552,17 @@ fn a_flag_the_host_does_not_have_ends_the_run_naming_it() {
 }
 
 #[test]
+fn asking_about_a_signal_glibc_keeps_for_itself_answers_the_default() {
+    let mut old = Between::new(Action { flags: 7, handler: 7, mask: 7, restorer: 7 });
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(f!(c"sigaction", Sigaction)(32, std::ptr::null(), &mut old.value), 0);
+    }
+    assert_eq!(old.value, Action { flags: 0, handler: 0, mask: 0, restorer: 0 });
+    old.intact();
+}
+
+#[test]
 fn a_signal_glibc_keeps_for_itself_ends_the_run_naming_it() {
     if !ends("a_signal_glibc_keeps_for_itself_ends_the_run_naming_it", "sigaction: the signal 32") {
         return;

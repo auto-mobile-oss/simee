@@ -133,12 +133,23 @@ fn constant(name: c_int) -> Option<i64> {
     })
 }
 
-/// A `long`, as bionic's `sysconf` returns.
-fn limit(resource: c_int) -> i64 {
+/// The soft limit as the unsigned `rlim_t` it is: no limit is the largest number.
+fn limit_unsigned(resource: c_int) -> u64 {
     let mut rl = [0u64; 2];
     // SAFETY: room for an `rlimit`.
     unsafe { getrlimit(resource, &mut rl) };
-    rl[0] as i64
+    rl[0]
+}
+
+/// A `long`, as bionic's `sysconf` returns it (no limit is -1).
+fn limit(resource: c_int) -> i64 {
+    limit_unsigned(resource) as i64
+}
+
+/// `_SC_ARG_MAX`: a quarter of the stack limit, at most 3/4 of `_STK_LIM` (6 MB) and at least `ARG_MAX`, done on the
+/// unsigned limit as bionic does.
+fn arguments(stack: u64) -> i64 {
+    (stack / 4).clamp(131_072, 3 * 8 * 1024 * 1024 / 4) as i64
 }
 
 pub extern "C" fn sysconf(name: c_int) -> c_long {
@@ -149,7 +160,7 @@ pub extern "C" fn sysconf(name: c_int) -> c_long {
             unsafe { glibc_sysconf(n) }
         }
         Some(Answer::Limit(resource)) => limit(resource),
-        Some(Answer::Arguments) => (limit(RLIMIT_STACK) / 4).clamp(131_072, 3 * 8 * 1024 * 1024 / 4),
+        Some(Answer::Arguments) => arguments(limit_unsigned(RLIMIT_STACK)),
         None => {
             // SAFETY: this thread's `errno`.
             unsafe { *__errno_location() = 22 };
@@ -161,6 +172,13 @@ pub extern "C" fn sysconf(name: c_int) -> c_long {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_argument_space_of_an_unlimited_stack_is_the_most() {
+        assert_eq!(arguments(u64::MAX), 6 << 20);
+        assert_eq!(arguments(8 << 20), 2 << 20);
+        assert_eq!(arguments(0), 131_072);
+    }
 
     #[test]
     fn every_name_of_bionics_header_has_an_answer_or_is_one_it_refuses() {
