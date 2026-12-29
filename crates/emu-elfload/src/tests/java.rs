@@ -33,6 +33,8 @@ static METHOD: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static DECLARED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// `Natives.exported`, which answers none: no class has a native by the name of a library's symbol.
 static EXPORTED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// `Natives.looper`, which answers none: no thread has a Java Looper here.
+static LOOPER: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 fn java<T>(f: impl FnOnce(&mut Java) -> T) -> T {
     f(JAVA.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default())
@@ -78,11 +80,14 @@ extern "C" fn method(_: Env, _: Object, name: *const c_char, _: *const c_char) -
     if name == "exported" {
         return EXPORTED.as_ptr();
     }
+    if name == "looper" {
+        return LOOPER.as_ptr();
+    }
     java(|j| j.started.push(name));
     METHOD.as_ptr()
 }
 extern "C" fn for_name(_: Env, _: Object, method: *const c_void, arguments: *const i64) -> Object {
-    if method == EXPORTED.as_ptr().cast() {
+    if method == EXPORTED.as_ptr().cast() || method == LOOPER.as_ptr().cast() {
         return at(0);
     }
     if method == DECLARED.as_ptr().cast() {
@@ -241,6 +246,9 @@ pub fn first_registered() -> usize {
     java(|j| j.registered[0].1)
 }
 
+/// One test at a time has the Java of this process, and the next block of thread-local variables.
+pub static ONE: Mutex<()> = Mutex::new(());
+
 /// A file for a library, one test at a time: they share the Java of this process.
 pub struct Case {
     path: PathBuf,
@@ -249,7 +257,6 @@ pub struct Case {
 
 impl Case {
     pub fn new() -> Case {
-        static ONE: Mutex<()> = Mutex::new(());
         static FILES: AtomicUsize = AtomicUsize::new(0);
         let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         METHOD[1].store(0x108, Ordering::Relaxed);

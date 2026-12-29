@@ -8,10 +8,9 @@ use crate::sys;
 use crate::thread::{self, Index, Variables};
 
 /// Whoever takes the next block of thread-local variables holds this until it has published them: one at a time does, as
-/// the loader's own lock has it.
+/// the loader's own lock has it. Shared with the tests that load through the loader, which take blocks too.
 fn blocks() -> std::sync::MutexGuard<'static, ()> {
-    static LOADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    super::java::ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn address(name: &CStr) -> usize {
@@ -558,6 +557,8 @@ macro_rules! f {
 /// documentation of `ALooper_pollOnce` and `ALooper_addFd` is what each answer is.
 #[test]
 fn a_looper_calls_back() {
+    // Once a Java has been there, a Looper asks it for the thread's own, which the stand-in has none of.
+    let _java = super::java::Case::new();
     extern "C" fn came(file: c_int, events: c_int, data: *mut c_void) -> c_int {
         let mut n = 0u64;
         // SAFETY: the counter that the test gave.
