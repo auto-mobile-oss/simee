@@ -1,15 +1,15 @@
 # simee (Python client)
 
 A typed client for the JSON-lines API of [simee](https://github.com/auto-mobile-oss/simee), which runs iOS simulators
-and Android emulators. It needs only the standard library and Python 3.9 or newer:
+and Android emulators. It needs only the standard library and Python 3.9 or newer.
+It isn't on PyPI yet, so use it from a checkout of simee:
 
 ```sh
-pip install simee
+PYTHONPATH=clients/python/src python3 your_script.py
 ```
 
-The first version on PyPI is 0.7.0. Its version is the simee release it was made for. Before 1.0, a new minor version may rename or
-retype generated parameters and results. From a checkout:
-`PYTHONPATH=clients/python/src python3 your_script.py`.
+Its version is the simee release it was made for. Before 1.0, a new minor version may rename or
+retype generated parameters and results.
 
 Start a server with `simee serve`, or pass `start=True` to have the client find simee and run `simee --autostart` when
 none answers (`start="/path/to/simee"` names one; not on Windows). With `install=True` too it installs a missing simee
