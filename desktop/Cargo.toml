@@ -226,6 +226,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-host]
 opt-level = 0
+[profile.ci.package.simee-hostapp]
+opt-level = 0
 [profile.ci.package.simee-hostclock]
 opt-level = 0
 [profile.ci.package.simee-netshape]

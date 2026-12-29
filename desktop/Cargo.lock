@@ -2517,6 +2517,7 @@ dependencies = [
  "simee-emu-sparse",
  "simee-encode",
  "simee-host",
+ "simee-hostapp",
  "simee-hostclock",
  "simee-netshape",
  "simee-plan",
@@ -2914,6 +2915,18 @@ dependencies = [
  "serde",
  "simee-core",
  "simee-coresim",
+]
+
+[[package]]
+name = "simee-hostapp"
+version = "0.6.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "simee-apple-tooling",
+ "simee-core",
+ "simee-emu-hostart",
+ "thiserror",
 ]
 
 [[package]]

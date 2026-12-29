@@ -255,7 +255,7 @@ refused. The app reads and writes only its run's folder, which is its home and i
 - Web views, the on-screen keyboard, share sheets, document and photo pickers, notifications, Face ID and StoreKit need processes that
   aren't there. They answer "not available here" and are listed in `stood_in` as `outside`. `text` types straight into the field.
 - HTTPS fails even with `--network` (`NSURLErrorDomain` -1202), since the process that checks certificates isn't there. Plain HTTP
-  works, tried with a server on 127.0.0.1. An app that keeps `App Transport Security` on refuses plain HTTP itself.
+  works, tried with a server on 127.0.0.1. An app that keeps App Transport Security on refuses plain HTTP itself.
 - One screen: light theme, portrait, one window.
 - No stock path yet (#5583): do the same steps on a booted simulator with `launch`, `tap` and `observe`.
 - An `.ipa`, an App Store app or a build for a device is refused.
