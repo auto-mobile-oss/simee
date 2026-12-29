@@ -126,7 +126,10 @@ itself returns in ~1-20 s). K sweep, 8 clones, time until all settled:
 | 8 | 528 s | 297 s |
 
 K = 8 starts eight storms at once and every device takes longer than four would in sequence; K = 2
-leaves the host idle. The default is a quarter of the logical CPUs, at least 2 (4 here).
+leaves the host idle. The default is a quarter of the logical CPUs, at least 2 (4 here). The answer's
+`concurrency` is how many booted at once at most, and `concurrency_why` says where that number comes
+from: the call's own `concurrency`, the default, or what allowed no more (`farm_ceiling`'s
+`android_boots` and `ios_boots`, or with `admission: "wait"` the host's verdict).
 
 A slot is held through the profile and the settle wait, not just the boot call: what K bounds is
 the number of boot storms in flight, which is what the sweep measured. Without the settle wait a

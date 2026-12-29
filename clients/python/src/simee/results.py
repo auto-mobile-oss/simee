@@ -835,6 +835,7 @@ class BootManyResult(_BootManyResult, total=False):
     admission: Admission
     canceled: bool
     cloned: List[BootManyResultClonedItem]
+    concurrency_why: str
     pacing: Pacing
     parked: float
 
