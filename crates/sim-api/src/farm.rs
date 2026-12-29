@@ -296,11 +296,15 @@ pub(crate) fn join(s: &Session, method: &str, items: &[Item], devices: Vec<Strin
 /// `a`, the verdict on booting `items`, held while boots are queued before `ticket`'s. Where every
 /// platform in `items` has a boots cap, that cap counts the ones already booting, and only the
 /// ones still waiting hold it: as many boot at once as the cap allows.
-pub(crate) fn queued(s: &Session, items: &[Item], a: Admission, ticket: Option<&Ticket>) -> Admission {
+/// A waiting session ahead that would take a device made for it looks first at room this one finds.
+pub(crate) fn queued(s: &Session, items: &[Item], mut a: Admission, ticket: Option<&Ticket>) -> Admission {
     let Some(t) = ticket else { return a };
     let caps = caps(s);
     let beside = items.iter().all(|i| caps.boots(i.platform).is_some());
-    let ahead = t.ahead().map(|q| q.into_iter().filter(|q| !beside || q.booting_s.is_none()).collect());
+    let ahead = t.ahead().map(|q| q.into_iter().filter(|q| !beside || q.booting_s.is_none()).collect::<Vec<_>>());
+    if let Ok(ahead) = &ahead {
+        t.let_look(&mut a, ahead, sim_host::farm::now_ms());
+    }
     queued_by(a, Some((t.farm_dir().to_owned(), ahead)))
 }
 

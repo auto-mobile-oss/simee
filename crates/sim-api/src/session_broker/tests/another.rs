@@ -134,12 +134,12 @@ fn the_first_of_the_waiting_opens_gets_the_device_made() {
     t.leases.insert("a".into(), "someone".into());
     let req = sim_core::broker::requirement::Requirement::new(DevicePlatform::Android);
     let mut first = super::super::queue::Turn::join(&dir, &waiting(60), &req).expect("joins");
-    first.waiting(Code::DeviceCap, vec!["a".into()], true);
+    first.waiting(Code::DeviceCap, vec!["a".into()], Some(1));
     let err = t.open(&dir, &waiting(5)).expect_err("the other is first");
     assert!(err.starts_with("device_cap:") && err.contains("a session ahead waits"), "{err}");
     assert!(t.called("create").is_empty());
     // It can't be made one: nothing to leave it.
-    first.waiting(Code::DeviceCap, vec!["a".into()], false);
+    first.waiting(Code::DeviceCap, vec!["a".into()], None);
     assert_eq!(t.open(&dir, &waiting(5)).expect("makes one")["created"], true);
 }
 

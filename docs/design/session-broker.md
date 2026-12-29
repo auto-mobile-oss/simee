@@ -658,7 +658,8 @@ As built (#5455): `admission: wait` and `state`.
   open's one deadline, passes. The refusal then has the code it waited on (`device_cap`, `host_hold`,
   `host_backoff`) and its `retry_after_ms`. No lease is held meanwhile. The ticket names the devices waited
   for, and a later open leaves them alone, so opens are served in arrival order without one that waits for a
-  held device stopping the host's boots. A device that was tried and couldn't be made ready isn't tried
+  held device stopping the host's boots. One that would also take a device made for it writes when it last looked:
+  a queued boot behind it that finds room lets it look once more first, for 10 s at most (#5922). A device that was tried and couldn't be made ready isn't tried
   again. An open that doesn't wait doesn't queue: it can take a freed device before a waiting one looks, as a
   `boot` with `refuse` can start before a queued one.
 - **`state`** names a `device_snapshot` of a matching device, restored after the boot and before `apps`, or on
