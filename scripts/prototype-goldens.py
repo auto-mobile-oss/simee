@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Reference pictures of the platform look of prototypes (#4074).
 
-    scripts/prototype-goldens.py --socket SOCK --device ID --app BUNDLE_ID           # compare
-    scripts/prototype-goldens.py --socket SOCK --device ID --app BUNDLE_ID --record  # record them
+    scripts/prototype-goldens.py --socket SOCK --device ID --set ios-27.2 --app BUNDLE_ID           # compare
+    scripts/prototype-goldens.py --socket SOCK --device ID --set ios-27.2 --app BUNDLE_ID --record  # record them
 
 Shows each screen of ondevice/goldens/prototype/screens.json on a device through a running
-`simee serve --socket SOCK` and compares it with ondevice/goldens/prototype/<platform and version>/
-<screen>-<mode>.png. The pictures are a third of the screen's size. The status bar and the home indicator
+`simee serve --socket SOCK` and compares it with
+ondevice/goldens/prototype/<set>/<screen>-<mode>.png. The pictures are a third of the screen's size. The status bar and the home indicator
 are left out, and a picture may differ in up to 0.5% of its pixels. On iOS, name an installed app to
 launch; the server needs this checkout's agent in SIMEE_PROTOTYPE_AGENT. Android needs none.
 
