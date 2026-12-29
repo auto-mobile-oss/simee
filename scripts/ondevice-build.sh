@@ -326,7 +326,7 @@ build_ios_fixtures() {
 ios_jobs=${ONDEVICE_JOBS:-${WAAAGH_BUILD_CORES:-}}
 bazel_jobs=() xcode_jobs=() swift_jobs=()
 if [[ $ios_jobs =~ ^[1-9][0-9]*$ ]]; then
-  bazel_jobs=("--jobs=$ios_jobs" "--local_cpu_resources=$ios_jobs")
+  bazel_jobs=("--jobs=$ios_jobs" "--local_resources=cpu=$ios_jobs")
   xcode_jobs=(-jobs "$ios_jobs")
   swift_jobs=(--jobs "$ios_jobs")
 fi

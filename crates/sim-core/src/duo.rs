@@ -1170,11 +1170,52 @@ pub fn logged_angle<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<f64>
 /// Another SpringBoard's lines (an earlier boot's or a respring's: the log outlives them) are
 /// left out.
 pub fn resting_angle<'a>(lines: impl IntoIterator<Item = &'a str>, springboard: i32) -> Option<f64> {
+    rested(lines, springboard).map(|(angle, _)| angle)
+}
+
+/// [`resting_angle`], and whether the line that says so is one the hinge stopped at (a pose, a
+/// transition's end or a stall) rather than a sweep's target or an orientation deferral's pose.
+pub fn rested<'a>(lines: impl IntoIterator<Item = &'a str>, springboard: i32) -> Option<(f64, bool)> {
     lines
         .into_iter()
         .filter(|l| springboard_pid(l) == Some(springboard) && (l.contains("currentPose:") || settled_line(l)))
-        .filter_map(angle_in)
+        .filter_map(|l| angle_in(l).map(|a| (a, end_line(l))))
         .last()
+}
+
+/// Where a fold to `target` left the hinge when no end for it was read as it moved, with what says so
+/// (`fold`'s `angle_source`, #5916). `moved` is whether its sweep went anywhere ([`swept`]) and
+/// `resting` what SpringBoard's log says after it ([`rested`]):
+/// - `springboard`: the end SpringBoard logged for the sweep, read late;
+/// - `springboard_sweep`: the sweep's own target. SpringBoard logs no pose for a sweep that crosses no
+///   swap boundary, and answers once the sweep is over;
+/// - `springboard_current`: the hinge was there already, by SpringBoard's own account;
+/// - `screen`: SpringBoard's log holds no pose, no sweep went anywhere and the target is one of the two
+///   ends, whose screen alone is lit (`lit`, [`lit_rest`]);
+/// - `requested`: nothing read says so, and the angle is the request's.
+pub fn unmoved(target: f64, moved: bool, resting: Option<(f64, bool)>, lit: Option<f64>) -> (f64, &'static str) {
+    match resting {
+        Some((at, ended)) if (at - target).abs() <= 1.0 => match (moved, ended) {
+            (false, _) => (at, "springboard_current"),
+            (true, true) => (at, "springboard"),
+            (true, false) => (at, "springboard_sweep"),
+        },
+        Some(_) => (target, "requested"),
+        None if !moved && expected_screen(target).is_some() && lit.and_then(expected_screen) == expected_screen(target) => {
+            (target, "screen")
+        }
+        None => (target, "requested"),
+    }
+}
+
+/// Whether `lines` say a sweep went anywhere: SpringBoard logs one from where the hinge is to where it
+/// is, too (`absoluteSweeping (100.0 -> 100.0 ...`).
+pub fn swept<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    lines.into_iter().any(|l| {
+        let Some((_, sweep)) = l.split_once(SWEEPING) else { return false };
+        let from = sweep.split_once(" -> ").and_then(|(from, _)| from.trim().parse::<f64>().ok());
+        from.zip(angle_in(l)).is_none_or(|(from, to)| (from - to).abs() > 1.0)
+    })
 }
 
 /// Where the hinge rests by the lit screen, for a SpringBoard whose log shows no pose (iOS 27.2
@@ -1274,21 +1315,24 @@ const SWEEPING: &str = "absoluteSweeping (";
 /// when they started: the primary one of the last display transition that `COMPLETED`
 /// (`.cover:pri .inner:off`), else `before` when SpringBoard logged a pose but no transition (the
 /// hinge moved without crossing its swap boundary), else `None` (nothing logged).
-pub fn logged_screen<'a>(before: Screen, lines: impl IntoIterator<Item = &'a str>) -> Option<Screen> {
-    let mut posed = false;
-    let mut moved = None;
-    for line in lines.into_iter().filter(|l| l.contains("SpringBoard")) {
-        posed |= angle_in(line).is_some();
-        // A transition SpringBoard canceled (the hinge stopped short) names the primary screen too.
-        if let Some((_, transition)) = line.split_once("COMPLETED:").or_else(|| line.split_once("CANCELLED:")) {
-            if transition.contains(".inner:pri") {
-                moved = Some(Screen::Inner);
-            } else if transition.contains(".cover:pri") {
-                moved = Some(Screen::Outer);
-            }
-        }
-    }
-    moved.or(posed.then_some(before))
+pub fn logged_screen<'a>(before: Screen, lines: impl IntoIterator<Item = &'a str> + Clone) -> Option<Screen> {
+    let posed = || lines.clone().into_iter().any(|l| l.contains("SpringBoard") && angle_in(l).is_some());
+    moved_to(lines.clone()).or_else(|| posed().then_some(before))
+}
+
+/// The primary screen of the last display transition SpringBoard's lines say is over. One that was
+/// canceled (the hinge stopped short) names the primary screen too.
+pub fn moved_to<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<Screen> {
+    let over = |line: &'a str| line.split_once("COMPLETED:").or_else(|| line.split_once("CANCELLED:"));
+    lines
+        .into_iter()
+        .filter(|l| l.contains("SpringBoard"))
+        .filter_map(|line| {
+            let (_, transition) = over(line)?;
+            let inner = transition.contains(".inner:pri").then_some(Screen::Inner);
+            inner.or_else(|| transition.contains(".cover:pri").then_some(Screen::Outer))
+        })
+        .last()
 }
 
 /// The last `<degrees>° (` in a line, or where it says the hinge `stalled at <degrees>°`, clamped to
@@ -2283,5 +2327,33 @@ mod tests {
         }
         assert_eq!(many.lines().count(), KEPT_POSES);
         assert_eq!(kept_pose(&many, &KeptPose { udid: "0", springboard: 1, started_s: 1 }), None, "the oldest went");
+    }
+
+    #[test]
+    fn a_fold_to_where_the_hinge_is_says_what_confirms_it() {
+        // A Duo just booted: SpringBoard logged `fullyClosed` as it started.
+        assert_eq!(unmoved(CLOSED, false, Some((0.0, true)), Some(CLOSED)), (CLOSED, "springboard_current"));
+        // `fold opened` again, and a repeated half-opened, whose screen would say nothing.
+        assert_eq!(unmoved(OPEN, false, Some((179.6, true)), Some(OPEN)), (179.6, "springboard_current"));
+        assert_eq!(unmoved(100.0, false, Some((100.0, true)), Some(OPEN)), (100.0, "springboard_current"));
+        // No pose in the log: the lit screen, at the ends alone.
+        assert_eq!(unmoved(OPEN, false, None, Some(OPEN)), (OPEN, "screen"));
+        assert_eq!(unmoved(CLOSED, false, None, Some(CLOSED)), (CLOSED, "screen"));
+        assert_eq!(unmoved(100.0, false, None, Some(OPEN)), (100.0, "requested"));
+        assert_eq!(unmoved(OPEN, false, None, Some(CLOSED)), (OPEN, "requested"), "the other screen");
+        assert_eq!(unmoved(OPEN, false, None, None), (OPEN, "requested"), "both or neither lit");
+        // The hinge was sent off and no end was read: the last pose is where it came from.
+        assert_eq!(unmoved(OPEN, true, Some((100.0, true)), Some(OPEN)), (OPEN, "requested"));
+        assert_eq!(unmoved(OPEN, true, None, Some(OPEN)), (OPEN, "requested"));
+        assert!(swept(["SpringBoard[1:2] absoluteSweeping (0 -> 180 over 0.5s, position=1)"]) && !swept(["SpringBoard[1:2] x"]));
+        assert!(!swept(["SpringBoard[1:2] absoluteSweeping (100.0 -> 100.0 over 0.42s, position=0.56)"]), "it stayed put");
+        // A sweep that crosses no swap boundary logs its target and no pose; an end read late is an end.
+        let book_to_flat = [
+            "2026-11-29 15:44:52.439 Df SpringBoard[46142:1bc3ece5] [com.apple.SpringBoard:DevicePose] SBDisplayToolServiceCoordinator: absoluteSweeping (100.0 -> 180.0 over 0.42s, position=0.56)",
+        ];
+        assert!(swept(book_to_flat));
+        assert_eq!(rested(book_to_flat, 46142), Some((OPEN, false)));
+        assert_eq!(unmoved(OPEN, true, rested(book_to_flat, 46142), Some(OPEN)), (OPEN, "springboard_sweep"));
+        assert_eq!(unmoved(OPEN, true, Some((OPEN, true)), Some(OPEN)), (OPEN, "springboard"));
     }
 }
