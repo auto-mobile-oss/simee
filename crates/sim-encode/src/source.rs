@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use sim_core::duo::Screen;
+use sim_core::duo::{Look, Screen, Step, TURN_RECHECK, TurnHold};
 use sim_core::form_factor::FormFactor;
 use sim_core::hid::Orientation;
 use sim_core::rotation::{Rotation, ios_fallback_interface, ios_upright};
@@ -84,6 +84,10 @@ impl IosProbe {
             _ => (&self.display, Screen::Outer),
         }
     }
+
+    fn screen(&self, screen: Screen) -> &Display {
+        self.inner.as_ref().filter(|_| screen == Screen::Inner).map_or(&self.display, |(inner, _)| inner)
+    }
 }
 
 impl Probe for IosProbe {
@@ -113,6 +117,31 @@ impl Probe for IosProbe {
 
 /// The count of turns seen, the screen shown and its frames' size: while they stay, so does the turn.
 type TurnKey = (u32, Screen, (u32, u32));
+
+/// The screen and turn an iPhone Duo's pictures show. A fold changes the interface orientation both
+/// screens report before or after they swap, so [`TurnHold`] says when a turn read counts, as in the
+/// desktop's view (#3054): without it a fold shows sideways for up to half a second.
+#[derive(Default)]
+struct Facing {
+    shown: Option<(Screen, Rotation)>,
+    hold: TurnHold,
+}
+
+impl Facing {
+    /// The screen and turn to show, with `screen` in use and `read` its turn as read now.
+    fn look(&mut self, screen: Screen, read: Rotation, now: Instant) -> (Screen, Rotation) {
+        let (look, shown) = match self.shown {
+            None => (Look::First, (screen, read)),
+            Some(shown) => (if shown.0 == screen { Look::Same } else { Look::Swap }, shown),
+        };
+        let next = match self.hold.look(look, shown.1, read, now) {
+            Step::Keep | Step::Wait => shown,
+            Step::Turn(turn) => (screen, turn),
+        };
+        self.shown = Some(next);
+        next
+    }
+}
 
 /// Which way an iOS device's interface faces, as `screenshot` turns by it.
 struct Upright {
@@ -158,6 +187,8 @@ pub struct IosSource {
     rotator: Option<PixelRotator>,
     /// The last turned picture.
     turned: Option<PixelBuffer>,
+    /// What an iPhone Duo shows through folds and turns.
+    facing: Facing,
     /// The surface the current pixel buffer wraps, by address (a rotation brings a new one).
     surface: Option<(usize, sim_coresim::Surface, PixelBuffer)>,
     /// A surface has been seen; one that is gone after that means the device went away.
@@ -225,7 +256,16 @@ impl IosSource {
         };
         let inner = inner.map(|d| (d, LitSeed::default()));
         let watcher = SeedWatcher::new(IosProbe { display, inner, signal, turns }, !watches.is_empty(), seen_surface);
-        Ok(IosSource { watcher, _watches: watches, upright, rotator: None, turned: None, surface: None, seen_surface })
+        Ok(IosSource {
+            watcher,
+            _watches: watches,
+            upright,
+            rotator: None,
+            turned: None,
+            facing: Facing::default(),
+            surface: None,
+            seen_surface,
+        })
     }
 
     /// Whether any of the device's screens has a surface.
@@ -239,11 +279,28 @@ impl Source for IosSource {
     type Picture = PixelBuffer;
 
     fn wait(&mut self, deadline: Instant) -> Result<Option<Instant>> {
-        self.watcher.wait(deadline).map_err(|Gone| Error::Source("the display has no surface any more (the device went away)".into()))
+        // A turn or a swap held back is looked at again soon, though no new frame may come.
+        let holding = self.facing.hold.holding();
+        let until = if holding { deadline.min(Instant::now() + TURN_RECHECK) } else { deadline };
+        let gone = |Gone| Error::Source("the display has no surface any more (the device went away)".into());
+        let frame = self.watcher.wait(until).map_err(gone)?;
+        Ok(frame.or_else(|| holding.then(Instant::now)))
     }
 
     fn picture(&mut self) -> Result<Option<&PixelBuffer>> {
-        let Some(surface) = self.watcher.probe().shown().0.surface_handle() else {
+        let probe = self.watcher.probe();
+        let (display, screen) = probe.shown();
+        let mut shown = (display.surface_handle(), None);
+        if let (Some(surface), Some(_)) = (&shown.0, &probe.inner) {
+            let read = self.upright.turn(display, surface.size(), (probe.turns(), screen));
+            let (keep, turn) = self.facing.look(screen, read, Instant::now());
+            let kept = if keep == screen { None } else { probe.screen(keep).surface_handle() };
+            shown = match kept {
+                Some(old) => (Some(old), Some(turn)),
+                None => (shown.0, Some(if keep == screen { turn } else { read })),
+            };
+        }
+        let (Some(surface), held) = shown else {
             return if device_gone(self.seen_surface, self.has_surface()) {
                 Err(Error::Source("the display has no surface any more (the device went away)".into()))
             } else {
@@ -259,7 +316,7 @@ impl Source for IosSource {
         let Some((_, _, stored)) = &self.surface else { return Ok(None) };
         let probe = self.watcher.probe();
         let (display, screen) = probe.shown();
-        let turn = self.upright.turn(display, stored.size(), (probe.turns(), screen));
+        let turn = held.unwrap_or_else(|| self.upright.turn(display, stored.size(), (probe.turns(), screen)));
         if turn == Rotation::Deg0 {
             self.turned = None;
             return Ok(Some(stored));
@@ -376,6 +433,28 @@ impl Source for AndroidSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fold_never_shows_a_screen_at_the_other_ones_turn() {
+        use sim_core::duo::{SWAP_WAIT, TURN_HOLD};
+        let (start, ms) = (Instant::now(), Duration::from_millis);
+        let (outer, inner) = ((Screen::Outer, Rotation::Deg0), (Screen::Inner, Rotation::Deg90));
+        let mut f = Facing::default();
+        assert_eq!(f.look(outer.0, outer.1, start), outer);
+        // Unfolding: the new turn is read 300 ms before the inner screen lights.
+        assert_eq!(f.look(Screen::Outer, Rotation::Deg90, start + ms(10)), outer);
+        assert!(f.hold.holding(), "looked at again though no frame comes");
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg90, start + ms(310)), inner);
+        assert!(!f.hold.holding());
+        // Folding: the outer screen lights first, and its turn follows.
+        assert_eq!(f.look(Screen::Outer, Rotation::Deg90, start + ms(1000)), inner, "until the read settles");
+        assert_eq!(f.look(Screen::Outer, Rotation::Deg0, start + ms(1050)), outer);
+        // A swap whose turn stays, and a turn with no fold, show a little later.
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg0, start + ms(2000)), outer);
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg0, start + ms(2000) + SWAP_WAIT), (Screen::Inner, Rotation::Deg0));
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg90, start + ms(3000)), (Screen::Inner, Rotation::Deg0));
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg90, start + ms(3000) + TURN_HOLD), inner);
+    }
 
     #[test]
     fn a_surface_that_was_there_and_is_gone_means_the_device_went_away() {
