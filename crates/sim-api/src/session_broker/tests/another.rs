@@ -322,6 +322,15 @@ impl Methods for Shared {
     }
 }
 
+/// One of two opens at once was refused, for the ceiling. Which code it got depends on when it looked:
+/// `host_hold` while the other's device wasn't there yet, or was and had no lease yet; then `device_cap`,
+/// since every match is held.
+fn refused_for_the_ceiling(answers: &[Result<Value, String>]) {
+    let refused = answers.iter().find_map(|a| a.as_ref().err()).expect("one is refused");
+    let code = refused.starts_with("host_hold: ") || refused.starts_with("device_cap: every matching device is held");
+    assert!(code && refused.contains("farm_ceiling"), "{refused}");
+}
+
 #[test]
 fn two_opens_at_once_never_pass_the_ceiling() {
     // One phone runs and is held; the ceiling leaves one place.
@@ -330,16 +339,16 @@ fn two_opens_at_once_never_pass_the_ceiling() {
     let made: Vec<&Value> = answers.iter().filter_map(|a| a.as_ref().ok()).collect();
     assert_eq!((made.len(), host.running()), (1, 2), "{answers:?}");
     assert_eq!(made[0]["created"], true);
-    let refused = answers.iter().find_map(|a| a.as_ref().err()).expect("the other");
-    assert!(refused.starts_with("device_cap: every matching device is held") && refused.contains("farm_ceiling"), "{refused}");
+    refused_for_the_ceiling(&answers);
     // The same without any match, and for two devices that are off.
     let host = Shared::new(&[], &[], Some(1));
     let answers = host.two_opens(&state_dir("together-none"));
     assert_eq!((answers.iter().filter(|a| a.is_ok()).count(), host.running()), (1, 1), "{answers:?}");
-    assert!(answers.iter().any(|a| a.as_ref().is_err_and(|e| e.starts_with("host_hold:"))), "{answers:?}");
+    refused_for_the_ceiling(&answers);
     let host = Shared::new(&[("x", false), ("y", false)], &[], Some(1));
     let answers = host.two_opens(&state_dir("together-off"));
     assert_eq!((answers.iter().filter(|a| a.is_ok()).count(), host.running()), (1, 1), "{answers:?}");
+    refused_for_the_ceiling(&answers);
 }
 
 #[test]
