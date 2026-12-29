@@ -150,6 +150,15 @@ pub fn lane(step: &Step) -> Lane {
     if step.program == "cargo" || step.args.iter().any(|a| a == "cargo" || a.contains("cargo ")) { Lane::Cargo } else { Lane::Light }
 }
 
+/// The cores of the `waaagh build run` grant this runs in, on a machine several builds share.
+pub const GRANTED_CORES_VAR: &str = "WAAAGH_BUILD_CORES";
+
+/// The cores to use: the grant's (`granted`, [`GRANTED_CORES_VAR`]), else the host's `cpus`. Anything but a
+/// positive whole number is no grant, as in `scripts/cores.sh`.
+pub fn cores(granted: Option<&str>, cpus: usize) -> usize {
+    granted.and_then(|g| g.parse().ok()).filter(|&n| n > 0).unwrap_or(cpus)
+}
+
 /// How many light steps run at once: half the CPUs, as the cargo lane builds on the rest.
 pub fn light_workers(cpus: usize) -> usize {
     (cpus / 2).max(1)
@@ -294,6 +303,14 @@ mod tests {
         assert_eq!(lane(&step("bash", &["scripts/lint.sh", "typos"])), Lane::Light);
         assert_eq!(lane(&step("python3", &["scripts/check-map.py"])), Lane::Light);
         assert_eq!(lane(&step("rustfmt", &["--check"])), Lane::Light);
+    }
+
+    #[test]
+    fn a_grant_replaces_the_cpu_count() {
+        assert_eq!(cores(Some("3"), 16), 3);
+        for none in [None, Some(""), Some("0"), Some("-2"), Some("two")] {
+            assert_eq!(cores(none, 16), 16, "{none:?}");
+        }
     }
 
     #[test]
