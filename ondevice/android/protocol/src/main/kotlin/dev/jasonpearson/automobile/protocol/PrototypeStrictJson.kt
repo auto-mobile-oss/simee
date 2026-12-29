@@ -35,12 +35,23 @@ internal object PrototypeStrictJson {
       val start = cursor - 1
       stringEnd()
       require(cursor <= source.length) { "Invalid JSON" }
-      val token = Json.parseToJsonElement(source.substring(start, cursor)).jsonPrimitive.content
+      val token = decoded(start, cursor)
       require(wellFormed(token)) { "Invalid Unicode JSON string" }
       var after = cursor
       while (after < source.length && source[after] in " \r\n\t") after++
       if (after < source.length && source[after] == ':') {
         require(stack.lastOrNull()?.add(token) != false) { "Duplicate JSON key" }
+      }
+    }
+
+    /** Most strings are what they stand for: only one with an escape needs a parser of its own. */
+    private fun decoded(start: Int, end: Int): String {
+      val inside = start + 1 until end - 1
+      val closed = end - start >= 2 && source[end - 1] == '"'
+      return if (closed && inside.none { source[it] == '\\' || source[it] < ' ' }) {
+        source.substring(start + 1, end - 1)
+      } else {
+        Json.parseToJsonElement(source.substring(start, end)).jsonPrimitive.content
       }
     }
 
