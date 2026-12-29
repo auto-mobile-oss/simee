@@ -271,4 +271,7 @@ fn the_buttons_of_the_lists_headers_are_no_notifications_own() {
     let all = [headers, vec![button("opened/button", "", "Reply")]].concat();
     let own: Vec<_> = own_buttons(&frame("ios", "", true, all)).iter().map(|(_, n)| n.label.clone()).collect();
     assert_eq!(own, [Some("Reply".to_owned())]);
+    let mut app = frame("ios", "", true, vec![button("app/button", "", "Reply")]);
+    app.windows[0].kind = "app".into();
+    assert!(own_buttons(&app).is_empty(), "the app's under Notification Center");
 }
