@@ -53,7 +53,8 @@ shell's environment and none of your open files. The answer has `sandboxed: true
   `ld.so --list` names, glibc's), `/etc/ld.so.cache` for the loader, `/dev/urandom` for random numbers,
   `/sys/devices/system/cpu` for the processors ART may use, and its own `/proc/PID` for its memory map and its threads.
   Another process's `/proc/PID`, with its memory and environment, is not there to read.
-- What the filter refuses (with `EPERM`) besides all of `socket`: connecting, binding and accepting on an inherited
+- What the filter refuses (with `EPERM`) besides all of `socket` (Java code that opens a datagram socket gets one that
+  nothing reaches, made of a pair of the process's own; sending fails as without a network): connecting, binding and accepting on an inherited
   socket, and a pair of sockets that isn't of streams or sequenced packets (a datagram socket can send to any socket it
   names); `ptrace`, `process_vm_readv`, `pidfd_open` and `kcmp`; a signal to anything but the process itself, and
   `F_SETOWN`, `F_SETOWN_EX`, `FIOSETOWN` and `SIOCSPGRP`, which have the kernel send one; limits (`prlimit64`) of any
@@ -175,6 +176,11 @@ on the network and a native library that doesn't load here always make a run ine
   that a phone goes by.
 - The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader,
   and says it has no OpenGL, which an app may need for its own renderer.
+- A `WebView` is empty: the screen around it works, and each page the app loads fails as it does on a phone without a network, the
+  app's own pages too ([#5775](https://github.com/auto-mobile-oss/simee/issues/5775)). Its settings, history and cookies work as on
+  a phone, and no script runs. One that is made is listed as `outside`, so `--strict` ends the run there.
+- An app that asks to be the phone's app for messages, calls, the home screen and so on (a role) becomes it, with no dialog shown
+  (listed as `outside`), and simee doesn't check that the app meets the role's conditions.
 - An app's files are in the run's folder. One that has `/data/data/PACKAGE` written into it, rather than asking Android, finds
   nothing there.
 - An app that brings its own renderer (OpenGL, Vulkan) stops at the first function it asks for
@@ -191,7 +197,7 @@ on the network and a native library that doesn't load here always make a run ine
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
 - `host_app`'s tests run our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64 (Android 15). On the Mac
   it has also been tried once with ten published apps, in the sandbox: six drew their first screen, and the others stopped or
-  stayed on a splash screen or a message. A known gap is `WebView` (#5775).
+  stayed on a splash screen or a message.
 
 ## What works on a Mac and on Linux
 
