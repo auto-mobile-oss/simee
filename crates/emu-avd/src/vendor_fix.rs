@@ -127,7 +127,14 @@ pub fn waits_wanted(var: Option<&str>) -> Result<bool, String> {
 /// clusters are changed where they are, and a library whose clusters have no room for it stays as it is (#5968).
 pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path, laid: &[Write]) -> Result<Patch, String> {
     let mut fixes = vendor_fix::SLEEPING_WAITS.iter().filter(|f| avd.is_x86_64() && Some(f.api) == avd.api_level()).peekable();
-    if fixes.peek().is_none() { Ok(Patch::default()) } else { patch_by(system_img, laid, fixes, true) }
+    if fixes.peek().is_none() {
+        return Ok(Patch::default());
+    }
+    // Bench only: which libraries were changed, and how long it took.
+    let start = std::time::Instant::now();
+    let out = patch_by(system_img, laid, fixes, true)?;
+    eprintln!("emu: bench: {} libraries changed: {} in {:?}", out.fixed.len(), out.fixed.join("; "), start.elapsed());
+    Ok(out)
 }
 
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`
