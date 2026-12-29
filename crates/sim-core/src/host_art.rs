@@ -112,7 +112,7 @@ pub static LINUX_X86_64: Build = Build {
 /// `lib/` also holds each library's `.so` name as a link.
 pub static MACOS_ARM64: Build = Build {
     release: "art-16.0.0_r4-3",
-    files: &["bin/dalvikvm64", "framework/core-all.jar"],
+    files: &["bin/dalvikvm64", COMPILER, "framework/core-all.jar"],
     dirs: &["lib", "root", "LICENSES"],
     installed: "about 68 MB",
     boot_jars: &["framework/core-all.jar"],
@@ -999,6 +999,8 @@ mod tests {
             let held = |p: &str| build.files.contains(&p) || build.dirs.iter().any(|d| p.starts_with(&format!("{d}/")));
             assert!(build.boot_jars.iter().all(|j| held(j)), "{}", build.release);
         }
+        // An install keeps these files alone, and without its compiler a runtime makes no boot image.
+        assert!(MACOS_ARM64.files.contains(&COMPILER));
         let real = LINUX_X86_64.files.iter().find(|f| f.ends_with("/boot.art")).expect("the image's file");
         assert_eq!(
             Some(real.replace("/x86_64/", "/").as_str()),
