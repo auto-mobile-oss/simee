@@ -451,6 +451,14 @@ fn wait_stopped(
     Ok(())
 }
 
+/// `Ok` for a directory that can be listed and for one that isn't there.
+fn readable_or_absent(dir: &Path) -> std::io::Result<()> {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl Android {
     /// The SDK and AVD home from the environment, resolved like the SDK tools do.
     pub fn from_env() -> Self {
@@ -613,6 +621,19 @@ impl Android {
         let avds = self.listed();
         let running = self.running_among(&avds);
         avds.iter().map(|(name, dir)| self.describe_in(name, dir.as_deref(), &running)).collect()
+    }
+
+    /// Whether [`Android::listed_devices`] can see the AVDs: the error of an AVD folder that is
+    /// there and can't be read. No folder is no AVDs, and one broken AVD is that row's matter.
+    pub fn avds_readable(&self) -> Result<(), String> {
+        readable_or_absent(&self.env.avd_home).map_err(|e| format!("can't read the AVD folder {}: {e}", self.env.avd_home.display()))
+    }
+
+    /// Whether [`Android::runtimes`] can see the SDK's system images, as [`Android::avds_readable`].
+    pub fn images_readable(&self) -> Result<(), String> {
+        let Some(root) = &self.env.sdk_root else { return Ok(()) };
+        let images = root.join("system-images");
+        readable_or_absent(&images).map_err(|e| format!("can't read the system images folder {}: {e}", images.display()))
     }
 
     /// AVD `name` as a booted device, from its config alone (no emulator lookup: the caller saw
