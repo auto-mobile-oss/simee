@@ -2981,7 +2981,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   of up to 64 KB in one piece of memory, which with its header takes a free block of 128 KB. A guest that has none fails adbd's
   `write` with `ENOMEM`, adbd closes the connection, and a command's output ends early. So `emu` reads the kernel's release from
   its image (under 1 ms) and gives such a guest 32,000 bytes of credit on a connection instead of 256 KB: the largest packet
-  then takes a block of 32 KB, which the kernel waits for. x86_64 on KVM, API 35 and 36, GitHub's shared machines, 2026-12-28:
+  then takes a block of 32 KB, which the kernel waits for. That is every image up to API 36 checked so far; API 37.0 keeps
+  256 KB. Android's newest 6.6 kernels have the fix, but their release doesn't say so, and they get the small window too (#5966). x86_64 on KVM, API 35 and 36, GitHub's shared machines, 2026-12-28:
   a connection was cut in 37 of 40 boots with 256 KB and in none of 72 with 32,000 bytes. A 256 MB `adb pull` took 1.24 s
   instead of 0.56 s on API 35 and 1.67 s instead of 0.71 s on API 36; `adb push` was about as fast (#5894).
   On a busy M3 Max, 2026-12-29, copies of 64 MB in the first minute after a boot, 3 boots each: 12 of 727 were cut on API 35 and 36
