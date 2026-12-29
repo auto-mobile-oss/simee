@@ -1425,3 +1425,66 @@ fn a_double_as_a_long_double_keeps_its_place() {
     }
     assert_eq!((quad::order(quad::of(-0.0), quad::of(0.0)), quad::order(quad::of(f64::NAN), 0)), (Some(Equal), None));
 }
+
+/// As an Android 16 emulator lists the same file.
+#[test]
+fn the_phones_fonts_are_listed_in_order() {
+    use super::super::bionic::fonts::{axis_count, axis_tag, axis_value, collection, is_italic, listed, locale, path, weight};
+    let xml = r#"<familyset version="23"><!-- <font weight="1">no.ttf</font> -->
+      <family name="sans-serif">
+        <font weight="100" style="normal">Roboto-Regular.ttf
+          <axis tag="ital" stylevalue="0" />
+          <axis tag="wght" stylevalue="100.5" />
+        </font>
+        <font weight="700" style="italic">Missing.ttf</font>
+      </family>
+      <alias name="arial" to="sans-serif" />
+      <family lang="ja">
+        <font weight="400" style="italic" index="2" postScriptName="NotoSansCJKjp-Regular">NotoSansCJK-Regular.ttc</font>
+      </family>
+    </familyset>"#;
+    let fonts = listed(xml, |name| name != "Missing.ttf");
+    assert_eq!(fonts.len(), 2, "{fonts:?}");
+    // SAFETY: strings of the fonts', which are still there.
+    let string = |s: *const c_char| (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_str().unwrap().to_string());
+    let [a, b] = &fonts[..] else { panic!("two") };
+    assert_eq!(
+        (string(path(a)), string(path(b))),
+        (Some("/system/fonts/Roboto-Regular.ttf".into()), Some("/system/fonts/NotoSansCJK-Regular.ttc".into()))
+    );
+    assert_eq!((weight(a), is_italic(a), collection(a), string(locale(a)), axis_count(a)), (100, false, 0, None, 2));
+    assert_eq!((axis_tag(a, 1).to_be_bytes(), axis_value(a, 1), axis_tag(a, 2)), (*b"wght", 100.5, 0));
+    assert_eq!((weight(b), is_italic(b), collection(b), string(locale(b)), axis_count(b)), (400, true, 2, Some("ja".into()), 0));
+}
+
+/// `SIMEE_FONTS`: the folder of the image's fonts, `SIMEE_FONTS_LIST`: what a phone answers for each, a line each.
+#[test]
+#[ignore = "needs the image's fonts and a phone's list of them"]
+fn the_images_fonts_are_the_phones() {
+    use super::super::bionic::fonts::{axis_count, axis_tag, axis_value, collection, is_italic, listed, locale, path, weight};
+    let folder = std::path::PathBuf::from(std::env::var("SIMEE_FONTS").expect("the folder"));
+    let xml = std::fs::read_to_string(folder.join("fonts.xml")).expect("fonts.xml");
+    // SAFETY: strings of the fonts', which are still there.
+    let string = |s: *const c_char| if s.is_null() { "-".into() } else { unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned() };
+    let lines: Vec<String> = listed(&xml, |name| folder.join(name).is_file())
+        .iter()
+        .map(|f| {
+            let axes: Vec<String> = (0..axis_count(f) as u32)
+                .map(|n| format!(" {}={}", String::from_utf8_lossy(&axis_tag(f, n).to_be_bytes()), axis_value(f, n)))
+                .collect();
+            format!(
+                "{} w{} i{} c{} l{}{}",
+                string(path(f)),
+                weight(f),
+                u8::from(is_italic(f)),
+                collection(f),
+                string(locale(f)),
+                axes.concat()
+            )
+        })
+        .collect();
+    let phone = std::fs::read_to_string(std::env::var("SIMEE_FONTS_LIST").expect("the list")).expect("the list");
+    let phone: Vec<&str> = phone.lines().filter(|l| l.starts_with("/system")).collect();
+    let differs: Vec<_> = phone.iter().zip(&lines).filter(|(a, b)| *a != b).take(5).collect();
+    assert!(differs.is_empty() && phone.len() == lines.len(), "{} and {}: {differs:#?}", phone.len(), lines.len());
+}

@@ -543,6 +543,26 @@ pub extern "C" fn no_protocol(_name_or_number: *const c_void) -> *const c_void {
     std::ptr::null()
 }
 
+/// A question for a name server gets a file, which can be read at once, and then the answer that a phone without a network
+/// gives.
+pub unsafe extern "C" fn name_query(_network: u64, _name: *const c_char, _class: c_int, _kind: c_int, _flags: u32) -> c_int {
+    say!("a library asked for the address of a name: there is no network here");
+    let mut ends = [-1; 2];
+    // SAFETY: a place for two, and the second is this function's own.
+    unsafe {
+        if super::files::pipe(ends.as_mut_ptr().cast()) != 0 {
+            return -super::errno();
+        }
+        sys::close(ends[1]);
+    }
+    ends[0]
+}
+pub extern "C" fn name_result(file: c_int, _code: *mut c_int, _answer: *mut u8, _size: usize) -> c_int {
+    // SAFETY: the file of `name_query`, which this ends.
+    unsafe { sys::close(file) };
+    -3
+}
+
 /// Numbers and this machine's own name; any other name is one to ask the network for.
 pub unsafe extern "C" fn getaddrinfo(node: *const c_char, service: *const c_char, hints: *const Found, to: *mut *mut Found) -> c_int {
     // SAFETY: strings or null, and hints or null, says the caller.

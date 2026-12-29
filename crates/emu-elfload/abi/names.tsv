@@ -868,3 +868,23 @@ gethostbyaddr	ours	yes	-	read	names are answered here, as there is no network: s
 __get_h_errno	ours	no	-	read	goes with gethostbyname: sockets.rs
 getprotobyname	ours	yes	-	read	Android answers none: sockets.rs
 getprotobynumber	ours	yes	-	read	Android answers none: sockets.rs
+ASystemFontIterator_open	ours	no	-	read	Android-only functions; fonts.rs
+ASystemFontIterator_next	ours	no	-	read	Android-only functions; fonts.rs
+ASystemFontIterator_close	ours	no	-	read	Android-only functions; fonts.rs
+AFont_close	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getFontFilePath	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getWeight	ours	no	-	read	Android-only functions; fonts.rs
+AFont_isItalic	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getLocale	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getCollectionIndex	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getAxisCount	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getAxisTag	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getAxisValue	ours	no	-	read	Android-only functions; fonts.rs
+APerformanceHint_getManager	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_createSession	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_getPreferredUpdateRateNanos	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_updateTargetWorkDuration	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_reportActualWorkDuration	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_closeSession	ours	no	-	read	Android-only functions; process.rs
+android_res_nquery	ours	no	-	read	Android-only functions; sockets.rs
+android_res_nresult	ours	no	-	read	Android-only functions; sockets.rs
