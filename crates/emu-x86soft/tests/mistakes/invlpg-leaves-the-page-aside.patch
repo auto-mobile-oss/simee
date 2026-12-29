@@ -1,0 +1,12 @@
+Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -1005,6 +1005,7 @@ impl Area {
+         for slot in self.code_pages(table).candidates(va, mine, global) {
+             if let Some((it, _)) = self.code_pages(table).aside(slot)
+                 && goes(it.page)
++                && slot == area::PAGES
+             {
+                 self.code_pages(table).take_aside(slot);
+                 self.drop_jumps_of(table, it);

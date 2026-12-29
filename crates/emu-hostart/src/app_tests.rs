@@ -44,6 +44,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/fixture/JavaGl.kt"),
     include_str!("../app/fixture/Keeping.kt"),
     include_str!("../app/fixture/Loading.kt"),
+    include_str!("../app/fixture/Native.kt"),
     include_str!("../app/fixture/OpenGl.kt"),
     include_str!("../app/fixture/Playing.kt"),
     include_str!("../app/fixture/Sharing.kt"),
@@ -109,15 +110,16 @@ fn an_apks_libraries_are_listed_once_whatever_the_abi() {
     let dir = Scratch::new("emu-hostart-app-libs");
     let apk = dir.join("a.apk");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&apk).expect("file"));
-    for name in
-        ["classes.dex", "lib/arm64-v8a/libz.so", "lib/x86_64/libz.so", "lib/x86_64/liba.so", "lib/readme.txt", "assets/lib/x/libn.so"]
-    {
+    // This host's ABI and the other one's.
+    let other = if ABI == "x86_64" { "arm64-v8a" } else { "x86_64" };
+    let (ours_z, other_z, other_a) = (format!("lib/{ABI}/libz.so"), format!("lib/{other}/libz.so"), format!("lib/{other}/liba.so"));
+    for name in ["classes.dex", &ours_z, &other_z, &other_a, "lib/readme.txt", "assets/lib/x/libn.so"] {
         zip.start_file(name, zip::write::SimpleFileOptions::default()).expect("entry");
         zip.write_all(b"x").expect("bytes");
     }
     zip.finish().expect("zip");
     assert_eq!(not_loaded_with(false, &apk).expect("reads"), ["liba.so", "libz.so"]);
-    assert_eq!(not_loaded_with(true, &apk).expect("reads"), ["liba.so"], "there is an arm64 libz.so");
+    assert_eq!(not_loaded_with(true, &apk).expect("reads"), ["liba.so"], "there is a libz.so for this host");
     std::fs::write(&apk, "no zip").expect("file");
     assert!(not_loaded(&apk).expect_err("not a zip").to_string().contains("not an APK"));
 }

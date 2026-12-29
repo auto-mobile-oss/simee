@@ -1846,6 +1846,11 @@ impl Backend for Guard {
                         rows.retain(|r| self.visible(r, "udid"));
                     }
                 }
+                "devices_partial" => {
+                    if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
+                        rows.retain(|r| self.visible(r, "udid"));
+                    }
+                }
                 "devices_usage" => {
                     if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
                         rows.retain(|r| self.visible(r, "id"));
