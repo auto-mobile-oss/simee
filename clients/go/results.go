@@ -2489,6 +2489,7 @@ type FoldResult struct {
 	Band               *string  `json:"band,omitzero"`
 	DeviceState        *string  `json:"device_state,omitzero"`
 	Display            *string  `json:"display,omitzero"`
+	DisplaySource      *string  `json:"display_source,omitzero"`
 	Duration           *float64 `json:"duration,omitzero"`
 	Folded             *bool    `json:"folded,omitzero"`
 	Height             *float64 `json:"height,omitzero"`

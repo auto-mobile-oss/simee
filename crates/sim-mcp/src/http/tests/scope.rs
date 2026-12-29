@@ -515,9 +515,10 @@ mod later_tokens {
         let reply = farm.running.front().call("session_token", &json!({"session": "s-one"}), &mut |m, p| farm.fake.call(m, p));
         assert!(reply.expect_err("refused").contains("idle_timeout"));
         assert!(farm.fake.called("session_token").is_empty(), "`sim-api` is never told of a token");
-        // Nulls are nothing asked for, as front ends send them.
-        farm.open("s-three", "phone-a", json!({}));
+        // Nulls are nothing asked for, as front ends send them. The heartbeat's answer comes first: the
+        // server asks every 20 ms, and one that says "ended" removes the token's file before `open` read it.
         farm.fake.answer("session_heartbeat", Ok(json!({"session": "s-three"})));
+        farm.open("s-three", "phone-a", json!({}));
         let params = json!({"session": "s-three", "toolsets": null, "ttl_s": null, "inline_token": true, "owner": "ci"});
         let reply = farm.running.front().call("session_token", &params, &mut |m, p| farm.fake.call(m, p)).expect("a token");
         assert_eq!(reply["mcp"]["token"].as_str().map(str::len), Some(64), "{reply}");
