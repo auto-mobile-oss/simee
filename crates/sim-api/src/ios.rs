@@ -9331,7 +9331,7 @@ mod tests {
     const NEEDED_BY_METHODS: &[(&str, &[&str])] = &[
         ("carplay", &["com.apple.carkitd", "com.apple.CarPlayApp", "com.apple.SpringBoard"]),
         ("location", &["com.apple.locationd"]),
-        ("privacy", &["com.apple.tccd"]),
+        ("privacy", &["com.apple.tccd", "com.apple.SpringBoard"]),
         ("push", &["com.apple.apsd", "com.apple.usernotificationsd", "com.apple.SpringBoard"]),
         ("notification_post", &["com.apple.apsd", "com.apple.usernotificationsd", "com.apple.SpringBoard"]),
         ("appearance", &["com.apple.SpringBoard", "com.apple.backboardd", "com.apple.cfprefsd.xpc.daemon"]),

@@ -5569,13 +5569,26 @@ type PrivacyResult struct {
 
 // PrivacyResultStatesValue is part of a result.
 type PrivacyResultStatesValue struct {
-	AuthValue     *float64 `json:"auth_value,omitzero"`
-	Authorization *float64 `json:"authorization,omitzero"`
-	Flags         []string `json:"flags,omitzero"`
-	Granted       *bool    `json:"granted,omitzero"`
-	Service       *string  `json:"service,omitzero"`
-	// One of "granted", "denied", "limited", "not_determined".
-	State string `json:"state"`
+	AuthValue     *float64                          `json:"auth_value,omitzero"`
+	Authorization *float64                          `json:"authorization,omitzero"`
+	Error         *string                           `json:"error,omitzero"`
+	Flags         []string                          `json:"flags,omitzero"`
+	Granted       *bool                             `json:"granted,omitzero"`
+	Service       *string                           `json:"service,omitzero"`
+	Settings      *PrivacyResultStatesValueSettings `json:"settings,omitzero"`
+	// One of "granted".One of "denied".One of "limited".One of "provisional".One of "ephemeral".One of "not_determined".
+	State *string `json:"state"`
+}
+
+// PrivacyResultStatesValueSettings is part of a result.
+type PrivacyResultStatesValueSettings struct {
+	Alert              *bool `json:"alert"`
+	Badge              *bool `json:"badge"`
+	LockScreen         *bool `json:"lock_screen"`
+	NotificationCenter *bool `json:"notification_center"`
+	Sound              *bool `json:"sound"`
+	// One of "none", "banner", "alert".
+	Style string `json:"style"`
 }
 
 // ProcessesResultItem is part of a result.

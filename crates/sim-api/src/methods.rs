@@ -2029,9 +2029,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          clients.plist for location (authorization), in process, keyed by simee's names (a TCC row it has no name for by \
          its identifier); service is one of simee's names (all, calendar, contacts, contacts-limited, \
          location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, \
-         bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's \
+         bluetooth, focus, notifications; each a TCC service but notifications (below) and location and location-always, which map to CoreLocation's \
          `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name \
-         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). Android: service is camera, \
+         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). \
+         notifications on iOS (native only: `simctl privacy` has no such service, so backend stock reads it and refuses a change) is an iPhone's or iPad's authorization to show \
+         them, changed through SpringBoard on a booted device, in force at once and kept over a reboot: after grant the app's requestAuthorization answers authorized with no prompt, before its first \
+         launch or install too, with everything it asked for on (one authorized already keeps its settings); after deny it answers denied; after reset it prompts. Its state may also be provisional or \
+         ephemeral (an App Clip's), with settings {alert, badge, sound, lock_screen, notification_center: true|false, or null when the app never asked for it; style: none|banner|alert}, null for an app \
+         that never asked; read from the device's VersionedSectionInfo.plist, also while it is shut down. A read of all lists it (state null and error where that file can't be read); a change to all leaves it alone, \
+         as simctl's does. Android: service is camera, \
          microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
          the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
          (`appops set ... allow|ignore|default`); deny adds `pm set-permission-flags <pkg> <perm> user-set user-fixed` and reset \

@@ -31,7 +31,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("clock", Platform::Android, Support::Since(30), Support::All),
     // `privacy` (#2470). Android: native (the guest agent's PackageManager calls) isn't built; stock is
     // adb's `pm`, `dumpsys package` and `appops`. iOS: native is CoreSimulator's privacy calls, stock is
-    // `simctl privacy` (its own service list); both read back from TCC.db and locationd.
+    // `simctl privacy` (its own service list); both read back from TCC.db and locationd. Notifications change
+    // natively only (simee's in-device tool): `simctl privacy` has no such service.
     ("privacy", Platform::Android, Support::Missing, Support::All),
     ("privacy", Platform::Ios, Support::All, Support::All),
     // `screen_awake` (#2463). Native: simee's guest agent writes the settings, from API 30. Stock:
