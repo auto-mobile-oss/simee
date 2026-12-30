@@ -244,6 +244,8 @@ pub struct Request<'a> {
     /// The phone is on Wi-Fi, and the app's connections are this host's, with the certificates in this folder trusted
     /// ([`crate::framework::certificates`]); else it is in flight mode. Only without a sandbox, which allows none.
     pub online: Option<&'a Path>,
+    /// The run's own names and name servers, in the lines the loader reads (`emu-elfload`'s `names.rs`). Only with `online`.
+    pub dns: Option<&'a str>,
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
@@ -390,6 +392,9 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
     }
     if let Some(certificates) = req.online {
         put("online", certificates.as_os_str().as_encoded_bytes())?;
+        if let Some(dns) = req.dns {
+            put("dns.txt", dns.as_bytes())?;
+        }
     }
     let text = |p: &Path| p.display().to_string();
     put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;

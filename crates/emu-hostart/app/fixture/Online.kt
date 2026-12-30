@@ -123,6 +123,12 @@ class Online : Activity() {
       "http " + said { hello("http://127.0.0.1:$port") },
       "https " + said { hello("https://localhost:$port") },
       "https of nobody trusted " + said { hello("https://127.0.0.1:$port") },
+      // Names only the run's own `dns` knows: a phone has none of them.
+      "named " + said { InetAddress.getAllByName("api.simee.invalid").joinToString { "${it.hostName} ${it.hostAddress}" } },
+      "tcp by name " + said { asked(Socket("api.simee.invalid", port)) },
+      "resolver " + said { resolved("api.simee.invalid") },
+      "asked " + said { InetAddress.getByName("other.simee.invalid").hostAddress },
+      "resolver asked " + said { resolved("other.simee.invalid") },
       "library " + said { System.loadLibrary("network"); library(port) },
       "trusts " + said {
         val all = java.security.KeyStore.getInstance("AndroidCAStore").apply { load(null) }
@@ -133,6 +139,15 @@ class Online : Activity() {
         "many ${all.size() > 100}, all of them the system's ${all.aliases().toList().all { it.startsWith("system:") }}, the same ${trust.acceptedIssuers.size == all.size()}"
       },
     )
+  }
+
+  private fun resolved(name: String): String {
+    val answer = java.util.concurrent.LinkedBlockingQueue<String>()
+    android.net.DnsResolver.getInstance().query(null, name, android.net.DnsResolver.FLAG_EMPTY, { it.run() }, null, object : android.net.DnsResolver.Callback<List<InetAddress>> {
+      override fun onAnswer(found: List<InetAddress>, rcode: Int) { answer += "rcode $rcode " + found.mapNotNull { it.hostAddress }.sorted().joinToString() }
+      override fun onError(error: android.net.DnsResolver.DnsException) { answer += "error ${error.code}" }
+    })
+    return answer.poll(5, java.util.concurrent.TimeUnit.SECONDS) ?: "no answer"
   }
 
   private fun hello(at: String): String = (java.net.URL("$at/hello").openConnection() as java.net.HttpURLConnection).run { "$responseCode ${inputStream.bufferedReader().readText().trim()}" }

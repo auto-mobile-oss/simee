@@ -137,7 +137,14 @@ object HostApp {
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling(Natives.loaderFile)
     if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, app.apks, File(app.info.nativeLibraryDir), Fonts.dir, File(work, "opengl.txt").takeIf { it.isFile }?.let { File(it.readText()) }) }
-    if (WiFi.on && Natives.hasLoader) Natives.network(File(work, "online").readText(), WiFi.may("android.permission.INTERNET"))
+    if (WiFi.on && Natives.hasLoader) {
+      Natives.network(File(work, "online").readText(), WiFi.may("android.permission.INTERNET"))
+      File(work, "dns.txt").takeIf { it.isFile }?.let {
+        val config = it.readText()
+        Natives.dns(config)
+        WiFi.servers = config.lines().filter { l -> l.startsWith("server ") }.map { l -> l.removePrefix("server ").substringBeforeLast(':').trim('[', ']') }
+      }
+    }
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
@@ -214,11 +221,13 @@ object HostApp {
     }
     SystemProperties.set("debug.choreographer.vsync", "false")
     // Below what checks each call, which compares with the same numbers.
-    if (libcore.io.Libcore.os.uname().sysname != "Linux") libcore.io.Libcore.os.let { it.set("os", Numbers(it.get("os") as libcore.io.Os)) }
+    val mac = libcore.io.Libcore.os.uname().sysname != "Linux"
+    if (mac) libcore.io.Libcore.os.let { it.set("os", Numbers(it.get("os") as libcore.io.Os)) }
     WiFi.on = File(work, "online").exists()
     if (WiFi.on) WiFi.trust(File(File(work, "online").readText()))
     if (WiFi.on) check(Natives.oneNetwork(Class.forName("android.net.NetworkUtils"))) { "NetworkUtils's natives were not replaced" }
-    libcore.io.Libcore.os = if (WiFi.on) HostNetwork(libcore.io.Libcore.os, work.path) else Offline(libcore.io.Libcore.os, work.path)
+    if (WiFi.on) check(Natives.resolver(Class.forName("android.net.NetworkUtils"), Resolver::class.java)) { "NetworkUtils's resolver was not replaced" }
+    libcore.io.Libcore.os = if (WiFi.on) HostNetwork(libcore.io.Libcore.os, work.path, mac) else Offline(libcore.io.Libcore.os, work.path)
     // What java.lang.System read of the kernel before: libraries tell Android from others by it.
     val kernel = libcore.io.Libcore.os.uname()
     (field(System::class.java, "unchangeableProps").get(null) as java.util.Properties).apply {
