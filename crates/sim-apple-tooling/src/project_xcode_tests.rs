@@ -6,12 +6,21 @@ use sim_core::support::Version;
 use super::*;
 use crate::xcode_version::MAX_FILE;
 
+fn read_of(files: &[(&str, &str)], p: &Path) -> IoResult<String> {
+    files.iter().find(|(f, _)| Path::new(f) == p).map(|(_, t)| (*t).to_owned()).ok_or_else(|| ErrorKind::NotFound.into())
+}
+
 /// [`find`] over a list of files, `/home/u` being the home folder.
 fn look(start: &str, files: &[(&str, &str)], repos: &[&str]) -> Option<Wanted> {
-    let read = |p: &Path| -> IoResult<String> {
-        files.iter().find(|(f, _)| Path::new(f) == p).map(|(_, t)| (*t).to_owned()).ok_or_else(|| ErrorKind::NotFound.into())
-    };
-    find(Path::new(start), Some(Path::new("/home/u")), read, |d| repos.iter().any(|r| Path::new(r) == d))
+    let is_repo = |d: &Path| repos.iter().any(|r| Path::new(r) == d);
+    find(Path::new(start), Some(Path::new("/home/u")), |p| read_of(files, p), is_repo)
+}
+
+/// [`find_digest`] over the same, `/home/u/p` being a repository's root.
+fn digest(version: (u32, u32), start: &str, files: &[(&str, &str)]) -> Digest {
+    let version = Version::new(version.0, version.1, 0);
+    let is_repo = |d: &Path| d == Path::new("/home/u/p");
+    find_digest(version, Path::new(start), Some(Path::new("/home/u")), |p| read_of(files, p), is_repo)
 }
 
 fn release(w: Option<Wanted>) -> Option<String> {
@@ -38,6 +47,99 @@ fn in_one_directory_xcode_version_decides_and_a_different_release_is_reported() 
     assert_eq!(at("xcode = \"27.2.0\"").other, None, "the same release");
     let broken = at("xcode = [");
     assert!(broken.pin.is_ok() && broken.other.is_none(), "the file that decides is fine");
+}
+
+#[test]
+fn a_digest_goes_with_the_release_its_file_names_whichever_release_the_project_uses() {
+    let sha = "a".repeat(64);
+    let line = format!("xcode_xip_sha256 = \"{sha}\"");
+    let both = |v: (u32, u32), version: &str, toml: &str| {
+        digest(v, "/home/u/p", &[("/home/u/p/.xcode-version", version), ("/home/u/p/.simee/tooling.toml", toml)])
+    };
+    let (new, old) = ((27, 2), (26, 6));
+    let want = Ok(Some((Path::new("/home/u/p").join(".simee").join("tooling.toml"), sha.clone())));
+    // Without a release of its own it is that of the `.xcode-version` beside it.
+    assert_eq!(both(new, "27.2", &line), want);
+    assert_eq!(both(old, "27.2", &line), Ok(None));
+    assert_eq!(both(new, "27.2 beta 2", &line), Ok(None));
+    assert_eq!(digest(new, "/home/u/p", &[("/home/u/p/.simee/tooling.toml", line.as_str())]), Ok(None));
+    // With one it is that one's, whatever `.xcode-version` says.
+    let named = |release: &str| format!("xcode = \"{release}\"\n{line}");
+    for beside in ["27.2", "26.6", "latest"] {
+        assert_eq!(both(new, beside, &named("27.2.0")), want, "{beside}");
+        assert_eq!(both(old, beside, &named("27.2")), Ok(None), "{beside}");
+    }
+    assert_eq!(both(new, "27.2", &named("27.2 beta 2")), Ok(None));
+    assert_eq!(both(new, "27.2", "xcode = \"27.2\""), Ok(None));
+    // `.xcode-version` still decides which one is used.
+    let other = named("26.6");
+    let files = [("/home/u/p/.xcode-version", "27.2"), ("/home/u/p/.simee/tooling.toml", other.as_str())];
+    assert_eq!(digest(old, "/home/u/p", &files), want);
+    assert_eq!(release(look("/home/u/p", &files, &[])).as_deref(), Some("27.2"));
+}
+
+#[test]
+fn a_digest_that_names_no_release_is_found_to_be_told_of() {
+    let line = format!("xcode_xip_sha256 = \"{}\"", "a".repeat(64));
+    let own = format!("xcode = \"27.2\"\n{line}");
+    let unnamed = |files: &[(&str, &str)]| {
+        let is_repo = |d: &Path| d == Path::new("/home/u/p");
+        find_unnamed_digest(Path::new("/home/u/p/app"), Some(Path::new("/home/u")), |p| read_of(files, p), is_repo)
+    };
+    let root = "/home/u/p/.simee/tooling.toml";
+    // Only a `.xcode-version` beside it names its release, not one below.
+    let files = [(root, line.as_str()), ("/home/u/p/app/.xcode-version", "27.2")];
+    assert_eq!(unnamed(&files), Some(Path::new("/home/u/p").join(".simee").join("tooling.toml")));
+    assert_eq!(digest((27, 2), "/home/u/p/app", &files), Ok(None), "it stays unused");
+    assert_eq!(unnamed(&[(root, line.as_str()), ("/home/u/p/.xcode-version", "27.2")]), None);
+    assert_eq!(unnamed(&[(root, own.as_str())]), None);
+    assert_eq!(unnamed(&[("/home/u/.simee/tooling.toml", line.as_str())]), None, "above the repository's root");
+}
+
+#[test]
+fn a_digest_is_looked_for_up_to_the_repository_root() {
+    let toml = |release: &str, digit: &str| format!("xcode = \"{release}\"\nxcode_xip_sha256 = \"{}\"", digit.repeat(64));
+    let at = |dir: &str, digit: &str| Ok(Some((Path::new(dir).join(".simee").join("tooling.toml"), digit.repeat(64))));
+    let (root, near, above, other) = (toml("27.2", "a"), toml("27.2", "b"), toml("26.4", "c"), toml("26.6", "d"));
+    let (root, near) = (("/home/u/p/.simee/tooling.toml", root.as_str()), ("/home/u/p/app/.simee/tooling.toml", near.as_str()));
+    let above = ("/home/u/.simee/tooling.toml", above.as_str());
+    // Past a nearer file that names the release, or another one, and has no digest for it.
+    let start = "/home/u/p/app/src";
+    for file in [
+        ("/home/u/p/app/.xcode-version", "27.2"),
+        ("/home/u/p/app/.xcode-version", "latest"),
+        ("/home/u/p/app/.simee/tooling.toml", "xcode = \"27.2\""),
+        ("/home/u/p/app/.simee/tooling.toml", other.as_str()),
+    ] {
+        assert_eq!(digest((27, 2), start, &[file, root]), at("/home/u/p", "a"), "{file:?}");
+    }
+    assert_eq!(digest((27, 2), start, &[near, root]), at("/home/u/p/app", "b"), "the nearest wins");
+    // The root ends it, as it does the walk for the release.
+    assert_eq!(digest((26, 4), start, &[root, above]), Ok(None));
+    assert_eq!(digest((26, 4), "/home/u/q", &[above]), at("/home/u", "c"));
+}
+
+#[test]
+fn a_tooling_file_that_does_not_read_ends_the_search_for_a_digest() {
+    let line = format!("xcode_xip_sha256 = \"{}\"", "a".repeat(64));
+    let own = format!("xcode = \"27.2\"\n{line}");
+    let near = ("/home/u/p/app/.simee/tooling.toml", own.as_str());
+    let named = ("/home/u/p/app/.xcode-version", "27.2");
+    for (toml, why) in [("xcode = [", "valid TOML"), ("xcode_xip_sha256 = \"12\"", "64")] {
+        let broken = ("/home/u/p/.simee/tooling.toml", toml);
+        // It may name any release, so it stands in the way of each.
+        for version in [(27, 2), (26, 6)] {
+            let e = digest(version, "/home/u/p/app", &[named, broken]).unwrap_err();
+            assert!(e.contains(why) && e.contains("tooling.toml"), "{e}");
+        }
+        assert!(digest((27, 2), "/home/u/p/app", &[near, broken]).unwrap().is_some(), "a nearer one has it");
+    }
+    // Which release a digest without one is of can't be told.
+    let files = [("/home/u/p/.xcode-version", "latest"), ("/home/u/p/.simee/tooling.toml", line.as_str())];
+    let e = digest((27, 2), "/home/u/p", &files).unwrap_err();
+    assert!(e.contains("not a version") && e.contains("tooling.toml") && e.contains(".xcode-version"), "{e}");
+    let denied = |_: &Path| -> IoResult<String> { Err(ErrorKind::PermissionDenied.into()) };
+    assert!(find_digest(Version::new(27, 2, 0), Path::new("/p"), None, denied, |_| false).unwrap_err().contains("couldn't be read"));
 }
 
 #[test]
@@ -84,6 +186,11 @@ fn the_real_reader_takes_only_a_small_regular_file() {
     assert_eq!(read_up(&d.join("p")), None, "the repository's root ends the walk");
     std::fs::write(d.join("p/.xcode-version"), "27.2\n").unwrap();
     assert_eq!(release(read_up(&d.join("p"))).as_deref(), Some("27.2"));
+    let line = format!("xcode_xip_sha256 = \"{}\"", "a".repeat(64));
+    std::fs::create_dir(d.join("p/.simee")).unwrap();
+    std::fs::write(d.join("p/.simee/tooling.toml"), line).unwrap();
+    let (file, _) = read_digest_up(&d.join("p"), Version::new(27, 2, 0)).unwrap().unwrap();
+    assert_eq!(file, d.join("p").join(".simee").join("tooling.toml"));
     std::fs::write(d.join("p/.xcode-version"), "#".repeat(MAX_FILE as usize + 1)).unwrap();
     assert!(read_up(&d.join("p")).unwrap().pin.unwrap_err().contains("larger than"));
     std::fs::write(d.join("p/.xcode-version"), [0xff, 0xfe]).unwrap();

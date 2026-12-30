@@ -12,7 +12,7 @@ use sim_apple_tooling::apple_setup::{self, Request};
 use sim_apple_tooling::xcode_host;
 use sim_apple_tooling::xcode_releases::{self, Origin, Release};
 use sim_apple_tooling::xcode_remove::{self, Facts, Installed};
-use sim_apple_tooling::{project_pins, xcode_version};
+use sim_apple_tooling::{project_pins, project_xcode, xcode_version};
 
 use super::xcode_get;
 use super::xcode_install::{self, Install};
@@ -56,8 +56,8 @@ pub(crate) enum Action<'a> {
     List { refresh: bool, prerelease: bool, limit: usize },
     /// Move an installed Xcode to the Trash: named by `version` or by `developer_dir`.
     Remove { version: Option<&'a str>, developer_dir: Option<&'a str>, dry_run: bool },
-    /// Install a release from a `.xip` this host can read, or get it first.
-    Install(Install),
+    /// Install a release from a `.xip` this host can read, or get or download it first.
+    Install(Box<Install>),
 }
 
 /// The `action` a call names, or `None` for the read-and-pin call. `list` and `remove` take no
@@ -94,9 +94,24 @@ pub(crate) fn action(p: &Value) -> Result<Option<Action<'_>>, String> {
             (Some(_), Some(_)) => Err("name the Xcode with `version` or `developer_dir`, not both".into()),
             _ => Ok(Some(Action::Remove { version, developer_dir: dir, dry_run: opt_bool(p, "dry_run")?.unwrap_or(false) })),
         },
-        "install" => xcode_install::options(p).map(|i| Some(Action::Install(i))),
+        "install" => xcode_install::options(p).map(|i| Some(Action::Install(Box::new(i)))),
         other => Err(format!("unknown `action` {other:?}: `list`, `install` or `remove` (omit it to read or pin)")),
     }
+}
+
+/// The file of the working directory's project that asks for an Xcode.
+pub(super) fn project_here() -> Option<project_xcode::Wanted> {
+    project_xcode::read_up(&std::env::current_dir().ok()?)
+}
+
+/// The digest the working directory's project has for the `.xip` of `version`.
+pub(super) fn project_digest(version: sim_core::support::Version) -> project_xcode::Digest {
+    std::env::current_dir().map_or(Ok(None), |dir| project_xcode::read_digest_up(&dir, version))
+}
+
+/// The file of the working directory's project with a digest that names no release.
+pub(super) fn project_unnamed_digest() -> Option<PathBuf> {
+    project_xcode::read_unnamed_digest_up(&std::env::current_dir().ok()?)
 }
 
 /// What the actions ask of the host, so a test answers them with fakes.
@@ -134,7 +149,7 @@ impl Host for Real<'_> {
 
     fn in_use_file(&self) -> Option<PathBuf> {
         xcode_host::resolve().chosen.ok().filter(|c| c.source == sim_apple_tooling::xcode::Source::Project)?;
-        sim_apple_tooling::project_xcode::read_up(&std::env::current_dir().ok()?).map(|w| w.file)
+        project_here().map(|w| w.file)
     }
 
     fn in_use_elsewhere(&self) -> Option<(String, String)> {
@@ -205,9 +220,13 @@ impl Host for Real<'_> {
     }
 
     fn install(&self, i: &Install) -> Result<Value, String> {
+        let installed = self.installed();
+        let mut i = xcode_install::pinned(i, &installed, project_digest(i.request.version))?;
+        i.unnamed_digest = project_unnamed_digest();
+        let i = &i;
         match &i.fetch {
-            Some(fetch) => xcode_get::here(self.state_dir, self.installed(), i, fetch),
-            None => xcode_install::here(self.state_dir, &self.installed(), i),
+            Some(fetch) => xcode_get::here(self.state_dir, installed, i, fetch),
+            None => xcode_install::here(self.state_dir, &installed, i),
         }
     }
 }

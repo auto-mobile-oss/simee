@@ -1,11 +1,16 @@
 #![allow(clippy::unwrap_used)]
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 
 use sim_core::scratch::Scratch;
 
 use super::*;
+use crate::fake_http::{Server, Slow};
 use crate::fake_xip;
+use crate::runtime_fetch::aws_credentials::{self, Var};
+use crate::runtime_fetch::s3::{Listed, S3Fetch};
+use crate::runtime_fetch::{Cache, Curl, Fetch};
 use crate::xcode_releases::Channel;
 
 const SIGNED: &str = "Package \"Xcode.xip\":\n   Status: signed Apple Software\n   Certificate Chain:\n    1. Software Update\n    2. Apple Software Update Certification Authority\n    3. Apple Root CA\n";
@@ -42,6 +47,9 @@ struct Fake<'a> {
     signature: Result<String, Fail>,
     code: Result<(), Fail>,
     free: Option<u64>,
+    /// What is free the first time it is asked, when that is something else.
+    free_first: Cell<Option<u64>>,
+    fetch: Box<dyn Fetch + 'a>,
     /// The canceled look from which on the caller has canceled.
     cancel_at: Option<u32>,
     looks: Cell<u32>,
@@ -56,6 +64,8 @@ impl Fake<'_> {
             signature: Ok(SIGNED.into()),
             code: Ok(()),
             free: None,
+            free_first: Cell::new(None),
+            fetch: Box::new(curl()),
             cancel_at: None,
             looks: Cell::new(0),
             log: RefCell::default(),
@@ -86,8 +96,11 @@ impl Host for Fake<'_> {
         fs::write(app.join("version.plist"), plist("27.2", "27C5048a")).unwrap();
         Ok(())
     }
+    fn fetch(&self) -> &dyn Fetch {
+        &*self.fetch
+    }
     fn free(&self, _: &Path) -> Option<u64> {
-        self.free
+        self.free_first.take().or(self.free)
     }
     fn flush(&self, _: &Path) -> Result<(), String> {
         Ok(())
@@ -164,7 +177,7 @@ fn a_local_xip_becomes_an_app_and_staging_goes() {
     let got = done(install(&host, &Request { sha256: Some(sha.clone()), ..p.request() }, &[], &[]));
     assert_eq!(got.app, p.apps.join("Xcode-27.2.0.app"));
     assert_eq!((got.build.as_str(), got.sha256, got.backend, got.fallback), ("27C5048a", sha, Via::Native, None));
-    assert_eq!((got.xip.as_path(), got.xip_bytes, got.leftover), (p.xip.as_path(), xcode_xip().len() as u64, None));
+    assert_eq!((got.xip, got.xip_bytes, got.leftover), (p.xip.display().to_string(), xcode_xip().len() as u64, None));
     assert_eq!(*host.log.borrow(), ["pkgutil", "codesign"]);
     assert_eq!(p.names(), ["Xcode-26.4.0.app", "Xcode-27.2.0.app"]);
     assert_eq!(fs::metadata(got.app.join("Contents/big")).unwrap().len(), 80_000);
@@ -397,7 +410,230 @@ fn a_folder_gives_its_xip_and_what_is_no_file_is_refused() {
     refusal(install(&Fake::new(), &from(&folder.join("none.xip")), &[], &[]));
     refusal(install(&Fake::new(), &from(Path::new("/dev/null")), &[], &[]));
     p.untouched();
-    assert_eq!(done(install(&Fake::new(), &from(&folder), &[], &[])).xip, p.xip);
+    assert_eq!(done(install(&Fake::new(), &from(&folder), &[], &[])).xip, p.xip.display().to_string());
+}
+
+/// The system's curl, which waits for nothing between two tries.
+fn curl() -> Curl {
+    Curl { longest_wait: Duration::ZERO, ..Curl::default() }
+}
+
+/// [`curl`] with the credentials of a test's environment for a bucket.
+struct Signed<'a>(Curl, Var<'a>);
+
+impl Signed<'_> {
+    fn s3(&self) -> S3Fetch<'_> {
+        let program = std::env::temp_dir().join("simee-no-such-dir/aws");
+        let source = aws_credentials::Source { var: self.1, program, limit: Duration::from_secs(20) };
+        S3Fetch { curl: &self.0, source, now: &std::time::SystemTime::now }
+    }
+}
+
+impl Fetch for Signed<'_> {
+    fn get(&self, _: &str, _: &Path, _: u64, _: &dyn Fn() -> bool, _: &dyn Fn(u64)) -> Result<(), String> {
+        unreachable!("a bucket's objects are asked for with a signature")
+    }
+    fn get_from(
+        &self,
+        cache: &Cache,
+        rel: &str,
+        dest: &Path,
+        max: u64,
+        canceled: &dyn Fn() -> bool,
+        progress: &dyn Fn(u64),
+    ) -> Result<(), String> {
+        self.s3().get(cache, rel, dest, max, canceled, progress)
+    }
+    fn list(&self, cache: &Cache, scratch: &Path, canceled: &dyn Fn() -> bool) -> Result<Option<Vec<Listed>>, String> {
+        self.s3().list(cache, scratch, canceled)
+    }
+}
+
+/// An environment with a store at `base` and credentials for it.
+fn environment(base: String) -> impl Fn(&str) -> Option<OsString> {
+    move |key| match key {
+        crate::runtime_fetch::s3::ENDPOINT_ENV => Some(base.clone().into()),
+        "AWS_REGION" => Some("eu-west-1".into()),
+        "AWS_ACCESS_KEY_ID" => Some("IDVALUE".into()),
+        "AWS_SECRET_ACCESS_KEY" => Some("s3cret".into()),
+        _ => None,
+    }
+}
+
+/// The release's own address, with a secret in its query.
+const SIGNED_PATH: &str = "/x/Xcode_27.2.xip?sig=s3cret";
+const OBJECT: &str = "/farm/xcode/Xcode_27.2.xip";
+/// What asks for the list of `s3://farm/xcode/`.
+const LIST: &str = "/farm/?delimiter=%2F&list-type=2&max-keys=1000&prefix=xcode%2F";
+
+fn on_server(p: &Place, srv: &Server) -> Request {
+    Request { source: Source::parse_from(&srv.url(SIGNED_PATH), &|_| None).unwrap(), ..p.request() }
+}
+
+fn in_bucket(p: &Place, var: Var<'_>) -> Request {
+    Request { source: Source::parse_from("s3://farm/xcode/", var).unwrap(), ..p.request() }
+}
+
+/// The answer to [`LIST`] with these names and sizes.
+fn listing(files: &[(&str, usize)]) -> String {
+    let files: String = files.iter().map(|(n, size)| format!("<Contents><Key>xcode/{n}</Key><Size>{size}</Size></Contents>")).collect();
+    format!("<ListBucketResult>{files}<IsTruncated>false</IsTruncated></ListBucketResult>")
+}
+
+const DENIED: &str = "<Error><Code>AccessDenied</Code></Error>";
+
+#[test]
+fn a_xip_on_a_server_gets_the_same_checks_and_its_query_is_never_said() {
+    let p = Place::new(b"");
+    let srv = Server::start(vec![("/x/Xcode_27.2.xip".into(), xcode_xip())]);
+    // Cut short, it goes on where it stopped.
+    srv.cut(SIGNED_PATH, 500);
+    let req = on_server(&p, &srv);
+    let host = Fake {
+        hook: Box::new(|tool, file| {
+            if tool == "pkgutil" {
+                assert_eq!(fs::metadata(file).unwrap().mode() & 0o777, 0o600);
+            }
+        }),
+        ..Fake::new()
+    };
+    let got = done(install(&host, &req, &[], &[]));
+    assert_eq!((got.xip, got.xip_bytes), (srv.url("/x/Xcode_27.2.xip"), xcode_xip().len() as u64));
+    assert_eq!(got.sha256, crate::runtime_fetch::hash_bytes(&xcode_xip()));
+    assert_eq!(*host.log.borrow(), ["pkgutil", "codesign"]);
+    assert_eq!(srv.requests(), [SIGNED_PATH, SIGNED_PATH]);
+    assert_eq!(srv.seen()[1].header("range"), Some("bytes=500-"));
+    assert_eq!(p.names(), ["Xcode-26.4.0.app", "Xcode-27.2.0.app"]);
+    // Refused by its digest, its signature, and for not being there.
+    let p = Place::new(b"");
+    let why = refusal(install(&Fake::new(), &Request { sha256: Some("0".repeat(64)), ..req.clone() }.at(&p), &[], &[]));
+    assert!(why.contains("not the 000") && !why.contains("s3cret"), "{why}");
+    let host = Fake { signature: Ok(SIGNED.replace("signed Apple Software", "no signature")), ..Fake::new() };
+    refusal(install(&host, &req.clone().at(&p), &[], &[]));
+    srv.answer(SIGNED_PATH, 404, &[], "");
+    let why = refusal(install(&Fake::new(), &req.at(&p), &[], &[]));
+    assert!(why.contains("404") && why.contains("/x/Xcode_27.2.xip") && !why.contains("s3cret"), "{why}");
+    p.untouched();
+}
+
+impl Request {
+    /// The same into another place.
+    fn at(self, p: &Place) -> Request {
+        Request { dir: p.apps.clone(), ..self }
+    }
+}
+
+#[test]
+fn a_page_in_place_of_the_xip_is_named_before_any_digest_or_signature() {
+    let p = Place::new(b"");
+    let srv = Server::start(vec![("/x/Xcode_27.2.xip".into(), xcode_xip())]);
+    let digest = Some("0".repeat(64));
+    for (page, sha256) in [("<html>Sign in as pat</html>", None), ("<html>Sign in as pat</html>", digest), ("xa", None), ("", None)] {
+        srv.answer(SIGNED_PATH, 200, &[("Content-Type", "text/html")], page);
+        let host = Fake::new();
+        let why = refusal(install(&host, &Request { sha256, ..on_server(&p, &srv) }, &[], &[]));
+        assert!(why.contains(&srv.url("/x/Xcode_27.2.xip")) && !why.contains("s3cret") && !why.contains("pat"), "{why}");
+        // curl may save no file for an empty answer.
+        assert!(why.contains("isn't a .xip") || page.is_empty(), "{why}");
+        assert!(host.log.borrow().is_empty());
+        p.untouched();
+    }
+    // The file itself goes, not only its folder.
+    let Source::Remote(remote) = on_server(&p, &srv).source else { unreachable!("an address") };
+    let to = p.apps.join("copy.xip");
+    srv.answer(SIGNED_PATH, 200, &[], "<html></html>");
+    assert!(download(&Fake::new(), &remote, V, &to).is_err() && !to.exists());
+    // The next try is of the whole file.
+    done(install(&Fake::new(), &on_server(&p, &srv), &[], &[]));
+    assert!(srv.seen().iter().all(|s| s.header("range").is_none()));
+}
+
+#[test]
+fn a_redirect_to_plain_http_is_not_followed() {
+    let p = Place::new(b"");
+    let srv = Server::start(vec![("/other.xip".into(), xcode_xip())]);
+    srv.answer(SIGNED_PATH, 302, &[("Location", &srv.url("/other.xip"))], "");
+    let why = refusal(install(&Fake::new(), &on_server(&p, &srv), &[], &[]));
+    assert!(!why.contains("s3cret"), "{why}");
+    assert_eq!(srv.requests(), [SIGNED_PATH]);
+    p.untouched();
+}
+
+#[test]
+fn a_buckets_folder_gives_the_xip_named_for_the_release() {
+    let p = Place::new(b"");
+    let srv = Server::start(vec![(OBJECT.into(), xcode_xip())]);
+    let var = environment(srv.base.clone());
+    let host = || Fake { fetch: Box::new(Signed(curl(), &var)), ..Fake::new() };
+    let req = in_bucket(&p, &var);
+    let size = xcode_xip().len();
+    // None for the release, one of an impossible size, and one that isn't what the list says.
+    srv.answer(LIST, 200, &[], &listing(&[("Xcode_26.4.xip", 5), ("notes.txt", 1)]));
+    let why = refusal(install(&host(), &req, &[], &[]));
+    assert!(why.contains("s3://farm/xcode/: no .xip named for Xcode 27.2") && why.contains("Xcode_26.4.xip"), "{why}");
+    srv.answer(LIST, 200, &[], &listing(&[("Xcode_27.2.xip", 0)]));
+    assert!(refusal(install(&host(), &req, &[], &[])).contains("that is no Xcode"));
+    assert_eq!(srv.requests(), [LIST, LIST], "neither was downloaded");
+    srv.answer(LIST, 200, &[], &listing(&[("Xcode_27.2.xip", size + 1)]));
+    let why = refusal(install(&host(), &req, &[], &[]));
+    assert!(why.contains(&format!("came as {size} bytes, not the {}", size + 1)), "{why}");
+    p.untouched();
+    srv.answer(LIST, 200, &[], &listing(&[("Xcode_26.4.xip", 5), ("Xcode_27.2.xip", size)]));
+    let got = done(install(&host(), &req, &[], &[]));
+    assert_eq!((got.xip.as_str(), got.xip_bytes), ("s3://farm/xcode/Xcode_27.2.xip", size as u64));
+    assert_eq!(p.names(), ["Xcode-26.4.0.app", "Xcode-27.2.0.app"]);
+}
+
+#[test]
+fn a_bucket_that_may_not_be_listed_is_asked_for_apples_name() {
+    let p = Place::new(b"");
+    let srv = Server::start(vec![(OBJECT.into(), xcode_xip())]);
+    let var = environment(srv.base.clone());
+    let host = || Fake { fetch: Box::new(Signed(curl(), &var)), ..Fake::new() };
+    srv.answer(LIST, 403, &[], DENIED);
+    srv.answer(OBJECT, 403, &[], DENIED);
+    let why = refusal(install(&host(), &in_bucket(&p, &var), &[], &[]));
+    assert!(why.contains("s3://farm/xcode/Xcode_27.2.xip") && why.contains("may not list s3://farm/xcode/"), "{why}");
+    assert!(!why.contains("s3cret") && !why.contains("IDVALUE"), "{why}");
+    p.untouched();
+    srv.answer(LIST, 403, &[], DENIED);
+    assert_eq!(done(install(&host(), &in_bucket(&p, &var), &[], &[])).xip, "s3://farm/xcode/Xcode_27.2.xip");
+}
+
+#[test]
+fn a_download_needs_room_before_it_starts_and_while_it_runs() {
+    let p = Place::new(b"");
+    let srv = Server::start(vec![(OBJECT.into(), xcode_xip()), ("/x/Xcode_27.2.xip".into(), xcode_xip())]);
+    // An address says no size: the largest Xcode known is assumed.
+    let need = FILE_BYTES + APP_BYTES + MARGIN;
+    let why = refusal(install(&Fake { free: Some(need - 1), ..Fake::new() }, &on_server(&p, &srv), &[], &[]));
+    assert!(why.contains("not enough space") && srv.requests().is_empty(), "{why}");
+    // A list does.
+    let var = environment(srv.base.clone());
+    let size = xcode_xip().len();
+    srv.answer(LIST, 200, &[], &listing(&[("Xcode_27.2.xip", size)]));
+    let need = MARGIN + size as u64 * (1 + APP_FACTOR);
+    let host = Fake { free: Some(need - 1), fetch: Box::new(Signed(curl(), &var)), ..Fake::new() };
+    assert!(refusal(install(&host, &in_bucket(&p, &var), &[], &[])).contains("not enough space"));
+    assert_eq!(srv.requests(), [LIST]);
+    // Another program fills the volume meanwhile.
+    srv.slow(SIGNED_PATH, Slow::Silent);
+    let host = Fake { free_first: Cell::new(Some(1 << 40)), free: Some(MARGIN - 1), ..Fake::new() };
+    let why = refusal(install(&host, &on_server(&p, &srv), &[], &[]));
+    assert!(why.contains("while") && why.contains("was downloaded") && !why.contains("s3cret"), "{why}");
+    p.untouched();
+}
+
+#[test]
+fn a_canceled_download_leaves_nothing() {
+    let p = Place::new(b"");
+    let srv = Server::start(vec![("/x/Xcode_27.2.xip".into(), xcode_xip())]);
+    srv.slow(SIGNED_PATH, Slow::StopsAfter(500));
+    let host = Fake { cancel_at: Some(20), ..Fake::new() };
+    let begun = Instant::now();
+    assert_eq!(install(&host, &on_server(&p, &srv), &[], &[]), Err(Fail::Canceled));
+    assert!(begun.elapsed() < Duration::from_secs(30) && host.log.borrow().is_empty());
+    p.untouched();
 }
 
 #[test]
@@ -470,6 +706,9 @@ fn a_source_that_grows_while_it_is_copied_is_refused() {
         }
         fn stock_expand(&self, xip: &Path, into: &Path) -> Result<(), Fail> {
             self.0.stock_expand(xip, into)
+        }
+        fn fetch(&self) -> &dyn Fetch {
+            self.0.fetch()
         }
         fn free(&self, _: &Path) -> Option<u64> {
             None

@@ -92,6 +92,52 @@ fn a_source_is_an_absolute_path_and_a_digest_is_64_hex_digits() {
     assert_eq!(app_name(Version::new(27, 2, 0)), "Xcode-27.2.0.app");
 }
 
+#[test]
+fn an_address_names_a_xip_on_a_server_or_a_bucket_or_a_buckets_folder() {
+    let var = |key: &str| (key == "AWS_REGION").then(|| "eu-west-1".into());
+    let parse = |text: &str| Source::parse_from(text, &var);
+    let bucket =
+        |prefix: &str| Cache::S3 { bucket: "farm".into(), prefix: prefix.into(), endpoint: None, region: Some("eu-west-1".into()) };
+    let remote = |store, object: Option<&str>| Ok(Source::Remote(Remote { store, object: object.map(str::to_owned) }));
+    let base = || "https://farm.example/x".to_owned();
+    for (text, want, shown) in [
+        (
+            " https://farm.example/x/Xcode_27.2.xip?sig=a/b ",
+            remote(Cache::Url { base: base(), query: Some("sig=a/b".into()) }, Some("Xcode_27.2.xip")),
+            "https://farm.example/x/Xcode_27.2.xip",
+        ),
+        // A server may serve it under any name.
+        ("https://farm.example/x/get", remote(Cache::Url { base: base(), query: None }, Some("get")), "https://farm.example/x/get"),
+        ("s3://farm/x/a.xip", remote(bucket("x"), Some("a.xip")), "s3://farm/x/a.xip"),
+        ("s3://farm/a.XIP", remote(bucket(""), Some("a.XIP")), "s3://farm/a.XIP"),
+        ("s3://farm/x/y/", remote(bucket("x/y"), None), "s3://farm/x/y/"),
+        ("s3://farm", remote(bucket(""), None), "s3://farm/"),
+        ("s3://farm/", remote(bucket(""), None), "s3://farm/"),
+    ] {
+        let got = parse(text);
+        assert_eq!(got, want, "{text}");
+        let Ok(Source::Remote(r)) = got else { panic!("{text}") };
+        assert_eq!(r.shown(), shown);
+        assert!(!format!("{r:?}").contains("sig="), "{r:?}");
+    }
+    for (bad, why) in [
+        ("http://farm.example/s3cret.xip", "use https"),
+        ("https://me:s3cret@farm.example/a.xip", "names credentials"),
+        ("https://farm.example/a.xip#s3cret", "fragment"),
+        ("https://farm.example?s3cret", "names no file"),
+        ("https://farm.example/x/?s3cret", "names no file"),
+        ("s3://farm/xcode", "end a folder's address with `/`"),
+        ("s3://farm/a.xip?s3cret", "characters other than"),
+        ("s3://Farm/a.xip", "lower-case"),
+        ("/x/s3cret.xip", "goes in `xip`"),
+        ("ftp://farm.example/s3cret.xip", "is the https address"),
+    ] {
+        let e = parse(bad).unwrap_err();
+        let hidden = bad.starts_with("http://") || !e.contains("s3cret");
+        assert!(e.contains(why) && hidden, "{bad}: {e}");
+    }
+}
+
 /// The file Apple serves for 27.2 is called `Xcode_27.2.xip`, with an underscore.
 #[test]
 fn a_folder_and_the_download_folder_know_the_same_names() {

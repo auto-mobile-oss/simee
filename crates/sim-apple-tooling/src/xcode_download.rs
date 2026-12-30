@@ -40,8 +40,8 @@ const STALE: Duration = Duration::from_secs(120);
 const EXPANDED: Duration = Duration::from_secs(24 * 3600);
 
 /// What an Xcode takes: Xcode 27.2's `.xip`, and the app simee's own reader makes of it. The list has neither size.
-const FILE_BYTES: u64 = 2_050_000_000;
-const APP_BYTES: u64 = 9_100_000_000;
+pub(crate) const FILE_BYTES: u64 = 2_050_000_000;
+pub(crate) const APP_BYTES: u64 = 9_100_000_000;
 /// What is left free beside them.
 const SPARE: u64 = 1 << 30;
 

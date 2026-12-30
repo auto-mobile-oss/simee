@@ -8973,6 +8973,7 @@ type ToolingXcodeResult5 struct {
 	App             string                          `json:"app"`
 	BackendUsed     *Backend                        `json:"backend_used,omitzero"`
 	Build           *string                         `json:"build,omitzero"`
+	DigestFile      *string                         `json:"digest_file,omitzero"`
 	FallbackReason  *string                         `json:"fallback_reason,omitzero"`
 	FirstLaunchDone *bool                           `json:"first_launch_done"`
 	InstalledBy     *ToolingXcodeResult5InstalledBy `json:"installed_by,omitzero"`

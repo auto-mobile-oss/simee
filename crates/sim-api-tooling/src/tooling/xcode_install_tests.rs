@@ -48,9 +48,23 @@ fn an_install_names_a_release_and_a_xip_and_refuses_what_it_does_not_take() {
     assert!(get(json!({"timeout_ms": 99_999_999_999u64})).unwrap_err().contains("at most"));
     assert!(get(json!({"timeout_ms": 5, "backend": "stock"})).unwrap_err().contains("backend: stock"));
     assert!(with("backend", json!("stock")).unwrap().fetch.is_none());
+    // Or an address, in place of a file.
+    let from = |from: &str, extra: Value| {
+        let mut p = json!({"from": from});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        get(p)
+    };
+    let address = "https://farm.example/Xcode_26.4.xip?sig=s3cret";
+    let got = from(address, json!({"backend": "stock"})).unwrap();
+    assert!(matches!(&got.request.source, Source::Remote(r) if r.shown() == "https://farm.example/Xcode_26.4.xip"));
+    assert!(got.fetch.is_none() && !format!("{got:?}").contains("s3cret"));
+    assert!(from(address, json!({"xip": place})).unwrap_err().contains("give one of them"));
+    assert!(from(address, json!({"timeout_ms": 5})).unwrap_err().contains("`from`"));
+    assert!(from("http://farm.example/Xcode_26.4.xip", json!({})).unwrap_err().contains("use https"));
     // Elsewhere an install's own parameters are refused, not ignored.
     for p in [
         json!({"xip": "/x"}),
+        json!({"action": "list", "from": address}),
         json!({"backend": "native"}),
         json!({"action": "list", "pin": true}),
         json!({"action": "remove", "version": "26.4", "dir": "/x"}),
@@ -60,16 +74,46 @@ fn an_install_names_a_release_and_a_xip_and_refuses_what_it_does_not_take() {
     assert!(crate::tooling::xcode_sets(&base));
 }
 
+/// A project with this digest for the release.
+fn project(sha: &str) -> Digest {
+    Ok(Some(("/p/.simee/tooling.toml".into(), sha.to_owned())))
+}
+
+#[test]
+fn the_projects_digest_holds_unless_the_call_names_the_same_one() {
+    let (sha, other) = ("a".repeat(64), "b".repeat(64));
+    let v = Version::new(26, 4, 0);
+    let unread = || -> Digest { Err("not TOML".into()) };
+    let file = || Some(PathBuf::from("/p/.simee/tooling.toml"));
+    let given = |s: &str| Some(s.to_owned());
+    assert_eq!(digest(v, None, Ok(None)), Ok((None, None)));
+    assert_eq!(digest(v, given(&sha), Ok(None)), Ok((given(&sha), None)));
+    assert_eq!(digest(v, None, project(&sha)), Ok((given(&sha), file())));
+    assert_eq!(digest(v, given(&sha), project(&sha)), Ok((given(&sha), None)));
+    let e = digest(v, given(&other), project(&sha)).unwrap_err();
+    assert!(e.contains(&sha) && e.contains(&other) && e.contains("tooling.toml"), "{e}");
+    // One that can't be read is no reason to install unpinned, and none to refuse the call's own.
+    assert!(digest(v, None, unread()).unwrap_err().contains("not TOML"));
+    assert_eq!(digest(v, given(&other), unread()), Ok((given(&other), None)));
+    let place = std::env::temp_dir().join("simee-no-such-folder");
+    let i = options(&json!({"action": "install", "version": "26.4", "dir": place, "xip": place})).unwrap();
+    let has = pinned(&i, &[], project(&sha)).unwrap();
+    assert_eq!((has.request.sha256, has.digest_file), (given(&sha), file()));
+    assert!(pinned(&i, &[], unread()).unwrap_err().contains("not TOML"));
+}
+
 /// Real processes for Apple's tools: scripts that answer as the tools do, and note how they were called.
 #[cfg(unix)]
 mod tools {
     use std::path::Path;
 
+    use sim_apple_tooling::fake_http::Server;
     use sim_apple_tooling::fake_xip;
+    use sim_apple_tooling::runtime_fetch::Curl;
     use sim_core::scratch::Scratch;
     use sim_core::script::write_script;
 
-    use super::super::unix::{Tools, with};
+    use super::super::unix::{Tools, UNPINNED, with};
     use super::*;
 
     const PLIST: &str = "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>26.4</string><key>ProductBuildVersion</key><string>17E1</string></dict></plist>";
@@ -110,6 +154,7 @@ mod tools {
                 xip: tool("xip", &expand),
                 // Not this machine's: a sandbox's volume may have less than an install keeps free.
                 free: |_| Some(1 << 40),
+                curl: Curl::default(),
             };
             Bench { dir, tools }
         }
@@ -168,6 +213,73 @@ mod tools {
         }
         assert_eq!(trees[0], trees[1]);
         assert_eq!(answers[0], answers[1]);
+    }
+
+    #[test]
+    fn an_address_installs_as_a_file_does_with_either_reader() {
+        let address = |srv: &Server| srv.url("/x/Xcode_26.4.xip?sig=s3cret");
+        for backend in ["native", "stock"] {
+            let b = Bench::new();
+            let xip = std::fs::read(b.dir.join("Xcode_26.4.xip")).unwrap();
+            let srv = Server::start(vec![("/x/Xcode_26.4.xip".into(), xip.clone())]);
+            let r = b.install(json!({"backend": backend, "xip": null, "from": address(&srv)})).unwrap();
+            assert_eq!((&r["status"], &r["backend_used"]), (&json!("installed"), &json!(backend)));
+            assert_eq!((&r["xip"], &r["xip_bytes"]), (&json!(srv.url("/x/Xcode_26.4.xip")), &json!(xip.len())));
+            assert_eq!((&r["pinned"], &r["note"]), (&json!(false), &json!(UNPINNED)));
+            assert!(r.get("digest_file").is_none() && !r.to_string().contains("s3cret"), "{r}");
+            assert_eq!(srv.requests().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_projects_digest_is_compared_and_its_file_named() {
+        let b = Bench::new();
+        let xip = std::fs::read(b.dir.join("Xcode_26.4.xip")).unwrap();
+        let sha = sim_apple_tooling::runtime_fetch::hash_bytes(&xip);
+        let go = |sha: &str| {
+            let p = json!({"action": "install", "version": "26.4", "xip": b.dir.path(), "dir": b.dir.join("apps")});
+            let i = pinned(&options(&p).unwrap(), &[], project(sha)).unwrap();
+            with(&b.tools, &|_| (Some(false), None), &b.dir.join("state"), &[], &i)
+        };
+        assert!(go(&"0".repeat(64)).unwrap_err().contains("not the 000"));
+        assert!(b.empty());
+        let r = go(&sha).unwrap();
+        assert_eq!((&r["pinned"], &r["digest_file"]), (&json!(true), &json!("/p/.simee/tooling.toml")));
+        assert!(r.get("note").is_none(), "{r}");
+        // One that names no release isn't compared, and the note says what it lacks.
+        let b = Bench::new();
+        let p = json!({"action": "install", "version": "26.4", "xip": b.dir.path(), "dir": b.dir.join("apps")});
+        let i = Install { unnamed_digest: Some("/p/.simee/tooling.toml".into()), ..options(&p).unwrap() };
+        let r = with(&b.tools, &|_| (Some(false), None), &b.dir.join("state"), &[], &i).unwrap();
+        let note = r["note"].as_str().unwrap();
+        assert!(
+            note.starts_with(UNPINNED) && note.contains("/p/.simee/tooling.toml has") && note.contains("add `xcode = \"26.4"),
+            "{note}"
+        );
+        assert!(r["pinned"] == false && r.get("digest_file").is_none(), "{r}");
+    }
+
+    #[test]
+    fn an_installed_release_is_answered_whatever_there_is_to_say_of_its_digest() {
+        let b = Bench::new();
+        let unread = || -> Digest { Err("not TOML".into()) };
+        let p = json!({"action": "install", "version": "26.4", "xip": b.dir.path(), "dir": b.dir.join("apps")});
+        let i = options(&p).unwrap();
+        let mut given = i.clone();
+        given.request.sha256 = Some("a".repeat(64));
+        let app = |name: &str| Installed {
+            dir: b.dir.join(name).join("Contents/Developer").display().to_string(),
+            version: Some(Version::new(26, 4, 0)),
+        };
+        // A beta that calls itself 26.4 is not that release: the install would go on, without the digest.
+        assert!(pinned(&i, &[], unread()).is_err() && pinned(&i, &[app("Xcode-beta.app")], unread()).is_err());
+        let there = [app("Xcode.app")];
+        for (i, project) in [(&i, unread()), (&given, project(&"b".repeat(64)))] {
+            let i = pinned(i, &there, project).unwrap();
+            let r = with(&b.tools, &|_| (Some(true), Some(true)), &b.dir.join("state"), &there, &i).unwrap();
+            assert_eq!(r["status"], json!("already_installed"));
+        }
+        assert!(b.empty() && b.calls().is_empty());
     }
 
     #[test]

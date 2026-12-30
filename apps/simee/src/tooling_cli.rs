@@ -410,7 +410,8 @@ pub enum XcodeAction {
         json: bool,
     },
     /// Install a release: opens Apple's download page in your browser, where you sign in, and waits for its .xip
-    /// in Downloads; or takes one you have (`--xip`). It checks the digest (when given),
+    /// in Downloads; or takes one you have (`--xip`), or downloads one from your server or bucket (`--from`). It
+    /// checks the digest (when given, or when the project's .simee/tooling.toml has it as `xcode_xip_sha256`),
     /// Apple's signature and the archive's checksums, expands it and checks the app. It replaces nothing,
     /// uses no sudo and accepts no license; it says what is left for `simee tooling xcode prepare`.
     Install {
@@ -419,8 +420,12 @@ pub enum XcodeAction {
         /// The .xip, or a folder that holds one named for the release (default: your browser gets it).
         #[arg(long, value_name = "FILE|FOLDER")]
         xip: Option<PathBuf>,
+        /// Download the .xip from here: its https address, `s3://bucket/key.xip`, or `s3://bucket/prefix/` for the one
+        /// there named for the release. A bucket takes this Mac's AWS credentials, as the shared runtime cache does.
+        #[arg(long, value_name = "ADDRESS", conflicts_with = "xip")]
+        from: Option<String>,
         /// How long to wait for your browser's download (default 30, at most 360); the same command again goes on.
-        #[arg(long, value_name = "MINUTES", conflicts_with = "xip", value_parser = clap::value_parser!(u64).range(..=360))]
+        #[arg(long, value_name = "MINUTES", conflicts_with_all = ["xip", "from"], value_parser = clap::value_parser!(u64).range(..=360))]
         wait_minutes: Option<u64>,
         /// Refuse a .xip with another SHA-256.
         #[arg(long, value_name = "HEX")]
@@ -429,7 +434,7 @@ pub enum XcodeAction {
         #[arg(long, value_name = "FOLDER")]
         dir: Option<PathBuf>,
         /// `native`: simee's own reader; `stock`: `xip --expand`; `auto`: native, and stock for a format it doesn't read.
-        /// Without `--xip`, `stock` is xcodes, else mas (the newest release only), when one is installed.
+        /// Without `--xip` and `--from`, `stock` is xcodes, else mas (the newest release only), when one is installed.
         #[arg(long, value_parser = ["auto", "native", "stock"])]
         backend: Option<String>,
         /// Also save it as simee's pin. A project's own file still decides in that project.
@@ -555,11 +560,11 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 XcodeAction::List { refresh, prerelease, limit, json } => {
                     (call("tooling_xcode", json!({"action": "list", "refresh": refresh, "prerelease": prerelease, "limit": limit}))?, json)
                 }
-                XcodeAction::Install { version, xip, wait_minutes, xip_sha256, dir, backend, pin, json } => {
+                XcodeAction::Install { version, xip, from, wait_minutes, xip_sha256, dir, backend, pin, json } => {
                     // Absolute here: a server that takes the call has another working directory.
                     let absolute = |p: PathBuf| std::path::absolute(&p).with_context(|| p.display().to_string());
                     let params = json!({
-                        "action": "install", "version": version, "xip": xip.map(absolute).transpose()?,
+                        "action": "install", "version": version, "xip": xip.map(absolute).transpose()?, "from": from,
                         "timeout_ms": wait_minutes.map(|m| m * 60_000), "xip_sha256": xip_sha256,
                         "dir": dir.map(absolute).transpose()?, "backend": backend, "pin": pin,
                     });
@@ -1484,7 +1489,11 @@ fn print_install(r: &Value, out: &mut dyn Write) -> Result<()> {
         if let Some(by) = r["installed_by"].as_str() {
             writeln!(out, "by      {by}")?;
         } else {
-            let digest = if r["pinned"] == true { "as given" } else { "not compared: give --xip-sha256 to pin it" };
+            let digest = match (r["pinned"] == true, r["digest_file"].as_str()) {
+                (true, Some(file)) => format!("as {file} has it"),
+                (true, None) => "as given".to_owned(),
+                (false, _) => "not compared: give --xip-sha256 to pin it".to_owned(),
+            };
             writeln!(out, "sha256  {} ({digest})", text(&r["sha256"]))?;
             writeln!(out, "reader  {}", text(&r["backend_used"]))?;
         }
@@ -2759,6 +2768,7 @@ mod tests {
                 action: Some(XcodeAction::Install {
                     version: "27.2".into(),
                     xip: xip.map(PathBuf::from),
+                    from: None,
                     xip_sha256: None,
                     wait_minutes: None,
                     dir: dir.map(PathBuf::from),
@@ -2780,6 +2790,16 @@ mod tests {
         for want in ["installed Xcode 27.2 (27C5) in /A/Xcode-27.2.0.app", "ab12 (not compared", "native", "left    the license needs"] {
             assert!(out.contains(want), "{want}: {out}");
         }
+        // An address goes as it was typed, and the project's file is named when it had the digest.
+        let mut remote = cmd(None, None);
+        if let ToolingCmd::Xcode(XcodeArgs { action: Some(XcodeAction::Install { from, .. }), .. }) = &mut remote {
+            *from = Some("s3://farm/xcode/".into());
+        }
+        let mut pinned = reply.clone();
+        (pinned["pinned"], pinned["digest_file"]) = (json!(true), json!("/p/.simee/tooling.toml"));
+        let (out, calls) = printed(remote, pinned);
+        assert_eq!((&calls[0].1["from"], &calls[0].1["xip"]), (&json!("s3://farm/xcode/"), &Value::Null));
+        assert!(out.contains("ab12 (as /p/.simee/tooling.toml has it)"), "{out}");
         reply["status"] = json!("already_installed");
         let (out, calls) = printed(cmd(Some("Xcode_27.2.xip"), None), reply);
         assert!(calls[0].1["dir"].is_null());

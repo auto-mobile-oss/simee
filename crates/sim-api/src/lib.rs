@@ -562,8 +562,8 @@ pub fn setup_consent(args: &serde_json::Value) -> String {
     tooling::setup::consent(state_dir().as_deref(), args)
 }
 
-/// What a `tooling_xcode` install with no `xip` does, for the person confirming it: the page it opens in their
-/// browser, or the tool it runs.
+/// What a `tooling_xcode` install with no `xip` does, for the person confirming it: the address it downloads from,
+/// the page it opens in their browser, or the tool it runs.
 pub fn xcode_consent(args: &serde_json::Value) -> String {
     tooling::xcode_get::consent(state_dir().as_deref(), args)
 }
