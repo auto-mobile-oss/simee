@@ -1751,7 +1751,9 @@ rootcanal, as stock emulators on one host do (#435, #1454).
   devices of other groups and stock emulators never see it. One runs per device, one central connects
   at a time, and it doesn't advertise meanwhile. It has no pairing or encryption. It ends with `stop` or with the
   emu process that runs it, not with the API session that started it, and it keeps the group's netsimd running
-  while it is there. Not yet checked with an app on a booted AVD.
+  while it is there. Checked with an app on a booted AVD (2026-12-30, API 36 `google_apis`, this branch's debug emu,
+  `-bt-netsim`): a stamped prototype app (#4095) scanned it by service and name, connected, discovered, read, wrote,
+  was notified of `ble set`, and was told of the lost link when the peripheral stopped. netsim reports an RSSI of 20.
 
 ### What stock does (evidence, 2026-12-01)
 

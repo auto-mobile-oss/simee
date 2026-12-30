@@ -12,6 +12,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototy
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAudioRecorderModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBleModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCommerceModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
@@ -21,6 +22,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePromptSlot
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRuntimePermission
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureStorageModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.androidPrototypeBluetoothPermission
 import dev.jasonpearson.automobile.ctrlproxy.prototype.androidPrototypePermissionSources
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeShaderCapabilities
 import dev.jasonpearson.automobile.prototype.PrototypePlatform
@@ -38,7 +40,10 @@ internal fun appShellPlatform(
 ): PrototypePlatform {
   // An Activity shows one permission dialog at a time, whichever module asks.
   val prompts = PrototypePromptSlot()
-  val permissions = androidPrototypePermissionSources(activity, prompts)
+  val bluetooth = androidPrototypeBluetoothPermission(activity, prompts)
+  val permissions =
+    androidPrototypePermissionSources(activity, prompts) +
+      (PrototypeRuntimePermission.BLUETOOTH to bluetooth)
   return PrototypePlatform(
     listOf(
       PrototypeAuthModule.keystoreBacked(activity),
@@ -61,6 +66,13 @@ internal fun appShellPlatform(
         permission = permissions.getValue(PrototypeRuntimePermission.MICROPHONE),
       ),
       PrototypeShareModule(AndroidShareSheet(activity)),
+      // The one host with a BLE radio behind the module (#4095).
+      PrototypeBleModule(
+        AppShellBleRadio(
+          AndroidBleStack(activity),
+          androidPrototypeBluetoothPermission(activity, prompts),
+        ),
+      ),
     ) + templateModules(),
   )
 }
