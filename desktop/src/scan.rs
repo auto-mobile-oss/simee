@@ -560,6 +560,8 @@ mod tests {
         // Refresh while it hangs starts no second connect.
         scanner.ask(None);
         assert!(next(&mut scanner, "the asked scan").ios_unknown);
+        // The connect counts itself on its own thread, which may start after both scans.
+        wait_for("the connect", || connects.load(Ordering::SeqCst) > 0);
         assert_eq!(connects.load(Ordering::SeqCst), 1);
         go.send(()).expect("the service answers");
         let listed = next(&mut scanner, "the simulators, unasked");
