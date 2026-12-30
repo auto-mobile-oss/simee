@@ -49,13 +49,15 @@ android-steps|android|api-steps.sh --android|Software mode through emu -avd (tap
 android-farm|android|android-farm.sh|Android farm
 android-bundle|android|android-bundle.sh|Android: device bundles
 android-messages|android|android-messages.sh|Android: Google Messages off in a golden clone (#2720)
+android-disk|android|android-disk.sh|Android: what waiting for the drive costs (#3273)
+android-disk-api30|android|android-disk.sh --image system-images/android-30/google_apis/arm64-v8a|Android: what waiting for the drive costs (#3273)
 android-balloon|android|android-balloon.sh|Android: a memory balloon target per device (#2719)
-software-mode|linux|software-mode.sh|Boot to sys.boot_completed with emu's devices
 encode-linux|linux|encode-linux.sh|Video encode (H.264, OpenH264 on Linux)
 software-profile|linux|software-profile.sh|Software mode: a smaller screen and 30 Hz
 ios-boot|ios|ios-boot.sh|iOS: simee against simctl (boots)
 ios-command|ios|ios-command.sh|iOS: simee against simctl (one screenshot as a command)
 ios-frames|ios|ios-frames.sh|Frame pacing, iOS
+ios-first-frame|ios|ios-first-frame.sh|iOS: an app without a simulator (experimental)
 ios-render|ios|ios-render.sh|Render cost by screen scale and Reduce Motion, iOS
 ios-steps|ios|api-steps.sh|iOS: simee against simctl (time per automation step)
 ios-farm|ios|ios-farm.sh|iOS: simee against simctl (farm, default and slim)
@@ -76,6 +78,9 @@ cargo-host|host|cargo-host.sh|Cloud agent hosts
 desktop-environment|host|environment.sh|Desktop: environment effects
 mcp-build|host|mcp-build.sh|MCP server
 cli-start|host|cli-start.sh|CLI cold start
+prototype-stamp|host|prototype-stamp.sh|Prototypes: stamping an app
+host-test|host|host-test.sh|Unit tests on host ART
+netshape|host|netshape.sh|iOS: the injected network shaper's cost per call
 EOF
 }
 only=""
@@ -164,7 +169,7 @@ marker=$(mktemp "${TMPDIR:-/tmp}/run-all-marker.XXXXXX")
 trap 'rm -f "$marker"' EXIT
 while IFS='|' read -r name k cmd section; do
   [ -n "$kind" ] && [ "$k" != "$kind" ] && continue
-  if [ -n "$only" ]; then case ",$only," in *",$name,"*) ;; *) continue ;; esac fi
+  if [[ -n $only && ",$only," != *",$name,"* ]]; then continue; fi
   echo "== $name ($section): scripts/bench/$cmd ${pass[*]-}" >&2
   # The registry's commands are plain words and double-quoted --arms values.
   eval "set -- $cmd"

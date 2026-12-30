@@ -325,18 +325,21 @@ quiet_facts() {
 }
 
 # quiet_gate: waits up to BENCH_QUIET_WAIT s, looking every BENCH_QUIET_POLL s. Quiet: prints
-# "passed" (or "passed after N s") on stdout, returns 0. Not quiet in time: prints what is busy
-# on stderr, returns 4. Progress goes to stderr.
+# "passed", or "passed after N s" when a look found it busy first, and returns 0. Not quiet in time:
+# prints what is busy on stderr, returns 4. Progress goes to stderr.
 quiet_gate() {
-  local wait=${BENCH_QUIET_WAIT:-300} poll=${BENCH_QUIET_POLL:-5} t0 reasons waited last=-1000
+  local wait=${BENCH_QUIET_WAIT:-300} poll=${BENCH_QUIET_POLL:-5} t0 reasons waited last=-1000 busy=0
   t0=$(date +%s)
   while :; do
     reasons=$(quiet_reasons)
     waited=$(($(date +%s) - t0))
     if [ -z "$reasons" ]; then
-      if [ "$waited" -le 0 ]; then echo passed; else echo "passed after $waited s"; fi
+      # The clock has whole seconds and the look itself is inside the count: a host quiet on its
+      # first look has not waited, whatever second the look ended in.
+      if [ "$busy" = 0 ]; then echo passed; else echo "passed after $waited s"; fi
       return 0
     fi
+    busy=1
     if [ "$waited" -ge "$wait" ]; then
       {
         echo "refused: this host is not quiet${BENCH_QUIET_WHO:+ for $BENCH_QUIET_WHO} (looked for $waited s, BENCH_QUIET_WAIT=$wait):"

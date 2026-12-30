@@ -2,8 +2,19 @@ use super::*;
 use crate::methods::dispatch;
 
 fn session() -> Session {
+    session_with_avds(&[]).0
+}
+
+/// A session whose AVD home holds the named AVDs: a dry run refuses a device that doesn't resolve.
+/// The directory goes with the guard.
+fn session_with_avds(names: &[&str]) -> (Session, sim_core::scratch::Scratch) {
     let root = sim_core::scratch::Scratch::new("sa-play");
-    Session::with_android(sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") }))
+    std::fs::create_dir_all(root.join("avd")).expect("avd home");
+    for name in names {
+        std::fs::write(root.join("avd").join(format!("{name}.ini")), "").expect("pointer");
+    }
+    let s = Session::with_android(sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") }));
+    (s, root)
 }
 
 /// The scene and the run are the process's: a test takes both, and starts from the default scene.
@@ -33,7 +44,7 @@ fn a_call_needs_a_script_or_a_demo_and_not_both() {
 #[test]
 fn a_dry_run_returns_the_timeline_and_changes_nothing() {
     let _g = fresh();
-    let mut s = session();
+    let (mut s, _root) = session_with_avds(&["fold"]);
     let before = crate::scene::snapshot();
     let out = dispatch(&mut s, "scene_play", &json!({"demo": "foldable_tour", "device": "fold", "dry_run": true})).expect("dry");
     assert_eq!(out["state"], "planned");
@@ -44,6 +55,14 @@ fn a_dry_run_returns_the_timeline_and_changes_nothing() {
     assert_eq!(crate::scene::snapshot(), before);
     // The same call plans the same way.
     assert_eq!(out, dispatch(&mut s, "scene_play", &json!({"demo": "foldable_tour", "device": "fold", "dry_run": true})).expect("again"));
+}
+
+#[test]
+fn a_dry_run_refuses_a_device_that_does_not_exist() {
+    let _g = fresh();
+    let (mut s, _root) = session_with_avds(&["fold"]);
+    let e = dispatch(&mut s, "scene_play", &json!({"demo": "foldable_tour", "device": "ghost", "dry_run": true})).expect_err("no device");
+    assert!(e.contains("device `ghost`"), "{e}");
 }
 
 #[test]
@@ -140,7 +159,7 @@ fn a_run_started_after_a_stop_is_the_one_status_and_stop_see() {
 #[test]
 fn a_dry_run_lists_the_light_and_the_look_as_their_own_calls() {
     let _g = fresh();
-    let mut s = session();
+    let (mut s, _root) = session_with_avds(&["d"]);
     let script = json!({"device": "d", "steps": [
         {"studio": {"key": 0.2}, "duration_ms": 500},
         {"environment": {"name": "forest"}, "finish": "#336699"},

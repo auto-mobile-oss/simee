@@ -147,6 +147,14 @@ class DeepLinkManagerTest {
   }
 
   @Test
+  fun testParseDemoAccessibilityFieldsDeepLink() {
+    val uri = Uri.parse("automobile://playground/demos/a11y/fields")
+    assertTrue(DeepLinkManager.isValidDeepLink(uri))
+    assertEquals(DemoAccessibilityFieldsDestination, DeepLinkManager.parseDeepLink(uri))
+    assertEquals("Demo Accessibility Fields", DeepLinkManager.getDestinationName(uri))
+  }
+
+  @Test
   fun testParseDemoSharedRowIdListDeepLink() {
     val uri = Uri.parse("automobile://playground/demos/lists/shared_row_id")
     assertTrue(DeepLinkManager.isValidDeepLink(uri))
@@ -160,6 +168,14 @@ class DeepLinkManagerTest {
     assertTrue(DeepLinkManager.isValidDeepLink(uri))
     assertEquals(DemoControlShapesDestination, DeepLinkManager.parseDeepLink(uri))
     assertEquals("Demo Control Shapes", DeepLinkManager.getDestinationName(uri))
+  }
+
+  @Test
+  fun testParseDemoGlassEffectsDeepLink() {
+    val uri = Uri.parse("automobile://playground/demos/effects/glass")
+    assertTrue(DeepLinkManager.isValidDeepLink(uri))
+    assertEquals(DemoGlassEffectsDestination, DeepLinkManager.parseDeepLink(uri))
+    assertEquals("Demo Glass Effects", DeepLinkManager.getDestinationName(uri))
   }
 
   @Test
@@ -241,7 +257,7 @@ class DeepLinkManagerTest {
   @Test
   fun testGetAllDeepLinks() {
     val allLinks = DeepLinkManager.getAllDeepLinks()
-    assertEquals(28, allLinks.size)
+    assertEquals(30, allLinks.size)
 
     val linkUrls = allLinks.map { it.second }
     assertTrue(linkUrls.all { it.startsWith("automobile://playground/") })
@@ -262,5 +278,7 @@ class DeepLinkManagerTest {
     assertTrue(linkUrls.contains("automobile://playground/demos/input/collapsing_composer"))
     assertTrue(linkUrls.contains("automobile://playground/demos/lists/shared_row_id"))
     assertTrue(linkUrls.contains("automobile://playground/demos/controls/shapes"))
+    assertTrue(linkUrls.contains("automobile://playground/demos/a11y/fields"))
+    assertTrue(linkUrls.contains("automobile://playground/demos/effects/glass"))
   }
 }

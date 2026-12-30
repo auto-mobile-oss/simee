@@ -106,10 +106,12 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
         "old-toybox",
         "upload-fails",
         "pty-stdin",
+        "late-exec-in",
         "corrupt-upload",
         "no-sha256sum",
         "chown-fails",
         "install-as",
+        "test-only",
         "settings.system",
         "settings.secure",
         "settings.global",
@@ -123,6 +125,7 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
     write_script(&bin.join("chown"), FAKE_CHOWN);
     write_script(&bin.join("restorecon"), FAKE_RESTORECON);
     write_script(&bin.join("chmod"), FAKE_CHMOD);
+    write_script(&bin.join("tar"), FAKE_TAR);
     write_script(&bin.join("cat"), FAKE_CAT);
     write_script(&bin.join("sha256sum"), FAKE_SHA256SUM);
     write_script(&bin.join("mv"), FAKE_MV);
@@ -161,6 +164,11 @@ impl FakeFiles {
     /// Makes `adb install` and `install-multiple` install as `package` (the fake reads no APK).
     pub fn install_as(&self, package: &str) {
         std::fs::write(self.tools.join("install-as"), package).expect("install-as");
+    }
+
+    /// Makes the fake's installs refuse with `INSTALL_FAILED_TEST_ONLY` unless given `-t`.
+    pub fn test_only(&self) {
+        std::fs::write(self.tools.join("test-only"), "").expect("test-only");
     }
 
     /// Makes `package` debuggable, so `run-as` reaches it.
@@ -254,6 +262,13 @@ impl FakeFiles {
         std::fs::write(self.tools.join("pty-stdin"), "").expect("pty-stdin");
     }
 
+    /// From now on `exec-in` returns as soon as adb has its bytes and the device's shell runs the
+    /// command a second later, as a slow `run-as` start does: the temp dir isn't there yet when
+    /// the next call looks for it.
+    pub fn late_exec_in(&self) {
+        std::fs::write(self.tools.join("late-exec-in"), "").expect("late-exec-in");
+    }
+
     /// From now on what `exec-in` runs turns every `\r` into `\n` as it writes, as a cooked tty's
     /// ICRNL would: the same length, other bytes.
     pub fn corrupt_upload(&self) {
@@ -294,6 +309,18 @@ exit $rc
 "#;
 
 /// The host's `chmod`, after the hostile app's late swap ([`FakeFiles::late_swap_temp_files`]).
+/// The guest's toybox `tar`: an archive of nothing but end blocks is "Not tar" to it (#4523).
+const FAKE_TAR: &str = r#"#!/bin/sh
+case "$1" in
+  -x*)
+    f=${2:-}
+    if [ -f "$f" ] && [ -z "$(PATH=${PATH#*fakebin:} command tr -d '\0' < "$f" | PATH=${PATH#*fakebin:} command head -c 1)" ]; then
+      echo "tar: Not tar" >&2; exit 1
+    fi;;
+esac
+PATH=${PATH#*fakebin:} exec tar "$@"
+"#;
+
 const FAKE_CHMOD: &str = r#"here=$(cd "$(dirname "$0")/.." && pwd)
 if [ -e "$here/attack-late" ]; then
   for f in "$@"; do
@@ -479,8 +506,11 @@ install|install-multiple)
   # Installs as the package named by `install-as`: the files (every one given) under a new APK dir.
   pkg=$(cat "$here/install-as" 2>/dev/null)
   [ -n "$pkg" ] || { echo "fake adb: no package to install as" >&2; exit 2; }
-  shift; first=
-  for a in "$@"; do case "$a" in -*) ;; *) [ -n "$first" ] || first=$a;; esac; done
+  shift; first=; t=
+  for a in "$@"; do case "$a" in -t) t=1;; -*) ;; *) [ -n "$first" ] || first=$a;; esac; done
+  if [ -f "$here/test-only" ] && [ -z "$t" ]; then
+    echo "adb: failed to install $first: Failure [INSTALL_FAILED_TEST_ONLY: Failed to install test-only apk. Did you forget to add -t?]"; exit 1
+  fi
   [ -f "$first" ] || { echo "Failure [INSTALL_FAILED_INVALID_APK]"; exit 1; }
   d="$dev/data/app/~~New==/$pkg-New=="; mkdir -p "$d" "$dev/data/user/0/$pkg"
   for a in "$@"; do case "$a" in -*) ;; *) cp "$a" "$d/$(basename "$a")";; esac; done
@@ -541,6 +571,11 @@ cmd=$(printf '%s' "$cmd" | sed -e "s#'/data/#'$dev/data/#g" -e "s#'/sdcard/#'$de
 export SIMEE_FAKE_VERB="$verb" SIMEE_FAKE_UID="$uid"
 if [ "$verb" = exec-in ]; then
   # adb exec-in carries back neither the command's output nor its exit status.
+  if [ -e "$here/late-exec-in" ]; then
+    cat > "$here/late-in"
+    ( sleep 1; PATH="$here/fakebin:$PATH" sh -c "$cmd" < "$here/late-in" > /dev/null 2>&1 ) > /dev/null 2>&1 &
+    exit 0
+  fi
   PATH="$here/fakebin:$PATH" sh -c "$cmd" > /dev/null 2>&1
   if [ -e "$here/attack" ]; then
     find "$dev" -name '.simee-write-*' ! -type l ! -name '*.moved' ! -path '*/.simee-write-*/*' | while read -r t; do

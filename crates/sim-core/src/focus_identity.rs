@@ -13,7 +13,7 @@
 //! A read is a [`FocusScreen`]: the focused node and the flat list of nodes on screen. Nodes
 //! carry their Android fields in `native`: `text`, `desc`, `class` and `range` (the
 //! `range-info` of `AccessibilityNodeInfo`), with `identifier` as the resource id.
-//! [`crate::focus_nav`]'s loop doesn't use this yet.
+//! [`crate::focus_walk`] uses it after every press.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;

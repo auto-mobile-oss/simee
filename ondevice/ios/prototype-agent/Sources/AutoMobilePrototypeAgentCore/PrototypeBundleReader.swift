@@ -11,9 +11,10 @@ extension PrototypeBundle {
         guard let spec = files["spec.json"] else { throw PrototypeBundleFailure(.specInvalidJSON, "spec.json") }
         try bundleRequire(sha256(spec) == manifest.specSha256, .specShaMismatch, "spec.json")
         let references = try PrototypeBundleReferences(spec)
-        let assets = try assetMap(manifest.assets, files: files, references: references.images, font: false)
-        let fonts = try assetMap(manifest.fonts, files: files, references: references.fonts, font: true)
-        let listed = Set((manifest.assets + manifest.fonts).map(\.file))
+        let assets = try assetMap(manifest.assets, files, references.images, missing: .assetMissing)
+        let fonts = try assetMap(manifest.fonts, files, references.fonts, missing: .fontMissing)
+        let media = try assetMap(manifest.media, files, references.media, missing: .assetMissing)
+        let listed = Set((manifest.assets + manifest.fonts + manifest.media).map(\.file))
         for (path, _) in entries {
             try bundleRequire(
                 path == "bundle.json" || path == "spec.json" || listed.contains(path),
@@ -21,11 +22,12 @@ extension PrototypeBundle {
                 path
             )
         }
-        return Self(spec: spec, assets: assets, fonts: fonts, requires: manifest.requires)
+        return Self(spec: spec, assets: assets, fonts: fonts, requires: manifest.requires, media: media)
     }
 
     private static func assetMap(
-        _ records: [PrototypeBundleManifest.Asset], files: [String: Data], references: [PrototypeBundleID], font: Bool
+        _ records: [PrototypeBundleManifest.Asset], _ files: [String: Data], _ references: [PrototypeBundleID],
+        missing: PrototypeBundleCode
     )
         throws -> [PrototypeBundleID: PrototypeBundleAsset]
     {
@@ -44,7 +46,7 @@ extension PrototypeBundle {
             result[record.id] = PrototypeBundleAsset(mediaType: record.mediaType, bytes: bytes)
         }
         for id in references {
-            try bundleRequire(result[id] != nil, font ? .fontMissing : .assetMissing, id.string)
+            try bundleRequire(result[id] != nil, missing, id.string)
         }
         return result
     }

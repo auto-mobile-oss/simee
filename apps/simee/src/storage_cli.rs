@@ -28,6 +28,7 @@ pub struct StorageArgs {
     /// List without measuring sizes: no directory is walked, so it answers at once.
     #[arg(long)]
     pub no_sizes: bool,
+    /// Print the result as one JSON document.
     #[arg(long)]
     pub json: bool,
 }
@@ -75,8 +76,19 @@ pub struct ReclaimArgs {
     /// Answer the prompt: a person already agreed.
     #[arg(long, short = 'y')]
     pub yes: bool,
+    /// Print the result as one JSON document.
     #[arg(long)]
     pub json: bool,
+    /// Set by `main`: this command's `--set ''` overrides an environment that names a set, so a
+    /// command printed for the next run must say it again.
+    #[arg(skip)]
+    pub default_set_over_env: bool,
+}
+
+/// Whether the effective device set `set` (`""`, the default one) overrides `env`, the
+/// `SIMEE_IOS_DEVICE_SET` that names another.
+pub fn overrides_env_set(set: Option<&str>, env: Option<&str>) -> bool {
+    set == Some("") && env.is_some_and(|e| !e.is_empty())
 }
 
 /// `simee storage-mark`'s arguments.
@@ -94,6 +106,7 @@ pub struct MarkArgs {
     /// Tag who created them (`test`, `lane`); an empty value clears the tag.
     #[arg(long)]
     pub created_by: Option<String>,
+    /// Print the result as one JSON document.
     #[arg(long)]
     pub json: bool,
 }
@@ -149,17 +162,25 @@ pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write, status: Opti
     }
     let now = r["now_unix"].as_u64().unwrap_or(0);
     let items = r["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-    writeln!(out, "{:<9} {:<8} {:<9} {:>9}  {:<10} {:<44} NOTE", "KIND", "PLATFORM", "SOURCE", "SIZE", "LAST USED", "NAME")?;
-    for i in items.iter().take(a.limit.unwrap_or(usize::MAX)) {
+    // The id is what `reclaim` and `storage-mark` take: never clipped, so the column is as wide as the longest.
+    let shown = &items[..a.limit.unwrap_or(usize::MAX).min(items.len())];
+    let idw = shown.iter().map(|i| text(&i["id"]).chars().count()).max().unwrap_or(0).max(2);
+    writeln!(
+        out,
+        "{:<9} {:<8} {:<9} {:>9}  {:<10} {:<44} {:<idw$}  NOTE",
+        "KIND", "PLATFORM", "SOURCE", "SIZE", "LAST USED", "NAME", "ID"
+    )?;
+    for i in shown {
         writeln!(
             out,
-            "{:<9} {:<8} {:<9} {:>9}  {:<10} {:<44} {}",
+            "{:<9} {:<8} {:<9} {:>9}  {:<10} {:<44} {:<idw$}  {}",
             text(&i["kind"]),
             i["platform"].as_str().unwrap_or("-"),
             short_source(i["source"].as_str().unwrap_or("")),
             i["bytes"].as_u64().map_or_else(|| "-".to_owned(), human_bytes),
-            ago(now, i["last_used_unix"].as_u64()),
+            last_used(now, i),
             clip(&name(i), 44),
+            text(&i["id"]),
             clip(&note(i), 72),
         )?;
     }
@@ -170,6 +191,7 @@ pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write, status: Opti
     // Without sizes (`--no-sizes`) the totals count items only.
     let bytes = |v: &Value| v.as_u64().map_or_else(|| "-".to_owned(), human_bytes);
     for (kind, t) in r["totals"].as_object().into_iter().flatten() {
+        let kind = short_source(kind);
         writeln!(
             out,
             "{kind:<9} {:>4}  {:>9}  reclaimable {}",
@@ -178,7 +200,9 @@ pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write, status: Opti
             bytes(&t["reclaimable_bytes"])
         )?;
     }
-    writeln!(out, "total     {:>4}  {:>9}  reclaimable {}", items.len(), bytes(&r["bytes"]), bytes(&r["reclaimable_bytes"]))?;
+    // An AVD's snapshots are inside its bytes: the total leaves them out, as the byte totals do.
+    let whole = items.iter().filter(|i| i["source"] != "avd_snapshot").count();
+    writeln!(out, "total     {:>4}  {:>9}  reclaimable {}", whole, bytes(&r["bytes"]), bytes(&r["reclaimable_bytes"]))?;
     let suggestions = r["suggestions"].as_array().map(Vec::as_slice).unwrap_or_default();
     if !suggestions.is_empty() {
         writeln!(out, "\nsuggestions (each a dry run first):")?;
@@ -219,13 +243,17 @@ pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dy
     let plan = call("reclaim", params.clone())?;
     let runs = a.run || a.plan_token.is_some();
     let empty = plan["count"].as_u64().unwrap_or(0) == 0;
+    if runs && empty && !a.items.is_empty() {
+        anyhow::bail!("nothing deleted: no item matches {}: `simee storage` lists the ids", a.items.join(", "));
+    }
     if !runs || empty {
         if a.json {
             writeln!(out, "{}", serde_json::to_string_pretty(&plan)?)?;
         } else {
             print_plan(&plan, out)?;
             if !runs && !empty {
-                writeln!(out, "run it: simee reclaim {} --plan-token {}", flags(&plan["rule"]), text(&plan["plan_token"]))?;
+                let set = if a.default_set_over_env { " --set ''" } else { "" };
+                writeln!(out, "run it: simee reclaim{set} {} --plan-token {}", flags(&plan["rule"]), text(&plan["plan_token"]))?;
             }
         }
         return Ok(());
@@ -411,11 +439,18 @@ fn short_source(s: &str) -> &str {
     match s {
         "orphan_avd_dir" => "orphan",
         "dangling_ini" => "ini",
+        "avd_snapshot" => "avd snap",
         "system_image" => "image",
         "sim_device" => "simulator",
         "sim_runtime" => "runtime",
         other => other,
     }
+}
+
+/// What a row's LAST USED column says: a running device or a held image is in use now, whatever its
+/// files' dates are.
+fn last_used(now: u64, i: &Value) -> String {
+    if i["in_use"] == true { "in use".into() } else { ago(now, i["last_used_unix"].as_u64()) }
 }
 
 fn ago(now: u64, t: Option<u64>) -> String {
@@ -458,6 +493,7 @@ mod tests {
             plan_token: None,
             yes: false,
             json: false,
+            default_set_over_env: false,
         }
     }
 
@@ -692,6 +728,48 @@ mod tests {
         assert!(out.contains("Remove 1 broken AVD stubs (4.1 kB): simee reclaim --broken"), "{out}");
         assert!(out.contains("runtime advice (read-only"), "{out}");
         assert!(out.contains("  1 mounted runtime image `simctl runtime list` doesn't show (5.9 GB mounted)\n    how: outside"), "{out}");
+    }
+
+    #[test]
+    fn reclaim_says_the_default_set_again_in_the_command_it_prints() {
+        let plan = json!({"count": 1, "bytes": 1, "plan_token": "tok", "rule": {"items": ["a"]}, "items": []});
+        let printed = |a: ReclaimArgs| {
+            let mut out = Vec::new();
+            reclaim(a, &mut |_, _| Ok(plan.clone()), &mut out, &mut Vec::new(), &mut |_| Ok(Some(true))).expect("plan");
+            String::from_utf8(out).expect("utf8")
+        };
+        assert!(
+            printed(ReclaimArgs { default_set_over_env: true, ..reclaim_args() })
+                .contains("run it: simee reclaim --set '' a --plan-token tok")
+        );
+        assert!(printed(reclaim_args()).contains("run it: simee reclaim a --plan-token tok"));
+        assert!(
+            overrides_env_set(Some(""), Some("/farm"))
+                && !overrides_env_set(Some(""), None)
+                && !overrides_env_set(Some("/x"), Some("/farm"))
+        );
+    }
+
+    #[test]
+    fn running_an_item_nothing_matches_is_an_error() {
+        let plan = json!({"count": 0, "bytes": 0, "plan_token": "tok", "rule": {"items": ["nope"]}, "items": []});
+        let args = ReclaimArgs { items: vec!["nope".into()], run: true, ..reclaim_args() };
+        let r = reclaim(args, &mut |_, _| Ok(plan.clone()), &mut Vec::new(), &mut Vec::new(), &mut |_| panic!("nobody to ask"));
+        assert!(r.expect_err("refused").to_string().contains("no item matches nope"));
+    }
+
+    #[test]
+    fn storage_marks_what_is_in_use_and_shows_the_id_reclaim_takes() {
+        let reply = json!({"now_unix": 1_800_000_000u64, "bytes": 0, "reclaimable_bytes": 0, "note": "n", "notes": [], "totals": {}, "items": [
+            {"kind": "image", "platform": "android", "source": "system_image", "id": "system-images;android-36;google_apis;arm64-v8a",
+                "name": "android-36 google_apis", "in_use": true, "last_used_unix": 1_800_000_000u64 - 143 * 86_400}]});
+        let mut out = Vec::new();
+        storage(storage_args(), &mut |_, _| Ok(reply.clone()), &mut out, None).expect("storage");
+        let out = String::from_utf8(out).expect("utf8");
+        let row = out.lines().find(|l| l.contains("android-36 google_apis")).expect("row");
+        assert!(row.contains("in use") && !row.contains("143d"), "{row}");
+        assert!(row.contains("system-images;android-36;google_apis;arm64-v8a"), "{row}");
+        assert!(out.lines().next().is_some_and(|h| h.contains(" ID ")), "{out}");
     }
 
     fn storage_args() -> StorageArgs {

@@ -22,7 +22,7 @@ private constructor(
   private val collaborators: PlanExecutorCollaborators,
 ) : BlockJUnit4ClassRunner(klass) {
 
-  constructor(klass: Class<*>) : this(klass, TestTimingCache, PlanExecutorCollaborators())
+  constructor(klass: Class<*>) : this(klass, RunnerBackend.timings(), RunnerBackend.collaborators())
 
   internal constructor(
     klass: Class<*>,
@@ -81,7 +81,7 @@ private constructor(
     if (!collaborators.deviceChecker.areDevicesAvailable()) {
       val checker = collaborators.deviceChecker
       if (checker.checkFailed()) {
-        // A failed adb probe is an infrastructure problem, not "no devices": fail, never skip.
+        // A failed probe is an infrastructure problem, not "no devices": fail, never skip.
         val detail = checker.getLastError() ?: "unknown adb failure"
         notifier.fireTestFailure(
           Failure(description, IllegalStateException("Android device check failed: $detail")),

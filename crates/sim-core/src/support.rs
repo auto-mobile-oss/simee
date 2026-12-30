@@ -236,8 +236,12 @@ pub struct Host {
     pub os: Option<HostOs>,
     /// Linux: `/dev/kvm`; `None` when not asked (or not Linux).
     pub kvm: Option<Kvm>,
+    /// Linux on x86-64: simee's own CPU runs Android guests where KVM can't.
+    pub own_cpu: bool,
     /// Windows: the Windows Hypervisor Platform is enabled; `None` when it couldn't be told.
     pub whpx: Option<bool>,
+    /// Windows: which of the platform's four states the probe found, and why (#3671).
+    pub whpx_state: Option<crate::whpx::Report>,
     pub chip: Option<Chip>,
     pub macos: Option<Version>,
     /// The selected Xcode's version; `None` with no Xcode (or only the Command Line Tools).
@@ -286,25 +290,33 @@ fn off_reason_elsewhere(f: &Floor, os: HostOs, host: &Host) -> Option<String> {
         return Some(format!("needs a Mac: {}", f.needs));
     }
     match os {
-        HostOs::Linux => match host.kvm {
-            Some(Kvm { present: false, .. }) => Some(
-                "/dev/kvm is missing: turn on virtualization (VT-x or AMD-V, or an arm64 host's EL2) in the firmware, load the module (`sudo modprobe kvm_intel` or `kvm_amd`), and in a VM enable nested virtualization"
-                    .to_owned(),
-            ),
-            Some(Kvm { accessible: false, .. }) => Some(
-                "this user can't open /dev/kvm: `sudo usermod -aG kvm $USER`, then log out and in again (or `sudo setfacl -m u:$USER:rw /dev/kvm` until then)"
-                    .to_owned(),
-            ),
-            _ => None,
-        },
-        HostOs::Windows => match host.whpx {
-            Some(false) => Some(
+        HostOs::Linux if host.own_cpu => None,
+        HostOs::Linux => no_kvm(host.kvm),
+        HostOs::Windows => match (&host.whpx_state, host.whpx) {
+            (Some(r), _) if r.state != crate::whpx::State::Enabled => Some(r.reason.clone()),
+            (Some(_), _) => None,
+            (None, Some(false)) => Some(
                 "the Windows Hypervisor Platform is off: as an administrator run `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform`, then restart"
                     .to_owned(),
             ),
-            _ => None,
+            (None, _) => None,
         },
         HostOs::MacOs => None,
+    }
+}
+
+/// Why this Linux host's KVM can't be used, with the fix. `None` when it can, or wasn't looked at.
+pub fn no_kvm(kvm: Option<Kvm>) -> Option<String> {
+    match kvm {
+        Some(Kvm { present: false, .. }) => Some(
+            "/dev/kvm is missing: turn on virtualization (VT-x or AMD-V, or an arm64 host's EL2) in the firmware, load the module (`sudo modprobe kvm_intel` or `kvm_amd`), and in a VM enable nested virtualization"
+                .to_owned(),
+        ),
+        Some(Kvm { accessible: false, .. }) => Some(
+            "this user can't open /dev/kvm: `sudo usermod -aG kvm $USER`, then log out and in again (or `sudo setfacl -m u:$USER:rw /dev/kvm` until then)"
+                .to_owned(),
+        ),
+        _ => None,
     }
 }
 
@@ -362,13 +374,18 @@ fn off_reason(f: &Floor, host: &Host, so_far: &[Status]) -> Option<String> {
 fn on_reason(f: &Floor, host: &Host) -> String {
     match (host.os, f.id) {
         (Some(HostOs::Linux), "android") => {
+            if let Some(why) = no_kvm(host.kvm) {
+                return format!("guests run on simee's own x86-64 CPU, several times slower than on KVM: {why}");
+            }
             return match host.kvm {
                 Some(_) => "KVM: /dev/kvm is present and this user can open it".to_owned(),
                 None => "KVM (not checked)".to_owned(),
             };
         }
         (Some(HostOs::Windows), "android") => {
-            return if host.whpx == Some(true) {
+            return if let Some(r) = &host.whpx_state {
+                r.reason.clone()
+            } else if host.whpx == Some(true) {
                 "the Windows Hypervisor Platform is on".to_owned()
             } else {
                 "WHPX (not checked)".to_owned()
@@ -482,7 +499,7 @@ mod tests {
         let rows: Vec<_> = FLOORS.iter().map(|f| (f.id, f.macos.map(|v| v.to_string()))).collect();
         let want = [("ios", None), ("audio_capture", Some("14.2")), ("android", Some("15")), ("granule_4k", Some("26"))];
         assert_eq!(rows, want.map(|(id, v)| (id, v.map(str::to_owned))));
-        let docs = include_str!("../../../docs/development.md");
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/development.md")).expect("docs/development.md");
         for f in FLOORS {
             assert!(docs.contains(&format!("`{}`", f.id)), "docs/development.md's support matrix lists `{}`", f.id);
         }
@@ -531,11 +548,28 @@ mod tests {
         let denied = evaluate(&linux(Some(Kvm { present: true, accessible: false })));
         assert!(denied[2].reason.contains("usermod -aG kvm"), "{denied:?}");
         assert!(evaluate(&linux(None))[2].on, "not asked is not off");
+        for kvm in [Kvm { present: false, accessible: false }, Kvm { present: true, accessible: false }] {
+            let own = evaluate(&Host { own_cpu: true, ..linux(Some(kvm)) });
+            assert!(own[2].on && own[2].reason.contains("simee's own x86-64 CPU") && own[2].reason.contains("/dev/kvm"), "{own:?}");
+        }
+        let both = evaluate(&Host { own_cpu: true, ..linux(Some(Kvm { present: true, accessible: true })) });
+        assert!(both[2].reason.starts_with("KVM:"), "{both:?}");
         let win = |whpx| Host { os: Some(HostOs::Windows), whpx, ..Host::default() };
         assert!(evaluate(&win(Some(true)))[2].on);
         let off = evaluate(&win(Some(false)));
         assert!(!off[2].on && off[2].reason.contains("HypervisorPlatform"), "{off:?}");
         assert!(!off[3].on, "{off:?}");
+        // The probe's state outranks the library's presence: on disk but waiting for a restart is off.
+        let state = |state, reason: &str| Host {
+            os: Some(HostOs::Windows),
+            whpx: Some(true),
+            whpx_state: Some(crate::whpx::Report { state, reason: reason.into() }),
+            ..Host::default()
+        };
+        let pending = evaluate(&state(crate::whpx::State::RestartPending, "waiting for a restart"));
+        assert!(!pending[2].on && pending[2].reason == "waiting for a restart", "{pending:?}");
+        let enabled = evaluate(&state(crate::whpx::State::Enabled, "a partition was created"));
+        assert!(enabled[2].on && enabled[2].reason == "a partition was created", "{enabled:?}");
     }
 
     fn on(statuses: &[Status]) -> Vec<&'static str> {

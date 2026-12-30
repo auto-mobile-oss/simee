@@ -88,7 +88,7 @@ pub fn parse_night(out: &str) -> Option<String> {
 
 /// The font scale each of iOS's Dynamic Type sizes (in [`CONTENT_SIZES`]' order) becomes. iOS's
 /// default, large, is Android's 1.0; Android's own steps follow (0.85 Small, 1.15 Large, 1.3
-/// Largest, and API 34's 1.5, 1.8 and 2.0), and the three largest accessibility sizes share 2.0,
+/// Largest, and API 34's 1.5, 1.8 and 2.0), and the four largest accessibility sizes share 2.0,
 /// the most Android's settings offer and the end of API 34's non-linear font scaling.
 pub const FONT_SCALES: [f64; 12] = [0.8, 0.85, 0.9, 1.0, 1.15, 1.3, 1.5, 1.8, 2.0, 2.0, 2.0, 2.0];
 
@@ -116,6 +116,14 @@ impl FontSize {
             .ok_or_else(|| format!("unknown size `{size}` ({}, 0-11, or reset)", CONTENT_SIZES.join(", ")))
     }
 
+    /// The iOS size name it asks for; `None` for a reset.
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            FontSize::Category(i) => Some(CONTENT_SIZES[i]),
+            FontSize::Reset => None,
+        }
+    }
+
     /// The scale it puts in place.
     pub fn scale(self) -> f64 {
         match self {
@@ -137,6 +145,21 @@ impl FontSize {
     }
 }
 
+/// `argv` (a `settings`, `pm` or `appops` command built here) for user `user`. All three act on user 0
+/// when told nothing, which is no driver's on Android Automotive (#5129).
+pub fn for_user(argv: Argv, user: u32) -> Argv {
+    // `settings` takes the user before its verb, the others after it.
+    let at = match argv.first().map(String::as_str) {
+        _ if user == 0 => return argv,
+        Some("settings") => 1,
+        Some("pm" | "appops") => 2,
+        _ => return argv,
+    };
+    let mut out = argv;
+    out.splice(at..at, ["--user".to_owned(), user.to_string()]);
+    out
+}
+
 /// The command that reads the font scale back.
 pub fn font_scale_get() -> Argv {
     argv(&["settings", "get", "system", "font_scale"])
@@ -148,6 +171,11 @@ pub fn parse_font_scale(out: &str) -> Result<Option<f64>, String> {
         "null" | "" => Ok(None),
         word => word.parse::<f64>().map(Some).map_err(|_| format!("font_scale reads `{word}`, not a number")),
     }
+}
+
+/// Every iOS size that has `scale`, smallest first: more than one where sizes share a scale.
+pub fn sizes_of_scale(scale: f64) -> Vec<&'static str> {
+    FONT_SCALES.iter().zip(CONTENT_SIZES).filter(|(s, _)| (**s - scale).abs() < 1e-6).map(|(_, n)| *n).collect()
 }
 
 /// The iOS size a font scale is (the smallest of those that share it), if it is one of them.
@@ -384,9 +412,9 @@ pub struct Package {
     pub target_sdk: Option<u32>,
     /// Every permission the app's manifest asks for.
     pub requested: Vec<String>,
-    /// Each permission's `granted=` (install permissions and the first user's runtime ones).
+    /// Each permission's `granted=` (install permissions and one user's runtime ones).
     pub granted: BTreeMap<String, bool>,
-    /// The first user's runtime permissions, in `dumpsys` order.
+    /// That user's runtime permissions, in `dumpsys` order.
     pub runtime: Vec<String>,
     /// Each runtime permission's `flags=[ USER_SET|USER_FIXED ]`, where it has any.
     pub flags: BTreeMap<String, Vec<String>>,
@@ -409,8 +437,13 @@ pub fn package_get(package: &str) -> Argv {
     argv(&["dumpsys", "package", package])
 }
 
-/// `dumpsys package <package>`'s answer, or why it names no such app.
+/// `dumpsys package <package>`'s answer for user 0, or why it names no such app.
 pub fn parse_package(out: &str, package: &str) -> Result<Package, String> {
+    parse_package_for(out, package, 0)
+}
+
+/// [`parse_package`] with the runtime permissions of `user`, those under its `User <n>:` line.
+pub fn parse_package_for(out: &str, package: &str, user: u32) -> Result<Package, String> {
     if !out.contains(&format!("Package [{package}]")) {
         return Err(format!("no package `{package}` on the device"));
     }
@@ -421,6 +454,8 @@ pub fn parse_package(out: &str, package: &str) -> Result<Package, String> {
         Granted,
     }
     let mut pkg = Package::default();
+    // The user whose lines these are; `None` before any `User <n>:` line.
+    let mut at_user = None;
     let (mut section, mut depth, mut runtime_seen, mut in_runtime) = (Section::None, 0, false, false);
     for line in out.lines() {
         let t = line.trim();
@@ -435,11 +470,13 @@ pub fn parse_package(out: &str, package: &str) -> Result<Package, String> {
             if pkg.target_sdk.is_none() {
                 pkg.target_sdk = t.split_whitespace().find_map(|w| w.strip_prefix("targetSdk=")).and_then(|v| v.parse().ok());
             }
+            if let Some(n) = t.strip_prefix("User ").and_then(|r| r.split_once(':')).and_then(|(n, _)| n.parse::<u32>().ok()) {
+                at_user = Some(n);
+            }
             let next = match t {
                 "requested permissions:" => Section::Requested,
                 "install permissions:" => Section::Granted,
-                // Only the first user's runtime permissions: user 0's, where adb's shell runs apps.
-                "runtime permissions:" if !runtime_seen => {
+                "runtime permissions:" if !runtime_seen && at_user.is_none_or(|n| n == user) => {
                     runtime_seen = true;
                     in_runtime = true;
                     Section::Granted
@@ -606,6 +643,25 @@ mod tests {
             assert_eq!(Night::parse(n.name()), Ok(n));
             assert_eq!(parse_night(&format!("Night mode: {}", n.word())).as_deref(), Some(n.name()));
         }
+    }
+
+    #[test]
+    fn commands_name_a_user_that_isnt_the_first() {
+        let on = |line: &str, user| words(&for_user(argv(&line.split(' ').collect::<Vec<_>>()), user));
+        assert_eq!(on("settings put system font_scale 1", 10), "settings --user 10 put system font_scale 1");
+        assert_eq!(on("pm grant a.b android.permission.CAMERA", 10), "pm grant --user 10 a.b android.permission.CAMERA");
+        assert_eq!(on("appops get a.b CAMERA", 10), "appops get --user 10 a.b CAMERA");
+        assert_eq!(on("pm grant a.b android.permission.CAMERA", 0), "pm grant a.b android.permission.CAMERA");
+    }
+
+    #[test]
+    fn runtime_permissions_are_the_users_asked_for() {
+        let two = "Packages:\n  Package [a.b] (1):\n    versionCode=1 targetSdk=34\n    requested permissions:\n      p.CAMERA\n    \
+                   User 0: ceDataInode=1 installed=true\n      runtime permissions:\n        p.CAMERA: granted=true\n    \
+                   User 10: ceDataInode=2 installed=true\n      runtime permissions:\n        p.CAMERA: granted=false, flags=[ USER_SET ]\n";
+        let granted = |user| parse_package_for(two, "a.b", user).expect("package").granted.get("p.CAMERA").copied();
+        assert_eq!((granted(0), granted(10), granted(11)), (Some(true), Some(false), None));
+        assert_eq!(parse_package_for(two, "a.b", 10).expect("package").flags["p.CAMERA"], ["USER_SET"]);
     }
 
     #[test]

@@ -8,6 +8,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::rotation::Rotation;
 
+/// The device state that puts the app on the outer screen of an open foldable, facing back (#4785),
+/// from `cmd device_state print-states` (`DeviceState{identifier=3, name='REAR_DISPLAY_STATE', ...}`).
+/// The error names the states the device does offer.
+pub fn rear_display_state(states: &str) -> Result<(u32, String), String> {
+    let all: Vec<(u32, &str)> = states
+        .split("identifier=")
+        .skip(1)
+        .filter_map(|s| {
+            let id = s.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+            let name = s.split_once("name='")?.1.split('\'').next()?;
+            Some((id, name))
+        })
+        .collect();
+    // `REAR_DISPLAY_OUTER_DEFAULT` and the like show both screens.
+    let rear = |n: &str| n.starts_with("REAR_DISPLAY") && !n.contains("OUTER") && !n.contains("DUAL");
+    all.iter().find(|(_, n)| rear(n)).map(|(id, n)| (*id, (*n).to_owned())).ok_or_else(|| {
+        let offers = all.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(", ");
+        format!("this device offers no rear display state (it has {})", if offers.is_empty() { "none" } else { &offers })
+    })
+}
+
 /// Stock's posture ids (`hw.sensor.posture_list`: 0 unknown, 1 closed, 2 half-open, 3 open,
 /// 4 flipped, 5 tent), as the console's `posture <id>` and the guest's `device_posture` setting
 /// number them.
@@ -785,6 +806,16 @@ mod tests {
             ("hw.sensor.hinge_angles_posture_definitions", "0-30, 30-150, 150-180"),
             ("hw.sensor.posture_list", "1, 2, 3"),
         ])
+    }
+
+    #[test]
+    fn the_rear_display_state_is_read_from_the_devices_list() {
+        let fold = "Supported states: [\n  DeviceState{identifier=0, name='CLOSED', app_accessible=true},\n  \
+                    DeviceState{identifier=4, name='REAR_DISPLAY_OUTER_DEFAULT'},\n  DeviceState{identifier=3, name='REAR_DISPLAY_STATE'},\n]\n";
+        assert_eq!(rear_display_state(fold), Ok((3, "REAR_DISPLAY_STATE".into())));
+        let phone = "Supported states: [\n  DeviceState{identifier=0, name='DEFAULT'},\n]\n";
+        assert!(rear_display_state(phone).expect_err("phone").contains("it has DEFAULT"));
+        assert!(rear_display_state("").expect_err("nothing").contains("it has none"));
     }
 
     #[test]

@@ -7,8 +7,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavKey
+import dev.jasonpearson.automobile.demos.AccessibilityFieldsScreen
 import dev.jasonpearson.automobile.demos.ControlShapesScreen
 import dev.jasonpearson.automobile.demos.EmbeddedPrototypeScreen
+import dev.jasonpearson.automobile.demos.GlassEffectsScreen
 import dev.jasonpearson.automobile.demos.SharedRowIdListScreen
 import dev.jasonpearson.automobile.sdk.adapters.Navigation3Adapter
 
@@ -21,6 +23,10 @@ internal fun EntryProviderScope<NavKey>.demoListNavigationEntries(state: Navigat
   entry<DemoControlShapesDestination> { destination ->
     DemoControlShapesEntry(destination, state)
   }
+  entry<DemoAccessibilityFieldsDestination> { destination ->
+    DemoAccessibilityFieldsEntry(destination, state)
+  }
+  entry<DemoGlassEffectsDestination> { destination -> DemoGlassEffectsEntry(destination, state) }
   entry<DemoEmbeddedPrototypeDestination> { destination ->
     DemoEmbeddedPrototypeEntry(destination, state)
   }
@@ -55,6 +61,38 @@ private fun DemoControlShapesEntry(
   }
   Box(modifier = Modifier.destinationSemanticModifier<DemoControlShapesDestination>()) {
     ControlShapesScreen(onNavigateBack = { backStack.popOrGoHome(HomeDestination()) })
+  }
+}
+
+@Composable
+private fun DemoAccessibilityFieldsEntry(
+  destination: DemoAccessibilityFieldsDestination,
+  state: NavigationState,
+) {
+  val (backStack, _, analyticsTracker) = state
+  Navigation3Adapter.TrackNavigation(destination)
+  LaunchedEffect(Unit) {
+    Log.d(TAG, "Navigated to AccessibilityFieldsScreen")
+    analyticsTracker.trackScreenView("AccessibilityFieldsScreen")
+  }
+  Box(modifier = Modifier.destinationSemanticModifier<DemoAccessibilityFieldsDestination>()) {
+    AccessibilityFieldsScreen(onNavigateBack = { backStack.popOrGoHome(HomeDestination()) })
+  }
+}
+
+@Composable
+private fun DemoGlassEffectsEntry(
+  destination: DemoGlassEffectsDestination,
+  state: NavigationState,
+) {
+  val (backStack, _, analyticsTracker) = state
+  Navigation3Adapter.TrackNavigation(destination)
+  LaunchedEffect(Unit) {
+    Log.d(TAG, "Navigated to GlassEffectsScreen")
+    analyticsTracker.trackScreenView("GlassEffectsScreen")
+  }
+  Box(modifier = Modifier.destinationSemanticModifier<DemoGlassEffectsDestination>()) {
+    GlassEffectsScreen(onNavigateBack = { backStack.popOrGoHome(HomeDestination()) })
   }
 }
 

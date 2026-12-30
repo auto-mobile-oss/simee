@@ -43,6 +43,40 @@ impl SysReg {
     pub const TCR_EL1: SysReg = SysReg(0xc102);
     pub const CNTV_CTL_EL0: SysReg = SysReg(0xdf19);
     pub const CNTV_CVAL_EL0: SysReg = SysReg(0xdf1a);
+    // The debug state a debugger drives (`docs/research/gdb-stub.md`, phase 2).
+    pub const MDSCR_EL1: SysReg = SysReg(0x8012);
+    /// Debug feature register: the breakpoint and watchpoint counts.
+    pub const ID_AA64DFR0_EL1: SysReg = SysReg(0xc028);
+    pub const SPSR_EL1: SysReg = SysReg(0xc200);
+    pub const ELR_EL1: SysReg = SysReg(0xc201);
+    pub const SP_EL0: SysReg = SysReg(0xc208);
+    pub const SP_EL1: SysReg = SysReg(0xe208);
+
+    /// `DBGBVR<n>_EL1`, breakpoint value register `n` (0..=15).
+    pub fn dbgbvr(n: u32) -> SysReg {
+        Self::debug_pair(n, 4)
+    }
+
+    /// `DBGBCR<n>_EL1`, breakpoint control register `n` (0..=15).
+    pub fn dbgbcr(n: u32) -> SysReg {
+        Self::debug_pair(n, 5)
+    }
+
+    /// `DBGWVR<n>_EL1`, watchpoint value register `n` (0..=15).
+    pub fn dbgwvr(n: u32) -> SysReg {
+        Self::debug_pair(n, 6)
+    }
+
+    /// `DBGWCR<n>_EL1`, watchpoint control register `n` (0..=15).
+    pub fn dbgwcr(n: u32) -> SysReg {
+        Self::debug_pair(n, 7)
+    }
+
+    /// `op0=2, op1=0, CRn=0, CRm=n, op2`.
+    fn debug_pair(n: u32, op2: u16) -> SysReg {
+        assert!(n <= 15, "no such debug register");
+        SysReg(0x8000 | (n as u16) << 3 | op2)
+    }
 }
 
 /// Addresses and sizes of the in-kernel GICv3 after creation.
@@ -213,10 +247,13 @@ impl Vm {
     /// Maps `ram` into the guest at its base address, readable, writable and executable.
     pub fn map_ram(&self, ram: &GuestRam) -> Result<()> {
         const RWX: u64 = 0b111;
+        if ram.regions().count() != 1 {
+            return Err(Error::Invalid("the arm64 board's RAM has no hole"));
+        }
         // SAFETY: `ram` owns a page-aligned mapping of exactly `len` bytes that outlives the VM
         // mapping as long as callers keep it alive, which `Machine` does (it holds an Arc).
         check("hv_vm_map", unsafe { ffi::hv_vm_map(ram.host_ptr().cast(), ram.base(), ram.len() as usize, RWX) })?;
-        ram.set_hv_mapped(RWX);
+        ram.set_hv_mapped(RWX, u64::from(self.granule_kib) * 1024);
         Ok(())
     }
 
@@ -249,12 +286,31 @@ impl Vm {
         if !(32..1020).contains(&intid) {
             return Err(Error::Invalid("SPI INTID must be in 32..1020"));
         }
-        let g = gic_created()?;
-        let mut v = 0;
-        // SAFETY: plain FFI call on the process-wide GIC; out-pointer references a live local.
-        check("hv_gic_get_distributor_reg", unsafe { (g.get_distributor_reg)(ffi::GICD_IROUTER32 + ((intid - 32) * 8) as u16, &mut v) })?;
-        Ok(v)
+        distributor(ffi::GICD_IROUTER32 + ((intid - 32) * 8) as u16)
     }
+
+    /// Whether any of the SPIs `spis`, whole registers of 32, is pending and enabled in the distributor. Callable from any thread.
+    pub fn spi_waits(spis: std::ops::Range<u32>) -> Result<bool> {
+        if spis.start < 32 || spis.end > 1020 || !spis.start.is_multiple_of(32) || !spis.end.is_multiple_of(32) {
+            return Err(Error::Invalid("SPI INTIDs must be in 32..1020, in whole registers of 32"));
+        }
+        for word in spis.start / 32..spis.end / 32 {
+            let at = |reg: u16| distributor(reg + (word * 4) as u16);
+            if at(ffi::GICD_ISPENDR0)? & at(ffi::GICD_ISENABLER0)? != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The distributor's register `reg`.
+fn distributor(reg: u16) -> Result<u64> {
+    let g = gic_created()?;
+    let mut v = 0;
+    // SAFETY: plain FFI call on the process-wide GIC; out-pointer references a live local.
+    check("hv_gic_get_distributor_reg", unsafe { (g.get_distributor_reg)(reg, &mut v) })?;
+    Ok(v)
 }
 
 impl Drop for Vm {
@@ -324,6 +380,36 @@ impl Vcpu {
     pub fn set_sys_reg(&self, reg: SysReg, value: u64) -> Result<()> {
         // SAFETY: called on the owning thread.
         check("hv_vcpu_set_sys_reg", unsafe { ffi::hv_vcpu_set_sys_reg(self.id, reg.0, value) })
+    }
+
+    /// Whether the guest's debug exceptions (`BRK`, hardware breakpoints and watchpoints,
+    /// software steps) exit to the host instead of the guest's own handlers.
+    pub fn set_trap_debug_exceptions(&self, enable: bool) -> Result<()> {
+        // SAFETY: called on the owning thread.
+        check("hv_vcpu_set_trap_debug_exceptions", unsafe { ffi::hv_vcpu_set_trap_debug_exceptions(self.id, enable) })
+    }
+
+    /// Whether the guest's own accesses to the debug registers (`DBGB*`, `DBGW*`, `MDSCR_EL1`)
+    /// exit to the host, so it can keep a shadow while the debugger owns the real ones.
+    pub fn set_trap_debug_reg_accesses(&self, enable: bool) -> Result<()> {
+        // SAFETY: called on the owning thread.
+        check("hv_vcpu_set_trap_debug_reg_accesses", unsafe { ffi::hv_vcpu_set_trap_debug_reg_accesses(self.id, enable) })
+    }
+
+    /// SIMD&FP register `Q<n>` (0..=31), as its 128 bits.
+    pub fn simd_fp_reg(&self, n: u32) -> Result<u128> {
+        assert!(n <= 31, "no such SIMD&FP register");
+        let mut v = 0u128;
+        // SAFETY: called on the owning thread; the out-pointer references a live, 16-byte
+        // aligned local the call fills with the register's 16 bytes.
+        check("hv_vcpu_get_simd_fp_reg", unsafe { ffi::hv_vcpu_get_simd_fp_reg(self.id, n, &mut v) })?;
+        Ok(v)
+    }
+
+    pub fn set_simd_fp_reg(&self, n: u32, value: u128) -> Result<()> {
+        assert!(n <= 31, "no such SIMD&FP register");
+        // SAFETY: called on the owning thread; `n` is in range.
+        check("hv_vcpu_set_simd_fp_reg", unsafe { ffi::set_simd_fp_reg(self.id, n, value) })
     }
 
     pub fn set_vtimer_mask(&self, masked: bool) -> Result<()> {
@@ -429,6 +515,23 @@ pub fn ticks_to_nanos(ticks: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sys_reg_encodings_match_the_sdk_header() {
+        assert_eq!(SysReg::dbgbvr(0), SysReg(0x8004));
+        assert_eq!(SysReg::dbgbvr(15), SysReg(0x807c));
+        assert_eq!(SysReg::dbgbcr(1), SysReg(0x800d));
+        assert_eq!(SysReg::dbgwvr(2), SysReg(0x8016));
+        assert_eq!(SysReg::dbgwcr(15), SysReg(0x807f));
+        assert_eq!(SysReg::MDSCR_EL1, SysReg(0x8012));
+        assert_eq!(SysReg::ID_AA64DFR0_EL1, SysReg(0xc028));
+    }
+
+    #[test]
+    #[should_panic(expected = "no such debug register")]
+    fn debug_register_index_is_bounded() {
+        let _ = SysReg::dbgbvr(16);
+    }
 
     #[test]
     fn versions_parse_and_compare_numerically() {

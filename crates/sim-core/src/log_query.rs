@@ -120,6 +120,22 @@ pub fn matching(lines: Vec<String>, re: Option<&LinePattern>) -> Vec<String> {
     }
 }
 
+/// An iOS `log` column header: `Timestamp  Ty Process[PID:TID]`, which `log show` and `log stream`
+/// print before the first line.
+pub fn is_log_header(line: &str) -> bool {
+    let line = line.trim_end();
+    line.starts_with("Timestamp") && line.ends_with("Process[PID:TID]")
+}
+
+/// `lines` without `log`'s column header (it is not a log line). Only the leading lines are
+/// checked: a header is printed before the first entry, after an optional "Filtering ..." note.
+pub fn without_log_header(lines: Vec<String>) -> Vec<String> {
+    match lines.iter().take(3).position(|l| is_log_header(l)) {
+        Some(i) => lines.into_iter().enumerate().filter(|(n, _)| *n != i).map(|(_, l)| l).collect(),
+        None => lines,
+    }
+}
+
 /// `logcat -t`'s and logd's `start=` time for a Unix time in ms: `<seconds>.<milliseconds>`.
 pub fn logcat_time(ms: i64) -> String {
     format!("{}.{:03}", ms.div_euclid(1000), ms.rem_euclid(1000))
@@ -130,6 +146,15 @@ pub fn logcat_time(ms: i64) -> String {
 pub fn log_show_start(ms: i64) -> String {
     let (y, mo, d, h, mi, s) = civil(ms.div_euclid(1000));
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}+0000")
+}
+
+/// A Unix time as local time in RFC 3339, `2026-12-18T14:48:15-06:00`, for a zone `offset_s` east
+/// of UTC (#4208).
+pub fn rfc3339_at(epoch_s: i64, offset_s: i64) -> String {
+    let (y, mo, d, h, mi, s) = civil(epoch_s + offset_s);
+    let sign = if offset_s < 0 { '-' } else { '+' };
+    let abs = offset_s.abs();
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}{sign}{:02}:{:02}", abs / 3600, abs % 3600 / 60)
 }
 
 /// A Unix time in seconds as (year, month, day, hour, minute, second), UTC.
@@ -241,8 +266,29 @@ pub fn names(buffers: &[Buffer]) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_log_column_header_is_dropped_from_the_leading_lines_only() {
+        let h = "Timestamp               Ty Process[PID:TID]";
+        let v = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(super::without_log_header(v(&[h, "a", "b"])), v(&["a", "b"]));
+        assert_eq!(
+            super::without_log_header(v(&["Filtering the log output using: x", h, "a"])),
+            v(&["Filtering the log output using: x", "a"])
+        );
+        assert_eq!(super::without_log_header(v(&["a", "b", "c", h])), v(&["a", "b", "c", h]), "a later line is a log line");
+        assert_eq!(super::without_log_header(v(&["Timestamp of x", "a"])), v(&["Timestamp of x", "a"]));
+        assert!(super::without_log_header(Vec::new()).is_empty());
+    }
+
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rfc3339_at_prints_local_time_with_the_zone() {
+        assert_eq!(rfc3339_at(1_797_653_295, -21_600), "2026-12-18T22:08:15-06:00");
+        assert_eq!(rfc3339_at(0, 0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(rfc3339_at(1_797_653_295, 19_800), "2026-12-19T09:38:15+05:30");
+    }
 
     #[test]
     fn buffers_read_names_lists_and_the_shorthands() {

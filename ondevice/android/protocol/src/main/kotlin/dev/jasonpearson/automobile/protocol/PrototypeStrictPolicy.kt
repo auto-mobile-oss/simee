@@ -287,6 +287,8 @@ internal object PrototypeStrictPolicy {
       "chart" to "chart",
       "list" to "lazy_list",
       "menu" to "menus",
+      "contextMenu" to "context_menu",
+      "popover" to "context_menu",
       "tooltip" to "tooltip",
       "adaptive" to "adaptive",
       "drawer" to "drawer",
@@ -483,6 +485,8 @@ internal object PrototypeStrictPolicy {
         null
       }
       polishFeatures(fields, routeAlias, result, ::need)
+      if (PrototypeMediaQueue.fullscreen(fields)) need("platform_media_fullscreen")
+      if (PrototypeMediaQueue.pictureInPicture(fields)) need("platform_media_pip")
       val type = fields.text("type") ?: ""
       typeNamespaceFeatures(type, fields, ::need)
       iconEffectNeeds(type, fields).forEach(::need)
@@ -600,6 +604,8 @@ internal object PrototypeEnvelopeFeatures {
     val entries = (spec["derive"] as? JsonObject).orEmpty().values.mapNotNull { it as? JsonObject }
     if (entries.any { "collection" !in it || "format" in it }) add("format")
     if (entries.any { "collection" in it }) add("derive")
+    if (entries.any { PrototypeCollection.readsFirst(it["reduce"] as? JsonObject) })
+      add("derive_first")
   }
 
   private fun MutableList<String>.presentation(spec: JsonObject) {

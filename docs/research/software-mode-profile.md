@@ -346,7 +346,7 @@ kernel, so it says nothing about arm64 images.
 Research for [#214](https://github.com/auto-mobile-oss/simee/issues/214): CI's `boot (tcg)` job spends most
 of its ~300 s in "Boot, screenshot, tap, stop" (227 s). If a booted guest could be saved once per
 image and restored in a pull request, the check would take seconds. Run on 2026-11-28 with the
-setup of `.github/workflows/software-mode.yml`, so the numbers are what that job would see on a
+setup of `.github/workflows/software-mode.yml` (last in v0.6.0), so the numbers are what that job would see on a
 host of this size.
 
 **Result: not yet.** QEMU refuses the save as emu runs it today (four blockers, all in how

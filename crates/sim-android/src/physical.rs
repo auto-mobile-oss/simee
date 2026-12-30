@@ -51,6 +51,14 @@ impl Android {
         Some((adb, rows))
     }
 
+    /// The serial of the physical device whose adb serial is `query` (case-insensitive), as adb
+    /// spells it: one `adb devices -l` and no getprop. What the API's `device` routes to a phone
+    /// by (#2116): by serial only, never by model.
+    pub fn physical_serial(&self, query: &str) -> Option<String> {
+        let (_, rows) = self.physical_rows()?;
+        rows.into_iter().find(|r| r.serial.eq_ignore_ascii_case(query)).map(|r| r.serial)
+    }
+
     /// The physical device `query` names, by serial or by adb's model (`Pixel_6` or `Pixel 6`),
     /// case-insensitive. The match is found in the list first and only that row's props are read,
     /// so a miss costs one `adb devices -l` and no getprop.
@@ -186,6 +194,30 @@ ZY22  unauthorized usb:1-3 transport_id:6\n\
         assert!(device.avd.is_none() && device.running.is_none());
         let by_model = rig.android.device("Pixel 6").expect("model resolves");
         assert_eq!(by_model.info.udid, "192.168.1.5:5555");
+    }
+
+    #[test]
+    fn physical_serial_matches_a_serial_alone() {
+        let rig = rig("physical-serial");
+        assert_eq!(rig.android.physical_serial("r58m123abc").as_deref(), Some("R58M123ABC"));
+        assert_eq!(rig.android.physical_serial("ZY22").as_deref(), Some("ZY22"), "a blocked row still names its device");
+        assert_eq!(rig.android.physical_serial("Pixel 6"), None, "a model isn't a serial");
+        assert_eq!(rig.android.physical_serial("emulator-5554"), None, "an emulator isn't physical");
+        let log = std::fs::read_to_string(rig.root.join("sdk/platform-tools/adb.log")).unwrap_or_default();
+        assert!(!log.contains("getprop"), "a serial lookup read props:\n{log}");
+    }
+
+    #[test]
+    fn a_physical_phone_gets_adb_on_its_serial_and_a_blocked_one_says_why() {
+        let rig = rig("physical-adb");
+        let phone = rig.android.device("R58M123ABC").expect("usb serial resolves");
+        let adb = phone.adb(&rig.android).expect("adb for a ready phone");
+        assert_eq!(adb.serial, "R58M123ABC");
+        assert!(adb.native.is_none(), "simee's own client is emu's alone");
+        assert_eq!(phone.adb_stock(&rig.android).expect("stock adb").serial, "R58M123ABC");
+        let blocked = rig.android.device("ZY22").expect("blocked serial resolves");
+        let err = blocked.adb(&rig.android).expect_err("an unauthorized phone has no adb");
+        assert!(err.contains("ZY22") && err.contains("adb devices"), "{err}");
     }
 
     #[test]

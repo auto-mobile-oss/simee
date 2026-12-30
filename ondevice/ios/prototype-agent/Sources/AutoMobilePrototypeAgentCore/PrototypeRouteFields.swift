@@ -152,7 +152,13 @@ enum PrototypeRouteFields {
                 list(value, "spans", path) { walker, span, at in
                     walker.field(span, "text", at); walker.actions(span, at)
                 }
-            case "button", "fab": field(value, "label", path)
+            case "button", "fab":
+                field(value, "label", path)
+                for (key, items) in PrototypeM3Expressive.menus {
+                    object(value, key, path) { $0.list($1, items, $2) { walker, item, at in
+                        walker.field(item, "trailingText", at); walker.part(item, at)
+                    } }
+                }
             case "segmentedButton": list(value, "options", path) { $0.field($1, "label", $2) }
             case "topAppBar":
                 field(value, "title", path)
@@ -171,7 +177,7 @@ enum PrototypeRouteFields {
             case "dialog":
                 field(value, "title", path); field(value, "text", path)
                 for key in ["confirm", "dismiss"] { object(value, key, path) { $0.part($1, $2) } }
-            case "menu": list(value, "items", path) { walker, item, at in
+            case "menu", "contextMenu": list(value, "items", path) { walker, item, at in
                     walker.field(item, "trailingText", at); walker.part(item, at)
                 }
             case "select": field(value, "label", path); list(value, "options", path) { $0.field($1, "label", $2) }

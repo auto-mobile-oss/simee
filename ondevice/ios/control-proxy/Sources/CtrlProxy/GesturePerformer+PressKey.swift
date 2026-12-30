@@ -27,9 +27,10 @@ import os
             try GesturePerformer.validateDestructiveKeyModifiers(normalizedKey: normalizedKey, modifiers: modifiers)
 
             #if targetEnvironment(simulator)
-                // A letter chord is a system shortcut (Cmd+H, Cmd+Opt+D): send it as the
-                // simulator's hardware keyboard so it needs no focused field (#18908).
-                if let usages = try GesturePerformer.letterChordUsages(key: normalizedKey, modifiers: modifiers) {
+                // A letter chord is a system shortcut (Cmd+H, Cmd+Opt+D), and Escape dismisses
+                // what is presented: send them as the simulator's hardware keyboard so they need no
+                // focused field (#18908, #4104).
+                if let usages = try GesturePerformer.hidKeyUsages(key: normalizedKey, modifiers: modifiers) {
                     GesturePhaseDiagnostics.current?.begin("keyDelivery")
                     try await pressKeyboardChordViaHID(usages: usages, key: key)
                     if GesturePerformer.isHomeChord(usages) {

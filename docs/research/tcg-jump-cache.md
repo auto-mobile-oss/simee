@@ -5,6 +5,8 @@ Research for [#1654](https://github.com/auto-mobile-oss/simee/issues/1654), whic
 a QEMU that keeps a guest's soft TLB across CR3 writes, and a 16× larger jump cache. All numbers are from one host
 on 2026-12-02. They are from a small Linux guest, not the Android image (see "What this doesn't cover").
 
+**History.** v0.6.0 was the last release whose emu could run a guest in QEMU (#5252). The build script and the patches are in [that tag](https://github.com/auto-mobile-oss/simee/tree/v0.6.0/scripts/qemu).
+
 ## Summary
 
 - **A reproducible patched build exists.** `scripts/qemu-build.sh` downloads the pinned QEMU 11.1.3 tarball (the only
@@ -25,8 +27,7 @@ on 2026-12-02. They are from a small Linux guest, not the Android image (see "Wh
   bumping a generation (the entry's pointer carries 16 bits of it) removes all of that and gains nothing over the
   stock 4,096 entries on any workload measured. It stays in the tree as an optional patch (`--also 0002`), off by
   default.
-- **Owed:** an Android boot, idle host CPU and the launcher, patched against stock. This worker has 1.7 GiB of free disk, too
-  little for an API 36 image, and no KVM.
+- **On Android:** measured since, in [tcg-performance.md](tcg-performance.md): PCID helps scrolling a little, the lazy jump cache loses.
 
 ## 1. Method and host
 
@@ -97,7 +98,7 @@ time, `helper_lookup_tb_ptr` and the hash table). That is owed, so the patch sta
 
 ## 3. What the patches do
 
-[0001-tcg-pcid.patch](../../scripts/qemu/patches/0001-tcg-pcid.patch) is the 8-bank patch of tcg-context-switch.md
+[0001-tcg-pcid.patch](https://github.com/auto-mobile-oss/simee/blob/v0.6.0/scripts/qemu/patches/0001-tcg-pcid.patch) is the 8-bank patch of tcg-context-switch.md
 section 6, deferred write-protect included (version 2 there, "8 banks, deferred"), recovered from the research branch
 unchanged except for:
 
@@ -112,7 +113,7 @@ unchanged except for:
   with it, 51.5k and 15.4k.
 - A header that names `scripts/qemu-build.sh` and the flaw.
 
-[0002-tcg-jmp-cache-lazy.patch](../../scripts/qemu/optional/0002-tcg-jmp-cache-lazy.patch) makes `TB_JMP_CACHE_BITS` 16
+[0002-tcg-jmp-cache-lazy.patch](https://github.com/auto-mobile-oss/simee/blob/v0.6.0/scripts/qemu/optional/0002-tcg-jmp-cache-lazy.patch) makes `TB_JMP_CACHE_BITS` 16
 and gives each `CPUJumpCache` a generation. An entry's `tb` pointer carries the generation in its top 16 bits (host
 pointers are below 2^48; `tb_jmp_cache_get` and `tb_jmp_cache_put` are the only readers and writers), and
 `tcg_flush_jmp_cache` bumps the generation instead of clearing; only when the 16-bit tag wraps is the array cleared. Flushes
@@ -147,6 +148,7 @@ that an upstream patch would have to change as well. The benefit measured is pro
 ## 6. Reproduce
 
 ```bash
+# at tag v0.6.0, the last with these scripts
 export EMU_QEMU=$(scripts/qemu-build.sh)                  # 0001, the PCID banks
 scripts/qemu-build.sh --no-patches                        # stock, same flags
 scripts/qemu-build.sh --also 0002                         # banks and the lazy jump cache
@@ -157,5 +159,5 @@ scripts/qemu/guest-bench.sh --kernel vmlinuz --rounds 3 stock=<stock qemu> pcid=
 # the eager 16-bit cache: the stock tarball with `#define TB_JMP_CACHE_BITS 16` in accel/tcg/tb-jmp-cache.h
 ```
 
-`scripts/test-qemu-build.sh` (a step of `scripts/check.sh` and `cargo xtask check`) keeps the three places that pin the
+`scripts/test-qemu-build.sh` (a step of `scripts/check.sh` and `cargo xtask check` at that tag) keeps the three places that pin the
 release in step and tests the download check; it builds nothing.

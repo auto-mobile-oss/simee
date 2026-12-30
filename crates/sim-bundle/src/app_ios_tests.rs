@@ -255,6 +255,10 @@ fn preferences_alone_are_laid_over_what_is_there() {
     let ex = export(&w.svc, &w.host, "SRC", ID, include(&["prefs"]), &to, &Options::default()).expect("export");
     let paths: Vec<&str> = ex.manifest.disks.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, vec![format!("data/Containers/Data/Application/A1/Library/Preferences/{ID}.plist")]);
+    // The app's version is read from its installed bundle, though the bundle isn't exported (#4202).
+    let info = ex.manifest.app.as_ref().expect("app info");
+    assert_eq!((info.version.as_deref(), info.build.as_deref()), (Some("1.2"), Some("45")));
+    assert_eq!(info.parts.iter().map(|p| p.kind).collect::<Vec<_>>(), vec![PartKind::Prefs]);
     let dest = w.svc.add("DST", false);
     let host = Hosted::new(&dest.data_dir);
     put(&dest.data_dir, "Containers/Bundle/Application/DB/Demo.app/Demo", b"x");

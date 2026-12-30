@@ -9,7 +9,7 @@ fit. The table of models, and what each one found, is in [tear/README.md](../tea
 
 Tear complements simee's other tests:
 - Unit tests check one case.
-- `crates/sim-prototype/tests/properties.rs` uses proptest to check a pure function over many
+- `crates/sim-prototype/tests/it/properties.rs` uses proptest to check a pure function over many
   inputs.
 - A Tear model checks a stateful component over sequences of operations: locks, queues, journals,
   protocol state machines, decoders that keep state between messages.
@@ -58,7 +58,7 @@ dependency) says how to refresh it.
 
 Exit codes are Tear's: 0 pass, 1 a failure, 2 inconclusive, 3 a build or usage error.
 
-`--seed` fixes the sequence of trials, so a run can be repeated exactly. `--time 25m` stops
+`--seed` fixes the sequence of trials, so a run can be repeated exactly. `--time 75m` stops
 starting trials after that long. `--keep-going` collects distinct failures instead of stopping at
 the first.
 
@@ -69,7 +69,7 @@ Tear's own guide is `tear skill`. In simee:
 1. **One target per model**, in `tear/src/<name>.rs`, registered in `tear/src/main.rs` and given
    one line in `tear/MAP.md` and a row in `tear/README.md`.
 2. **Drive the real code.** Where it's private, add a narrow seam behind a `tear` cargo feature
-   (`sim-api` has one), never a copy of the logic. Where the code under test is glue in a crate
+   (`sim-api` and `emu-vmm` have one), never a copy of the logic. Where the code under test is glue in a crate
    the model can't link (`sim-api`'s `Session`), mirror that glue in a few lines and cite
    `file:line`, as `journal` does with `revert_one`.
 3. **Two to a dozen actions, a few named invariants.** Check an invariant in the host's `act` (the
@@ -91,7 +91,7 @@ Tear's own guide is `tear skill`. In simee:
 - **Threads Tear doesn't schedule.** `round` and `parallel_round` run actions on real OS threads.
   Their order is the OS's and isn't recorded in the replay token
   ([anomalyco/tear#76](https://github.com/anomalyco/tear/issues/76)). A replay of such a failure
-  reproduces it only sometimes (`clock-gate`: about a third), and `--twice` may diverge. The same
+  reproduces it only sometimes (`clock-gate` did, about a third, until its planted bug held the lost worker in its guest section), and `--twice` may diverge. The same
   goes for work an app hands to its own thread over a channel: Tear never sees that queue, so runs
   pass without proving anything about the order it dequeues in. Don't count such a model as
   coverage of ordering. Make the scheduling seam explicit (the action decides who runs next), or
@@ -111,9 +111,11 @@ Tear stays out of pull request CI (owner decision, 2026-12-11, #3362). Run the m
 request that changes modeled code, and say so in its description. `.github/workflows/tear-nightly.yml`
 runs every night on Linux:
 
-1. `scripts/tear.sh test --runs 2000 --seed 1 --time 25m --keep-going`. The seed is fixed, so a
-   night's failure repeats with the same command.
-2. `scripts/tear.sh plant --runs 300`: every model's planted bug must still fail.
+1. `scripts/tear.sh test --runs 2000 --seed 1 --time 75m --keep-going`. The seed is fixed, so a
+   night's failure repeats with the same command. The 70 models took 42 minutes for all their runs (2026-12-25, `ubuntu-latest`), and a busy
+   runner takes longer. The summary says "time budget reached" for a model that was cut short: raise `--time` then, and the job's `timeout-minutes`.
+2. `scripts/tear.sh plant --runs 2000`: every model's planted bug must still fail. Each stops at its first failure, so only a bug
+   that isn't found takes them all.
 3. The job summary lists each model's result, with the failed assertion and the replay command.
    The log and Tear's JSON report are uploaded as the run's artifact.
 

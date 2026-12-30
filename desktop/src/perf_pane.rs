@@ -40,7 +40,7 @@ use rune::{Color, El, LineCap, Shape, Tx, canvas, col, el, memo, row, text};
 use serde_json::{Value, json};
 use sim_api::Session;
 use sim_core::form_factor::FormFactor;
-use sim_core::perf::budget::{Against, Document, Limit, Rule, Severity};
+use sim_core::perf::budget::{Against, Document, Limit, MIN_SAMPLES, Rule, STILL_METRIC, STILL_REASON, Severity, with_companions};
 use sim_core::perf::live::Head;
 use sim_core::perf::stats::Stat;
 use sim_core::platform::Platform;
@@ -214,6 +214,8 @@ pub struct Chart {
     pub limits: Vec<(f32, Severity)>,
     pub bands: Vec<Band>,
     pub records: Vec<Mark>,
+    /// Why this chart has no series to draw at all: nothing on this device can read the metric.
+    pub unreadable: Option<String>,
 }
 
 /// What the pane shows for one device, built on the worker.
@@ -257,6 +259,37 @@ fn judged(o: &Value) -> String {
     }
 }
 
+/// Whether a rule's result is held back only for want of samples (`perf_check`'s `min_samples`).
+fn too_few(o: &Value) -> bool {
+    o["verdict"] == "not_evaluated" && o["reason"].as_str().is_some_and(|r| r.starts_with("too few samples"))
+}
+
+/// Whether a rule is unjudged because nothing on the screen moved.
+fn still(o: &Value) -> bool {
+    o["verdict"] == "not_evaluated" && o["reason"].as_str().is_some_and(|r| r.starts_with(STILL_REASON))
+}
+
+/// Whether a rule is unjudged because nothing recorded its metric (the pane's sampler records
+/// frames only, so CPU has no samples here).
+fn unsampled(o: &Value) -> bool {
+    o["verdict"] == "not_evaluated" && o["reason"].as_str().is_some_and(|r| r.contains("nothing recorded it"))
+}
+
+/// Why `metric` has nothing to draw, when the check says it can't be read here: the platform
+/// doesn't record it, or the frame sampler is running (`sampled`: a `frames.` chart has points)
+/// and this `frames.` metric never shows up. A metric the pane doesn't sample (CPU) is not
+/// unreadable, only unrecorded; before any sample at all everything is only not recorded yet.
+fn unreadable(check: &Result<Value, String>, metric: &str, sampled: bool) -> Option<String> {
+    let v = check.as_ref().ok()?;
+    let o =
+        v["results"].as_array()?.iter().find(|o| o["metric"] == metric && o["verdict"] == "not_evaluated" && !too_few(o) && !still(o))?;
+    let why = o["reason"].as_str()?;
+    if why.contains("-only metric") {
+        return Some(why.trim_start_matches(&format!("`{metric}`: ")).to_owned());
+    }
+    (sampled && metric.starts_with("frames.")).then(|| "this device reports no samples of it".to_owned())
+}
+
 /// The line from a `perf_check` answer asked with `fail_on: "never"`, judged as `fail_on: error`.
 pub fn line(check: &Result<Value, String>) -> Line {
     let v = match check {
@@ -274,13 +307,27 @@ pub fn line(check: &Result<Value, String>) -> Line {
         help.push('\n');
         help.push_str(note);
     }
-    let unjudged_note = if unjudged > 0 && unjudged < results.len() { format!(" · {unjudged} not evaluated") } else { String::new() };
+    // A still screen is said as that; the other unjudged rules are counted.
+    let at_rest = results.iter().filter(|o| still(o)).count();
+    let mut unjudged_note = String::new();
+    if at_rest > 0 {
+        unjudged_note.push_str(" · still screen, frame rate not judged");
+    }
+    if unjudged > at_rest && unjudged < results.len() {
+        unjudged_note.push_str(&format!(" · {} not evaluated", unjudged - at_rest));
+    }
     let (verdict, text) = if fails > 0 {
         let bad: Vec<String> = with("fail").map(judged).collect();
         (Verdict::Fail, format!("Fail · {}{unjudged_note}", bad.join(", ")))
     } else if unjudged == results.len() {
-        let why = results.iter().find_map(|o| o["reason"].as_str()).unwrap_or("the budget has no rules");
-        (Verdict::NotEvaluated, format!("Not evaluated · {why}"))
+        if results.iter().any(too_few) && results.iter().all(|o| too_few(o) || unsampled(o)) {
+            // A sampler that just started: say how far it is, not that nothing was judged.
+            let n = results.iter().filter_map(|o| o["samples"].as_u64()).max().unwrap_or(0);
+            (Verdict::NotEvaluated, format!("Collecting… {n} of {MIN_SAMPLES} samples before the budget is judged"))
+        } else {
+            let why = results.iter().find_map(|o| o["reason"].as_str()).unwrap_or("the budget has no rules");
+            (Verdict::NotEvaluated, format!("Not evaluated · {why}"))
+        }
     } else if warns > 0 {
         let bad: Vec<String> = with("warn").map(judged).collect();
         let n = if warns == 1 { "1 warning".to_owned() } else { format!("{warns} warnings") };
@@ -454,8 +501,17 @@ impl Snapshot {
                 limits: limits.iter().map(|&(l, sev)| (y(l), sev)).collect(),
                 bands: Vec::new(),
                 records: Vec::new(),
+                unreadable: None,
                 metric,
             });
+        }
+        // Not a chart of its own: it says which of the frame rate's seconds nothing moved in.
+        for (t, v) in scan.map(|v| points(v, STILL_METRIC)).unwrap_or_default() {
+            head.push(STILL_METRIC, t, v);
+        }
+        let sampled = charts.iter().any(|c| c.metric.starts_with("frames.") && !c.points.is_empty());
+        for c in charts.iter_mut().filter(|c| c.last.is_none()) {
+            c.unreadable = unreadable(&answers.check, &c.metric, sampled);
         }
         let at = Against::new(platform, now);
         for span in head.breaches(rules, WINDOW_S * 1000, STEP_MS, at) {
@@ -478,6 +534,15 @@ impl Snapshot {
         }
         let mut markers: Vec<Marker> = series["records"].as_array().into_iter().flatten().filter_map(|r| marker(r, from, to)).collect();
         markers.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.x1.total_cmp(&b.x1)));
+        // Nothing sampled yet (the pane's own sampler is starting): say so, not "not evaluated".
+        let line = if line.verdict == Verdict::NotEvaluated
+            && series_error.is_none()
+            && charts.iter().all(|c| c.points.is_empty() && c.unreadable.is_none())
+        {
+            Line { text: "Collecting…".to_owned(), ..line }
+        } else {
+            line
+        };
         Snapshot { device: device.to_owned(), budget, range, line, charts, markers, series_error }
     }
 }
@@ -530,7 +595,7 @@ pub fn run(call: Call, session: &mut Session, job: &Job, now: i64) -> Snapshot {
         p["form_factor"] = json!(f.as_str());
     }
     let check = call(session, "perf_check", &p);
-    let (metrics, range) = (chart_metrics(&rules), job.range);
+    let (metrics, range) = (with_companions(chart_metrics(&rules)), job.range);
     let ask = |session: &mut Session, last_s: i64, step_s: i64| {
         call(session, "perf_series", &json!({"device": job.device, "metrics": metrics, "last_s": last_s, "step_s": step_s}))
     };
@@ -608,6 +673,23 @@ pub struct Want<'a> {
     pub budget: Option<&'a Path>,
 }
 
+/// Starts sampling a device into the perf store (#4022); the handle stops it when dropped.
+pub type Start = fn(&str) -> Box<dyn std::any::Any + Send>;
+
+/// How long sampling goes on after the pane hides, so switching tabs and back doesn't restart it.
+pub const LINGER: f64 = 5.0;
+
+fn start_sampler(device: &str) -> Box<dyn std::any::Any + Send> {
+    Box::new(sim_api::sample_device(device))
+}
+
+/// The device being sampled for the pane (one at a time), and since when the pane has hidden.
+struct Sampling {
+    device: String,
+    _handle: Box<dyn std::any::Any + Send>,
+    hidden: Option<f64>,
+}
+
 /// The pane's state: the last snapshot and its line to the API.
 pub struct Perf {
     pub snapshot: Option<Snapshot>,
@@ -622,13 +704,19 @@ pub struct Perf {
     /// Set in a live window: headless scenes and tests never start the thread.
     waker: Option<rune::Waker>,
     worker: Option<Worker>,
+    start: Start,
+    sampling: Option<Sampling>,
+    /// Samplers started, for tests.
+    pub sampled: u64,
     /// Checks sent, for tests.
     pub sent: u64,
 }
 
 impl Default for Perf {
     fn default() -> Self {
-        Self::with_call(sim_api::call_method)
+        let mut perf = Self::with_call(sim_api::call_method);
+        perf.start = start_sampler;
+        perf
     }
 }
 
@@ -643,8 +731,48 @@ impl Perf {
             call,
             waker: None,
             worker: None,
+            start: |_| Box::new(()),
+            sampling: None,
+            sampled: 0,
             sent: 0,
         }
+    }
+
+    /// Replaces how sampling starts (tests count starts and drops).
+    pub fn with_start(mut self, start: Start) -> Perf {
+        self.start = start;
+        self
+    }
+
+    /// The device being sampled for the pane, if any.
+    pub fn sampling(&self) -> Option<&str> {
+        self.sampling.as_ref().map(|s| s.device.as_str())
+    }
+
+    /// Keeps one device sampled while the pane shows it, moves the sampler when another is
+    /// selected (dropping the old one stops it, and its late samples are not written), and stops it
+    /// [`LINGER`] seconds after the pane hides. Only in a live window. Returns seconds until a
+    /// stop is due.
+    fn sample(&mut self, now: f64, device: Option<&str>) -> Option<f64> {
+        self.waker.as_ref()?;
+        match (device, self.sampling.as_mut()) {
+            (Some(d), Some(s)) if s.device == d => s.hidden = None,
+            (Some(d), _) => {
+                self.sampling = None;
+                self.sampling = Some(Sampling { device: d.to_owned(), _handle: (self.start)(d), hidden: None });
+                self.sampled += 1;
+            }
+            (None, Some(s)) => {
+                let since = *s.hidden.get_or_insert(now);
+                if now - since >= LINGER {
+                    self.sampling = None;
+                } else {
+                    return Some((since + LINGER - now).max(0.0));
+                }
+            }
+            (None, None) => {}
+        }
+        None
     }
 
     /// Lets the pane reach the API; its thread starts at the first check, so a pane never shown
@@ -687,7 +815,8 @@ impl Perf {
             self.pacer.landed();
             changed |= self.apply(snap);
         }
-        let Some(want) = want else { return (changed, None) };
+        let stop = self.sample(now, want.as_ref().map(|w| w.device));
+        let Some(want) = want else { return (changed, stop) };
         if self.asked_for.as_deref() != Some(want.device) {
             // Another device: its charts start empty, and its first check goes at once.
             changed |= self.snapshot.take().is_some();
@@ -880,9 +1009,10 @@ fn chart(c: &Chart, range: Range, w: f32, t: Theme) -> El {
     for m in &c.records {
         shape = shape.line([m.x * w, 0.0], [m.x * w, h], 1.5, LineCap::Butt, severity_color(Severity::Error));
     }
-    let heading = match c.last {
-        Some(v) => format!("{} · {}", c.metric, with_unit(v, c.unit.as_deref())),
-        None => format!("{} · no samples in {}", c.metric, range.words()),
+    let heading = match (c.last, &c.unreadable) {
+        (_, Some(why)) => format!("{} · can't read on this device: {why}", c.metric),
+        (Some(v), _) => format!("{} · {}", c.metric, with_unit(v, c.unit.as_deref())),
+        (None, None) => format!("{} · no samples in {}", c.metric, range.words()),
     };
     let mut help = format!("{}: {} to {} over {}", c.metric, fmt_num(c.lo), fmt_num(c.hi), range.words());
     if !range.raw() {
@@ -928,7 +1058,7 @@ fn chart(c: &Chart, range: Range, w: f32, t: Theme) -> El {
 /// The pane's body in the main window.
 pub fn body(s: &State, t: Theme) -> El {
     if let Some(why) = crate::sidebar::why_empty(s, PaneId::Performance) {
-        return crate::sidebar::no_device(PaneId::Performance, &why, t);
+        return crate::sidebar::no_device_for(s, PaneId::Performance, &why, t);
     }
     let range = s.perf.range;
     let mut c =

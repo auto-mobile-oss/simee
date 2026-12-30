@@ -59,17 +59,23 @@ the same host) and exits 4.
   (reports of `pmset -g therm` on Apple silicon show no `CPU_Speed_Limit`, so a Mac benchmarked
   without root may have only the load, process and power checks to rely on; run the publishing pass
   as root or with passwordless `sudo` for `powermetrics`).
+- **A run can have an end.** `BENCH_DEADLINE` (seconds since the epoch) has the Android boot, frame and
+  idle scripts start no round that wouldn't be done by then: a round is taken to need a quarter more
+  than the longest so far, or `BENCH_ROUND_ESTIMATE` seconds before the first. The run then ends with
+  the rounds it has, which are still too few to publish below 3.
+- **A renderer that isn't installed** is measured with `BENCH_RENDERER=<lib64>`: every emu arm of the same
+  scripts loads it with `-renderer`, and a boot whose log names another ends the run.
 - **The wait is bounded.** The gate looks every `BENCH_QUIET_POLL` seconds (5) for up to
   `BENCH_QUIET_WAIT` seconds (300). The 1-minute load decays with a 60 s time constant, so a
   benchmark that follows a build waits about 80 s for the build's own load to fall below 4 on an
   8-CPU host; that wait is part of the protocol, not an error.
 - **`--no-quiet-gate`** skips the gate, for CI smoke runs and a developer's check that a script
   works. The record says `quiet_gate: disabled (--no-quiet-gate)` and the run is not publishable.
-  `software-mode.yml`'s KVM leg and `bench-linux.yml` pass it: a hosted runner is a shared VM that
-  has just built the workspace and is never quiet. Runner data is not published
+  `bench-linux.yml` passes it: a hosted runner is a shared VM that
+  has just built the workspace and is never quiet. Runner data is published only as [Shared hosted machines](#shared-hosted-machines) says
   ([#453](https://github.com/auto-mobile-oss/simee/issues/453)): `summarize.py check` calls it not
   publishable, so it stays in the workflow's artifact, the history and research notes
-  (`docs/research/linux-kvm-bench.md`), never in `docs/benchmarks.md`. The history compares a run only with
+  (`docs/research/linux-kvm-bench.md`), never in the other tables of `docs/benchmarks.md`. The history compares a run only with
   earlier runs on the same CPU model and with at least 3 rounds and a settled runner (`scripts/bench/linux-history.py`; `docs/research/linux-kvm-bench.md` "History and regressions").
 - **`--load T`** measures on a busy host on purpose
   ([#3086](https://github.com/auto-mobile-oss/simee/issues/3086)): the gate is skipped, T CPU
@@ -101,7 +107,9 @@ Each result `<name>-<time>.json` has a sibling `<name>-<time>.host.json` (the sa
 | `quiet_gate` | `passed`, `passed after 45 s`, `disabled (--no-quiet-gate)` or `disabled (--load: a busy host on purpose)` |
 | `load` | `null` on a quiet-host run; with `--load`, `{"burn_threads": T, ...}` plus the script's own background (`"clones": C`) |
 | `memory_start`, `memory_end` | macOS: memory pressure (`normal`, `warn`, `critical`), MB stored in and occupied by the compressor, swapouts, swap used MB |
+| `renderers` | the Android boot, frame, idle and screenshot scripts: per arm, what each boot's own log says it drew with (`vulkan=lavapipe gles=swangle on llvmpipe ...`, `on Apple M3 Max`), and for emu the library it loaded, its release and SHA-256; an arm that changed renderer between rounds is not publishable ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)) |
 | `publishable`, `not_publishable`, `noisy` | the verdict and its reasons |
+| `judged`, `left_out` | how many values (a measure of an arm) were judged, and how many went to the `-causes.json` file; `check` prints both |
 
 The load at the end of a run includes the benchmark's own work, so it is recorded, not judged.
 
@@ -133,6 +141,45 @@ not quiet), and are meant to be tightened with the quiet-host re-runs of
 `BENCH_NOISE_BUDGET=0.2` replaces every budget, for a run where the host cannot be made quieter; the
 record still says what the gate did.
 
+### Many calls in one round
+
+`ios-command.sh` and `android-command.sh` time a command of 10 to 500 ms many times in each round
+(`BENCH_ROUND_RANGE=1`, `summarize.py finish --round-range 1`). The check above holds for them as it is: the
+IQR over all calls. Added to it:
+
+- the medians of the rounds must lie within the same budget, largest minus smallest over the median:
+  one slow round of five stays outside the IQR,
+- the run needs 5 rounds, and one call that failed makes it not publishable,
+- the table shows each round's median and the middle half of the calls; every call is in the result.
+
+**No idle moment before a call.** The scripts keep their core busy for 50 ms before every call, and for the
+half second after a change of the picture, the same for every arm. A run on a quiet M3 Max on 2026-12-28
+was not publishable: 6 of 11 timings were over the budget. More calls could not have helped, since the IQR of
+single calls doesn't shrink with their number. A test of the pause itself (35 calls each, in turn, on one
+simulator): for its last five turns a screenshot after half a second of `sleep` took 20 to 36 ms in 8 of 10
+calls instead of 12 to 18, and one after half a second of busy waiting stayed as before in all 10. With
+the busy wait the IQR of every row was under 10% of its median, on a host that was not checked for quiet.
+
+So these rows say what a call takes on a core that is awake, as in a script that calls one command after
+the other. An agent usually calls after a pause, so a second set measures that, for simee and the stock tool alike.
+
+**After an idle moment.** At the end of each round the full-size screenshot runs 12 more times, each after a second
+of `sleep`, for every arm; on iOS the tap too (`simctl` has none). These rows are published beside the main
+ones and judged by both checks. When one arm's is over the budget, the measure is no benchmark row for any arm:
+each arm's middle half and largest value are given instead, marked as a range and not a benchmark row
+(`BENCH_OR_RANGE`, `ranges` in the record). So a tool that scatters isn't compared by its median with one that
+doesn't, and the measure is never left out. The other rows are judged without it.
+
+**How many calls.** 60 a round, 5 rounds: resampling the 80 calls per row of the last trial gives all rows of
+`ios-command.sh` together a 99% chance to pass, against 96% with 40 calls and 88% with 20. That is for a host
+that behaves as it did then. `android-command.sh` takes the same number, not yet tested.
+
+**After a boot** the first round was the slowest in most runs, so the scripts wait longer (120 s on iOS, 60 s on
+Android). iOS then runs a whole round that isn't recorded, Android 20 uncounted calls of each command.
+
+The calls, the rounds and the waits are the scripts' defaults, set before a run. Don't change them after
+seeing a run's numbers to get it published.
+
 ## What is publishable
 
 A result is publishable when it passed the gate (not `--no-quiet-gate` or `--load`), ran three or more rounds
@@ -140,6 +187,35 @@ A result is publishable when it passed the gate (not `--no-quiet-gate` or `--loa
 at the end. `python3 -I scripts/bench/summarize.py check bench/results/*.host.json` prints each
 result's verdict and exits 1 if any is not. A noisy or unpublishable run is kept (its JSON says why)
 and stays out of `docs/benchmarks.md`'s tables and the README; re-run it on a quieter host.
+
+### A script that names what it publishes
+
+A benchmark that takes a call apart reports hundreds of steps, some of a hundredth of a millisecond, and one noisy step
+would keep every run out. Such a script may name the values it publishes (`summarize.finish`'s `published`; so far
+only `prototype-frame.py`, its `PUBLISHED`):
+
+- The list is fixed before the run: it is in the script, and a run with uncommitted changes is not publishable.
+- Each value on it is judged by the same budgets as everywhere. One that is noisy, or was not measured, blocks the whole
+  run. It is not taken off the list for that run's sake.
+- Every other value goes to `<result>-causes.json`. It is for finding causes, is not judged, and is never published or
+  quoted, in `docs/benchmarks.md`, the README or anywhere else.
+
+Every other script is judged on all it measures.
+
+## Shared hosted machines
+
+Numbers from hosted runners (GitHub's, or any virtual machine on a shared host) may be published, labeled as such, in one place: the
+"Shared hosted machines" section of `docs/benchmarks.md`. They never enter that page's summary table or its quiet-host tables, the README's
+headline rows or `docs/comparison.md`, and no row mixes them with quiet-host numbers. `summarize.py check` still calls these runs not publishable: it
+judges the quiet-host tables. A run is listed only when:
+
+- **Paired:** every arm ran on the same runner, in alternating order. Only the comparison is claimed, not the absolute value.
+- **Enough pairs:** at least 3 rounds on each of at least 6 runners, and 18 pairs or more for each row. Intel and AMD are both there, or the text says which is missing.
+- **With its spread:** each row has both medians, the mean paired change with its 95% interval, and the number of pairs. A change whose interval
+  includes zero is written "no clear change".
+- **Complete:** failed boots and dropped pairs are counted in the text, and measures that got worse are listed with those that got better.
+- **Traceable:** the text gives the date, the runner image, its vCPUs, the CPU models and how many runners had each, the image and AVD, the commits or
+  releases compared, the run's link and the command.
 
 ## Choices and sources
 

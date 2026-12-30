@@ -1,11 +1,36 @@
 //! The zip layer: the central directory and local headers read strictly, then each entry inflated
-//! under byte budgets. Every offset is bounds-checked before it is read.
+//! under byte budgets. Every offset is bounds-checked before it is read. A stored entry is handed
+//! back as a slice of the archive, so a 64 MiB media file is never copied here.
 
 use super::{
-    BundleCode as C, MAX_COMPRESSED_BYTES, MAX_ENTRIES, MAX_EXPANDED_BYTES, MAX_FONT_BYTES, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES, MAX_RATIO,
-    MAX_SPEC_BYTES, Result, fail, require,
+    BundleCode as C, MAX_COMPRESSED_BYTES, MAX_ENTRIES, MAX_FONT_BYTES, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES, MAX_MEDIA_ENTRIES,
+    MAX_MEDIA_TOTAL_BYTES, MAX_PLAIN_BYTES, MAX_PLAIN_ENTRIES, MAX_RATIO, MAX_SPEC_BYTES, Result, fail, require,
 };
+use crate::asset::media_cap;
 use flate2::{Decompress, FlushDecompress, Status};
+use std::borrow::Cow;
+
+/// The entries' names and bytes, in directory order.
+pub(super) struct Files<'a>(Vec<(String, Cow<'a, [u8]>)>);
+
+impl<'a> Files<'a> {
+    pub(super) fn get(&self, name: &str) -> Option<&Cow<'a, [u8]>> {
+        self.0.iter().find(|(entry, _)| entry == name).map(|(_, bytes)| bytes)
+    }
+
+    pub(super) fn take(&mut self, name: &str) -> Option<Cow<'a, [u8]>> {
+        self.0.iter_mut().find(|(entry, _)| entry == name).map(|(_, bytes)| std::mem::take(bytes))
+    }
+
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(name, _)| name.as_str())
+    }
+}
+
+/// Media entries are stored only, so an importer never inflates a large file.
+fn is_media(name: &str) -> bool {
+    name.starts_with("media/")
+}
 
 struct Entry {
     name: String,
@@ -42,9 +67,13 @@ impl Directory<'_> {
         require(directory + self.u32(end + 12)? == end, C::HeaderMismatch, None)?;
         let mut entries: Vec<Entry> = Vec::new();
         let mut names = std::collections::BTreeSet::new();
+        let mut media = 0;
         let mut position = directory;
         for _ in 0..self.u16(end + 10)? {
             let (entry, next) = self.central(position, end)?;
+            media += usize::from(is_media(&entry.name));
+            let plain = entries.len() + 1 - media;
+            require(media <= MAX_MEDIA_ENTRIES && plain <= MAX_PLAIN_ENTRIES, C::TooManyEntries, None)?;
             require(names.insert(entry.name.to_lowercase()), C::DuplicateEntry, Some(&entry.name))?;
             entries.push(entry);
             position = next;
@@ -116,7 +145,7 @@ impl Directory<'_> {
         let kind = (attributes >> 16) & 0xF000;
         require((kind == 0 || kind == 0x8000) && attributes & 0x10 == 0, C::LinkEntry, Some(name))?;
         require(entry.flags & 0x41 == 0, C::EncryptedEntry, Some(name))?;
-        require(entry.method == 0 || entry.method == 8, C::MethodUnsupported, Some(name))?;
+        require(entry.method == 0 || (entry.method == 8 && !is_media(name)), C::MethodUnsupported, Some(name))?;
         require(self.u16(position + 34)? == 0, C::MultiDisk, Some(name))?;
         require(
             entry.compressed != 0xFFFF_FFFF && entry.expanded != 0xFFFF_FFFF && entry.offset != 0xFFFF_FFFF && self.u16(position + 6)? < 45,
@@ -168,7 +197,8 @@ fn hex64(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// `bundle.json`, `spec.json`, `assets/<sha>.(png|jpg|webp)` or `fonts/<sha>.(ttf|otf)`.
+/// `bundle.json`, `spec.json`, `assets/<sha>.(png|jpg|webp)`, `fonts/<sha>.(ttf|otf)` or
+/// `media/<sha>.(mp4|webm|m4a|mp3|ogg|vtt)`.
 fn allowed_name(name: &str) -> bool {
     let stem = |rest: &str, extensions: &[&str]| {
         rest.split_once('.').is_some_and(|(hash, extension)| hex64(hash) && extensions.contains(&extension))
@@ -178,6 +208,7 @@ fn allowed_name(name: &str) -> bool {
         _ => {
             name.strip_prefix("assets/").is_some_and(|rest| stem(rest, &["png", "jpg", "webp"]))
                 || name.strip_prefix("fonts/").is_some_and(|rest| stem(rest, &["ttf", "otf"]))
+                || name.strip_prefix("media/").is_some_and(|rest| stem(rest, &["mp4", "webm", "m4a", "mp3", "ogg", "vtt"]))
         }
     }
 }
@@ -187,41 +218,43 @@ fn cap(name: &str) -> usize {
         "spec.json" => MAX_SPEC_BYTES,
         "bundle.json" => MAX_MANIFEST_BYTES,
         _ if name.starts_with("fonts/") => MAX_FONT_BYTES,
+        _ if is_media(name) => media_cap(if name.ends_with(".vtt") { "text/vtt" } else { "video/mp4" }).unwrap_or_default(),
         _ => MAX_IMAGE_BYTES,
     }
 }
 
-/// The entries' names and bytes, in directory order.
-pub(super) fn read(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+/// Reads the archive. Media has a budget of its own: what everything else may expand to, and the
+/// compression ratio, count only the other entries, so a stored video can't pay for a bomb.
+pub(super) fn read(data: &[u8]) -> Result<Files<'_>> {
     require(data.len() <= MAX_COMPRESSED_BYTES, C::ArchiveTooLarge, None)?;
     let directory = Directory { bytes: data };
     let entries = directory.read()?;
-    let compressed_total: i64 = entries.iter().map(|entry| entry.compressed as i64).sum();
-    let mut expanded: i64 = 0;
+    let compressed_total: i64 = entries.iter().filter(|entry| !is_media(&entry.name)).map(|entry| entry.compressed as i64).sum();
+    let (mut plain, mut media) = (0i64, 0i64);
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
         let cap = cap(&entry.name) as i64;
         require(entry.expanded as i64 <= cap, C::EntryTooLarge, Some(&entry.name))?;
         // The smallest remaining budget decides the refusal; a tie goes to the earlier one.
-        let budgets = [
-            (cap, C::EntryTooLarge),
-            (MAX_EXPANDED_BYTES as i64 - expanded, C::ExpandedTooLarge),
-            (compressed_total * MAX_RATIO as i64 - expanded, C::RatioExceeded),
-        ];
-        let (limit, code) = budgets[1..].iter().fold(budgets[0], |best, &next| if next.0 < best.0 { next } else { best });
+        let totals = if is_media(&entry.name) {
+            &[(MAX_MEDIA_TOTAL_BYTES as i64 - media, C::ExpandedTooLarge)][..]
+        } else {
+            &[(MAX_PLAIN_BYTES as i64 - plain, C::ExpandedTooLarge), (compressed_total * MAX_RATIO as i64 - plain, C::RatioExceeded)]
+        };
+        let (limit, code) = totals.iter().fold((cap, C::EntryTooLarge), |best, &next| if next.0 < best.0 { next } else { best });
         let input = &data[entry.start..entry.end];
         let output = if entry.method == 0 {
             require(input.len() as i64 <= limit, code, Some(&entry.name))?;
-            input.to_vec()
+            Cow::Borrowed(input)
         } else {
-            inflate(input, limit, code, &entry.name)?
+            Cow::Owned(inflate(input, limit, code, &entry.name)?)
         };
-        expanded += output.len() as i64;
+        *if is_media(&entry.name) { &mut media } else { &mut plain } += output.len() as i64;
         require(output.len() == entry.expanded, C::SizeMismatch, Some(&entry.name))?;
         require(crc32fast::hash(&output) == entry.crc, C::CrcMismatch, Some(&entry.name))?;
         out.push((entry.name, output));
     }
-    Ok(out)
+    Ok(Files(out))
 }
 
 /// Raw DEFLATE that must end exactly at the end of `input`; output past `limit` is `code`.

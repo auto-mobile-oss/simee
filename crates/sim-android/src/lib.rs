@@ -13,8 +13,12 @@ pub mod a11y;
 pub mod adb;
 pub mod apps;
 pub mod audio;
+mod ble;
 pub mod certs;
 mod clock;
+/// The clock hook, for tests of crates above this one (`clock::jump_when`).
+#[cfg(all(feature = "testing", unix))]
+pub use clock::{Jump, LIMIT, Scope, jump_when};
 pub mod compat;
 pub mod compose_inspector;
 pub mod compose_trace;
@@ -32,22 +36,28 @@ pub mod guest_clock;
 pub mod host;
 pub mod inspect;
 pub mod install;
+pub mod jdk;
+pub mod keystore;
 pub mod listing;
 pub mod logcat;
+pub mod loss;
 pub mod malloc_debug;
 pub mod mem;
 pub mod mem_wedge;
 pub mod method_trace;
 pub mod net;
 pub mod notify;
+pub mod perfetto;
 pub mod physical;
 pub mod procs;
 pub mod profile;
 pub mod settings;
 pub mod settings_agent;
 pub mod settle;
-pub mod snapshot;
 pub mod state;
+/// A device's display socket serving a screen a test controls: unix only.
+#[cfg(all(unix, any(test, feature = "synthetic-display")))]
+pub mod synthetic_display;
 pub mod tasks;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
 #[cfg(all(unix, any(test, feature = "testing")))]
@@ -73,8 +83,11 @@ pub use emu_avd::Env;
 pub use emu_avd::Running as RunningInstance;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
+/// An AVD's simee state directory, `<avd>/simee`.
+pub use emu_avd::state_dir;
 use emu_avd::{NewAvd, Running};
 use emu_proto::vhal;
+use sim_core::boot_watch::Undo;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
@@ -83,6 +96,7 @@ use sim_core::hid::{Button, Direction, KEY_LEFT_SHIFT, KeyEvent, KeyStroke, keys
 use sim_core::paste::{self, Run};
 use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 use sim_core::rotation::Rotation;
+use sim_core::screenshot::Shape;
 use sim_core::stream::Input;
 use sim_core::textedit::{self, ClearOutcome, Extent, TypeMode};
 use sim_core::xr::XrCommand;
@@ -119,6 +133,8 @@ pub struct Android {
     /// The deadlines of the adb this hands out ([`Device::adb`], [`Device::adb_stock`]); production
     /// keeps the defaults, a test shortens the waits it would otherwise sit through.
     pub adb_deadlines: apps::Deadlines,
+    /// Where lost devices' incidents are kept, in place of `incidents` in simee's state directory.
+    pub incident_dir: Option<PathBuf>,
 }
 
 impl Default for Android {
@@ -137,6 +153,12 @@ pub const PASTE_SETTLE: Duration = Duration::from_millis(500);
 
 /// How long a launched emulator that didn't boot gets to quit after SIGINT before SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// The same for one whose boot was canceled: its call answers within a few seconds (#6042).
+const CANCEL_GRACE: Duration = Duration::from_secs(4);
+
+/// In the error of a canceled boot that couldn't stop its emulator.
+pub const MAY_STILL_RUN: &str = "may still be running";
 
 /// How [`stop_child`] asks a child to stop before the backstop kills it.
 #[derive(Debug, PartialEq, Eq)]
@@ -165,8 +187,17 @@ fn stop_request(os: sim_core::exe::Os, console: Option<u16>, pid: u32) -> StopRe
 /// console's `kill` on Windows when `console` names its port), waits up to `grace` for it to
 /// exit, then kills it (SIGKILL, `TerminateProcess` on Windows); reaped either way.
 fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<u16>) -> Result<(), String> {
-    if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+    if ask_to_stop(child, grace, console)? {
         return Ok(());
+    }
+    child.kill().map_err(|e| e.to_string())?;
+    child.wait().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// [`stop_child`] but for the kill: whether the child quit within `grace`.
+fn ask_to_stop(child: &mut std::process::Child, grace: Duration, console: Option<u16>) -> Result<bool, String> {
+    if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+        return Ok(true);
     }
     // The grace starts before the ask: a console that accepts and then hangs spends it, rather
     // than adding its own timeouts in front of it.
@@ -186,21 +217,22 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     let deadline = start + if asked { grace } else { Duration::ZERO };
     while Instant::now() < deadline {
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Ok(());
+            return Ok(true);
         }
         sleep(Duration::from_millis(50));
     }
-    child.kill().map_err(|e| e.to_string())?;
-    child.wait().map(|_| ()).map_err(|e| e.to_string())
+    Ok(false)
 }
 
 /// Waits for an emulator this process started and booted, on a thread of its own, so it is reaped
 /// the moment it exits (#1462). Unreaped, it stays a zombie of a long-lived caller (the desktop,
 /// `simee serve`), which signal 0 still finds: a shutdown waited out its whole 15 s for a process
-/// that had exited at once, then said it was still running.
-fn reap_when_done(mut child: std::process::Child) {
+/// that had exited at once, then said it was still running. An exit simee didn't ask for is
+/// reported as a loss (#2469).
+fn reap_when_done(mut child: std::process::Child, watch: loss::Watch) {
     let spawned = std::thread::Builder::new().name("simee-emu-reaper".into()).spawn(move || {
-        let _ = child.wait();
+        let status = child.wait().ok();
+        watch.exited(child.id(), status);
     });
     // No thread: the child is dropped unreaped, as before.
     drop(spawned);
@@ -208,6 +240,16 @@ fn reap_when_done(mut child: std::process::Child) {
 
 /// How often a shutdown checks whether the emulator has gone.
 const SHUTDOWN_POLL: Duration = Duration::from_millis(25);
+
+/// Ends a connection from any thread: shuts the socket and wakes whoever is blocked reading it, through
+/// this clone or another. On unix `shutdown` does both; on Windows it leaves a blocked read waiting
+/// until the peer closes (#5045).
+pub(crate) fn end_connection(sock: &std::net::TcpStream) {
+    let _ = sock.shutdown(std::net::Shutdown::Both);
+    // Fails when nothing was waiting. After the shutdown, so a read that starts now ends at once.
+    #[cfg(windows)]
+    let _ = sim_winpipe::cancel_socket_io(std::os::windows::io::AsSocket::as_socket(sock));
+}
 
 /// Sends Ctrl+Break to the process group `pid` roots; whether it was sent. Only Windows has one.
 fn ctrl_break(pid: u32) -> bool {
@@ -257,8 +299,16 @@ impl LogTail {
         self.partial.extend_from_slice(&new);
         let Some(end) = self.partial.iter().rposition(|&b| b == b'\n') else { return false };
         let done: Vec<u8> = self.partial.drain(..=end).collect();
-        String::from_utf8_lossy(&done).lines().any(|l| l.starts_with("emu: boot completed"))
+        // Anywhere in a line: the renderer writes to the same log, and half a line of its own can come first.
+        String::from_utf8_lossy(&done).contains("emu: boot completed in ")
     }
+}
+
+/// Whether `log` was written by the run that advertised itself in `ad`: written at or after the
+/// advertisement. A log left by an earlier run, or one that can't be dated, is not.
+fn log_is_of_run(log: &Path, ad: &Path) -> bool {
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    matches!((mtime(log), mtime(ad)), (Some(l), Some(a)) if l >= a)
 }
 
 /// The readiness step a boot was still waiting on when it timed out.
@@ -272,9 +322,47 @@ enum BootStep {
     Settle,
 }
 
+/// How long a boot waits when the caller gives no timeout: [`SOFTWARE_BOOT_TIMEOUT`] in software
+/// mode, [`BOOT_TIMEOUT`] otherwise.
+pub fn default_boot_timeout(software: bool) -> Duration {
+    if software { SOFTWARE_BOOT_TIMEOUT } else { BOOT_TIMEOUT }
+}
+
+/// The default boot wait (API, MCP and CLI).
+pub const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
+/// The default boot wait in software mode: a first boot on 4 vCPUs took 454 s (docs/benchmarks.md).
+pub const SOFTWARE_BOOT_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Whether a guest on this host runs in software mode: an x86_64 Linux host where emu finds no
+/// usable `/dev/kvm` (`emu`'s first test), so simee's own x86-64 CPU runs the guest.
+pub fn software_mode() -> bool {
+    software_mode_on(std::env::consts::OS, std::env::consts::ARCH, kvm_usable)
+}
+
+/// Whether `/dev/kvm` opens for read and write. `emu` goes on to make a VM (it can still fall back to software
+/// mode when that fails); this client never links the VMM, so it only probes the device node.
+fn kvm_usable() -> bool {
+    std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok()
+}
+
+/// [`software_mode`] for host `os`/`arch`, with `kvm` asked only where software mode exists.
+fn software_mode_on(os: &str, arch: &str, kvm: impl FnOnce() -> bool) -> bool {
+    os == "linux" && arch == "x86_64" && !kvm()
+}
+
 /// The error for a boot that reached its deadline: what it was still waiting for, the log's path
 /// and last lines, any renderer notice or `emu: error:` line the log holds, and how to raise the timeout.
-fn boot_timeout_message(name: &str, timeout: Duration, note: &str, log_path: &Path, log: &str, pending: BootStep) -> String {
+/// The error for a boot that reached its deadline, knowing whether the host runs software mode: its hint then names
+/// [`SOFTWARE_BOOT_TIMEOUT`] (twice a short wait is still short), else twice the failed wait.
+fn boot_timeout_message(
+    name: &str,
+    timeout: Duration,
+    note: &str,
+    log_path: &Path,
+    log: &str,
+    pending: BootStep,
+    software: bool,
+) -> String {
     let waiting = match pending {
         BootStep::NoConsole => "emu to advertise a console (it had not come up)",
         BootStep::Adb => "adb `sys.boot_completed`",
@@ -294,7 +382,7 @@ fn boot_timeout_message(name: &str, timeout: Duration, note: &str, log_path: &Pa
     if notice.is_none() && !lines.is_empty() {
         msg.push_str(&format!(
             "\na slow first boot can need more time: try `--timeout {0}` (CLI) or `timeout_s: {0}` (API, MCP)",
-            timeout.as_secs() * 2
+            if software { (timeout.as_secs() * 2).max(SOFTWARE_BOOT_TIMEOUT.as_secs()) } else { timeout.as_secs() * 2 }
         ));
     }
     msg
@@ -349,6 +437,44 @@ pub fn device_types() -> Vec<DeviceTypeInfo> {
     out
 }
 
+/// How long an emulator may take to go, not counting its disks.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(15);
+/// How long a shutdown waits for the guest to write out what it holds in memory ([`Android::sync_guest`]).
+pub const SYNC_WAIT: Duration = Duration::from_secs(5);
+/// How long it may write its disks out: a stop on a slow drive took 23 s with 400 MB to write (#5616).
+const WRITE_OUT_WAIT: Duration = Duration::from_secs(600);
+
+/// Waits until `alive` ends: `limit`, plus up to `write_limit` in which it is `writing` its disks out. The
+/// error's end when it doesn't.
+fn wait_stopped(
+    limit: Duration,
+    write_limit: Duration,
+    poll: Duration,
+    alive: impl Fn() -> bool,
+    writing: impl Fn() -> bool,
+) -> Result<(), &'static str> {
+    let (mut left, mut write_left) = (limit, write_limit);
+    while alive() {
+        let started = Instant::now();
+        let writes = writing();
+        let budget = if writes { &mut write_left } else { &mut left };
+        if budget.is_zero() {
+            return Err(if writes { ": it is still writing its disks out and stops when that is done" } else { "" });
+        }
+        sleep(poll);
+        *budget = budget.saturating_sub(started.elapsed());
+    }
+    Ok(())
+}
+
+/// `Ok` for a directory that can be listed and for one that isn't there.
+fn readable_or_absent(dir: &Path) -> std::io::Result<()> {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl Android {
     /// The SDK and AVD home from the environment, resolved like the SDK tools do.
     pub fn from_env() -> Self {
@@ -370,6 +496,7 @@ impl Android {
             settings_agent_dex: None,
             settle_every: None,
             adb_deadlines: apps::Deadlines::default(),
+            incident_dir: None,
         }
     }
 
@@ -383,6 +510,7 @@ impl Android {
             settings_agent_dex: None,
             settle_every: None,
             adb_deadlines: apps::Deadlines::default(),
+            incident_dir: None,
         }
     }
 
@@ -464,6 +592,15 @@ impl Android {
         }
     }
 
+    /// What a boot of AVD `name` waits for, for a caller that says so while it waits; `None` when there is
+    /// no such AVD. Reads files only.
+    pub fn boot_waits_for(&self, name: &str) -> Option<String> {
+        if let Some(r) = self.running_of(name) {
+            return Some(format!("Android to finish booting ({}, `sys.boot_completed`)", r.serial()));
+        }
+        self.env.avd_home.join(format!("{name}.avd")).is_dir().then(|| "its emulator to start".to_owned())
+    }
+
     /// How much of AVD `name`'s guest RAM the host holds resident, as its emu measures it over
     /// its own mapping (console `memory resident`); `None` when it isn't running under simee's
     /// emu, the emu predates the command, or the host can't say (#1004). One console round trip.
@@ -502,6 +639,19 @@ impl Android {
         avds.iter().map(|(name, dir)| self.describe_in(name, dir.as_deref(), &running)).collect()
     }
 
+    /// Whether [`Android::listed_devices`] can see the AVDs: the error of an AVD folder that is
+    /// there and can't be read. No folder is no AVDs, and one broken AVD is that row's matter.
+    pub fn avds_readable(&self) -> Result<(), String> {
+        readable_or_absent(&self.env.avd_home).map_err(|e| format!("can't read the AVD folder {}: {e}", self.env.avd_home.display()))
+    }
+
+    /// Whether [`Android::runtimes`] can see the SDK's system images, as [`Android::avds_readable`].
+    pub fn images_readable(&self) -> Result<(), String> {
+        let Some(root) = &self.env.sdk_root else { return Ok(()) };
+        let images = root.join("system-images");
+        readable_or_absent(&images).map_err(|e| format!("can't read the system images folder {}: {e}", images.display()))
+    }
+
     /// AVD `name` as a booted device, from its config alone (no emulator lookup: the caller saw
     /// its process); `None` when no AVD has that name.
     pub fn running_info(&self, name: &str) -> Option<DeviceInfo> {
@@ -511,6 +661,17 @@ impl Android {
         let mut info = self.describe(name, &[]).info;
         info.state = DeviceState::Booted;
         Some(info)
+    }
+
+    /// The vCPUs AVD `name` asked for: the `-cores` its running emulator was started with, else its
+    /// config's `hw.cpu.ncore`. `None` when no AVD has that name or its config can't be read.
+    pub fn vcpus(&self, name: &str) -> Option<u32> {
+        if !self.env.has_avd(name) {
+            return None;
+        }
+        let line = self.running_of(name).and_then(|r| self.instance_command_line(&r));
+        let started = line.and_then(|(argv, _)| sim_core::relaunch::flag_value(&argv, "cores")?.parse().ok());
+        started.or_else(|| self.describe(name, &[]).avd.map(|a| a.cpus()))
     }
 
     /// Whether an AVD is named exactly `name` (its UDID), without loading or listing any: one
@@ -553,7 +714,7 @@ impl Android {
             Selection::None => {
                 physical.then(|| self.physical_device(query)).flatten().ok_or_else(|| format!("no device matches `{query}`"))
             }
-            Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID")),
+            Selection::Ambiguous => Err(sim_core::device::ambiguous(&infos, query, "a UDID")),
         }
     }
 
@@ -928,7 +1089,7 @@ impl Android {
                         let started = Instant::now();
                         let result = loop {
                             let r = d
-                                .boot_launching(self, timeout, || launch(d, port), &|| hook.launching(i))
+                                .boot_launching(self, timeout, || launch(d, port), &|| hook.launching(i), &|| hook.undo(i))
                                 .map(|note| (started.elapsed(), note));
                             match r {
                                 Err(e) if e.contains(emu_avd::PORT_TAKEN) && tries < PORT_RETRIES => {
@@ -970,11 +1131,40 @@ impl Android {
             .map_err(|e| e.to_string())
     }
 
+    /// What moving AVD `name` to the AVD home `home` would do (`emu_avd::Env::plan_relocate`).
+    pub fn plan_relocate(&self, name: &str, home: &Path) -> Result<emu_avd::relocate::Plan, String> {
+        self.env.plan_relocate(name, home).map_err(|e| e.to_string())
+    }
+
+    /// Moves the stopped AVD `name` to the AVD home `home` (`emu_avd::Env::relocate`), its head
+    /// unit stopped first as [`Android::delete`] does. `name` may be one an interrupted move has
+    /// already taken out of this home.
+    pub fn relocate(&self, name: &str, home: &Path) -> Result<emu_avd::relocate::Moved, String> {
+        if let Ok(d) = self.device(name) {
+            if d.running.is_some() {
+                return Err(format!("{} is running; shut it down first", d.info.name));
+            }
+            d.stop_head_unit(self).map_err(|e| format!("{}'s head unit: {e}; not moving it", d.info.name))?;
+        }
+        self.env.relocate(name, home, self.running_dir.as_deref(), &|pid| self.stock.host_args(pid)).map_err(|e| e.to_string())
+    }
+
     /// Shuts `device` down ([`Device::shutdown`]), stopping its head unit (`car_start`) and that
     /// forward first, best effort: one that can't be stopped doesn't keep the device up.
     pub fn shutdown(&self, device: &Device) -> Result<(), String> {
         let _ = device.stop_head_unit(self);
         device.shutdown()
+    }
+
+    /// Has the running guest write what it holds in memory to its disks (`sync`), for a stop that
+    /// follows: the emulator ends the machine as a power cut does, so what the guest hasn't written is
+    /// lost. Never takes longer than `limit`, also when adb or the guest doesn't answer: the error then
+    /// says so, and the stop goes on without it.
+    pub fn sync_guest(&self, device: &Device, limit: Duration) -> Result<(), String> {
+        let (android, on) = (self.clone(), device.clone());
+        // On its own thread: finding adb and starting its server have no limit of their own.
+        sim_core::device_stuck::bounded(limit, move || on.adb(&android)?.shell("sync", limit).map(drop))
+            .unwrap_or_else(|| Err(format!("{} didn't finish writing to its disks within {limit:?}", device.info.name)))
     }
 
     /// `adb`, from the SDK's platform-tools or the PATH.
@@ -996,6 +1186,11 @@ pub trait BootHook: Sync {
     /// was running (or starting under another caller) when its turn came: the window only waits
     /// on that one, so only an AVD this says yes to is the caller's own.
     fn launching(&self, i: usize) -> Result<(), String>;
+    /// Asked while AVD `i` boots: once the call is canceled, what becomes of the emulator the window
+    /// launched for it. The wait ends then.
+    fn undo(&self, _i: usize) -> Option<Undo> {
+        None
+    }
     /// AVD `i` finished, booted or not.
     fn finished(&self, i: usize, outcome: &BootOutcome);
 }
@@ -1093,12 +1288,13 @@ fn sysdir_path(image: &str) -> Result<String, String> {
 fn create_blocker(os: &str, arch: &str, system_image: &str) -> Option<String> {
     let sysdir = sysdir_path(system_image).ok()?;
     let [_, platform, tag, abi] = sysdir.split('/').collect::<Vec<_>>()[..] else { return None };
-    let api = platform.strip_prefix("android-").and_then(|n| n.parse().ok());
-    boot_blocker_with_fix(os, arch, abi == "x86_64", api, Some(tag), false)
+    let named = platform.strip_prefix("android-");
+    boot_blocker_with_fix(os, arch, abi == "x86_64", named.and_then(emu_avd::major_api), named.map(|api| (api, tag)), false)
 }
 
 /// The `emu` binary: `$SIMEE_EMU` (or `$EMU_BIN`) if set, else the release build: an `emu` beside
-/// this executable unless that is a debug build's, else this checkout's `target/release/emu`;
+/// this executable, or beside the file it links to, unless that is a debug build's, else the one this app's package installed
+/// (`packaged_emu`), else this checkout's `target/release/emu`;
 /// a debug `emu` only when there is no release one (a debug guest boots several times slower, so
 /// a debug simee or desktop must not pick it up just because it sits beside them), else the PATH.
 /// A release `emu` in this checkout older than the sources is used, with a note on stderr that
@@ -1112,7 +1308,7 @@ pub fn emu_binary() -> PathBuf {
         static NOTED: std::sync::Once = std::sync::Once::new();
         NOTED.call_once(|| {
             if let Some(note) = stale_note(&chosen, &Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")) {
-                eprintln!("{note}");
+                sim_core::serve_log::warn("sim_android", &note);
             }
         });
     }
@@ -1150,29 +1346,36 @@ fn is_checkout_release(emu: &Path, target: &Path) -> bool {
     emu.starts_with(&target) && emu.parent().is_some_and(|d| d.ends_with("release"))
 }
 
-/// Which `emu` to start (see [`emu_binary`]): `explicit` wins as given; else, in order, an `emu`
-/// beside `exe` that is not a debug build's, `target/release/emu`, an `emu` beside `exe`, then
-/// `target/debug/emu`, then `emu` on the PATH. `is_file` says which of those exist.
+/// Which `emu` to start (see [`emu_binary`]): `explicit` wins as given; else the first of
+/// [`emu_candidates`], then `emu` on the PATH. `is_file` says which of those exist.
 pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, is_file: impl Fn(&Path) -> bool) -> PathBuf {
     choose_emu_for(sim_core::exe::Os::HOST, explicit, exe, target, is_file)
 }
 
-/// The files [`choose_emu_for`] considers, in its order, labeled: beside `exe` unless that is a
-/// debug build's, `target/release`, beside a debug `exe`, `target/debug` (then the PATH). The
-/// "looked in" list of [`check_emu`] comes from here.
+/// The `emu` a package installs for its desktop app: `<prefix>/libexec/<name>` when `exe` runs from
+/// `<prefix>/<name>.app/Contents/MacOS/`, as Homebrew's does (#5953). The app holds no `emu`, and
+/// the one on the `PATH` is a script there, or missing when the app is opened from Finder.
+fn packaged_emu(exe: &Path, name: &str) -> Option<PathBuf> {
+    let app = exe.parent().filter(|d| d.ends_with("Contents/MacOS"))?.parent()?.parent()?;
+    app.extension().filter(|e| *e == "app")?;
+    Some(app.with_file_name("libexec").join(name))
+}
+
+/// The files [`choose_emu_for`] considers, in its order, labeled: beside `exe` as it was invoked, then
+/// beside the file it links to ([`sim_core::exe::invoked_and_linked`], #6027), each unless that is a
+/// debug build's and each followed by `packaged_emu`'s; `target/release`; beside a debug `exe`;
+/// `target/debug` (then the PATH). The "looked in" list of [`check_emu`] comes from here.
 pub fn emu_candidates(os: sim_core::exe::Os, exe: Option<&Path>, target: &Path) -> Vec<(String, PathBuf)> {
     let name = sim_core::exe::file_name("emu", os);
-    let mut out = Vec::new();
-    let beside = exe.map(|e| e.with_file_name(&name));
-    let beside_is_debug = beside.as_ref().and_then(|p| p.parent()).is_some_and(|d| d.ends_with("debug") || d.ends_with("deps"));
-    let beside_entry = beside.map(|b| ("beside this executable".to_owned(), b));
-    if !beside_is_debug {
-        out.extend(beside_entry.clone());
+    let (mut out, mut debug) = (Vec::new(), Vec::new());
+    let exes = exe.map(sim_core::exe::invoked_and_linked).unwrap_or_default();
+    for (exe, what) in exes.iter().zip(["beside this executable", "beside the file this executable links to"]) {
+        let is_debug = exe.parent().is_some_and(|d| d.ends_with("debug") || d.ends_with("deps"));
+        if is_debug { &mut debug } else { &mut out }.push((what.to_owned(), exe.with_file_name(&name)));
+        out.extend(packaged_emu(exe, &name).map(|p| ("this app's package".to_owned(), p)));
     }
     out.push(("a checkout's release build".to_owned(), target.join("release").join(&name)));
-    if beside_is_debug {
-        out.extend(beside_entry);
-    }
+    out.extend(debug);
     out.push(("a checkout's debug build".to_owned(), target.join("debug").join(&name)));
     out
 }
@@ -1190,18 +1393,7 @@ pub fn choose_emu_for(
     if let Some(p) = explicit {
         return p;
     }
-    let name = sim_core::exe::file_name("emu", os);
-    let beside = exe.map(|e| e.with_file_name(&name)).filter(|p| is_file(p));
-    let beside_is_debug = beside.as_ref().and_then(|p| p.parent()).is_some_and(|d| d.ends_with("debug") || d.ends_with("deps"));
-    let release = target.join("release").join(&name);
-    let debug = target.join("debug").join(&name);
-    if let Some(b) = beside.clone().filter(|_| !beside_is_debug) {
-        return b;
-    }
-    if is_file(&release) {
-        return release;
-    }
-    beside.or_else(|| Some(debug).filter(|d| is_file(d))).unwrap_or_else(|| PathBuf::from("emu"))
+    emu_candidates(os, exe, target).into_iter().map(|(_, p)| p).find(|p| is_file(p)).unwrap_or_else(|| PathBuf::from("emu"))
 }
 
 /// The file `bin` is when it is a bare name: what `Command::new` runs on `os`, which on Windows
@@ -1225,9 +1417,21 @@ pub fn launch_target(bin: &Path, os: sim_core::exe::Os, is_current: impl Fn(&Pat
 }
 
 /// The `emu` doctor reports: [`emu_binary`] found the way the launch finds it (a bare name on the
-/// PATH as `Command` does), then [`launch_target`] for a path with a directory. `None` when it isn't a file.
+/// PATH as `Command` does), then [`launch_target`] for a path with a directory, then the program behind
+/// it when that is a script (`behind_script`). `None` when it isn't a file.
 pub fn emu_launch_preview() -> Option<PathBuf> {
-    preview_launch(emu_binary())
+    preview_launch(emu_binary()).map(behind_script)
+}
+
+/// The program a script at `emu` starts, else `emu`: Homebrew's `bin/emu` is a script, and a script
+/// has no signature for doctor to read (#5953).
+fn behind_script(emu: PathBuf) -> PathBuf {
+    use std::io::Read;
+    let mut head = Vec::new();
+    // A real emu is tens of megabytes: read only what a short script can hold.
+    let read = std::fs::File::open(&emu).and_then(|f| f.take(4096).read_to_end(&mut head));
+    let target = read.ok().and_then(|_| sim_core::emu_help::exec_target(std::str::from_utf8(&head).ok()?));
+    target.filter(|p| p.is_file()).unwrap_or(emu)
 }
 
 fn preview_launch(bin: PathBuf) -> Option<PathBuf> {
@@ -1347,9 +1551,12 @@ fn emulator_launch_path(bin: &Path) -> PathBuf {
         Err(e) => {
             static NOTED: std::sync::Once = std::sync::Once::new();
             NOTED.call_once(|| {
-                eprintln!(
-                    "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
-                    bin.display()
+                sim_core::serve_log::warn(
+                    "sim_android",
+                    &format!(
+                        "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                        bin.display()
+                    ),
                 )
             });
             bin.to_path_buf()
@@ -1359,9 +1566,12 @@ fn emulator_launch_path(bin: &Path) -> PathBuf {
     stage_emulator_copy(bin).unwrap_or_else(|e| {
         static NOTED: std::sync::Once = std::sync::Once::new();
         NOTED.call_once(|| {
-            eprintln!(
-                "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
-                bin.display()
+            sim_core::serve_log::warn(
+                "sim_android",
+                &format!(
+                    "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                    bin.display()
+                ),
             )
         });
         bin.to_path_buf()
@@ -1419,10 +1629,11 @@ fn launch_check(mut cmd: Command, wait: Duration) -> Result<(), String> {
         text
     });
     let deadline = Instant::now() + wait;
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(20));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => pace.rest(),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1472,6 +1683,55 @@ pub struct Rotated {
     pub note: Option<String>,
 }
 
+/// A file emu writes a screenshot to, removed on every path out, a panic included.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// A new name each time: calls can run at once on one device.
+    fn new(udid: &str, extension: &str) -> Self {
+        static SHOTS: AtomicU64 = AtomicU64::new(0);
+        let n = SHOTS.fetch_add(1, Ordering::Relaxed);
+        Self(std::env::temp_dir().join(format!("sim-android-{}-{udid}-{n}.{extension}", std::process::id())))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The screen's size and the picture's in emu's reply to a shaped `screenshot`:
+/// `<path> (1080x2400, frame 7, image 540x1200)`.
+fn shot_sizes(reply: &str) -> Option<((u32, u32), (u32, u32))> {
+    let size = |s: &str| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+    let (_, facts) = reply.trim_end().strip_suffix(')')?.rsplit_once('(')?;
+    let mut facts = facts.split(", ");
+    Some((size(facts.next()?)?, size(facts.nth(1)?.strip_prefix("image ")?)?))
+}
+
+/// A running device's screen, for a screenshot ([`Device::screenshot_for`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Capture {
+    /// The pixels, which emu may have shrunk.
+    pub frame: Frame,
+    /// The screen's own width and height.
+    pub screen: (u32, u32),
+    /// What is left to do to `frame`.
+    pub shape: Shape,
+}
+
+/// A screenshot emu resized and encoded ([`Device::screenshot_encoded`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Encoded {
+    /// The screen's own width and height.
+    pub screen: (u32, u32),
+    /// The picture's.
+    pub image: (u32, u32),
+    /// The file, in the shape's format.
+    pub bytes: Vec<u8>,
+}
+
 /// One AVD, running or not.
 #[derive(Clone, Debug)]
 pub struct Device {
@@ -1498,11 +1758,19 @@ fn boot_blocker(os: &str, arch: &str, x86_guest: bool, api: Option<u32>) -> Opti
 }
 
 /// [`boot_blocker`] with the fix when there is one: the `emu -provision` that fetches an image of
-/// the same API level and tag that this host runs (`tag` is the image's, e.g. `google_apis`).
+/// the same API level and tag that this host runs. `named` is the image's own API level and tag as
+/// its package has them (`36.1`, `google_apis`): a minor release is a package of its own.
 ///
 /// `allow_old` is `EMU_ALLOW_OLD_IMAGES=1`: emu then boots API 28 and older images, so the level
 /// alone blocks nothing.
-fn boot_blocker_with_fix(os: &str, arch: &str, x86_guest: bool, api: Option<u32>, tag: Option<&str>, allow_old: bool) -> Option<String> {
+fn boot_blocker_with_fix(
+    os: &str,
+    arch: &str,
+    x86_guest: bool,
+    api: Option<u32>,
+    named: Option<(&str, &str)>,
+    allow_old: bool,
+) -> Option<String> {
     let why = boot_blocker(os, arch, x86_guest, api.filter(|_| !allow_old))?;
     let abi = match (os, arch) {
         ("macos" | "linux", "aarch64") => "arm64-v8a",
@@ -1510,10 +1778,10 @@ fn boot_blocker_with_fix(os: &str, arch: &str, x86_guest: bool, api: Option<u32>
         _ => return Some(why),
     };
     match api {
-        Some(api @ 29..) => Some(format!(
-            "{why}; `emu -provision {api} -tag {} -abi {abi}` tries to fetch one that runs here (if Google publishes it)",
-            tag.unwrap_or("google_apis")
-        )),
+        Some(major @ 29..) => {
+            let (api, tag) = named.map_or_else(|| (major.to_string(), "google_apis"), |(api, tag)| (api.to_owned(), tag));
+            Some(format!("{why}; `emu -provision {api} -tag {tag} -abi {abi}` tries to fetch one that runs here (if Google publishes it)"))
+        }
         _ => Some(why),
     }
 }
@@ -1525,16 +1793,25 @@ fn ordered_boots() -> std::sync::MutexGuard<'static, Vec<String>> {
     BOOTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A hinge angle the emulator's sensor takes: 0 to 360 degrees. Pure, so a call can be refused
+/// before it reaches a device.
+pub fn check_hinge_angle(angle: f32) -> Result<(), String> {
+    if (0.0..=360.0).contains(&angle) { Ok(()) } else { Err(format!("hinge angle {angle} is outside 0-360")) }
+}
+
 impl Device {
     /// Why simee's `emu` can't boot this device on this host (its image's architecture or API
     /// level against the host's); `None` when it can, or when its image can't be read (the boot
     /// says that).
     pub fn boot_blocker(&self) -> Option<String> {
         let avd = self.avd.as_ref()?;
-        let tag = avd.sysdir.parent().and_then(|p| p.file_name()).and_then(|t| t.to_str());
+        let named = avd.sysdir.parent().and_then(|tag| {
+            let platform = tag.parent()?.file_name()?.to_str()?;
+            Some((platform.strip_prefix("android-")?, tag.file_name()?.to_str()?))
+        });
         // The same test emu's `allow_old_images` makes.
         let allow_old = std::env::var("EMU_ALLOW_OLD_IMAGES").is_ok_and(|v| v == "1");
-        boot_blocker_with_fix(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), avd.api_level(), tag, allow_old)
+        boot_blocker_with_fix(std::env::consts::OS, std::env::consts::ARCH, avd.is_x86_64(), avd.api_level(), named, allow_old)
     }
 
     fn running(&self) -> Result<&Running, String> {
@@ -1593,6 +1870,24 @@ impl Device {
     /// Sends console commands in one session; returns the reply lines.
     pub fn console(&self, commands: &[String]) -> Result<Vec<String>, String> {
         console::send(self.running()?.console_port, commands)
+    }
+
+    /// The disks whose writes wait because the host has no space left (#5615). None on the stock
+    /// emulator, which says nothing of it, and on an emu from before `disk status`.
+    pub fn disk_waits(&self) -> Vec<sim_core::disk_wait::DiskWait> {
+        let Some(r) = self.running.as_ref().filter(|r| r.simee) else { return Vec::new() };
+        let lines = console::send(r.console_port, &["disk status".to_owned()]).unwrap_or_default();
+        lines.iter().filter_map(|l| sim_core::disk_wait::DiskWait::from_line(l)).collect()
+    }
+
+    /// Saves, loads or deletes a snapshot of the whole machine through the stock emulator's
+    /// console (`verb`: save, load or delete), waiting up to `timeout`. simee's emu can't yet (#173).
+    pub fn vm_snapshot(&self, verb: &str, name: &str, timeout: Duration) -> Result<(), String> {
+        let r = self.running()?;
+        if r.simee {
+            return Err(format!("{} runs in simee's emulator, which can't snapshot the whole machine yet (#173)", self.info.name));
+        }
+        console::send_within(r.console_port, &[format!("avd snapshot {verb} {name}")], timeout).map(drop)
     }
 
     /// A reader of how many frames the guest has posted since emu started (`wait_idle`'s native
@@ -1694,6 +1989,17 @@ impl Device {
         Ok((w, h))
     }
 
+    /// How often a gesture moves the finger: once a frame of the AVD's display (`hw.lcd.vsync`), and at 60 Hz or below, or on a device
+    /// with no AVD, as on a 60 Hz one. A drag is drawn no more often than the finger moves.
+    pub fn touch_step(&self) -> Duration {
+        touch_step(self.avd.as_ref().map_or(60, Avd::vsync_hz))
+    }
+
+    /// The display's refresh rate, the AVD's (`hw.lcd.vsync`); `None` for a device with no AVD.
+    pub fn refresh_hz(&self) -> Option<f64> {
+        self.avd.as_ref().map(|a| f64::from(a.vsync_hz()))
+    }
+
     /// The size the guest lays out for, which [`play`](Self::play) and [`touch`](Self::touch)
     /// points are in, turned as the guest rotated its display (a phone in landscape: 2400x1080,
     /// as screenshots, `adb screencap` and uiautomator's bounds are then): the LCD, except on a
@@ -1775,6 +2081,20 @@ impl Device {
         flags: &[&str],
         launching: &dyn Fn() -> Result<(), String>,
     ) -> Result<Option<String>, String> {
+        self.boot_canceling(android, timeout, audio, flags, launching, &|| None)
+    }
+
+    /// [`boot_asking_with`](Self::boot_asking_with), with `undo` asked while it waits: once it says so, the
+    /// emulator this boot launched is stopped or left to run, and the wait ends with an error.
+    pub fn boot_canceling(
+        &self,
+        android: &Android,
+        timeout: Duration,
+        audio: bool,
+        flags: &[&str],
+        launching: &dyn Fn() -> Result<(), String>,
+        undo: &dyn Fn() -> Option<Undo>,
+    ) -> Result<Option<String>, String> {
         let now = self.live(android);
         let d = now.as_ref().unwrap_or(self);
         // emu picks the port itself (the lowest free pair in the configured range, `SIMEE_EMU_PORTS`),
@@ -1785,7 +2105,7 @@ impl Device {
             cmd.args(flags);
             cmd
         };
-        d.boot_launching(android, timeout, command, &launching)
+        d.boot_launching(android, timeout, command, &launching, undo)
     }
 
     /// [`boot`](Self::boot), silent, on console port `port` (else emu picks the first free pair)
@@ -1797,7 +2117,7 @@ impl Device {
             cmd.args(flags);
             cmd
         };
-        self.boot_launching(android, timeout, command, &launching).map(drop)
+        self.boot_launching(android, timeout, command, &launching, &|| None).map(drop)
     }
 
     /// Whether emu would start this AVD as [`Device::boot_with_flags`] would with `port` and
@@ -1852,7 +2172,7 @@ impl Device {
         // config.ini, so they come back on every boot.
         if let Some(avd) = &self.avd {
             for warning in saved_cameras_warnings(&avd.dir) {
-                eprintln!("{warning}");
+                sim_core::serve_log::warn("sim_android", &warning);
             }
             for (facing, source) in saved_cameras(&avd.dir) {
                 cmd.arg(format!("-camera-{facing}")).arg(camera_arg(&avd.dir, &facing, &source));
@@ -1876,7 +2196,7 @@ impl Device {
     /// [`boot_launching`](Self::boot_launching) asking nothing.
     #[cfg(all(test, unix))]
     fn boot_with(&self, android: &Android, timeout: Duration, cmd: Command) -> Result<Option<String>, String> {
-        self.boot_launching(android, timeout, || cmd, &|| Ok(()))
+        self.boot_launching(android, timeout, || cmd, &|| Ok(()), &|| None)
     }
 
     /// [`boot_asking`](Self::boot_asking) with the launch command given, built only for a launch
@@ -1891,25 +2211,32 @@ impl Device {
         timeout: Duration,
         cmd: impl FnOnce() -> Command,
         launching: &dyn Fn() -> Result<(), String>,
+        undo: &dyn Fn() -> Option<Undo>,
     ) -> Result<Option<String>, String> {
         let avd = self.avd()?;
         let deadline = crate::clock::now(crate::clock::Scope::Wait) + timeout;
         let log_dir = emu_avd::state_dir(&avd.dir);
         let log_path = log_dir.join("emu.log");
-        let mut child = None;
-        let mut tail = None;
-        if self.running.is_none() {
+        let watch = android.watch(&self.info.udid, log_dir.clone());
+        let mut cmd = Some(cmd);
+        let mut launch = || -> Result<(std::process::Child, LogTail), String> {
+            let cmd = cmd.take().ok_or("this boot launched its emulator already")?;
             launching()?;
             emu_avd::private::private_dir(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
+            watch.left_behind();
             let log = emu_avd::private::private_file(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
             // Truncated just now: this launch's output starts at offset 0.
-            tail = Some(LogTail::new(&log_path));
+            let tail = LogTail::new(&log_path);
             let err = log.try_clone().map_err(|e| e.to_string())?;
             let mut cmd = cmd();
             sim_core::hostfs::own_console_group(&mut cmd);
             let spawned = cmd.stdin(Stdio::null()).stdout(log).stderr(err).spawn();
-            child = Some(spawned.map_err(|e| format!("starting {}: {e}", cmd.get_program().to_string_lossy()))?);
-        }
+            Ok((spawned.map_err(|e| format!("starting {}: {e}", cmd.get_program().to_string_lossy()))?, tail))
+        };
+        let (mut child, mut tail) = match self.running {
+            None => launch().map(|(c, t)| (Some(c), Some(t)))?,
+            Some(_) => (None, None),
+        };
         let adb = android.adb();
         let find = || android.running().into_iter().find(|r| r.avd_name == self.info.udid);
         let mut printed = false;
@@ -1917,14 +2244,39 @@ impl Device {
         let mut adb_seen = AdbSeen::default();
         let mut console_instead = false;
         // Our own launch is watched through its log: adb is only the slow fallback. An emulator
-        // already running has no log to read from its start, so adb answers at once.
-        let slow = tail.is_some();
+        // already running has no log tailed from its start, so adb answers at once; its log is
+        // read only when it is this run's (see `earlier_log` below).
+        let mut slow = tail.is_some();
         #[cfg(test)]
         let adb_fallback = TEST_ADB_FALLBACK.get().unwrap_or(ADB_FALLBACK);
         #[cfg(not(test))]
         let adb_fallback = ADB_FALLBACK;
         let mut next_check = if slow { Instant::now() + adb_fallback } else { Instant::now() };
+        // An emulator simee launched earlier is read from its log's start, but only when the log
+        // is that run's: simee's emu writes it, and it stays behind after a stop. The stock
+        // emulator, an emu started by hand, or a log older than the instance's advertisement
+        // never count, so only adb can say those booted.
+        let mut earlier_log = tail.is_none().then(|| LogTail::new(&log_path));
+        let mut logged_boot = false;
+        // Whether the emulator found running, not launched here, was heard from.
+        let mut answered = false;
         loop {
+            if let Some(undo) = undo() {
+                let Some(c) = child.take() else {
+                    return Err(format!("the boot was canceled; {} was started by another call and left as it was", self.info.name));
+                };
+                return Err(self.cancel_boot(c, undo, find, &watch));
+            }
+            // It can have been on its way out: a killed process keeps its PID until the kernel has
+            // taken it down, and one told to stop still writes out its disks (#5618).
+            if tail.is_none() && self.running.as_ref().is_some_and(|r| !r.alive()) && find().is_none() {
+                if answered {
+                    return Err(format!("{}'s emulator stopped before it finished booting (log: {})", self.info.name, log_path.display()));
+                }
+                let (c, t) = launch()?;
+                (child, tail, slow, earlier_log) = (Some(c), Some(t), true, None);
+                next_check = Instant::now() + adb_fallback;
+            }
             if let Some(c) = child.as_mut()
                 && let Ok(Some(status)) = c.try_wait()
             {
@@ -1943,13 +2295,23 @@ impl Device {
                 next_check = Instant::now(); // confirm now
             }
             if Instant::now() >= next_check {
+                logged_boot = printed
+                    || logged_boot
+                    || find().is_some_and(|r| {
+                        r.simee
+                            && android.running_dir.as_ref().is_some_and(|d| log_is_of_run(&log_path, &d.join(format!("pid_{}.ini", r.pid))))
+                    }) && earlier_log.as_mut().is_some_and(LogTail::saw_boot);
                 next_check = Instant::now() + if printed || !slow { ADB_RETRY } else { adb_fallback };
                 if let Some(r) = find() {
                     let asked = if console_instead { None } else { adb.as_deref() };
-                    match probe(&r, asked, ADB_PROBE_LIMIT) {
+                    let seen = probe(&r, asked, ADB_PROBE_LIMIT, logged_boot);
+                    // The stock emulator's console isn't asked, so only its guest's answer counts.
+                    answered |= matches!(seen, Probe::Waiting) || (r.simee && matches!(seen, Probe::AdbFailed { .. }));
+                    match seen {
                         Probe::Booted => {
                             if let Some(c) = child.take() {
-                                reap_when_done(c);
+                                watch.booted(c.id());
+                                reap_when_done(c, watch.clone());
                             }
                             // Booted: one look for an "isn't responding" dialog (#2403), which a starved
                             // first boot can leave over the screen, taking every input.
@@ -1961,7 +2323,8 @@ impl Device {
                                     let poll = TEST_ANR_POLL.get().unwrap_or(settle::BOOT_ANR_POLL);
                                     #[cfg(not(test))]
                                     let poll = settle::BOOT_ANR_POLL;
-                                    settle::wait_out_anr(|| anr_dialog(&r, adb), wait, poll)
+                                    // A canceled boot waits for no dialog.
+                                    settle::wait_out_anr(|| if undo().is_some() { Some(None) } else { anr_dialog(&r, adb) }, wait, poll)
                                 }
                                 None => Ok(None),
                             };
@@ -2009,7 +2372,7 @@ impl Device {
                     _ => String::new(),
                 };
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-                let msg = boot_timeout_message(&self.info.name, timeout, note, &log_path, &text, pending);
+                let msg = boot_timeout_message(&self.info.name, timeout, note, &log_path, &text, pending, software_mode());
                 // adb's cause belongs on the first line, before the log's tail.
                 return Err(match msg.split_once('\n') {
                     Some((head, rest)) => format!("{head}{adb_note}\n{rest}"),
@@ -2020,12 +2383,51 @@ impl Device {
         }
     }
 
+    /// Ends the canceled boot of `child`, which hasn't come up: stopped by the PID it was started with within
+    /// [`CANCEL_GRACE`], and once its disks are written out if its machine is coming down by then, unless it
+    /// is to be left. The boot's error.
+    fn cancel_boot(&self, mut child: std::process::Child, undo: Undo, find: impl Fn() -> Option<Running>, watch: &loss::Watch) -> String {
+        let (name, pid) = (&self.info.name, child.id());
+        let theirs = |r: &Running| u32::try_from(r.pid).is_ok_and(|p| p == pid);
+        if undo == Undo::Leave {
+            reap_when_done(child, watch.clone());
+            return format!("the boot was canceled; {name}'s emulator (PID {pid}) runs on");
+        }
+        let console = cfg!(windows).then(&find).flatten().filter(theirs).map(|r| r.console_port);
+        let writing = || find().filter(theirs).is_some_and(|r| r.writing_out());
+        let left = match ask_to_stop(&mut child, CANCEL_GRACE, console) {
+            Ok(true) => None,
+            Ok(false) => {
+                let since = Instant::now();
+                while matches!(child.try_wait(), Ok(None)) && writing() && since.elapsed() < WRITE_OUT_WAIT {
+                    sleep(SHUTDOWN_POLL);
+                }
+                // It had its time to quit.
+                if matches!(child.try_wait(), Ok(None)) && writing() {
+                    Some("it is writing its disks out".to_owned())
+                } else {
+                    stop_child(&mut child, Duration::ZERO, console).err()
+                }
+            }
+            Err(e) => Some(e),
+        };
+        match left {
+            None => format!("the boot was canceled; {name}'s emulator (PID {pid}) was stopped"),
+            Some(why) => {
+                reap_when_done(child, watch.clone());
+                format!("the boot was canceled; {name}'s emulator (PID {pid}) {MAY_STILL_RUN}: {why}")
+            }
+        }
+    }
+
     /// Asks the emulator to quit (console `kill`) and waits for it to go.
     pub fn shutdown(&self) -> Result<(), String> {
         let r = self.running()?;
+        let stopping = || self.state_dir().iter().for_each(|dir| loss::stopping(dir));
         // Windows has no SIGINT to send another process: the stock emulator gets the console's
         // `kill` too (the session authenticates with the user's console token).
         if r.simee || cfg!(windows) {
+            stopping();
             // `kill` closes the session after its reply, so the reply may be cut short.
             let _ = console::send(r.console_port, &["kill".into()]);
         } else {
@@ -2038,35 +2440,88 @@ impl Device {
                     self.info.name, r.pid
                 ));
             }
+            stopping();
             Command::new("kill").args(["-INT", &r.pid.to_string()]).status().map_err(|e| format!("kill: {e}"))?;
         }
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while r.alive() && Instant::now() < deadline {
-            sleep(SHUTDOWN_POLL);
-        }
-        if r.alive() { Err(format!("{} is still running after `kill`", self.info.name)) } else { Ok(()) }
+        let gone = wait_stopped(SHUTDOWN_WAIT, WRITE_OUT_WAIT, SHUTDOWN_POLL, || r.alive(), || r.writing_out());
+        gone.map_err(|why| format!("{} is still running after `kill`{why}", self.info.name))
     }
 
-    /// The current screen at full resolution, from the emulator's renderer, decoded.
+    /// Whether its emulator has ended the machine and is writing the disks out.
+    pub fn writing_out(&self) -> bool {
+        self.running.as_ref().is_some_and(Running::writing_out)
+    }
+
+    /// The current screen's pixels at full resolution: under simee's emu one frame off the display
+    /// socket, which is the capture its `screenshot` command encodes; under the stock emulator (or
+    /// when the socket gives none), its screenshot, decoded.
     pub fn screenshot(&self) -> Result<Frame, String> {
+        // Asked for at any width, emu sends the frame as it is.
+        if let Some(Ok(shot)) = self.socket_frame(|| u32::MAX) {
+            return Ok(shot.frame);
+        }
         let (_, _, png) = self.screenshot_png()?;
-        decode_png(&png)
+        sim_core::frame::decode_png(&png)
+    }
+
+    /// The current screen for a screenshot of `shape`. When the size is a whole factor of the
+    /// screen's, simee's emu shrinks the frame as [`Shape::pixels`] would have, and only the small
+    /// one crosses the socket (#5152).
+    pub fn screenshot_for(&self, shape: &Shape) -> Result<Capture, String> {
+        // The LCD's own size, which the frame answers with unless the screen is turned or folded.
+        let lcd = self.screen_size().ok().filter(|(w, h)| *w > 0 && *h > 0);
+        if let Some((w, factor)) = lcd.and_then(|(w, h)| Some((w, shape.whole_factor(w, h)?)))
+            && let Some(Ok(Capture { frame, screen, .. })) = self.socket_frame(|| w / factor)
+        {
+            let size = (frame.width, frame.height);
+            if size == screen {
+                return Ok(Capture { frame, screen, shape: *shape });
+            }
+            if shape.whole_factor(screen.0, screen.1).is_some() && size == shape.target(screen.0, screen.1) {
+                return Ok(Capture { frame, screen, shape: shape.at_full_size() });
+            }
+        }
+        let frame = self.screenshot()?;
+        let screen = (frame.width, frame.height);
+        Ok(Capture { frame, screen, shape: *shape })
+    }
+
+    /// The current screen at `shape`, resized and encoded by simee's emu from the frame it holds
+    /// already, so no pixels leave it (#5152). `None` when somebody else has to do that: the stock
+    /// emulator, an emu from before it could, or a shape it doesn't make ([`Shape::to_words`]).
+    pub fn screenshot_encoded(&self, shape: &Shape) -> Option<Encoded> {
+        self.running.as_ref().filter(|r| r.simee)?;
+        let words = shape.to_words()?;
+        let scratch = Scratch::new(&self.info.udid, shape.format.name());
+        // The console splits its line at spaces.
+        let path = scratch.0.to_str().filter(|p| !p.contains(char::is_whitespace))?;
+        let reply = self.console(&[format!("screenshot {path} {words}")]).ok()?;
+        // An older emu ignores the words and writes a full-size PNG: its reply names no image.
+        let (screen, image) = shot_sizes(reply.first()?)?;
+        Some(Encoded { screen, image, bytes: std::fs::read(&scratch.0).ok()? })
+    }
+
+    /// The newest frame off the display socket, shrunk by emu for `max_width` as `hello` asks.
+    /// `None` on a device that isn't running under simee's emu.
+    fn socket_frame(&self, max_width: impl FnOnce() -> u32) -> Option<Result<Capture, String>> {
+        let avd = self.avd.as_ref().filter(|_| self.running.as_ref().is_some_and(|r| r.simee))?;
+        let read = || {
+            let mut display = display::Display::connect(&avd.dir)?;
+            let mut socket = display.try_clone()?;
+            // emu sends the newest frame at once after `hello`; a stalled one mustn't hold the caller.
+            emu_avd::display_link::set_read_timeout(&socket, Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+            display.send(&Input::Hello { max_width: max_width() })?;
+            let (header, rgba) = display::read_frame(&mut socket).map_err(|e| format!("{}'s display: {e}", self.info.name))?;
+            let screen = (header.device_width, header.device_height);
+            Ok(Capture { frame: Frame { width: header.width, height: header.height, rgba }, screen, shape: Shape::default() })
+        };
+        Some(read())
     }
 
     /// The current screen as the emulator encodes it: width, height and PNG bytes, with no
     /// decode and re-encode on the way.
     pub fn screenshot_png(&self) -> Result<(u32, u32, Vec<u8>), String> {
-        // Removes the file on every path out, a panic included.
-        struct Scratch(PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-        // Unique per call: calls can run at once on one device.
-        static SHOTS: AtomicU64 = AtomicU64::new(0);
-        let n = SHOTS.fetch_add(1, Ordering::Relaxed);
-        let scratch = Scratch(std::env::temp_dir().join(format!("sim-android-{}-{}-{n}.png", std::process::id(), self.info.udid)));
+        let scratch = Scratch::new(&self.info.udid, "png");
         let size = self.screenshot_png_to(&scratch.0);
         let png = std::fs::read(&scratch.0).map_err(|e| format!("{}: {e}", scratch.0.display()));
         let (w, h) = size?;
@@ -2090,19 +2545,10 @@ impl Device {
     /// shrinks it and nothing full-size crosses; under the stock emulator, its screenshot shrunk
     /// here. A device that isn't running fails: a thumbnail never boots one.
     pub fn thumbnail(&self, long_edge: u32) -> Result<sim_core::frame::Frame, String> {
-        let r = self.running()?;
-        if r.simee
-            && let Some(avd) = &self.avd
-        {
-            let size = self.layout_size().unwrap_or((1080, 2400));
-            let mut display = display::Display::connect(&avd.dir)?;
-            let mut socket = display.try_clone()?;
-            // emu sends the newest frame at once after `hello`; a stalled one mustn't hold the caller.
-            emu_avd::display_link::set_read_timeout(&socket, Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
-            display.send(&Input::Hello { max_width: sim_core::pixels::hello_width_for(size, long_edge) })?;
-            let (header, rgba) = display::read_frame(&mut socket).map_err(|e| format!("{}'s display: {e}", self.info.name))?;
-            let frame = sim_core::frame::Frame { width: header.width, height: header.height, rgba };
-            return Ok(sim_core::thumbnail::shrink(&frame, long_edge));
+        self.running()?;
+        let width = || sim_core::pixels::hello_width_for(self.layout_size().unwrap_or((1080, 2400)), long_edge);
+        if let Some(frame) = self.socket_frame(width) {
+            return Ok(sim_core::thumbnail::shrink(&frame?.frame, long_edge));
         }
         let (_, _, png) = self.screenshot_png()?;
         Ok(sim_core::thumbnail::shrink(&sim_core::frame::decode_png(&png)?, long_edge))
@@ -2113,11 +2559,12 @@ impl Device {
     pub fn play(&self, samples: &[Sample]) -> Result<(), String> {
         let avd = self.touch_screen()?;
         let view = self.folded_view()?;
+        let samples = sim_core::gesture::finer(samples, self.touch_step());
         self.with_display(avd, |display| {
             // Against deadlines from the first sample, so send costs and oversleeps don't stretch it.
             let start = Instant::now();
             pace_samples(
-                samples,
+                &samples,
                 || start.elapsed(),
                 sleep,
                 |s| {
@@ -2146,10 +2593,11 @@ impl Device {
             return Err(format!("{} fingers in one frame; the display socket takes 2 to {MAX_TOUCHES}", f.points.len()));
         }
         let view = self.folded_view()?;
+        let frames = sim_core::multitouch::finer(frames, self.touch_step());
         self.with_display(avd, |display| {
             let start = Instant::now();
             sim_core::multitouch::pace_frames(
-                frames,
+                &frames,
                 || start.elapsed(),
                 sleep,
                 |f| {
@@ -2181,14 +2629,14 @@ impl Device {
         if from.0.max(to.0) >= w || from.1.max(to.1) >= h {
             return Err(format!("the touchpad is {w}x{h}"));
         }
-        const STEPS: u32 = 10;
-        let lerp = |a: u32, b: u32, i: u32| (f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(i) / f64::from(STEPS)).round() as u32;
+        let steps = u32::try_from(duration.as_nanos().div_ceil(self.touch_step().as_nanos())).unwrap_or(u32::MAX).max(10);
+        let lerp = |a: u32, b: u32, i: u32| (f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(i) / f64::from(steps)).round() as u32;
         let mut lines = vec![format!("touchpad {} {} down", from.0, from.1)];
-        lines.extend((1..=STEPS).map(|i| format!("touchpad {} {} move", lerp(from.0, to.0, i), lerp(from.1, to.1, i))));
+        lines.extend((1..=steps).map(|i| format!("touchpad {} {} move", lerp(from.0, to.0, i), lerp(from.1, to.1, i))));
         lines.push(format!("touchpad {} {} up", to.0, to.1));
         // One console session for the whole swipe, its steps on deadlines.
         let mut session = console::Session::open(self.running_simee("the touchpad console command")?.console_port)?;
-        let mut delays = vec![duration / STEPS; lines.len()];
+        let mut delays = vec![duration / steps; lines.len()];
         delays[0] = Duration::ZERO;
         let start = Instant::now();
         pace(&delays, || start.elapsed(), sleep, |i| session.command(&lines[i]).map(drop))
@@ -2198,6 +2646,12 @@ impl Device {
     /// with the device), with the codes stock's gRPC `PenEvent` sends, spread over `duration` in
     /// one console session (simee's `pen` command).
     pub fn stylus(&self, samples: &[sim_core::stylus::PenSample], duration: Duration) -> Result<(), String> {
+        if samples.iter().any(|s| s.eraser || s.button) && !self.touch_screen()?.stylus() {
+            return Err(format!(
+                "{} has no stylus device, which the pen's eraser and barrel button need (set hw.stylus=yes in its config.ini and reboot)",
+                self.info.name
+            ));
+        }
         let (w, h) = self.rotation()?.turned(self.screen_size()?);
         if let Some(s) = samples.iter().find(|s| s.x as u32 >= w || s.y as u32 >= h) {
             return Err(format!("({}, {}) is off the {w}x{h} screen", s.x, s.y));
@@ -2205,6 +2659,7 @@ impl Device {
         if samples.is_empty() {
             return Ok(());
         }
+        let samples = sim_core::stylus::finer(samples, duration, self.touch_step());
         let lines: Vec<String> = samples.iter().map(sim_core::stylus::PenSample::console).collect();
         let mut session = self.pen_session()?;
         let steps = u32::try_from(lines.len()).unwrap_or(u32::MAX);
@@ -2269,7 +2724,21 @@ impl Device {
     /// screen under simee's emu. Looks only, so a refusal lets `auto` fall back before any input.
     pub fn check_display_input(&self) -> Result<(), String> {
         self.check_touch_screen()?;
-        self.running_simee("input over the display socket").map(drop)
+        self.running_simee("input over the display socket")?;
+        // A socket emu couldn't bind (or a wedged emu) leaves no file: `auto` falls back to adb.
+        let avd = self.avd()?;
+        let socket = display::socket(&avd.dir);
+        #[cfg(unix)]
+        if !socket.exists() {
+            return Err(format!(
+                "{} has no display socket at {}{}",
+                self.info.name,
+                socket.display(),
+                emu_avd::display_link::length_note(&socket)
+            ));
+        }
+        let _ = socket;
+        Ok(())
     }
 
     /// Whether the device takes touch at all (an SDK TV's `hw.screen=no-touch` doesn't): the
@@ -2279,10 +2748,45 @@ impl Device {
     }
 
     /// Whether the console can press hardware buttons (`button`'s native path): the device is
-    /// running and the button exists on Android. Stock emulators take them too.
+    /// running under simee's emu and the button exists on Android.
     pub fn check_button(&self, button: Button) -> Result<(), String> {
-        self.running()?;
+        self.check_console_keys()?;
         button.android_key().map(drop).ok_or_else(|| format!("the {} button doesn't exist on Android", button.as_str()))
+    }
+
+    /// Whether keys pressed over the console reach the guest (the native path of `key` and `button`):
+    /// under simee's emu they do. The stock emulator's console answers `OK` to `event send EV_KEY`
+    /// and passes no key on to an image with `VirtioInput` (#5656), so there it is refused and
+    /// `auto` presses them with adb's `input`.
+    pub fn check_console_keys(&self) -> Result<(), String> {
+        self.key_console().map(drop)
+    }
+
+    /// The console port keys go to; refused under the stock emulator ([`Self::check_console_keys`]).
+    fn key_console(&self) -> Result<u16, String> {
+        let r = self.running()?;
+        if r.simee {
+            return Ok(r.console_port);
+        }
+        Err(format!(
+            "{} is running under the stock emulator ({}), whose console answers OK to a key and doesn't pass it on; keys go through adb's `input` there (backend auto or stock)",
+            self.info.name,
+            r.serial()
+        ))
+    }
+
+    /// Whether the stock emulator runs it, where keys go through adb ([`sim_core::stock_keys`]).
+    fn keys_by_adb(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| !r.simee)
+    }
+
+    /// Runs [`sim_core::stock_keys`]' `input` commands in one shell. They may type a secret, so they
+    /// stay off the host's command line and out of errors.
+    fn input_by_adb(&self, android: &Android, lines: &[String]) -> Result<(), String> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        self.adb(android).map_err(|e| format!("keys under the stock emulator need adb: {e}"))?.input_lines(lines)
     }
 
     /// The AVD, if its screen takes touch (an SDK TV's says `hw.screen=no-touch`).
@@ -2298,7 +2802,7 @@ impl Device {
     /// Presses or releases a hardware button.
     pub fn button(&self, button: Button, direction: Direction) -> Result<(), String> {
         let key = button.android_key().ok_or_else(|| format!("the {} button doesn't exist on Android", button.as_str()))?;
-        self.console(&[format!("event send EV_KEY:{key}:{}", u8::from(direction == Direction::Down))]).map(drop)
+        console::send(self.key_console()?, &[format!("event send EV_KEY:{key}:{}", u8::from(direction == Direction::Down))]).map(drop)
     }
 
     /// Presses a hardware button, holds it for `hold`, and releases it, in one console session
@@ -2308,18 +2812,24 @@ impl Device {
         self.press_key_event(key, hold)
     }
 
-    /// Presses a key by HID usage, holds it for `hold`, and releases it, in one console session.
-    pub fn press_key(&self, usage: u32, hold: Duration) -> Result<(), String> {
+    /// Presses a key by HID usage, holds it for `hold`, and releases it, in one console session;
+    /// under the stock emulator as adb's `input keyevent`, with its own short hold.
+    pub fn press_key(&self, android: &Android, usage: u32, hold: Duration) -> Result<(), String> {
+        if self.keys_by_adb() {
+            let code = sim_core::stock_keys::keycode(usage)?;
+            return self.input_by_adb(android, &[sim_core::keys::keyevents_command(&[code])]);
+        }
         let code = linux_keycode(usage).ok_or_else(|| format!("HID usage {usage:#x} has no Android key"))?;
         self.press_key_event(&code.to_string(), hold)
     }
 
     fn press_key_event(&self, key: &str, hold: Duration) -> Result<(), String> {
         let (down, up) = (format!("event send EV_KEY:{key}:1"), format!("event send EV_KEY:{key}:0"));
+        let port = self.key_console()?;
         if hold.is_zero() {
-            return self.console(&[down, up]).map(drop);
+            return console::send(port, &[down, up]).map(drop);
         }
-        let mut session = console::Session::open(self.running()?.console_port)?;
+        let mut session = console::Session::open(port)?;
         session.command(&down)?;
         sleep(hold);
         session.command(&up).map(drop)
@@ -2330,7 +2840,7 @@ impl Device {
     /// ([`sim_core::keys::console_presses`]).
     pub fn press_scancodes(&self, scancodes: &[u16], hold: Duration) -> Result<(), String> {
         let (down, up) = sim_core::keys::console_presses(scancodes);
-        let mut session = console::Session::open(self.running()?.console_port)?;
+        let mut session = console::Session::open(self.key_console()?)?;
         let mut send = |lines: &[String]| {
             lines.iter().try_for_each(|c| {
                 session.command(c)?;
@@ -2347,14 +2857,14 @@ impl Device {
         pressed.and(released)
     }
 
-    /// Presses or releases a key by HID usage.
+    /// Presses or releases a key by HID usage (simee's emu only: adb's `input` has whole presses).
     pub fn key(&self, usage: u32, direction: Direction) -> Result<(), String> {
         let code = linux_keycode(usage).ok_or_else(|| format!("HID usage {usage:#x} has no Android key"))?;
-        self.console(&[format!("event send EV_KEY:{code}:{}", u8::from(direction == Direction::Down))]).map(drop)
+        console::send(self.key_console()?, &[format!("event send EV_KEY:{code}:{}", u8::from(direction == Direction::Down))]).map(drop)
     }
 
     /// Types text. What the US keyboard has keys for goes as key events, one stroke every
-    /// [`textedit::ANDROID_KEY_GAP`]; anything else (accents, other scripts, emoji) is pasted: the
+    /// [`textedit::ANDROID_KEY_GAP`] (under the stock emulator as adb's `input text`, #5656); anything else (accents, other scripts, emoji) is pasted: the
     /// clipboard is set to the text byte for byte, emu is asked until the guest has taken it
     /// (`clipboard status` says `delivered`, at most `CLIP_WAIT`), and KEYCODE_PASTE is injected
     /// over adb ([`textedit::android_paste_command`]), which returns once the app has handled it.
@@ -2421,11 +2931,27 @@ impl Device {
     /// The focused field's text, from a `uiautomator dump` and the input method's EditorInfo
     /// ([`textedit::android_focused_text_command`], [`textedit::focused_text`]): about 2 s on API
     /// 33, which is why only a no-Ctrl `clear` reads it. The dump's file is this call's own.
+    ///
+    /// While simee's reader runs it holds the device's one UiAutomation connection and a dump is
+    /// killed (#4865), so a reader that answers is read instead.
     fn focused_text(adb: &apps::Adb) -> Result<String, String> {
+        if let Some(read) = Self::focused_text_by_reader(adb) {
+            return read;
+        }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let file = format!("/data/local/tmp/simee-clear-{}-{n}.xml", std::process::id());
         textedit::focused_text(&adb.shell(&textedit::android_focused_text_command(&file), adb.deadlines.query)?)
+    }
+
+    /// The focused field's text from the UI server when one runs (none is started); `None` when none
+    /// does or its frame names no focused field.
+    fn focused_text_by_reader(adb: &apps::Adb) -> Option<Result<String, String>> {
+        if !adb.ui_running().unwrap_or(false) {
+            return None;
+        }
+        let frame = adb.ui_connect().and_then(|mut c| c.observe()).ok()?;
+        textedit::focused_text_in(&frame)
     }
 
     /// [`Self::clear_text`], finishing below API 34 with [`textedit::clear_rest`]'s bounded line
@@ -2435,20 +2961,25 @@ impl Device {
         android: &Android,
         read: &mut dyn FnMut() -> Result<String, String>,
     ) -> Result<Option<ClearOutcome>, String> {
-        let ctrl = sim_core::goldfish::keyboard_has_ctrl(self.api_level(android));
-        self.key_events(&textedit::clear_events(ctrl))?;
+        // Keys injected by `input` have a Ctrl on every API level.
+        let ctrl = self.keys_by_adb() || sim_core::goldfish::keyboard_has_ctrl(self.api_level(android));
+        self.key_events(android, &textedit::clear_events(ctrl))?;
         if ctrl {
             return Ok(None);
         }
-        textedit::clear_rest(read, || self.key_events(&textedit::LINE_DELETE)).map(Some)
+        textedit::clear_rest(read, || self.key_events(android, &textedit::LINE_DELETE)).map(Some)
     }
 
     /// Extends the selection in the focused field by `count` steps of `extent` (Shift with the
     /// arrow keys; `all` is Ctrl+A; before API 34 the Alt forms of [`textedit::select_events`]).
     /// With the level unknown the keyboard is taken to have no Ctrl, and a word step says so.
+    ///
+    /// A Shift left over from typing would cost the selection, so [`textedit::DROP_SHIFT`] goes first
+    /// where adb says there is a caret with text before it. `all` needs none: its chord has no Shift,
+    /// or arrows before it.
     pub fn select_text(&self, android: &Android, extent: Extent, count: u32) -> Result<(), String> {
         let level = self.api_level(android);
-        let events = textedit::select_events(extent, count, sim_core::goldfish::keyboard_has_ctrl(level)).map_err(|e| {
+        let events = textedit::select_events(extent, count, self.keys_by_adb() || sim_core::goldfish::keyboard_has_ctrl(level)).map_err(|e| {
             if level.is_some() {
                 e
             } else {
@@ -2456,12 +2987,32 @@ impl Device {
             }
         })?;
         sleep(textedit::ANDROID_SELECT_SETTLE);
-        self.key_events(&events)
+        if extent != Extent::All && self.caret_past_start(android) {
+            self.key_events(android, &textedit::DROP_SHIFT)?;
+        }
+        self.key_events(android, &events)
+    }
+
+    /// [`textedit::caret_past_start`] of the focused field; false with no adb to ask.
+    fn caret_past_start(&self, android: &Android) -> bool {
+        let read = |adb: apps::Adb| adb.shell(textedit::ANDROID_SELECTION_COMMAND, adb.deadlines.query);
+        self.adb(android).and_then(read).is_ok_and(|out| textedit::caret_past_start(&out))
     }
 
     /// Sends key reports in one console session, one `event send` per report, so a held
-    /// modifier stays down across the keys after it; paced like typed keys.
-    fn key_events(&self, events: &[KeyEvent]) -> Result<(), String> {
+    /// modifier stays down across the keys after it; paced like typed keys. Under the stock
+    /// emulator they are adb's `input` commands ([`sim_core::stock_keys::events`]).
+    fn key_events(&self, android: &Android, events: &[KeyEvent]) -> Result<(), String> {
+        if self.keys_by_adb() {
+            // Every caller's events are chords (`clear`, `select`).
+            if let Some(level) = self.api_level(android).filter(|l| *l < sim_core::stock_keys::CHORD_API) {
+                return Err(format!(
+                    "selecting text under the stock emulator needs API {} or later (this is {level}): the older `input` presses no key combination, and Ctrl+A would type `a`. Boot it with simee's emu, or clear the field with key presses",
+                    sim_core::stock_keys::CHORD_API
+                ));
+            }
+            return self.input_by_adb(android, &sim_core::stock_keys::events(events)?);
+        }
         let commands = events
             .iter()
             .map(|e| {
@@ -2479,7 +3030,7 @@ impl Device {
         if commands.is_empty() {
             return Ok(());
         }
-        let mut session = console::Session::open(self.running()?.console_port)?;
+        let mut session = console::Session::open(self.key_console()?)?;
         for c in commands {
             session.command(c)?;
             sleep(textedit::ANDROID_KEY_GAP);
@@ -2498,7 +3049,7 @@ impl Device {
     ) -> Result<bool, String> {
         let runs = mode.runs(text);
         if !runs.iter().any(|r| matches!(r, Run::Pasted(_))) {
-            return self.type_keys(text).map(|()| false);
+            return self.type_keys(android, text).map(|()| false);
         }
         self.running_simee("pasting text")?;
         let adb = self.adb(android).map_err(|e| format!("pasting text needs adb (to press Paste): {e}"))?;
@@ -2506,7 +3057,7 @@ impl Device {
         let mut result = Ok(());
         for (done, run) in runs.iter().enumerate() {
             let step = match run {
-                Run::Typed(t) => self.type_keys(t),
+                Run::Typed(t) => self.type_keys(android, t),
                 Run::Pasted(t) => {
                     let hex = paste::hex_encode(t.as_bytes());
                     self.console(&[format!("clipboard set-hex {hex}")])
@@ -2589,10 +3140,14 @@ impl Device {
         }
     }
 
-    fn type_keys(&self, text: &str) -> Result<(), String> {
+    fn type_keys(&self, android: &Android, text: &str) -> Result<(), String> {
+        if self.keys_by_adb() {
+            return self.input_by_adb(android, &sim_core::stock_keys::text(text)?);
+        }
         let strokes = text
             .chars()
-            .map(|c| keystroke(c).ok_or_else(|| format!("no key for {c:?} on the US layout")))
+            .enumerate()
+            .map(|(i, c)| keystroke(c).ok_or_else(|| sim_core::hid::no_key_message(i + 1)))
             .collect::<Result<Vec<_>, _>>()?;
         self.strokes(&strokes)
     }
@@ -2615,8 +3170,17 @@ impl Device {
 
     /// Simulated location.
     pub fn set_location(&self, latitude: f64, longitude: f64) -> Result<(), String> {
+        sim_core::input_check::location(latitude, longitude)?;
         // The console takes longitude first.
         self.console(&[format!("geo fix {longitude} {latitude}")]).map(drop)
+    }
+
+    /// Takes the simulated location away: the receiver has no fix until the next one. simee's
+    /// emulator only (the stock console can set a fix, not forget it).
+    pub fn clear_location(&self) -> Result<(), String> {
+        self.console(&["geo clear".to_owned()])
+            .map(drop)
+            .map_err(|e| format!("the location can't be cleared here (simee's own emulator can, from this version on): {e}"))
     }
 
     /// Rotates the device 90° clockwise (the virtual accelerometer) and reports what the guest
@@ -2624,7 +3188,8 @@ impl Device {
     /// with why it stayed (the app in front pins its orientation or keeps to one axis, auto-rotate
     /// is off, or the turn is upside down). It returns after one read when the guest can't turn
     /// ([`WindowState::wont_turn`](sim_core::window::WindowState::wont_turn)). Read with
-    /// `dumpsys window displays` over adb: without adb, or when the guest's window manager
+    /// `dumpsys window displays` over adb (API 24-27, whose dump has no rotation, add `dumpsys
+    /// input`'s `SurfaceOrientation:`): without adb, or when the guest's window manager
     /// doesn't answer, the rotate is sent and nothing is reported.
     pub fn rotate(&self, android: &Android) -> Result<Rotated, String> {
         self.rotate_within(android, ROTATE_SETTLE)
@@ -2655,10 +3220,7 @@ impl Device {
             }
             left
         };
-        let read = |adb: &apps::Adb, limit: Duration| {
-            let text = adb.shell("dumpsys window displays", limit.min(adb.deadlines.query)).ok()?;
-            Some(sim_core::window::WindowState::parse(&text)).filter(|s| s.rotation.is_some())
-        };
+        let read = |adb: &apps::Adb, limit: Duration| adb.window_state(limit);
         let before = adb.as_ref().and_then(|adb| read(adb, ROTATE_BEFORE.min(settle / 3)));
         self.console(&["rotate".into()])?;
         let turned = crate::clock::now(crate::clock::Scope::Wait);
@@ -2712,7 +3274,14 @@ impl Device {
     fn require(&self, input: InputMethod, what: &str) -> Result<(), String> {
         match self.info.kind() {
             Some(k) if k.accepts(input) => Ok(()),
-            Some(k) => Err(format!("{what} needs a device with {}; {} is {}", input.label(Platform::Android), self.info.name, k.label())),
+            Some(k) => {
+                // Name the device that has it (a foldable, a Wear OS watch), then what this one is (#4205).
+                let needs = input.needs_form_factor().map_or_else(
+                    || format!("a device with {}", input.label(Platform::Android)),
+                    |f| format!("{} ({})", f.needed_device(Platform::Android), input.label(Platform::Android)),
+                );
+                Err(format!("{what} needs {needs}; {} is {}", self.info.name, k.label()))
+            }
             None => Err(format!("{what}: {}'s form factor is unknown", self.info.name)),
         }
     }
@@ -2722,22 +3291,37 @@ impl Device {
     /// it returns once the new layout is on screen (`Device::fold_shown`).
     pub fn fold(&self, angle: f32) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
-        if !(0.0..=360.0).contains(&angle) {
-            return Err(format!("hinge angle {angle} is outside 0-360"));
-        }
+        check_hinge_angle(angle)?;
         let command = format!("sensor set hinge-angle0 {angle}");
         self.console(std::slice::from_ref(&command))?;
         self.fold_shown(&command, FOLD_SETTLE)
     }
 
     /// Moves a foldable's hinge to `posture` (the console's `posture <id>`, as stock's). Foldables
-    /// only; the emulator refuses a posture the AVD's hinge doesn't have. Under simee it returns
-    /// once the new layout is on screen (`Device::fold_shown`).
+    /// only; the emulator refuses a posture the AVD's hinge doesn't have, and under simee the error
+    /// names the ones it has. Under simee it returns once the new layout is on screen
+    /// (`Device::fold_shown`).
     pub fn posture(&self, posture: sim_core::fold::StockPosture) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
         let command = format!("posture {}", posture.id());
-        self.console(std::slice::from_ref(&command))?;
+        self.console(std::slice::from_ref(&command)).map_err(|e| self.posture_refused(posture, e))?;
         self.fold_shown(&command, FOLD_SETTLE)
+    }
+
+    /// The console's refusal `e` of `posture`, with the postures the hinge has instead of stock's
+    /// number for it (#3056). Any other error, and one from an emulator that doesn't list them,
+    /// stays as it is.
+    fn posture_refused(&self, posture: sim_core::fold::StockPosture, e: String) -> String {
+        if !e.contains("not supported") {
+            return e;
+        }
+        match self.fold_state() {
+            Ok(Some(s)) if !s.postures.is_empty() => {
+                let has = s.postures.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
+                format!("{} has no `{}` posture (it has {has})", self.info.name, posture.name())
+            }
+            _ => e,
+        }
     }
 
     /// Folds a foldable to its folded screen (the console's `fold`: a fold-in shut, a dual-screen
@@ -2795,10 +3379,11 @@ impl Device {
     }
 
     /// Turns the rotary input (Wear OS crown or bezel) by `ticks` clicks, which the emulator
-    /// scales to stock's 15 units per click (`sim_core::stream::wheel_units`). Watches only.
+    /// scales to stock's 15 units per click (`sim_core::stream::wheel_units`); positive turns forward,
+    /// down a list. Watches only.
     pub fn rotary(&self, ticks: i32) -> Result<(), String> {
         self.require(InputMethod::Rotary, "rotary input")?;
-        self.with_display(self.avd()?, |d| d.send(&Input::Wheel(ticks)))
+        self.with_display(self.avd()?, |d| d.send(&Input::crown(ticks)))
     }
 
     /// An XR control (head pose, environment, input mode, pointer) through simee's `xr` console
@@ -2907,17 +3492,19 @@ fn anr_dialog(r: &Running, adb: &Path) -> Option<Option<String>> {
 /// Whether a running instance has finished booting.
 #[cfg(all(test, unix))]
 fn booted(r: &Running, adb: Option<&Path>) -> bool {
-    probe(r, adb, ADB_PROBE_LIMIT) == Probe::Booted
+    probe(r, adb, ADB_PROBE_LIMIT, true) == Probe::Booted
 }
 
-/// Looks at a running instance: `sys.boot_completed` through `adb` (one probe at most `limit`) when
-/// given, else the display's frame count. An adb that fails says how.
-fn probe(r: &Running, adb: Option<&Path>, limit: Duration) -> Probe {
-    probe_within(r, adb, limit, CONSOLE_GRACE)
+/// Looks at a running instance: `sys.boot_completed` through `adb` (one probe at most `limit`)
+/// when given. Without adb (none found, or a broken one) the console stands in only once emu's own
+/// `boot completed` line was read (`logged_boot`) and the console answers: the display's frame
+/// count says nothing, the boot animation presents frames. An adb that fails says how.
+fn probe(r: &Running, adb: Option<&Path>, limit: Duration, logged_boot: bool) -> Probe {
+    probe_within(r, adb, limit, CONSOLE_GRACE, logged_boot)
 }
 
 /// [`probe`] with how long a simee console may stay silent before the guest counts as not asked.
-fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace: Duration) -> Probe {
+fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace: Duration, logged_boot: bool) -> Probe {
     let started = Instant::now();
     // Only simee's console is pinged here; for the stock emulator (whose console also wants its
     // auth token first) adb alone says whether it has booted.
@@ -2926,7 +3513,7 @@ fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace:
             if console::send(r.console_port, &["ping".into()]).is_ok() {
                 break true;
             }
-            if started.elapsed() > console_grace {
+            if started.elapsed() > console_grace || !r.alive() {
                 break false;
             }
             sleep(Duration::from_millis(200));
@@ -2949,13 +3536,9 @@ fn probe_within(r: &Running, adb: Option<&Path>, limit: Duration, console_grace:
                 Err(line) => Probe::AdbFailed { line, hard: true },
             }
         }
-        None => up(
-            console::send(r.console_port, &["frames".into()])
-                .ok()
-                .and_then(|l| l.first().and_then(|n| n.trim().parse::<u64>().ok()))
-                .is_some_and(|n| n > 0),
-            Probe::NotAsked,
-        ),
+        // The console answered above (`ping`, an error on a timeout since #3962), and emu said
+        // the guest booted: neither is true of a stalled console or a boot animation.
+        None => up(logged_boot, Probe::NotAsked),
     }
 }
 
@@ -3036,10 +3619,11 @@ fn run_limited(mut cmd: Command, limit: Duration) -> Result<Finished, String> {
     let out = reader(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = reader(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let deadline = Instant::now() + limit;
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(10));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < deadline => pace.rest(),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -3350,21 +3934,6 @@ fn display_rotation(lines: &[String]) -> Rotation {
     lines.iter().find_map(|l| Rotation::from_degrees(l.strip_prefix("rotation: ")?.trim().parse().ok()?)).unwrap_or_default()
 }
 
-/// Decodes an 8-bit RGBA or RGB PNG (the emulator's `screenshot` writes RGBA; `encode_png` writes
-/// RGB for an opaque frame).
-fn decode_png(bytes: &[u8]) -> Result<Frame, String> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().map_err(|e| e.to_string())?;
-    let mut buf = vec![0; reader.output_buffer_size().ok_or("PNG too large")?];
-    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    buf.truncate(info.buffer_size());
-    let rgba = match (info.color_type, info.bit_depth) {
-        (png::ColorType::Rgba, png::BitDepth::Eight) => buf,
-        (png::ColorType::Rgb, png::BitDepth::Eight) => buf.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 0xff]).collect(),
-        (color, depth) => return Err(format!("unexpected screenshot format {color:?} {depth:?}")),
-    };
-    Ok(Frame { width: info.width, height: info.height, rgba })
-}
-
 /// emu's frame count over one console session ([`Device::frame_counter`]).
 pub struct FrameCounter(console::Session);
 
@@ -3379,10 +3948,37 @@ impl FrameCounter {
 
 /// These run against `testing`'s fake emulator (a Unix socket per device, `/bin/sh` scripts for
 /// adb), which Windows can't host until it has a transport.
+/// The whole milliseconds a frame lasts at `hz`, rounded down so that no frame goes without a move, and 17 ms up to 60 Hz.
+fn touch_step(hz: u32) -> Duration {
+    Duration::from_millis(if hz > 60 { u64::from(1000 / hz) } else { 17 })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     /// #3261: a holder past the old 30 s staleness mark keeps its lock, and its release leaves the
     /// next holder's alone.
+    #[test]
+    fn a_stop_waits_for_the_disks_and_not_for_a_stuck_emulator() {
+        let (tick, looks) = (Duration::from_millis(5), std::cell::Cell::new(0));
+        let looked = |n: i32| {
+            looks.set(looks.get() + 1);
+            looks.get() <= n
+        };
+        let limit = Duration::from_millis(20);
+        // 30 looks of 5 ms are far over the limit; it writes all that time, then goes.
+        assert_eq!(wait_stopped(limit, Duration::from_secs(60), tick, || looked(30), || true), Ok(()));
+        assert_eq!(wait_stopped(limit, Duration::from_secs(60), tick, || true, || false), Err(""));
+        let e = wait_stopped(limit, limit, tick, || true, || true).expect_err("the disk hangs");
+        assert!(e.contains("writing its disks out"), "{e}");
+    }
+
+    #[test]
+    fn a_swipe_moves_once_a_frame_of_a_fast_display() {
+        let ms = |hz| touch_step(hz).as_millis();
+        assert_eq!((ms(30), ms(60)), (17, 17), "as before");
+        assert_eq!((ms(90), ms(120), ms(240)), (11, 8, 4));
+    }
+
     #[test]
     fn state_lock_is_held_for_as_long_as_its_holder_lives() {
         let dir = std::env::temp_dir().join(format!("sa-statelock-{}", std::process::id()));
@@ -3450,13 +4046,67 @@ mod tests {
         let (rel, dbg) = (PathBuf::from("/src/target/release/emu"), PathBuf::from("/src/target/debug/emu"));
         assert_eq!(paths("/opt/bin/simee"), [PathBuf::from("/opt/bin/emu"), rel.clone(), dbg.clone()]);
         assert_eq!(paths("/x/target/debug/simee"), [rel.clone(), PathBuf::from("/x/target/debug/emu"), dbg.clone()]);
+        let app = "/opt/homebrew/Cellar/simee/0.7.0/simee.app/Contents/MacOS/simee-desktop";
+        let packaged = PathBuf::from("/opt/homebrew/Cellar/simee/0.7.0/libexec/emu");
+        assert_eq!(paths(app), [Path::new(app).with_file_name("emu"), packaged, rel.clone(), dbg.clone()]);
         // Whichever the resolver picks when only one file exists is that candidate.
-        for exe in ["/opt/bin/simee", "/x/target/debug/simee"] {
+        for exe in ["/opt/bin/simee", "/x/target/debug/simee", app] {
             for have in paths(exe) {
                 let pick = choose_emu_for(Os::Unix, None, Some(Path::new(exe)), t, |p| p == have);
                 assert_eq!(pick, have);
             }
         }
+    }
+
+    /// #6027: a release unpacked in a versioned directory and linked from a `bin/`.
+    #[cfg(unix)]
+    #[test]
+    fn the_emu_beside_what_simee_links_to_is_found_after_the_one_beside_the_link() {
+        use sim_core::exe::Os;
+        let root = std::env::temp_dir().join(format!("sa-linked-emu-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("bin")).expect("bin");
+        let root = root.canonicalize().expect("real");
+        let link = |to: &str| {
+            let (dir, link) = (root.join(to), root.join("bin/simee"));
+            std::fs::create_dir_all(&dir).expect("dir");
+            std::fs::write(dir.join("simee"), "").expect("simee");
+            std::fs::write(dir.join("emu"), "").expect("emu");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(dir.join("simee"), &link).expect("link");
+            link
+        };
+        let target = root.join("target");
+        let exe = link("simee-v0.7.0");
+        let pick = |exe: &Path| choose_emu(None, Some(exe), &target, Path::is_file);
+        assert_eq!(pick(&exe), root.join("simee-v0.7.0/emu"));
+        let looked = emu_candidates(Os::HOST, Some(&exe), &target);
+        assert_eq!(looked[0], ("beside this executable".to_owned(), root.join("bin/emu")));
+        assert_eq!(looked[1], ("beside the file this executable links to".to_owned(), root.join("simee-v0.7.0/emu")));
+        std::fs::write(root.join("bin/emu"), "").expect("emu");
+        assert_eq!(pick(&exe), root.join("bin/emu"), "the path as invoked is first");
+        std::fs::remove_file(root.join("bin/emu")).expect("remove");
+        // A link to a debug build: the checkout's release `emu` still comes first.
+        let exe = link("target/debug");
+        assert_eq!(pick(&exe), root.join("target/debug/emu"));
+        std::fs::create_dir_all(target.join("release")).expect("dir");
+        std::fs::write(target.join("release/emu"), "").expect("emu");
+        assert_eq!(pick(&exe), target.join("release/emu"));
+        std::fs::remove_dir_all(root).expect("remove");
+    }
+
+    /// #5953: Homebrew's `bin/emu` is a script that starts the signed program.
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reads_the_program_behind_homebrews_script() {
+        let dir = std::env::temp_dir().join(format!("sa-behind-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("make the folder");
+        let (script, program) = (dir.join("emu"), dir.join("libexec-emu"));
+        std::fs::write(&script, format!("#!/bin/bash\nexec \"{}\" \"$@\"\n", program.display())).expect("write the script");
+        assert_eq!(behind_script(script.clone()), script, "nothing there to start");
+        std::fs::write(&program, [0xcf, 0xfa, 0xed, 0xfe]).expect("write the program");
+        assert_eq!(behind_script(script), program);
+        assert_eq!(behind_script(program.clone()), program, "a program is itself");
+        std::fs::remove_dir_all(dir).expect("remove the folder");
     }
 
     /// #1141: which hosts can boot which guests, and the old-API floor.
@@ -3469,6 +4119,11 @@ mod tests {
         );
         let arm_on_linux = create_blocker("linux", "x86_64", "system-images;android-34;google_apis_playstore;arm64-v8a").expect("blocked");
         assert!(arm_on_linux.contains("-provision 34 -tag google_apis_playstore -abi x86_64"), "{arm_on_linux}");
+        // A minor release and an extension level are packages of their own (#5199).
+        for api in ["36.1", "37.0", "34-ext9"] {
+            let why = create_blocker("macos", "aarch64", &format!("system-images;android-{api};default;x86_64")).expect("blocked");
+            assert!(why.contains(&format!("emu -provision {api} -tag default -abi arm64-v8a")), "{why}");
+        }
         assert_eq!(create_blocker("macos", "aarch64", "system-images;android-36;google_apis;arm64-v8a"), None);
         assert_eq!(create_blocker("linux", "x86_64", "system-images;android-36;google_apis;x86_64"), None);
         assert_eq!(create_blocker("macos", "aarch64", "not an image"), None);
@@ -3494,7 +4149,7 @@ mod tests {
         assert!(old(false).expect("old").contains("API 28"));
         assert_eq!(old(true), None);
         // A wrong-architecture image stays blocked, and still names the fix at its own level.
-        let x86 = boot_blocker_with_fix("macos", "aarch64", true, Some(34), Some("google_apis"), true).expect("x86 on mac");
+        let x86 = boot_blocker_with_fix("macos", "aarch64", true, Some(34), Some(("34", "google_apis")), true).expect("x86 on mac");
         assert!(x86.contains("-provision 34 -tag google_apis -abi arm64-v8a"), "{x86}");
     }
 
@@ -3818,6 +4473,22 @@ mod tests {
         assert_eq!(f.android.avd_of_serial("emulator-5554"), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn display_input_is_refused_before_any_touch_when_emu_serves_no_socket() {
+        let f = fixture("nosock");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let mut d = f.android.device("phone").expect("phone");
+        d.running = Some(Running { pid: 4242, avd_name: "phone".into(), console_port: 5750, adb_port: 5751, avd_dir: None, simee: true });
+        // A refusal from the check (not a failed touch) is what lets `auto` fall back to adb.
+        let err = d.check_display_input().expect_err("no socket");
+        assert!(err.contains("no display socket"), "{err}");
+        let socket = display::socket(&d.avd().expect("avd").dir);
+        std::fs::create_dir_all(socket.parent().expect("dir")).expect("state dir");
+        let _listener = emu_avd::display_link::Listener::bind(&socket).expect("bind");
+        d.check_display_input().expect("served");
+    }
+
     #[test]
     fn stock_emulator_devices_refuse_display_only_operations_clearly() {
         let f = fixture("stockrun");
@@ -3860,6 +4531,23 @@ mod tests {
         let _ = other.wait();
         assert!(alive, "the unrelated process was not signaled");
         assert!(err.contains("no longer looks like the stock emulator") && err.contains("not signaling"), "{err}");
+    }
+
+    #[test]
+    fn a_guest_that_never_finishes_its_sync_holds_nothing_up_past_the_limit() {
+        let f = fixture("synchang");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let adb = crate::testing::fake_adb(&f.android);
+        let _emulator = fake_emulator(&f.android, "phone");
+        let d = f.android.device("phone").expect("phone");
+        f.android.sync_guest(&d, Duration::from_secs(20)).expect("synced");
+        assert_eq!(adb.calls(), ["shell sync"]);
+        adb.put("sync.hangs", b"");
+        let (limit, started) = (Duration::from_millis(500), Instant::now());
+        let err = f.android.sync_guest(&d, limit).expect_err("it hangs");
+        // The fake hangs for 30 s: well under that, on a busy host too.
+        assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+        assert!(err.contains("500ms"), "{err}");
     }
 
     #[test]
@@ -3996,7 +4684,7 @@ mod tests {
         assert_eq!(d.rotate(&f.android), Err("watch isn't running; boot it first".into()));
         assert_eq!(d.touch(1.0, 1.0, Phase::Down), Err("watch isn't running; boot it first".into()), "not a socket error");
         assert_eq!(d.rotary(1), Err("watch isn't running; boot it first".into()));
-        assert!(d.fold(90.0).expect_err("not a foldable").starts_with("folding needs a device with Hinge; watch is Wear OS · Watch"));
+        assert!(d.fold(90.0).expect_err("not a foldable").starts_with("folding needs a foldable (Hinge); watch is Wear OS · Watch"));
         assert!(d.button(Button::Siri, Direction::Down).expect_err("no Siri").contains("doesn't exist on Android"));
         f.android.delete(&d).expect("delete");
         assert!(f.android.devices().is_empty());
@@ -4087,8 +4775,10 @@ mod tests {
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         // keys: a character with no key fails before anything is sent.
-        let err = d.type_text_as(&f.android, "a\u{e9}", TypeMode::Keys, false, Duration::ZERO).expect_err("no key");
-        assert!(err.contains("no key for"), "{err}");
+        // A made-up password: the error names the position, never what was typed.
+        let err = d.type_text_as(&f.android, "pw\u{e9}secret", TypeMode::Keys, false, Duration::ZERO).expect_err("no key");
+        assert_eq!(err, "character 3 has no key on the US layout");
+        assert!(["\u{e9}", "e9", "233", "secret", "pw"].iter().all(|leak| !err.contains(leak)), "the error repeats typed text");
         assert!(fake.console.lock().expect("log").is_empty());
         // paste: ASCII goes through the clipboard too.
         assert_eq!(d.type_text_as(&f.android, "hi", TypeMode::Paste, false, Duration::ZERO), Ok(false));
@@ -4109,6 +4799,20 @@ mod tests {
         assert_eq!(log[0], "event send EV_KEY:42:1");
         assert_eq!(log[1], "event send EV_KEY:105:1", "left arrow");
         assert_eq!(log[5], "event send EV_KEY:42:0");
+        // With a caret after text, Shift+Left and Right first (#5853); not where a selection is there
+        // to extend, nor for `all`.
+        let sent = |caret: &str, extent| {
+            std::fs::write(f.root.join("sdk/platform-tools/caret"), caret).expect("caret");
+            fake.console.lock().expect("log").clear();
+            d.select_text(&f.android, extent, 1).expect("select");
+            sent_codes(&wait_for(&fake.console, 4))
+        };
+        let (shift, left, right) = (42, 105, 106);
+        let chord = vec![shift, left, left, shift];
+        let after_text = sent("  mCursorSelStart=11 mCursorSelEnd=11\n", Extent::Left);
+        assert_eq!(after_text, [chord.clone(), vec![right, right], chord.clone()].concat());
+        assert_eq!(sent("  mCursorSelStart=11 mCursorSelEnd=8\n", Extent::Left), chord);
+        assert_eq!(sent("  mCursorSelStart=11 mCursorSelEnd=11\n", Extent::All), [KEY_CTRL, 30, 30, KEY_CTRL]);
     }
 
     /// The Linux key codes `d.clear_text` and `d.select_text` sent, from the fake emulator's log.
@@ -4361,7 +5065,7 @@ mod tests {
         assert_eq!(d.rotate_within(&f.android, Duration::ZERO), Ok(Rotated::default()), "no adb: nothing to report");
         d.fold(90.0).expect("fold");
         assert_eq!(
-            wait_for(&fake.console, 11)[2..],
+            wait_for(&fake.console, 10)[1..],
             [
                 "event send EV_KEY:42:1 EV_KEY:35:1 EV_KEY:35:0 EV_KEY:42:0",
                 "event send EV_KEY:23:1 EV_KEY:23:0",
@@ -4374,8 +5078,9 @@ mod tests {
                 "fold status",
             ]
         );
+        // The pixels come off the display socket (4x2 here); the PNG is the emulator's own (2x1).
         let shot = d.screenshot().expect("screenshot");
-        assert_eq!((shot.width, shot.height, shot.rgba[0]), (2, 1, 9));
+        assert_eq!((shot.width, shot.height, shot.rgba[0]), (4, 2, 40));
         let (w, h, png) = d.screenshot_png().expect("png");
         assert_eq!((w, h, sim_core::frame::png_size(&png)), (2, 1, Some((2, 1))));
         let to = f.root.join("shot.png");
@@ -4383,8 +5088,8 @@ mod tests {
         assert!(std::fs::read(&to).expect("written").starts_with(b"\x89PNG"), "the emulator wrote it there");
 
         d.play(&sim_core::gesture::tap(sim_core::geometry::Point::new(100.0, 200.0), Duration::ZERO)).expect("tap");
-        assert_eq!(wait_for(&fake.display, 2), ["touch 100 200 down", "touch 100 200 up"]);
-        assert!(d.rotary(1).expect_err("not a watch").starts_with("rotary input needs a device with Rotary input"));
+        assert_eq!(wait_for(&fake.display, 3), ["hello 4294967295", "touch 100 200 down", "touch 100 200 up"]);
+        assert!(d.rotary(1).expect_err("not a watch").starts_with("rotary input needs a Wear OS watch (Rotary input)"));
         assert!(f.android.delete(&d).expect_err("running").contains("is running"));
     }
 
@@ -4458,9 +5163,65 @@ mod tests {
         s.android.create("thumbstock", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
         let _stock = fake_stock_emulator(&s.android, "thumbstock");
         let d = s.android.device("thumbstock").expect("running");
+        let shot = d.screenshot().expect("stock's own PNG, decoded");
+        assert_eq!((shot.width, shot.height, shot.rgba[0]), (2, 1, 9));
         // The stock fake's 2x1 screenshot, already under the long edge.
         let t = d.thumbnail(240).expect("thumbnail");
         assert_eq!((t.width, t.height, t.rgba[0]), (2, 1, 9));
+    }
+
+    /// #5152: emu shrinks the frame of a screenshot whose size is a whole factor of the screen's, and
+    /// what it sends is taken only when it is what the shape would have made.
+    #[test]
+    fn a_half_size_screenshot_is_shrunk_by_emu() {
+        let f = fixture("half");
+        f.android.create("half", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let fake = fake_emulator(&f.android, "half");
+        let d = f.android.device("half").expect("running");
+        assert_eq!(d.screen_size(), Ok((720, 1280)));
+        let scaled = |scale: f64| Shape::new(Some(scale), None, Some("jpeg"), None).expect("shape");
+        let shot = |shape: Shape| {
+            let Capture { frame, screen, shape: left } = d.screenshot_for(&shape).expect("screenshot");
+            assert_eq!(screen, (4, 2), "the screen's own size");
+            (frame.width, frame.height, left)
+        };
+        assert_eq!(shot(scaled(0.5)), (2, 1, scaled(0.5).at_full_size()), "nothing left but the format");
+        // This emulator doesn't shrink by 8: its whole frame is shaped here.
+        assert_eq!(shot(scaled(0.125)), (4, 2, scaled(0.125)));
+        // A 1x1 frame is no whole factor of 4x2 (a turned screen's would not be either): asked again.
+        assert_eq!(shot(scaled(0.25)), (4, 2, scaled(0.25)));
+        // No whole factor of the LCD: the whole frame from the start.
+        assert_eq!(shot(scaled(0.3)), (4, 2, scaled(0.3)));
+        assert_eq!(wait_for(&fake.display, 5), ["hello 360", "hello 90", "hello 180", "hello 4294967295", "hello 4294967295"]);
+    }
+
+    /// #5152: emu makes the whole picture where it can, and whoever asks is told where it can't.
+    #[test]
+    fn a_shaped_screenshot_is_encoded_by_emu() {
+        let f = fixture("encoded");
+        f.android.create("encoded", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let fake = fake_emulator(&f.android, "encoded");
+        let d = f.android.device("encoded").expect("running");
+        let half = Shape::new(Some(0.5), None, Some("jpeg"), None).expect("shape");
+        let shot = d.screenshot_encoded(&half).expect("encoded");
+        assert_eq!((shot.screen, shot.image), ((2, 1), (1, 1)));
+        assert!(shot.bytes.starts_with(&[0xff, 0xd8]), "a JPEG");
+        let line = wait_for(&fake.console, 1).into_iter().find(|l| l.starts_with("screenshot ")).expect("asked");
+        assert!(line.ends_with(".jpeg jpeg scale=0.5 80"), "{line}");
+        let file = line.split(' ').nth(1).expect("path");
+        assert!(!Path::new(file).exists(), "the scratch file is gone");
+        let raw = Shape::new(None, None, Some("raw"), None).expect("raw");
+        assert_eq!(d.screenshot_encoded(&raw), None, "raw rows come off the socket");
+        let hash = d.screenshot_encoded(&Shape::new(None, None, Some("hash"), None).expect("hash")).expect("hashed by emu");
+        assert_eq!((hash.screen, hash.image, hash.bytes.len()), ((2, 1), (2, 1), 16), "digits, no pixels");
+        // An emu from before this writes its PNG and names no image.
+        assert_eq!(shot_sizes("/tmp/a.jpeg (1080x2400, frame 7)"), None);
+        assert_eq!(shot_sizes("/tmp/a (b)/c.jpeg (1080x2400, frame 7, image 540x1200)"), Some(((1080, 2400), (540, 1200))));
+
+        let s = fixture("encodedstock");
+        s.android.create("encodedstock", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let _stock = fake_stock_emulator(&s.android, "encodedstock");
+        assert_eq!(s.android.device("encodedstock").expect("running").screenshot_encoded(&half), None);
     }
 
     /// A fake `adb` whose `dumpsys window displays` answers `before` the first time and `after`
@@ -4542,13 +5303,13 @@ esac
         fake_dumpsys(&f, ("com.android.settings", ".Settings", -1, 0), ("com.android.settings", ".Settings", -1, 3));
         let turned = fake.rotation.clone();
         let emu = std::thread::spawn(move || {
-            sleep(Duration::from_millis(1200));
+            sleep(Duration::from_millis(150));
             *turned.lock().expect("rotation") = 90;
         });
         let d = f.android.device("phone").expect("phone");
         let started = Instant::now();
         let r = d.rotate_within(&f.android, Duration::from_secs(8)).expect("rotate");
-        assert!(started.elapsed() >= Duration::from_millis(1200), "returned before emu turned: {:?}", started.elapsed());
+        assert!(started.elapsed() >= Duration::from_millis(150), "returned before emu turned: {:?}", started.elapsed());
         assert_eq!(r, Rotated { rotation: Some(Rotation::Deg90), note: None });
         emu.join().expect("emu");
 
@@ -4660,6 +5421,24 @@ esac
         std::fs::create_dir_all(&d).expect("image dir");
         std::fs::write(d.join("system.img"), b"s").expect("system.img");
         std::fs::write(d.join("source.properties"), format!("AndroidVersion.ApiLevel=34\nSystemImage.TagId={image_tag}\n")).expect("props");
+    }
+
+    #[test]
+    fn the_eraser_and_barrel_button_need_the_stylus_device() {
+        use sim_core::stylus::{PenPhase, PenSample};
+        let f = fixture("stylus");
+        f.android.create("watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
+        let d = f.android.device("watch").expect("watch");
+        for s in [
+            PenSample { button: true, ..PenSample::new(1, 1, PenPhase::Down) },
+            PenSample { eraser: true, ..PenSample::new(1, 1, PenPhase::Down) },
+        ] {
+            let e = d.stylus(&[s], Duration::ZERO).expect_err("no stylus device");
+            assert!(e.starts_with("watch has no stylus device") && e.contains("hw.stylus=yes"), "{e}");
+        }
+        // A plain pen needs none: it gets as far as asking the device.
+        let e = d.stylus(&[PenSample::new(1, 1, PenPhase::Down)], Duration::ZERO).expect_err("not running");
+        assert!(!e.contains("hw.stylus"), "{e}");
     }
 
     #[test]
@@ -4806,6 +5585,7 @@ esac
         let looks = anr_adb(&f, 1);
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
+        TEST_ANR_POLL.set(Some(Duration::from_millis(20)));
         let note = d
             .boot_with(&f.android, Duration::from_secs(30), sh("echo 'emu: boot completed in 0.1s'; sleep 10"))
             .expect("boots once the dialog clears")
@@ -4825,7 +5605,7 @@ esac
         TEST_ANR_POLL.set(Some(Duration::from_millis(20)));
         let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || adb_runs(&looks) >= 2);
         let e = d.boot_with(&f.android, crate::clock::LIMIT, sh("echo 'emu: boot completed in 0.1s'; sleep 10")).expect_err("still up");
-        assert!(e.starts_with("System UI ANR after boot: host was CPU-starved;"), "{e}");
+        assert!(e.starts_with("System UI ANR after boot: the host's CPU or disk was too slow for it;"), "{e}");
     }
 
     #[test]
@@ -4933,14 +5713,51 @@ esac
     #[test]
     fn a_timeout_message_carries_the_log_the_notice_and_the_pending_step() {
         let log = "emu: no gfxstream renderer in the SDK; run emu -provision-renderer\nemu: starting vcpus\n\nline3\nline4\nline5\n";
-        let m = boot_timeout_message("slow", Duration::from_secs(120), "; stopped it", Path::new("/a/simee/emu.log"), log, BootStep::Adb);
+        let m = boot_timeout_message(
+            "slow",
+            Duration::from_secs(120),
+            "; stopped it",
+            Path::new("/a/simee/emu.log"),
+            log,
+            BootStep::Adb,
+            false,
+        );
         assert!(m.contains("did not finish booting within 120s; stopped it"), "{m}");
         assert!(m.contains("/a/simee/emu.log"), "{m}");
         assert!(m.contains("emu: no gfxstream renderer"), "{m}");
         assert!(m.contains("adb `sys.boot_completed`") && m.contains("line5"), "{m}");
         assert!(!m.contains("--timeout"), "a renderer failure is not a slow boot: {m}");
-        let slow = boot_timeout_message("s", Duration::from_secs(60), "", Path::new("l"), "emu: booting\n", BootStep::NoConsole);
+        let slow = boot_timeout_message("s", Duration::from_secs(60), "", Path::new("l"), "emu: booting\n", BootStep::NoConsole, false);
         assert!(slow.contains("advertise a console") && slow.contains("--timeout 120") && slow.contains("timeout_s: 120"), "{slow}");
+    }
+
+    #[test]
+    fn software_mode_is_an_x86_64_linux_host_without_usable_kvm() {
+        assert!(software_mode_on("linux", "x86_64", || false));
+        assert!(!software_mode_on("linux", "x86_64", || true), "KVM runs the guest");
+        // Elsewhere the hypervisor is never asked.
+        for (os, arch) in [("macos", "aarch64"), ("linux", "aarch64"), ("windows", "x86_64"), ("macos", "x86_64")] {
+            assert!(!software_mode_on(os, arch, || panic!("asked KVM on {os} {arch}")), "{os} {arch}");
+        }
+    }
+
+    #[test]
+    fn the_default_boot_wait_is_900_s_in_software_mode_only() {
+        assert_eq!(default_boot_timeout(true), Duration::from_secs(900));
+        assert_eq!(default_boot_timeout(false), BOOT_TIMEOUT);
+        assert!(default_boot_timeout(false) < default_boot_timeout(true));
+    }
+
+    #[test]
+    fn a_software_mode_timeout_hint_names_900() {
+        let log = "emu: booting\n";
+        let hint =
+            |t: u64, software: bool| boot_timeout_message("s", Duration::from_secs(t), "", Path::new("l"), log, BootStep::Adb, software);
+        // 120 s doubled is 240, still short of the 454 s a first boot took.
+        assert!(hint(120, true).contains("--timeout 900") && hint(120, true).contains("timeout_s: 900"), "{}", hint(120, true));
+        assert!(hint(120, false).contains("--timeout 240"), "{}", hint(120, false));
+        // A wait past 450 s doubles to more than 900.
+        assert!(hint(600, true).contains("--timeout 1200"), "{}", hint(600, true));
     }
 
     #[test]
@@ -4964,11 +5781,11 @@ esac
         r.console_port = 1;
         let hang = broken_adb(&f, "sleep 30");
         let grace = Duration::from_millis(400);
-        assert_eq!(probe_within(&r, Some(&hang), Duration::from_millis(300), grace), Probe::NotAsked);
+        assert_eq!(probe_within(&r, Some(&hang), Duration::from_millis(300), grace, false), Probe::NotAsked);
         // The loop leaves what adb last said alone for it.
         let mut seen = AdbSeen::default();
         seen.see(Some("adb server version mismatch".into()), true);
-        match probe_within(&r, Some(&hang), Duration::from_millis(300), grace) {
+        match probe_within(&r, Some(&hang), Duration::from_millis(300), grace, false) {
             Probe::NotAsked => {}
             _ => seen.see(None, false),
         }
@@ -5026,6 +5843,45 @@ esac
         // Gone and reaped: a zombie would still answer signal 0.
         let alive = Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().expect("kill -0");
         assert!(!alive.success(), "pid {pid} is still there");
+    }
+
+    #[test]
+    fn a_canceled_boot_stops_an_emulator_that_never_comes_up_or_leaves_it() {
+        // `trap`: one that ignores the ask is killed.
+        for (undo, script) in
+            [(Undo::Stop, "exec sleep 60"), (Undo::Stop, "trap '' INT; while :; do sleep 0.05; done"), (Undo::Leave, "exec sleep 60")]
+        {
+            let f = fixture("canceled");
+            f.android.create("held", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+            let d = f.android.device("held").expect("stopped");
+            let pid_file = f.root.join("held.pid");
+            let pid = || std::fs::read_to_string(&pid_file).ok().and_then(|p| p.trim().parse::<i32>().ok());
+            let t = Instant::now();
+            let err = d
+                .boot_launching(
+                    &f.android,
+                    Duration::from_secs(60),
+                    || {
+                        sh(&format!(
+                            "{}; echo $$ > {}; {script}",
+                            if script.starts_with("trap") { "trap '' INT" } else { ":" },
+                            pid_file.display()
+                        ))
+                    },
+                    &|| Ok(()),
+                    &|| pid().map(|_| undo),
+                )
+                .expect_err("canceled");
+            assert!(t.elapsed() < CANCEL_GRACE + Duration::from_secs(5), "{:?}", t.elapsed());
+            let pid = pid().expect("pid").to_string();
+            let alive = Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().expect("kill -0").success();
+            let said = if undo == Undo::Stop { "was stopped" } else { "runs on" };
+            assert!(err.contains(&pid) && err.ends_with(said), "{err}");
+            assert_eq!(alive, undo == Undo::Leave, "{err}");
+            if alive {
+                let _ = Command::new("kill").arg(&pid).status();
+            }
+        }
     }
 
     #[test]
@@ -5275,6 +6131,10 @@ esac
         started: std::sync::Mutex<Vec<(usize, Duration)>>,
         launched: std::sync::Mutex<Vec<usize>>,
         finished: std::sync::Mutex<Vec<(usize, Duration, bool)>>,
+        /// Whether `slow` (0) had finished when f3 (3) started, once it has.
+        slow_done_at_f3: std::sync::Mutex<Option<bool>>,
+        /// A file written as f3 starts; set only when `slow` waits for it.
+        f3_flag: std::sync::OnceLock<std::path::PathBuf>,
     }
 
     impl BootHook for Watch {
@@ -5283,6 +6143,13 @@ esac
                 return Err("not started: stopped".into());
             }
             self.started.lock().expect("started").push((i, self.t0.elapsed()));
+            if i == 3 {
+                let slow_done = self.finished.lock().expect("finished").iter().any(|f| f.0 == 0);
+                *self.slow_done_at_f3.lock().expect("slow_done_at_f3") = Some(slow_done);
+                if let Some(flag) = self.f3_flag.get() {
+                    std::fs::write(flag, "").map_err(|e| format!("flag: {e}"))?;
+                }
+            }
             Ok(())
         }
 
@@ -5297,8 +6164,9 @@ esac
     }
 
     /// `slow`, `f1`, `f2` and `f3` booted two at a time by a fresh fixture `tag` with `hook`:
-    /// `slow` takes 1.5 s, the others 0.2 s each.
-    fn boot_hooked(tag: &str, hook: &Watch) -> Vec<BootOutcome> {
+    /// `slow` takes 0.45 s, the others 0.08 s each. With `slow_waits_for_f3`, `slow` instead
+    /// prints its boot line only once f3 has started (or after 15 s), so no timing decides it.
+    fn boot_hooked(tag: &str, hook: &Watch, slow_waits_for_f3: bool) -> Vec<BootOutcome> {
         let f = fixture(tag);
         let names: Vec<String> = ["slow", "f1", "f2", "f3"].iter().map(|s| s.to_string()).collect();
         for n in &names {
@@ -5314,10 +6182,19 @@ esac
         // and the fake adb says every device booted, so an advertisement up during the boot let
         // adb's fallback (a second in) take `slow` as booted 0.5 s early: on a loaded runner that
         // came before f3 started (#795).
+        let flag = f.root.join("f3_started");
+        if slow_waits_for_f3 {
+            hook.f3_flag.set(flag.clone()).expect("flag set once");
+        }
         let launch = |d: &Device, _port: u16| {
-            let took = if d.info.udid == "slow" { 1.5 } else { 0.2 };
+            let took = if d.info.udid == "slow" { 0.45 } else { 0.08 };
+            let wait = if slow_waits_for_f3 && d.info.udid == "slow" {
+                format!("n=0; while [ ! -e {} ] && [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done", flag.display())
+            } else {
+                format!("sleep {took}")
+            };
             sh(&format!(
-                "sleep {took}; printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; \
+                "{wait}; printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; \
                  echo 'emu: boot completed in {took}s'; sleep 3",
                 d.info.udid,
                 run.display()
@@ -5327,20 +6204,32 @@ esac
     }
 
     fn watch(stop_after: usize) -> Watch {
-        Watch { t0: Instant::now(), stop_after, started: Default::default(), launched: Default::default(), finished: Default::default() }
+        Watch {
+            t0: Instant::now(),
+            stop_after,
+            started: Default::default(),
+            launched: Default::default(),
+            finished: Default::default(),
+            slow_done_at_f3: Default::default(),
+            f3_flag: Default::default(),
+        }
     }
 
     #[test]
     fn a_hooked_boot_many_refills_its_window_as_each_device_finishes() {
         let all = watch(usize::MAX);
-        let out = boot_hooked("hooked", &all);
+        let out = boot_hooked("hooked", &all, true);
         assert!(out.iter().all(|o| o.result.is_ok()), "{out:?}");
         let started = all.started.into_inner().expect("started");
         let finished = all.finished.into_inner().expect("finished");
-        let at = |i: usize| started.iter().find(|s| s.0 == i).expect("started").1;
-        let slow_done = finished.iter().find(|f| f.0 == 0).expect("slow finished").1;
-        // f1, f2 and f3 boot one after another beside `slow`, not after it.
-        assert!(at(3) < slow_done, "f3 started as f2 finished, not after slow: {started:?} {finished:?}");
+        // `slow` prints its boot line only once f3 has started, so f3 starts while `slow` is still
+        // booting exactly when f1, f2 and f3 boot one after another beside it, not after it. The
+        // check is by event order, not two clock readings.
+        assert_eq!(
+            *all.slow_done_at_f3.lock().expect("slow_done_at_f3"),
+            Some(false),
+            "f3 started after slow finished: {started:?} {finished:?}"
+        );
         // Every device finished. Which one finishes last depends on the fake's polling, not the
         // window (a loaded CI runner finished `slow` before f3), so the order isn't asserted.
         assert_eq!(finished.len(), 4, "{finished:?}");
@@ -5385,7 +6274,7 @@ esac
     fn a_hooked_boot_many_starts_no_more_once_told_to_stop() {
         // Stopped once one has finished: f1 is done, `slow` (in flight) finishes, f2 and f3 never start.
         let one = watch(1);
-        let out = boot_hooked("hookstop", &one);
+        let out = boot_hooked("hookstop", &one, false);
         let mut started: Vec<usize> = one.started.into_inner().expect("started").iter().map(|s| s.0).collect();
         started.sort_unstable();
         assert_eq!(started, [0, 1]);
@@ -5434,6 +6323,35 @@ esac
         assert!(gone, "pid {pid} exited but was never reaped");
     }
 
+    /// #2469: an emulator that exits on its own after its boot is an incident with its exit code and
+    /// log, once.
+    #[test]
+    fn a_booted_emulator_that_exits_by_itself_is_an_incident() {
+        let mut f = fixture("lost");
+        f.android.incident_dir = Some(f.root.join("incidents"));
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        fake_adb(&f);
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        let script = "echo 'emu: boot completed in 0.1s'; sleep 0.3; echo 'emu: host is out of memory'; exit 3";
+        d.boot_with(&f.android, Duration::from_secs(30), sh(script)).expect("boots");
+        let store = f.android.incidents().expect("a directory");
+        let start = Instant::now();
+        let all = loop {
+            let all = store.list(Some("phone"), None).expect("list");
+            if !all.is_empty() || start.elapsed() > Duration::from_secs(10) {
+                break all;
+            }
+            sleep(Duration::from_millis(25));
+        };
+        let [lost] = all.as_slice() else { panic!("one incident: {all:?}") };
+        assert_eq!(lost.detection, sim_core::broker::incident::Detection::WatchedProcessExit);
+        assert_eq!(lost.process_exit.as_ref().and_then(|e| e.code), Some(3));
+        assert!(lost.output_tail.as_deref().is_some_and(|t| t.ends_with("emu: host is out of memory")), "{lost:?}");
+        f.android.sweep_lost([&d]);
+        assert_eq!(store.list(Some("phone"), None).expect("list").len(), 1, "a listing finds nothing left to report");
+    }
+
     /// #1553: the launcher makes `<avd>/simee` before emu does (for `emu.log`): the user's alone,
     /// a 0755 one left from before tightened, and the log 0600 even over an old 0644 one.
     #[test]
@@ -5461,6 +6379,7 @@ esac
         let runs = fake_adb(&f);
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
+        TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
         d.boot_with(&f.android, Duration::from_secs(30), sh("echo started; sleep 3")).expect("boots by adb");
         assert!(adb_runs(&runs) >= 1);
     }
@@ -5488,8 +6407,134 @@ esac
         let d = f.android.device("phone").expect("stopped");
         let _fake = fake_emulator(&f.android, "phone");
         TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
-        d.boot_with(&f.android, Duration::from_secs(30), sh("echo started; sleep 20")).expect("the console says it is up");
+        d.boot_with(&f.android, Duration::from_secs(30), sh("echo started; sleep 0.5; echo 'emu: boot completed in 1 s'; sleep 20"))
+            .expect("the log line and the console say it is up");
         assert_eq!(adb_runs(&asked), 3, "adb is asked until it has failed hard three times in a row, then not again");
+    }
+
+    /// #3928: the display's frame count is not boot (the boot animation presents frames), so with
+    /// adb hung or missing only emu's own `boot completed` line lets the console stand in.
+    #[test]
+    fn without_adb_frames_alone_are_not_booted() {
+        let f = fixture("probe-no-adb");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let _fake = fake_emulator(&f.android, "phone");
+        let mut r = f.android.running().into_iter().next().expect("running");
+        r.simee = true;
+        assert_eq!(probe(&r, None, ADB_PROBE_LIMIT, false), Probe::NotAsked, "frames > 0 and no log line");
+        assert_eq!(probe(&r, None, ADB_PROBE_LIMIT, true), Probe::Booted, "the log line and a console that answers");
+        let hang = broken_adb(&f, "sleep 30");
+        let p = probe(&r, Some(&hang), Duration::from_millis(300), false);
+        assert!(matches!(p, Probe::AdbFailed { hard: true, .. }), "a hung adb is a failure, not a boot: {p:?}");
+    }
+
+    /// #5618: SIGKILL ends an emulator, and its PID outlives it for a moment. A boot that finds it
+    /// then launches one of its own once it is gone, instead of waiting for it to the time limit.
+    #[test]
+    fn a_boot_that_finds_a_dying_emulator_launches_its_own() {
+        let f = fixture("dying");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let run = f.root.join("running");
+        std::fs::create_dir_all(&run).expect("running dir");
+        let mut dying = sh("exec sleep 60").spawn().expect("the emulator that ends");
+        // Advertised, with no console that answers.
+        let ad = "port.serial=5600\navd.name=phone\nemulator=simee\n";
+        std::fs::write(run.join(format!("pid_{}.ini", dying.id())), ad).expect("advertisement");
+        let d = f.android.device("phone").expect("running");
+        assert!(d.running.is_some());
+        let end = std::thread::spawn(move || {
+            sleep(Duration::from_millis(300));
+            dying.kill().expect("kill");
+            dying.wait().expect("reaped");
+        });
+        let launched = f.root.join("launched");
+        let err = d
+            .boot_with(&f.android, Duration::from_secs(60), sh(&format!("echo x > {}; echo gone; exit 3", launched.display())))
+            .expect_err("this stand-in exits");
+        end.join().expect("ended");
+        assert!(launched.is_file(), "{err}");
+        assert!(err.contains("emu exited"), "the launched one's end, not the time limit: {err}");
+    }
+
+    /// One that had answered and then ends fails the boot at once: whoever stopped it meant to.
+    #[test]
+    fn a_boot_whose_running_emulator_stops_says_so_and_launches_none() {
+        let f = fixture("stopped-under");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let asked = f.root.join("asked");
+        broken_adb(&f, &format!("echo x >> {}; echo 0", asked.display()));
+        let _fake = crate::testing::fake_exiting_emulator(&f.android, "phone");
+        let d = f.android.device("phone").expect("running");
+        let port = d.running.as_ref().expect("running").console_port;
+        let end = std::thread::spawn(move || {
+            while adb_runs(&asked) == 0 {
+                sleep(Duration::from_millis(20));
+            }
+            sleep(Duration::from_millis(200));
+            let _ = console::send(port, &["kill".into()]);
+        });
+        let launched = f.root.join("launched");
+        let err =
+            d.boot_with(&f.android, Duration::from_secs(60), sh(&format!("echo x > {}", launched.display()))).expect_err("it stopped");
+        end.join().expect("ended");
+        assert!(err.contains("stopped before it finished booting"), "{err}");
+        assert!(!launched.exists(), "none launched");
+    }
+
+    /// #3928: an `emu.log` left by an earlier run, with its `boot completed` line, says nothing of
+    /// the instance running now (the stock emulator on the same AVD): with no adb it isn't booted.
+    #[test]
+    fn a_stale_emu_log_does_not_say_a_running_instance_booted() {
+        let f = fixture("stale-log");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let d = f.android.device("phone").expect("stopped");
+        let log_dir = emu_avd::state_dir(&d.avd().expect("avd").dir);
+        std::fs::create_dir_all(&log_dir).expect("state dir");
+        let log = log_dir.join("emu.log");
+        std::fs::write(&log, "emu: boot completed in 9 s\n").expect("stale log");
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&log).expect("open").set_modified(old).expect("age it");
+        let _fake = fake_stock_emulator(&f.android, "phone");
+        let r = f.android.running().into_iter().next().expect("running");
+        let ad = f.android.running_dir.clone().expect("running dir").join(format!("pid_{}.ini", r.pid));
+        assert!(!log_is_of_run(&log, &ad), "older than the advertisement");
+        assert!(!r.simee);
+        let d = f.android.device("booted").expect("running");
+        let err = d.boot_with(&f.android, Duration::from_millis(600), sh("exit 0")).expect_err("a stale line is no boot");
+        assert!(!err.is_empty());
+        std::fs::File::options()
+            .write(true)
+            .open(&log)
+            .expect("open")
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+            .expect("touch");
+        assert!(log_is_of_run(&log, &ad), "written after the advertisement");
+    }
+
+    /// #3928: three hard adb failures switch to the console, which must not report `booted` while
+    /// the log hasn't said so, however many frames the guest presents.
+    #[test]
+    fn a_failing_adb_cannot_make_an_early_boot() {
+        let f = fixture("boot-adb-hung");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let asked = f.root.join("asked");
+        broken_adb(
+            &f,
+            &format!(
+                "case \"$1\" in version) echo 'Android Debug Bridge version 1.0.41';; *) echo x >> {}; echo 'error: timed out' >&2; exit 1;; esac",
+                asked.display()
+            ),
+        );
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        TEST_ADB_FALLBACK.set(Some(Duration::from_millis(20)));
+        // Well past the third failure, the console has taken over and frames > 0: still waiting.
+        let begun = Instant::now();
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, move || {
+            adb_runs(&asked) >= ADB_HARD_FAILS as usize && begun.elapsed() > Duration::from_secs(1)
+        });
+        let err = d.boot_with(&f.android, crate::clock::LIMIT, sh("echo started; exec sleep 20")).expect_err("no line, no boot");
+        assert!(err.contains("did not finish booting"), "{err}");
     }
 
     #[test]
@@ -5522,17 +6567,17 @@ esac
         let r = f.android.running().into_iter().next().expect("running");
         let hang = broken_adb(&f, "sleep 30");
         let t = Instant::now();
-        let p = probe(&r, Some(&hang), Duration::from_millis(300));
+        let p = probe(&r, Some(&hang), Duration::from_millis(300), false);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(matches!(&p, Probe::AdbFailed { line, hard: true } if line.contains("timed out")), "{p:?}");
         let mismatch = broken_adb(&f, "echo \"adb server version (41) doesn't match this client (40); killing...\" >&2; exit 1");
-        assert!(matches!(probe(&r, Some(&mismatch), ADB_PROBE_LIMIT), Probe::AdbFailed { hard: true, .. }));
+        assert!(matches!(probe(&r, Some(&mismatch), ADB_PROBE_LIMIT, false), Probe::AdbFailed { hard: true, .. }));
         let unauth = broken_adb(&f, "echo 'error: device unauthorized.' >&2; exit 1");
-        assert!(matches!(probe(&r, Some(&unauth), ADB_PROBE_LIMIT), Probe::AdbFailed { hard: false, .. }));
+        assert!(matches!(probe(&r, Some(&unauth), ADB_PROBE_LIMIT, false), Probe::AdbFailed { hard: false, .. }));
         let up = broken_adb(&f, "echo 1");
-        assert_eq!(probe(&r, Some(&up), ADB_PROBE_LIMIT), Probe::Booted);
+        assert_eq!(probe(&r, Some(&up), ADB_PROBE_LIMIT, false), Probe::Booted);
         let booting = broken_adb(&f, "echo");
-        assert_eq!(probe(&r, Some(&booting), ADB_PROBE_LIMIT), Probe::Waiting);
+        assert_eq!(probe(&r, Some(&booting), ADB_PROBE_LIMIT, false), Probe::Waiting);
     }
 
     #[test]
@@ -5575,6 +6620,8 @@ esac
         file.write_all(b"leted in 9.1s\nmore\n").expect("write");
         assert!(tail.saw_boot());
         assert!(!tail.saw_boot(), "seen lines aren't read again");
+        std::fs::write(&path, "gfxstream: emu: boot completed in 15.5s\n").expect("log");
+        assert!(LogTail::new(&path).saw_boot(), "half a line of the renderer's came first");
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -5722,8 +6769,8 @@ esac
         let fake = fake_emulator(&f.android, "phone");
         let d = f.android.device("phone").expect("running");
         d.press_button(Button::Home, Duration::from_millis(40)).expect("home");
-        d.press_key(0x28, Duration::ZERO).expect("return");
-        d.press_key(0x28, Duration::from_millis(15)).expect("return held");
+        d.press_key(&f.android, 0x28, Duration::ZERO).expect("return");
+        d.press_key(&f.android, 0x28, Duration::from_millis(15)).expect("return held");
         assert_eq!(
             wait_for(&fake.console, 6),
             [
@@ -5736,6 +6783,60 @@ esac
             ]
         );
         assert!(d.press_button(Button::Siri, Duration::ZERO).expect_err("no Siri").contains("doesn't exist on Android"));
+    }
+
+    /// #5656: the stock console answers OK to a key and passes none on, so keys and text go through
+    /// adb's `input`, off adb's command line (they may be a secret), and what only the console can do
+    /// is refused.
+    #[test]
+    fn keys_under_the_stock_emulator_go_through_adb() {
+        let f = fixture("stockkeys");
+        f.android.create("old", "system-images;android-33;google_apis;arm64-v8a", None).expect("old");
+        let tools = f.root.join("sdk/platform-tools");
+        std::fs::create_dir_all(&tools).expect("tools");
+        let sent = tools.join("sent");
+        crate::testing::write_script(
+            &tools.join("adb"),
+            "case \"$*\" in *'shell -T') cat >> \"${0%/*}/sent\"; [ -e \"${0%/*}/fail\" ] && echo \"Error: Unknown command: 'pw'\"; exit 0;; esac\nexit 1\n",
+        );
+        let fake = fake_stock_emulator(&f.android, "old");
+        let d = f.android.device("old").expect("running");
+        let lines = || {
+            let text = std::fs::read_to_string(&sent).unwrap_or_default();
+            std::fs::remove_file(&sent).ok();
+            text.trim_end().to_owned()
+        };
+        assert_eq!(d.type_text(&f.android, "it's\n", false, Duration::ZERO), Ok(false));
+        assert_eq!(lines(), r"input text 'it'\''s' && input keyevent 66");
+        assert_eq!(d.clear_text(&f.android), Ok(None), "injected keys have a Ctrl on API 33 too");
+        assert_eq!(lines(), "input keycombination 113 29 && input keyevent 112");
+        d.select_text(&f.android, Extent::Left, 1).expect("select");
+        assert_eq!(lines(), "input keycombination 59 21");
+        d.press_key(&f.android, 0x28, Duration::ZERO).expect("return");
+        assert_eq!(lines(), "input keyevent 66");
+        for refused in [
+            d.check_button(Button::Home),
+            d.button(Button::Home, Direction::Down),
+            d.press_button(Button::Home, Duration::ZERO),
+            d.key(0x28, Direction::Down),
+            d.press_scancodes(&[158], Duration::ZERO),
+            d.check_console_keys(),
+        ] {
+            assert!(refused.expect_err("no key").contains("stock emulator"));
+        }
+        assert!(fake.console.lock().expect("console").is_empty(), "no key was sent to the console");
+        let image = f.root.join("sdk/system-images/android-31/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&image).expect("image");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=31\nSystemImage.TagId=google_apis\n").expect("props");
+        f.android.create("older", "system-images;android-31;google_apis;arm64-v8a", None).expect("older");
+        let _older = fake_stock_emulator(&f.android, "older");
+        let older = f.android.device("older").expect("running");
+        assert!(older.clear_text(&f.android).expect_err("no chord").contains("needs API 33"), "it would type `a`");
+        assert_eq!(lines(), "", "nothing was typed");
+        std::fs::write(tools.join("fail"), "").expect("fail");
+        let e = d.type_text(&f.android, "pw", false, Duration::ZERO).expect_err("input failed and exited 0");
+        assert!(e.contains("Unknown command") && !e.contains("input text"), "{e}");
     }
 
     #[test]
@@ -5934,7 +7035,7 @@ esac
             watch
                 .vehicle_set("gear", 0, "drive")
                 .expect_err("not a car")
-                .starts_with("the vehicle HAL needs a device with Automotive head unit; watch is Wear OS")
+                .starts_with("the vehicle HAL needs an Android Automotive device (Automotive head unit); watch is Wear OS")
         );
 
         let d = f.android.device("car").expect("car");
@@ -5954,13 +7055,6 @@ esac
             wait_for(&fake.console, 4),
             ["car set 0x11400400 0 drive", "car set 0x15600503 49 21.5", "car get 0x11400400 0", "car list"]
         );
-    }
-
-    #[test]
-    fn decodes_screenshots() {
-        let frame = Frame { width: 1, height: 2, rgba: vec![1, 2, 3, 255, 4, 5, 6, 255] };
-        assert_eq!(decode_png(&sim_core::frame::encode_png(&frame).expect("png")), Ok(frame));
-        assert!(decode_png(b"nope").is_err());
     }
 }
 

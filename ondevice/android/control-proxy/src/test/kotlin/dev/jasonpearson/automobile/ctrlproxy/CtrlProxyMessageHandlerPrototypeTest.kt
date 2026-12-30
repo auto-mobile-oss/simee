@@ -176,7 +176,7 @@ internal class CtrlProxyMessageHandlerPrototypeTest : CtrlProxyMessageHandlerFix
       """{"type":"put_prototype_asset_begin","requestId":"b","id":"clip","mimeType":"video/mp4","size":3000000,"sha256":"$sha"}""",
     )
     assertEquals("beginPrototypeMedia", lastCall.first)
-    assertEquals(listOf("b", "clip", "video/mp4", 3_000_000L, sha), lastCall.second)
+    assertEquals(listOf("b", "clip", "video/mp4", 3_000_000L, sha, false), lastCall.second)
     dispatch(
       """{"type":"put_prototype_asset_chunk","requestId":"c","id":"clip","offset":1048576,"dataBase64":"AAAA"}""",
     )
@@ -188,6 +188,33 @@ internal class CtrlProxyMessageHandlerPrototypeTest : CtrlProxyMessageHandlerFix
     dispatch("""{"type":"put_prototype_asset_abort","requestId":"a","id":"clip"}""")
     assertEquals("abortPrototypeMedia", lastCall.first)
     assertEquals(listOf("a", "clip"), lastCall.second)
+  }
+
+  @Test
+  fun `dispatch typed device media requests`() = runTest {
+    val sha = "a".repeat(64)
+    dispatch(
+      """{"type":"put_prototype_asset_begin","requestId":"b","id":"up","mimeType":"image/png","size":9,"sha256":"$sha","item":true}""",
+    )
+    assertEquals(listOf("b", "up", "image/png", 9L, sha, true), lastCall.second)
+    dispatch(
+      """{"type":"put_prototype_media_item","requestId":"p","id":"draft","upload":"up","name":"a.png"}""",
+    )
+    assertEquals("putPrototypeMediaItem", lastCall.first)
+    assertEquals(listOf("p", "draft", "up", "a.png"), lastCall.second)
+    dispatch("""{"type":"list_prototype_media","requestId":"l","id":"draft"}""")
+    assertEquals("listPrototypeMedia", lastCall.first)
+    assertEquals(listOf("l", "draft"), lastCall.second)
+    dispatch(
+      """{"type":"read_prototype_media","requestId":"r","id":"draft","item":"media:1","offset":4}""",
+    )
+    assertEquals("readPrototypeMedia", lastCall.first)
+    assertEquals(listOf("r", "draft", "media:1", 4L), lastCall.second)
+    dispatch(
+      """{"type":"remove_prototype_media","requestId":"d","id":"draft","items":["media:1"]}""",
+    )
+    assertEquals("removePrototypeMedia", lastCall.first)
+    assertEquals(listOf("d", "draft", listOf("media:1")), lastCall.second)
   }
 
   @Test

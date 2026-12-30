@@ -648,6 +648,7 @@ garbage line
     #[test]
     fn exec_stops_a_program_past_its_timeout() {
         let f = fixture("exectimeout");
+        crate::apps::TEST_PIPE_GRACE.set(Some(Duration::from_millis(100)));
         let file = f.root.join("program.pid");
         // The deadline passes once the program has written its pid, so after the device said it
         // started it (the pid line comes first), however long a loaded host takes to get there.
@@ -670,6 +671,7 @@ garbage line
     #[test]
     fn exec_at_its_cap_stops_the_program_and_every_process_it_started() {
         let f = fixture("execcap");
+        crate::apps::TEST_PIPE_GRACE.set(Some(Duration::from_millis(100)));
         let file = f.root.join("child.pid");
         let limits = ExecLimits { max_bytes: 1000, ..ExecLimits::default() };
         let script = format!("sleep 30 & echo $! > '{}'; yes", file.display());
@@ -703,6 +705,7 @@ garbage line
     #[test]
     fn exec_past_its_timeout_before_the_program_started_says_so() {
         let f = fixture("execslow");
+        crate::apps::TEST_PIPE_GRACE.set(Some(Duration::from_millis(100)));
         std::fs::write(f.root.join("sdk/platform-tools/exec.slow"), "").expect("slow");
         let limits = ExecLimits { timeout: Duration::from_millis(200), ..ExecLimits::default() };
         let err = f.adb.exec("true", &[], &[], limits).expect_err("timeout");

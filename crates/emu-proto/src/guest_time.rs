@@ -22,6 +22,8 @@
 
 use std::fmt;
 
+use emu_guestclock::Schedule;
+
 /// A rate of 1 in parts per million.
 pub const PPM: u64 = 1_000_000;
 /// The slowest rate `clock rate` takes: 0.001 (a guest second per 1000 host seconds).
@@ -156,12 +158,10 @@ pub enum Release {
 #[derive(Clone, Debug)]
 pub struct GuestTime {
     freq_hz: u64,
-    quantum: u64,
     rate: Rate,
-    frozen: bool,
-    /// Where the schedule starts: guest time `anchor_guest` at host time `anchor_host`.
-    anchor_host: u64,
-    anchor_guest: u64,
+    /// The schedule: guest time `anchor_guest` at host time `anchor_host`, then `rate` by
+    /// quanta. Its arithmetic is `emu-guestclock`'s, proved never to go backwards.
+    s: Schedule,
     /// The offset the guest booted with: its counter at host time `h` would read `h - boot_offset`
     /// had nobody touched its clock ([`GuestTime::lead_ns`]).
     boot_offset: u64,
@@ -171,13 +171,17 @@ impl GuestTime {
     /// Real time for a counter of `freq_hz` that reads `host_now - offset` now.
     pub fn new(freq_hz: u64, host_now: u64, offset: u64) -> GuestTime {
         let freq_hz = freq_hz.max(1);
+        let quantum = ns_to_ticks(QUANTUM_NS, freq_hz).max(1);
         GuestTime {
             freq_hz,
-            quantum: ns_to_ticks(QUANTUM_NS, freq_hz).max(1),
             rate: Rate::REAL,
-            frozen: false,
-            anchor_host: host_now,
-            anchor_guest: host_now.wrapping_sub(offset),
+            s: Schedule {
+                quantum,
+                guest_quantum: emu_guestclock::guest_quantum(quantum, PPM),
+                frozen: false,
+                anchor_host: host_now,
+                anchor_guest: host_now.wrapping_sub(offset),
+            },
             boot_offset: offset,
         }
     }
@@ -187,119 +191,84 @@ impl GuestTime {
     }
 
     pub fn mode(&self) -> Mode {
-        if self.frozen { Mode::Frozen(self.rate) } else { Mode::Running(self.rate) }
+        if self.s.frozen { Mode::Frozen(self.rate) } else { Mode::Running(self.rate) }
     }
 
     /// Whether guest time is host time less a fixed offset (running at rate 1): the VMM needs
     /// nothing but the offset to compute it.
     pub fn is_plain(&self) -> bool {
-        !self.frozen && self.rate == Rate::REAL
-    }
-
-    /// Guest ticks per rate quantum (`rate * quantum`, at least 1).
-    fn guest_quantum(&self) -> u64 {
-        ((u128::from(self.quantum) * u128::from(self.rate.ppm()) / u128::from(PPM)) as u64).max(1)
-    }
-
-    /// (whole quanta since the anchor, host ticks into the current one).
-    fn position(&self, host: u64) -> (u64, u64) {
-        let elapsed = host.saturating_sub(self.anchor_host);
-        (elapsed / self.quantum, elapsed % self.quantum)
+        !self.s.frozen && self.rate == Rate::REAL
     }
 
     /// The guest's counter at host time `host`.
     pub fn guest_at(&self, host: u64) -> u64 {
-        if self.frozen {
-            return self.anchor_guest;
-        }
-        let (k, within) = self.position(host);
-        let gq = self.guest_quantum();
-        self.anchor_guest.wrapping_add(k.wrapping_mul(gq)).wrapping_add(within.min(gq))
+        self.s.guest_at(host)
     }
 
     /// Whether the schedule holds the guest at host time `host`: frozen, or in a slow rate's
     /// held part of a quantum.
     pub fn holds_at(&self, host: u64) -> bool {
-        self.frozen || self.position(host).1 >= self.guest_quantum()
+        self.s.holds_at(host)
     }
 
     /// The next host time after `host` at which the schedule does something (a jump, the start or
     /// end of a hold), or `None` when nothing will until the next command.
     pub fn next_change(&self, host: u64) -> Option<u64> {
-        if self.frozen || self.rate == Rate::REAL {
-            return None;
-        }
-        let (k, within) = self.position(host);
-        let start = self.anchor_host.saturating_add(k.saturating_mul(self.quantum));
-        let gq = self.guest_quantum();
-        Some(start.saturating_add(if gq < self.quantum && within < gq { gq } else { self.quantum }))
+        self.s.next_change(host, self.rate == Rate::REAL)
     }
 
     /// The earliest host time at or after `host` when the guest's counter reaches `guest`, or
     /// `None` while frozen (the deadline waits for a resume or a step).
     pub fn host_reaching(&self, guest: u64, host: u64) -> Option<u64> {
-        if guest <= self.guest_at(host) {
-            return Some(host);
-        }
-        if self.frozen {
-            return None;
-        }
-        let gq = self.guest_quantum();
-        let m = guest - self.anchor_guest;
-        let (k, rem) = (m / gq, m % gq);
-        let at = if rem <= self.quantum {
-            k.checked_mul(self.quantum).and_then(|t| t.checked_add(rem))
-        } else {
-            k.checked_add(1).and_then(|k| k.checked_mul(self.quantum))
-        };
-        Some(at.and_then(|t| self.anchor_host.checked_add(t)).unwrap_or(u64::MAX).max(host))
+        self.s.host_reaching(guest, host)
     }
 
     /// Starts a new schedule at host time `host`, from the guest time the guest has reached:
     /// the model's, or `floor` (the counter's value when the vCPUs were held) if that is later.
     fn reanchor(&mut self, host: u64, floor: u64) {
-        let now = self.guest_at(host).max(floor);
-        self.anchor_host = host;
-        self.anchor_guest = now;
+        let now = emu_guestclock::reanchor(self.guest_at(host), floor);
+        self.s.anchor_host = host;
+        self.s.anchor_guest = now;
     }
 
     /// Stops guest time at host time `host`; the guest's counter read `floor` when held.
     pub fn freeze(&mut self, host: u64, floor: u64) {
         self.reanchor(host, floor);
-        self.frozen = true;
+        self.s.frozen = true;
     }
 
     /// Lets frozen time run again from where it stopped.
     pub fn resume(&mut self, host: u64) {
-        if self.frozen {
-            self.anchor_host = host;
-            self.frozen = false;
+        if self.s.frozen {
+            self.s.anchor_host = host;
+            self.s.frozen = false;
         }
     }
 
     /// Runs guest time at `rate` from now on (frozen time keeps it for its resume).
     pub fn set_rate(&mut self, rate: Rate, host: u64, floor: u64) {
-        if !self.frozen {
+        if !self.s.frozen {
             self.reanchor(host, floor);
         }
         self.rate = rate;
+        self.s.guest_quantum = emu_guestclock::guest_quantum(self.s.quantum, rate.ppm());
     }
 
     /// Moves guest time forward by `ticks` now.
     pub fn advance(&mut self, ticks: u64, host: u64, floor: u64) {
-        if self.frozen {
-            self.anchor_guest = self.anchor_guest.max(floor);
+        if self.s.frozen {
+            self.s.anchor_guest = emu_guestclock::reanchor(self.s.anchor_guest, floor);
         } else {
             self.reanchor(host, floor);
         }
-        self.anchor_guest = self.anchor_guest.saturating_add(ticks);
+        self.s.anchor_guest = self.s.anchor_guest.saturating_add(ticks);
     }
 
     /// What a release of vCPUs held at guest time `held` (their counter's value then) does at
     /// host time `host`. Never lets the counter go backwards: a model behind `held` keeps them
     /// held until it catches up.
     pub fn release(&self, host: u64, held: u64) -> Release {
-        if self.frozen {
+        if self.s.frozen {
             return Release::Frozen;
         }
         let now = self.guest_at(host);
@@ -309,16 +278,17 @@ impl GuestTime {
         if self.holds_at(host) {
             return Release::At(self.next_change(host).unwrap_or(host));
         }
-        Release::Now { offset: host.wrapping_sub(now) }
+        Release::Now { offset: emu_guestclock::release_offset(host, now) }
     }
 
     /// Real time from host time `host` at the counter's actual `offset`, for when a new offset
     /// couldn't be programmed: the model follows what the guest reads. The boot offset stays.
     pub fn rebase(&mut self, host: u64, offset: u64) {
-        self.frozen = false;
+        self.s.frozen = false;
         self.rate = Rate::REAL;
-        self.anchor_host = host;
-        self.anchor_guest = host.wrapping_sub(offset);
+        self.s.guest_quantum = emu_guestclock::guest_quantum(self.s.quantum, PPM);
+        self.s.anchor_host = host;
+        self.s.anchor_guest = host.wrapping_sub(offset);
     }
 
     /// How far the guest's time is ahead of the host's since boot, in nanoseconds (negative:
@@ -395,13 +365,16 @@ impl StepPlan {
 
     /// The guest time to advance to next, from `now` with the vCPUs' armed `deadlines`; `None`
     /// once the step is done. Deadlines at or before `now` are the guest's to handle already.
-    pub fn next(&self, now: u64, deadlines: &[Option<u64>]) -> Option<u64> {
+    /// `unarmed`: a vCPU was stopped before it armed its next timer (in its timer interrupt, say), so
+    /// having no deadline doesn't mean it has none: go no further than a granule and ask again.
+    pub fn next(&self, now: u64, deadlines: &[Option<u64>], unarmed: bool) -> Option<u64> {
         if now >= self.target {
             return None;
         }
         let earliest = deadlines.iter().flatten().copied().filter(|&d| d > now).min();
         let floor = now.saturating_add(self.granule);
-        Some(earliest.map_or(self.target, |d| d.max(floor)).min(self.target))
+        let last = if unarmed { floor } else { self.target };
+        Some(earliest.map_or(last, |d| d.max(floor)).min(last).min(self.target))
     }
 }
 
@@ -556,7 +529,7 @@ mod tests {
     fn a_fast_rate_jumps_forward_at_every_quantum() {
         let mut t = GuestTime::new(HZ, 0, 0);
         t.set_rate(rate("10"), 0, 0);
-        let q = t.quantum;
+        let q = t.s.quantum;
         assert_eq!(q, 10 * MS);
         assert_eq!(t.guest_at(5 * MS), 5 * MS, "within a quantum the counter runs at the host's rate");
         assert_eq!(t.guest_at(10 * MS), 100 * MS);
@@ -585,6 +558,11 @@ mod tests {
         assert_eq!(t.release(10 * MS, 5 * MS / 2), Release::Now { offset: 10 * MS - 5 * MS / 2 });
         assert_eq!(t.guest_at(4 * S), S);
         assert_eq!(t.host_reaching(S + MS, 0), Some(4 * S + MS));
+        // A value the guest reaches at the end of a quantum's run is reached then, not 7.5 ms
+        // later at the next quantum's start.
+        assert_eq!(t.host_reaching(5 * MS / 2, 0), Some(5 * MS / 2));
+        assert_eq!(t.host_reaching(5 * MS, 0), Some(12 * MS + MS / 2));
+        assert_eq!(t.guest_at(12 * MS + MS / 2), 5 * MS);
     }
 
     #[test]
@@ -633,15 +611,21 @@ mod tests {
         let target = 100 + 3600 * S;
         assert_eq!(plan.target(), target);
         let deadlines = [Some(100 + 1200 * S), None, Some(100 + 30 * S), Some(50)];
-        assert_eq!(plan.next(100, &deadlines), Some(100 + 30 * S));
-        assert_eq!(plan.next(100 + 30 * S, &deadlines), Some(100 + 1200 * S));
-        assert_eq!(plan.next(100 + 1200 * S, &deadlines), Some(target));
+        assert_eq!(plan.next(100, &deadlines, false), Some(100 + 30 * S));
+        assert_eq!(plan.next(100 + 30 * S, &deadlines, false), Some(100 + 1200 * S));
+        assert_eq!(plan.next(100 + 1200 * S, &deadlines, false), Some(target));
         // Within a granule (3600 s / MAX_SUBSTEPS) of now: the stop is a granule out.
-        assert_eq!(plan.next(100, &[Some(100 + 5 * S)]), Some(100 + 3600 * S / MAX_SUBSTEPS));
-        assert_eq!(plan.next(target, &deadlines), None);
-        assert_eq!(plan.next(target, &[Some(target + 1)]), None);
+        assert_eq!(plan.next(100, &[Some(100 + 5 * S)], false), Some(100 + 3600 * S / MAX_SUBSTEPS));
+        assert_eq!(plan.next(target, &deadlines, false), None);
+        assert_eq!(plan.next(target, &[Some(target + 1)], false), None);
         // Past the window: straight to the target.
-        assert_eq!(plan.next(100, &[Some(target + S)]), Some(target));
+        assert_eq!(plan.next(100, &[Some(target + S)], false), Some(target));
+        // A vCPU stopped in its timer interrupt has nothing armed yet: not past the next granule.
+        let granule = 3600 * S / MAX_SUBSTEPS;
+        assert_eq!(plan.next(100, &[None], true), Some(100 + granule));
+        assert_eq!(plan.next(100, &[None, Some(100 + 1200 * S)], true), Some(100 + granule));
+        assert_eq!(plan.next(target - 1, &[None], true), Some(target));
+        assert_eq!(plan.next(100, &[None], false), Some(target));
         assert_eq!(
             due_in(&deadlines, 100, target),
             vec![(2, 100 + 30 * S), (0, 100 + 1200 * S)],
@@ -655,7 +639,7 @@ mod tests {
         let plan = StepPlan::new(0, 3600 * S);
         // A 4 ms tick re-armed after every sub-step.
         let (mut now, mut stops) = (0, 0);
-        while let Some(next) = plan.next(now, &[Some(now + 4 * MS)]) {
+        while let Some(next) = plan.next(now, &[Some(now + 4 * MS)], false) {
             assert!(next > now);
             now = next;
             stops += 1;

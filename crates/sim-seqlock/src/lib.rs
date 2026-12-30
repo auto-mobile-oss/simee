@@ -5,7 +5,9 @@
 //!
 //! The steps live here, not inline in the two sides, so a loom model (`tests/ring.rs`, built with
 //! `RUSTFLAGS="--cfg loom"`) runs the code that ships rather than a copy that can drift. A normal
-//! build uses std's atomics and fences; loom's replace them only under that cfg.
+//! build uses std's atomics and fences; loom's replace them only under that cfg. `scripts/check-loom.sh`
+//! also builds the model without the writer's or the reader's fences (`simee_no_writer_fence`,
+//! `simee_no_reader_fences`, which nothing else sets) and expects it to fail.
 
 #[cfg(loom)]
 use loom::sync::atomic::fence;
@@ -26,7 +28,9 @@ pub trait SeqWord {
 pub fn begin_write(word: &mut impl SeqWord) -> u64 {
     let seq = word.load_acquire() | 1;
     word.store_release(seq);
-    fence(Ordering::SeqCst);
+    if !cfg!(simee_no_writer_fence) {
+        fence(Ordering::SeqCst);
+    }
     seq
 }
 
@@ -38,12 +42,16 @@ pub fn end_write(word: &mut impl SeqWord, odd: u64) {
 
 /// The reader's barrier between the header (and its sequence number) and the data bytes.
 pub fn fence_before_data() {
-    fence(Ordering::Acquire);
+    if !cfg!(simee_no_reader_fences) {
+        fence(Ordering::Acquire);
+    }
 }
 
 /// The reader's barrier between the data bytes and the second read of the sequence number.
 pub fn fence_after_data() {
-    fence(Ordering::Acquire);
+    if !cfg!(simee_no_reader_fences) {
+        fence(Ordering::Acquire);
+    }
 }
 
 #[cfg(all(test, not(loom)))]

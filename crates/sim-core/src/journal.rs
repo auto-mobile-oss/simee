@@ -8,6 +8,10 @@
 //! - Revert runs newest first, and compares before it writes ([`decide`]): a current value equal
 //!   to `applied` is ours and gets the prior back; one equal to the prior is already back; anything
 //!   else was changed by someone else since, so it is left alone and reported (`diverged`).
+//! - An entry that settles while another owner's newer open entry covers the same setting isn't
+//!   judged against the device ([`Journal::supersede`]): the newer entry inherits its prior, so the
+//!   change is undone when the newer one is. That holds only when the newer prior is the older
+//!   `applied` (nothing outside the journal wrote in between); otherwise the older is `diverged`.
 //! - A prior the device couldn't be asked for ([`Prior::Unobservable`]) can't be reverted. It is
 //!   `abandoned` at once, with the reason.
 //! - A revert that fails is retried with a growing delay, [`MAX_ATTEMPTS`] times in all; then the
@@ -151,6 +155,15 @@ pub fn decide(entry: &Entry, current: Option<&str>) -> Decision {
     }
 }
 
+/// What [`Journal::supersede`] did; the seq is the newer entry's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Superseded {
+    /// The newer entry took this one's prior; nothing was written.
+    HandedDown(u64),
+    /// Something outside the journal wrote in between: this entry is left alone.
+    Diverged(u64),
+}
+
 /// Every device's entries.
 #[derive(Default)]
 pub struct Journal {
@@ -268,6 +281,34 @@ impl Journal {
         state
     }
 
+    /// Settles entry `seq` against a newer open entry of another owner on the same setting, if one
+    /// exists (`None`: none does, so judge the entry against the device with [`decide`]). When the
+    /// newer entry's prior is this entry's `applied`, it takes this entry's prior and this entry is
+    /// `reverted`; otherwise something else wrote in between (or a prior is unknown) and this entry
+    /// is `diverged`, the newer keeping its own prior. An entry with an unobservable prior is left
+    /// to `decide`, which abandons it.
+    pub fn supersede(&mut self, seq: u64) -> Option<Superseded> {
+        let old = self.entries.iter().find(|e| e.seq == seq)?.clone();
+        if !old.state.open() || matches!(old.prior, Prior::Unobservable(_)) {
+            return None;
+        }
+        let newer = self
+            .entries
+            .iter_mut()
+            .filter(|e| {
+                e.state.open() && e.seq > seq && e.device == old.device && e.kind == old.kind && e.key == old.key && e.owner != old.owner
+            })
+            .min_by_key(|e| e.seq)?;
+        let outcome = if newer.prior == Prior::from_read(old.applied.clone()) {
+            newer.prior = old.prior;
+            Superseded::HandedDown(newer.seq)
+        } else {
+            Superseded::Diverged(newer.seq)
+        };
+        self.mark(seq, if matches!(outcome, Superseded::HandedDown(_)) { State::Reverted } else { State::Diverged });
+        Some(outcome)
+    }
+
     /// Keeps at most `cap` finished entries, dropping the oldest; open entries stay.
     pub fn prune(&mut self, cap: usize) {
         let over = self.entries.iter().filter(|e| e.state.finished()).count().saturating_sub(cap);
@@ -364,6 +405,86 @@ mod tests {
         j.record(change("u", Prior::Unobservable("no reader".into()), Some("v")));
         let u = j.entries("d1").remove(2);
         assert_eq!(decide(&u, Some("v")), Decision::Unrevertable("no reader".into()));
+    }
+
+    fn by(owner: &'static str, prior: Prior, applied: Option<&str>) -> Change<'static> {
+        Change { owner, ..change("k", prior, applied) }
+    }
+
+    fn prior_of(j: &Journal, seq: u64) -> Prior {
+        j.entries("d1").into_iter().find(|e| e.seq == seq).expect("entry").prior
+    }
+
+    #[test]
+    fn a_deleted_setting_the_next_holder_set_back_is_handed_down() {
+        let mut j = Journal::new();
+        let a = j.record(by("alice", Prior::Value("0".into()), None));
+        let b = j.record(by("bob", Prior::Absent, Some("0")));
+        assert_eq!(j.supersede(a), Some(Superseded::HandedDown(b)));
+        assert_eq!(prior_of(&j, b), Prior::Value("0".into()), "bob's revert puts alice's value back");
+        assert_eq!(j.entries("d1")[0].state, State::Reverted);
+    }
+
+    #[test]
+    fn a_changed_setting_the_next_holder_changed_again_is_handed_down() {
+        let mut j = Journal::new();
+        let a = j.record(by("alice", Prior::Value("1".into()), Some("2")));
+        let b = j.record(by("bob", Prior::Value("2".into()), Some("3")));
+        assert_eq!(j.supersede(a), Some(Superseded::HandedDown(b)));
+        assert_eq!(prior_of(&j, b), Prior::Value("1".into()));
+    }
+
+    #[test]
+    fn an_older_entry_with_no_newer_one_is_judged_on_the_device() {
+        let mut j = Journal::new();
+        let a = j.record(by("alice", Prior::Value("1".into()), Some("2")));
+        j.record(Change { key: "other", ..by("bob", Prior::Value("2".into()), Some("3")) });
+        assert_eq!(j.supersede(a), None, "another setting");
+        let c = j.record(by("bob", Prior::Value("2".into()), Some("3")));
+        j.mark(c, State::Reverted);
+        assert_eq!(j.supersede(a), None, "the newer one is already put back");
+        assert_eq!(j.supersede(99), None);
+    }
+
+    #[test]
+    fn an_outside_write_in_between_leaves_the_older_entry_diverged() {
+        let mut j = Journal::new();
+        let a = j.record(by("alice", Prior::Value("1".into()), Some("2")));
+        let b = j.record(by("bob", Prior::Value("5".into()), Some("3")));
+        assert_eq!(j.supersede(a), Some(Superseded::Diverged(b)));
+        assert_eq!(prior_of(&j, b), Prior::Value("5".into()), "bob keeps his own prior");
+        assert_eq!(j.entries("d1")[0].state, State::Diverged);
+    }
+
+    #[test]
+    fn three_stacked_owners_hand_down_in_either_order() {
+        for oldest_first in [true, false] {
+            let mut j = Journal::new();
+            let a = j.record(by("alice", Prior::Value("1".into()), Some("2")));
+            let b = j.record(by("bob", Prior::Value("2".into()), Some("3")));
+            let c = j.record(by("carol", Prior::Value("3".into()), Some("4")));
+            if oldest_first {
+                assert_eq!(j.supersede(a), Some(Superseded::HandedDown(b)));
+                assert_eq!(j.supersede(b), Some(Superseded::HandedDown(c)));
+            } else {
+                assert_eq!(j.supersede(b), Some(Superseded::HandedDown(c)));
+                assert_eq!(j.supersede(a), Some(Superseded::HandedDown(c)));
+            }
+            assert_eq!(prior_of(&j, c), Prior::Value("1".into()), "carol's revert restores alice's prior");
+        }
+    }
+
+    #[test]
+    fn an_unobservable_prior_is_not_handed_down() {
+        let mut j = Journal::new();
+        let a = j.record(by("alice", Prior::Unobservable("blind".into()), Some("2")));
+        j.record(by("bob", Prior::Value("2".into()), Some("3")));
+        assert_eq!(j.supersede(a), None, "decide abandons it");
+        let mut j = Journal::new();
+        let a = j.record(by("alice", Prior::Value("1".into()), Some("2")));
+        let b = j.record(by("bob", Prior::Unobservable("blind".into()), Some("3")));
+        assert_eq!(j.supersede(a), Some(Superseded::Diverged(b)));
+        assert!(matches!(prior_of(&j, b), Prior::Unobservable(_)));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::rpc::{EXT_TASKS, META_CLIENT_CAPS, META_VERSION};
 mod https;
 #[cfg(feature = "tls")]
 mod oauth;
+mod scope;
 mod stream;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -21,7 +22,11 @@ fn limits() -> Limits {
 }
 
 fn timing() -> Timing {
-    Timing { watch: crate::watch::Pace::uniform(Duration::from_millis(20)), heartbeat: Duration::from_millis(40) }
+    Timing {
+        watch: crate::watch::Pace::uniform(Duration::from_millis(20)),
+        heartbeat: Duration::from_millis(40),
+        session: Duration::from_millis(20),
+    }
 }
 
 /// A scratch directory, removed on drop.
@@ -293,6 +298,11 @@ impl Client {
 
     fn read_reply(&mut self) -> Reply {
         let (status, headers) = self.read_head();
+        self.read_rest_of(status, headers)
+    }
+
+    /// The reply whose head `read_head` has read.
+    fn read_rest_of(&mut self, status: u16, headers: Vec<(String, String)>) -> Reply {
         let find = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
         let body = if status == 204 {
             String::new()
@@ -541,7 +551,7 @@ fn subscriptions_listen_streams_on_its_post_until_the_client_closes_it() {
 #[test]
 fn ending_a_session_stops_what_it_watches() {
     let rig = Rig::new();
-    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA", "hash": "AAAA"})));
     let mut client = rig.client();
     client.initialize("2025-11-25");
     assert_eq!(client.call("resources/subscribe", json!({"uri": "simee://devices/phone/screen"}))["result"], json!({}));
@@ -793,6 +803,98 @@ fn a_session_belongs_to_the_token_that_opened_it() {
     alice.write_request("DELETE", &[], b"");
     assert_eq!(alice.read_reply().status, 204);
     assert_eq!(rig.running.sessions(), 0);
+}
+
+/// #4774: what a result names on the host, a client on another machine reads over the protocol.
+#[test]
+fn a_big_result_a_crash_report_and_a_recording_are_read_over_http_by_who_made_the_call() {
+    let scratch = Scratch::new("outputs");
+    let (path, a, b) = two_tokens(&scratch);
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(path);
+    });
+    let rows: Vec<Value> = (0..3_000).map(|i| json!({"pid": i, "name": format!("process number {i}")})).collect();
+    let (report, movie) = (scratch.0.join("App.ips"), scratch.0.join("take.mp4"));
+    std::fs::write(&report, "{\"app\": \"Form\"}").expect("report");
+    std::fs::write(&movie, vec![0xffu8; 3_000]).expect("movie");
+    rig.fake.answer("processes", Ok(json!(rows)));
+    rig.fake.answer("crash_reports", Ok(json!([report])));
+    rig.fake.answer("recording_export", Ok(json!({"path": movie, "bytes": 3_000})));
+
+    let mut alice = rig.client();
+    alice.token = Some(a);
+    alice.initialize("2025-11-25");
+    let mut link = |tool: &str, args: Value| {
+        let r = alice.call("tools/call", json!({"name": tool, "arguments": args}));
+        let blocks = r["result"]["content"].as_array().cloned().unwrap_or_default();
+        let links: Vec<_> = blocks.iter().filter(|b| b["type"] == "resource_link").map(|b| b["uri"].clone()).collect();
+        assert_eq!(links.len(), 1, "{tool}: {r}");
+        assert!(r.to_string().len() < 4_000, "{tool} sends the rest by its link");
+        links[0].as_str().expect("uri").to_owned()
+    };
+    let big = link("processes", json!({"device": "phone"}));
+    let crash = link("crash_reports", json!({"device": "phone"}));
+    let export = link("recording_export", json!({"id": "rec-1", "path": movie, "format": "mp4"}));
+
+    let mut read = |uri: &str| alice.call("resources/read", json!({"uri": uri}));
+    let whole = read(&big);
+    let text = whole["result"]["contents"][0]["text"].as_str().expect("text").to_owned();
+    // This revision wraps a list.
+    assert_eq!(serde_json::from_str::<Value>(&text).expect("json"), json!({"result": rows}));
+    assert_eq!(read(&crash)["result"]["contents"][0]["text"], "{\"app\": \"Form\"}");
+    let part = read(&format!("{export}?offset=2997&length=100"));
+    let part = &part["result"]["contents"][0];
+    assert_eq!((&part["blob"], &part["_meta"]["simee/range"]["size"]), (&json!("////"), &json!(3_000)), "{part}");
+
+    // Another client's id is nobody's, and a file that has gone says so.
+    let mut bob = rig.client();
+    bob.token = Some(b);
+    bob.initialize("2025-11-25");
+    let refused = |r: &Value| r["error"]["message"].as_str().is_some_and(|m| m.contains("expired"));
+    let stolen = bob.call("resources/read", json!({"uri": big}));
+    assert!(refused(&stolen), "{stolen}");
+    std::fs::remove_file(&movie).expect("remove");
+    let gone = read(&export);
+    assert!(refused(&gone), "{gone}");
+}
+
+/// Two tokens and one name: each token's choice of tools is its own, and only its stream hears of it.
+#[test]
+fn two_tokens_under_one_name_choose_their_tools_apart() {
+    let scratch = Scratch::new("choices");
+    let (path, a, b) = two_tokens(&scratch);
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(path);
+        c.toolsets = Toolsets::default();
+    });
+    let named = |params: Value| {
+        let mut params = modern(params, false);
+        params["_meta"][crate::rpc::META_CLIENT_INFO] = json!({"name": "same", "version": "1"});
+        params
+    };
+    let client = |token: &str| {
+        let mut c = rig.client();
+        c.token = Some(token.to_owned());
+        c
+    };
+    let has_exec = |c: &mut Client| {
+        let listed = c.call("tools/list", named(json!({})));
+        listed["result"]["tools"].as_array().expect("tools").iter().any(|t| t["name"] == "exec")
+    };
+    let (mut alice, mut bob, mut hears) = (client(&a), client(&b), client(&a));
+    let params = named(json!({"notifications": {"toolsListChanged": true}}));
+    let listen = json!({"jsonrpc": "2.0", "id": "sub", "method": "subscriptions/listen", "params": params});
+    let headers = mirrored_headers(&listen);
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    hears.write_request("POST", &headers, listen.to_string().as_bytes());
+    assert_eq!(hears.read_head().0, 200);
+    hears.event("notifications/subscriptions/acknowledged");
+    let set = alice.call("tools/call", named(json!({"name": "set_tool_enabled", "arguments": {"tools": ["exec"]}})));
+    assert_eq!(set["result"]["structuredContent"]["added"], json!(["exec"]), "{set}");
+    assert_eq!(hears.event("notifications/tools/list_changed")["params"]["_meta"][META_SUBSCRIPTION], "sub");
+    assert!(has_exec(&mut alice) && !has_exec(&mut bob));
 }
 
 #[test]
@@ -1521,6 +1623,30 @@ fn a_client_that_half_closes_still_gets_its_response() {
     }
 }
 
+/// (#6042) Long before the next ping.
+#[test]
+fn a_client_that_goes_cancels_its_call_within_a_second_or_two() {
+    let rig = Rig::with(|c| c.limits.ping = Duration::from_secs(600));
+    let gate = rig.fake.gate("boot");
+    let body = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": modern(json!({"name": "boot", "arguments": {"device": "phone"}}), false)})
+        .to_string();
+    let mut client = rig.client();
+    client.write_request("POST", &[("Accept", "application/json, text/event-stream")], body.as_bytes());
+    let deadline = Instant::now() + WAIT;
+    while rig.fake.called("boot").is_empty() {
+        assert!(Instant::now() < deadline, "boot was not called");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(client);
+    // Two looks: the first write draws the reset the second one fails on.
+    std::thread::sleep(super::PEER_LOOK * 5);
+    gate.release();
+    rig.until_answered("boot");
+    let saw = rig.fake.saw_cancel.lock().expect("saw_cancel");
+    let boots: Vec<bool> = saw.iter().filter(|(m, _)| m == "boot").map(|(_, canceled)| *canceled).collect();
+    assert_eq!(boots, [true]);
+}
+
 #[test]
 fn the_default_recheck_and_linger_are_a_second_and_half_a_second() {
     // Tests shorten both; a server keeps these.
@@ -1668,4 +1794,154 @@ fn dropping_a_server_returns_promptly() {
     let start = Instant::now();
     drop(rig);
     assert!(start.elapsed() < STOP_LIMIT, "{:?}", start.elapsed());
+}
+
+fn held(ports: usize) -> Vec<std::net::TcpListener> {
+    (0..ports).map(|_| std::net::TcpListener::bind("127.0.0.1:0").expect("a free port")).collect()
+}
+
+#[test]
+fn a_range_whose_first_port_is_held_binds_the_next_one() {
+    // Find two adjacent free ports: hold the first, then offer both.
+    for _ in 0..50 {
+        let probe = held(1).remove(0);
+        let first = probe.local_addr().expect("addr").port();
+        let Some(last) = first.checked_add(1) else { continue };
+        let mut config = Config::new(format!("127.0.0.1:{first}").parse().expect("addr"));
+        config.last_port = last;
+        config.no_auth = true;
+        // An Err is the neighbor taken by something else: try another pair.
+        if let Ok(running) = start(Arc::new(Fake::with_devices()), config) {
+            assert_eq!(running.addr().port(), last);
+            return;
+        }
+    }
+    panic!("no adjacent free ports in 50 tries");
+}
+
+#[test]
+fn a_fully_held_range_is_refused_and_names_the_range() {
+    let holders = held(1);
+    let port = holders[0].local_addr().expect("addr").port();
+    let mut config = Config::new(format!("127.0.0.1:{port}").parse().expect("addr"));
+    config.no_auth = true;
+    let single = start(Arc::new(Fake::with_devices()), config.clone()).err().expect("a busy single port is an error");
+    assert_eq!(single.kind(), io::ErrorKind::AddrInUse);
+    assert!(!single.to_string().contains("every port"), "{single}");
+    // A range of one held port and the next, held too.
+    let Some(next) = port.checked_add(1) else { return };
+    let Ok(second) = std::net::TcpListener::bind(("127.0.0.1", next)) else { return };
+    config.last_port = next;
+    let e = start(Arc::new(Fake::with_devices()), config).err().expect("a held range is refused");
+    assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
+    assert!(e.to_string().contains(&format!("127.0.0.1:{port}-{next}")), "{e}");
+    drop(second);
+}
+
+#[test]
+fn a_single_port_binds_as_before() {
+    let rig = Rig::new();
+    assert_ne!(rig.running.addr().port(), 0);
+    assert_eq!(parse_bind("127.0.0.1:8377").expect("one port"), ("127.0.0.1:8377".parse().expect("addr"), 8377));
+    assert_eq!(parse_bind("127.0.0.1:0").expect("port 0").1, 0);
+}
+
+#[test]
+fn a_bind_range_parses_and_a_malformed_one_is_refused() {
+    let (addr, last) = parse_bind("127.0.0.1:8377-8387").expect("a range");
+    assert_eq!((addr, last), ("127.0.0.1:8377".parse().expect("addr"), 8387));
+    assert_eq!(parse_bind("127.0.0.1:9000-9063").expect("64 ports").1, 9063);
+    assert_eq!(parse_bind("[::1]:8377").expect("v6"), ("[::1]:8377".parse().expect("addr"), 8377));
+    assert_eq!(parse_bind("[::1]:8377-8378").expect("v6 range"), ("[::1]:8377".parse().expect("addr"), 8378));
+    for bad in [
+        "127.0.0.1",
+        "127.0.0.1:",
+        "127.0.0.1:8387-8377",
+        "127.0.0.1:8377-",
+        "127.0.0.1:-8377",
+        "127.0.0.1:a-b",
+        "127.0.0.1:8377-8387-8390",
+        "127.0.0.1:0-5",
+        "127.0.0.1:9000-9064",
+        "127.0.0.1:1-70000",
+    ] {
+        let e = parse_bind(bad).err().unwrap_or_else(|| panic!("{bad} is refused"));
+        assert!(e.contains(bad), "{e}");
+    }
+}
+
+#[test]
+fn pid_file_names_the_port_a_range_bound_not_the_first_one_asked_for() {
+    for _ in 0..50 {
+        let probe = held(1).remove(0);
+        let first = probe.local_addr().expect("addr").port();
+        let Some(last) = first.checked_add(1) else { continue };
+        let mut config = Config::new(format!("127.0.0.1:{first}").parse().expect("addr"));
+        config.last_port = last;
+        config.no_auth = true;
+        let Ok(running) = start(Arc::new(Fake::with_devices()), config) else { continue };
+        let dir = Scratch::new("pid-range");
+        let path = dir.0.join("mcp.pid");
+        let file = crate::daemon::PidFile::write(&path, &crate::daemon::Record::of(&running), |_| false).expect("written");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("JSON");
+        assert_eq!(v["addr"], format!("127.0.0.1:{last}"));
+        assert_eq!(v["url"], format!("http://127.0.0.1:{last}/mcp"), "the port bound, as the stderr line has it");
+        assert_eq!(v["pid"], std::process::id());
+        assert_eq!(v["token_file"], Value::Null, "no token file with --no-auth");
+        assert_eq!(running.sessions(), (running.session_counter())());
+        drop(file);
+        assert!(!path.exists());
+        return;
+    }
+    panic!("no adjacent free ports in 50 tries");
+}
+
+#[test]
+fn orphan_watchdog_fires_after_the_idle_bound_when_a_harness_dies_with_a_session_open() {
+    const IDLE: Duration = Duration::from_secs(600);
+    const WINDOW: Duration = Duration::from_secs(30);
+    let clock = Clock::default();
+    let rig = Rig::with(|c| {
+        c.limits.session_idle = IDLE;
+        c.clock = clock.clone();
+    });
+    let mut client = rig.client();
+    client.initialize("2025-11-25");
+    // The harness dies: no DELETE, no more requests. The session is still in the table.
+    let count = rig.running.session_counter();
+    assert_eq!(count(), 1);
+    let t0 = Instant::now();
+    let mut dog = crate::daemon::Watchdog::new(WINDOW);
+    let mut look = |after: Duration| dog.tick(t0 + after, false, count(), true);
+    assert_eq!(look(Duration::ZERO), None, "the abandoned session is not expired yet");
+    clock.advance(IDLE);
+    assert_eq!(look(IDLE), None, "expired: the idle window starts now");
+    assert_eq!(look(IDLE + WINDOW), Some(crate::daemon::Reason::Orphaned));
+}
+
+#[test]
+fn readyz_needs_no_token_and_says_no_more_than_the_method() {
+    let scratch = Scratch::new("readyz");
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(scratch.0.join("t"));
+    });
+    let ask = |head: &str| raw_exchange(rig.running.addr(), format!("{head}\r\nConnection: close\r\n\r\n").as_bytes(), WAIT);
+    let get = || ask("GET /readyz HTTP/1.1\r\nHost: localhost");
+
+    let ready = json!({"ready": true, "reasons": [], "capacity": {}});
+    rig.fake.answer("ready", Ok(ready.clone()));
+    let r = get();
+    assert!(r.starts_with("HTTP/1.1 200 ") && r.ends_with(&ready.to_string()), "{r}");
+    rig.fake.answer("ready", Ok(json!({"ready": false, "reasons": ["golden `x` is missing or stale"]})));
+    let r = get();
+    assert!(r.starts_with("HTTP/1.1 503 ") && r.contains("golden `x`"), "{r}");
+    // An error may name a path: it stays here.
+    rig.fake.answer("ready", Err("can't read /Users/ann/x".into()));
+    let r = get();
+    assert!(r.starts_with("HTTP/1.1 503 ") && r.contains("\"ready\":false") && !r.contains("ann"), "{r}");
+
+    assert!(ask("DELETE /readyz HTTP/1.1\r\nHost: localhost").starts_with("HTTP/1.1 405 "));
+    assert!(ask("GET /readyz HTTP/1.1\r\nHost: evil.example").starts_with("HTTP/1.1 403 "), "DNS rebinding");
+    assert!(ask("GET /mcp HTTP/1.1\r\nHost: localhost").starts_with("HTTP/1.1 401 "), "the endpoint still asks for the token");
 }

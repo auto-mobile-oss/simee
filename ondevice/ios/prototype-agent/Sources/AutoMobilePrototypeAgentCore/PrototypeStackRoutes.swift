@@ -345,7 +345,14 @@ enum PrototypeRouteBinder {
                     field(&span, "text")
                     actions(&span)
                 }
-            case "button", "fab": field(&value, "label")
+            case "button", "fab":
+                field(&value, "label")
+                for (key, items) in PrototypeM3Expressive.menus {
+                    object(&value, key) { list(&$0, items) { item in
+                        field(&item, "trailingText")
+                        part(&item)
+                    } }
+                }
             case "segmentedButton": list(&value, "options") { field(&$0, "label") }
             case "topAppBar":
                 field(&value, "title")
@@ -365,7 +372,7 @@ enum PrototypeRouteBinder {
                 field(&value, "title")
                 field(&value, "text")
                 for key in ["confirm", "dismiss"] { object(&value, key) { part(&$0) } }
-            case "menu":
+            case "menu", "contextMenu":
                 list(&value, "items") { item in
                     field(&item, "trailingText")
                     part(&item)

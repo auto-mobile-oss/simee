@@ -7,8 +7,8 @@
 
 use rust_h265::{Decoder, Frame, PixelData, parse_annex_b, parse_nal};
 
+use crate::decoder::{Planes, Samples, VideoDecoder, Yuv, guarded};
 use crate::error::{Error, Result};
-use crate::movie::{Planes, Samples, VideoDecoder, Yuv, guarded};
 
 /// An access unit delimiter: NAL unit type 35, layer 0, temporal id 0, then `pic_type` 2 (any
 /// slice type) and the stop bit.

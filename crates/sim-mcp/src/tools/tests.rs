@@ -43,7 +43,8 @@ fn misfit(schema: &Value, v: &Value, at: &str) -> Option<String> {
         Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
         _ => vec![],
     };
-    if !types.is_empty() && !types.contains(&kind) {
+    let whole = types.contains(&"integer") && (v.is_i64() || v.is_u64());
+    if !types.is_empty() && !types.contains(&kind) && !whole {
         return Some(format!("{at}: {kind} isn't {types:?}"));
     }
     match v {
@@ -117,7 +118,7 @@ fn there_is_a_tool_for_every_method_in_the_table() {
         assert!(t["outputSchema"].is_object(), "{method} has an output schema");
         assert!(t["annotations"]["readOnlyHint"].is_boolean(), "{method} has annotations");
     }
-    assert_eq!(tools.len(), METHODS.len() + 1, "the table plus the view");
+    assert_eq!(tools.len(), METHODS.len() + 2, "the table, `set_tool_enabled` and the view");
     assert_eq!(tools.last().map(|t| t["name"].clone()), Some(json!(VIEW_TOOL)));
     // Tool names are what the spec allows, and unique.
     let mut names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -182,9 +183,24 @@ fn annotations_follow_what_a_method_does() {
     assert_eq!(ann("screenshot")["readOnlyHint"], true);
     assert_eq!(ann(VIEW_TOOL)["readOnlyHint"], true);
     // A method nobody classified gets the specification's defaults, not a claim of safety.
-    let unknown = annotations("a_new_method");
+    let unknown = annotations("a_new_method", false);
     assert_eq!(unknown["readOnlyHint"], false);
     assert_eq!((unknown.get("destructiveHint"), unknown.get("idempotentHint")), (None, None));
+}
+
+/// The title is said once: on the tool for revisions that have it there, in the annotations for
+/// 2025-03-26, which has none on the tool. It is in every tool of the core list, so twice is bytes.
+#[test]
+fn a_tools_title_is_said_once_by_the_revision() {
+    let modern = all();
+    for t in &modern {
+        assert!(t["title"].is_string(), "{}", t["name"]);
+        assert!(t["annotations"].get("title").is_none(), "{}: {}", t["name"], t["annotations"]);
+    }
+    assert_eq!(tool(&modern, "tap")["title"], "tap");
+    let old = list(&Toolsets::all(), &ctx(Era::Legacy, "2025-03-26"));
+    assert_eq!(tool(&old, "tap")["annotations"]["title"], "tap");
+    assert_eq!(tool(&old, VIEW_TOOL)["annotations"]["title"], "Device view");
 }
 
 #[test]
@@ -213,6 +229,8 @@ fn every_destructive_method_is_annotated_destructive() {
         "kill",
         "clear_container",
         "reset_keychain",
+        "keychain_items",
+        "keystore",
         "shutdown",
         "uninstall",
         "terminate",
@@ -321,7 +339,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         }
     }
     // The schemas say something: a wrong shape doesn't fit.
-    assert!(misfit(&output_schema("drag_path", Era::Modern), &json!({"x": 1}), "drag_path").is_some());
+    assert!(misfit(&output_schema("touch", Era::Modern), &json!({"x": 1}), "touch").is_some());
     assert!(misfit(&output_schema("logs", Era::Modern), &json!({"x": 1}), "logs").is_some());
     assert!(misfit(&output_schema("logs", Era::Legacy), &json!({"result": "x"}), "logs").is_some());
 }
@@ -409,7 +427,9 @@ fn wait_idle_returns_its_still_screen_as_an_image_and_takes_no_host_path() {
     let wait = tool(&tools, "wait_idle");
     assert_eq!(wait["inputSchema"]["properties"].get("path"), None);
     assert!(!wait["description"].as_str().expect("description").contains("path"));
-    assert_eq!(wait["inputSchema"]["properties"]["quiet_ms"]["default"], 300);
+    // The default is each platform's own, so the schema can't name one: the description does.
+    assert_eq!(wait["inputSchema"]["properties"]["quiet_ms"].get("default"), None);
+    assert!(wait["description"].as_str().expect("description").contains("200 on Android, 300 through its stock backend"));
     assert_eq!(wait["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
     let fake = Fake::default();
     let err = run_plain(&fake, "wait_idle", &json!({"device": "d", "screenshot": true, "path": "/home/me/.zshrc"})).expect_err("refused");
@@ -460,7 +480,7 @@ fn a_scene_render_is_an_image_and_offers_no_path() {
     assert_eq!(render["inputSchema"]["properties"]["width"]["default"], 1280);
     assert_eq!(render["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
     let picture = json!({"width": 2, "height": 1, "png": "iVBOR", "device": "d", "body": "pixel_9", "frame": false,
-        "frame_error": "d isn't running", "scene_revision": 3});
+        "frame_error": "d isn't running", "renderer": "software", "scene_revision": 3});
     let out = result("scene_render", Ok(picture), Era::Modern);
     assert_eq!(out["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
     assert_eq!(out["structuredContent"]["body"], "pixel_9");
@@ -510,7 +530,12 @@ fn the_docs_name_every_tool_and_resource() {
     let docs = std::fs::read_to_string(root.join("docs/mcp.md")).expect("docs/mcp.md");
     for tool in all() {
         let name = tool["name"].as_str().expect("name");
-        assert!(docs.contains(&format!("`{name}`")), "docs/mcp.md doesn't name the tool `{name}`: add it to the tool table");
+        // A method's page (docs/api/methods/, generated) names its tool; the view is no method.
+        let paged = root.join("docs/api/methods").join(format!("{name}.md")).is_file();
+        assert!(
+            paged || docs.contains(&format!("`{name}`")),
+            "docs/mcp.md doesn't name the tool `{name}` and it has no page: run `cargo xtask docs`, or name it in the tool table"
+        );
     }
     for uri in
         [crate::resources::DEVICES, crate::resources::RUNTIMES, crate::resources::DEVICE_TYPES, crate::resources::FORM_FACTORS, app::URI]
@@ -526,8 +551,10 @@ fn the_docs_name_every_tool_and_resource() {
     {
         assert!(docs.contains(&format!("`{uri}`")), "docs/mcp.md doesn't name the resource `{uri}`");
     }
+    // The tools that run as tasks say so on their pages.
     for method in LONG_RUNNING {
-        assert!(docs.contains(&format!("`{method}`")), "{method}");
+        let page = std::fs::read_to_string(root.join("docs/api/methods").join(format!("{method}.md"))).unwrap_or_default();
+        assert!(page.contains("**MCP task:** yes"), "docs/api/methods/{method}.md doesn't say it runs as a task: run `cargo xtask docs`");
     }
     // Each toolset, and the default one's tools.
     for name in Toolsets::names().split(", ") {
@@ -572,11 +599,13 @@ fn toolsets_pick_the_tools_and_a_hidden_one_says_where_it_is() {
     assert!(with_debug.iter().any(|t| t["name"] == "exec"));
     assert_eq!(picked.label(), "core,debug");
     let prefs = list(&Toolsets::parse("prefs").expect("prefs"), &modern());
-    assert!(prefs.iter().all(|t| t["name"].as_str().is_some_and(|n| n.starts_with("prefs_"))) && prefs.len() == 6);
+    // Its own tools, and the way to turn on others.
+    assert!(prefs.iter().filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("prefs_"))).count() == 6 && prefs.len() == 7);
+    assert!(prefs.iter().any(|t| t["name"] == SET_TOOL));
     assert_eq!(Toolsets::parse("all").expect("all"), Toolsets::all());
     assert_eq!(Toolsets::parse("").expect("empty"), Toolsets::default());
     assert_eq!(Toolsets::all().label(), "all");
-    assert_eq!(list(&Toolsets::all(), &modern()).len(), METHODS.len() + 1);
+    assert_eq!(list(&Toolsets::all(), &modern()).len(), METHODS.len() + 2);
     for bad in ["all,bogus", "bogus,all"] {
         assert!(Toolsets::parse(bad).expect_err(bad).contains("unknown toolset `bogus`"), "{bad}");
     }
@@ -660,7 +689,8 @@ fn a_platform_note_the_parameters_line_repeats_is_dropped() {
     let create = input("create");
     assert!(create["properties"]["system_image"]["description"].as_str().is_some_and(|d| d.starts_with("Android only")), "{create}");
     // `launch`'s backend is listed under Android: its shared note stays, the platform goes (#2439).
-    assert_eq!(input("launch")["properties"]["backend"]["description"], "auto prefers native");
+    // What its choices mean is in the server's instructions, once.
+    assert_eq!(input("launch")["properties"]["backend"], json!({"type": "string", "enum": ["auto", "native", "stock"]}));
 }
 
 /// The default toolset's `tools/list`, pinned: a change to a description, schema or annotation of
@@ -691,7 +721,8 @@ fn results_are_content_and_structure() {
     assert_eq!((none["content"][0]["text"].clone(), none["structuredContent"].clone()), (json!("ok"), json!({})));
     let failed = result("tap", Err("no device matches `x`".into()), Era::Modern);
     assert_eq!((failed["isError"].clone(), failed["content"][0]["text"].clone()), (json!(true), json!("no device matches `x`")));
-    assert_eq!(failed.get("structuredContent"), None, "an error has no structure");
+    assert_eq!(failed["structuredContent"]["error_detail"]["code"], "device_not_found");
+    assert_eq!(failed["structuredContent"]["error"], "no device matches `x`");
     let shot = result("screenshot", Ok(json!({"width": 2, "height": 1, "png": "iVBOR"})), Era::Modern);
     assert_eq!(shot["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
     assert_eq!(shot["structuredContent"], json!({"width": 2, "height": 1}));
@@ -891,22 +922,91 @@ fn a_stop_stream_answer_pages_its_lines() {
     assert_eq!((rest["lines"].clone(), rest["next_cursor"].clone()), (json!(["c"]), Value::Null));
 }
 
-#[test]
-fn a_cached_list_is_byte_identical_to_a_built_one() {
-    let mut sets: Vec<Toolsets> = vec![Toolsets::default(), Toolsets::all()];
-    sets.extend(Group::ALL.iter().map(|g| Toolsets::parse(g.name()).expect("group")));
-    sets.push(Toolsets::all().intersect(&Toolsets::parse("core,debug").expect("sets")));
+/// The protocol eras a list is cached for: the modern one, then each legacy version.
+fn eras() -> Vec<Ctx> {
     let mut eras = vec![ctx(Era::Modern, crate::rpc::MODERN)];
     eras.extend(crate::rpc::LEGACY.iter().map(|v| ctx(Era::Legacy, v)));
-    for sets in &sets {
-        for ctx in &eras {
-            let built = serde_json::to_string(&build(sets, ctx)).expect("json");
-            // The first call fills the cache, the second reads it.
-            for _ in 0..2 {
-                assert_eq!(serde_json::to_string(&list(sets, ctx)).expect("json"), built, "{} {:?} {}", sets.label(), ctx.era, ctx.version);
-            }
+    eras
+}
+
+/// A cached list equals a built one in each of `eras`, on the first read (the fill) and the second.
+fn assert_cached_list_matches_built(sets: &Toolsets, eras: &[Ctx]) {
+    for ctx in eras {
+        let built = serde_json::to_string(&build(sets, ctx)).expect("json");
+        for read in ["fill", "cached"] {
+            assert_eq!(
+                serde_json::to_string(&list(sets, ctx)).expect("json"),
+                built,
+                "{read} {} {:?} {}",
+                sets.label(),
+                ctx.era,
+                ctx.version
+            );
         }
     }
+}
+
+#[test]
+fn a_cached_core_list_is_byte_identical_to_a_built_one() {
+    assert_cached_list_matches_built(&Toolsets::default(), &eras());
+}
+
+// `all` and the intersection build the most tools, so each era is its own test.
+macro_rules! cached_era_list_tests {
+    ($($name:ident: $sets:expr, $era:expr),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            assert_cached_list_matches_built(&$sets, &eras()[$era..=$era]);
+        }
+    )*};
+}
+
+cached_era_list_tests!(
+    a_cached_all_list_is_byte_identical_to_a_built_one_modern: Toolsets::all(), 0,
+    a_cached_all_list_is_byte_identical_to_a_built_one_legacy_0: Toolsets::all(), 1,
+    a_cached_all_list_is_byte_identical_to_a_built_one_legacy_1: Toolsets::all(), 2,
+    a_cached_all_list_is_byte_identical_to_a_built_one_legacy_2: Toolsets::all(), 3,
+    a_cached_intersection_list_is_byte_identical_to_a_built_one_modern: intersection(), 0,
+    a_cached_intersection_list_is_byte_identical_to_a_built_one_legacy_0: intersection(), 1,
+    a_cached_intersection_list_is_byte_identical_to_a_built_one_legacy_1: intersection(), 2,
+    a_cached_intersection_list_is_byte_identical_to_a_built_one_legacy_2: intersection(), 3,
+);
+
+fn intersection() -> Toolsets {
+    Toolsets::all().intersect(&Toolsets::parse("core,debug").expect("sets"))
+}
+
+macro_rules! cached_group_list_tests {
+    ($($name:ident: $i:expr),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            assert_cached_list_matches_built(&Toolsets::parse(Group::ALL[$i].name()).expect("group"), &eras());
+        }
+    )*};
+}
+
+cached_group_list_tests!(
+    a_cached_group_0_list_is_byte_identical_to_a_built_one: 0,
+    a_cached_group_1_list_is_byte_identical_to_a_built_one: 1,
+    a_cached_group_2_list_is_byte_identical_to_a_built_one: 2,
+    a_cached_group_3_list_is_byte_identical_to_a_built_one: 3,
+    a_cached_group_4_list_is_byte_identical_to_a_built_one: 4,
+    a_cached_group_5_list_is_byte_identical_to_a_built_one: 5,
+    a_cached_group_6_list_is_byte_identical_to_a_built_one: 6,
+    a_cached_group_7_list_is_byte_identical_to_a_built_one: 7,
+    a_cached_group_8_list_is_byte_identical_to_a_built_one: 8,
+    a_cached_group_9_list_is_byte_identical_to_a_built_one: 9,
+    a_cached_group_10_list_is_byte_identical_to_a_built_one: 10,
+    a_cached_group_11_list_is_byte_identical_to_a_built_one: 11,
+    a_cached_group_12_list_is_byte_identical_to_a_built_one: 12,
+    a_cached_group_13_list_is_byte_identical_to_a_built_one: 13,
+    a_cached_group_14_list_is_byte_identical_to_a_built_one: 14,
+);
+
+#[test]
+fn every_group_and_era_has_a_cached_list_test() {
+    assert_eq!(Group::ALL.len(), 15, "add a cached_group_list_tests! case for each new group");
+    assert_eq!(eras().len(), 4, "add a cached_era_list_tests! case for each new era");
 }
 
 #[test]
@@ -914,4 +1014,19 @@ fn is_tool_knows_every_method_and_the_view() {
     assert!(METHODS.iter().all(|(m, ..)| is_tool(m)));
     assert!(is_tool(VIEW_TOOL));
     assert!(!is_tool("no_such_tool"));
+}
+
+#[test]
+fn a_withheld_input_file_is_not_called_an_image() {
+    let fake = Fake::default();
+    let err = run_plain(&fake, "recording_attach", &json!({"recording": "r", "path": "/tmp/trace.pb"})).expect_err("refused");
+    assert!(
+        err.contains("`path` isn't available through MCP") && err.contains("read a file from the host") && err.contains("`record_id`"),
+        "{err}"
+    );
+    assert!(!err.contains("image"), "{err}");
+    assert!(fake.called("recording_attach").is_empty(), "never reaches the API");
+    // A neighbor: an output path still says the image comes back in the result.
+    let err = run_plain(&fake, "screenshot", &json!({"device": "d", "path": "/tmp/x.png"})).expect_err("refused");
+    assert!(err.contains("returns the image in its result"), "{err}");
 }

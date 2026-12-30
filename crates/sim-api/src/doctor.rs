@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sim_core::doctor::{self as core, Facts};
 use sim_core::support::{self, Host, HostOs, Kvm, Version};
+use sim_core::volume::{Use, Volume};
 
 use crate::bounded;
 
@@ -44,25 +45,15 @@ fn installed_xcode() -> Option<String> {
 }
 
 /// The selected Xcode: its version and build, read from `Contents/version.plist`.
-fn xcode(dir: &str) -> Option<(Version, Option<String>)> {
+pub(crate) fn xcode(dir: &str) -> Option<(Version, Option<String>)> {
     let app = support::xcode_app(dir)?;
     support::xcode_version(&std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?)
 }
 
-/// The CoreSimulator version the Xcode at `dir` needs: its framework's version plist, found at
-/// the first of the layouts Xcodes have used.
+/// The CoreSimulator version the Xcode at `dir` installs, from its `XcodeSystemResources.pkg`
+/// (#3169: no Xcode since at least 26 ships the framework inside the app).
 fn xcode_core_simulator(dir: &str) -> Option<String> {
-    core_simulator_in(Path::new(support::xcode_app(dir)?))
-}
-
-/// The version of the first CoreSimulator framework under `app` that has a readable plist.
-fn core_simulator_in(app: &Path) -> Option<String> {
-    core::XCODE_CORE_SIMULATOR_DIRS.iter().flat_map(|d| core::FRAMEWORK_VERSION_PLISTS.iter().map(move |p| app.join(d).join(p))).find_map(
-        |path| {
-            let v = sim_apple_tooling::xcode::bundle_version(&std::fs::read_to_string(path).ok()?)?;
-            Some(v)
-        },
-    )
+    sim_apple_tooling::xcode_pkg::core_simulator(Path::new(support::xcode_app(dir)?)).ok()
 }
 
 /// Whether `emu` carries the hypervisor entitlement (`codesign -d --entitlements`); `None` when
@@ -92,13 +83,9 @@ fn kvm() -> Option<Kvm> {
     Some(Kvm { present: node.exists(), accessible })
 }
 
-/// Windows: the Hypervisor Platform's library is installed with the optional feature.
-fn whpx() -> Option<bool> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    Some(root.join("System32").join("WinHvPlatform.dll").is_file())
+/// Windows: the Hypervisor Platform's state from `emu-whpx`'s probe (#3671); `None` off Windows.
+pub(crate) fn whpx_report() -> Option<sim_core::whpx::Report> {
+    crate::tooling::whpx_report()
 }
 
 /// The first line `adb version` prints, as its version (`1.0.41`).
@@ -153,7 +140,8 @@ fn renderer_with(sdk: &Path, over: Option<&Path>) -> core::Renderer {
     let named = over.map(|d| (d.to_path_buf(), renderer::OVERRIDE_ENV));
     match renderer::choose_named(sdk, named) {
         Ok(Some(c)) => core::Renderer {
-            source: Some(format!("{} ({})", c.lib64.display(), c.reason)),
+            // With what was passed over: Google's runs where simee's own is the default and isn't installed.
+            source: Some(format!("{} ({})", c.lib64.display(), [vec![c.reason], c.skipped].concat().join("; "))),
             problem: None,
             bad_override: false,
             sdk_over_simee: (c.source == Source::SdkPackage)
@@ -173,13 +161,6 @@ fn busy(port: u16) -> bool {
     TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).is_err()
 }
 
-/// Whether `xcodebuild` (of the Xcode at `dir`) passes `args`; `None` when it can't be run.
-fn xcodebuild_passes(dir: &str, args: &[&str]) -> Option<bool> {
-    let mut cmd = Command::new(Path::new(dir).join("usr/bin/xcodebuild"));
-    cmd.env("DEVELOPER_DIR", dir).args(args);
-    bounded::passes(cmd, bounded::PROBE)
-}
-
 fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>) {
     let choice = emu_avd::SdkChoice::from_env();
     let env = emu_avd::Env::from_env();
@@ -193,28 +174,41 @@ fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>)
         .map(|p| sim_core::emu_help::sign_hint(sim_core::state_dir::state_dir().as_deref(), p));
     let facts = core::Android {
         sdk_root: root.as_ref().map(|p| p.display().to_string()),
-        sdk_source: match choice.source {
-            emu_avd::SdkSource::AndroidHome => "ANDROID_HOME",
-            emu_avd::SdkSource::AndroidSdkRoot => "ANDROID_SDK_ROOT",
-            emu_avd::SdkSource::Given => "an explicit root",
-            emu_avd::SdkSource::Default | emu_avd::SdkSource::None => "the standard location",
-        }
-        .to_owned(),
+        sdk_source: choice.source.label().to_owned(),
         sdk_warnings: choice.warnings,
         avd_home: env.avd_home.display().to_string(),
         avd_home_exists: env.avd_home.is_dir(),
+        avds_left: avds_left(&env.avd_home, &emu_avd::Env::usual_avd_home()),
         adb: adb.as_deref().map(adb_tool),
         adb_server: Some(TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], 5037)), Duration::from_millis(250)).is_ok()),
         renderer: root.as_deref().map(renderer).unwrap_or_default(),
         images: root.as_deref().map(images).unwrap_or_default(),
         emu: launches.as_ref().map(|l| core::Emu { chosen: chosen.display().to_string(), launches: l.display().to_string() }),
         sign_hint,
+        jdk: (root.is_some() && sim_android::jdk::needed()).then(jdk),
     };
     (facts, launches)
 }
 
-/// Everything `doctor` returns.
-pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, String> {
+/// The JDK the on-device programs are built with, in a checkout whose sources changed since simee's own dexes were built.
+fn jdk() -> core::JdkReport {
+    let places = sim_android::jdk::Places::from_env();
+    let survey = places.survey();
+    core::JdkReport {
+        other_on_path: survey.used.as_ref().and_then(|j| places.other_on_path(j)),
+        used: survey.used.as_ref().map(sim_android::jdk::Jdk::describe),
+        rejected: survey.rejected.into_iter().map(|r| (r.from.to_owned(), r.problem)).collect(),
+    }
+}
+
+/// The feature matrix's rows, of one platform when `scope` names it.
+fn features(host: &support::Host, scope: Option<sim_core::platform::Platform>) -> Vec<support::Status> {
+    support::evaluate(host).into_iter().filter(|f| scope.is_none_or(|s| s.as_str() == f.platform)).collect()
+}
+
+/// Everything `doctor` returns. `platform` judges the host for that platform's devices alone (#6024).
+pub(crate) fn call(_: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
+    let scope = crate::params::opt_platform(p)?;
     let m = sim_host::machine();
     let (dev, reason, tried) = developer_dir();
     let xc = dev.as_ref().and_then(|(d, _)| xcode(d));
@@ -222,10 +216,13 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
     let emu_probe = sim_android::emu_launch_preview();
     let emu_entitled = emu_probe.as_deref().and_then(entitled);
     let (android, emu) = android_facts(emu_entitled);
+    let whpx = whpx_report();
     let host = Host {
         os: Some(os),
         kvm: kvm(),
-        whpx: whpx(),
+        own_cpu: cfg!(all(target_os = "linux", target_arch = "x86_64")),
+        whpx: whpx.as_ref().map(|r| r.state == sim_core::whpx::State::Enabled),
+        whpx_state: whpx,
         chip: m.chip,
         macos: m.macos,
         xcode: xc.as_ref().map(|x| x.0),
@@ -236,12 +233,17 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         // An emu codesign couldn't read counts as unsigned: it can't be shown to be entitled.
         emu_entitled: emu.as_ref().map(|_| emu_entitled.unwrap_or(false)),
     };
+    // Each installed Xcode asked once, all at the same time; none for Android's devices alone.
+    let first_runs = (scope != Some(sim_core::platform::Platform::Android))
+        .then(|| crate::tooling::apple::first_runs(dev.as_ref().map(|(d, _)| d.as_str())));
+    let first_run = |dir: &str| first_runs.iter().flatten().find(|x| x.dir == dir);
     let apple = match (&dev, os) {
         (Some((dir, _)), HostOs::MacOs) if xc.is_some() => Some(core::Apple {
-            license_accepted: xcodebuild_passes(dir, &["-license", "check"]),
-            first_launch_done: xcodebuild_passes(dir, &["-checkFirstLaunchStatus"]),
+            license_accepted: first_run(dir).and_then(|x| x.license_accepted),
+            first_launch_done: first_run(dir).and_then(|x| x.first_launch_done),
             core_simulator: sim_apple_tooling::xcode_host::api_host().core_simulator,
             xcode_core_simulator: xcode_core_simulator(dir),
+            prebuilt_helpers: sim_apple_tooling::prebuilt::count(),
         }),
         _ => None,
     };
@@ -259,10 +261,31 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         arch: std::env::consts::ARCH.to_owned(),
         android,
         apple,
+        audio: sim_camera::tcc::screen_capture_access()
+            .map(|screen_access| core::AudioPermission { screen_access, app: crate::audio_permission::app() }),
         disk,
         ports: [5554, 5555].into_iter().map(|port| core::Port { port, busy: busy(port) }).collect(),
     };
-    let findings = core::findings(&facts);
+    let directories = directories();
+    // What `findings` says of a directory that isn't there is wrong when its whole drive is away.
+    let away: Vec<_> =
+        directories.iter().filter_map(|r| Some((r.name, sim_core::mounts::missing(Path::new(r.path.as_deref()?))?))).collect();
+    let mut findings = core::findings(&facts);
+    findings.retain(|f| !away.iter().any(|(_, m)| f.finding.contains(&m.dir.display().to_string())));
+    findings
+        .extend(away.iter().filter(|(name, _)| core::directory_counts(name, scope)).map(|(name, m)| sim_core::mounts::finding(name, m)));
+    let mut volumes = volumes();
+    for (_, v) in volumes.iter_mut().filter(|(uses, v)| uses.contains(&Use::Avd) && v.clones == Some(false)) {
+        v.largest_device = emu_avd::volume::largest_device(&emu_avd::Env::from_env().avd_home);
+    }
+    findings.extend(
+        volumes
+            .iter()
+            .flat_map(|(uses, v)| uses.iter().filter(|u| core::use_counts(**u, scope)).flat_map(|u| sim_core::volume::findings(*u, v))),
+    );
+    if let Some(scope) = scope {
+        findings = core::scoped(findings, scope);
+    }
     let health = sim_host::global().report(sim_host::Thresholds::default());
     let health = serde_json::to_value(health).ok();
     Ok(json!({
@@ -277,11 +300,14 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             "selected_by": dev.as_ref().map(|d| d.1),
             "reason": reason,
             "tried": tried,
+            "installed": first_runs.map(|r| r.iter().map(crate::tooling::apple::FirstRun::json).collect::<Vec<_>>()),
         },
         "hypervisor": {
             "hv_support": m.hv_support,
             "kvm": host.kvm.map(|k| json!({"present": k.present, "accessible": k.accessible})),
             "whpx": host.whpx,
+            "whpx_state": host.whpx_state.as_ref().map(|r| r.state),
+            "whpx_reason": host.whpx_state.as_ref().map(|r| &r.reason),
             "emu": emu.as_ref().map(|p| p.display().to_string()),
             "emu_entitled": emu_entitled,
         },
@@ -291,34 +317,92 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             "verdict": h["verdict"]["verdict"],
             "reason": h["verdict"]["reason"],
         })),
-        "features": support::evaluate(&host),
+        "encoder": core::encoder_report(os, sim_encode::available()),
+        "features": features(&host, scope),
         "floors": support::FLOORS,
+        "directories": directories,
+        "volumes": volumes.iter().map(|(uses, v)| {
+            let mut row = serde_json::to_value(v).unwrap_or_default();
+            row["uses"] = json!(uses);
+            row
+        }).collect::<Vec<_>>(),
         "findings": findings,
-        "summary": core::counts(&findings),
+        "summary": core::summary(&findings, scope),
     }))
+}
+
+/// Every directory of this process and what set it: simee's own, then where devices, the SDK and,
+/// on a Mac, simulators and Xcodes are (#5612). `identity` has them as they were at its start.
+pub(crate) fn directories() -> Vec<sim_core::dirs::Row> {
+    use sim_core::dirs::{Row, SDK_ENV, XCODE_ENV};
+    let mut rows = sim_core::dirs::report();
+    let path = |p: &Path| Some(p.display().to_string());
+    let avd = emu_avd::Env::from_env().avd_home;
+    rows.push(Row { name: "avd", path: path(&avd), set_by: emu_avd::Env::avd_home_set_by().unwrap_or("default") });
+    let sdk = emu_avd::SdkChoice::from_env();
+    let set_by = match sdk.source {
+        emu_avd::SdkSource::Default | emu_avd::SdkSource::None => "default",
+        emu_avd::SdkSource::Simee => SDK_ENV,
+        other => other.label(),
+    };
+    rows.push(Row { name: "android_sdk", path: sdk.root.as_deref().and_then(path), set_by });
+    if cfg!(target_os = "macos") {
+        let env = std::env::var_os(sim_core::device::DEVICE_SET_ENV).is_some_and(|v| !v.is_empty());
+        let set = crate::default_device_set().ok().flatten();
+        // The desktop's own option is `SIMEE_SET` (`use_device_set`).
+        let set_by = if set.is_none() {
+            "default"
+        } else if env {
+            sim_core::device::DEVICE_SET_ENV
+        } else {
+            "SIMEE_SET"
+        };
+        rows.push(Row { name: "ios_device_set", path: set, set_by });
+        let set_by = if sim_core::dirs::xcode_dir().is_some() { XCODE_ENV } else { "default" };
+        rows.push(Row { name: "xcode", path: Some(sim_apple_tooling::apple_setup::xcode_dir()), set_by });
+    }
+    rows
+}
+
+/// The file systems simee's directories are on, each tried once, and what each is used for.
+fn volumes() -> Vec<(Vec<Use>, Volume)> {
+    let dirs = [
+        (Use::Avd, Some(emu_avd::Env::from_env().avd_home)),
+        (Use::Sdk, emu_avd::SdkChoice::from_env().root),
+        (Use::State, sim_core::state_dir::state_dir()),
+        (Use::Cache, sim_core::dirs::cache_dir()),
+    ];
+    volumes_of(dirs.into_iter().filter_map(|(u, d)| Some((u, d?))).filter(|(_, d)| sim_core::mounts::missing(d).is_none()))
+}
+
+fn volumes_of(dirs: impl Iterator<Item = (Use, std::path::PathBuf)>) -> Vec<(Vec<Use>, Volume)> {
+    let mut out: Vec<(Option<u64>, Vec<Use>, Volume)> = Vec::new();
+    for (u, dir) in dirs {
+        // One that isn't there yet will be on its parent's.
+        let on = dir.ancestors().find_map(|p| std::fs::metadata(p).ok()).map(|m| sim_core::hostfs::MetadataExt::dev(&m));
+        match out.iter_mut().find(|(d, _, v)| d.is_some() && *d == on && v.problem.is_none()) {
+            Some((_, uses, _)) => uses.push(u),
+            None => out.push((on, vec![u], emu_avd::volume::measure(&dir))),
+        }
+    }
+    out.into_iter().map(|(_, uses, v)| (uses, v)).collect()
+}
+
+/// The directory AVDs are usually in and how many it has, when that isn't `home`, where simee
+/// looks: changing the option moves none, so they seem gone.
+fn avds_left(home: &Path, usual: &Path) -> Option<(String, usize)> {
+    if home == usual {
+        return None;
+    }
+    let ini = |e: &std::fs::DirEntry| e.path().extension().is_some_and(|x| x == "ini") && e.path().with_extension("avd").is_dir();
+    let n = std::fs::read_dir(usual).into_iter().flatten().flatten().filter(ini).count();
+    (n > 0).then(|| (usual.display().to_string(), n))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn xcodes_core_simulator_is_read_from_the_first_layout_that_has_one() {
-        let app = std::env::temp_dir().join(format!("simee-doctor-xcode-{}", std::process::id()));
-        let plist =
-            |v: &str| format!("<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>{v}</string></dict></plist>");
-        let put = |dir: &str, file: &str, v: &str| {
-            let p = app.join(dir).join(file);
-            std::fs::create_dir_all(p.parent().expect("a parent")).expect("mkdir");
-            std::fs::write(p, plist(v)).expect("write");
-        };
-        assert_eq!(core_simulator_in(&app), None, "no framework, no version");
-        put("Contents/SharedFrameworks/CoreSimulator.framework", "Versions/A/Resources/Info.plist", "1100.2");
-        assert_eq!(core_simulator_in(&app).as_deref(), Some("1100.2"));
-        put("Contents/Developer/Library/PrivateFrameworks/CoreSimulator.framework", "Versions/A/Resources/Info.plist", "1200.10");
-        assert_eq!(core_simulator_in(&app).as_deref(), Some("1200.10"), "the first layout wins");
-        let _ = std::fs::remove_dir_all(&app);
-    }
+    use sim_core::platform::Platform;
 
     #[test]
     fn the_entitlement_must_be_true() {
@@ -327,6 +411,27 @@ mod tests {
         assert!(!has_hypervisor_entitlement(&yes.replace("<true/>", "<false/>")));
         assert!(!has_hypervisor_entitlement("<plist><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>"));
         assert!(!has_hypervisor_entitlement(""));
+    }
+
+    #[test]
+    fn directories_on_one_file_system_are_tried_once() {
+        let dir = sim_core::scratch::Scratch::new("simee-doctor-volumes");
+        let dirs = [(Use::Avd, dir.join("a")), (Use::State, dir.join("b"))];
+        let v = volumes_of(dirs.into_iter());
+        assert!(v.len() == 1 || cfg!(windows), "{v:?}");
+        assert_eq!((v[0].0[0], &v[0].1.problem), (Use::Avd, &None));
+        assert_eq!(std::fs::read_dir(&*dir).expect("dir").count(), 0, "nothing is left");
+    }
+
+    #[test]
+    fn avds_in_the_usual_place_are_counted_when_simee_looks_elsewhere() {
+        let dir = sim_core::scratch::Scratch::new("simee-doctor-avds");
+        std::fs::create_dir_all(dir.join("a.avd")).expect("mkdir");
+        std::fs::write(dir.join("a.ini"), b"").expect("ini");
+        std::fs::write(dir.join("stray.ini"), b"").expect("ini");
+        assert_eq!(avds_left(&dir.join("other"), &dir), Some((dir.display().to_string(), 1)));
+        assert_eq!(avds_left(&dir, &dir), None);
+        assert_eq!(avds_left(&dir, &dir.join("none")), None);
     }
 
     #[test]
@@ -339,6 +444,52 @@ mod tests {
         let found = images(&dir);
         assert_eq!(found, [core::Image { id: "system-images;android-36;google_apis;arm64-v8a".into(), abi: "arm64-v8a".into() }]);
         assert!(images(&dir.join("none")).is_empty());
+    }
+
+    /// Every API call `doctor` can print as a fix runs as printed (#5485): on each host with nothing
+    /// set up, with only another ABI's image, and with an adb that doesn't answer.
+    #[test]
+    fn every_method_fix_passes_the_methods_own_type_check() {
+        let mut calls = Vec::new();
+        for (os, arch) in [(HostOs::MacOs, "aarch64"), (HostOs::Linux, "x86_64"), (HostOs::Linux, "aarch64"), (HostOs::Windows, "x86_64")] {
+            let other_abi = core::Android {
+                adb: Some(core::Tool { path: "adb".into(), version: None }),
+                images: vec![core::Image { id: "system-images;android-36;google_apis;riscv64".into(), abi: "riscv64".into() }],
+                ..core::Android::default()
+            };
+            for android in [core::Android::default(), other_abi] {
+                let facts = Facts {
+                    host: Host { os: Some(os), ..Host::default() },
+                    arch: arch.into(),
+                    android,
+                    disk: vec![core::Disk { what: "AVDs", path: "/avd".into(), free_bytes: Some(1) }],
+                    ..Facts::default()
+                };
+                calls.extend(core::findings(&facts).into_iter().filter_map(|f| match f.fix {
+                    Some(core::Fix::Method { method, params }) => Some((method, params)),
+                    _ => None,
+                }));
+            }
+        }
+        assert!(calls.iter().any(|(_, p)| p["api"] == json!(36) && p["abi"].is_null()), "the fix for no image");
+        assert!(calls.iter().any(|(_, p)| p["api"] == json!(36) && p["abi"] == json!("x86_64")), "the fix for another ABI's image");
+        for (method, params) in calls {
+            assert!(crate::METHODS.iter().any(|(m, ..)| *m == method), "{method}");
+            assert_eq!(crate::schema::check_params(method, &params), Ok(()), "{method} {params}");
+        }
+    }
+
+    /// On a made-up host: nothing of this one is asked.
+    #[test]
+    fn a_platform_scopes_the_features() {
+        let host = support::Host::default();
+        for scope in [Platform::Ios, Platform::Android] {
+            let rows = features(&host, Some(scope));
+            assert!(!rows.is_empty() && rows.iter().all(|f| f.platform == scope.as_str()), "{scope:?}");
+        }
+        assert_eq!(features(&host, None).len(), support::FLOORS.len());
+        // Refused before anything is read.
+        assert!(call(&mut crate::methods::Session::default(), &json!({"platform": "windows"})).is_err());
     }
 
     /// The method on this host: the report holds every part, and each warning or failure a fix.
@@ -368,6 +519,7 @@ mod tests {
                 + r["summary"]["fail"].as_u64().unwrap_or(0),
             findings.len() as u64
         );
+        assert_eq!(r["encoder"]["h264"], sim_encode::available(), "{r:#}");
         if cfg!(target_os = "linux") {
             assert!(r["hypervisor"]["kvm"].is_object(), "{r:#}");
             assert!(findings.iter().all(|f| !f["finding"].as_str().unwrap_or("").contains("needs macOS") || f["id"] != "android"), "{r:#}");
@@ -406,7 +558,10 @@ mod tests {
         assert!(Path::new(&simee_lib).ends_with("simee/renderer/36.1.1/lib64"), "{simee_lib}");
         assert!(both.source.is_some() && both.problem.is_none());
         let sdk_only = renderer(&sdk("simee-doctor-sdk", true, false));
-        assert!(sdk_only.source.is_some() && sdk_only.sdk_over_simee.is_none());
+        assert!(sdk_only.sdk_over_simee.is_none());
+        let own_missing = emu_sdk::fork::preference() == emu_sdk::fork::Preference::Fork;
+        let said = sdk_only.source.expect("the SDK's");
+        assert_eq!(said.contains("emu -provision-renderer"), own_missing, "{said}");
         let simee_only = renderer(&sdk("simee-doctor-simee", false, true));
         assert!(simee_only.source.as_deref().is_some_and(|s| s.contains("simee")) && simee_only.sdk_over_simee.is_none());
         assert!(renderer(&sdk("simee-doctor-none", false, false)).problem.is_some());

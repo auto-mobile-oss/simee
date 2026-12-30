@@ -1,0 +1,6 @@
+{
+  "provenance": "synthetic",
+  "summary": "Fake identity provider session corpus",
+  "source": "simee #4094",
+  "reason": "authored sign-in, outcome and relaunch cases shared by Kotlin and Swift",
+}

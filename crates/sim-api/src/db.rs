@@ -1,7 +1,7 @@
 //! An app's SQLite databases on both platforms (#185): `db_list` finds them (Room, Core Data
 //! stores, GRDB, raw SQLite), `db_tables` lists a database's tables and views with their columns,
 //! `db_query` reads (read-only, with a row limit) and `db_exec` writes. Every one runs the
-//! platform's own `sqlite3 -json`: the host's on iOS, against the app's containers in the device's
+//! platform's own `sqlite3`: the host's on iOS, against the app's containers in the device's
 //! data directory; the guest's on Android, as the app's own uid through `run-as` (a debuggable
 //! build), as the prefs and file methods reach an app's data.
 //!
@@ -17,6 +17,12 @@
 //!   and its `-wal` are copied together ([`SNAPSHOT`]) and the copy is kept only once the main file
 //!   and the WAL's header were the same before and after (a checkpoint or a WAL restart in between
 //!   starts it over); the `-shm` is never copied, SQLite rebuilds it from the WAL.
+//! - **Blobs** come back as `{"base64": …}` (as `params` take them): `sqlite3`'s `-json` prints a blob as
+//!   a string, indistinguishable from text and lossy, so the output is `-quote -header`'s SQL literals
+//!   ([`parse_sets`]).
+//! - **Core Data** (iOS, #2518): `db_query {core_data: true}` puts the store's entities in reach of the SQL by
+//!   their own names, and `db_tables` names the entity of each table and the attribute of each column.
+//!   Both come from the model the store keeps in itself ([`sim_core::core_data`]).
 //! - **Limits**: `limit` rows (default [`DEFAULT_LIMIT`], at most [`MAX_LIMIT`]); `sqlite3`'s
 //!   output goes through `head`, so a large table stops the shell once the limit is passed rather
 //!   than printing all of it, and the result says `truncated`.
@@ -34,7 +40,7 @@
 //!   ([`stamp_script`]: a few `stat`s, no `sqlite3`) and answers `{unchanged: true, token}` when the
 //!   token is the same, so a poller (the MCP server's `db` resource subscriptions) costs one shell
 //!   run per poll until the app commits. No state is kept between calls.
-//! - `sqlite3 -json` needs SQLite 3.33, `-safe` 3.37: macOS's has both; on Android the system
+//! - `-safe` needs SQLite 3.37: macOS's has both; on Android the system
 //!   image's has them from API 34. An older one is named in the error.
 
 use std::io::Read;
@@ -43,6 +49,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_core::core_data;
 use sim_core::db_stamp::{self, DbStamp};
 use sim_core::platform::Platform;
 
@@ -65,6 +72,9 @@ pub const DEFAULT_LIMIT: usize = 500;
 pub const MAX_LIMIT: usize = 10_000;
 /// The most bytes of output one `sqlite3` run may print before it is stopped.
 const OUTPUT_CAP: usize = 16 << 20;
+/// How many bytes of a read's output are kept (`head -c`): `-quote` prints a text's newlines as
+/// they are, so lines aren't rows, and the rows are counted by the parser. Under [`OUTPUT_CAP`].
+const READ_BYTES: usize = 8 << 20;
 /// How long one `sqlite3` run may take.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a statement waits for another connection's lock (`.timeout`, ms).
@@ -155,25 +165,59 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
             let info = crate::ios::call(&mut s.ios, "info", &ask)?;
             let data = info["data_path"].as_str().ok_or("the simulator service didn't say where this device's data is")?;
-            if opt_bool(p, "root")?.unwrap_or(false) {
-                return Err("`root` is Android's: an iOS simulator's files are the host user's".into());
-            }
-            answer(&mut IosHost::new(PathBuf::from(data)), method, p)
+            ios_root(p)?;
+            // `db_exec` says whether the app was running when it wrote (#4202); no other call asks.
+            let running = if method == "db_exec" {
+                let mut ask = ask;
+                ask["bundle_id"] = p["bundle_id"].clone();
+                crate::ios::call(&mut s.ios, "app_state", &ask).ok().and_then(|state| state["running"].as_bool())
+            } else {
+                None
+            };
+            answer(&mut IosHost::new(PathBuf::from(data)).with_running(running), method, p)
         }
         Platform::Android => {
-            let mut p = crate::params::package_alias(p)?.into_owned();
-            let root = root_param(method, &p)?;
-            if root {
-                // A copy made as root and read from there: sqlite3 never opens the app's own files, so it
-                // leaves no root-owned `-shm` or journal beside them for the app to trip over.
-                p["snapshot"] = true.into();
-            }
+            let (root, p) = android_params(method, p)?;
             let android = s.android.backend();
             let d = android.device(&udid)?;
             let adb = d.adb(android)?;
             answer(&mut AndroidGuest { adb, root, tmp: None }, method, &p).map_err(|e| crate::params::bundle_id_hint(e, &p))
         }
     }
+}
+
+/// What an iOS call is refused for by its parameters alone, before the device is asked
+/// (`refuse_early::IOS`): `root`, then [`request`].
+pub(crate) fn ios_early(method: &str, p: &Value) -> Result<(), String> {
+    ios_root(p)?;
+    request(Platform::Ios, method, p).map(drop)
+}
+
+/// `root` is Android's.
+fn ios_root(p: &Value) -> Result<(), String> {
+    if opt_bool(p, "root")?.unwrap_or(false) {
+        return Err("`root` is Android's: an iOS simulator's files are the host user's".into());
+    }
+    Ok(())
+}
+
+/// What an Android call is refused for by its parameters alone ([`crate::android::EARLY`]).
+pub(crate) fn android_early(method: &str, p: &Value) -> Result<(), String> {
+    let (_, p) = android_params(method, p)?;
+    request(Platform::Android, method, &p).map(drop)
+}
+
+/// An Android call's `root`, and its parameters as the call reads them (the app named by either
+/// of its names).
+fn android_params(method: &str, p: &Value) -> Result<(bool, Value), String> {
+    let mut p = crate::params::package_alias(p)?.into_owned();
+    let root = root_param(method, &p)?;
+    if root {
+        // A copy made as root and read from there: sqlite3 never opens the app's own files, so it
+        // leaves no root-owned `-shm` or journal beside them for the app to trip over.
+        p["snapshot"] = true.into();
+    }
+    Ok((root, p))
 }
 
 /// Where a root read keeps its copy, before the random tag.
@@ -189,56 +233,265 @@ fn root_param(method: &str, p: &Value) -> Result<bool, String> {
     Ok(root)
 }
 
-/// Answers `method` on `target`. Every parameter is read before anything runs.
-pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result<Value, String> {
+/// What a `db_*` call reads from its parameters.
+pub(crate) struct Request<'a> {
+    app: &'a str,
+    /// The database: every method but `db_list` names one.
+    path: &'a str,
+    sql: &'a str,
+    params: Vec<(String, String)>,
+    limit: usize,
+    if_changed: Option<&'a str>,
+    snapshot: bool,
+    stop: bool,
+    core_data: bool,
+}
+
+/// `method`'s parameters on `platform`, read before anything runs: the app, then what each method
+/// takes, in the order the call refuses them. [`ios_early`] and [`android_early`] read it before
+/// a parked device is unparked.
+pub(crate) fn request<'a>(platform: Platform, method: &str, p: &'a Value) -> Result<Request<'a>, String> {
     let app = need_str(p, "bundle_id")?;
+    let mut req = Request {
+        app,
+        path: "",
+        sql: "",
+        params: Vec::new(),
+        limit: DEFAULT_LIMIT,
+        if_changed: None,
+        snapshot: false,
+        stop: false,
+        core_data: false,
+    };
     match method {
-        "db_list" => Ok(Value::Array(target.list(app)?.iter().map(DbFile::to_json).collect())),
+        "db_list" => {}
         "db_tables" => {
-            let at = target.locate(app, need_str(p, "path")?)?;
-            let snapshot = snapshot_param(target, p)?;
-            let plan = Plan { sql: vec![TABLES_SQL.into()], params: Vec::new(), write: false, head: None, snapshot };
-            let (sets, _) = run_plan(target, app, &at, &plan)?;
-            Ok(Value::Array(tables(sets.into_iter().next().unwrap_or_default())))
+            req.path = need_str(p, "path")?;
+            req.snapshot = opt_bool(p, "snapshot")?.unwrap_or(false);
         }
         "db_query" => {
-            let sql = checked_sql(need_str(p, "sql")?)?;
-            let params = bound(p.get("params"))?;
-            let limit = limit(p)?;
-            let if_changed = if_changed(p)?;
-            let at = target.locate(app, need_str(p, "path")?)?;
-            let snapshot = snapshot_param(target, p)?;
+            req.sql = checked_sql(need_str(p, "sql")?)?;
+            req.params = bound(p.get("params"))?;
+            req.limit = limit(p)?;
+            req.if_changed = if_changed(p)?;
+            req.core_data = opt_bool(p, "core_data")?.unwrap_or(false);
+            if req.core_data && platform == Platform::Android {
+                return Err("`core_data` is iOS's: Android has no Core Data stores".into());
+            }
+            req.path = need_str(p, "path")?;
+            req.snapshot = opt_bool(p, "snapshot")?.unwrap_or(false);
+        }
+        "db_exec" => {
+            req.sql = checked_sql(need_str(p, "sql")?)?;
+            req.params = bound(p.get("params"))?;
+            req.limit = limit(p)?;
+            if opt_bool(p, "snapshot")?.unwrap_or(false) {
+                return Err("`snapshot` is for reads: db_exec writes the live database".into());
+            }
+            req.stop = opt_bool(p, "stop_app")?.unwrap_or(false);
+            if req.stop && platform == Platform::Ios {
+                return Err("`stop_app` is Android's: on iOS, `terminate` the app first".into());
+            }
+            req.path = need_str(p, "path")?;
+        }
+        other => return Err(format!("unknown method `{other}`")),
+    }
+    Ok(req)
+}
+
+/// Answers `method` on `target`. Every parameter is read before anything runs.
+pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result<Value, String> {
+    let Request { app, path, sql, params, limit, if_changed, snapshot, stop, core_data } = request(target.platform(), method, p)?;
+    match method {
+        "db_list" => {
+            let files = target.list(app)?;
+            Ok(Value::Array(
+                files
+                    .iter()
+                    .map(|file| {
+                        let mut row = file.to_json();
+                        let probe = probe(target, app, &file.path);
+                        row["readable"] = probe.readable.into();
+                        row["empty"] = probe.empty.into();
+                        row
+                    })
+                    .collect(),
+            ))
+        }
+        "db_tables" => {
+            let at = target.locate(app, path)?;
+            let snapshot = snapshot_dir(target, snapshot)?;
+            let plan = Plan { sql: vec![TABLES_SQL.into()], params: Vec::new(), write: false, head: None, snapshot };
+            let (sets, _, _) = run_plan(target, app, &at, &plan)?;
+            let mut tables = tables(sets.into_iter().next().unwrap_or_default());
+            // A store whose model can't be read still has its tables.
+            if let Ok(Some(store)) = core_data_store(target, app, &at, &plan, &tables) {
+                name_entities(&mut tables, &store);
+            }
+            Ok(Value::Array(tables))
+        }
+        "db_query" => {
+            let at = target.locate(app, path)?;
+            let snapshot = snapshot_dir(target, snapshot)?;
             if let Some(seen) = if_changed
                 && let Some(stamp) = read_stamp(target, app, &at)?
                 && stamp.same_as(seen)
             {
                 return Ok(json!({"unchanged": true, "token": stamp.token()}));
             }
-            let plan = Plan { sql: vec![sql.into()], params, write: false, head: Some(limit + 1), snapshot };
-            let (sets, stamp) = run_plan(target, app, &at, &plan)?;
+            let (sql, left_out) = if core_data { entity_sql(target, app, &at, &snapshot, sql)? } else { (sql.to_owned(), None) };
+            let plan = Plan { sql: vec![sql], params, write: false, head: Some(READ_BYTES), snapshot };
+            let (sets, stamp, cut) = run_plan(target, app, &at, &plan)?;
             let mut out = query_result(sets, limit);
+            if let Some(why) = left_out {
+                out["note"] = json!(out["note"].as_str().map_or_else(|| why.clone(), |note| format!("{note}; {why}")));
+            }
+            // The stream was cut at the byte bound: rows past it were never read.
+            out["truncated"] = json!(out["truncated"] == json!(true) || cut);
             out["token"] = stamp.map(|s| s.token()).into();
             Ok(out)
         }
-        "db_exec" => {
-            let sql = checked_sql(need_str(p, "sql")?)?;
-            let params = bound(p.get("params"))?;
-            let limit = limit(p)?;
-            if opt_bool(p, "snapshot")?.unwrap_or(false) {
-                return Err("`snapshot` is for reads: db_exec writes the live database".into());
-            }
-            let stop = opt_bool(p, "stop_app")?.unwrap_or(false);
-            if stop && target.platform() == Platform::Ios {
-                return Err("`stop_app` is Android's: on iOS, `terminate` the app first".into());
-            }
-            let at = target.locate(app, need_str(p, "path")?)?;
+        _ => {
+            let at = target.locate(app, path)?;
             let state = target.before_write(app, stop)?;
             let plan =
                 Plan { sql: vec![BEFORE_SQL.into(), sql.into(), CHANGES_SQL.into()], params, write: true, head: None, snapshot: None };
-            let (sets, _) = run_plan(target, app, &at, &plan)?;
+            let (sets, _, _) = run_plan(target, app, &at, &plan)?;
             Ok(exec_result(target.platform(), sets, limit, state))
         }
-        other => Err(format!("unknown method `{other}`")),
+    }
+}
+
+/// The entities of the Core Data store at `at`, whose `tables` were just read as `plan` reads; `None`
+/// when it isn't one.
+fn core_data_store(
+    target: &mut dyn Target,
+    app: &str,
+    at: &Located,
+    plan: &Plan,
+    tables: &[Value],
+) -> Result<Option<core_data::Store>, String> {
+    let has = |name: &str| tables.iter().any(|t| t["name"] == name);
+    if target.platform() != Platform::Ios || !has(core_data::MODEL_TABLE) || !has(core_data::ENTITY_TABLE) {
+        return Ok(None);
+    }
+    let sql = vec![
+        format!("SELECT Z_ENT AS id, Z_NAME AS name FROM {}", core_data::ENTITY_TABLE),
+        format!("SELECT Z_CONTENT AS model FROM {} LIMIT 1", core_data::MODEL_TABLE),
+    ];
+    let (sets, _, _) = run_plan(target, app, at, &Plan { sql, ..plan.clone() })?;
+    let [entities, model] = sets.as_slice() else { return Err("the store's model didn't read".into()) };
+    let ids: Vec<(i64, String)> =
+        entities.rows.iter().filter_map(|row| Some((row.first()?.as_i64()?, row.get(1)?.as_str()?.to_owned()))).collect();
+    let content = model.rows.first().and_then(|row| row.first()).and_then(|v| v["base64"].as_str()).ok_or("the store holds no model")?;
+    let content =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, content).map_err(|e| format!("the store's model: {e}"))?;
+    let tables: Vec<(String, Vec<String>)> = tables
+        .iter()
+        .filter_map(|t| {
+            let columns = t["columns"].as_array()?.iter().filter_map(|c| c["name"].as_str().map(str::to_owned)).collect();
+            Some((t["name"].as_str()?.to_owned(), columns))
+        })
+        .collect();
+    Ok(Some(core_data::Store::new(&core_data::Model::read(&content)?, &ids, &tables)))
+}
+
+/// `sql` over the entities it names (`db_query {core_data: true}`), and which of their attributes it
+/// can't have.
+fn entity_sql(
+    target: &mut dyn Target,
+    app: &str,
+    at: &Located,
+    snapshot: &Option<String>,
+    sql: &str,
+) -> Result<(String, Option<String>), String> {
+    let plan = Plan { sql: vec![TABLES_SQL.into()], params: Vec::new(), write: false, head: None, snapshot: snapshot.clone() };
+    let (sets, _, _) = run_plan(target, app, at, &plan)?;
+    let tables = tables(sets.into_iter().next().unwrap_or_default());
+    let store = core_data_store(target, app, at, &plan, &tables)?
+        .ok_or("`core_data`: this database isn't a Core Data store that keeps its model (it has no Z_MODELCACHE table)")?;
+    let (sql, named) = store.sql(sql);
+    let left_out: Vec<String> = named.iter().flat_map(|e| e.ambiguous.iter().map(|a| format!("{}.{a}", e.name))).collect();
+    let note = (!left_out.is_empty()).then(|| {
+        format!(
+            "not readable by name: {} (another entity of the same table has an attribute of that name, and the store doesn't say \
+             whose column is whose; query the numbered columns themselves)",
+            left_out.join(", ")
+        )
+    });
+    Ok((sql, note))
+}
+
+/// Adds to [`tables`]' entries what a Core Data store calls them: a table's `entities`, a column's
+/// `attribute` with its `attribute_type`, or the entity a `relationship` leads to.
+fn name_entities(tables: &mut [Value], store: &core_data::Store) {
+    for table in tables {
+        let of: Vec<&core_data::Entity> = store.entities.iter().filter(|e| table["name"] == e.table.as_str()).collect();
+        if of.is_empty() {
+            continue;
+        }
+        table["entities"] = of.iter().map(|e| e.name.as_str()).collect();
+        for column in table["columns"].as_array_mut().into_iter().flatten() {
+            let Some(known) = of.iter().flat_map(|e| &e.columns).find(|c| column["name"] == c.column.as_str()) else { continue };
+            column["attribute"] = json!(known.name);
+            match &known.kind {
+                core_data::Kind::ToOne(entity) => column["relationship"] = json!(entity),
+                kind => column["attribute_type"] = json!(kind.type_name()),
+            }
+        }
+    }
+}
+
+/// What opening one database read-only showed (`db_list`'s `readable` and `empty`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Probe {
+    /// The file opens read-only and `sqlite_master` reads; `None` when that couldn't be tried
+    /// (no `sqlite3` on the device, the run failed).
+    pub readable: Option<bool>,
+    /// No table has a row; `None` unless `readable`.
+    pub empty: Option<bool>,
+}
+
+/// The probe script's one line of stdout, after [`PROBE_MARK`].
+const PROBE_MARK: &str = "simee-probe:";
+
+/// What [`probe_script`] prints for a database that can't be read, has no rows, or has some.
+const PROBE_ANSWERS: [(&str, Probe); 3] = [
+    ("unreadable", Probe { readable: Some(false), empty: None }),
+    ("empty", Probe { readable: Some(true), empty: Some(true) }),
+    ("rows", Probe { readable: Some(true), empty: Some(false) }),
+];
+
+/// The script `db_list` runs per database: [`guard`], then two read-only `sqlite3` runs, one to
+/// build a `UNION ALL` of `SELECT 1 FROM <table>` over the tables (views and `sqlite_` tables
+/// aren't user tables) and one to ask it for a single row. No locks are held past the runs.
+pub fn probe_script(rel: &str) -> String {
+    let mut s = guard(rel);
+    s.push_str(&format!("command -v sqlite3 >/dev/null 2>&1 || {{ echo '{SIMEE}no sqlite3 on this system' >&2; exit 127; }}\n"));
+    s.push_str(&format!(
+        "q=$(sqlite3 -readonly -cmd '.timeout {BUSY_MS}' \"$f\" \"SELECT group_concat('SELECT 1 FROM ' || char(34) || replace(name, char(34), char(34) || char(34)) || char(34), ' UNION ALL ') FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'\" 2>/dev/null) || {{ echo {PROBE_MARK}unreadable; exit 0; }}\n\
+         [ -n \"$q\" ] || {{ echo {PROBE_MARK}empty; exit 0; }}\n\
+         r=$(sqlite3 -readonly -cmd '.timeout {BUSY_MS}' \"$f\" \"SELECT 1 FROM ($q) LIMIT 1\" 2>/dev/null) || {{ echo {PROBE_MARK}unreadable; exit 0; }}\n\
+         if [ -n \"$r\" ]; then echo {PROBE_MARK}rows; else echo {PROBE_MARK}empty; fi\n"
+    ));
+    s
+}
+
+/// What a [`probe_script`] run printed.
+pub fn parse_probe(ran: &Ran) -> Probe {
+    if ran.code != Some(0) {
+        return Probe::default();
+    }
+    let word = ran.stdout.lines().find_map(|l| l.trim().strip_prefix(PROBE_MARK));
+    PROBE_ANSWERS.iter().find(|(w, _)| Some(*w) == word).map(|(_, p)| *p).unwrap_or_default()
+}
+
+/// `path` probed on `target`; a database that can't be located or run reads as unknown.
+fn probe(target: &mut dyn Target, app: &str, path: &str) -> Probe {
+    let Ok(at) = target.locate(app, path) else { return Probe::default() };
+    match target.run(app, &at, &probe_script(&at.rel)) {
+        Ok(ran) => parse_probe(&ran),
+        Err(_) => Probe::default(),
     }
 }
 
@@ -252,8 +505,8 @@ fn if_changed(p: &Value) -> Result<Option<&str>, String> {
 }
 
 /// `snapshot: true`'s directory for the copy, or `None` for a live read.
-fn snapshot_param(target: &mut dyn Target, p: &Value) -> Result<Option<String>, String> {
-    if opt_bool(p, "snapshot")?.unwrap_or(false) { target.snapshot_dir().map(Some) } else { Ok(None) }
+fn snapshot_dir(target: &mut dyn Target, snapshot: bool) -> Result<Option<String>, String> {
+    if snapshot { target.snapshot_dir().map(Some) } else { Ok(None) }
 }
 
 fn limit(p: &Value) -> Result<usize, String> {
@@ -373,7 +626,7 @@ pub struct Plan {
     pub params: Vec<(String, String)>,
     /// Open the database for writing; otherwise `-readonly` (live) and `PRAGMA query_only`.
     pub write: bool,
-    /// Keep this many lines of output (`head -n`), stopping `sqlite3` past them.
+    /// Keep this many bytes of output (`head -c`), stopping `sqlite3` past them; the rows are counted by the parser.
     pub head: Option<usize>,
     /// Read a consistent copy made in this directory ([`SNAPSHOT`]) instead of the live files.
     pub snapshot: Option<String>,
@@ -381,7 +634,7 @@ pub struct Plan {
 
 /// `sqlite3`'s arguments for `plan` on the database `file`.
 pub fn sqlite_args(plan: &Plan, file: &str) -> Vec<String> {
-    let mut args: Vec<String> = ["-safe", "-bail", "-json"].map(String::from).to_vec();
+    let mut args: Vec<String> = ["-safe", "-bail", "-quote", "-header"].map(String::from).to_vec();
     if !plan.write && plan.snapshot.is_none() {
         args.push("-readonly".into());
     }
@@ -397,7 +650,9 @@ pub fn sqlite_args(plan: &Plan, file: &str) -> Vec<String> {
     if !plan.write {
         args.push("PRAGMA query_only=1".into());
     }
-    args.extend(plan.sql.iter().cloned());
+    for sql in &plan.sql {
+        args.extend([sql.clone(), SET_END_SQL.into()]);
+    }
     args
 }
 
@@ -470,7 +725,7 @@ pub fn script(plan: &Plan, rel: &str) -> String {
     let args: Vec<String> = sqlite_args(plan, "\u{0}").into_iter().map(|a| if a == "\u{0}" { "\"$f\"".into() } else { q(&a) }).collect();
     let run = format!("{{ sqlite3 {}; echo \"{EXIT_MARK}$?\" >&2; }}", args.join(" "));
     match plan.head {
-        Some(n) => s.push_str(&format!("{run} | head -n {n}\n")),
+        Some(n) => s.push_str(&format!("{run} | head -c {n}\n")),
         None => s.push_str(&format!("{run}\n")),
     }
     s
@@ -485,10 +740,10 @@ fn take_stamp(mut ran: Ran) -> (Ran, Option<DbStamp>) {
 }
 
 /// Runs `plan` and reads its result sets, and for a read the database's stamp before it.
-fn run_plan(target: &mut dyn Target, app: &str, at: &Located, plan: &Plan) -> Result<(Vec<Set>, Option<DbStamp>), String> {
+fn run_plan(target: &mut dyn Target, app: &str, at: &Located, plan: &Plan) -> Result<(Vec<Set>, Option<DbStamp>, bool), String> {
     let (ran, stamp) = take_stamp(target.run(app, at, &script(plan, &at.rel))?);
     outcome(&ran, plan.head)?;
-    Ok((parse_sets(&ran.stdout)?, stamp))
+    Ok((parse_sets(&ran.stdout)?, stamp, cut_by_head(&ran, plan.head)))
 }
 
 /// The database's stamp alone ([`stamp_script`]); `None` when it can't be read whole.
@@ -498,7 +753,12 @@ fn read_stamp(target: &mut dyn Target, app: &str, at: &Located) -> Result<Option
     Ok(stamp)
 }
 
-/// Fails with what went wrong when the run did; `head` is how many lines it kept.
+/// Whether `head` (a byte bound) kept all it was allowed: the output may go on past it.
+fn cut_by_head(ran: &Ran, head: Option<usize>) -> bool {
+    head.is_some_and(|n| ran.stdout.len() >= n)
+}
+
+/// Fails with what went wrong when the run did; `head` is how many bytes it kept.
 pub fn outcome(ran: &Ran, head: Option<usize>) -> Result<(), String> {
     let (status, stderr) = take_exit(&ran.stderr);
     if let Some(line) = stderr.lines().find_map(|l| l.trim().strip_prefix(SIMEE)) {
@@ -507,14 +767,13 @@ pub fn outcome(ran: &Ran, head: Option<usize>) -> Result<(), String> {
     if ran.truncated {
         return Err(format!("sqlite3 printed more than {} MiB; ask for fewer rows or columns", OUTPUT_CAP >> 20));
     }
-    let lines = ran.stdout.lines().count();
-    let cut_by_head = head.is_some_and(|n| lines >= n);
+    let cut_by_head = cut_by_head(ran, head);
     match status {
         Some(0) => Ok(()),
         // SIGPIPE: `head` had what it keeps and closed the pipe.
         Some(141) if cut_by_head => Ok(()),
-        _ if stderr.contains("unknown option") && (stderr.contains("json") || stderr.contains("safe")) => Err(format!(
-            "this system's sqlite3 is too old: it needs -json and -safe (SQLite 3.37; Android API 34 or later). It said: {}",
+        _ if stderr.contains("unknown option") && (stderr.contains("quote") || stderr.contains("safe")) => Err(format!(
+            "this system's sqlite3 is too old: it needs -safe (SQLite 3.37; Android API 34 or later). It said: {}",
             last_line(&stderr)
         )),
         Some(_) if !stderr.trim().is_empty() => Err(sqlite_error(&stderr)),
@@ -563,68 +822,176 @@ pub struct Set {
     pub rows: Vec<Vec<Value>>,
 }
 
-/// One `-json` row with its columns in order (a duplicate name kept, as SQL allows one).
-struct Row(Vec<(String, Value)>);
+/// The statement that ends each result set in `sqlite3`'s output ([`sqlite_args`] runs it after
+/// every statement): `-quote` prints nothing between sets, and a set's header is a row of quoted
+/// texts like any other row, so only this one's header, [`SET_END_COLUMN`], says where a set ends.
+pub const SET_END_SQL: &str = "SELECT 1 AS simee_set_end";
+const SET_END_COLUMN: &str = "simee_set_end";
 
-impl<'de> serde::Deserialize<'de> for Row {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Row, D::Error> {
-        struct Visit;
-        impl<'de> serde::de::Visitor<'de> for Visit {
-            type Value = Row;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a row object")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Row, A::Error> {
-                let mut row = Vec::new();
-                while let Some((k, v)) = map.next_entry::<String, Value>()? {
-                    row.push((k, v));
-                }
-                Ok(Row(row))
-            }
-        }
-        d.deserialize_map(Visit)
-    }
-}
-
-/// `sqlite3 -json`'s output as result sets. It prints one row a line: a set starts with `[`, rows
-/// end with `,` and the set with `]`. A set cut short by `head` has no `]`; a line that isn't a
-/// whole row (the last, cut mid-way by the output cap) ends the reading.
+/// `sqlite3 -quote -header`'s output as result sets (#4202). `-json` can't tell a blob from text
+/// (it prints both as a string), so values are read as the SQL literals `-quote` prints: `'text'`
+/// (a quote doubled, newlines as they are), `X'hex'` for a blob (answered as
+/// [`sim_core::blob::to_json`]), a number, `NULL` and `Inf`/`-Inf`. A statement's set is its header
+/// row (the column names, quoted) then its rows, and ends at [`SET_END_SQL`]'s; a statement with no
+/// rows prints nothing. A set cut short by `head` ends at its last whole row; a row cut mid-way (by
+/// the output cap) ends the reading.
 pub fn parse_sets(stdout: &str) -> Result<Vec<Set>, String> {
     let mut sets: Vec<Set> = Vec::new();
-    for line in stdout.lines() {
-        let mut body = line.trim();
-        if body.is_empty() {
+    let mut current: Option<Set> = None;
+    let mut skip = false;
+    let mut rest = stdout;
+    while let Some((values, after)) = read_row(rest).map_err(|e| format!("can't read sqlite3's row `{}`: {e}", short(rest)))? {
+        rest = after;
+        if std::mem::take(&mut skip) {
             continue;
         }
-        if let Some(rest) = body.strip_prefix('[') {
-            sets.push(Set::default());
-            body = rest;
-        }
-        let body = body.strip_suffix(']').unwrap_or(body);
-        let body = body.strip_suffix(',').unwrap_or(body).trim();
-        if body.is_empty() {
+        if values == [json!(SET_END_COLUMN)] && is_marker_row(rest) {
+            // The marker's own row follows its header.
+            skip = true;
+            sets.extend(current.take());
             continue;
         }
-        let Some(set) = sets.last_mut() else { return Err(format!("sqlite3 printed `{}`, not a JSON result", short(line))) };
-        let row = parse_row(body).map_err(|e| format!("can't read sqlite3's row `{}`: {e}", short(body)))?;
-        if set.rows.is_empty() {
-            set.columns = row.0.iter().map(|(k, _)| k.clone()).collect();
+        match current.as_mut() {
+            Some(set) => set.rows.push(values),
+            None => {
+                let columns = values.iter().map(|v| v.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>();
+                let Some(columns) = columns else { return Err(format!("sqlite3 printed `{}`, not a result header", short(rest))) };
+                current = Some(Set { columns, rows: Vec::new() });
+            }
         }
-        set.rows.push(row.0.into_iter().map(|(_, v)| v).collect());
     }
+    sets.extend(current);
     Ok(sets)
 }
 
-/// One row; SQLite prints an infinite real as `9.0e+999`, which JSON can't hold: it reads as a
-/// string.
-fn parse_row(body: &str) -> Result<Row, serde_json::Error> {
-    serde_json::from_str::<Row>(body).or_else(|e| {
-        if body.contains("e+999") {
-            serde_json::from_str(&body.replace("-9.0e+999", "\"-Infinity\"").replace("9.0e+999", "\"Infinity\""))
+/// Whether `rest` (what follows a row) starts with the marker's own row (`1`), or the stream ends: a data row that only reads like the
+/// marker's header, `'simee_set_end'`, isn't followed by it unless the table holds that pair too.
+fn is_marker_row(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with("1\n")
+}
+
+/// The first line of `-quote` output as values, and the text after it; `None` when `text` has no
+/// whole line left (the end, or a row the output cap cut).
+fn read_row(text: &str) -> Result<Option<(Vec<Value>, &str)>, String> {
+    let bytes = text.as_bytes();
+    let mut values = Vec::new();
+    let mut at = 0;
+    loop {
+        let Some(&first) = bytes.get(at) else { return Ok(None) };
+        let unistr = text[at..].starts_with(UNISTR);
+        let (value, end) = if first == b'\'' || unistr || (matches!(first, b'X' | b'x') && bytes.get(at + 1) == Some(&b'\'')) {
+            // SQLite prints a blob as `X'…'`; some builds (CI's macOS runner) print `x'…'` (#4288).
+            let blob = matches!(first, b'X' | b'x');
+            let start = at
+                + if blob {
+                    2
+                } else if unistr {
+                    UNISTR.len()
+                } else {
+                    1
+                };
+            let mut end = start;
+            let mut quoted = String::new();
+            loop {
+                let Some(close) = text[end..].find('\'') else { return Ok(None) };
+                quoted.push_str(&text[end..end + close]);
+                end += close + 1;
+                if !blob && bytes.get(end) == Some(&b'\'') {
+                    quoted.push('\'');
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if unistr {
+                // `unistr('…')` closes with its parenthesis.
+                match bytes.get(end) {
+                    Some(b')') => end += 1,
+                    None => return Ok(None),
+                    Some(_) => return Err(format!("expected `)` after `{}`", short(&quoted))),
+                }
+                (Value::String(unescape_unistr(&quoted)?), end)
+            } else if blob {
+                let raw = sim_core::blob::from_hex(&quoted).ok_or_else(|| format!("`X'{}'` isn't hex", short(&quoted)))?;
+                (sim_core::blob::to_json(&raw), end)
+            } else {
+                (Value::String(quoted), end)
+            }
         } else {
-            Err(e)
+            let len = text[at..].find([',', '\n']).unwrap_or(text.len() - at);
+            let word = &text[at..at + len];
+            if at + len == text.len() {
+                return Ok(None);
+            }
+            (plain_value(word)?, at + len)
+        };
+        values.push(value);
+        match bytes.get(end) {
+            Some(b',') => at = end + 1,
+            Some(b'\n') => return Ok(Some((values, &text[end + 1..]))),
+            Some(_) => return Err(format!("expected `,` after `{}`", short(&text[at..end]))),
+            None => return Ok(None),
         }
-    })
+    }
+}
+
+/// What SQLite 3.50+'s `-quote` prints a text holding a control character as: `unistr('a\u0001b')`.
+const UNISTR: &str = "unistr('";
+
+/// `unistr`'s argument as text: `\\`, `\XXXX`, `\uXXXX`, `\+XXXXXX` and `\UXXXXXXXX` (hex) stand for a
+/// backslash or a code point; any other character is itself.
+fn unescape_unistr(text: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let digits = match chars.clone().next() {
+            Some('\\') => {
+                chars.next();
+                out.push('\\');
+                continue;
+            }
+            Some('u') => {
+                chars.next();
+                4
+            }
+            Some('U') => {
+                chars.next();
+                8
+            }
+            Some('+') => {
+                chars.next();
+                6
+            }
+            _ => 4,
+        };
+        let hex: String = chars.by_ref().take(digits).collect();
+        let code = u32::from_str_radix(&hex, 16).ok().filter(|_| hex.len() == digits).and_then(char::from_u32);
+        out.push(code.ok_or_else(|| format!("`\\{hex}` in `unistr('{}')` isn't a character", short(text)))?);
+    }
+    Ok(out)
+}
+
+/// An unquoted value: `NULL`, a number, or SQLite's infinities (which JSON can't hold: strings).
+fn plain_value(word: &str) -> Result<Value, String> {
+    match word {
+        "NULL" => Ok(Value::Null),
+        "Inf" => Ok(json!("Infinity")),
+        "-Inf" => Ok(json!("-Infinity")),
+        _ => {
+            if let Ok(i) = word.parse::<i64>() {
+                return Ok(json!(i));
+            }
+            word.parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .ok_or_else(|| format!("`{}` isn't a value", short(word)))
+        }
+    }
 }
 
 fn short(s: &str) -> String {
@@ -890,6 +1257,8 @@ pub(crate) fn groups_of(bundle: &Path) -> Vec<String> {
 /// The iOS backend: the host's `sqlite3` against the device's data directory.
 pub(crate) struct IosHost {
     data: PathBuf,
+    /// Whether the app was running, when the caller asked (`db_exec`).
+    running: Option<bool>,
     /// The snapshot directories made, removed when this is dropped (the script removes them too).
     made: Vec<PathBuf>,
 }
@@ -904,7 +1273,12 @@ impl Drop for IosHost {
 
 impl IosHost {
     pub(crate) fn new(data: PathBuf) -> IosHost {
-        IosHost { data, made: Vec::new() }
+        IosHost { data, running: None, made: Vec::new() }
+    }
+
+    pub(crate) fn with_running(mut self, running: Option<bool>) -> IosHost {
+        self.running = running;
+        self
     }
 
     /// `app`'s containers: its data container (`data`) and each group's it is entitled to, as
@@ -1017,7 +1391,7 @@ impl Target for IosHost {
     }
 
     fn before_write(&mut self, _app: &str, _stop: bool) -> Result<AppState, String> {
-        Ok(AppState::Untouched { running: None })
+        Ok(AppState::Untouched { running: self.running })
     }
 }
 
@@ -1039,6 +1413,7 @@ pub fn run_host(dir: &Path, script: &str, timeout: Duration, cap: usize) -> Resu
     let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(10));
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break Some(status);
@@ -1049,7 +1424,7 @@ pub fn run_host(dir: &Path, script: &str, timeout: Duration, cap: usize) -> Resu
             let _ = child.wait();
             break None;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        pace.rest();
     };
     let (stdout, out_full) = out.join().map_err(|_| "reading sqlite3's output failed")?;
     let (stderr, err_full) = err.join().map_err(|_| "reading sqlite3's errors failed")?;

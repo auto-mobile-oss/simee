@@ -4,6 +4,8 @@
 #
 #   bash scripts/ci/test-slow-tests.sh
 set -uo pipefail
+# The cases that need annotations set GITHUB_ACTIONS themselves; CI's own value must not leak in.
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
 here=$(cd "$(dirname "$0")" && pwd)
 script="$here/slow-tests.py"
 data="$here/testdata/slow-tests"
@@ -73,6 +75,45 @@ else
 fi
 check "the written baseline accepts the report" 0 "" --report "$data/junit-slow.xml" --baseline "$work/written"
 
+# --flaky: tests that passed only on nextest's retry (#3943). Warn only: exit 0 either way.
+check "--flaky on a report with none says so" 0 "\(0 of 7 run\)" --flaky --report "$data/junit-real.xml"
+check "--flaky lists the test that passed on its retry" 0 'flk tests::passes_on_retry`' --flaky --report "$data/junit-flaky.xml"
+out=$(slow --flaky --report "$data/junit-flaky.xml")
+flaky_part=$(sed -n '/passed only on a retry (/,$p' <<<"$out")
+if grep -q "1 of 3 run" <<<"$flaky_part" && ! grep -q "always_fails" <<<"$flaky_part" && ! grep -q "steady" <<<"$out"; then
+  echo "ok   a test that failed every try is not flaky"
+else
+  echo "FAIL --flaky output: $out"
+  fails=$((fails + 1))
+fi
+out=$(GITHUB_ACTIONS=true slow --flaky --report "$data/junit-flaky.xml")
+out2=$(slow --flaky --report "$data/junit-flaky.xml")
+if grep -q '^::warning title=Flaky test::flk tests::passes_on_retry' <<<"$out" && ! grep -q '^::warning' <<<"$out2"; then
+  echo "ok   the flaky ::warning:: only under GITHUB_ACTIONS"
+else
+  echo "FAIL flaky ::warning::"
+  fails=$((fails + 1))
+fi
+# A test that failed every try gets the annotation stale_base.py compares (#4324): its name alone.
+if [ "$(grep '^::error' <<<"$out")" = "::error title=failed test::flk tests::always_fails" ] && ! grep -q '^::error' <<<"$out2" &&
+  grep -q 'Failed tests (1 of 3 run)' <<<"$out2"; then
+  echo "ok   a failed test is listed, with an ::error:: only under GITHUB_ACTIONS"
+else
+  echo "FAIL failed test ::error::: $out"
+  fails=$((fails + 1))
+fi
+sed 's/<failure /<error /; s/<\/failure>/<\/error>/' "$data/junit-flaky.xml" >"$work/error.xml"
+check "a test that could not start counts as failed" 0 "Failed tests \(1 of 3 run\)" --flaky --report "$work/error.xml"
+out=$(GITHUB_ACTIONS=true slow --flaky --report "$data/junit-real.xml")
+if ! grep -qE '^::|Failed tests' <<<"$out"; then
+  echo "ok   a green report names no failed test"
+else
+  echo "FAIL a green report: $out"
+  fails=$((fails + 1))
+fi
+check "--flaky on a missing report exits 2" 2 "cannot read the JUnit report" --flaky --report "$work/missing.xml"
+check "the slow mode still passes on the flaky report" 0 "Slowest tests \(3 run\)" --report "$data/junit-flaky.xml" --baseline "$none"
+
 # Bad input exits 2 with a message.
 : >"$work/empty.xml"
 echo '<testsuites/>' >"$work/nocases.xml"
@@ -83,6 +124,48 @@ check "a report with no tests exits 2" 2 "no test cases" --report "$work/nocases
 check "a malformed time exits 2" 2 "no numeric time" --report "$work/badtime.xml"
 check "a missing report exits 2" 2 "cannot read the JUnit report" --report "$work/missing.xml"
 check "a malformed baseline exits 2" 2 "expected .binary test seconds." --report "$data/junit-real.xml" --baseline "$work/badbaseline"
+
+# scripts/ci/flaky-report.sh: the step a workflow runs after each nextest run (#3943).
+wrap="$here/flaky-report.sh"
+summary="$work/summary.md"
+: >"$summary"
+cp "$data/junit-flaky.xml" "$work/run1.xml"
+out=$(GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$summary" bash "$wrap" "$work/run1.xml")
+rc=$?
+if [ "$rc" = 0 ] && grep -q '^::warning title=Flaky test::flk tests::passes_on_retry' <<<"$out" &&
+  grep -q '^::error title=failed test::flk tests::always_fails$' <<<"$out" && grep -q 'flk tests::always_fails' "$summary" &&
+  grep -q 'flk tests::passes_on_retry' "$summary" && ! grep -q '^::' "$summary" && [ ! -e "$work/run1.xml" ]; then
+  echo "ok   the wrapper annotates, writes the summary, exits 0 and consumes the report"
+else
+  echo "FAIL the wrapper on a flaky report: exit $rc: $out"
+  fails=$((fails + 1))
+fi
+# A second run in the same job: the first one's flaky test was reported and is not reported again.
+cp "$data/junit-real.xml" "$work/run1.xml"
+out=$(GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$summary" bash "$wrap" "$work/run1.xml")
+if grep -q "(0 of 7 run)" <<<"$out" && ! grep -q '^::warning' <<<"$out"; then
+  echo "ok   a later run reports its own report only"
+else
+  echo "FAIL the wrapper on a second run: $out"
+  fails=$((fails + 1))
+fi
+out=$(GITHUB_ACTIONS=true bash "$wrap" "$work/missing.xml")
+rc=$?
+if [ "$rc" = 0 ] && grep -q "no JUnit report" <<<"$out"; then
+  echo "ok   the wrapper on a missing report says so and exits 0"
+else
+  echo "FAIL the wrapper on a missing report: exit $rc: $out"
+  fails=$((fails + 1))
+fi
+echo '<testsuites/>' >"$work/nocases2.xml"
+out=$(GITHUB_ACTIONS=true bash "$wrap" "$work/nocases2.xml")
+rc=$?
+if [ "$rc" = 0 ] && grep -q '^::warning title=Flaky-test report::' <<<"$out"; then
+  echo "ok   the wrapper on an unreadable report warns and exits 0"
+else
+  echo "FAIL the wrapper on a bad report: exit $rc: $out"
+  fails=$((fails + 1))
+fi
 
 [ "$fails" = 0 ] && echo "all slow-tests checks passed" || echo "$fails check(s) failed"
 [ "$fails" = 0 ]

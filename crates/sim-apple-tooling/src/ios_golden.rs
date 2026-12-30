@@ -37,8 +37,31 @@ pub const LOCKS_DIR: &str = "ios-goldens";
 /// The registry's format version. A newer file is refused, never rewritten.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Why a golden kept though its boot never settled (`on_unsettled: "keep"`, #6023) didn't: the
+/// wait's last window, as the boot's result has it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Unsettled {
+    pub settle_error: String,
+    /// Percent of one core, all of it and its foreground part; `None` when it wasn't read.
+    #[serde(default)]
+    pub cpu_pct: Option<f64>,
+    #[serde(default)]
+    pub foreground_cpu_pct: Option<f64>,
+    /// The busiest processes, busiest first.
+    #[serde(default)]
+    pub busiest: Vec<Busiest>,
+}
+
+/// A process of [`Unsettled::busiest`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Busiest {
+    pub name: Option<String>,
+    pub pid: i32,
+    pub cpu_pct: f64,
+}
+
 /// One golden.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Golden {
     pub udid: String,
     pub name: String,
@@ -61,6 +84,16 @@ pub struct Golden {
     /// profile's first boot leaves; `None` for none. Clones don't inherit the profile's disables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// `false` for one kept though its boot didn't settle: its data may still be mid-migration.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub settled: bool,
+    /// The last load of one that didn't settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsettled: Option<Unsettled>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Golden {
@@ -72,7 +105,7 @@ impl Golden {
 }
 
 /// The registry file's contents.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Registry {
     pub schema_version: u32,
     #[serde(default)]
@@ -199,10 +232,13 @@ pub fn validity(g: &Golden, device_exists: bool, installed_build: Option<&str>) 
 }
 
 /// What `golden_ensure` does for a (set, device type, runtime).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ensure {
     /// That golden is valid: return it.
     Use(Golden),
+    /// That golden is valid but was kept unsettled: boot its device again until it settles, which
+    /// costs no new device and no first boot (#6023).
+    Settle(Golden),
     /// Build one; `stale` is the record it replaces and why (its device is deleted first when it
     /// still exists).
     Build { stale: Option<(Golden, Validity)> },
@@ -226,6 +262,7 @@ pub fn ensure(
             Validity::Valid if g.profile.as_deref() != profile => Ensure::Build {
                 stale: Some((g.clone(), Validity::OtherProfile { recorded: g.profile.clone(), asked: profile.map(str::to_owned) })),
             },
+            Validity::Valid if !rebuild && !g.settled => Ensure::Settle(g.clone()),
             Validity::Valid if !rebuild => Ensure::Use(g.clone()),
             v => Ensure::Build { stale: Some((g.clone(), v)) },
         },
@@ -317,10 +354,10 @@ fn open_lock(state: &Path, name: &str) -> Result<File, String> {
 #[cfg(not(target_family = "wasm"))]
 /// Holds the golden `udid` while it is cloned (shared, so clones of one golden in several
 /// processes overlap); released when dropped.
-pub fn hold_for_clone(state: &Path, udid: &str) -> Result<File, String> {
+pub fn hold_for_clone(state: &Path, udid: &str) -> Result<sim_core::hostfs::Unlocking, String> {
     let f = open_lock(state, &format!("{}.lock", lockable(udid)?))?;
     f.lock_shared().map_err(|e| format!("the clone lock of {udid}: {e}"))?;
-    Ok(f)
+    Ok(sim_core::hostfs::Unlocking(f))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -363,28 +400,33 @@ fn lock_until(f: &File, what: &str, deadline: Instant, canceled: &dyn Fn() -> bo
 #[cfg(not(target_family = "wasm"))]
 /// Holds the build lock: one golden is built at a time on the host, so two `golden_ensure`s of
 /// one key never build two. Waits until `deadline`; released when dropped.
-pub fn hold_build(state: &Path, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
+pub fn hold_build(state: &Path, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<sim_core::hostfs::Unlocking, String> {
     let f = open_lock(state, "build.lock")?;
     lock_until(&f, "the golden build lock (another golden is being built)", deadline, canceled)?;
-    Ok(f)
+    Ok(sim_core::hostfs::Unlocking(f))
 }
 
 #[cfg(not(target_family = "wasm"))]
 /// Holds the golden `udid` exclusively (no clone of it runs) while it is replaced or deleted.
 /// Waits until `deadline`.
-pub fn hold_exclusive(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
+pub fn hold_exclusive(
+    state: &Path,
+    udid: &str,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+) -> Result<sim_core::hostfs::Unlocking, String> {
     let f = open_lock(state, &format!("{}.lock", lockable(udid)?))?;
     lock_until(&f, &format!("the clone lock of {udid} (a clone of it is running)"), deadline, canceled)?;
-    Ok(f)
+    Ok(sim_core::hostfs::Unlocking(f))
 }
 
 #[cfg(not(target_family = "wasm"))]
 /// Holds the right to pick clone names for the golden `udid` and make those clones: shared clone
 /// locks overlap, so without this two calls would both pick `clone 1`. Waits until `deadline`.
-pub fn hold_names(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<File, String> {
+pub fn hold_names(state: &Path, udid: &str, deadline: Instant, canceled: &dyn Fn() -> bool) -> Result<sim_core::hostfs::Unlocking, String> {
     let f = open_lock(state, &format!("{}.names.lock", lockable(udid)?))?;
     lock_until(&f, &format!("the clone naming lock of {udid} (another call is cloning it)"), deadline, canceled)?;
-    Ok(f)
+    Ok(sim_core::hostfs::Unlocking(f))
 }
 
 #[cfg(test)]
@@ -409,6 +451,8 @@ mod tests {
             created_unix: 1_800_000_000,
             set: None,
             profile: None,
+            settled: true,
+            unsettled: None,
         }
     }
 
@@ -545,6 +589,34 @@ mod tests {
     }
 
     #[test]
+    fn a_golden_kept_unsettled_is_recorded_so_and_settled_again() {
+        let tmp = Tmp::new("unsettled");
+        let mut kept = golden("U-1", "1");
+        kept.settled = false;
+        kept.unsettled = Some(Unsettled {
+            settle_error: "device did not settle within 60s".into(),
+            cpu_pct: Some(62.0),
+            foreground_cpu_pct: None,
+            busiest: vec![Busiest { name: Some("diagnosticd".into()), pid: 120, cpu_pct: 41.0 }],
+        });
+        update(&tmp.0, |r| r.record(kept.clone())).unwrap();
+        let text = std::fs::read_to_string(path(&tmp.0)).unwrap();
+        assert!(text.contains("\"settled\": false") && text.contains("diagnosticd"), "{text}");
+        let r = read(&tmp.0).unwrap();
+        let what = |rebuild, profile| ensure(&r, None, PHONE, IOS, profile, rebuild, |_| Validity::Valid);
+        assert_eq!(what(false, None), Ensure::Settle(kept.clone()));
+        assert!(matches!(what(true, None), Ensure::Build { stale: Some(_) }), "`rebuild` starts afresh");
+        assert!(matches!(what(false, Some("slim")), Ensure::Build { stale: Some(_) }), "so does another profile");
+        let stale = ensure(&r, None, PHONE, IOS, None, false, |_| Validity::DeviceGone);
+        assert!(matches!(stale, Ensure::Build { stale: Some(_) }), "and a stale one");
+        // A settled one's record is what it always was, and an older record reads as settled.
+        let mut r = Registry::default();
+        r.record(golden("U-1", "1"));
+        assert!(!String::from_utf8(r.to_bytes()).unwrap().contains("settled"));
+        assert!(Registry::parse(&r.to_bytes()).unwrap().goldens[0].settled);
+    }
+
+    #[test]
     fn boot_many_refuses_a_golden() {
         let mut r = Registry::default();
         r.record(golden("G-1", "1"));
@@ -578,6 +650,16 @@ mod tests {
         let _build = hold_build(&tmp.0, soon(), &|| false).unwrap();
         let _ex = hold_exclusive(&tmp.0, "U-1", soon(), &|| false).unwrap();
         assert!(cloning(&tmp.0, "U-1"), "an exclusive hold blocks too");
+    }
+
+    #[test]
+    fn a_clone_lock_is_free_once_its_guard_drops_though_a_copy_stays_open() {
+        let tmp = Tmp::new("locks-copy");
+        let held = hold_for_clone(&tmp.0, "U-1").unwrap();
+        let copy = held.try_clone().unwrap();
+        drop(held);
+        assert!(!cloning(&tmp.0, "U-1"), "a forked child's copy must not keep the clone lock");
+        drop(copy);
     }
 
     #[test]

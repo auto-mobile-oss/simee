@@ -9,10 +9,10 @@ What exists today and what this builds on:
 
 | Mechanism | Where | What the link model takes from it |
 | --- | --- | --- |
-| Camera links saved with the device | `crates/sim-android/src/lib.rs` (`CAMERAS_FILE`, `save_cameras`, `update_cameras`), `crates/sim-api/src/camera.rs` | The file per device, its lock, temp-file-and-rename writes, bad lines skipped with a warning, reapplied on boot |
+| Camera links saved with the device | `crates/sim-android/src/lib.rs` (`CAMERAS_FILE`, `save_cameras`, `update_cameras`), `crates/sim-api-camera/src/lib.rs` | The file per device, its lock, temp-file-and-rename writes, bad lines skipped with a warning, reapplied on boot |
 | simee state beside an AVD | `crates/emu-avd/src/lib.rs` (`state_dir`: `<avd>/simee/`) | Where an Android device's links live |
-| simee state in a simulator | `crates/sim-api/src/camera.rs` (`<data>/simee/`, `ios_booted`, `ios_stopped`) | Where an iOS device's links live, and the boot and stop hooks |
-| A device feeding another (`device:` camera source, #325) | `crates/sim-api/src/camera_device.rs` | The precedent for one device depending on another that can shut down |
+| simee state in a simulator | `crates/sim-api-camera/src/lib.rs` (`<data>/simee/`, `ios_booted`, `ios_stopped`) | Where an iOS device's links live, and the boot and stop hooks |
+| A device feeding another (`device:` camera source, #325) | `crates/sim-api-camera/src/device.rs` | The precedent for one device depending on another that can shut down |
 | Admission on lifecycle calls | `crates/sim-api/src/methods.rs` (`admitted`, `judge_now`, `boot_many_admitted`) | Judging several devices as one request |
 | Portable bundles (#169/#170) | `crates/emu-avd/src/bundle.rs` (`allowed_path`), `crates/sim-bundle/` | What an export carries and leaves out |
 | Method table, effects, toolsets | `crates/sim-api/src/methods.rs` (`METHODS`), `crates/sim-api/src/catalog.rs` (`effect`, `Group`) | Link methods are API methods; CLI and MCP get them for free |
@@ -101,7 +101,7 @@ Each member keeps a copy of every link it is in, in a file beside its camera lin
 - Android: `<avd>/simee/links.json` (`emu_avd::state_dir`). It is simee's file, not stock's, as
   AGENTS.md requires.
 - iOS: `<data>/simee/links.json`, the simulator's data directory, as `cameras.ini` is
-  (`crates/sim-api/src/camera.rs`). For a watch pair CoreSimulator's own record
+  (`crates/sim-api-camera/src/lib.rs`). For a watch pair CoreSimulator's own record
   (`device_set.plist`, `DevicePairs`: pair UUID → `gizmo`, `companion`, `active`) is the truth;
   simee's copy adds the fields CoreSimulator doesn't have and is rewritten from it on read.
 
@@ -193,7 +193,7 @@ screen on the phone may stay manual. Two mechanisms:
    stays `pending`, with the companion's reported state as `reason`, until the phone logs the
    watch connected. Wear OS has no "active watch" switch, so `active` is ignored on Android.
 
-   Built (#445, `crates/sim-api/src/links/wear.rs`; the state rules are `sim_core::wear::pair_state`):
+   Built (#445, `crates/sim-prefs-links/src/links/wear.rs`; the state rules are `sim_core::wear::pair_state`):
 
    - The record: `kind: watch-phone`, `mechanism: adb-forward`, `params {phone_port, node,
      companion}` (the host port the phone forwards to the companion, the watch's Data Layer
@@ -422,7 +422,7 @@ the link's netsimd at boot (the link's id is the group), the link is pending unt
 the phone's Glasses app pairs them (`needs` says how; `bluetooth.paired` reads the phone's
 companion associations). Details: [research/headset-pairing.md](../research/headset-pairing.md).
 
-Implemented (#535, `crates/sim-api/src/links/records.rs`): an iOS pair gets mechanism `network`
+Implemented (#535, `crates/sim-prefs-links/src/links/records.rs`): an iOS pair gets mechanism `network`
 (no transport: the simulators already share the host's network) and an Android XR headset with a
 phone gets `net-forward`, with `ports` naming what each member listens on. Both are records in each
 member's `links.json`. `link_status` probes each forward (`adb forward --list`) and whether its
@@ -494,7 +494,7 @@ Pure logic in `crates/sim-core/src/link.rs`: the record, kinds, roles, kind infe
 rules, the state transitions, boot order, the `links.json` reader and writer, and `rev`
 reconciliation. Unit tested there, no I/O.
 
-The store and adapters in `crates/sim-api/src/links/`: `store.rs` (the files and locks, both
+The store and adapters in `crates/sim-prefs-links/src/links/`: `store.rs` (the files and locks, both
 platforms), `coresim.rs` (macOS-gated like `ios.rs`, with an `ios_unavailable.rs`-style stub),
 `android.rs` (`adb-forward`, `net-forward`, later `bt-netsim` and `net-segment`), and `fake.rs`.
 
@@ -694,7 +694,7 @@ With fakes, in each PR:
   devices; admission refusing and waiting for a group as one unit (`Session.fake_host`).
 - Android against `crates/sim-android/src/testing.rs` (the fake emulator and fake `adb`): the
   forwards the `adb-forward` and `net-forward` adapters ask for, and their re-adding after a boot.
-- iOS against a fake behind a trait, as `camera.rs` does with `IosHost`: the CoreSimulator calls
+- iOS against a fake behind a trait, as `simee-api-camera` does with `IosHost`: the CoreSimulator calls
   the adapter makes, and a pair that already exists in the fake's set adopted as the link.
 - MCP: the tool list and toolsets, the resources and their subscriptions, `docs/mcp.md` in step.
 

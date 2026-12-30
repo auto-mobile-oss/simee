@@ -14,16 +14,10 @@ use serde_json::Value;
 
 use crate::hid::{Direction, KEY_LEFT_GUI, KeyEvent};
 
-const KEY_A: u32 = 0x04;
 const KEY_BACKSPACE: u32 = 0x2a;
 const KEY_DOWN: u32 = 0x51;
 /// The bullet UIKit shows (and reads out as the value) for each character of a secure field.
 const BULLET: char = '\u{2022}';
-/// The automation type (`XCUIElementType`) of a secure text field.
-const SECURE_TEXT_FIELD: i64 = 50;
-/// The private `UIAccessibilityTraits` bit a secure field carries: seen on iOS 27.2 on a web page's
-/// `<input type=password>`, whose automation type is 0 (a text input beside it lacks the bit).
-const SECURE_TRAIT: u64 = 1 << 24;
 /// The most Delete presses the fallback clear sends: one per character still in the field.
 pub const MAX_DELETES: usize = 4096;
 /// How long the edit waits for a tapped field to take the keyboard's focus, and for the value read
@@ -121,9 +115,11 @@ impl Field {
         }
         let center = (i32::try_from(x + w / 2).unwrap_or(i32::MAX), i32::try_from(y + h / 2).unwrap_or(i32::MAX));
         let native = &node["native"];
-        let secure = native["automation_type"].as_i64() == Some(SECURE_TEXT_FIELD)
-            || native["traits"].as_u64().is_some_and(|t| t & SECURE_TRAIT != 0)
-            || native["class"].as_str().is_some_and(|c| c.contains("SecureTextField"));
+        let secure = crate::a11y::ios_ax::is_secure(
+            native["automation_type"].as_i64(),
+            native["traits"].as_u64().unwrap_or(0),
+            native["class"].as_str(),
+        );
         let text = shown_text(node["value"].as_str(), native["placeholder"].as_str());
         Ok(Field { text, secure, focused: node["focused"] == true, center })
     }
@@ -227,13 +223,6 @@ fn chord(modifier: u32, usage: u32) -> Vec<KeyEvent> {
     let mut out = vec![KeyEvent { usage: modifier, direction: Direction::Down }];
     out.extend(press(usage));
     out.push(KeyEvent { usage: modifier, direction: Direction::Up });
-    out
-}
-
-/// Cmd+A, then Delete: a native field emptied in two presses.
-pub fn select_all_delete() -> Vec<KeyEvent> {
-    let mut out = chord(KEY_LEFT_GUI, KEY_A);
-    out.extend(press(KEY_BACKSPACE));
     out
 }
 

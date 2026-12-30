@@ -655,6 +655,11 @@ impl Registry {
                 None => format!("nothing is held as `{id}`: it was released, or timed out (network_paused lists what is held)"),
             });
         };
+        // A relay polls late: a hold past its deadline ends by its timeout, not by a release that
+        // arrives before the relay looks.
+        if Instant::now() >= hold.deadline() {
+            return Err(format!("`{id}` timed out before it was released (its {} ms timeout ran out)", hold.timeout.as_millis()));
+        }
         if let Some(e) = &edit {
             e.rule(hold.stage, &hold.breakpoint)?;
         }
@@ -901,6 +906,20 @@ mod tests {
         assert!(file.rule(Stage::Request, "b").expect_err("no").contains("inline"));
         let bad: Edit = serde_json::from_value(json!({"respond": {"status": 99}})).expect("edit");
         assert!(bad.rule(Stage::Request, "b").is_err(), "the mock rule's own checks apply");
+    }
+
+    #[test]
+    fn a_release_after_the_deadline_is_refused_and_the_hold_ends_by_its_timeout() {
+        let reg = Registry::default();
+        let hold = reg.open(&pause(Stage::Request, 20)).expect("held");
+        std::thread::sleep(Duration::from_millis(60));
+        // The relay hasn't polled yet: the hold is listed, past its deadline.
+        let err = reg.release(&hold.id, None).expect_err("a release after the deadline");
+        assert!(err.contains("timed out"), "{err}");
+        let o = hold.poll().expect("ended");
+        assert!(o.note.contains("timeout ran out"), "{}", o.note);
+        assert!(o.edit.is_none());
+        assert!(hold.poll().is_none(), "the end is given once");
     }
 
     #[test]

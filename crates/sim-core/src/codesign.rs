@@ -5,8 +5,9 @@
 //! entitlements blob second.
 //!
 //! A thin 64-bit Mach-O or a universal one (its arm64 slice, else its first) is read; every
-//! offset and length is checked against the bytes given, so a damaged file is `None`, never a
-//! panic.
+//! offset and length is checked against the file, so a damaged one is `None`, never a panic.
+
+use std::io::{Read, Seek, SeekFrom};
 
 use sha2::Digest as _;
 
@@ -58,63 +59,137 @@ fn c_string(b: &[u8], at: usize) -> Option<String> {
     String::from_utf8(rest[..end].to_vec()).ok()
 }
 
-/// The thin 64-bit image inside `file`: the file itself, or a universal file's arm64 slice (its
-/// first slice when it has none).
-fn thin(file: &[u8]) -> Option<&[u8]> {
-    if le32(file, 0)? == MH_MAGIC_64 {
-        return Some(file);
+/// The most of a file read at once: its load commands, its signature or its entitlements. A
+/// signature is about a 128th of the code it signs, so this one signs 8 GiB.
+const MAX_PART: u64 = 64 << 20;
+
+/// The thin 64-bit image inside a file: `len` bytes from `base`.
+struct Image<'a, R> {
+    file: &'a mut R,
+    base: u64,
+    len: u64,
+}
+
+impl<R: Read + Seek> Image<'_, R> {
+    /// The `n` bytes at `off`; `None` when the image doesn't hold them all, or past [`MAX_PART`].
+    fn get(&mut self, off: u64, n: u64) -> Option<Vec<u8>> {
+        if n > MAX_PART || off.checked_add(n)? > self.len {
+            return None;
+        }
+        self.file.seek(SeekFrom::Start(self.base.checked_add(off)?)).ok()?;
+        let mut bytes = vec![0; usize::try_from(n).ok()?];
+        self.file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
     }
-    if be32(file, 0)? != FAT_MAGIC {
+
+    /// The first `n` bytes, or as many as there are.
+    fn start(&mut self, n: u64) -> Option<Vec<u8>> {
+        self.get(0, n.min(self.len).min(MAX_PART))
+    }
+}
+
+/// The image inside `file`: the file itself, or a universal file's arm64 slice (its first slice
+/// when it has none).
+fn thin<R: Read + Seek>(file: &mut R) -> Option<Image<'_, R>> {
+    let len = file.seek(SeekFrom::End(0)).ok()?;
+    let mut image = Image { file, base: 0, len };
+    let head = image.start(8 + 64 * 20)?;
+    if le32(&head, 0)? == MH_MAGIC_64 {
+        return Some(image);
+    }
+    if be32(&head, 0)? != FAT_MAGIC {
         return None;
     }
-    let n = be32(file, 4)? as usize;
-    let slices: Vec<(u32, usize, usize)> = (0..n.min(64))
+    let n = be32(&head, 4)? as usize;
+    let slices: Vec<(u32, u32, u32)> = (0..n.min(64))
         .filter_map(|i| {
             let at = 8 + i * 20;
-            Some((be32(file, at)?, be32(file, at + 8)? as usize, be32(file, at + 12)? as usize))
+            Some((be32(&head, at)?, be32(&head, at + 8)?, be32(&head, at + 12)?))
         })
         .collect();
     let (_, off, size) = slices.iter().find(|s| s.0 == CPU_ARM64).or(slices.first())?;
-    file.get(*off..off.checked_add(*size)?).filter(|s| le32(s, 0) == Some(MH_MAGIC_64))
+    (image.base, image.len) = (u64::from(*off), u64::from(*size));
+    let inside = image.base + image.len <= len;
+    (inside && le32(&image.start(4)?, 0) == Some(MH_MAGIC_64)).then_some(image)
 }
 
-/// Reads `file`'s signature and entitlements; `None` when it isn't a 64-bit Mach-O.
+/// [`read_from`] a file in memory.
 pub fn read(file: &[u8]) -> Option<Signature> {
-    let image = thin(file)?;
-    let ncmds = le32(image, 16)? as usize;
+    read_from(&mut std::io::Cursor::new(file))
+}
+
+/// Reads `file`'s signature and entitlements; `None` when it isn't a 64-bit Mach-O. Only its
+/// headers, its signature and its entitlements are read, however large it is (#5636), each once.
+pub fn read_from(file: &mut (impl Read + Seek)) -> Option<Signature> {
+    let mut image = thin(file)?;
+    let head = image.start(32)?;
+    let ncmds = le32(&head, 16)? as usize;
+    let cmds = image.start(32 + u64::from(le32(&head, 20)?))?;
     let mut at = 32usize;
     let mut sig = Signature::default();
-    let mut section_entitlements = None;
+    let (mut signature, mut entitlements) = (None, None);
     for _ in 0..ncmds.min(4096) {
-        let (cmd, size) = (le32(image, at)?, le32(image, at + 4)? as usize);
+        let (cmd, size) = (le32(&cmds, at)?, le32(&cmds, at + 4)? as usize);
         if size < 8 {
             break;
         }
         match cmd {
             LC_CODE_SIGNATURE => {
-                let (off, len) = (le32(image, at + 8)? as usize, le32(image, at + 12)? as usize);
-                if let Some(blob) = image.get(off..off.saturating_add(len)) {
-                    read_superblob(blob, &mut sig);
-                }
+                signature = signature.or(Some((u64::from(le32(&cmds, at + 8)?), u64::from(le32(&cmds, at + 12)?))));
             }
-            LC_SEGMENT_64 if image.get(at + 8..at + 24).is_some_and(|n| n.starts_with(b"__TEXT\0")) => {
-                let nsects = le32(image, at + 64)? as usize;
-                for i in 0..nsects.min(256) {
-                    let s = at + 72 + i * 80;
-                    if image.get(s..s + 16).is_some_and(|n| n.starts_with(b"__entitlements\0")) {
-                        let (size, off) = (le64(image, s + 40)? as usize, le32(image, s + 48)? as usize);
-                        section_entitlements = image.get(off..off.saturating_add(size)).and_then(xml);
-                    }
-                }
-            }
+            LC_SEGMENT_64 => entitlements = entitlements.or(entitlements_section(&cmds, at)),
             _ => {}
         }
         at = at.checked_add(size)?;
     }
-    if section_entitlements.is_some() {
-        sig.entitlements_xml = section_entitlements;
+    if let Some(blob) = signature.and_then(|(off, len)| image.get(off, len)) {
+        read_superblob(&blob, &mut sig);
+    }
+    if let Some(text) = entitlements.and_then(|(off, len)| image.get(off, len)).as_deref().and_then(xml) {
+        sig.entitlements_xml = Some(text);
     }
     Some(sig)
+}
+
+/// The offset and length of the `__TEXT,__entitlements` section, when the `LC_SEGMENT_64` at `at` has it.
+fn entitlements_section(cmds: &[u8], at: usize) -> Option<(u64, u64)> {
+    cmds.get(at + 8..at + 24).filter(|n| n.starts_with(b"__TEXT\0"))?;
+    let nsects = le32(cmds, at + 64)? as usize;
+    let s = (0..nsects.min(256))
+        .map(|i| at + 72 + i * 80)
+        .find(|s| cmds.get(*s..s + 16).is_some_and(|n| n.starts_with(b"__entitlements\0")))?;
+    Some((u64::from(le32(cmds, s + 48)?), le64(cmds, s + 40)?))
+}
+
+/// Puts `xml` in the place of the entitlements a simulator build carries in its `__TEXT,__entitlements`
+/// section (#4052), which keeps its size: the rest is filled with line ends. The file's signature no
+/// longer matches it, so it is signed again after this. A file for one architecture only.
+pub fn replace_entitlements(file: &mut [u8], xml: &str) -> Result<(), String> {
+    let commands = || -> Option<Vec<(usize, u32)>> {
+        let mut all = Vec::new();
+        let mut at = 32usize;
+        for _ in 0..le32(file, 16)?.min(4096) {
+            all.push((at, le32(file, at)?));
+            at = at.checked_add(le32(file, at + 4).filter(|size| *size >= 8)? as usize)?;
+        }
+        Some(all)
+    };
+    if le32(file, 0) != Some(MH_MAGIC_64) {
+        return Err("it isn't an executable for one 64-bit architecture".into());
+    }
+    let commands = commands().ok_or("its load commands are damaged")?;
+    let (off, len) = commands
+        .iter()
+        .find_map(|(at, cmd)| (*cmd == LC_SEGMENT_64).then(|| entitlements_section(file, *at))?)
+        .ok_or("it has no __entitlements section")?;
+    let range = usize::try_from(off).ok().zip(usize::try_from(off.saturating_add(len)).ok());
+    let section = range.and_then(|(from, to)| file.get_mut(from..to)).ok_or("its __entitlements section is outside the file")?;
+    if xml.len() > section.len() {
+        return Err(format!("its __entitlements section has room for {} bytes, not {}", section.len(), xml.len()));
+    }
+    section.fill(b'\n');
+    section[..xml.len()].copy_from_slice(xml.as_bytes());
+    Ok(())
 }
 
 /// The property list in `bytes`, trailing NULs dropped.
@@ -276,6 +351,25 @@ mod tests {
     const ENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>get-task-allow</key><true/></dict></plist>"#;
 
     #[test]
+    fn a_sections_entitlements_are_replaced_in_place() {
+        let long = format!("{ENT}{}", " ".repeat(40));
+        let mut file = macho(&superblob(&[]), Some(&long));
+        let size = file.len();
+        let other = ENT.replace("get-task-allow", "application-identifier-x");
+        replace_entitlements(&mut file, &other).expect("replaced");
+        assert_eq!((file.len(), read(&file).expect("mach-o").entitlements_xml), (size, Some(other)));
+        assert!(replace_entitlements(&mut file, &long.repeat(2)).expect_err("too long").contains("room for"));
+        assert!(replace_entitlements(&mut macho(&superblob(&[]), None), ENT).expect_err("none").contains("no __entitlements"));
+        assert!(replace_entitlements(&mut universal(&file), ENT).expect_err("fat").contains("one 64-bit architecture"));
+        // Damaged: a section past the end, commands past the end, nothing at all.
+        file.truncate(200);
+        assert!(replace_entitlements(&mut file, ENT).is_err());
+        file.truncate(40);
+        assert!(replace_entitlements(&mut file, ENT).expect_err("cut").contains("damaged"));
+        assert!(replace_entitlements(&mut [], ENT).is_err());
+    }
+
+    #[test]
     fn a_team_signature_with_its_cdhash_identifier_and_entitlements() {
         let cd = code_directory("com.example.demo", Some("ABCDE12345"), 0);
         let file = macho(&superblob(&[(0, cd.clone()), (5, entitlements(ENT)), (0x10000, cms(40))]), None);
@@ -297,6 +391,36 @@ mod tests {
         assert!(sig.adhoc && !sig.has_certificate);
         assert_eq!(sig.team_id, None);
         assert_eq!(sig.entitlements_xml.as_deref(), Some(ENT), "the section wins over the signature's");
+    }
+
+    /// A file that counts the bytes read from it.
+    struct Counted(std::io::Cursor<Vec<u8>>, usize);
+
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1 += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for Counted {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_large_executable_is_read_only_where_its_signature_is() {
+        let blob = superblob(&[(0, code_directory("Demo", None, CS_ADHOC))]);
+        let mut file = macho(&blob, None);
+        let far = 8usize << 20;
+        file[40..44].copy_from_slice(&(far as u32).to_le_bytes());
+        file.resize(far, 0x90);
+        file.extend_from_slice(&blob);
+        let mut counted = Counted(std::io::Cursor::new(universal(&file)), 0);
+        assert_eq!(read_from(&mut counted).and_then(|s| s.identifier).as_deref(), Some("Demo"));
+        assert!(counted.1 < 8192, "{} bytes read", counted.1);
     }
 
     #[test]

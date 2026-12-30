@@ -2,6 +2,7 @@ package dev.jasonpearson.automobile.protoviewer
 
 import android.app.ActivityManager
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -27,17 +28,23 @@ import org.robolectric.shadows.ShadowAppTask
 private const val DENIED_TEXT =
   "Local-network permission denied. Network access is off. Enable the switch to request permission again."
 
+private const val TERMS_TITLE = "Accept the terms of use?"
+
 @RunWith(RobolectricTestRunner::class)
 class LibraryActivityTest {
   @get:Rule val compose = createComposeRule()
   private val repository = FakeLibraryRepository()
   private val settings = FakeSettingsStore()
   private val blocklist = FakeContentBlocklist()
+  private val terms = MemoryTermsAcceptance()
   private val permission = FakeLocalNetworkPermission()
   private val grant = FakeLocalNetworkGrant()
   private val exports = FakeExportFiles()
   private val sharer = CanonicalLibrarySharer(repository, exports, IdGenerator { SECOND })
   private var controller: ActivityController<LibraryActivity>? = null
+
+  /** Real by default; tests other than the share-grant check fake it (see [ExportUris]). */
+  private var exportUris: ExportUris = FileProviderExportUris
 
   @Before
   fun configure() {
@@ -52,6 +59,8 @@ class LibraryActivityTest {
         localNetworkGrant = grant,
         sharer = sharer,
         blocklist = blocklist,
+        terms = terms,
+        exportUris = exportUris,
       )
     }
   }
@@ -77,6 +86,72 @@ class LibraryActivityTest {
     val policy = shadowOf(activity).nextStartedActivity
     assertEquals(Intent.ACTION_VIEW, policy.action)
     assertEquals(SECURITY_POLICY_URL, policy.dataString)
+  }
+
+  @Test
+  fun termsRowOpensTheTermsScreen() {
+    val activity = launch()
+    compose.onNodeWithTag("open-terms").performClick()
+    assertEquals(
+      TermsActivity::class.java.name,
+      shadowOf(activity).nextStartedActivity.component?.className,
+    )
+  }
+
+  @Test
+  fun firstShareWaitsForTermsAcceptanceThenSharesWithoutAskingAgain() {
+    exportUris = ExportUris { _, file -> Uri.parse("content://exports/${file.name}") }
+    repository.prototypes[FIRST] = Fixtures.prototype()
+    val activity = launch()
+    openMenu()
+    compose.onNodeWithText("Share").performClick()
+    compose.onNodeWithText(TERMS_TITLE).assertIsDisplayed()
+    assertNull(shadowOf(activity).nextStartedActivity)
+    assertTrue(exports.files.isEmpty())
+    compose.onNodeWithTag("accept-terms").performClick()
+    compose.waitForIdle()
+    assertTrue(terms.accepted())
+    compose.onNodeWithText(TERMS_TITLE).assertDoesNotExist()
+    val chooser = shadowOf(activity).nextStartedActivity
+    assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+    shadowOf(activity).receiveResult(chooser, android.app.Activity.RESULT_OK, Intent())
+    compose.waitForIdle()
+    openMenu()
+    compose.onNodeWithText("Share").performClick()
+    compose.onNodeWithText(TERMS_TITLE).assertDoesNotExist()
+    assertEquals(Intent.ACTION_CHOOSER, shadowOf(activity).nextStartedActivity?.action)
+  }
+
+  @Test
+  fun readingTheTermsAcceptsNothingAndKeepsAsking() {
+    repository.prototypes[FIRST] = Fixtures.prototype()
+    val activity = launch()
+    openMenu()
+    compose.onNodeWithText("Share").performClick()
+    compose.onNodeWithTag("read-terms").performClick()
+    assertEquals(
+      TermsActivity::class.java.name,
+      shadowOf(activity).nextStartedActivity.component?.className,
+    )
+    assertFalse(terms.accepted())
+    assertTrue(exports.files.isEmpty())
+    compose.onNodeWithText(TERMS_TITLE).assertIsDisplayed()
+  }
+
+  @Test
+  fun cancelingTheTermsSharesNothingAndAsksAgainNextTime() {
+    repository.prototypes[FIRST] = Fixtures.prototype()
+    val activity = launch()
+    openMenu()
+    compose.onNodeWithText("Share").performClick()
+    compose.onNodeWithText("Cancel").performClick()
+    compose.onNodeWithText(TERMS_TITLE).assertDoesNotExist()
+    assertFalse(terms.accepted())
+    assertNull(shadowOf(activity).nextStartedActivity)
+    assertTrue(exports.files.isEmpty())
+    openMenu()
+    compose.onNodeWithText("Share").performClick()
+    compose.onNodeWithText(TERMS_TITLE).assertIsDisplayed()
   }
 
   @Test
@@ -342,6 +417,7 @@ class LibraryActivityTest {
 
   @Test
   fun shareGrantsOnlyReadAccessToScopedCanonicalExportAndCleansOnReturn() {
+    terms.accept()
     repository.prototypes[FIRST] = Fixtures.prototype()
     val activity = launch()
     compose

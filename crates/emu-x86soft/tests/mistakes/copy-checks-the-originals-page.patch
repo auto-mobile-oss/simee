@@ -1,0 +1,21 @@
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+
+--- a/crates/emu-x86gen/src/moved.rs
++++ b/crates/emu-x86gen/src/moved.rs
+@@ -150,12 +150,12 @@
+             What::PageSlot => {
+                 // 4 bytes for each 4096.
+                 let mask = (area::PAGES as u32 - 1) * 4;
+-                change(field, |v| in_table(u32::from_le_bytes(v), (by >> 10) as u32, mask).to_le_bytes())?;
++                change(field, |v| in_table(u32::from_le_bytes(v), 0, mask).to_le_bytes())?;
+             }
+-            What::Number if short.is_err() => change(field, |_| number.to_le_bytes())?,
++            What::Number if short.is_err() => change(field, |v: [u8; 4]| v)?,
+             What::ShortNumber if page != 0 => {
+                 let short = short.ok()?;
+-                change(field, |_| short.to_le_bytes())?;
++                change(field, |v: [u8; 1]| if short == 0 { [0] } else { v })?;
+             }
+             What::Number | What::ShortNumber => return None,
+         }

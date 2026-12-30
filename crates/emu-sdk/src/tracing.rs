@@ -8,7 +8,6 @@
 //! SHA-256: the app checks the library against hashes it knows, so a version it didn't ask for
 //! is no use, and an archive that differs from the pin is never unpacked.
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use sha2::Digest as _;
 
@@ -140,7 +139,8 @@ impl Sdk {
         let part = dl.join(format!("{}.part", d.file_name()));
         self.fetch_checked(&d, pin.sha256, &part)?;
 
-        let members = self.archive_members(&part)?;
+        let mut zip = crate::archive::Archive::open(&part)?;
+        let members = zip.members()?;
         let tmp = TempDir(dl.join(format!("tracing-{}", stage::unique())));
         let top = tmp.0.join(pin.version);
         for abi in ABIS {
@@ -153,7 +153,7 @@ impl Sdk {
             }
             let out = top.join(abi);
             std::fs::create_dir_all(&out).map_err(io(&out))?;
-            self.unzip_member(&part, &member, &out.join(LIBRARY))?;
+            zip.extract_member(&member, &out.join(LIBRARY))?;
         }
         let marker = top.join(MARKER);
         let text = format!("version={}\nsha256={}\nurl={}\n", pin.version, pin.sha256, plan.url);
@@ -163,21 +163,5 @@ impl Sdk {
         replace_dir(&top, &dest, &dl)?;
         let _ = std::fs::remove_file(&part);
         Ok(dest)
-    }
-
-    /// Unzips one member to `out` (`unzip -p`).
-    fn unzip_member(&self, archive: &Path, member: &str, out: &Path) -> Result<()> {
-        let file = std::fs::File::create(out).map_err(io(out))?;
-        let status = Command::new(&self.unzip)
-            .arg("-p")
-            .arg(archive)
-            .arg(member)
-            .stdout(Stdio::from(file))
-            .status()
-            .map_err(|e| self.tool_error(&self.unzip, e))?;
-        if !status.success() {
-            return Err(Error::Command(format!("unzip of {member} from {} failed ({status})", archive.display())));
-        }
-        Ok(())
     }
 }

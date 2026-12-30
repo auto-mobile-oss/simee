@@ -36,7 +36,7 @@ enum PrototypeUploadResolver {
     }
 
     static func resolve(
-        _ body: JSONValue, inputs: some PrototypeEmitContextInputs,
+        _ body: JSONValue, inputs: some PrototypeEmitContextInputs, context: PrototypeActionContext?,
         assets: (any PrototypeUploadAssetSource)?, boundary: any PrototypeUploadBoundaryGenerating
     )
         throws -> PrototypeUploadBody
@@ -45,7 +45,7 @@ enum PrototypeUploadResolver {
         if let entries = fields["form"]?.objectFields {
             let encoded = try entries.keys.sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }.map { key in
                 try PrototypeRequestURL.formComponent(key) + "=" +
-                    PrototypeRequestURL.formComponent(text(entries[key], inputs: inputs))
+                    PrototypeRequestURL.formComponent(text(entries[key], inputs: inputs, context: context))
             }.joined(separator: "&")
             return .init(data: Data(encoded.utf8), contentType: "application/x-www-form-urlencoded", fileBytes: 0)
         }
@@ -78,7 +78,7 @@ enum PrototypeUploadResolver {
                 filename = filename ?? file.objectFields?["asset"]?.stringValue
                 contentType = contentType ?? "application/octet-stream"
             } else {
-                bytes = try Data(text(part["value"], inputs: inputs).utf8)
+                bytes = try Data(text(part["value"], inputs: inputs, context: context).utf8)
             }
             var header = "--\(token)\r\nContent-Disposition: form-data; name=\"\(quoted(name))\""
             if let filename { header += "; filename=\"\(quoted(filename))\"" }
@@ -97,13 +97,20 @@ enum PrototypeUploadResolver {
         return .init(data: data, contentType: "multipart/form-data; boundary=\(token)", fileBytes: fileBytes)
     }
 
-    private static func text(_ binding: JSONValue?, inputs: some PrototypeEmitContextInputs) throws -> String {
+    private static func text(
+        _ binding: JSONValue?, inputs: some PrototypeEmitContextInputs, context: PrototypeActionContext?
+    )
+        throws -> String
+    {
         guard let binding else { throw invalid("Missing upload value binding") }
-        switch PrototypeDataWrite.resolveValue(binding, inputs: inputs) {
+        switch PrototypeDataWrite.resolveValue(binding, inputs: inputs, context: context) {
         case let .success(value):
             if case let .string(text) = value { return text }
             return PrototypeJSONText.string(value)
-        case let .failure(error): throw invalid(error.message)
+        case let .failure(error):
+            throw PrototypeRequestError(
+                error.code == .lastGeneratedUnset ? .lastGeneratedUnset : .invalidRequest, error.message
+            )
         }
     }
 

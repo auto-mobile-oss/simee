@@ -1,0 +1,241 @@
+{
+  "id": "order-detail",
+  "window": {
+    "placement": {
+      "type": "fullscreen"
+    }
+  },
+  "state": {
+    "selected": ""
+  },
+  "data": {
+    "orders": [
+      {
+        "id": "a",
+        "title": "Tea order",
+        "total": 12.5,
+        "lines": [
+          {
+            "sku": "Green tea",
+            "qty": 2,
+            "notes": [
+              {
+                "text": "Loose leaf"
+              },
+              {
+                "text": "Gift wrap"
+              }
+            ]
+          },
+          {
+            "sku": "Mug",
+            "qty": 1,
+            "notes": []
+          }
+        ]
+      },
+      {
+        "id": "b",
+        "title": "Paper order",
+        "total": 4,
+        "lines": [
+          {
+            "sku": "Notebook",
+            "qty": 3,
+            "notes": [
+              {
+                "text": "Dotted"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "c",
+        "title": "Empty order"
+      }
+    ]
+  },
+  "derive": {
+    "title": {
+      "collection": {
+        "of": {
+          "data": "/orders"
+        },
+        "where": [
+          {
+            "field": "id",
+            "op": "eq",
+            "value": {
+              "state": "selected"
+            }
+          }
+        ]
+      },
+      "reduce": {
+        "op": "first",
+        "field": "title"
+      }
+    },
+    "total": {
+      "collection": {
+        "of": {
+          "data": "/orders"
+        },
+        "where": [
+          {
+            "field": "id",
+            "op": "eq",
+            "value": {
+              "state": "selected"
+            }
+          }
+        ]
+      },
+      "reduce": {
+        "op": "first",
+        "field": "total"
+      },
+      "format": {
+        "currency": {
+          "code": "USD"
+        }
+      },
+      "locale": "en-US"
+    },
+    "lines": {
+      "collection": {
+        "of": {
+          "data": "/orders"
+        },
+        "where": [
+          {
+            "field": "id",
+            "op": "eq",
+            "value": {
+              "state": "selected"
+            }
+          }
+        ]
+      },
+      "reduce": {
+        "op": "first",
+        "field": "lines"
+      }
+    }
+  },
+  "root": {
+    "type": "stack",
+    "id": "nav",
+    "start": "list",
+    "style": {
+      "width": "fill",
+      "height": "fill"
+    },
+    "screens": {
+      "list": {
+        "type": "column",
+        "children": [
+          {
+            "type": "topAppBar",
+            "title": "Orders"
+          },
+          {
+            "type": "column",
+            "repeat": {
+              "items": {
+                "path": "/orders"
+              },
+              "as": "order",
+              "key": "id"
+            },
+            "children": [
+              {
+                "type": "button",
+                "testTag": "open_{order.id}",
+                "label": "{order.title}",
+                "onTap": [
+                  {
+                    "type": "setState",
+                    "key": "selected",
+                    "value": "{order.id}"
+                  },
+                  {
+                    "type": "push",
+                    "stack": "nav",
+                    "screen": "detail"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "detail": {
+        "type": "column",
+        "children": [
+          {
+            "type": "topAppBar",
+            "title": "{derived:title}",
+            "navigationIcon": {
+              "icon": "arrow_back",
+              "label": "Back",
+              "onTap": [
+                {
+                  "type": "pop",
+                  "stack": "nav"
+                }
+              ]
+            }
+          },
+          {
+            "type": "text",
+            "text": "Total {derived:total}",
+            "visibleWhen": {
+              "derived": "total",
+              "gt": 0
+            }
+          },
+          {
+            "type": "text",
+            "text": "Nothing in this order",
+            "visibleWhen": {
+              "derived": "lines",
+              "empty": true
+            }
+          },
+          {
+            "type": "column",
+            "repeat": {
+              "items": {
+                "derived": "lines"
+              },
+              "as": "line"
+            },
+            "children": [
+              {
+                "type": "text",
+                "text": "{line.qty} x {line.sku}"
+              },
+              {
+                "type": "column",
+                "repeat": {
+                  "items": {
+                    "field": "notes"
+                  },
+                  "as": "note"
+                },
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "- {note.text}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

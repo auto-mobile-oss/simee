@@ -1,7 +1,7 @@
 //! A loom model of one frame-ring slot: the writer publishes frames 1 and 2 while the reader asks
 //! for each. The steps are `simee_seqlock`'s own; only the data bytes are modeled, as relaxed
 //! atomic words (loom can't model a racy memcpy). Property: a read the seqlock accepts holds one
-//! whole frame. Run with `RUSTFLAGS="--cfg loom" cargo test -p simee-seqlock --release`; loom
+//! whole frame. Run with `scripts/check-loom.sh`; loom
 //! prints the failing schedule's trace, and `LOOM_CHECKPOINT_FILE=<file> LOOM_CHECKPOINT_INTERVAL=1`
 //! makes it replayable.
 #![cfg(loom)]

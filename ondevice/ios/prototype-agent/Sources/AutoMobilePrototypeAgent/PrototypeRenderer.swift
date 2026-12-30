@@ -367,8 +367,9 @@
             [
                 "switch", "checkbox", "button", "slider", "chip", "radioGroup", "listItem", "iconButton",
                 "fab", "segmentedButton", "topAppBar", "timePicker", "datePicker", "dialog", "snackbar", "searchBar",
-                "menu", "tooltip",
-                "select",
+                "menu", "popover", "tooltip",
+                // An item runs the bar's `onTap`; the bar itself is no button (#4074).
+                "select", "tabBar", "bottomNav",
             ].contains(node.type)
         }
 
@@ -453,15 +454,21 @@
             case "textField":
                 PrototypeTextFieldView(node: node, model: model)
             case "switch":
-                switchView
+                if platformInputs { PrototypePlatformSwitchView(node: node, model: model) } else { switchView }
             case "checkbox":
-                checkboxView
+                if platformInputs { PrototypePlatformCheckboxView(node: node, model: model) } else { checkboxView }
             case "pasteButton":
                 PasteButton(payloadType: String.self) { values in
                     if let into = node.into { model.paste(values.first ?? "", into: into) }
                 }
             case "button":
-                buttonView
+                if node.menuItems != nil {
+                    PrototypeSplitButtonView(node: node, model: model) { buttonView }
+                } else {
+                    buttonView
+                }
+            case "loadingIndicator":
+                PrototypeLoadingIndicatorView(node: node, model: model)
             case "list":
                 // A replacing show resets list state; stack pushes/pops keep this identity.
                 PrototypeLazyListView(node: node, model: model).id(model.showRevision)
@@ -476,46 +483,81 @@
             case "pager":
                 PagerView(node: node, model: model)
             case "tabBar":
-                navBar
+                Group { if platformInputs { platformTabBar } else { navBar } }
                     .modifier(PrototypeBarClip(fraction: node.onScroll == "hide" ? barFraction : 0))
             case "bottomNav":
-                bottomNavBar
+                Group { if platformInputs { platformTabBar } else { bottomNavBar } }
                     .modifier(PrototypeBarClip(fraction: node.onScroll == "hide" ? barFraction : 0))
-            case "bottomSheet":
+            case "bottomSheet", "popover":
                 sheet
             case "slider":
                 PrototypeSliderView(node: node, model: model, style: style)
             case "chip":
-                PrototypeChipView(node: node, model: model, style: style)
+                if platformInputs {
+                    PrototypePlatformChipView(node: node, model: model, style: style)
+                } else {
+                    PrototypeChipView(node: node, model: model, style: style)
+                }
             case "card":
                 PrototypeCardView(node: node, model: model, style: style, cornerRadius: cardCornerRadius)
             case "radioGroup":
-                PrototypeRadioGroupView(node: node, model: model, style: style)
+                if platformInputs {
+                    PrototypePlatformRadioGroupView(node: node, model: model, style: style)
+                } else {
+                    PrototypeRadioGroupView(node: node, model: model, style: style)
+                }
             case "listItem":
                 PrototypeListItemView(node: node, model: model, style: style)
             case "iconButton":
-                PrototypeIconButtonView(node: node, model: model, style: style)
+                if platformInputs {
+                    PrototypePlatformIconButtonView(node: node, model: model, style: style)
+                } else {
+                    PrototypeIconButtonView(node: node, model: model, style: style)
+                }
             case "fab":
-                PrototypeFabView(
-                    node: node,
-                    model: model,
-                    style: style,
-                    label: node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext)
-                )
+                let label = node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext)
+                if node.fabItems != nil {
+                    PrototypeFabMenuView(node: node, model: model, style: style, label: label)
+                } else if platformInputs {
+                    PrototypePlatformFabView(node: node, model: model, style: style, label: label)
+                } else {
+                    PrototypeFabView(node: node, model: model, style: style, label: label)
+                }
             case "segmentedButton":
-                PrototypeSegmentedButtonView(node: node, model: model)
+                if node.variant == "connected" {
+                    PrototypeConnectedSegmentsView(node: node, model: model)
+                } else if platformInputs {
+                    PrototypePlatformSegmentedView(node: node, model: model)
+                } else {
+                    PrototypeSegmentedButtonView(node: node, model: model)
+                }
             case "topAppBar":
-                PrototypeTopAppBarView(node: node, model: model, style: style, title: interpolated(node.title))
+                if platformInputs {
+                    PrototypePlatformNavigationBarView(
+                        node: node, model: model, style: style, title: interpolated(node.title)
+                    )
+                } else {
+                    PrototypeTopAppBarView(node: node, model: model, style: style, title: interpolated(node.title))
+                }
             case "divider":
                 PrototypeDividerView(node: node, style: style)
             case "badge":
-                PrototypeBadgeView(text: interpolated(node.text), style: style, tagged: node.identifier != nil)
+                PrototypeBadgeView(
+                    text: interpolated(node.text), style: style, tagged: node.identifier != nil,
+                    platform: platformInputs, system: platformInputs && model.spec?.theme?.colors == nil
+                )
             case "progress":
-                PrototypeProgressView(node: node, model: model)
+                if node.variant == "wavy" {
+                    PrototypeWavyProgressView(node: node, model: model)
+                } else {
+                    PrototypeProgressView(node: node, model: model)
+                }
             case "adaptive":
                 PrototypeAdaptiveView(node: node, model: model)
             case "map":
                 PrototypeMapView(node: node, model: model)
+            case "videoPlayer":
+                PrototypeVideoPlayerView(node: node, model: model)
             case "webView":
                 if let module = model.platformRegistry.modules["webview"] as? PrototypeWebViewModule {
                     PrototypeWebViewView(node: node, url: interpolated(node.webViewURL), module: module, model: model)
@@ -529,12 +571,12 @@
             case "datePicker":
                 PrototypeDatePickerView(node: node, model: model)
             case "dialog":
-                PrototypeDialogView(
-                    node: node,
-                    model: model,
-                    title: interpolated(node.title),
-                    text: node.text.map(interpolated)
-                )
+                let title = interpolated(node.title), text = node.text.map(interpolated)
+                if platformInputs {
+                    PrototypePlatformDialogView(node: node, model: model, title: title, text: text)
+                } else {
+                    PrototypeDialogView(node: node, model: model, title: title, text: text)
+                }
             // These bodies are reached only from the hoisted modal layer.
             case "tooltip":
                 PrototypeTooltipBubble(node: node, model: model)
@@ -543,9 +585,19 @@
             case "menu":
                 PrototypeMenuView(node: node, model: model)
             case "select":
-                PrototypeSelectView(node: node, model: model)
+                if platformInputs {
+                    PrototypePlatformSelectView(node: node, model: model)
+                } else {
+                    PrototypeSelectView(node: node, model: model)
+                }
+            case "contextMenu":
+                PrototypeContextMenuView(node: node, model: model)
             case "snackbar":
-                PrototypeSnackbarView(node: node, model: model, text: interpolated(node.text))
+                if platformInputs {
+                    PrototypePlatformSnackbarView(node: node, model: model, text: interpolated(node.text))
+                } else {
+                    PrototypeSnackbarView(node: node, model: model, text: interpolated(node.text))
+                }
             default:
                 EmptyView()
             }
@@ -807,22 +859,35 @@
             } else if let url = node.url {
                 PrototypeRemoteImageView(node: node, model: model, url: interpolated(url))
             } else if let id = palette.asset(node.asset), let image = model.assets[id] {
-                let resizable = Image(uiImage: image).resizable()
-                switch node.contentScale {
-                case "crop": resizable.aspectRatio(contentMode: .fill).clipped()
-                case "fill": resizable
-                default: resizable.aspectRatio(contentMode: .fit)
-                }
+                scaled(image)
+            } else if let file = palette.asset(node.asset).flatMap({ model.deviceMedia?.picture($0) }) {
+                PrototypeMediaPicture(file: file) { scaled($0) } placeholder: { imagePlaceholder }
             } else {
-                Rectangle().fill(palette.placeholderFill.map { Color($0) } ?? Color.gray.opacity(0.3))
-                    .overlay(
-                        Image(systemName: "photo")
-                            .foregroundColor(palette.placeholderGlyph.map { Color($0) } ?? .secondary)
-                    )
+                imagePlaceholder
             }
         }
 
+        @ViewBuilder
+        private func scaled(_ image: UIImage) -> some View {
+            let resizable = Image(uiImage: image).resizable()
+            switch node.contentScale {
+            case "crop": resizable.aspectRatio(contentMode: .fill).clipped()
+            case "fill": resizable
+            default: resizable.aspectRatio(contentMode: .fit)
+            }
+        }
+
+        private var imagePlaceholder: some View {
+            Rectangle().fill(palette.placeholderFill.map { Color($0) } ?? Color.gray.opacity(0.3))
+                .overlay(
+                    Image(systemName: "photo")
+                        .foregroundColor(palette.placeholderGlyph.map { Color($0) } ?? .secondary)
+                )
+        }
+
         // MARK: Controls
+
+        private var platformInputs: Bool { model.spec?.theme?.drawsPlatformInputs == true }
 
         private var isOn: Bool {
             model.state[node.stateKey ?? ""]?.boolValue ?? false
@@ -873,16 +938,23 @@
         /// Filled (default), tonal, elevated, outlined or text, with an optional leading icon.
         @ViewBuilder private var buttonView: some View {
             let button = Button { model.activate(.node(node)) } label: {
-                if let symbol = prototypeSymbol(node.icon) {
-                    // The icon is decoration: a hidden glyph, so the button is one element named by
-                    // its label rather than also exposing the icon's name (#10899).
-                    HStack(spacing: 6) {
-                        PrototypeGlyph(symbol: symbol)
+                Group {
+                    if let symbol = prototypeSymbol(node.icon) {
+                        // The icon is decoration: a hidden glyph, so the button is one element named by
+                        // its label rather than also exposing the icon's name (#10899).
+                        HStack(spacing: 6) {
+                            PrototypeGlyph(symbol: symbol)
+                            buttonLabel
+                        }
+                    } else {
                         buttonLabel
                     }
-                } else {
-                    buttonLabel
                 }
+                .modifier(PrototypeFilledButtonLabel(
+                    style: node.ios?.buttonStyle, variant: node.variant,
+                    color: ComponentColors(palette: palette).authored(style?.color)
+                        ?? ComponentColors(palette: palette).onPrimary
+                ))
             }
             .accessibilityLabel(node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext))
             // A button claims its label's width before its siblings shrink, so a tight row never cuts
@@ -910,6 +982,16 @@
             if let pagerId = node.pager { return model.pages[pagerId] ?? 0 }
             if let key = node.stateKey { return model.state[key]?.intValue ?? 0 }
             return 0
+        }
+
+        private var platformTabBar: some View {
+            PrototypePlatformTabBarView(
+                node: node,
+                model: model,
+                selection: { navSelection },
+                showsLabels: PrototypeBarScroll.showsNavigationLabel(behavior: node.onScroll, fraction: barFraction),
+                insets: safeAreaLayout.navInsets
+            )
         }
 
         private var bottomNavBar: some View {
@@ -986,24 +1068,38 @@
         /// placeholder square (24 pt, as Android's nav icons).
         @ViewBuilder
         private func navVisual(_ item: NavItem) -> some View {
-            switch item.visual(dark: palette.dark, available: Set(model.assets.keys)) {
+            let bound = item.image?.value(dark: palette.dark)
+            let file = bound.flatMap { model.deviceMedia?.picture($0) }
+            switch item.visual(
+                dark: palette.dark, available: Set(model.assets.keys).union(file == nil ? [] : bound.map { [$0] } ?? [])
+            ) {
             case let .image(id):
                 if let image = model.assets[id] {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
-                        .frame(width: 24, height: 24)
-                        .accessibilityHidden(true)
+                    navImage(image)
+                } else if let file {
+                    PrototypeMediaPicture(file: file) { navImage($0) } placeholder: { navPlaceholder }
                 }
             case let .icon(name):
                 if let symbol = prototypeSymbol(name) {
                     PrototypeGlyph(symbol: symbol)
                 }
             case .placeholder:
-                Rectangle().fill(palette.placeholderFill.map { Color($0) } ?? Color.gray.opacity(0.3))
-                    .frame(width: 24, height: 24)
-                    .accessibilityHidden(true)
+                navPlaceholder
             case .absent:
                 EmptyView()
             }
+        }
+
+        private func navImage(_ image: UIImage) -> some View {
+            Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                .frame(width: 24, height: 24)
+                .accessibilityHidden(true)
+        }
+
+        private var navPlaceholder: some View {
+            Rectangle().fill(palette.placeholderFill.map { Color($0) } ?? Color.gray.opacity(0.3))
+                .frame(width: 24, height: 24)
+                .accessibilityHidden(true)
         }
 
         /// A nav item's colour: the palette's role pair when themed, else the system accent and secondary.
@@ -1015,16 +1111,20 @@
         /// Open sheets own their detent state, resetting to the first detent when reopened.
         @ViewBuilder private var sheet: some View {
             if node.openWhen.map(model.holds) ?? false, let child = node.child {
-                PrototypeBottomSheetView(node: node, child: child, model: model)
+                if platformInputs {
+                    PrototypePlatformSheetView(node: node, child: child, model: model)
+                } else {
+                    PrototypeBottomSheetView(node: node, child: child, model: model)
+                }
             }
         }
 
         // MARK: Style
 
         /// A card draws the authored uniform radius (a theme token resolves to one); without it,
-        /// Material's 12 pt (#15445).
+        /// Material's 12 pt (#15445), or 20 for the platform's panel.
         private var cardCornerRadius: Double {
-            PrototypeStyleCorners.cardRadius(style?.cornerRadius, shapes: shapes)
+            platformInputs && style?.cornerRadius == nil ? 20 : PrototypeStyleCorners.cardRadius(style?.cornerRadius, shapes: shapes)
         }
 
         private var cornerShape: PrototypeStyleShape {
@@ -1073,7 +1173,10 @@
                 ))
                 .modifier(PrototypeStylePaintModifier(
                     style: style, shape: shape, palette: palette,
-                    clipsContent: PrototypeStyleCorners.clipsContent(nodeType: node.type),
+                    clipsContent: PrototypeStyleCorners.clipsContent(
+                        nodeType: node.type,
+                        authorsShape: style?.cornerRadius != nil || style?.cornerStyle != nil || style?.surface == "glass"
+                    ),
                     styleAnimation: styleAnimation,
                     shimmerAnimated: PrototypeMotion(specMotion: model.spec?.motion, reduceMotion: reduceMotion)
                         .spatial,
@@ -1103,7 +1206,12 @@
                 ))
                 // Keep dead-tap consumption outermost so its simultaneous gesture accompanies
                 // the node's tap handlers instead of winning inner-first gesture arbitration.
-                .modifier(PrototypeHandledTapModifier(node: node, model: model))
+                .modifier(PrototypeHandledTapModifier(
+                    node: node,
+                    model: model,
+                    // UIKit's bar consumes its taps itself: a gesture here would lay a button over its tabs.
+                    ownsTaps: platformInputs && ["tabBar", "bottomNav"].contains(node.type)
+                ))
                 .modifier(IdentifierModifier(
                     // The search bar's editable field owns the node identifier.
                     identifier: node.type == "searchBar" ? nil : node.testTag,
@@ -1123,7 +1231,10 @@
         /// Containers get their own accessibility element so a testTag names the container instead of
         /// being copied onto every descendant. A tappable container reads as one button.
         private var grouping: AccessibilityGrouping {
-            prototypeAccessibilityGrouping(type: node.type, tappable: node.isInteractive)
+            prototypeAccessibilityGrouping(
+                type: node.type, tappable: node.isInteractive,
+                opensMenu: node.fabItems != nil || (node.type == "button" && node.menuItems != nil)
+            )
         }
 
         private var contentAlignment: Alignment {
@@ -1296,13 +1407,14 @@
     private struct PrototypeHandledTapModifier: ViewModifier {
         let node: PrototypeNode
         let model: PrototypeModel
+        var ownsTaps = false
 
         private var handlesTap: Bool {
-            node.onTap != nil || node.onDoubleTap != nil || [
+            !ownsTaps && (node.onTap != nil || node.onDoubleTap != nil || [
                 "textField", "searchBar", "switch", "checkbox", "button", "slider", "chip",
                 "radioGroup", "listItem", "iconButton", "fab", "segmentedButton", "timePicker",
                 "datePicker", "tabBar", "bottomNav", "select",
-            ].contains(node.type)
+            ].contains(node.type))
         }
 
         @ViewBuilder
@@ -1795,7 +1907,9 @@
                         NodeView(node: child, model: model)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: current.map { CGFloat(min(max($0 - drag, 0), containerHeight)) })
+                    .frame(
+                        height: current.map { CGFloat(min(max($0 - drag, 0), containerHeight)) }, alignment: .top
+                    )
                     .background(palette.sheetSurface.map { Color($0) } ?? Color(UIColor.systemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .contentShape(Rectangle())

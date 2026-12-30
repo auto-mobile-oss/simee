@@ -2,11 +2,11 @@
 # What an iOS simulator's render cost depends on (#473): a four-arm comparison of the screen's
 # scale (3: a stock iPhone 17, 1206 x 2622; 2: a stock @2x device type of similar points, iPhone 11,
 # 828 x 1792, 47% of the pixels; a custom .simdevicetype can't be loaded on Xcode 27) against Reduce
-# Motion (off, on). Per arm, per round: CPU-s per scripted interaction, screenshot time and frames
-# presented.
+# Motion (off, on). Per arm, per round: the settled device's CPU and memory, CPU-s per scripted
+# interaction, screenshot time and frames presented.
 #
 #   scripts/bench/ios-render.sh [--scale3-type TYPE] [--scale2-type TYPE] [--runtime ID] [--settle S]
-#                               [--swipes N] [--launches N] [--shots N] [--simee BIN]
+#                               [--idle S] [--swipes N] [--launches N] [--shots N] [--simee BIN]
 #                               [--rounds N] [--quick] [--out DIR] [--no-quiet-gate]
 #
 # Creates one simulator per scale and deletes both on exit. Each round, for each scale (the order
@@ -16,6 +16,9 @@
 # com.apple.Accessibility ReduceMotionEnabled` plus the
 # `com.apple.accessibility.reduce.motion.status.changed` notification, run in the device, and read
 # back):
+#   0. --idle (30) s with Settings open and nothing driven: the process tree's CPU over the window
+#      (% of a core), its `footprint` (dirty memory, shared pages once) and process count at the
+#      end (lib.sh's ios_idle).
 #   1. --swipes (20) swipes of the Settings list, 250 ms each, 0.5 s apart: the device's process
 #      tree's CPU-s per swipe (launchd_sim and every process under it, polled every 0.5 s, so a
 #      process that exits during the interaction still counts what it used), the host's
@@ -26,12 +29,15 @@
 #      `screenshot` call's median time.
 # A screenshot of an unchanged screen is a cache hit (1 to 2 ms at any size), so the screen is changed
 # first. The two scales are different device models (an older identity with its own daemons): read
-# the arms' differences with that in mind. Reduce Motion's effect is not proven in an app: the
-# read-back says the setting was written, not that iOS animated less.
+# the arms' differences with that in mind. Reduce Motion changes what iOS animates (on iOS 27.2 an
+# app opened from the home screen cross-fades in instead of zooming, checked by eye); this script
+# measures its cost, not the animation itself.
 #
 # Defaults: --scale3-type "iPhone 17", --scale2-type "iPhone 11", --runtime the newest iOS runtime,
-# --simee this checkout's release build, --rounds 5. --quick: one round, --settle 20, 6 swipes,
-# 2 launches, 4 screenshots.
+# --simee this checkout's release build, --rounds 5. --quick: one round, --settle 20, --idle 10,
+# 6 swipes, 2 launches, 4 screenshots.
+# BENCH_BOOT_WRAP: a command each boot runs under as `$BENCH_BOOT_WRAP -- simee boot ...` (a host's
+# boot gate, which waits for a slot and a low load first); unset, boots run directly.
 # Judge a result with `python3 -I scripts/bench/summarize.py check <result.json>`; it enters
 # docs/benchmarks.md only when that passes (docs/research/bench-protocol.md).
 set -uo pipefail
@@ -41,6 +47,7 @@ t3="iPhone 17"
 t2="iPhone 11"
 runtime=""
 settle=""
+idle=""
 swipes=""
 launches=""
 shots=""
@@ -60,6 +67,10 @@ while [ $# -gt 0 ]; do
       ;;
     --settle)
       settle=$2
+      shift 2
+      ;;
+    --idle)
+      idle=$2
       shift 2
       ;;
     --swipes)
@@ -86,11 +97,13 @@ while [ $# -gt 0 ]; do
 done
 if [ "$BENCH_QUICK" = 1 ]; then
   settle=${settle:-20}
+  idle=${idle:-10}
   swipes=${swipes:-6}
   launches=${launches:-2}
   shots=${shots:-4}
 fi
 settle=${settle:-60}
+idle=${idle:-30}
 swipes=${swipes:-20}
 launches=${launches:-4}
 shots=${shots:-10}
@@ -104,7 +117,9 @@ udid3=$IOS_UDID
 ios_create "simee-bench-render2-$$" "$t2" "$runtime"
 udid2=$IOS_UDID
 boot() {
-  SIMEE_IN_PROCESS=1 "$BENCH_SIMEE" boot "$1" --timeout 600 >"$BENCH_WORK/boot.out" 2>&1 || {
+  local wrap=()
+  [ -n "${BENCH_BOOT_WRAP:-}" ] && wrap=("$BENCH_BOOT_WRAP" --)
+  SIMEE_IN_PROCESS=1 ${wrap[@]+"${wrap[@]}"} "$BENCH_SIMEE" boot "$1" --timeout 600 >"$BENCH_WORK/boot.out" 2>&1 || {
     cat "$BENCH_WORK/boot.out" >&2
     return 1
   }
@@ -273,6 +288,14 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       readback=$(set_motion "$udid" "$m")
       bench_log "$arm: ReduceMotionEnabled reads back as '${readback:-nothing}'"
       sleep 10
+      if read -r pct fp n < <(ios_idle "$udid" "$idle"); then
+        bench_log "$arm: idle cpu_pct=$pct footprint_mb=$fp processes=$n"
+        bench_sample "$arm" "CPU idle over $idle s, % of a core" "$pct"
+        bench_sample "$arm" "footprint idle, MB" "$fp"
+        bench_sample "$arm" "processes idle" "$n"
+      else
+        bench_sample "$arm" "CPU idle over $idle s, % of a core" "no-launchd_sim"
+      fi
       line=$(drive "$sock" "$udid" "$swipes" "$launches" "$shots") || line=""
       bench_log "$arm: $line"
       if [ -z "$line" ]; then
@@ -288,4 +311,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     bench_stop_pid "$SERVE_PID"
   done
 done
-bench_finish "s3-motion-off,s3-motion-on,s2-motion-off,s2-motion-on" "s3 = $t3 (@3), s2 = $t2 (@2, a different device model), $runtime, warm boots with simee boot, ${settle} s settle; ${swipes} Settings swipes, ${launches} restarting launches, ${shots} screenshots of a changed screen per arm; CPU-s from ps over the device's process tree polled every 0.5 s (a process that starts and exits between polls is undercounted); Reduce Motion is the ReduceMotionEnabled preference plus its notification, read back but not proven to change what iOS animates."
+bench_finish "s3-motion-off,s3-motion-on,s2-motion-off,s2-motion-on" "s3 = $t3 (@3), s2 = $t2 (@2, a different device model), $runtime, warm boots with simee boot, ${settle} s settle; idle CPU and footprint of the process tree over ${idle} s with Settings open; ${swipes} Settings swipes, ${launches} restarting launches, ${shots} screenshots of a changed screen per arm; CPU-s from ps over the device's process tree polled every 0.5 s (a process that starts and exits between polls is undercounted); Reduce Motion is the ReduceMotionEnabled preference plus its notification, read back; on iOS 27.2 it turns the app-open zoom into a cross-fade (checked by eye), and this measures its cost, not the animation."

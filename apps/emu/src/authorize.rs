@@ -307,7 +307,7 @@ fn install_script() -> String {
 }
 
 /// `adb ARGS`' stdout, or what went wrong: its stderr, its status, or that it ran past `limit`.
-fn run(adb: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+pub(crate) fn run(adb: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
     let what = format!("adb {}", args.join(" "));
     let mut child = Command::new(adb)
         .args(args)
@@ -328,6 +328,7 @@ fn run(adb: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
     let out = drain(child.stdout.take().map(|o| Box::new(o) as _));
     let err = drain(child.stderr.take().map(|e| Box::new(e) as _));
     let until = Instant::now() + limit;
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(100));
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
@@ -336,7 +337,7 @@ fn run(adb: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
                 let _ = child.wait();
                 return Err(format!("{what}: no answer within {} s", limit.as_secs()));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => pace.rest(),
             Err(e) => return Err(format!("{what}: {e}")),
         }
     };

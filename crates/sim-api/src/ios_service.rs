@@ -1,4 +1,5 @@
-//! Which iOS methods connect to the simulator service (#409), as lists that build and are checked
+//! Which iOS methods connect to the simulator service (#409; the perf methods connect only to list
+//! simulators when given a device name, #4544), as lists that build and are checked
 //! on every host (#1612). `ios.rs`'s tests, on macOS, run each method against a fake service and
 //! compare what connected with these lists, in the method table's order; the order and the names
 //! are checked here, so a Linux host catches a list out of step before CI's macOS job does.
@@ -11,6 +12,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "help",
     "identity",
     "host",
+    "devtools",
     "doctor",
     // The host's process table (#3085).
     "memory_sample",
@@ -37,7 +39,6 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "admission_check",
     // The 3D view's scene: state of this process (#156).
     "scene_get",
-    "scene_set",
     // A scripted run of that scene: its steps are `scene_set` calls, and a run that touches a device goes through `fold` (#254).
     "scene_play",
     "scene_record",
@@ -46,13 +47,17 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "device_lease",
     // Shapes drawn over a device's frames: a file on the host (#2525).
     "highlight",
-    // The performance store: files on the host, keyed by device id (#664).
+    // The performance store: files on the host, keyed by device id (#664). A `device` given as a
+    // name lists the simulators through the service to find its id (#4544); a UDID or none doesn't.
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
     "perf_record_open",
     "perf_record_delete",
+    "perf_record_query",
+    "perf_record_compare",
     "mem_artifacts",
     "mem_artifact",
     "mem_artifact_delete",
@@ -60,6 +65,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "perf_check",
     "perf_baseline",
     "perf_baselines",
+    // Named by its id: this process's traces and the store (#668).
+    "trace_stop",
     "stream_status",
     "stream_stop",
     // Recordings named by their id, and the listing of what is on disk (#1040). (`record_stop`
@@ -73,28 +80,59 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "recording_delete",
     // Plan run records: files in the state directory (#3339).
     "plan_run",
+    "plan_suite",
+    "plan_list",
     "plan_status",
+    "plan_runs",
     "plan_cancel",
     // The SDK channel's host end: this process's connections (#3338).
     "sdk_capabilities",
     "sdk_request",
+    // A prototype spec as code, on the host (#2533).
+    "prototype_export",
+    // A prototype spec run in this process (#4061).
+    "prototype_run",
+    // Reads clip files and the benchmarks file (#3605).
+    "demo_list",
+    "demo_render",
+    // A build on the host; the simulator it may name is only `xcodebuild`'s destination (#4784).
+    "build_app",
+    // An app on the iOS runtime's libraries, with no simulator.
+    "host_app",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_drain",
+    "pool_delete",
+    "requirement_resolve",
+    "session_open",
+    "session_close",
+    "session_heartbeat",
+    "session_token",
+    "session_status",
+    "session_watch",
+    "device_incidents",
+    "sessions",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",
     "audio_capture_stop",
     // A WAV file on the host (#2952).
     "audio_transcribe",
+    // Text to a WAV file on the host (#2950).
+    "audio_synthesize",
     "camera_sources",
     // The 3D view's environment: a file on the host, keyed by device id (#1378).
     "environment",
 ];
 
 /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
-/// ones) or when a source is a device (`screenshot_compare` and `screen_compare` read files, or
-/// capture `device`; `gym_check` reads a device only for a check that needs one): either way is right, as long as a connection is on the call's set.
-pub(crate) const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status", "screenshot_compare", "screen_compare", "gym_check"];
+/// ones), when a source is a device (`screenshot_compare` and `screen_compare` read files, or
+/// capture `device`; `gym_check` reads a device only for a check that needs one), or when the call
+/// names a device (`scene_set` resolves its `device` and `devices`): either way is right, as long as
+/// a connection is on the call's set.
+pub(crate) const WHEN_SIMULATORS_RUN: &[&str] =
+    &["devices_usage", "scene_set", "farm_status", "ready", "screenshot_compare", "screen_compare", "gym_check"];
 
 /// The iOS methods in `METHODS`' order: the order `ios.rs`'s tests meet them in.
 fn ios_methods() -> Vec<&'static str> {
@@ -160,7 +198,7 @@ mod tests {
         assert_eq!(
             problems("NO_SERVICE", &appended),
             [
-                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `pool_run`"
+                "NO_SERVICE must follow METHODS' order (methods.rs), the order the macOS tests meet the methods in: move `inspect_ca` to just after `sessions`"
             ]
         );
         assert_eq!(

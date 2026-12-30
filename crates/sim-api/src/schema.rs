@@ -12,8 +12,9 @@
 //! ```
 //!
 //! [`input_schema`] reads that grammar, so a new method (or a new parameter on one) is described
-//! the moment it is in the table. A parameter's type comes from [`param_type`], which knows each
-//! parameter name; a name it doesn't know has no `type` (anything goes) until one is added there.
+//! the moment it is in the table. A parameter's type is written beside it (`points:objects`,
+//! `hold_ms?:int`; see [`declared_type`]), else comes from [`param_type`], which knows each older
+//! parameter name; a name neither knows has no `type` (anything goes) until one is given.
 
 use serde_json::{Map, Value, json};
 
@@ -28,6 +29,8 @@ enum Ty {
     Bool,
     /// An object whose values are strings (an environment).
     StrMap,
+    /// An object whose values are whole numbers (a limit per form factor).
+    IntMap,
     /// Any object.
     Obj,
     /// An array of objects.
@@ -45,20 +48,59 @@ enum Ty {
 fn param_type(method: &str, name: &str) -> Option<Ty> {
     use Ty::*;
     Some(match name {
+        // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
+        "panel" | "target" | "find" if method == "devtools" => Str,
+        "touches" if method == "record_calls" => Bool,
+        // plan_run and record_calls (#5476): the folder of a recording's screens, and whether to check or write it.
+        "screens" if matches!(method, "plan_run" | "record_calls") => Str,
+        "screens_mode" if method == "plan_run" => Str,
+        "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
         "state" if method == "app_links" => Doc,
         // An app's lifecycle (#2442): the state waited for and the crash's signal are names.
         "state" if method == "wait_for_app_state" => Str,
+        // The playback state waited for, and the stream a volume is of (#2520).
+        "state" if method == "media_session" => Str,
+        "stream" if method == "audio_volume" => Str,
         "signal" if method == "crash_app" => Str,
+        // A number or a name (`TERM`, `SIGTERM`).
+        "signal" => Doc,
         "kill" if method == "background_app" => Bool,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
-        // drag_and_drop's press and target are {x, y}.
+        // A gesture aimed at an element (#4767): selectors, and how long to look and swipe for one.
+        "selector" if method == "wait_for" => Obj,
+        "for" if method == "wait_for" => Str,
+        // A form (#4776): each field is {selector, value} or {selector, selected}.
+        // fault_state (#2514): the kill profiles listed.
+        "profiles" if method == "fault_state" => Bool,
+        // integrity (#2514).
+        "preset" if method == "integrity" => Str,
+        "signals" if method == "integrity" => Obj,
+        // pool_set (#2466): how far a member goes after a session.
+        "reset" if method == "pool_set" => Str,
+        "reset" if method == "integrity" => Bool,
+        "fields" if method == "set_ui_state" => Objects,
+        // An app's screens (#4035).
+        "screen" if method == "navigate_to" => Str,
+        "via" if method == "navigate_to" => Int,
+        "max_interactions" | "reset_every" => Int,
+        "strategy" => Str,
+        "mode" if method == "explore" => Str,
+        "reset" | "dry_run" if method == "explore" => Bool,
+        "poll_ms" if method == "wait_for" => Int,
+        "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
+        "search" if method == "apps" => Str,
+        "search_ms" | "max_swipes" | "max_time_ms" | "max_unchanged_swipes" if crate::by_selector::METHODS.contains(&method) => Int,
+        "ensure_checked" if method == "tap" => Bool,
+        // drag_and_drop's press and target are {x, y}, or a selector.
         "from" | "to" if method == "drag_and_drop" => Obj,
         // iOS drag_and_drop (#1841): clear SpringBoard's icon-view pause so home-screen icons drag.
         "icon_drags" => Bool,
-        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 0 to 1 of full scale.
+        // a11y_audit (#2114): audit the software keyboard's window too.
+        "include_keyboard" => Bool,
+        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 1 for full scale.
         "hz" | "gain" => Num,
         // appearance (#2463): the host's light or dark instead of a mode.
         "follow_host" => Bool,
@@ -66,6 +108,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.
         "from" | "to" if method.starts_with("perf_") => Int,
+        // perf_record_query, perf_record_compare (#4120): a window in ms from the trace's start.
+        "from_ms" | "to_ms" if method.starts_with("perf_record_") => Num,
+        "depth" | "hang_ms" if method == "perf_record_query" => Int,
+        "query" | "other" if method.starts_with("perf_record_") => Str,
         "metrics" => Strings,
         "last_s" | "step_s" | "raw_h" | "mid_d" | "long_d" => Int,
         "records_gb" => Num,
@@ -82,10 +128,17 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "id" | "app" => Str,
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
-        // act (#2115): a window id and the action's arguments; hit_test's display is an observe display id.
+        // act (#2115): a window id and the action's arguments; hit_test's display is an observe display id,
+        // and observe's and watch's (#4476) an id too, or `active` or `all`.
         "window" if method == "act" => Int,
         "args" | "expect" if method == "act" => Obj,
+        "display" if method == "observe" || method == "watch" => Doc,
         "display" if method == "hit_test" => Int,
+        // observe (#4468): merge a `uiautomator dump`'s nodes into a window the reader couldn't read.
+        "supplement" if method == "observe" => Bool,
+        "stock_timeout_ms" if method == "observe" => Int,
+        // observe (#4785): how many suggested actions to add.
+        "suggest" if method == "observe" => Int,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
         "store" | "cursor" => Str,
@@ -101,7 +154,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "if_changed" if method == "install" => Bool,
         "if_changed" => Str,
         "params" if method.starts_with("db_") => Obj,
-        "snapshot" | "stop_app" => Bool,
+        "snapshot" | "stop_app" | "core_data" => Bool,
         // mem_* (and launch's stack logging for them)
         "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
@@ -109,15 +162,41 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "save" | "content" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
-        "ui_trace" | "settle_trace" => Bool,
+        "ui_trace" | "settle_trace" | "nav_reader" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
+        "restore" if method == "device_resources" => Bool,
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
         "repair" => Bool,
         // prototype (#3330): the spec (an object, JSON text or a path), the patch's ops, the host revision it builds on, an event cursor.
         "spec" => Doc,
         "patch" => Objects,
-        "base_revision" | "after_sequence" => Int,
+        "base_revision" | "after_sequence" | "advance_time_ms" => Int,
+        "event" | "call" | "icon" if method == "prototype" => Str,
+        // An asset's id, a color, and the template APK's path.
+        "icon" | "icon_background" | "template" if method == "prototype_stamp" => Str,
+        "data" | "outcome" if method == "prototype" => Obj,
+        "assets" if matches!(method, "prototype" | "prototype_export" | "prototype_stamp") => Objects,
+        // Its device media items (#4055): what to do, host files, a `/data` pointer.
+        "files" if method == "prototype" => Strings,
+        "into" if method == "prototype" => Str,
+        "pin" if method == "prototype" => Bool,
+        // Its mock backends (#2532): definitions by id; one's id and definition; a room and the frame said in it.
+        "mock_backends" => Obj,
+        "backend_id" | "room" if method == "prototype" => Str,
+        "definition" | "frame" if method == "prototype" => Doc,
+        // A device frame's id.
+        "frame" if method == "prototype_export" => Str,
+        "revision" if method == "prototype_export" => Int,
+        // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
+        // `system_alert_policy`'s `match` the buttons to press by an alert's text.
+        "wait_settled" => Doc,
+        // The alert mode (`off|report|allow|deny|allow_once`, from each method's row), on every input `act_around` wraps (#4785).
+        "system_alerts" => Str,
+        "retry_if_no_change" => Bool,
+        "match" if method == "system_alert_policy" => Objects,
+        // network_shape (#4769): what fails, for whom and how long.
+        "fail" => Obj,
         // siri (#2486): the words said to Siri.
         "phrase" => Str,
         // select (#1120): what to extend the selection over, and by how many steps.
@@ -156,14 +235,21 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "lens_mm" | "focus_mm" | "f_number" => Num,
         "focus" if method == "scene_set" => Str,
         "flip" | "reset" => Bool,
+        // status_bar: answer what it shows (#4751).
+        "read" => Bool,
         "spin" => Int,
         // scene_describe and scene_render (#156): the slot in pixels, a foldable's drawn hinge in degrees.
         "width" | "height" if method.starts_with("scene_") => Int,
         "hinge" => Num,
+        // scene_set's devices (`devices`, a list) and where one stands: millimeters on the floor plane (#156)
+        "x_mm" | "z_mm" if method == "scene_set" => Num,
         // scene_set's studio light (#2157): {key?, fill?, rim?, key_yaw?, key_pitch?}
         "studio" if method == "scene_set" => Obj,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
+        // tap and swipe (#4470): the observe frame the coordinates came from, {epoch, seq} or "epoch:seq".
+        "frame" if matches!(method, "tap" | "swipe") => Doc,
+        "renderer" if method == "scene_render" => Str,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
         "ease" if method == "scene_set" => Str,
         "at_ms" if method == "scene_render" => Int,
@@ -173,6 +259,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
+        "android" | "ios" | "android_vcpus" | "android_boots" | "ios_boots" if method == "farm_ceiling" => Int,
+        "by_form_factor" if method == "farm_ceiling" => IntMap,
+        "sleep_hold" => Str,
         // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
         // Every method takes `owner` too: the holder a call acts as.
         "owner" => Str,
@@ -192,24 +281,37 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // golden_ensure and boot_many's clones of a golden (#1100)
         "clone_from" => Str,
         "rebuild" if method == "golden_ensure" => Bool,
+        "on_unsettled" => Str,
         // Android's logs filters (#158)
         "tag" | "min_level" => Str,
         // logs' buffers and line pattern (#2477); its `since` is Unix ms (the Int below), `clear` a Bool.
         "buffer" | "regex" if method == "logs" => Str,
         // Android's kill and exec (#414)
         "force" => Bool,
+        // shutdown's write-out of the guest's files (#5618)
+        "sync" if matches!(method, "shutdown" | "shutdown_all") => Bool,
+        "within_s" => Int,
         "max_bytes" => Int,
         // record_* and recordings (#1040): `video` is {fps?, max_size?, bitrate?}, `lease_s` seconds.
         "video" => Obj,
-        "lease_s" => Int,
+        "lease_s" | "max_duration_s" => Int,
         "lease_token" | "label" => Str,
         // record_ring and record_save (#1049): the window in seconds, the ring's byte budget.
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,
         // profile_vm (#186): the window in seconds and the sampling rate in Hz, both whole.
         "seconds" | "rate" if method == "profile_vm" => Int,
+        // audio_synthesize (#2950): words per minute, whole.
+        "rate" if method == "audio_synthesize" => Int,
         // screenshot_compare and screen_compare (#3044): two sources, an observe frame, masks and the thresholds.
         "a" | "b" | "frame" if matches!(method, "screenshot_compare" | "screen_compare") => Str,
         "mask" if method == "screenshot_compare" => Objects,
+        // A named baseline (#4772): `target` is an identifier or a rectangle.
+        "mode" if method == "screenshot_compare" => Str,
+        // CtrlProxy's input method (#2516).
+        "keyboard_profile" => Str,
+        "target" if method == "screenshot_compare" => Doc,
+        "pixel_ratio" => Num,
+        "requires" if method == "manufacturer_profile" => Strings,
         "mask_nodes" if method == "screenshot_compare" => Strings,
         "system_masks" | "keep_text" => Bool,
         "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,
@@ -226,12 +328,75 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "params" if method == "gym_check" => Obj,
         "which" | "answer" if method == "gym_check" => Str,
         // plan_run (#3339): a plan's file or YAML, values for its placeholders, whether a failure captures; the run's id.
-        "plan" if method == "plan_run" => Str,
+        "plan" if matches!(method, "plan_run" | "plan_runs") => Str,
+        // plan_runs (#4777): which runs to list.
+        "status" | "order" if method == "plan_runs" => Str,
+        "days" if method == "plan_runs" => Int,
+        "latest" if method == "plan_runs" => Bool,
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
+        // plan_run and plan_suite (#4459): the element lookup from before AutoMobile's rules became the default.
+        "exact" if matches!(method, "plan_run" | "plan_suite") => Bool,
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
+        // plan_suite and plan_list (#4118): a directory of plans, which to run, and where the report goes.
+        "dir" | "filter" | "suite" | "report" if matches!(method, "plan_suite" | "plan_list") => Str,
+        "recursive" | "fail_fast" if matches!(method, "plan_suite" | "plan_list") => Bool,
+        "params" if method == "plan_suite" => Obj,
+        "screenshots" if method == "plan_suite" => Str,
+        // build_app (#4784): the project, its tool and what each tool is told to build.
+        "project" | "tool" | "target_os" | "configuration" | "scheme" | "simulator" | "derived_data" | "module" | "variant" | "target"
+            if method == "build_app" =>
+        {
+            Str
+        }
+        "timeout_s" if method == "build_app" => Int,
+        // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
+        "apk" | "activity" | "system_image" if method == "host_app" => Str,
+        "steps" | "grant" if method == "host_app" => Strings,
+        // prototype_run (#4061): one object with one key per step.
+        "steps" if method == "prototype_run" => Objects,
+        "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
+        "runtime" if method == "host_app" => Str,
+        "network" if method == "host_app" => Bool,
+        "timeout_s" if method == "host_app" => Int,
+        // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
+        "tests" | "classpath" if method == "host_test" => Strings,
+        "filter" | "system_image" | "project" | "module" | "task" | "cwd" if method == "host_test" => Str,
+        "timeout_s" | "jobs" | "api" if method == "host_test" => Int,
+        "framework" | "install" if method == "host_test" => Bool,
+        // android_test (#5475): the two APKs, the filter, and how long a test may say nothing.
+        "app_apk" | "test_apk" | "filter" if method == "android_test" => Str,
+        "test_timeout_s" if method == "android_test" => Int,
+        // demo_list (#3605): the clips' directory and the benchmarks file their captions are checked against.
+        "dir" | "benchmarks" if method == "demo_list" => Str,
+        // demo_render: the clip file, the video file, `draft` or `final`, and the benchmarks file.
+        "clip" | "out" | "quality" | "benchmarks" if method == "demo_render" => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
+        // pool_set, pool_drain, pool_delete (#2466): the settings, and the confirmations.
+        "requirements" if method == "pool_set" => Obj,
+        "candidates" if method == "pool_set" => Strings,
+        "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
+        "park" if method == "pool_set" => Bool,
+        // session_open, session_close, session_heartbeat, sessions (#3434): the requirement, a one-shot client and
+        // its idle window (#5119), a session's id, closed ones too.
+        "requirements" if matches!(method, "session_open" | "requirement_resolve") => Obj,
+        // Whether the open may make a device (#5918).
+        "create" if matches!(method, "session_open" | "requirement_resolve") => Str,
+        "one_shot" if method == "session_open" => Bool,
+        "idle_s" if method == "session_open" => Int,
+        // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?, inline_token?}, served by `simee mcp --http`.
+        "mcp" if method == "session_open" => Obj,
+        // session_open's hosted device (#4122): the provider's name in providers.json.
+        "provider" if method == "session_open" => Str,
+        // session_open's artifact directory (#4283): {dir, capture?}.
+        "artifacts" if method == "session_open" => Obj,
+        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_token" | "session_status" | "sessions") => Str,
+        // session_token (#5506): what narrows the session's first token, and how long the new one lasts.
+        "toolsets" | "tools_disabled" | "preauthorized" if method == "session_token" => Strings,
+        "ttl_s" if method == "session_token" => Int,
+        "inline_token" if method == "session_token" => Bool,
+        "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
         "timeout_ms" if method == "sdk_request" => Int,
@@ -246,6 +411,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "reverse" => Bool,
         // `reset`'s apps left alone (#2464); elsewhere a flag.
         "keep" if method == "reset" => Strings,
+        // device_snapshot (#2511): the apps to save, and which halves.
+        "apps" if method == "device_snapshot" => Strings,
+        "app_data" | "settings" | "strict" if method == "device_snapshot" => Bool,
         // `reset` leaves the AutoMobile driver alone unless false (#3097).
         "keep_driver" => Bool,
         "keep" => Bool,
@@ -259,32 +427,40 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "replace" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
+        "allow_plaintext" => Bool,
         "fps" | "max_size" | "bitrate" => Int,
-        // screenshot's format (#200): png, jpeg; and JPEG's quality.
+        // screenshot's format (#200): png, jpeg, raw, hash; and JPEG's quality.
         "format" => Str,
         // window_mode (#2483): the task's id, the freeform rectangle (an object) and the split stage.
-        "task" if method == "window_mode" => Int,
-        "bounds" if method == "window_mode" => Obj,
+        "task" | "bounds" if method == "window_mode" => Doc,
         "side" if method == "window_mode" => Str,
         // app_ops and notification_policy (#2472): the op's name and the listener's component; the on/off fields.
         "op" | "listener" => Str,
         // notification_post (#2471): the notification's title.
-        "title" if method == "notification_post" => Str,
+        "title" if matches!(method, "notification" | "notification_post") => Str,
+        // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
+        "contains" | "reply" if method == "notification" => Str,
+        "absent" | "unlock" if method == "notification" => Bool,
+        "picture" | "importance" if method == "notification_post" => Str,
+        // Its buttons: {label, intent}.
+        "actions" if method == "notification_post" => Objects,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
         // wear (#2523): the surface's carousel-independent slot, and the watch's ambient state, surface and face.
-        "slot" if method == "wear" => Int,
+        "slot" | "index" if method == "wear" => Int,
         "ambient" | "surface" | "watch_face" if method == "wear" => Str,
         // Two backends (#2428): auto|native|stock.
         "backend" => Str,
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
         // screen-off timeout, and the clock's Unix time and signed offset in seconds.
-        "dnd" => Str,
+        "dnd" => Doc,
+        // a11y_audit (#672): the WCAG level (aa, aaa) and a region of the screen's pixels.
+        "level" if method == "a11y_audit" => Str,
         "animation_scale" | "time_s" | "offset_s" => Num,
         "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).
-        "user" if method == "settings" || method == "content" => Str,
+        "user" if method == "settings" || method == "content" => Doc,
         // content (#2476): the provider's URI, its query's columns, selection and order, a call's
         // method and argument, and an insert or update's column values.
         "uri" | "where" | "sort" | "method" | "arg" => Str,
@@ -292,7 +468,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "values" if method == "content" => Obj,
         // key on Android (#2437): a KEYCODE_* name or number, or a `+`-joined combination; the
         // modifiers held first; whether to hold it as a long press.
-        "android_keycode" => Str,
+        "android_keycode" => Doc,
         // intent and app_links on Android (#2440): the intent's parts; the user and flags take a name or a number;
         // app_links' state is a name or a code.
         "component" => Str,
@@ -303,9 +479,17 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "categories" | "domains" => Strings,
         // open_url on iOS (#3052): where a universal link goes (auto, app).
         "route" => Str,
+        // `open_url`'s answer to iOS's "Open in <app>?" (#4472).
+        "accept_prompt" => Bool,
+        // The URL carries a secret (#5518): `sim_core::redact::secret_url_field`'s methods.
+        "secret" => Bool,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
-        "user" if method == "install" => Str,
-        "reset_data" if method == "install" => Bool,
+        "user" if method == "jobs" => Int,
+        "user" if method == "install" => Doc,
+        "reset_data" | "allow_destructive_recovery" if method == "install" => Bool,
+        "bundle" if method == "install" => Obj,
+        "keep_data" if method == "uninstall" => Bool,
+        "signing_sha256" => Strings,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
@@ -313,6 +497,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "data" | "wifi" | "bluetooth" | "nfc" | "airplane" | "location" if method == "connectivity" => Bool,
         // jobs (#2513): the id of the job to run now.
         "run" if method == "jobs" => Int,
+        "run_worker" | "namespace" if method == "jobs" => Str,
+        "workers" if method == "jobs" => Bool,
         // push_file and pull_file (#2475): host and device paths, and the APK switch.
         "host_path" | "device_path" => Str,
         "apks" if method == "pull_file" => Bool,
@@ -322,8 +508,12 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // wake_and_unlock (#2450), screen_lock and biometric's Android enroll (#2473): the PIN, digits as a string (a
         // leading 0 is kept); screen_lock's `password` and `old` are strings too, and `none` clears the lock.
         "pin" if matches!(method, "wake_and_unlock" | "screen_lock" | "biometric") => Str,
-        "password" | "old" if method == "screen_lock" => Str,
+        "password" | "old" | "pattern" if method == "screen_lock" => Str,
         "none" if method == "screen_lock" => Bool,
+        // keystore (#2517): the KeyStore alias to delete.
+        "alias" if method == "keystore" => Str,
+        // keychain_items (#2518): which items, by their attributes.
+        "class" | "account" | "server" | "group" if method == "keychain_items" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,
@@ -345,14 +535,23 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // accessibility (#674): a size name or index, a filter name, and the on/off fields.
         "text_size" => Doc,
         "color_filter" => Str,
-        "bold_text" | "increase_contrast" | "reduce_motion" | "reduce_transparency" | "invert" | "magnification" | "extra_dim" => Bool,
+        "bold_text"
+        | "increase_contrast"
+        | "reduce_motion"
+        | "reduce_transparency"
+        | "invert"
+        | "magnification"
+        | "extra_dim"
+        | "talkback"
+        | "voiceover" => Bool,
         "headless" => Bool,
+        "scope" if method == "observe" => Obj,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
         | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
-        | "display" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network" | "wifi_mode" | "cellular_mode"
-        | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern" | "appearance" | "restore" | "to" | "from"
-        | "existing" | "model" => Str,
+        | "display" | "coordinate_space" | "orientation" | "posture" | "mode" | "profile" | "type" | "time" | "data_network"
+        | "wifi_mode" | "cellular_mode" | "operator" | "battery_state" | "environment" | "press" | "property" | "pattern"
+        | "appearance" | "restore" | "to" | "from" | "existing" | "model" => Str,
         // keyboard_layout (#1244): a layout name, a Mac input source, `host` or `restore`; the
         // state a read answered, for a restore to put back exactly.
         "layout" => Str,
@@ -362,7 +561,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "points" => Doc,
         "speed" | "rate" => Num,
         "timestamps" | "loop" | "wait" => Bool,
-        "interval_ms" => Int,
+        "interval_ms" | "delay_ms" => Int,
         // motion_trace (#191): the sensors to record, and the trace to replay.
         "sensors" => Strings,
         // app_export (#174): the parts to export (binary, data, prefs, external).
@@ -382,7 +581,6 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "first_port"
         | "usage"
         | "pid"
-        | "signal"
         | "ticks"
         | "pressure"
         | "level"
@@ -395,19 +593,35 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "settle_ms"
         | "lines"
         | "clipboard_settle_ms" => Int,
+        // signposts (#3305): its filters.
+        "subsystem" | "category" if method == "signposts" => Str,
+        // a11y_audit (#672): rule names, a baseline's name and how it is used, what fails the run.
+        "rules" if method == "a11y_audit" => Strings,
+        "fail_on" => Str,
         // a11y_tree (#671)
         "flat" | "interactive_only" => Bool,
         "max_nodes" => Int,
         // wait_idle (#114); after_input: wait for simee's last input's first frame first (#2738).
         "quiet_ms" | "timeout_ms" => Int,
         "after_input" => Bool,
+        // wait_idle (#4477): what counts as still, frames or jank.
+        "criterion" if method == "wait_idle" => Str,
+        // launch (#4203): how long to watch an iOS app's new process.
+        "wait_alive_ms" => Int,
         // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
         "runs" => Int,
+        "compilation" => Str,
+        "drop_caches" | "fully_drawn" => Bool,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
         "body_limit" | "since" | "seq" | "frames_after" => Int,
         // network_replay (#648): the seq of the flow to send again.
         "flow" => Int,
         "bodies" | "reveal" => Bool,
+        // network_flows: a listing with its log window, and the host and process to keep.
+        "page" if method == "network_flows" => Bool,
+        "host" | "process" | "status" if matches!(method, "network_flows" | "network_stats") => Str,
+        "min_ms" if matches!(method, "network_flows" | "network_stats") => Int,
+        "min_requests" if method == "network_stats" => Int,
         // network_mock (#708): a rules file the proxy follows.
         "file" => Str,
         // network_release (#709): what to change when it lets a held request or response go.
@@ -420,7 +634,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // fold on an iPhone Duo (#883): how the hinge moves.
         "motion" | "band" => Str,
         // rotate on an iPhone Duo (#3055): the hinge relay or a sweep.
-        "via" if method == "rotate" => Str,
+        "via" if matches!(method, "rotate" | "screen_reader_nav") => Str,
         "duration" => Num,
         "booted" | "companions" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes"
         | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "continuous" | "restart" | "stream" | "stop_stream"
@@ -455,6 +669,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "album" => Str,
         // add_files (#3047): downloads or documents.
         "location" if method == "add_files" => Str,
+        // add_files on iOS (#5589): photos, videos and other files too.
+        "any_type" => Bool,
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
@@ -478,53 +694,102 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ttl_ms" if method == "highlight" => Int,
         "append" if method == "highlight" => Bool,
         "highlights" if method == "screenshot" => Bool,
+        // Device settings (#4779): light Doze, the clock back on the host's time, no simulated location.
+        "light" if method == "fault" => Bool,
+        "host" if method == "clock" => Bool,
+        // swipe's way back and its place along an edge (#4781).
+        "return" if method == "swipe" => Bool,
+        "return_pause_ms" | "return_speed" | "inset" | "at" if method == "swipe" => Num,
+        // Part of the screen (#4778): a rectangle or a selector; what of the tree to keep.
+        "crop" if method == "screenshot" => Obj,
+        "padding" if method == "screenshot" => Int,
         // device_finish (#1471)
         "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
+        // seed (#2512): records per section, and the tag they carry.
+        "contacts" | "calendar" | "call_log" | "sms_inbox" => Objects,
+        "namespace" if method == "seed" => Str,
+        // device_resources (#2519): group name to on or off.
+        "resources" => Obj,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
         "rules" | "expect" => Objects,
         // tooling_policy and tooling_pin (#863)
         "download" | "apply" | "lock" | "item" => Str,
         "snapshot_lock" | "unpin" => Bool,
-        // tooling_xcode (#866)
+        // tooling_xcode (#866); `action`, `limit`, `refresh` and `dry_run` are typed below (#3662)
         "developer_dir" => Str,
+        "version" | "prepare" if method == "tooling_xcode" => Str,
+        // Its install (#3662): the .xip or a folder with it, the digest it must have, where the app goes, simee's pin.
+        "xip" | "xip_sha256" | "dir" if method == "tooling_xcode" => Str,
+        "pin" if method == "tooling_xcode" => Bool,
+        "prerelease" => Bool,
         // tooling_check (#860)
         "refresh" => Bool,
         "channel" => Str,
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
         "when" => Str,
+        // tooling_images (#3673): short image names (`36`, `36/play`)
+        "images" => Strings,
+        // tooling_stage on iOS (#3663): a shared runtime cache, a directory, an https mirror or `s3://bucket/prefix`
+        "cache" => Str,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
-        "api" | "abi" => Str,
+        "api" => Doc,
+        "abi" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
+        // tooling_install and create (#3029): the caller accepts the license of what is downloaded
+        "accept_android_sdk_license" => Bool,
         // create (#2374): install a missing system image first; boot the new device
         "install" | "boot" if method == "create" => Bool,
         // tooling_apply {platform: ios} (#867)
         "prewarm" => Bool,
         // tooling_cleanup (#864)
-        "dry_run" | "compact" | "include_devices" | "all_devices" | "confirm_all_devices" => Bool,
+        "dry_run" | "overwrite" | "compact" | "include_devices" | "all_devices" | "confirm_all_devices" => Bool,
         "older_than_days" => Int,
         "plan_token" => Str,
         "only" => Strings,
         // storage, reclaim and storage_mark (#1495)
         "kinds" => Strings,
         "unused_days" => Int,
-        "orphaned" | "broken" => Bool,
+        "orphaned" | "broken" | "errors" => Bool,
         // reclaim's trim (#2751)
         "trim" if method == "reclaim" => Bool,
         // reclaim's dedupe (#2750)
         "dedupe" if method == "reclaim" => Bool,
         "created_by" => Str,
-        // tooling_setup_plan and tooling_setup (#1357)
+        // tooling_setup_plan and tooling_setup (#1357, #6016)
+        "try_sudo" if matches!(method, "tooling_setup" | "tooling_setup_plan") => Bool,
         "xcode" => Str,
         "runtimes" => Strings,
         // runtimes (#2379): the fix for each unavailable one.
-        "explain" if method == "runtimes" => Bool,
-        "select" if method.starts_with("tooling_setup") => Bool,
+        "explain" if matches!(method, "runtimes" | "runtimes_partial") => Bool,
+        "brief" if matches!(method, "devices" | "devices_partial") => Bool,
+        "select" if method.starts_with("tooling_setup") || method == "tooling_xcode" || method == "focus_navigate" => Bool,
+        // focus_navigate (#2522): the element to focus, and the most presses.
+        "content_desc" | "resource_id" | "element_id" if method == "focus_navigate" => Str,
+        "max_steps" => Int,
         // vision (#1134): head turns in degrees, moves in meters.
         "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,
+        _ => return None,
+    })
+}
+
+/// The type a method's grammar writes beside a parameter (`points:objects`), so a type is declared
+/// by the method that introduces it and not in [`param_type`]'s one list (#4292).
+fn declared_type(word: &str) -> Option<Ty> {
+    Some(match word {
+        "str" => Ty::Str,
+        "num" => Ty::Num,
+        "int" => Ty::Int,
+        "bool" => Ty::Bool,
+        "map" => Ty::StrMap,
+        "obj" => Ty::Obj,
+        "objects" => Ty::Objects,
+        "strings" => Ty::Strings,
+        "numbers" => Ty::Numbers,
+        "doc" => Ty::Doc,
         _ => return None,
     })
 }
@@ -543,6 +808,8 @@ struct Param {
     note: Option<String>,
     /// `iOS` or `Android`, from the section it was written in.
     only: Option<&'static str>,
+    /// The type written beside the name, `name?:int`: it beats `param_type`.
+    declared: Option<Ty>,
 }
 
 /// Splits `s` at every `sep` that isn't inside brackets, braces, parentheses or quotes.
@@ -595,7 +862,12 @@ fn parse_atom(atom: &str, only: Option<&'static str>) -> Option<Param> {
     let mut rest = atom[name_end..].trim_start();
     let optional = rest.starts_with('?');
     rest = rest.trim_start_matches('?').trim_start();
-    let mut param = Param { name: name.to_owned(), optional, choices: Vec::new(), range: None, default: None, note: None, only };
+    let declared = rest.strip_prefix(':').and_then(|r| {
+        let word = &r[..r.find(|c: char| !c.is_ascii_lowercase()).unwrap_or(r.len())];
+        rest = &r[word.len()..];
+        declared_type(word)
+    });
+    let mut param = Param { name: name.to_owned(), optional, choices: Vec::new(), range: None, default: None, note: None, only, declared };
     if let Some(inner) = rest.strip_prefix('(').and_then(|r| r.rfind(')').map(|end| &r[..end])) {
         // `(a|b|c; iOS)`: the choices, then a note on where they apply.
         let (body, tail) = inner.split_once(';').map_or((inner, None), |(b, t)| (b, Some(t.trim())));
@@ -676,8 +948,7 @@ const IRREGULAR: &[(&str, &[&str])] = &[
 /// Methods whose grammar writes alternative forms with shared names (`touchpad`: a touch is `x, y`,
 /// a swipe adds `to_x, to_y`), which a per-name reading can't tell apart: the parameters every
 /// form needs.
-const REQUIRED: &[(&str, &[&str])] =
-    &[("touchpad", &["device", "x", "y"]), ("stylus", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
+const REQUIRED: &[(&str, &[&str])] = &[("touchpad", &["device", "x", "y"]), ("pointer", &["device", "x", "y"])];
 
 /// What `bundle_id` and its alias `package` say on a method Android devices take (#802): the
 /// Android dispatcher reads `package` as `bundle_id` and refuses both at once.
@@ -693,8 +964,16 @@ pub fn input_schema(method: &str) -> Option<Value> {
     let (mut params, groups) = parse(spec);
     for name in IRREGULAR.iter().filter(|(m, _)| *m == method).flat_map(|(_, names)| names.iter()) {
         if !params.iter().any(|(p, _)| p.name == *name) {
-            let param =
-                Param { name: (*name).to_owned(), optional: true, choices: vec![], range: None, default: None, note: None, only: None };
+            let param = Param {
+                name: (*name).to_owned(),
+                optional: true,
+                choices: vec![],
+                range: None,
+                default: None,
+                note: None,
+                only: None,
+                declared: None,
+            };
             params.push((param, false));
         }
     }
@@ -745,6 +1024,155 @@ pub fn input_schema(method: &str) -> Option<Value> {
     Some(schema)
 }
 
+/// Keys any call may carry: the front end's `--set` and `--owner`, the lease and backend gates'
+/// own, the device lookup's `platform` (`input_schema` adds it where `device` is taken), and
+/// `recording_hint`, which any call may carry (`failure`, #4119).
+const CROSS_CUTTING: &[&str] = &["set", "owner", "backend", "platform", crate::PASSIVE, crate::failure::RECORDING_HINT];
+
+/// Keys a method's dispatcher reads or refuses itself, which its grammar leaves out: internal
+/// ones (`info`'s `abis`, which lookups inside simee set to skip an adb call; `ime`'s `default`, a
+/// revert's), or ones refused with a reason that says what to do instead (a `boot_many` option
+/// given to `boot`, `app` where Android's name is `bundle_id`). Left to the dispatcher.
+const OWN_REFUSAL: &[(&str, &[&str])] = &[
+    ("info", &["abis"]),
+    ("ime", &["default"]),
+    ("alarms", &["fire"]),
+    ("boot", &["park_spare"]),
+    ("boot_many", &["cold", "wipe_data", "gpu", "memory_mb", "cores"]),
+    ("button", &["display"]),
+    ("mem_meminfo", &["app"]),
+    ("prefs_read", &["app"]),
+    ("session_open", &["ttl_s", crate::WITHIN]),
+    ("requirement_resolve", &[crate::WITHIN]),
+    ("plan_runs", &[crate::WITHIN]),
+    ("prototype_export", &[crate::WITHIN]),
+    ("farm_status", &[crate::WITHIN]),
+];
+
+/// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),
+/// instead of running with it ignored (#4204). A key given as `null` is not given: front ends send
+/// every flag they have, set or not. A method not in [`METHODS`] is left to its own
+/// dispatcher, and a call whose params aren't an object has none to check.
+pub fn check_known(method: &str, p: &Value) -> Result<(), String> {
+    match input_schema(method) {
+        Some(schema) => check_names(method, &schema, p),
+        None => Ok(()),
+    }
+}
+
+/// [`check_known`], then that each parameter given has the type the schema publishes: a value of
+/// another type was read as if it were absent, and the call ran with the default (#4846).
+pub fn check_params(method: &str, p: &Value) -> Result<(), String> {
+    let Some(schema) = input_schema(method) else { return Ok(()) };
+    check_names(method, &schema, p)?;
+    let Some(given) = p.as_object() else { return Ok(()) };
+    for (key, value) in given.iter().filter(|(_, v)| !v.is_null()) {
+        if let Some(want) = schema["properties"].get(key).and_then(|prop| mistyped(prop, value)) {
+            let quoted = if value.is_number() && want == "a string" { format!(" (write it as \"{value}\")") } else { String::new() };
+            return Err(format!("`{key}` must be {want}, not {value}{quoted}"));
+        }
+    }
+    Ok(())
+}
+
+/// What `value` should have been, when its type isn't one that `prop` (a parameter's schema) takes.
+fn mistyped(prop: &Value, value: &Value) -> Option<String> {
+    let types: Vec<&str> = match &prop["type"] {
+        Value::String(t) => vec![t],
+        Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+        _ => return None,
+    };
+    if !types.iter().any(|t| is_a(value, t)) {
+        return Some(types.iter().map(|t| type_words(t, prop)).collect::<Vec<_>>().join(" or "));
+    }
+    let item = prop["items"]["type"].as_str()?;
+    value.as_array()?.iter().any(|v| !is_a(v, item)).then(|| type_words("array", prop))
+}
+
+fn is_a(v: &Value, ty: &str) -> bool {
+    match ty {
+        "string" => v.is_string(),
+        "number" => v.is_number(),
+        "integer" => v.is_i64() || v.is_u64(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        _ => true,
+    }
+}
+
+fn type_words(ty: &str, prop: &Value) -> String {
+    let range = match (&prop["minimum"], &prop["maximum"]) {
+        (Value::Number(min), Value::Number(max)) => format!(" from {min} to {max}"),
+        _ => String::new(),
+    };
+    match ty {
+        "string" => "a string".into(),
+        "number" => format!("a number{range}"),
+        "integer" => format!("a whole number{range}"),
+        "boolean" => "true or false".into(),
+        "array" => match prop["items"]["type"].as_str() {
+            Some(item) => format!("a list of {item}s"),
+            None => "a list".into(),
+        },
+        _ => "an object".into(),
+    }
+}
+
+fn check_names(method: &str, schema: &Value, p: &Value) -> Result<(), String> {
+    let Some(given) = p.as_object() else { return Ok(()) };
+    let known = &schema["properties"];
+    let unknown: Vec<&String> = given
+        .iter()
+        .filter(|(k, v)| !v.is_null() && known.get(k.as_str()).is_none() && !CROSS_CUTTING.contains(&k.as_str()) && !refused_by(method, k))
+        .map(|(k, _)| k)
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = known.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+    let said: Vec<String> = unknown
+        .iter()
+        .map(|k| match closest(k, &names) {
+            Some(near) => format!("`{k}` (did you mean `{near}`?)"),
+            None => format!("`{k}`"),
+        })
+        .collect();
+    let takes = if names.is_empty() { "takes no parameters".to_owned() } else { format!("takes {}", names.join(", ")) };
+    Err(format!("`{method}` has no parameter {}; it {takes}. Nothing was done.", said.join(", ")))
+}
+
+fn refused_by(method: &str, key: &str) -> bool {
+    OWN_REFUSAL.iter().any(|(m, keys)| *m == method && keys.contains(&key))
+}
+
+/// The name in `names` nearest `key`, when it is a few edits away or one contains the other.
+fn closest(key: &str, names: &[String]) -> Option<String> {
+    let wanted = key.to_ascii_lowercase();
+    names
+        .iter()
+        .map(|n| (edit_distance(&wanted, n), n))
+        .filter(|(d, n)| *d <= (wanted.len() / 3).max(1) || (wanted.len() >= 3 && (n.contains(&wanted) || wanted.contains(n.as_str()))))
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n.clone())
+}
+
+/// The fewest single-character insertions, deletions and substitutions that turn `a` into `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above + 1).min(row[j] + 1).min(diagonal + usize::from(ca != *cb));
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
 fn object(v: Value) -> Map<String, Value> {
     match v {
         Value::Object(m) => m,
@@ -758,7 +1186,9 @@ const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
-    if IN_PIXELS.contains(&method) && matches!(name, "x" | "y" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y") {
+    // Said once per point (on its first coordinate), as the description says it for the call: the
+    // `tools/list` is in every agent's context (docs/mcp.md "Size budget").
+    if IN_PIXELS.contains(&method) && matches!(name, "x" | "x1" | "to_x") {
         return Some("device pixels");
     }
     if method == "scroll" && matches!(name, "dx" | "dy") {
@@ -789,10 +1219,10 @@ fn scene_output() -> Value {
         "properties": {
             "path": {"type": "string", "description": "the video file: .mp4 for h264 and hevc_main10, .mov for the ProRes codecs"},
             "frames_dir": {"type": "string", "description": "a directory for a PNG sequence (frame-000001.png, ...)"},
-            "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
+            "fps": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
             "width": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 1280},
             "height": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 800},
-            "renderer": {"type": "string", "enum": ["auto", "software", "gpu"], "default": "auto"},
+            "renderer": {"type": "string", "enum": ["auto", "gpu", "software"], "default": "auto"},
             "codec": {
                 "type": "string",
                 "enum": ["h264", "hevc_main10", "prores_4444", "prores_4444_xq"],
@@ -809,13 +1239,14 @@ fn scene_output() -> Value {
 
 /// The schema of one parameter.
 fn property(method: &str, param: &Param) -> Value {
-    let ty = param_type(method, &param.name);
+    let ty = param.declared.or_else(|| param_type(method, &param.name));
     let mut prop = object(match ty {
         Some(Ty::Str) => json!({"type": "string"}),
         Some(Ty::Num) => json!({"type": "number"}),
         Some(Ty::Int) => json!({"type": "integer"}),
         Some(Ty::Bool) => json!({"type": "boolean"}),
         Some(Ty::StrMap) => json!({"type": "object", "additionalProperties": {"type": "string"}}),
+        Some(Ty::IntMap) => json!({"type": "object", "additionalProperties": {"type": "integer"}, "examples": [{"tablet": 1}]}),
         Some(Ty::Obj) if method == "scene_record" && param.name == "output" => scene_output(),
         Some(Ty::Obj) => json!({"type": "object"}),
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),
@@ -824,7 +1255,19 @@ fn property(method: &str, param: &Param) -> Value {
         // An intent's flags and user take a name or a number (flags a list of them too): no example
         // (the rule lines below are a budget's).
         Some(Ty::Doc) if param.name == "flags" => json!({"type": ["string", "integer", "array"]}),
-        Some(Ty::Doc) if param.name == "user" => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if matches!(param.name.as_str(), "user" | "signal" | "android_keycode" | "state") => {
+            json!({"type": ["string", "integer"]})
+        }
+        // What each of these handlers reads (#4846).
+        Some(Ty::Doc) if matches!(param.name.as_str(), "text_size" | "api") => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if param.name == "task" => json!({"type": ["integer", "string"]}),
+        Some(Ty::Doc) if param.name == "dnd" => json!({"type": ["string", "boolean"]}),
+        Some(Ty::Doc) if param.name == "frame" => json!({"type": ["string", "object"]}),
+        Some(Ty::Doc) if param.name == "bounds" => json!({"type": ["object", "array"]}),
+        // `wait_settled` (#4465): a switch, or the wait's settings.
+        Some(Ty::Doc) if param.name == "wait_settled" => json!({"type": ["boolean", "object"]}),
+        // observe's and watch's display: an id from the frame's displays, `active` or `all` (#4476).
+        Some(Ty::Doc) if param.name == "display" => json!({"type": ["integer", "string"], "examples": [0, "active", "all"]}),
         // An example a client can copy: a budget as a list of rule lines.
         Some(Ty::Doc) => json!({"type": ["string", "object", "array"], "examples": [["frames.fps p50 >= 55 error", "cpu.pct mean <= 80"]]}),
         None => json!({}),
@@ -835,7 +1278,12 @@ fn property(method: &str, param: &Param) -> Value {
         if !(uniform(Value::is_string) || uniform(Value::is_boolean) || uniform(Value::is_number)) {
             prop.remove("type");
         }
-        prop.insert("enum".into(), Value::Array(param.choices.clone()));
+        let mut choices = param.choices.clone();
+        if param.name == "dnd" {
+            // On and off by a switch too (`none` and `off`).
+            choices.extend([json!(true), json!(false)]);
+        }
+        prop.insert("enum".into(), Value::Array(choices));
     }
     if let Some((min, max)) = param.range {
         prop.insert("minimum".into(), min.into());
@@ -862,9 +1310,9 @@ fn property(method: &str, param: &Param) -> Value {
     if param.name == "device" {
         notes.push("UDID, name or `booted`".to_owned());
     }
-    // Two backends (#2428): one note for every method that takes it.
-    if param.name == "backend" {
-        notes.push(sim_core::backend::Requested::NOTE.to_owned());
+    // tap and swipe (#4470): what an agent passes (an observe frame's `epoch:seq`) and what happens to a stale one.
+    if param.name == "frame" && matches!(method, "tap" | "swipe") {
+        notes.push("observe's epoch:seq; a stale one is refused".to_owned());
     }
     if let Some(only) = param.only {
         notes.push(format!("{only} only"));
@@ -883,8 +1331,54 @@ fn property(method: &str, param: &Param) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_key_given_as_null_is_not_given() {
+        assert!(check_known("widgets", &json!({"device": "d", "nope": null})).is_ok());
+        assert!(check_known("widgets", &json!({"device": "d", "nope": "x"})).is_err());
+        // `package` is Android's alias of `bundle_id` on every method that takes one.
+        assert!(check_known("widgets", &json!({"device": "d", "package": "com.a"})).is_ok());
+    }
+
     use super::*;
     use sim_core::platform::Platform;
+
+    /// Every typed parameter of every method refuses a value of another type, by its name (#4846).
+    #[test]
+    fn a_value_of_the_wrong_type_is_refused_on_every_method() {
+        let mut checked = 0;
+        for (method, ..) in METHODS {
+            let schema = input_schema(method).expect("a schema");
+            for (name, prop) in schema["properties"].as_object().expect("properties") {
+                let Some(ty) = prop["type"].as_str() else { continue };
+                let wrong = if ty == "string" { json!(26.5) } else { json!("banana") };
+                let err = check_params(method, &json!({name.as_str(): wrong})).expect_err("the wrong type");
+                assert!(err.starts_with(&format!("`{name}` must be ")), "{method}: {err}");
+                assert_eq!(sim_core::error_detail::classify(&err).code, "bad_request", "{method}: {err}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+        let said = |method: &str, p: Value| check_params(method, &p).expect_err("refused");
+        assert_eq!(said("create", json!({"runtime": 26.5})), "`runtime` must be a string, not 26.5 (write it as \"26.5\")");
+        assert!(said("wait_idle", json!({"timeout_ms": "banana"})).contains("number"));
+        assert!(said("exec", json!({"program": "id", "args": [1]})).contains("a list of strings"));
+        assert_eq!(check_params("wait_idle", &json!({"timeout_ms": null})), Ok(()));
+        // Every form a handler reads is let through to it.
+        for (method, p) in [
+            ("tap", json!({"x": 1, "y": 2, "frame": {"epoch": "e", "seq": 3}})),
+            ("swipe", json!({"frame": "e:3"})),
+            ("system", json!({"dnd": true})),
+            ("system", json!({"dnd": "priority"})),
+            ("accessibility", json!({"text_size": 8})),
+            ("accessibility", json!({"text_size": "large"})),
+            ("window_mode", json!({"bounds": [0, 0, 500, 800], "task": "12"})),
+            ("window_mode", json!({"bounds": {"left": 0, "top": 0, "right": 500, "bottom": 800}, "task": 12})),
+        ] {
+            assert_eq!(check_params(method, &p), Ok(()), "{method} {p}");
+        }
+        let dnd = &schema("system")["properties"]["dnd"];
+        assert!(dnd["enum"].as_array().is_some_and(|e| e.contains(&json!(true)) && e.contains(&json!("priority"))), "{dnd}");
+    }
 
     fn schema(method: &str) -> Value {
         input_schema(method).unwrap_or_else(|| panic!("{method} is a method"))
@@ -921,7 +1415,7 @@ mod tests {
 
     #[test]
     fn android_app_methods_advertise_package_as_bundle_ids_alias() {
-        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "kill", "memory_warning", "privacy"] {
+        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "hang_watch", "kill", "memory_warning", "privacy"] {
             let s = schema(method);
             assert_eq!(s["properties"]["package"]["type"], "string", "{method}");
             let bundle = s["properties"]["bundle_id"]["description"].as_str().unwrap_or_default();
@@ -930,23 +1424,25 @@ mod tests {
         }
         // iOS-only methods keep `bundle_id` alone.
         assert!(schema("mem_history")["properties"].get("package").is_none());
-        // `open_url`'s `bundle_id` is iOS's (`route: app`): Android ignores it, so no alias.
-        let open_url = schema("open_url");
-        assert!(open_url["properties"].get("package").is_none());
-        assert_eq!(open_url["properties"]["bundle_id"]["description"], "iOS only");
+        // `open_url`'s `bundle_id` is both platforms' (#4472): the app that gets the link.
+        assert_eq!(schema("open_url")["required"], json!(["device", "url"]));
         assert_eq!(schema("launch")["required"], json!(["device", "bundle_id"]));
     }
 
     #[test]
     fn required_optional_and_typed() {
         let tap = schema("tap");
-        assert_eq!(tap["required"], json!(["device", "x", "y"]));
+        assert_eq!(tap["required"], json!(["device"]), "a point or a selector");
         assert_eq!(tap["properties"]["x"]["type"], "number");
         assert_eq!(tap["properties"]["hold_ms"]["type"], "integer");
-        assert_eq!(tap["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay", "car"]));
+        // Android's app-created displays have keys of their own (#4101): the names, but no closed list.
+        assert_eq!(tap["properties"]["display"]["type"], "string");
+        assert_eq!(tap["properties"]["display"]["description"], "main|outer|inner|carplay|car|<key>");
+        assert_eq!(schema("scroll")["properties"]["display"]["enum"][0], "main");
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
-        assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
+        assert_eq!(schema("help"), json!({"type": "object", "properties": {"errors": {"type": "boolean"}}}));
+        assert_eq!(schema("identity"), json!({"type": "object", "properties": {}}));
     }
 
     #[test]
@@ -966,14 +1462,14 @@ mod tests {
         assert_eq!(boot["properties"]["env"]["type"], "object");
         assert_eq!(boot["properties"]["settle_foreground"]["default"], true);
         // #223: leaving `profile` out applies none, so the schema names the profiles without defaulting to one.
-        let profiles = json!(["slim", "automobile"]);
+        let profiles = json!(["slim", "slim-wallpaper", "automobile"]);
         assert_eq!((boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]), (None, &profiles));
         assert_eq!(schema("boot_many")["properties"]["profile"]["enum"], profiles);
         // #871: `create` writes one before the first boot, as AutoMobile does; no default either.
         let create = schema("create");
         assert_eq!((create["properties"]["profile"].get("default"), &create["properties"]["profile"]["enum"]), (None, &profiles));
         assert_eq!(create["properties"]["profile"]["description"], "iOS only");
-        // `profile`'s `name(slim|automobile)` has no `?`: the dispatcher requires it.
+        // `profile`'s `name(slim|slim-wallpaper|automobile)` has no `?`: the dispatcher requires it.
         // A quoted single value on an optional parameter is its one choice, not a default.
         let quoted = parse_atom("kind?(\"x\")", None).expect("a parameter");
         assert_eq!((quoted.optional, quoted.choices, quoted.default), (true, vec![json!("x")], None));
@@ -993,6 +1489,7 @@ mod tests {
             ("boot_many", json!(["ignore", "refuse", "wait"])),
             ("create", json!(["ignore", "refuse"])),
             ("clone", json!(["ignore", "refuse"])),
+            ("session_open", json!(["wait", "refuse"])),
         ] {
             let s = schema(method);
             assert_eq!((&s["properties"]["admission"]["enum"], s["properties"]["admission"].get("default")), (&modes, None), "{method}");
@@ -1022,12 +1519,13 @@ mod tests {
         assert_eq!(schema("audio_route")["required"], json!(["device", "scope", "uid"]));
         let rotary = schema("rotary");
         assert_eq!(rotary["required"], json!(["device"]));
-        assert_eq!(rotary["properties"]["delta"]["description"], "Digital Crown units; iOS; give one of `ticks`, `delta`");
+        assert_eq!(rotary["properties"]["delta"]["description"], "Digital Crown units; iOS; give one of `ticks`, `delta`, `press`");
         assert_eq!(one_of("fold"), [["folded", "angle", "posture"]]);
         assert_eq!(one_of("console"), [["command", "commands"]]);
         assert_eq!(one_of("write"), [["text", "base64"]]);
         // `text? | base64?` are both optional, and a lone name or a quoted word is no group.
-        assert!(parse("device, text? | base64?").1.is_empty() && one_of("audio_route").is_empty() && one_of("tap").is_empty());
+        assert!(parse("device, text? | base64?").1.is_empty() && one_of("audio_route").is_empty() && one_of("button").is_empty());
+        assert_eq!(one_of("tap"), [["x", "selector"]]);
     }
 
     #[test]
@@ -1061,10 +1559,11 @@ mod tests {
         // required alone; each says it goes with the other.
         assert_eq!(schema("pointer")["required"], json!(["device", "x", "y"]));
         assert_eq!(schema("rotary")["required"], json!(["device"]));
-        assert_eq!(one_of("rotary"), [["ticks", "delta"]]);
-        assert_eq!(schema("rotary")["properties"]["ticks"]["description"], "give one of `ticks`, `delta`");
+        assert_eq!(one_of("rotary"), [["ticks", "delta", "press"]]);
+        assert_eq!(schema("rotary")["properties"]["ticks"]["description"], "give one of `ticks`, `delta`, `press`");
         let stylus = schema("stylus");
-        assert_eq!(stylus["required"], json!(["device", "x", "y"]));
+        assert_eq!(stylus["required"], json!(["device"]));
+        assert_eq!(one_of("stylus"), [["x", "points"]]);
         assert_eq!(
             (stylus["properties"]["button"]["type"].clone(), stylus["properties"]["pressure"]["type"].clone()),
             (json!("boolean"), json!("integer"))
@@ -1079,9 +1578,10 @@ mod tests {
             Some(r.map(|v| format!("{v:?}")))
         }
         match (platform, method) {
-            (Platform::Android, "boot") => text(crate::android::boot_options(p)),
-            (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS)),
+            (Platform::Android, "boot") => text(crate::android::boot_options(p, false)),
+            (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS, false)),
             (Platform::Android, "import") => text(crate::android::import_allows_mismatch(p)),
+            (_, "relocate") => text(Ok(crate::relocate::executes(p))),
             (Platform::Android, "logs") => text(crate::android_logs::options(p)),
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
@@ -1090,10 +1590,28 @@ mod tests {
             (Platform::Android, "method_trace") => text(crate::android_method_trace::options(p)),
             (Platform::Android, "profile_vm") => text(crate::android_vm_profile::options(p)),
             (Platform::Android, "touch_latency") => text(crate::touch_latency::Options::parse(p)),
+            (_, "build_app") => {
+                let mut p = p.clone();
+                p["project"] = json!("app.xcodeproj");
+                p["scheme"] = json!("App");
+                text(crate::build_app::options(&p))
+            }
+            (Platform::Android, "host_app") => text(crate::host_app::options(&{
+                let mut p = p.clone();
+                p["apk"] = json!("/app.apk");
+                p
+            })),
+            (Platform::Ios, "host_app") => text(crate::host_app_ios::options(&{
+                let mut p = p.clone();
+                p["app"] = json!("/x.app");
+                p
+            })),
+            (Platform::Android, "android_test") => text(crate::android_test::test_timeout(p)),
+            (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
             })),
-            (Platform::Ios, "hang_watch") => text(crate::ios_hang::action(p)),
+            (_, "hang_watch") => text(crate::ios_hang::action(p)),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.
@@ -1104,16 +1622,26 @@ mod tests {
             })),
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
+            (_, "a11y_audit") => text(crate::a11y_audit::options(p)),
+            (_, "trace" | "trace_start") => {
+                let mut p = p.clone();
+                p["duration_s"] = json!(1);
+                text(crate::trace::options(method, platform, &p))
+            }
+            (_, "signposts") => text(crate::signposts::options(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
             (_, "screen_compare") => text(crate::compare::screen_options(p)),
             (_, "gym_check") => text(crate::gym_check::options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
             (_, "reset") => text(crate::device_reset::keep_param(p)),
+            (_, "device_snapshot") => text(crate::device_snapshot::params(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, m) if crate::scene_view::METHODS.contains(&m) => text(crate::scene_view::options(p)),
+            (_, "plan_runs") => text(crate::plan_runs::parse(p)),
+            (_, "record_calls") => text(crate::record_calls::parse(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
@@ -1132,6 +1660,9 @@ mod tests {
                 }
                 p
             })),
+            (_, "tooling_setup_plan" | "tooling_setup") if crate::tooling::android_setup::is_android(p) => {
+                text(crate::tooling::android_setup::options(p))
+            }
             (_, "tooling_setup_plan") => text(crate::tooling::setup::options(p)),
             (_, "tooling_setup") => text(crate::tooling::setup::options(p)),
             // It needs the package to read the rest.
@@ -1149,7 +1680,11 @@ mod tests {
                     crate::ios::startup_options(p).map(|(settle, timeout)| (kind.name(), runs, settle, timeout))
                 }))
             }
-            (_, "startup_time") => text(crate::startup::options(&with_app(p)).map(|(_, kind, runs)| (kind.name(), runs))),
+            (_, "startup_time") => {
+                text(crate::startup::options(&with_app(p)).and_then(|(_, kind, runs)| {
+                    crate::startup::android_setup(p, kind).map(|setup| (kind.name(), runs, format!("{setup:?}")))
+                }))
+            }
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]
@@ -1166,10 +1701,44 @@ mod tests {
             (Platform::Ios, "unpark") => text(crate::ios::unpark_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "logs") => text(crate::ios::log_options(p)),
-            (_, "wait_idle") => text(crate::idle::options(p)),
+            (Platform::Android, "wait_idle") => text(crate::idle::android_options(p)),
+            (Platform::Ios, "wait_idle") => text(crate::idle::options(crate::idle::QUIET, p)),
             (_, "highlight") => text(crate::highlight::options(p)),
             (_, "screenshot") => text(crate::highlight::wanted(p)),
+            (_, "observe" | "watch") => text(crate::observe_shot::wanted(p)),
             (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
+            (_, "wait_for") => {
+                let mut p = p.clone();
+                p.as_object_mut().and_then(|o| o.remove("text"));
+                p["for"] = json!("stable");
+                text(crate::wait_for::Request::parse(&p))
+            }
+            (_, "notification") => {
+                let mut p = p.clone();
+                p["action"] = json!("find");
+                p["title"] = json!("Ada");
+                for k in ["button", "reply"] {
+                    p.as_object_mut().and_then(|o| o.remove(k));
+                }
+                text(crate::notification::Request::parse(&p))
+            }
+            (_, "nav_graph" | "explore") => text(crate::navigation::Request::parse(method, p)),
+            (_, "navigate_to") => {
+                let mut p = p.clone();
+                if p.get("via").is_none() && p.get("screen").is_none() {
+                    p["screen"] = json!("Home");
+                }
+                text(crate::navigation::Request::parse(method, &p))
+            }
+            (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
+            (Platform::Ios, "crash_reports") => text(crate::ios_failures::reports_request(p)),
+            (Platform::Android, "crash_reports") => text(crate::android_crash::request(p)),
+            (_, "session_open") => text(crate::session_broker::asked::Asked::read(p)),
+            (_, "set_ui_state") => {
+                let mut p = p.clone();
+                p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
+                text(crate::ui_state::Request::parse(&p))
+            }
             (_, "app_state" | "wait_for_app_state" | "background_app" | "crash_app") => {
                 let mut p = p.clone();
                 p["bundle_id"] = json!("com.example.app");
@@ -1189,6 +1758,98 @@ mod tests {
         let mut p = p.clone();
         p["bundle_id"] = json!("com.example.app");
         p
+    }
+
+    /// Parameter names that read as text a person typed or a message's content. A method's
+    /// parameter with one of these names is either removed from the audit log, a recording's
+    /// export and a plan's record ([`sim_core::redact::content_fields`]) or listed with its reason in
+    /// [`sim_core::redact::REVIEWED`], so a new one can't ship unredacted by accident (#4625).
+    const TEXTY: &[&str] = &[
+        "text",
+        "title",
+        "body",
+        "value",
+        "values",
+        "message",
+        "phrase",
+        "content",
+        "payload",
+        "extras",
+        "args",
+        "params",
+        "command",
+        "commands",
+        "answer",
+        "query",
+        "q",
+        "note",
+        "data",
+        "input",
+        "sql",
+        "expect",
+        "edit",
+        "ops",
+        "usage",
+        "android_keycode",
+        "pin",
+        "password",
+        "old",
+        "number",
+        "url",
+        "uri",
+        "where",
+        "arg",
+        "spec",
+        "patch",
+        "rules",
+        "script",
+        "predicate",
+        "label",
+        "base64",
+        "plan",
+    ];
+
+    /// #5518: a method that takes `secret` has a URL the redactor cuts, and the other way round.
+    #[test]
+    fn secret_goes_with_a_url_the_redactor_knows() {
+        for (method, ..) in METHODS {
+            let s = schema(method);
+            let field = sim_core::redact::secret_url_field(method);
+            assert_eq!(s["properties"].get("secret").is_some(), field.is_some(), "{method}");
+            assert!(field.is_none_or(|f| s["properties"].get(f).is_some()), "{method} has no {field:?}");
+        }
+    }
+
+    #[test]
+    fn every_text_like_parameter_is_redacted_or_reviewed() {
+        use sim_core::redact::{REVIEWED, is_content_field};
+        let mut loose = Vec::new();
+        let mut used = std::collections::BTreeSet::new();
+        for (method, ..) in METHODS {
+            let s = schema(method);
+            for name in s["properties"].as_object().expect("properties").keys() {
+                if !TEXTY.contains(&name.as_str()) || is_content_field(method, name) {
+                    continue;
+                }
+                match REVIEWED.iter().position(|(m, p, _)| m == method && p == name) {
+                    Some(i) => {
+                        used.insert(i);
+                    }
+                    None => loose.push(format!("{method}.{name}")),
+                }
+            }
+        }
+        assert!(
+            loose.is_empty(),
+            "text-like parameters neither redacted nor reviewed: {loose:?}. Add each to `content_fields` in crates/sim-core/src/redact.rs \
+             (bump RULES), or to `REVIEWED` there with the reason it stays in the log"
+        );
+        let stale: Vec<_> =
+            REVIEWED.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, (m, p, _))| format!("{m}.{p}")).collect();
+        assert!(stale.is_empty(), "REVIEWED names parameters that are redacted now or no longer exist: {stale:?}");
+        for (m, p, why) in REVIEWED {
+            assert!(!why.is_empty(), "{m}.{p} needs a reason");
+        }
     }
 
     /// Every `default` a schema advertises is what the server does when the key is left out (#223:
@@ -1240,7 +1901,7 @@ mod tests {
         let boot = schema("boot");
         assert_eq!(
             (boot["properties"]["profile"].get("default"), &boot["properties"]["profile"]["enum"]),
-            (None, &json!(["slim", "automobile"]))
+            (None, &json!(["slim", "slim-wallpaper", "automobile"]))
         );
         #[cfg(target_os = "macos")]
         assert_ne!(
@@ -1267,7 +1928,51 @@ mod tests {
                 }
             }
         }
-        assert!(untyped.is_empty(), "add these parameters to `param_type` in schema.rs: {untyped:?}");
+        assert!(
+            untyped.is_empty(),
+            "type these parameters beside the method's row (`name?:int`) or in `param_type` in schema.rs: {untyped:?}"
+        );
         assert_eq!(input_schema("nope"), None);
+    }
+
+    #[test]
+    fn a_type_written_beside_a_parameter_is_its_type_and_beats_the_name_table() {
+        let (params, _) = parse("device, brand_new_list?:strings, hold_ms?:int(5), x:str");
+        let ty = |n: &str| params.iter().find(|(p, _)| p.name == n).map(|(p, req)| (p.declared, p.optional, *req));
+        assert_eq!(ty("brand_new_list"), Some((Some(Ty::Strings), true, false)));
+        assert_eq!(ty("hold_ms").map(|t| t.0), Some(Some(Ty::Int)));
+        assert_eq!(ty("device"), Some((None, false, true)));
+        // `x` is a number by name; the method's own word wins.
+        assert_eq!(ty("x"), Some((Some(Ty::Str), false, true)));
+        assert_eq!(property("m", &params[1].0)["type"], "array");
+        assert_eq!(property("m", &params[3].0)["type"], "string");
+        // An unknown word is no type, and the name is still read.
+        assert_eq!(parse("a?:wat").0[0].0.declared, None);
+    }
+
+    #[test]
+    fn an_unknown_parameter_is_refused_with_the_nearest_one() {
+        let err = check_known("logs", &json!({"devicee": "booted"})).expect_err("typo");
+        assert!(err.contains("`logs` has no parameter `devicee` (did you mean `device`?)"), "{err}");
+        assert!(err.ends_with("Nothing was done."), "{err}");
+        // No near name: the parameters the method takes are listed.
+        let err = check_known("logs", &json!({"zzzzzz": 1})).expect_err("far");
+        assert!(err.contains("no parameter `zzzzzz`; it takes ") && !err.contains("did you mean"), "{err}");
+        // A method with none says so.
+        let err = check_known("identity", &json!({"method": "x"})).expect_err("identity takes none");
+        assert!(err.contains("`method`") && err.contains("takes no parameters"), "{err}");
+    }
+
+    #[test]
+    fn known_cross_cutting_and_unlisted_methods_pass_the_parameter_check() {
+        assert_eq!(
+            check_known("logs", &json!({"device": "booted", "platform": "ios", "set": "s", "owner": "me", "backend": "native"})),
+            Ok(())
+        );
+        assert_eq!(check_known("logs", &json!({})), Ok(()));
+        assert_eq!(check_known("logs", &Value::Null), Ok(()));
+        assert_eq!(check_known("not_a_method", &json!({"anything": 1})), Ok(()));
+        // A key the dispatcher refuses itself, with a reason, is left to it.
+        assert_eq!(check_known("boot", &json!({"device": "x", "park_spare": 1})), Ok(()));
     }
 }

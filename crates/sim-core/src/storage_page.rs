@@ -17,6 +17,9 @@ pub struct Row {
     pub platform: Option<Platform>,
     #[serde(default)]
     pub kind: Option<Kind>,
+    /// What the inventory calls it; `avd_snapshot` for an AVD's emulator snapshot.
+    #[serde(default)]
+    pub source: String,
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -46,6 +49,11 @@ impl Row {
         self.path.as_deref().filter(|p| !p.is_empty()).unwrap_or(&self.id)
     }
 
+    /// Whether it is an AVD's emulator snapshot (its bytes are inside the AVD's).
+    pub fn is_avd_snapshot(&self) -> bool {
+        self.source == crate::storage::AVD_SNAPSHOT
+    }
+
     /// What the list calls it: its name, else its id.
     pub fn label(&self) -> &str {
         if self.name.is_empty() { &self.id } else { &self.name }
@@ -71,6 +79,9 @@ pub enum Sort {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     pub kind: Kind,
+    /// The group of AVD snapshots (kind `snapshot`, kept apart from the goldens): its bytes are
+    /// inside its AVDs', so the bar leaves it out.
+    pub avd_snapshots: bool,
     /// Indexes into the rows.
     pub rows: Vec<usize>,
     pub bytes: u64,
@@ -82,8 +93,10 @@ pub struct Group {
 pub fn groups(rows: &[Row], sort: Sort) -> Vec<Group> {
     Kind::ALL
         .into_iter()
-        .filter_map(|kind| {
-            let mut idx: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].kind == Some(kind)).collect();
+        .flat_map(|kind| [(kind, false), (kind, true)])
+        .filter(|&(kind, avd)| kind == Kind::Snapshot || !avd)
+        .filter_map(|(kind, avd)| {
+            let mut idx: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].kind == Some(kind) && rows[i].is_avd_snapshot() == avd).collect();
             if idx.is_empty() {
                 return None;
             }
@@ -100,7 +113,7 @@ pub fn groups(rows: &[Row], sort: Sort) -> Vec<Group> {
             });
             let bytes = idx.iter().filter_map(|&i| rows[i].bytes).sum();
             let reclaimable_bytes = idx.iter().filter(|&&i| rows[i].reclaimable).filter_map(|&i| rows[i].bytes).sum();
-            Some(Group { kind, rows: idx, bytes, reclaimable_bytes })
+            Some(Group { kind, avd_snapshots: avd, rows: idx, bytes, reclaimable_bytes })
         })
         .collect()
 }
@@ -117,11 +130,24 @@ pub struct Segment {
 /// The bar of where the space goes: one segment a kind that takes any, in [`Kind::ALL`]'s order.
 /// Empty when nothing was measured.
 pub fn segments(groups: &[Group]) -> Vec<Segment> {
+    let groups: Vec<&Group> = groups.iter().filter(|g| !g.avd_snapshots).collect();
     let total: u64 = groups.iter().map(|g| g.bytes).sum();
     if total == 0 {
         return Vec::new();
     }
     groups.iter().filter(|g| g.bytes > 0).map(|g| Segment { kind: g.kind, bytes: g.bytes, share: g.bytes as f32 / total as f32 }).collect()
+}
+
+impl Group {
+    /// The group's heading: its kind's, or `AVD snapshots`.
+    pub fn title(&self) -> &'static str {
+        if self.avd_snapshots { "AVD snapshots" } else { kind_title(self.kind) }
+    }
+
+    /// A key for the group's elements: its kind's name, or `avd_snapshot`.
+    pub fn key(&self) -> &'static str {
+        if self.avd_snapshots { crate::storage::AVD_SNAPSHOT } else { self.kind.name() }
+    }
 }
 
 /// A kind as the section names it, counted: `1 device`, `3 runtimes`, `2 goldens`.
@@ -171,15 +197,20 @@ pub const NAMED: usize = 6;
 /// for is held back, `3 kept: running, kept.` `None` when it removes nothing.
 pub fn plan_summary(plan: &Value) -> Option<String> {
     let selected = plan["selected"].as_array().filter(|s| !s.is_empty())?;
-    let mut counts: Vec<(Kind, usize)> = Vec::new();
-    for kind in selected.iter().filter_map(|s| serde_json::from_value::<Kind>(s["kind"].clone()).ok()) {
-        match counts.iter_mut().find(|(k, _)| *k == kind) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((kind, 1)),
+    let mut counts: Vec<(Kind, bool, usize)> = Vec::new();
+    for s in selected {
+        let Ok(kind) = serde_json::from_value::<Kind>(s["kind"].clone()) else { continue };
+        let avd = s["source"] == crate::storage::AVD_SNAPSHOT;
+        match counts.iter_mut().find(|(k, a, _)| *k == kind && *a == avd) {
+            Some((_, _, n)) => *n += 1,
+            None => counts.push((kind, avd, 1)),
         }
     }
-    counts.sort_by_key(|(k, _)| *k);
-    let what: Vec<String> = counts.iter().map(|&(k, n)| kind_count(k, n)).collect();
+    counts.sort_by_key(|(k, a, _)| (*k, *a));
+    let what: Vec<String> = counts
+        .iter()
+        .map(|&(k, avd, n)| if avd { format!("{n} AVD snapshot{}", if n == 1 { "" } else { "s" }) } else { kind_count(k, n) })
+        .collect();
     let what = match what.as_slice() {
         [] => format!("{} items", selected.len()),
         [one] => one.clone(),
@@ -254,6 +285,26 @@ mod tests {
         let mut two = rows.clone();
         two[0].bytes = None;
         assert_eq!(groups(&two, Sort::Size)[0].rows, [1, 2, 0]);
+    }
+
+    #[test]
+    fn avd_snapshots_are_their_own_group_and_stay_out_of_the_bar() {
+        let l = json!({"items": [
+            {"kind": "device", "id": "pixel", "name": "pixel", "bytes": 1_000, "reclaimable": true},
+            {"kind": "snapshot", "source": "golden", "id": "g1", "name": "g1", "bytes": 500, "reclaimable": true},
+            {"kind": "snapshot", "source": "avd_snapshot", "id": "pixel/old", "name": "pixel / old", "bytes": 400, "reclaimable": true},
+        ]});
+        let rows = rows(&l);
+        let g = groups(&rows, Sort::Size);
+        assert_eq!(
+            g.iter().map(|g| (g.title(), g.key(), g.bytes)).collect::<Vec<_>>(),
+            [("Devices", "device", 1_000), ("Goldens", "snapshot", 500), ("AVD snapshots", "avd_snapshot", 400)]
+        );
+        let bar = segments(&g);
+        assert_eq!(bar.iter().map(|s| s.bytes).sum::<u64>(), 1_500, "the snapshot's bytes are inside the device's");
+        assert!((bar.iter().map(|s| s.share).sum::<f32>() - 1.0).abs() < 1e-6);
+        let plan = json!({"reclaimable_bytes": 400, "selected": [{"kind": "snapshot", "source": "avd_snapshot", "id": "pixel/old"}]});
+        assert!(plan_summary(&plan).expect("summary").starts_with("Remove 1 AVD snapshot (400 B)"), "not goldens");
     }
 
     #[test]

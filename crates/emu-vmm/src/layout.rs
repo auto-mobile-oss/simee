@@ -99,12 +99,16 @@ pub mod slots {
     /// virtio-input touchpad (`hw.touchpad0`: the display glasses' temple), a multi-touch device
     /// named `virtio_input_multi_touch_touchpad_0` (stock: on PCI like its other inputs).
     pub const TOUCHPAD: u32 = 16;
+    /// virtio-input stylus (`hw.stylus`), simee's addition: stock's pen rides on its touch screen,
+    /// which gives the screen the `STYLUS` source (#4182). Not on the stock board; an empty slot
+    /// without `hw.stylus`.
+    pub const STYLUS: u32 = 12;
     /// Not on the stock board (which puts vsock on PCI); the guest driver doesn't care.
     pub const VSOCK: u32 = 24;
     pub const RNG: u32 = 25;
     pub const NET: u32 = 26;
     /// The second virtio-net, `net-segment`'s NIC on a link subnet (#539). Not on the stock board.
-    /// Below `NET`, so the board describes it after the others (`BoardInfo::late_slot`): the guest
+    /// Below `NET`, so the board describes it after the others (`BoardInfo::late_slots`): the guest
     /// then names the NAT's NIC `eth0` (the radio HAL configures that name) and this one `eth1`.
     pub const SEGMENT: u32 = 15;
     /// virtio mac80211_hwsim, the Wi-Fi radio (#836); stock puts it on PCI (`virtio-wifi-pci`)
@@ -118,6 +122,11 @@ pub mod slots {
     /// virtio-balloon (free page reporting), only with `-balloon`. Not on the stock board, which
     /// has no balloon; the slot is empty there, and the device tree describes every slot anyway.
     pub const BALLOON: u32 = 14;
+    /// vdf: `-sdcard`'s disk (`hw.sdCard=yes`), described last (`BoardInfo::late_slots`) so it takes
+    /// that name and the others keep theirs: `fstab.ranchu` has vold manage `vdf` as the SD card. Stock
+    /// 37.2.13 gives the card slot 31 and moves every other disk down one while `boot_devices` still
+    /// names slot 27, so an API 30 image never finds `super` and reboots forever (#3592).
+    pub const SDCARD: u32 = 11;
     /// vda: system.img (GPT: vbmeta, super). `androidboot.boot_devices` points here.
     pub const SYSTEM: u32 = 27;
     /// vdb: cache.img.
@@ -130,17 +139,15 @@ pub mod slots {
     pub const VENDOR: u32 = 31;
 }
 
-/// Stock's x86 board (`pc`), which software mode gives x86_64 images under QEMU (#55): from a
-/// running stock emulator's `/proc/bootconfig` and the images' fstab.
+/// Stock's x86 board (`pc`), whose PCI slots `emu`'s has (#55): from a running stock emulator's `/proc/bootconfig` and the images' fstab.
 pub mod x86 {
     /// `androidboot.boot_devices`: system (00:03.0) and metadata (00:06.0).
     pub const BOOT_DEVICES: &str = "pci0000:00/0000:00:03.0 pci0000:00/0000:00:06.0";
     /// virtio-rng's PCI slot, after the disks.
     pub const RNG_SLOT: u8 = 8;
-    /// The goldfish pipe's PCI function (emu's carrier for it), out of the way of stock's slots.
-    pub const PIPE_SLOT: u8 = 0x1e;
 
-    /// The PCI slot of each of the five disks, by serial.
+    /// The PCI slot of each disk, by serial. The guest names disks in slot order, so the SD card's is
+    /// the highest (`vdf`).
     pub fn disk_slot(serial: &str) -> Option<u8> {
         match serial {
             "system" => Some(3),
@@ -148,8 +155,41 @@ pub mod x86 {
             "userdata" => Some(5),
             "metadata" => Some(6),
             "vendor" => Some(7),
+            "sdcard" => Some(23),
             _ => None,
         }
+    }
+
+    /// The PCI slot of the virtio device that has [`slots`](super::slots) number `slot` on arm64:
+    /// the disks and the rng as above, then the slots the others had when QEMU
+    /// ran these guests, in the order it started them (the first free slot is 2; 9 is the goldfish address
+    /// space's). The guest names input devices and NICs in slot order. `None`: no such device.
+    pub fn virtio_slot(slot: u32) -> Option<u8> {
+        use super::slots::*;
+        Some(match slot {
+            VSOCK => 2,
+            SYSTEM => 3,
+            CACHE => 4,
+            USERDATA => 5,
+            METADATA => 6,
+            VENDOR => 7,
+            RNG => RNG_SLOT,
+            VPORTS => 10,
+            NET => 11,
+            TOUCH => 12,
+            KEYBOARD => 13,
+            ROTARY => 14,
+            GPU => 15,
+            SOUND => 16,
+            WIFI => 17,
+            SEGMENT => 18,
+            BALLOON => 19,
+            MOUSE => 20,
+            TOUCHPAD => 21,
+            STYLUS => 22,
+            SDCARD => 23,
+            _ => return None,
+        })
     }
 }
 
@@ -161,11 +201,32 @@ mod tests {
     fn every_slot_is_taken_once() {
         use slots::*;
         let mut all = [
-            GPU, TOUCH, KEYBOARD, ROTARY, MOUSE, TOUCHPAD, VSOCK, RNG, NET, SEGMENT, WIFI, VPORTS, SOUND, BALLOON, SYSTEM, CACHE, USERDATA,
-            METADATA, VENDOR,
+            GPU, TOUCH, KEYBOARD, ROTARY, MOUSE, TOUCHPAD, STYLUS, VSOCK, RNG, NET, SEGMENT, WIFI, VPORTS, SOUND, BALLOON, SYSTEM, CACHE,
+            USERDATA, METADATA, VENDOR, SDCARD,
         ];
         all.sort_unstable();
         assert!(all.windows(2).all(|w| w[0] != w[1]) && all.iter().all(|s| *s < 32), "{all:?}");
+    }
+
+    #[test]
+    fn every_device_has_its_own_x86_pci_slot_and_disks_have_software_modes() {
+        let placed: Vec<u8> = (0..VIRTIO_MMIO_SLOTS).filter_map(x86::virtio_slot).collect();
+        let mut unique = placed.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!((placed.len(), unique.len()), (21, 21), "every number in `slots`, once");
+        // 0 and 1 are the host and ISA bridges, 9 the goldfish address space, 24 Intel HDA.
+        assert!(placed.iter().all(|s| ![0, 1, 9, 24].contains(s) && *s < 32), "{placed:?}");
+        for (n, serial) in [
+            (slots::SYSTEM, "system"),
+            (slots::CACHE, "cache"),
+            (slots::USERDATA, "userdata"),
+            (slots::METADATA, "metadata"),
+            (slots::VENDOR, "vendor"),
+            (slots::SDCARD, "sdcard"),
+        ] {
+            assert_eq!(x86::virtio_slot(n), x86::disk_slot(serial), "{serial}");
+        }
     }
 
     #[test]

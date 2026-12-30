@@ -241,16 +241,22 @@ pub fn plan(req: &Request, task: &Task, api: Option<u32>) -> Result<Plan, String
 
 /// Why a command's output is a refusal: `am` and `cmd` often exit 0 on failure, printing an
 /// `Error:` line or a Java exception instead.
-pub fn refusal(out: &str) -> Option<&str> {
-    out.lines().map(str::trim).find(|l| {
-        l.starts_with("Error:")
-            || l.starts_with("Error type")
-            || l.starts_with("Exception")
-            || l.starts_with("java.lang.")
-            || l.starts_with("Unknown command")
-            || l.starts_with("Bad component name")
-            || l.starts_with("Security exception")
-    })
+pub fn refusal(out: &str) -> Option<String> {
+    if let Some(cause) = crate::shell_error::cause(out) {
+        return Some(cause);
+    }
+    out.lines()
+        .map(str::trim)
+        .find(|l| {
+            l.starts_with("Error:")
+                || l.starts_with("Error type")
+                || l.starts_with("Exception")
+                || l.starts_with("java.lang.")
+                || l.starts_with("Unknown command")
+                || l.starts_with("Bad component name")
+                || l.starts_with("Security exception")
+        })
+        .map(str::to_owned)
 }
 
 /// Whether `task` reads back as `req` asks: in the mode, and at the bounds when given.
@@ -370,8 +376,11 @@ mod tests {
 
     #[test]
     fn refusals_are_read_from_the_output() {
-        assert_eq!(refusal("Starting: Intent { }\nError type 3\nError: Activity class does not exist.\n"), Some("Error type 3"));
-        assert_eq!(refusal("Exception occurred while executing 'resize':\n"), Some("Exception occurred while executing 'resize':"));
+        assert_eq!(
+            refusal("Starting: Intent { }\nError type 3\nError: Activity class does not exist.\n"),
+            Some("Error: Activity class does not exist.".into())
+        );
+        assert_eq!(refusal("Exception occurred while executing 'resize':\n"), Some("Exception occurred while executing 'resize':".into()));
         assert_eq!(refusal("Starting: Intent { act=android.intent.action.MAIN }\n"), None);
         assert_eq!(refusal(""), None);
     }

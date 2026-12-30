@@ -10,6 +10,7 @@
 //! allocation.
 
 use crate::hostfs::FileExt;
+use emu_blockmath::{LeafRun, extent_len, extent_start, extent_unwritten, leaf_run};
 use std::fs::File;
 use std::io::{self, Error, ErrorKind};
 
@@ -149,11 +150,20 @@ impl<'a> Reader<'a> {
                 Error::new(ErrorKind::FileTooLarge, "the extent tree has more runs than the file has blocks")
             })?;
             if depth == 0 {
-                let len = u64::from(u16_at(e, 4));
-                // Over 32768: an unwritten extent, which reads as zeroes.
-                let (len, unwritten) = if len > 32768 { (len - 32768, true) } else { (len, false) };
-                let start = (u64::from(u16_at(e, 6)) << 32) | u64::from(u32_at(e, 8));
-                out.push((u64::from(u32_at(e, 0)), if unwritten { 0 } else { start }, len));
+                // In order, not overlapping the run before, and inside the bytes read, as the
+                // kernel checks a leaf. An unwritten extent reads as zeroes (physical 0).
+                let next = out.last().map_or(0, |&(l, _, n)| l + n);
+                let (logical, raw_len, start_hi, start_lo) = (u32_at(e, 0), u16_at(e, 4), u16_at(e, 6), u32_at(e, 8));
+                match leaf_run(next, logical, raw_len, start_hi, start_lo, self.len / self.block) {
+                    LeafRun::Run { logical, physical, len } => out.push((logical, physical, len)),
+                    LeafRun::Corrupt => {
+                        // Still counted by `shared_with_another`, which keeps the runs read
+                        // before a fault: a block this entry names can't be ruled out.
+                        let start = if extent_unwritten(raw_len) { 0 } else { extent_start(start_hi, start_lo) };
+                        out.push((u64::from(logical), start, extent_len(raw_len)));
+                        return Err(bad("corrupt extent: empty, out of order or past the filesystem"));
+                    }
+                }
             } else {
                 let leaf = (u64::from(u16_at(e, 8)) << 32) | u64::from(u32_at(e, 4));
                 self.extents(&self.read_block(leaf)?, depth - 1, budget, out)?;
@@ -263,37 +273,49 @@ impl<'a> Reader<'a> {
     /// A block that another inode also maps (ext4's `shared_blocks`) is an error too: a write
     /// there would change a second file.
     pub fn byte_runs(&self, path: &str, at: u64, len: u64) -> io::Result<Vec<(u64, u64)>> {
+        Ok(self.byte_runs_of(path, &[(at, len)])?.concat())
+    }
+
+    /// [`Reader::byte_runs`] for each (byte, length) of `ranges`, in their order. Whether another inode maps one of the blocks
+    /// takes a look at every inode, which is done once for all of them.
+    pub fn byte_runs_of(&self, path: &str, ranges: &[(u64, u64)]) -> io::Result<Vec<Vec<(u64, u64)>>> {
         let ino = self.lookup(path)?;
         let inode = self.regular_inode(path, ino)?;
-        let end =
-            at.checked_add(len).filter(|&e| e <= inode.size).ok_or_else(|| bad(format!("{path}: bytes {at}+{len} are past its end")))?;
         if inode.flags & EXTENTS_FL == 0 || inode.flags & INLINE_DATA_FL != 0 {
             return Err(bad(format!("{path} keeps its data inline or block-mapped, not in extents")));
         }
         let mut runs = Vec::new();
         self.extents(&inode.i_block, MAX_DEPTH, &mut self.extent_budget(inode.size), &mut runs)?;
-        let mut out = Vec::new();
-        let mut pos = at;
-        while pos < end {
-            let n = pos / self.block;
-            let (logical, physical, _) = runs
-                .iter()
-                .find(|(logical, physical, count)| *physical != 0 && (*logical..logical + count).contains(&n))
-                .ok_or_else(|| bad(format!("{path}: byte {pos} is in a hole or an unwritten extent")))?;
-            let take = (self.block - pos % self.block).min(end - pos);
-            let off = (physical + (n - logical))
-                .checked_mul(self.block)
-                .and_then(|b| b.checked_add(pos % self.block))
-                .filter(|o| o.checked_add(take).is_some_and(|e| e <= self.len))
-                .ok_or_else(|| bad(format!("{path}: byte {pos} maps past the filesystem's end")))?;
-            out.push((off, take));
-            pos += take;
+        let mut all = Vec::with_capacity(ranges.len());
+        for &(at, len) in ranges {
+            let end = at
+                .checked_add(len)
+                .filter(|&e| e <= inode.size)
+                .ok_or_else(|| bad(format!("{path}: bytes {at}+{len} are past its end")))?;
+            let mut out = Vec::new();
+            let mut pos = at;
+            while pos < end {
+                let n = pos / self.block;
+                let (logical, physical, _) = runs
+                    .iter()
+                    .find(|(logical, physical, count)| *physical != 0 && (*logical..logical + count).contains(&n))
+                    .ok_or_else(|| bad(format!("{path}: byte {pos} is in a hole or an unwritten extent")))?;
+                let take = (self.block - pos % self.block).min(end - pos);
+                let off = (physical + (n - logical))
+                    .checked_mul(self.block)
+                    .and_then(|b| b.checked_add(pos % self.block))
+                    .filter(|o| o.checked_add(take).is_some_and(|e| e <= self.len))
+                    .ok_or_else(|| bad(format!("{path}: byte {pos} maps past the filesystem's end")))?;
+                out.push((off, take));
+                pos += take;
+            }
+            all.push(out);
         }
-        let blocks: Vec<(u64, u64)> = out.iter().map(|(off, n)| (off / self.block, (off + n - 1) / self.block)).collect();
+        let blocks: Vec<(u64, u64)> = all.iter().flatten().map(|(off, n)| (off / self.block, (off + n - 1) / self.block)).collect();
         if self.shared_with_another(ino, &blocks)? {
             return Err(bad(format!("{path}: a block it would change is also mapped by another file")));
         }
-        Ok(out)
+        Ok(all)
     }
 
     /// Whether any in-use inode but `ino` maps a block in `blocks` (inclusive ranges). An inode
@@ -447,6 +469,7 @@ pub(crate) mod tests {
         let twin = inode(0o100644, 1, data.len() as u64, &[(last - 8, half), (last - 8 + half + 1, 6 - half)], 0).expect("inode");
         file.write_all_at(&twin, inode_offset(&file, 14)).expect("twin");
         let err = r.byte_runs("/etc/plat.cil", 0, 10).expect_err("shared");
+        assert!(r.byte_runs_of("/etc/plat.cil", &[(0, 10)]).is_err(), "by the other call too");
         assert!(err.to_string().contains("another file"), "{err}");
         // A link count of 0 is a deleted inode, whose stale extents don't count.
         let mut gone = twin;
@@ -518,7 +541,7 @@ pub(crate) mod tests {
         for i in 0..340 {
             put32(&mut index, 12 + i * 12 + 4, leaf_block as u32);
         }
-        file.write_all_at(&index, index_block * BS).expect("index");
+        point_at_empty_leaf(&file, &mut index, index_block, last - 14);
         // Inode 14 is a well-formed tree with more runs than a 3-block file may have: its blocks
         // are unknown to the scan, so the fix must not go ahead.
         let mut other = vec![0u8; INODE_SIZE as usize];
@@ -556,6 +579,9 @@ pub(crate) mod tests {
         assert_eq!(r.byte_runs("/etc/plat.cil", at, len).expect("runs").len(), 3, "a run per block touched");
         assert_eq!(read_runs(at, len), data[at as usize..(at + len) as usize]);
         assert_eq!(read_runs(data.len() as u64 - 3, 3), data[data.len() - 3..]);
+        let two = r.byte_runs_of("/etc/plat.cil", &[(at, len), (0, 1)]).expect("runs of both");
+        assert_eq!(two, [r.byte_runs("/etc/plat.cil", at, len).expect("runs"), r.byte_runs("/etc/plat.cil", 0, 1).expect("runs")]);
+        assert!(r.byte_runs_of("/etc/plat.cil", &[(0, 1), (data.len() as u64, 1)]).is_err(), "one past the end");
         let past = r.byte_runs("/etc/plat.cil", data.len() as u64 - 3, 4).expect_err("past the end");
         assert!(past.to_string().contains("past its end"), "{past}");
         assert!(r.byte_runs("/etc", 0, 1).is_err(), "a directory");
@@ -610,6 +636,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_extent_past_the_filesystem_is_refused() {
+        let (path, file) = image("pastend");
+        add_file(&file, &sample(3 * BS as usize), true);
+        // The file's tree is an index in the inode over one leaf block.
+        let mut root = [0u8; 60];
+        file.read_exact_at(&mut root, inode_offset(&file, 13) + 0x28).expect("i_block");
+        let leaf_at = u64::from(u32::from_le_bytes([root[16], root[17], root[18], root[19]])) * BS;
+        let mut leaf = vec![0u8; BS as usize];
+        file.read_exact_at(&mut leaf, leaf_at).expect("leaf");
+        // The first run (two blocks) from the filesystem's last block: one past its end.
+        put32(&mut leaf, 12 + 8, (SIZE / BS - 1) as u32);
+        file.write_all_at(&leaf, leaf_at).expect("leaf");
+        let err = Reader::open(&file, 0, SIZE).expect("open").read("/etc/plat.cil").expect_err("past the end");
+        assert!(err.to_string().contains("past the filesystem"), "{err}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Writes an empty extent leaf at block `empty` and points every entry of the depth-1 `index`
+    /// (written at `index_block`) at it: a fan-out that maps nothing, so only the run budget ends it.
+    fn point_at_empty_leaf(file: &File, index: &mut [u8], index_block: u64, empty: u64) {
+        let mut leaf = vec![0u8; BS as usize];
+        put16(&mut leaf, 0, 0xF30A);
+        put16(&mut leaf, 4, 340);
+        file.write_all_at(&leaf, empty * BS).expect("empty leaf");
+        for i in 0..340 {
+            put32(index, 12 + i * 12 + 4, empty as u32);
+        }
+        file.write_all_at(index, index_block * BS).expect("index");
+    }
+
+    #[test]
     fn index_entries_that_all_point_at_one_block_are_refused() {
         let (path, file) = image("fanout");
         let data = sample(3 * BS as usize);
@@ -636,6 +693,11 @@ pub(crate) mod tests {
             put32(&mut root, 12 + i * 12 + 4, index_block as u32);
         }
         file.write_all_at(&root, at + 0x28).expect("i_block");
+        // The leaf's second visit repeats logical blocks the first one mapped: refused as overlapping.
+        let err = Reader::open(&file, 0, SIZE).expect("open").read("/etc/plat.cil").expect_err("fan-out");
+        assert!(err.to_string().contains("out of order"), "{err}");
+        // Pointed at an empty leaf instead, nothing overlaps, and the run budget stops the walk.
+        point_at_empty_leaf(&file, &mut index, index_block, last - 14);
         let err = Reader::open(&file, 0, SIZE).expect("open").read("/etc/plat.cil").expect_err("fan-out");
         assert!(err.to_string().contains("more runs than the file has blocks"), "{err}");
         let _ = std::fs::remove_file(path);

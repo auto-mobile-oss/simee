@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 use sim_core::duo::{self, Screen};
 use sim_core::hid::Orientation;
-use sim_coresim::{Device, Display, ExecOutput};
+use sim_coresim::{Device, ExecOutput};
 
 use crate::params::{err, opt_bool, opt_orientation, str_param};
 
@@ -28,6 +28,9 @@ const LOG_READY: Duration = Duration::from_secs(1);
 /// transition is canceled 1.3 s after the hinge stalls (iOS 27.2), so 3 s leaves room on a
 /// loaded host. Lines that say it sooner end the wait sooner.
 const POSE_WAIT: Duration = Duration::from_secs(3);
+/// How long, at most, after SpringBoard logs a pose a fold keeps it: [`POSE_WAIT`], [`SETTLE`] and
+/// some seconds for a loaded host.
+const KEPT_AFTER_POSE_S: u64 = 10;
 /// How long a request whose lines show only its sweep's start (`absoluteSweeping`) may stay quiet
 /// before simee takes it as a sweep that moved no content: SpringBoard answers once the sweep is
 /// over, and a transition starts during the sweep, so its `STARTING` is already logged then; this
@@ -49,18 +52,20 @@ impl Tool {
     }
 }
 
+pub(crate) fn built_display_tool(sdk: sim_netshape::Sdk) -> Result<PathBuf, String> {
+    sim_netshape::entitled_tool(sdk, "displaytool", SOURCE, ENTITLEMENTS, &["-framework", "Foundation"])
+}
+
+pub(crate) fn built_hinge_relay(sdk: sim_netshape::Sdk) -> Result<PathBuf, String> {
+    let (source, entitlements) = (sim_coresim::RELAY_SOURCE, sim_coresim::RELAY_ENTITLEMENTS);
+    sim_netshape::entitled_tool(sdk, "hingerelay", source, entitlements, &["-framework", "Foundation"])
+}
+
 /// The display tool for the device's simulator SDK, built on first use.
 fn tool(device: &Device) -> Result<Tool, String> {
     let runtime = device.info().runtime_id;
     let sdk = sim_netshape::Sdk::for_runtime(&runtime)?;
-    let dir = sim_netshape::cache_dir();
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    let plist = dir.join("displaytool.entitlements");
-    std::fs::write(&plist, ENTITLEMENTS).map_err(|e| format!("{}: {e}", plist.display()))?;
-    let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
-    // The entitlements are part of the build: other ones make another tool.
-    let source = format!("{SOURCE}\n/* entitlements:\n{ENTITLEMENTS}*/\n");
-    let path = sim_netshape::objc_tool(sdk, "displaytool", &source, &["-framework", "Foundation", &section])?;
+    let path = built_display_tool(sdk)?;
     let build = device
         .runtime_root()
         .ok()
@@ -93,8 +98,8 @@ fn request_told(p: &Value, told: impl FnOnce(Orientation) -> Orientation) -> Res
 }
 
 /// `fold` for an iPhone Duo ([`request`]). Answers with the angle SpringBoard left the hinge at
-/// (`angle`; the one asked for, `target`, when it doesn't say) and its posture (the one asked for, `laptop` or `tent`, when the hinge reached it; `springboard_posture` is SpringBoard's own name for the angle), whether the device
-/// shows its outer screen, the screen in use (`display`) with its size, the space tap, swipe and
+/// (`angle`, and in `angle_source` what says so; the one asked for, `target`, when nothing does: [`duo::unmoved`]) and its posture (the one asked for, `laptop` or `tent`, when the hinge reached it; `springboard_posture` is SpringBoard's own name for the angle), whether the device
+/// shows its outer screen, the screen in use (`display`, and in `display_source` what says so: [`settle`]) with its size, the space tap, swipe and
 /// touch then take, how the hinge moved, and how long the fold took (`seconds`).
 pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     let fold = request(p)?;
@@ -124,6 +129,7 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     // The hinge is about to move: forget where it rested, so a fold that fails partway leaves no
     // stale angle for the next turn.
     let springboard = springboard(device);
+    let kept_at = springboard.as_ref().and_then(kept_pose).map(|(_, at)| at);
     if let Some(sb) = &springboard {
         remember_pose(sb, None);
     }
@@ -153,8 +159,28 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     let logged = duo::logged_angle(lines.iter().map(String::as_str));
     // At either end the angle says which screen; between, SpringBoard's lines do.
     let expected = duo::expected_screen(fold.target.angle).or_else(|| duo::logged_screen(before, lines.iter().map(String::as_str)));
-    let screen = settle(&outer, &inner, before, expected);
-    let angle = logged.unwrap_or(fold.target.angle);
+    let moved_to = duo::moved_to(lines.iter().map(String::as_str));
+    let (screen, screen_source) = settle(|| (outer.lit(), inner.lit()), before, expected, moved_to, SETTLE);
+    let (angle, source) = match logged {
+        Some(angle) => (angle, "springboard"),
+        // Nothing logged: the hinge was there already, or its lines were missed.
+        None => {
+            let resting = springboard.as_ref().and_then(|sb| {
+                let up_s = unix_now().saturating_sub(sb.started_s).min(duo::REST_READ_MAX_S);
+                // The kept pose's own line is in the time since it was kept (and a little before:
+                // KEPT_AFTER_POSE_S), which reads faster than an hour with many folds in it. The kept angle
+                // itself confirms nothing: it may be one that was only requested.
+                let since = kept_at.map(|at| unix_now().saturating_sub(at)).filter(|&s| s < up_s);
+                let recent = since.map(|s| format!("{}s", s + KEPT_AFTER_POSE_S));
+                recent.into_iter().chain([duo::log_window(up_s)]).find_map(|window| {
+                    let log = springboard_log(device, &window).ok()?;
+                    duo::rested(log.lines(), sb.pid)
+                })
+            });
+            let swept = duo::swept(lines.iter().map(String::as_str));
+            duo::unmoved(fold.target.angle, swept, resting, duo::lit_rest(outer.lit(), inner.lit()))
+        }
+    };
     if let Some(sb) = &springboard {
         remember_pose(sb, Some(angle));
     }
@@ -172,12 +198,13 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     let hand = fold.motion == duo::Motion::Hand;
     Ok(json!({
         "angle": angle,
-        "angle_source": if logged.is_some() { "springboard" } else { "requested" },
+        "angle_source": source,
         "target": fold.target.angle,
         "posture": fold.target.posture_at(angle),
         "springboard_posture": duo::posture(angle),
         "folded": screen == Screen::Outer,
         "display": screen.as_str(),
+        "display_source": screen_source,
         "width": width,
         "height": height,
         "motion": fold.motion.as_str(),
@@ -464,14 +491,7 @@ pub fn relay(device: &Device) -> Result<sim_coresim::HingeRelay, String> {
     if let Some(why) = sim_core::hinge_relay::refusal(&info.runtime_id) {
         return Err(format!("unavailable: {why}"));
     }
-    let sdk = sim_netshape::Sdk::for_runtime(&info.runtime_id)?;
-    let dir = sim_netshape::cache_dir();
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    let plist = dir.join("hingerelay.entitlements");
-    std::fs::write(&plist, sim_coresim::RELAY_ENTITLEMENTS).map_err(|e| format!("{}: {e}", plist.display()))?;
-    let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
-    let source = format!("{}\n/* entitlements:\n{}*/\n", sim_coresim::RELAY_SOURCE, sim_coresim::RELAY_ENTITLEMENTS);
-    let path = sim_netshape::objc_tool(sdk, "hingerelay", &source, &["-framework", "Foundation", &section])?;
+    let path = built_hinge_relay(sim_netshape::Sdk::for_runtime(&info.runtime_id)?)?;
     sim_coresim::HingeRelay::start(device, &path).map_err(err)
 }
 
@@ -742,16 +762,29 @@ fn gather(lines: &mut Vec<String>, incoming: &mpsc::Receiver<String>, tool_pid: 
 }
 
 /// The screen in use once the swap has landed ([`duo::settled`]: the screen in use `before` the
-/// swap stays lit until the content moves), else, after [`SETTLE`], what [`duo::active`] says.
-fn settle(outer: &Display, inner: &Display, before: Screen, expected: Option<Screen>) -> Screen {
-    let deadline = Instant::now() + SETTLE;
+/// swap stays lit until the content moves), and what says so (`fold`'s `display_source`, #5970):
+/// - `settled`: `lit` (the outer and the inner screen) showed it alone lit, where the fold was to end;
+/// - `springboard`: `within` passed with both screens lit or both dark, and SpringBoard logged that its
+///   transition ended on that screen (`moved_to`);
+/// - `fallback`: `within` passed and neither says so. The screen is what [`duo::active`] makes of them.
+fn settle(
+    lit: impl Fn() -> (bool, bool),
+    before: Screen,
+    expected: Option<Screen>,
+    moved_to: Option<Screen>,
+    within: Duration,
+) -> (Screen, &'static str) {
+    let deadline = Instant::now() + within;
     loop {
-        let (o, i) = (outer.lit(), inner.lit());
+        let (o, i) = lit();
         if let Some(screen) = duo::settled(before, expected, o, i) {
-            return screen;
+            return (screen, "settled");
         }
         if Instant::now() >= deadline {
-            return duo::active(o, i);
+            return match moved_to {
+                Some(screen) if o == i => (screen, "springboard"),
+                _ => (duo::active(o, i), "fallback"),
+            };
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1124,6 +1157,26 @@ mod tests {
         let got = gather(&mut seen, &rx, pid, Instant::now() + Duration::from_secs(3), quiet);
         drop(tx);
         (got, started.elapsed())
+    }
+
+    #[test]
+    fn a_fold_says_whether_its_screen_was_read() {
+        use Screen::{Inner, Outer};
+        let at = |lit: (bool, bool), expected, moved_to| super::settle(|| lit, Outer, expected, moved_to, Duration::ZERO);
+        assert_eq!(at((false, true), Some(Inner), None), (Inner, "settled"));
+        assert_eq!(at((false, true), None, None), (Inner, "settled"), "no screen expected, and it changed");
+        for lit in [(true, true), (false, false)] {
+            assert_eq!(at(lit, Some(Inner), None), (Outer, "fallback"), "{lit:?}");
+            assert_eq!(at(lit, Some(Inner), Some(Inner)), (Inner, "springboard"), "{lit:?}");
+        }
+        assert_eq!(at((true, false), Some(Inner), Some(Inner)), (Outer, "fallback"), "the outer screen is still the lit one");
+        // Both lit at first, then the inner one alone: the swap landed in time.
+        let reads = std::cell::Cell::new(0);
+        let lands = || {
+            reads.set(reads.get() + 1);
+            (reads.get() < 3, true)
+        };
+        assert_eq!(super::settle(lands, Outer, Some(Inner), None, Duration::from_secs(30)), (Inner, "settled"));
     }
 
     #[test]

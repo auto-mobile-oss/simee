@@ -169,10 +169,22 @@ fn requests_are_one_op_each() {
 }
 
 #[test]
+fn a_frame_question_names_the_epoch_and_seq() {
+    let mut r = FrameReader::new();
+    r.push(&frame_request("9c41", 12).expect("request"));
+    let body = r.next_frame().expect("ok").expect("frame");
+    assert_eq!(serde_json::from_slice::<Value>(&body).expect("json"), json!({"op": "frame", "epoch": "9c41", "seq": 12}));
+}
+
+#[test]
 fn errors_and_small_answers_parse() {
     let busy = br#"{"t":"error","code":"busy","msg":"another UiAutomation client holds it"}"#;
     assert_eq!(Message::parse(busy), Ok(Message::Error { code: "busy".into(), msg: "another UiAutomation client holds it".into() }));
     assert_eq!(Message::parse(br#"{"t":"pong","up":5}"#), Ok(Message::Pong { up: 5 }));
+    assert_eq!(
+        Message::parse(br#"{"t":"frame","current":false,"epoch":"9c41","seq":12}"#),
+        Ok(Message::Frame(FrameAnswer { current: false, epoch: "9c41".into(), seq: 12 }))
+    );
     assert_eq!(Message::parse(br#"{"t":"released"}"#), Ok(Message::Released));
     assert_eq!(Message::parse(br#"{"t":"unwatched"}"#), Ok(Message::Unwatched));
     let err = Message::parse(b"{\"t\":\"nope\"}").expect_err("unknown");
@@ -197,6 +209,56 @@ fn frames_are_told_apart_by_frame_and_carry_the_wire_version() {
     assert!(err.contains("unknown frame `push`"), "{err}");
 }
 
+// ---- Display geometry (#4464, #4473) -----------------------------------------------------------
+
+/// The insets of the recorded API 36 emulator with a hole-punch cutout (sim-core's
+/// `dumpsys-window-displays-hole-r0-api36.txt`, 720x1280), as the server writes them.
+fn recorded_insets() -> Value {
+    json!({
+        "source": "window-manager-dump", "units": "physical-pixels",
+        "system_bars": {"visible": {"top": 136, "bottom": 48, "left": 0, "right": 0}, "stable": {"top": 136, "bottom": 48, "left": 0, "right": 0}},
+        "display_cutout": {"top": 136, "bottom": 0, "left": 0, "right": 0},
+        "display_cutout_info": {"classification": "unknown", "bounds": [{"x": 0, "y": 0, "width": 136, "height": 136}]},
+        "system_gestures": {"top": 0, "bottom": 0, "left": 60, "right": 60},
+        "mandatory_system_gestures": {"top": 160, "bottom": 64, "left": 0, "right": 0},
+        "tappable_element": {"top": 136, "bottom": 0, "left": 0, "right": 0},
+        "system_chrome": {"visibility": "visible", "status_bar": "visible", "navigation_bar": "visible"},
+    })
+}
+
+#[test]
+fn a_display_carries_insets_and_a_rotation_that_may_be_missing() {
+    let mut v = value(SPEC_OBSERVE);
+    v["displays"] = json!([
+        {"id": 0, "width": 720, "height": 1280, "scale": 2.0, "insets": recorded_insets()},
+        {"id": 2, "width": 720, "height": 1280, "scale": 2.0, "rotation": 1},
+    ]);
+    let o = ObserveFrame::from_value(&v).expect("typed");
+    let (first, second) = (&o.displays[0], &o.displays[1]);
+    assert_eq!(first.rotation, None, "a display that changed during the read has no rotation");
+    let insets = first.insets.as_ref().expect("insets");
+    assert_eq!((insets.system_bars.visible.top, insets.system_bars.visible.bottom), (136, 48));
+    assert_eq!(insets.tappable_element, EdgeInsets { top: 136, bottom: 0, left: 0, right: 0 });
+    assert_eq!(insets.display_cutout_info.classification, "unknown");
+    assert_eq!(insets.display_cutout_info.bounds, Some(vec![Bounds { x: 0, y: 0, width: 136, height: 136 }]));
+    assert_eq!((insets.system_chrome.status_bar.as_str(), insets.system_chrome.visibility.as_str()), ("visible", "visible"));
+    assert_eq!((second.rotation, second.insets.clone()), (Some(1), None));
+    // What the frame sent is what serializes back, so a diff's `displays` keeps all of it.
+    assert_eq!(serde_json::to_value(&o.displays).expect("json"), v["displays"]);
+}
+
+#[test]
+fn a_diff_that_changes_a_displays_insets_replaces_the_displays() {
+    let mut f = base();
+    let mut display = f.observe().expect("typed").displays[0].clone();
+    display.insets = Some(serde_json::from_value(recorded_insets()).expect("insets"));
+    display.rotation = None;
+    let mut d = good();
+    d.displays = Some(vec![display.clone()]);
+    f.apply(&d).expect("applies");
+    assert_eq!(f.observe().expect("typed").displays, [display]);
+}
+
 // ---- The envelope -----------------------------------------------------------------------------
 
 #[test]
@@ -210,7 +272,10 @@ fn the_spec_example_reads_as_the_typed_envelope() {
         (o.epoch.as_str(), o.seq, o.captured_ns, o.device_uptime_ms, o.read_ms),
         ("9c41e07a5b2d3f18", 42, 918273645501234, 183402, 18)
     );
-    assert_eq!(o.displays, [Display { id: 0, width: 1080, height: 2400, scale: 2.625, rotation: 0 }]);
+    assert_eq!(
+        o.displays,
+        [Display { id: 0, key: None, width: 1080, height: 2400, scale: 2.625, rotation: Some(0), insets: None, safe_area: None }]
+    );
     assert_eq!(o.focus, Some(Focus { window: 12, node: "ffffffff0000002a".into() }));
     let w = &o.windows[0];
     assert_eq!(
@@ -642,7 +707,8 @@ fn step_8_focus_and_displays_must_name_what_is_held() {
     d.focus = Some(Some(Focus { window: 12, node: "b".into() }));
     refused(&d, "focus names node b of window 12");
     let mut d = good();
-    d.displays = Some(vec![Display { id: 1, width: 1, height: 1, scale: 1.0, rotation: 0 }]);
+    d.displays =
+        Some(vec![Display { id: 1, key: None, width: 1, height: 1, scale: 1.0, rotation: Some(0), insets: None, safe_area: None }]);
     refused(&d, "isn't one of the displays");
 }
 
@@ -979,7 +1045,11 @@ fn synthetic_observation(n: usize) -> crate::ios_ax::Observation {
         errors: Vec::new(),
         enabled_app_accessibility: false,
         automation: None,
+        voiceover: None,
         helper_ms: 1.0,
+        turn: None,
+        card_hits: vec![],
+        scale: None,
     }
 }
 
@@ -997,6 +1067,8 @@ fn observe_frame_bench() {
         device_uptime_ms: 1,
         rotation: 0,
         rotation_error: None,
+        turning: false,
+        safe_area: None,
     };
     let ms = median_ms(200, || {
         std::hint::black_box(crate::ios_wire::observe_frame(&o, screen, &read));
@@ -1067,4 +1139,267 @@ fn recorded_android_frames_show_web_links_alerts_the_keyboard_and_text_links() {
         "a ClickableSpan that isn't a URLSpan has no url"
     );
     assert!(find(settings, |n| n.role == Role::Link).is_none(), "a text link is a range in its text, not a node");
+}
+
+/// #2114: the resident reader's frame read as `a11y_tree`'s tree, so `a11y_tree`, `a11y_audit` and
+/// `biometric enroll` read through the reader while it holds UiAutomation.
+#[test]
+fn an_observe_frame_is_the_tree_a_dump_would_give() {
+    let frame: Value = serde_json::from_str(include_str!("../testdata/a11y-observe-android-api36-permission.json")).expect("json");
+    let frame = ObserveFrame::from_value(&frame).expect("frame");
+    let tree = frame.a11y_tree(0, Some(36));
+    assert_eq!((tree.role, tree.id.as_str(), tree.order), (Role::Application, "0", 0));
+    assert_eq!(tree.children.len(), 1, "one window on display 0");
+    assert_eq!(tree.count(), 16, "the window's 18 nodes less AutoMobile's 3 bounds-only wrappers, under the root");
+    assert_eq!(tree.native["package"], "com.google.android.permissioncontroller");
+    assert_eq!(tree.native["rotation"], "0");
+    assert_eq!(tree.bounds, tree.children[0].bounds, "the root is the windows' union");
+    let deny = crate::flatten(&tree)
+        .into_iter()
+        .find(|f| f.node.identifier.as_deref() == Some("com.android.permissioncontroller:id/permission_deny_button"))
+        .expect("the deny button");
+    assert_eq!(deny.node.label.as_deref(), Some("Don’t allow"));
+    assert_eq!(deny.node.bounds, Some(Bounds { x: 98, y: 981, width: 524, height: 112 }));
+    let hit = crate::hit(&tree, 360, 1037).expect("a hit");
+    assert_eq!(hit.last().expect("element").identifier, deny.node.identifier, "a hit-test finds what observe shows there");
+    assert!(frame.a11y_tree(1, Some(36)).children.is_empty(), "another display's windows aren't the main one's");
+}
+
+/// A frame as the server sends it: windows topmost first, each `(id, kind, app, active, focused)`
+/// with a one-node root whose text is its app and whose package is `package` when given.
+type W<'a> = (i64, &'a str, &'a str, bool, bool, Option<&'a str>);
+
+fn frame_of(windows: &[W<'_>]) -> ObserveFrame {
+    let windows: Vec<Value> = windows
+        .iter()
+        .map(|&(id, kind, app, active, focused, package)| {
+            let mut native = serde_json::Map::new();
+            native.insert("text".into(), json!(app));
+            if let Some(p) = package {
+                native.insert("package".into(), json!(p));
+            }
+            let root = json!({"key": format!("k{id}"), "role": "group", "bounds": {"x": 0, "y": id, "width": 10, "height": 10},
+                              "native": native, "children": []});
+            json!({"id": id, "kind": kind, "app": app, "bounds": {"x": 0, "y": id, "width": 10, "height": 10}, "display": 0,
+                   "layer": id, "active": active, "focused": focused, "pip": false, "hash": "h", "root": root})
+        })
+        .collect();
+    let frame = json!({
+        "wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 1, "source": "uiautomation",
+        "read_ms": 1, "displays": [], "focus": null, "windows": windows
+    });
+    ObserveFrame::from_value(&frame).expect("frame")
+}
+
+fn packages(tree: &A11yNode) -> Vec<&str> {
+    tree.children.iter().map(|c| c.native["package"].as_str().expect("package")).collect()
+}
+
+/// #2114, owner decision "Match what automobile does": the server-read tree keeps every window
+/// AutoMobile's `extractFromAllWindows` keeps (status bar, keyboard and overlays too), bottom
+/// window first, and its root's package is AutoMobile's primary window's.
+#[test]
+fn the_tree_from_a_frame_with_many_windows_has_every_window_automobile_keeps() {
+    let frame = frame_of(&[
+        (6, "overlay", "com.bubbles", false, false, None),
+        (5, "system", "com.android.systemui", false, false, None),
+        (4, "system", "com.android.systemui", false, false, Some("com.android.systemui")),
+        (3, "keyboard", "com.google.android.inputmethod.latin", false, false, None),
+        (2, "app", "com.example", true, true, None),
+        (1, "app", "com.launcher", false, false, None),
+    ]);
+    let tree = frame.a11y_tree(0, Some(36));
+    assert_eq!(
+        packages(&tree),
+        [
+            "com.launcher",
+            "com.example",
+            "com.google.android.inputmethod.latin",
+            "com.android.systemui",
+            "com.android.systemui",
+            "com.bubbles"
+        ],
+        "every window, by layer: a window root stays whatever it holds (API 30+)"
+    );
+    assert_eq!(tree.native["package"], "com.example", "the focused app window; a root without a package takes its window's app");
+    assert!(!tree.native.contains_key("rotation"), "no display listed");
+    // A dialog in its own focused application window: the primary window, the app under it stays.
+    let frame = frame_of(&[
+        (5, "system", "com.android.systemui", false, false, None),
+        (3, "alert", "com.google.android.permissioncontroller", true, true, None),
+        (2, "app", "com.example", false, false, None),
+    ]);
+    let tree = frame.a11y_tree(0, Some(36));
+    assert_eq!(packages(&tree), ["com.example", "com.google.android.permissioncontroller", "com.android.systemui"]);
+    assert_eq!(tree.native["package"], "com.google.android.permissioncontroller");
+    // The keyboard has focus: the active app under it, else the topmost app.
+    let frame = frame_of(&[(3, "keyboard", "com.ime", false, true, Some("com.ime")), (2, "app", "com.example", true, false, None)]);
+    assert_eq!(frame.a11y_tree(0, Some(36)).native["package"], "com.example");
+    let frame = frame_of(&[
+        (3, "keyboard", "com.ime", false, true, Some("com.ime")),
+        (2, "app", "com.top", false, false, None),
+        (1, "app", "com.bottom", false, false, None),
+    ]);
+    assert_eq!(frame.a11y_tree(0, Some(36)).native["package"], "com.top");
+    // A system window with focus: the active window's package.
+    let frame = frame_of(&[(5, "system", "com.android.systemui", true, true, None), (2, "app", "com.example", false, false, None)]);
+    assert_eq!(frame.a11y_tree(0, Some(36)).native["package"], "com.android.systemui");
+    // A window whose root holds nothing AutoMobile keeps is left out.
+    let mut frame = frame_of(&[(5, "system", "com.android.systemui", false, false, None), (2, "app", "com.example", true, true, None)]);
+    frame.windows[0].root.as_mut().expect("root").native.remove("text");
+    assert_eq!(packages(&frame.a11y_tree(0, Some(36))), ["com.example"]);
+}
+
+/// #2114: the recorded API 36 frames through AutoMobile's rules. Chrome's address bar with Gboard
+/// up: the keyboard window comes last and covers none of Chrome's nodes (a keyboard never occludes).
+#[test]
+fn recorded_frames_keep_what_automobiles_rules_keep() {
+    let kept: Vec<(usize, usize, usize)> = android_api36()
+        .iter()
+        .map(|(_, frame)| {
+            let tree = frame.a11y_tree(0, Some(36));
+            let raw = frame.windows.iter().filter(|w| w.display == 0).filter_map(|w| w.root.as_ref()).map(|r| r.walk().len()).sum();
+            (tree.children.len(), raw, tree.count() - 1)
+        })
+        .collect();
+    // (windows, the frame's nodes, the nodes kept): the bounds-only wrappers go.
+    assert_eq!(kept, [(1, 46, 30), (1, 18, 15), (2, 196, 156), (1, 46, 30)]);
+    let (_, editing) = &android_api36()[2];
+    let tree = editing.a11y_tree(0, Some(36));
+    let ime = editing.windows.iter().find(|w| w.kind == "keyboard").expect("Gboard");
+    assert_eq!(tree.children[1].native["package"], json!(ime.app), "the keyboard, the top window, last");
+    assert_eq!(tree.native["package"], "com.android.chrome", "the app under the focused keyboard");
+}
+
+/// #2114 review: Gboard's window root overstates its window (y 48..1280 against a window of
+/// y 674..1280). Clipped to its window, the keyboard answers a hit only over the keyboard, and
+/// Chrome's page answers above it: the topmost window at the pixel, as drawn.
+#[test]
+fn with_the_keyboard_up_a_hit_over_the_app_finds_the_app() {
+    let (_, editing) = &android_api36()[2];
+    let ime = editing.windows.iter().find(|w| w.kind == "keyboard").expect("Gboard");
+    let raw = ime.root.as_ref().expect("root").bounds.expect("a box");
+    assert!(raw.y < ime.bounds.y, "the recorded root overstates its window: {raw:?} against {:?}", ime.bounds);
+    let tree = editing.a11y_tree(0, Some(36));
+    let keyboard = tree.children.iter().find(|w| crate::is_keyboard_window(w)).expect("the keyboard's window");
+    assert_eq!(keyboard.bounds, Some(ime.bounds), "the root is clipped to its window");
+    for n in crate::flatten(keyboard) {
+        let b = n.node.bounds.expect("a box");
+        assert!(b.area() == 0 || ime.bounds.intersection(&b) == b, "{} lies outside the keyboard: {b:?}", n.node.id);
+    }
+    let package = |path: &[&A11yNode]| {
+        path.iter().rev().find_map(|n| n.native.get("package").and_then(Value::as_str).map(str::to_owned)).expect("a window's package")
+    };
+    for y in [300, 600] {
+        let path = crate::hit(&tree, 360, y).expect("a hit");
+        assert_eq!(package(&path), "com.android.chrome", "a pixel of Chrome's page at y {y}");
+    }
+    let path = crate::hit(&tree, 360, 1100).expect("a hit");
+    assert_eq!(package(&path), "com.google.android.inputmethod.latin", "over the keys, the keyboard is on top");
+    assert_eq!(tree.children.iter().map(|w| w.native["window_kind"].as_str().expect("kind")).collect::<Vec<_>>(), ["app", "keyboard"]);
+}
+
+/// #2114 review: below API 30 a window whose top-level nodes are wrapped under one bare node, or
+/// whose root gave way to its only child, still names its window's app and kind.
+#[test]
+fn below_api_30_a_wrapped_window_root_keeps_its_package() {
+    let mut frame = frame_of(&[(2, "app", "com.example", true, true, None)]);
+    let root = frame.windows[0].root.as_mut().expect("root");
+    root.native.remove("text");
+    let leaf = |key: &str, y: i32| -> Node {
+        serde_json::from_value(json!({"key": key, "role": "text", "bounds": {"x": 0, "y": y, "width": 10, "height": 5},
+                                      "native": {"text": key}, "children": []}))
+        .expect("node")
+    };
+    root.children = vec![leaf("a", 2), leaf("b", 7)];
+    let tree = frame.a11y_tree(0, Some(29));
+    assert_eq!(tree.children.len(), 1);
+    let window = &tree.children[0];
+    assert_eq!((window.role, window.children.len()), (Role::Group, 2), "the bare wrapper over the two kept nodes");
+    assert_eq!((window.native["package"].as_str(), window.native["window_kind"].as_str()), (Some("com.example"), Some("app")));
+    assert_eq!(tree.native["package"], "com.example");
+    let mut narrowed = tree.clone();
+    crate::retain_package(&mut narrowed, "com.example").expect("`app` finds the window");
+}
+
+/// #2114 review: AutoMobile's snapshot budget, 10 000 nodes and depth 100 for one read; a read that
+/// stops short says why on the root.
+#[test]
+fn a_read_past_automobiles_budget_stops_and_says_why() {
+    let mut frame = frame_of(&[(2, "app", "com.example", true, true, None)]);
+    let deep = (0..150).fold(None::<Value>, |child, i| {
+        Some(json!({"key": format!("d{i}"), "role": "text", "bounds": {"x": 0, "y": 0, "width": 10, "height": 10},
+                    "native": {"text": format!("d{i}")}, "children": child.into_iter().collect::<Vec<_>>()}))
+    });
+    let deep: Node = serde_json::from_value(deep.expect("a chain")).expect("node");
+    frame.windows[0].root.as_mut().expect("root").children = vec![deep];
+    let tree = frame.a11y_tree(0, Some(36));
+    assert_eq!(tree.count(), 1 + 101, "the window root (depth 0) and nodes down to depth 100");
+    assert_eq!(tree.native["truncation"], json!(["max_depth"]));
+    let whole = frame_of(&[(2, "app", "com.example", true, true, None)]).a11y_tree(0, Some(36));
+    assert!(!whole.native.contains_key("truncation"), "a read within the budget says nothing");
+}
+
+/// A chain of `depth` nodes, each the only child of the one above, as a window's root.
+fn chain(depth: usize) -> Value {
+    (0..depth).rev().fold(None::<Value>, |child, i| {
+        Some(json!({"key": format!("d{i}"), "id": "0", "role": "group", "order": i, "bounds": {"x": 0, "y": 0, "width": 10, "height": 10},
+                    "native": {"text": format!("d{i}")}, "children": child.into_iter().collect::<Vec<_>>()}))
+    })
+    .expect("a chain")
+}
+
+/// #4463: the reader sends nodes down to depth 100; the parser behind `Message::parse` takes that
+/// (serde_json's own limit is 128 levels, about 60 nodes), and a body nested past the receiver's
+/// bound is refused whole, not parsed.
+#[test]
+fn a_frame_one_hundred_levels_deep_parses_and_one_far_deeper_is_refused() {
+    let hundred = frame_value(1, vec![window(2, "app", 0, Some(chain(101)))], json!(null));
+    let body = serde_json::to_vec(&hundred).expect("json");
+    let Message::Observe(v) = Message::parse(&body).expect("101 nodes (depth 0 to 100) parse") else { panic!("not an observe frame") };
+    let typed = ObserveFrame::from_value(&v).expect("typed");
+    assert_eq!(typed.a11y_tree(0, Some(36)).count(), 1 + 101, "the application root and every node");
+    let far = frame_value(1, vec![window(2, "app", 0, Some(chain(400)))], json!(null));
+    let err = Message::parse(&serde_json::to_vec(&far).expect("json")).expect_err("past the bound");
+    assert!(err.contains("nested"), "{err}");
+    // A string holding brackets and quotes doesn't count as nesting.
+    let tricky = frame_value(
+        1,
+        vec![window(2, "app", 0, Some(json!({"key": "k", "role": "text", "native": {"text": "[[[[{{{{\\\"]]]]"}, "children": []})))],
+        json!(null),
+    );
+    assert!(Message::parse(&serde_json::to_vec(&tricky).expect("json")).is_ok());
+}
+
+/// #4463: each window says why the reader left part of it out, and the tree's root says it for the
+/// whole read (the reader's reasons with the host's own budget's).
+#[test]
+fn a_windows_truncation_reasons_reach_the_trees_root() {
+    let mut frame = frame_of(&[(2, "app", "com.example", true, true, None), (3, "keyboard", "ime", false, false, None)]);
+    assert!(frame.windows.iter().all(|w| w.truncation.is_empty()));
+    assert!(!frame.a11y_tree(0, Some(36)).native.contains_key("truncation"), "a whole read says nothing");
+    frame.windows[0].truncation = vec!["max_children".into(), "root_timeout".into()];
+    frame.windows[1].truncation = vec!["root_timeout".into()];
+    assert_eq!(frame.a11y_tree(0, Some(36)).native["truncation"], json!(["max_children", "root_timeout"]));
+    let value = serde_json::to_value(&frame).expect("json");
+    assert_eq!(value["windows"][0]["truncation"], json!(["max_children", "root_timeout"]), "sent with the window");
+    assert!(value["windows"][1].get("truncation").is_some());
+    let clean = serde_json::to_value(frame_of(&[(2, "app", "com.example", true, true, None)])).expect("json");
+    assert!(clean["windows"][0].get("truncation").is_none(), "an untruncated window sends none");
+}
+
+/// #5138: a keyboard whose window came without its tree still covers what is under it.
+#[test]
+fn the_layers_hold_a_window_without_a_tree_too() {
+    let line = include_str!("../testdata/a11y-observe-android-api36.jsonl").lines().nth(2).expect("the editing frame");
+    let mut frame: ObserveFrame = ObserveFrame::from_value(&serde_json::from_str(line).expect("json")).expect("frame");
+    let (tree, layers) = frame.a11y_layers(0, Some(36));
+    assert_eq!(tree, frame.a11y_tree(0, Some(36)));
+    let keyboard = |layers: &[crate::Layer]| layers.iter().find(|l| l.kind == "keyboard").cloned().expect("Gboard's window");
+    let child = keyboard(&layers).child.expect("its tree");
+    assert!(crate::is_keyboard_window(&tree.children[child]));
+    frame.windows.iter_mut().filter(|w| w.kind == "keyboard").for_each(|w| w.root = None);
+    let (tree, bare) = frame.a11y_layers(0, Some(36));
+    assert_eq!((keyboard(&bare).child, keyboard(&bare).bounds, bare.len()), (None, keyboard(&layers).bounds, layers.len()));
+    assert_eq!(bare.iter().filter(|l| l.child.is_some()).count(), tree.children.len());
 }

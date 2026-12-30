@@ -428,6 +428,48 @@ pub fn name(code: u16) -> Option<String> {
     })
 }
 
+/// The keys a test plan's `sendKeys` names, with their HID keyboard usages (page 7); a letter or a
+/// digit names itself ([`plan_usage`], [`plan_key`]).
+const PLAN_KEYS: [(&str, u32); 10] = [
+    ("enter", 0x28),
+    ("escape", 0x29),
+    ("backspace", 0x2a),
+    ("tab", 0x2b),
+    ("space", 0x2c),
+    ("delete", 0x4c),
+    ("arrow_right", 0x4f),
+    ("arrow_left", 0x50),
+    ("arrow_down", 0x51),
+    ("arrow_up", 0x52),
+];
+
+/// The HID usage of the key a plan's `sendKeys` calls `name`.
+pub fn plan_usage(name: &str) -> Option<u32> {
+    if let Some((_, usage)) = PLAN_KEYS.iter().find(|(n, _)| *n == name) {
+        return Some(*usage);
+    }
+    match name.as_bytes() {
+        [c @ b'a'..=b'z'] => Some(0x04 + u32::from(c - b'a')),
+        [c @ b'1'..=b'9'] => Some(0x1e + u32::from(c - b'1')),
+        [b'0'] => Some(0x27),
+        _ => None,
+    }
+}
+
+/// What a plan's `sendKeys` calls the key with HID usage `usage`; the inverse of [`plan_usage`].
+pub fn plan_key(usage: u32) -> Option<String> {
+    if let Some((n, _)) = PLAN_KEYS.iter().find(|(_, u)| *u == usage) {
+        return Some((*n).to_owned());
+    }
+    let c = match usage {
+        0x04..=0x1d => b'a' + (usage - 0x04) as u8,
+        0x1e..=0x26 => b'1' + (usage - 0x1e) as u8,
+        0x27 => b'0',
+        _ => return None,
+    };
+    Some(char::from(c).to_string())
+}
+
 /// The modifier key named `name` (`CTRL`, `ALT`, `SHIFT`, `META`, `FN`, `SYM`: the left key of
 /// each), or any keycode as [`keycode`] reads it (`CTRL_RIGHT`).
 pub fn modifier(name: &str) -> Result<u16, String> {
@@ -501,6 +543,16 @@ pub fn scancode(code: u16) -> Option<u16> {
     QWERTY2_KL.iter().find(|(_, n)| *n == bare).map(|(scan, _)| *scan)
 }
 
+/// The Android keycode the guest's keyboard layout gives Linux scan code `scan`.
+pub fn scancode_keycode(scan: u16) -> Option<u16> {
+    QWERTY2_KL.iter().find(|(s, _)| *s == scan).and_then(|(_, n)| lookup(n))
+}
+
+/// `input keyevent` for single presses, one after the other.
+pub fn keyevents_command(keys: &[u16]) -> String {
+    format!("input keyevent {}", keys.iter().map(u16::to_string).collect::<Vec<_>>().join(" "))
+}
+
 /// Every key's scan code for the native path, or the first key the keyboard lacks.
 pub fn scancodes(keys: &[u16]) -> Result<Vec<u16>, String> {
     keys.iter()
@@ -519,6 +571,45 @@ pub fn console_presses(scancodes: &[u16]) -> (Vec<String>, Vec<String>) {
     let down = scancodes.iter().map(|c| format!("event send EV_KEY:{c}:1")).collect();
     let up = scancodes.iter().rev().map(|c| format!("event send EV_KEY:{c}:0")).collect();
     (down, up)
+}
+
+/// The HID keyboard usage (page 7) of an Android keycode, for the keys an iOS device's keyboard
+/// has: letters, digits, punctuation, Enter, Escape, Tab, Space, Delete, the arrows, paging and F1-F12.
+/// `None` for a key it has no usage for (HOME, POWER, VOLUME_UP: those are `button`s).
+pub fn hid_usage(code: u16) -> Option<u32> {
+    let code = u32::from(code);
+    Some(match code {
+        29..=54 => 0x04 + (code - 29),
+        8..=16 => 0x1e + (code - 8),
+        7 => 0x27,
+        66 => 0x28,
+        111 => 0x29,
+        67 => 0x2a,
+        61 => 0x2b,
+        62 => 0x2c,
+        69 => 0x2d,
+        70 => 0x2e,
+        71 => 0x2f,
+        72 => 0x30,
+        73 => 0x31,
+        74 => 0x33,
+        75 => 0x34,
+        68 => 0x35,
+        55 => 0x36,
+        56 => 0x37,
+        76 => 0x38,
+        131..=142 => 0x3a + (code - 131),
+        122 => 0x4a,
+        92 => 0x4b,
+        112 => 0x4c,
+        123 => 0x4d,
+        93 => 0x4e,
+        22 => 0x4f,
+        21 => 0x50,
+        20 => 0x51,
+        19 => 0x52,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -633,5 +724,22 @@ mod tests {
         let (down, up) = console_presses(&[29, 46]);
         assert_eq!(down, ["event send EV_KEY:29:1", "event send EV_KEY:46:1"]);
         assert_eq!(up, ["event send EV_KEY:46:0", "event send EV_KEY:29:0"]);
+    }
+
+    #[test]
+    fn android_keys_map_to_hid_usages() {
+        let usage = |name: &str| hid_usage(keycode(name).expect(name));
+        assert_eq!(usage("ENTER"), Some(0x28));
+        assert_eq!(usage("KEYCODE_A"), Some(0x04));
+        assert_eq!(usage("Z"), Some(0x1d));
+        assert_eq!(usage("KEYCODE_1"), Some(0x1e));
+        assert_eq!(usage("KEYCODE_0"), Some(0x27));
+        assert_eq!(usage("ESCAPE"), Some(0x29));
+        assert_eq!(usage("DEL"), Some(0x2a));
+        assert_eq!(usage("F1"), Some(0x3a));
+        assert_eq!(usage("F12"), Some(0x45));
+        assert_eq!(usage("DPAD_UP"), Some(0x52));
+        assert_eq!(usage("HOME"), None);
+        assert_eq!(usage("VOLUME_UP"), None);
     }
 }

@@ -3,6 +3,10 @@
 //!
 //! - **Apps, stores, keys:** pick an app (`apps`); its stores are listed (`prefs_stores`) and read
 //!   (`prefs_read`), every key with its type and value. The store chips narrow the list to one.
+//! - **Order and fade:** the store chips and the store list put a store with keys first, a readable
+//!   empty one next and one that couldn't be read last ([`Store::rank`]), the last two faded. A
+//!   store's reason (`prefs_read`'s `error`) is the chip's tooltip and shows under the store once
+//!   it is the one chosen; the list itself carries none.
 //! - **Live:** while the pane shows, it asks `prefs_watch` for what changed every
 //!   [`crate::requests::INTERVAL`] and reads again when something did; the keys the last changes
 //!   named are highlighted and listed with their old and new values. A failing watch backs off
@@ -26,6 +30,7 @@ use serde_json::{Map, Value, json};
 
 use crate::State;
 use crate::debug::{Debug, DebugAction, act};
+use crate::rank::{FADED, Rank, sort_by_rank};
 use crate::tools::Tool;
 
 // ----- model ------------------------------------------------------------------------------------
@@ -99,6 +104,22 @@ pub struct Store {
     pub kind: String,
     pub entries: Vec<Entry>,
     pub error: Option<String>,
+    /// `prefs_read` answered for it (one `prefs_stores` lists but nothing has read isn't known).
+    pub read: bool,
+}
+
+impl Store {
+    /// Where the store lists (#4178): one with keys (or not read yet) first, then a readable one
+    /// with none, then one that couldn't be read.
+    pub fn rank(&self) -> Rank {
+        if self.error.is_some() {
+            Rank::Unreadable
+        } else if self.read && self.entries.is_empty() {
+            Rank::Empty
+        } else {
+            Rank::Usable
+        }
+    }
 }
 
 /// A `prefs_read` answer: each store with its keys, sorted by key.
@@ -122,6 +143,7 @@ pub fn stores(v: &Value) -> Vec<Store> {
             entries.sort_by(|a, b| a.key.cmp(&b.key));
             store.entries = entries;
             store.error = s["error"].as_str().map(str::to_owned);
+            store.read = true;
             store
         })
         .collect()
@@ -540,20 +562,20 @@ impl Prefs {
         self.recent.iter().any(|r| r.store == store && r.key == key)
     }
 
-    /// Every store, listed or read: `prefs_stores`' order, then any only the read named.
+    /// Every store, listed or read, as it reads where it was: `prefs_stores`' order, then any only
+    /// the read named, then by [`Store::rank`] (the order within a rank is kept, so a store that
+    /// changes rank on a refresh moves and the selection, held by id, stays).
     pub fn all_stores(&self) -> Vec<&Store> {
-        let mut out: Vec<&Store> = self.known.iter().collect();
+        let read = |s: &'_ Store| self.stores.iter().find(|r| r.id == s.id);
+        let mut out: Vec<&Store> = self.known.iter().map(|k| read(k).unwrap_or(k)).collect();
         out.extend(self.stores.iter().filter(|s| !self.known.iter().any(|k| k.id == s.id)));
+        sort_by_rank(&mut out, |s| s.rank());
         out
     }
 
     /// The stores shown: the one chosen, or all, each with its keys where it was read.
     pub fn shown_stores(&self) -> Vec<Store> {
-        self.all_stores()
-            .into_iter()
-            .filter(|s| self.store.as_ref().is_none_or(|id| *id == s.id))
-            .map(|s| self.stores.iter().find(|r| r.id == s.id).unwrap_or(s).clone())
-            .collect()
+        self.all_stores().into_iter().filter(|s| self.store.as_ref().is_none_or(|id| *id == s.id)).cloned().collect()
     }
 
     pub fn entry(&self, store: &str, key: &str) -> Option<&Entry> {
@@ -660,6 +682,11 @@ fn note(key: &str, line: &str, t: Theme) -> El {
 }
 
 fn chip(key: String, label: &str, on: bool, t: Theme, press: impl Fn(&mut State) + 'static) -> El {
+    faded_chip(key, label, on, false, t, press)
+}
+
+/// A chip whose text is drawn at [`FADED`] when `faded`.
+fn faded_chip(key: String, label: &str, on: bool, faded: bool, t: Theme, press: impl Fn(&mut State) + 'static) -> El {
     row()
         .key(key)
         .role("button")
@@ -672,7 +699,7 @@ fn chip(key: String, label: &str, on: bool, t: Theme, press: impl Fn(&mut State)
         .fill(if on { tok::accent(0, true) } else { t.control_off })
         .hover(t.hover)
         .on_press(press)
-        .child(text(label.to_owned()).font(type_::MONO_CAPTION).color(t.text))
+        .child(text(label.to_owned()).font(type_::MONO_CAPTION).color(if faded { t.text.alpha(FADED) } else { t.text }))
 }
 
 fn button(key: &str, label: &str, help: &str, t: Theme, press: impl Fn(&mut State) + 'static) -> El {
@@ -968,21 +995,12 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
     let mut c = col().key("panel-preferences").w_full().gap(6.0);
     let about = if d.android {
         "Shared preferences and DataStore, live. A write stops the app if it runs (it would write its old values back); it \
-         reads the change when it launches again. Pick an app:"
+         reads the change when it launches again."
     } else {
-        "User defaults and app-group suites, live. Pick an app:"
+        "User defaults and app-group suites, live."
     };
     c = c.child(text(about).key("prefs-about").font(type_::LABEL).color(t.text_secondary).wrap());
-    let mut chips = row().key("prefs-apps").w_full().gap(4.0).flex_wrap();
-    let apps = picker_order(&p.apps);
-    for app in apps.iter().take(60) {
-        let on = p.app.as_deref() == Some(app.as_str());
-        chips = chips.child(chip(format!("prefs-app-{app}"), app, on, t, act::<State>(DebugAction::PrefsApp(app.clone()))));
-    }
-    if apps.is_empty() {
-        chips = chips.child(note("prefs-no-apps", "No apps listed yet", t));
-    }
-    c = c.child(chips);
+    c = c.child(crate::app_follow::picker_row(d, crate::app_follow::Pane::Prefs, p.app.as_deref(), "prefs-apps", t));
     let Some(app) = &p.app else { return c };
     // A change for another app (an answer that landed after the pick) is never shown under this one.
     let change = p.change.as_ref().filter(|ch| ch.bundle == *app);
@@ -1049,15 +1067,24 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
             picker.child(chip("prefs-store-all".into(), "All stores", p.store.is_none(), t, |s: &mut State| s.debug.prefs.store = None));
         for (s, label) in all.iter().zip(chip_labels(&all)) {
             let (id, on) = (s.id.clone(), p.store.as_deref() == Some(s.id.as_str()));
-            picker = picker.child(chip(format!("prefs-store-pick-{}", slug(&s.id)), &label, on, t, move |st: &mut State| {
-                st.debug.prefs.store = Some(id.clone())
-            }));
+            let mut pick =
+                faded_chip(format!("prefs-store-pick-{}", slug(&s.id)), &label, on, s.rank().faded(), t, move |st: &mut State| {
+                    st.debug.prefs.store = Some(id.clone())
+                });
+            if let Some(why) = &s.error {
+                pick = pick.help(why.clone());
+            }
+            picker = picker.child(pick);
         }
         c = c.child(picker);
     }
     for store in p.shown_stores() {
         let sk = slug(&store.id);
         let id = store.id.clone();
+        let (mut name_color, mut kind_color) = (t.text, t.text_secondary);
+        if store.rank().faded() {
+            (name_color, kind_color) = (name_color.alpha(FADED), kind_color.alpha(FADED));
+        }
         c = c.child(
             row()
                 .key(format!("prefs-store-{sk}"))
@@ -1065,8 +1092,8 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
                 .gap(6.0)
                 .pt(6.0)
                 .center_y()
-                .child(text(store.name.clone()).font(type_::LABEL).color(t.text).grow(1.0).truncate().min_w(0.0))
-                .child(text(store.kind.clone()).font(type_::MONO_CAPTION).color(t.text_secondary))
+                .child(text(store.name.clone()).font(type_::LABEL).color(name_color).grow(1.0).truncate().min_w(0.0))
+                .child(text(store.kind.clone()).font(type_::MONO_CAPTION).color(kind_color))
                 .child(button(&format!("prefs-add-{sk}"), "+ Key", "Add a key to this store", t, move |s: &mut State| {
                     s.debug.prefs.begin_add(&id)
                 })),
@@ -1075,11 +1102,15 @@ pub fn preferences(d: &Debug, t: Theme) -> El {
             c = c.child(add_form(p, a, &store.kind, d.android, t));
         }
         if let Some(e) = &store.error {
-            c = c.child(note(&format!("prefs-store-error-{sk}"), e, t));
+            // The reason shows for the store chosen (and as its chip's tooltip), never once per
+            // store in the list (#4178).
+            if p.store.as_deref() == Some(store.id.as_str()) {
+                c = c.child(note(&format!("prefs-store-error-{sk}"), e, t));
+            }
             continue;
         }
-        if store.entries.is_empty() {
-            c = c.child(note(&format!("prefs-store-empty-{sk}"), "No keys", t));
+        if store.entries.is_empty() && store.read {
+            c = c.child(note(&format!("prefs-store-empty-{sk}"), "No keys", t).color(t.text_secondary.alpha(FADED)));
         }
         let mut rows = Vec::new();
         for (i, e) in store.entries.iter().enumerate() {

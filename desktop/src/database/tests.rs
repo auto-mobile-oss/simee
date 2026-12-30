@@ -48,6 +48,21 @@ fn picked() -> Db {
     let asks = send(&mut db, Kind::Tables, 2);
     assert_eq!((asks[0].method, &asks[0].params["path"]), ("db_tables", &json!(SHOP)));
     assert!(db.answered(Kind::Tables, 2, Some(APP), &orders()));
+    // The first table opens by itself ([`the_first_table_with_rows_opens_by_itself`]); the tests
+    // using this model start from the table list instead.
+    db.take_asks();
+    db.perform(Op::Browse);
+    db
+}
+
+/// `picked`, left as the pane leaves it: the first table's rows asked for, none answered.
+fn opened() -> Db {
+    let mut db = Db { apps: vec![APP.into()], ..Db::default() };
+    db.perform(Op::App(APP.into()));
+    send(&mut db, Kind::List, 1);
+    db.answered(Kind::List, 1, Some(APP), &json!([{"path": SHOP, "name": "shop.db", "container": "data", "bytes": 8192}]));
+    send(&mut db, Kind::Tables, 2);
+    db.answered(Kind::Tables, 2, Some(APP), &orders());
     db
 }
 
@@ -68,12 +83,17 @@ fn listing_and_tables() {
     assert_eq!(db.tables[0].key(), ["id"]);
     assert!(db.tables[1].key().is_empty() && db.tables[2].is_view());
 
-    // Two databases: none is picked for the person.
+    // Two databases: the one in use (a WAL: a connection has it open) is shown, else the largest.
     let mut two = Db::default();
     two.perform(Op::App(APP.into()));
     send(&mut two, Kind::List, 1);
-    two.answered(Kind::List, 1, Some(APP), &json!([{"path": "a.db"}, {"path": "b.db"}]));
-    assert!(two.path.is_none() && two.take_asks().is_empty());
+    two.answered(Kind::List, 1, Some(APP), &json!([{"path": "a.db", "bytes": 9000}, {"path": "b.db", "bytes": 100, "wal_bytes": 32}]));
+    assert_eq!(two.path.as_deref(), Some("b.db"));
+    let mut big = Db::default();
+    big.perform(Op::App(APP.into()));
+    send(&mut big, Kind::List, 1);
+    big.answered(Kind::List, 1, Some(APP), &json!([{"path": "a.db", "bytes": 9000}, {"path": "b.db", "bytes": 100}]));
+    assert_eq!(big.path.as_deref(), Some("a.db"));
 
     // An answer for another app, or one a newer call replaced, is dropped.
     let mut db = picked();
@@ -591,7 +611,7 @@ fn through_the_worker() {
     CALLS.lock().expect("calls").clear();
     d.perform("A", DebugAction::Db(Op::App(APP.into())));
     pump(&mut d);
-    assert_eq!(methods(), ["db_list", "db_tables"], "the one database's tables, on its own");
+    assert_eq!(methods(), ["db_list", "db_tables", "db_query"], "the one database, its tables and the first table's rows, on their own");
     assert_eq!(d.db.tables.len(), 3);
 
     d.perform("A", DebugAction::Db(Op::Table("orders".into())));
@@ -640,4 +660,88 @@ fn through_the_worker() {
     assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["db_exec", "db_list", "db_tables", "db_query"]);
     assert_eq!((&calls[0].1["params"], &calls[0].1["bundle_id"]), (&json!({"1": 4, "2": 1}), &json!(APP)));
     assert!(d.db.change.as_deref().is_some_and(|c| c.starts_with("Wrote: 1 row changed")));
+}
+
+#[test]
+fn the_first_table_with_rows_opens_by_itself() {
+    let mut db = opened();
+    // `picked` read the tables: the first, `orders`, is being read.
+    assert!(matches!(&db.view, Some(View::Table { name, .. }) if name == "orders"));
+    let asks = send(&mut db, Kind::Rows, 3);
+    assert_eq!(asks.last().map(|a| a.method), Some("db_query"));
+    // It has no rows: the next table (views are left out) is tried.
+    assert!(db.answered(Kind::Rows, 3, Some(APP), &json!({"columns": ["id"], "rows": []})));
+    assert!(matches!(&db.view, Some(View::Table { name, .. }) if name == "log"));
+    send(&mut db, Kind::Rows, 4);
+    assert!(db.answered(Kind::Rows, 4, Some(APP), &json!({"columns": ["msg"], "rows": [["hi"]], "token": "t"})));
+    assert!(matches!(&db.view, Some(View::Table { name, .. }) if name == "log"));
+    // Later it is the person's: an emptied table is not skipped.
+    db.reload();
+    send(&mut db, Kind::Rows, 5);
+    db.answered(Kind::Rows, 5, Some(APP), &json!({"columns": ["msg"], "rows": [], "token": "t2"}));
+    assert!(matches!(&db.view, Some(View::Table { name, .. }) if name == "log"));
+}
+
+// ----- order and fade (#4178) -------------------------------------------------------------------
+
+fn mixed() -> Value {
+    json!([
+        {"path": "a.db", "bytes": 10, "readable": true, "empty": true},
+        {"path": "b.db", "bytes": 20, "readable": false, "empty": null},
+        {"path": "c.db", "bytes": 30, "readable": true, "empty": false},
+        {"path": "d.db", "bytes": 40, "readable": true, "empty": false},
+    ])
+}
+
+#[test]
+fn databases_list_with_rows_first_then_empty_then_unreadable() {
+    let found = files(&mixed());
+    assert_eq!(found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["c.db", "d.db", "a.db", "b.db"]);
+    assert_eq!(found.iter().map(|f| f.rank().faded()).collect::<Vec<_>>(), [false, false, true, true]);
+    assert_eq!(found.iter().map(DbFile::rank).collect::<Vec<_>>(), [Rank::Usable, Rank::Usable, Rank::Empty, Rank::Unreadable]);
+}
+
+/// Pin: an answer without the new fields (an older server) keeps its order with nothing faded.
+#[test]
+fn an_older_server_keeps_its_order_and_fades_nothing() {
+    let found = files(&json!([{"path": "z.db", "bytes": 1}, {"path": "m.db", "bytes": 2}, {"path": "a.db", "bytes": 3}]));
+    assert_eq!(found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["z.db", "m.db", "a.db"]);
+    assert!(found.iter().all(|f| !f.rank().faded() && f.readable.is_none() && f.empty.is_none()));
+}
+
+#[test]
+fn the_database_shown_is_a_usable_one_and_a_failed_open_moves_it_last() {
+    let mut db = Db::default();
+    db.perform(Op::App(APP.into()));
+    send(&mut db, Kind::List, 1);
+    // The biggest and the one with a WAL are unreadable or empty: the usable one is still shown.
+    db.answered(
+        Kind::List,
+        1,
+        Some(APP),
+        &json!([
+            {"path": "big.db", "bytes": 9000, "wal_bytes": 4, "readable": false},
+            {"path": "empty.db", "bytes": 8000, "readable": true, "empty": true},
+            {"path": "used.db", "bytes": 100, "readable": true, "empty": false},
+        ]),
+    );
+    assert_eq!(db.path.as_deref(), Some("used.db"));
+    assert_eq!(db.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["used.db", "empty.db", "big.db"]);
+
+    // A server that doesn't say `readable`: opening one that fails moves it last, with the reason.
+    let mut old = Db::default();
+    old.perform(Op::App(APP.into()));
+    send(&mut old, Kind::List, 1);
+    old.answered(Kind::List, 1, Some(APP), &json!([{"path": "a.db", "bytes": 9000}, {"path": "b.db", "bytes": 100}]));
+    assert_eq!(old.path.as_deref(), Some("a.db"));
+    send(&mut old, Kind::Tables, 2);
+    assert!(old.failed(Kind::Tables, 2, Some(APP), "file is not a database".into()));
+    assert_eq!(old.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["b.db", "a.db"]);
+    assert_eq!(old.files[1].reason.as_deref(), Some("file is not a database"));
+    assert_eq!(old.path.as_deref(), Some("a.db"), "still the one shown: the selection stays");
+    // A relist from the same server keeps it there.
+    old.reload();
+    send(&mut old, Kind::List, 3);
+    old.answered(Kind::List, 3, Some(APP), &json!([{"path": "a.db", "bytes": 9000}, {"path": "b.db", "bytes": 100}]));
+    assert_eq!(old.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["b.db", "a.db"]);
 }

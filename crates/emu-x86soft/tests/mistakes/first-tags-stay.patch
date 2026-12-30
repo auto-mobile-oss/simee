@@ -1,0 +1,15 @@
+Found by: coherence smc_rewritten
+Found by: invalidate whatever_is_invalidated_no_stale_block_runs
+Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -388,7 +388,7 @@
+     /// [`Grace::start`].
+     pub fn clear<'a>(self, cache: &Cache, grace: &'a Grace, cpu: Option<usize>, host: &dyn Host) -> Settling<'a> {
+         let waiting = self.tagged.then(|| {
+-            (0..cache.cpus).for_each(|c| host.clear_write_tags(c, self.source.frame));
++            (0..0).for_each(|c| host.clear_write_tags(c, self.source.frame));
+             grace.start(cpu)
+         });
+         Settling { source: self.source, waiting }

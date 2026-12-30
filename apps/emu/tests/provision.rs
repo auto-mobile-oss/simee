@@ -7,8 +7,8 @@ use std::process::{Command, Output};
 
 use emu_sdk::testing::{have_tools, stored_zip};
 
-/// What provisioning runs on the host: curl fetches the mirror's `file://` URLs, unzip unpacks them.
-const PROVISION_TOOLS: &[&str] = &["curl", "unzip"];
+/// What provisioning runs on the host: curl fetches the mirror's `file://` URLs (emu unpacks them itself).
+const PROVISION_TOOLS: &[&str] = &["curl"];
 
 struct Mirror {
     root: PathBuf,
@@ -91,6 +91,11 @@ fn mirror(tag: &str) -> Mirror {
 
 impl Mirror {
     fn emu(&self, args: &[&str]) -> Output {
+        self.emu_with(args, &[])
+    }
+
+    /// With `vars` set, and otherwise nothing that says what is to run a guest.
+    fn emu_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_emu"))
             .args(args)
             .env("SDK_TEST_BASE_URL", format!("file://{}/repo", self.root.display()))
@@ -98,6 +103,11 @@ impl Mirror {
             .env("ANDROID_AVD_HOME", self.root.join("avd"))
             .env("HOME", self.root.join("home"))
             .env_remove("ANDROID_SDK_ROOT")
+            .env_remove("SIMEE_ACCEPT_ANDROID_SDK_LICENSE")
+            .env_remove("EMU_X86_BOARD")
+            .env_remove("EMU_X86_CPU")
+            .env_remove("EMU_QEMU")
+            .envs(vars.iter().copied())
             .output()
             .expect("emu runs")
     }
@@ -119,9 +129,6 @@ impl Mirror {
     }
 }
 
-// Unix only: provisioning unpacks the archives with `unzip`, which a Windows host doesn't have
-// (docs/development.md "Windows").
-#[cfg(unix)]
 #[test]
 fn provisions_an_image_into_an_empty_sdk_and_plans_its_avd() {
     if !have_tools("provisions_an_image_into_an_empty_sdk_and_plans_its_avd", PROVISION_TOOLS) {
@@ -134,8 +141,15 @@ fn provisions_an_image_into_an_empty_sdk_and_plans_its_avd() {
     let dry = m.ok(&["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-dry-run"]);
     assert!(dry.contains("tv-34.zip") && !m.sdk("system-images").exists(), "a dry run downloads nothing:\n{dry}");
 
-    let out = m.ok(&["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV"]);
-    assert!(out.contains("created TV"), "{out}");
+    // No acceptance, no terminal: the license is named and nothing is downloaded (#3029).
+    let refused = m.err(&["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer"]);
+    assert!(refused.contains("-accept-licenses") && refused.contains("developer.android.com/studio/terms"), "{refused}");
+    assert!(!m.sdk("system-images").exists(), "refused before the image was downloaded");
+
+    let out =
+        m.ok(&["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV", "-accept-licenses"]);
+    assert!(out.contains("created TV") && out.contains("license: Android Software Development Kit License Agreement"), "{out}");
+    assert!(m.sdk("licenses/android-sdk-license").is_file(), "the acceptance is recorded where sdkmanager records it");
     assert!(m.sdk("platform-tools/adb").is_file());
     let sysdir = m.sdk("system-images/android-34/android-tv/arm64-v8a");
     let system = std::fs::read(sysdir.join("system.img")).expect("system.img");
@@ -147,9 +161,11 @@ fn provisions_an_image_into_an_empty_sdk_and_plans_its_avd() {
     for key in ["hw.lcd.width=1920", "hw.dPad=yes", "hw.screen=no-touch", "hw.device.name=tv_1080p"] {
         assert!(config.contains(key), "{key} missing from\n{config}");
     }
-    let plan = m.ok(&["-avd", "TV", "-dry-run"]);
+    // Its GLES needs a host GL, which arm64 Linux lacks: there only `-no-renderer` boots it.
+    let plan = m.ok(&["-avd", "TV", "-no-renderer", "-dry-run"]);
     assert!(plan.contains("avd       TV (Android TV · TV)") && !plan.contains("multi-touch"), "{plan}");
 
+    // The acceptance was remembered for this SDK root: a later download is not asked about again.
     let again = m.ok(&["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer"]);
     assert!(again.contains("have system-images;android-34;android-tv;arm64-v8a") && again.contains("have platform-tools"), "{again}");
     assert!(
@@ -168,11 +184,73 @@ fn a_dry_run_names_what_a_boot_would_miss() {
         return;
     }
     let m = mirror("missing");
-    m.ok(&["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV"]);
+    m.ok(&["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV", "-accept-licenses"]);
     std::fs::remove_file(m.sdk("system-images/android-34/android-tv/arm64-v8a/vendor.img")).expect("rm");
     let out = m.emu(&["-avd", "TV", "-dry-run"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("missing") && String::from_utf8_lossy(&out.stderr).contains("vendor.img"));
     assert!(m.err(&["-avd", "nope", "-dry-run"]).contains("nope"));
     assert!(Path::new(&m.root).exists());
+}
+
+/// What asked for a guest in QEMU ends every start with the same error, before anything is downloaded, created or started.
+#[cfg(soft)]
+#[test]
+fn a_setting_that_asks_for_qemu_ends_the_start_with_nothing_done() {
+    if !have_tools("a_setting_that_asks_for_qemu_ends_the_start_with_nothing_done", PROVISION_TOOLS) {
+        return;
+    }
+    let m = mirror("noqemu");
+    let provision =
+        ["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV", "-accept-licenses"];
+    let asked = [("EMU_X86_BOARD", "qemu"), ("EMU_QEMU", "/opt/no-such-qemu")];
+    let refused = |args: &[&str], (var, value): (&str, &str)| {
+        let out = m.emu_with(args, &[(var, value)]);
+        // `-accel-check` answers on stdout, as stock's does.
+        let said = [out.stdout, out.stderr].map(|s| String::from_utf8_lossy(&s).into_owned()).concat();
+        assert_eq!(out.status.code(), Some(1), "{var} {args:?}: {said}");
+        for want in [format!("{var}={value}: emu no longer runs guests in QEMU"), format!("Unset {var}"), "v0.6.0 was the last".into()] {
+            assert!(said.contains(&want), "{want} missing from: {said}");
+        }
+    };
+    for var in asked {
+        refused(&provision, var);
+        assert!(!m.sdk("platform-tools").exists() && !m.sdk("system-images").exists() && !m.root.join("avd").exists(), "{var:?}");
+    }
+    m.ok(&provision);
+    let files = || {
+        let mut names: Vec<_> = m.root.join("avd/TV.avd").read_dir().expect("avd").flatten().map(|e| e.file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = files();
+    for var in asked {
+        refused(&["-avd", "TV", "-no-renderer", "-dry-run"], var);
+        refused(&["-avd", "TV", "-no-renderer", "-no-window"], var);
+        refused(&["-accel-check"], var);
+        assert_eq!(files(), before, "{var:?}: nothing was made for a start");
+    }
+}
+
+/// Nobody else hears of QEMU, and settings with which no guest starts don't keep an image from being installed.
+#[cfg(soft)]
+#[test]
+fn provisioning_without_qemu_named_says_nothing_of_it() {
+    if !have_tools("provisioning_without_qemu_named_says_nothing_of_it", PROVISION_TOOLS) {
+        return;
+    }
+    let m = mirror("ownboard");
+    let warning = "emu: warning: no guest starts here as things are: ";
+    for (accel, board, warned) in
+        [(None, "", None), (Some("off"), "", None), (Some("off"), "native", Some("drop -accel off")), (None, "qemuu", Some("use native"))]
+    {
+        let mut args = vec!["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-accept-licenses"];
+        args.extend(accel.iter().flat_map(|a| ["-accel", a]));
+        let out = m.emu_with(&args, &[("EMU_X86_BOARD", board), ("EMU_QEMU", "")]);
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{accel:?} {board:?}:\n{stdout}{stderr}");
+        assert_eq!(stderr.contains(warning), warned.is_some(), "{accel:?} {board:?}: {stderr}");
+        assert!(warned.is_none_or(|why| stderr.contains(why)), "{accel:?} {board:?}: {stderr}");
+        assert!(!stdout.contains("QEMU") && !stderr.contains("QEMU"), "{accel:?} {board:?}: {stdout}{stderr}");
+    }
 }

@@ -451,8 +451,9 @@ fn hash_seed(uuid: &[u8; 16]) -> [u8; 16] {
 }
 
 fn set_bits(buf: &mut [u8], from: u64, to: u64) {
-    for bit in from..to {
-        buf[(bit / 8) as usize] |= 1 << (bit % 8);
+    for i in from..to {
+        let emu_blockmath::Bit { byte, mask } = emu_blockmath::bit(i);
+        buf[byte as usize] |= mask;
     }
 }
 

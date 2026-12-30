@@ -29,8 +29,16 @@ pub const A_STLS: u32 = 0x534c_5453;
 pub const VERSION: u32 = 0x0100_0001;
 /// Versions below this one need every payload's checksum checked.
 pub const VERSION_SKIP_CHECKSUM: u32 = 0x0100_0001;
-/// The largest payload simee accepts, as adb's host has since 2016.
+/// The largest payload adb has, since 2016: the most simee's decoder accepts.
 pub const MAX_PAYLOAD: u32 = 1024 * 1024;
+/// The payload a host may offer in its `CNXN`, in place of [`MAX_PAYLOAD`], for replies that must
+/// survive a guest short of memory (#4276); adbd then sends and takes no more than this on that
+/// connection. adbd writes each payload to its vsock in one call, which the guest kernel copies
+/// into buffers of up to 64 KiB of contiguous memory. While a framework restarts those allocations
+/// fail (`ENOMEM`), and adbd answers a failed write by hanging up the whole connection, with every
+/// reply on it. This much, with the packet's own headers, fits the largest allocation the kernel
+/// keeps retrying (order 3, 32 KiB) rather than failing. Bulk transfers are faster without it.
+pub const SMALL_PAYLOAD: u32 = 31 * 1024;
 /// The largest payload any version must accept: what is sent before the device's `CNXN` says more.
 pub const MAX_PAYLOAD_V1: u32 = 4 * 1024;
 
@@ -89,7 +97,7 @@ pub fn command_name(command: u32) -> String {
 
 /// adb's payload checksum: the sum of its bytes.
 pub fn checksum(payload: &[u8]) -> u32 {
-    payload.iter().fold(0u32, |sum, &b| sum.wrapping_add(u32::from(b)))
+    payload.iter().fold(0u32, |sum, &b| emu_adbframe::sum_byte(sum, b))
 }
 
 /// One adb message.
@@ -153,20 +161,19 @@ impl Decoder {
         }
         let word = |i: usize| u32::from_le_bytes([self.buf[i * 4], self.buf[i * 4 + 1], self.buf[i * 4 + 2], self.buf[i * 4 + 3]]);
         let (command, arg0, arg1, len, sum, magic) = (word(0), word(1), word(2), word(3), word(4), word(5));
-        if magic != command ^ 0xffff_ffff {
+        if !emu_adbframe::magic_ok(command, magic) {
             return Err(WireError::BadMagic { command, magic });
         }
-        if len > self.max_payload {
-            return Err(WireError::TooLong { len, max: self.max_payload });
-        }
-        let end = HEADER + len as usize;
-        if self.buf.len() < end {
-            return Ok(None);
-        }
+        let end = match emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::HEADER, len, self.max_payload) {
+            emu_adbframe::Framing::Refused => return Err(WireError::TooLong { len, max: self.max_payload }),
+            emu_adbframe::Framing::Partial => return Ok(None),
+            emu_adbframe::Framing::Complete { end } => end as usize,
+        };
         let payload = self.buf[HEADER..end].to_vec();
         self.buf.drain(..end);
-        if self.check && checksum(&payload) != sum {
-            return Err(WireError::BadChecksum { want: sum, got: checksum(&payload) });
+        let got = if self.check { checksum(&payload) } else { sum };
+        if !emu_adbframe::checksum_ok(self.check, sum, got) {
+            return Err(WireError::BadChecksum { want: sum, got });
         }
         Ok(Some(Message { command, arg0, arg1, payload }))
     }
@@ -202,14 +209,16 @@ impl Device {
     }
 }
 
-/// The host's `CNXN`.
-pub fn host_connect() -> Message {
-    Message::new(A_CNXN, VERSION, MAX_PAYLOAD, format!("host::features={}", HOST_FEATURES.join(",")))
+/// The host's `CNXN`, offering payloads of up to `max_payload`.
+pub fn host_connect(max_payload: u32) -> Message {
+    Message::new(A_CNXN, VERSION, max_payload, format!("host::features={}", HOST_FEATURES.join(",")))
 }
 
 /// The handshake's state, from the host's `CNXN` to the device's.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Handshake {
+    /// The payload the host's `CNXN` offers.
+    max_payload: u32,
     /// What the host has sent in answer to tokens so far.
     signed: bool,
     offered_key: bool,
@@ -224,10 +233,21 @@ pub enum Step {
     Online(Device),
 }
 
+impl Default for Handshake {
+    fn default() -> Handshake {
+        Handshake::offering(MAX_PAYLOAD)
+    }
+}
+
 impl Handshake {
+    /// A handshake whose `CNXN` offers payloads of up to `max_payload` ([`SMALL_PAYLOAD`], say).
+    pub fn offering(max_payload: u32) -> Handshake {
+        Handshake { max_payload, signed: false, offered_key: false }
+    }
+
     /// The handshake's first message, the host's `CNXN`.
     pub fn start(&mut self) -> Message {
-        host_connect()
+        host_connect(self.max_payload)
     }
 
     /// The device's next message. `sign` signs a token with the host's key (PKCS#1 v1.5 over the
@@ -392,12 +412,16 @@ impl ShellReader {
         if self.buf.len() < 5 {
             return None;
         }
-        let len = u32::from_le_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]) as usize;
-        if self.buf.len() < 5 + len {
+        let len = u32::from_le_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]);
+        // Counted in u64: `5 + len` overflows a 32-bit usize (the website's wasm build).
+        let emu_adbframe::Framing::Complete { end } =
+            emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::SHELL_HEADER, len, u32::MAX)
+        else {
             return None;
-        }
-        let packet = ShellPacket { id: self.buf[0], data: self.buf[5..5 + len].to_vec() };
-        self.buf.drain(..5 + len);
+        };
+        let end = end as usize;
+        let packet = ShellPacket { id: self.buf[0], data: self.buf[5..end].to_vec() };
+        self.buf.drain(..end);
         Some(packet)
     }
 }
@@ -427,6 +451,23 @@ impl ShellOutput {
 /// where the device speaks it, else the old `shell:`.
 pub fn shell_service(command: &str, v2: bool) -> String {
     if v2 { format!("shell,v2,raw:{command}") } else { format!("shell:{command}") }
+}
+
+/// The service that runs `cmd package <args>` with raw input and output, as `adb install` streams
+/// an APK: `abb_exec:` (the arguments `\0`-separated, no process started for `cmd`) where the
+/// device has `abb_exec`, `exec:cmd package ...` where it has `cmd`, `None` on a device with
+/// neither (Android 6 and older), which takes a pushed file instead. The arguments are passed as
+/// they are: `exec:` runs them through the device's shell, so they must need no quoting.
+pub fn package_service(device: &Device, args: &[String]) -> Option<String> {
+    if device.has("abb_exec") {
+        let mut parts = vec!["package"];
+        parts.extend(args.iter().map(String::as_str));
+        Some(format!("abb_exec:{}", parts.join("\0")))
+    } else if device.has("cmd") {
+        Some(format!("exec:cmd package {}", args.join(" ")))
+    } else {
+        None
+    }
 }
 
 /// The `sync:` service: file transfer requests and their answers, each an id, a 32-bit
@@ -537,16 +578,18 @@ pub mod sync {
                 DONE => (Reply::Done, 8),
                 OKAY => (Reply::Okay, 8),
                 DATA | FAIL => {
-                    let len = word(&self.buf, 4) as usize;
-                    if len > DATA_MAX.max(PATH_MAX) * 4 {
-                        return Err(WireError::Unexpected(format!("a sync {} of {len} bytes", String::from_utf8_lossy(&id))));
-                    }
-                    if self.buf.len() < 8 + len {
-                        return Ok(None);
-                    }
-                    let data = self.buf[8..8 + len].to_vec();
+                    let len = word(&self.buf, 4);
+                    let max = (DATA_MAX.max(PATH_MAX) * 4) as u32;
+                    let end = match emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::SYNC_HEADER, len, max) {
+                        emu_adbframe::Framing::Refused => {
+                            return Err(WireError::Unexpected(format!("a sync {} of {len} bytes", String::from_utf8_lossy(&id))));
+                        }
+                        emu_adbframe::Framing::Partial => return Ok(None),
+                        emu_adbframe::Framing::Complete { end } => end as usize,
+                    };
+                    let data = self.buf[8..end].to_vec();
                     let reply = if &id == DATA { Reply::Data(data) } else { Reply::Fail(String::from_utf8_lossy(&data).into_owned()) };
-                    (reply, 8 + len)
+                    (reply, end)
                 }
                 _ => return Err(WireError::Unexpected(format!("sync reply {:?}", String::from_utf8_lossy(&id)))),
             };

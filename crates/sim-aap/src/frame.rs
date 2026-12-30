@@ -4,6 +4,7 @@
 //! per frame, before a message is put back together); `total` counts the decrypted bytes.
 
 use crate::{Error, protocol};
+use sim_aapframe::{AapFrame, Reassembly, frame_end, has_total, more, start};
 
 /// First frame of a message.
 pub const FIRST: u8 = 1;
@@ -19,10 +20,10 @@ pub const ENCRYPTED: u8 = 8;
 pub const MAX_PAYLOAD: usize = 0x4000;
 /// The largest message put back together: refuses a peer that announces more (video frames are
 /// well under it).
-pub const MAX_MESSAGE: usize = 4 << 20;
+pub const MAX_MESSAGE: usize = sim_aapframe::MAX_MESSAGE as usize;
 /// The most the unfinished messages of all channels may announce together (a peer can open 256
 /// channels, each under [`MAX_MESSAGE`]).
-pub const MAX_BUFFERED: usize = 8 << 20;
+pub const MAX_BUFFERED: usize = sim_aapframe::MAX_BUFFERED as usize;
 
 /// One frame: a channel, its flags, and a payload (still encrypted if [`ENCRYPTED`] is set).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,10 +54,6 @@ impl Frame {
     }
 }
 
-fn has_total(flags: u8) -> bool {
-    flags & (FIRST | LAST) == FIRST
-}
-
 /// Cuts a stream of bytes into frames, whatever the chunks it is fed in.
 #[derive(Default, Debug)]
 pub struct FrameReader {
@@ -74,14 +71,15 @@ impl FrameReader {
             return Ok(None);
         }
         let (channel, flags) = (self.buf[0], self.buf[1]);
-        let size = usize::from(u16::from_be_bytes([self.buf[2], self.buf[3]]));
-        let head = if has_total(flags) { 8 } else { 4 };
-        if self.buf.len() < head + size {
+        let size = u16::from_be_bytes([self.buf[2], self.buf[3]]);
+        // Proved in `verify/Simee/Aapframe`: complete only when header and payload are buffered.
+        let AapFrame::Complete { head, end } = frame_end(self.buf.len() as u64, flags, size) else {
             return Ok(None);
-        }
+        };
+        let (head, end) = (head as usize, end as usize);
         let total = has_total(flags).then(|| u32::from_be_bytes([self.buf[4], self.buf[5], self.buf[6], self.buf[7]]));
-        let payload = self.buf[head..head + size].to_vec();
-        self.buf.drain(..head + size);
+        let payload = self.buf[head..end].to_vec();
+        self.buf.drain(..end);
         Ok(Some(Frame { channel, flags, total, payload }))
     }
 }
@@ -168,19 +166,22 @@ impl Assembler {
                 if last {
                     return Ok(Some(Message { channel: frame.channel, flags: message_flags, payload: frame.payload }));
                 }
-                let total = frame.total.map(|t| t as usize).ok_or_else(|| protocol("a first frame without the total size"))?;
-                if total > MAX_MESSAGE {
+                let total = frame.total.ok_or_else(|| protocol("a first frame without the total size"))?;
+                if u64::from(total) > sim_aapframe::MAX_MESSAGE {
                     return Err(protocol(format!("a message of {total} bytes is over the {MAX_MESSAGE} limit")));
                 }
-                let announced: usize = self.partial.iter().map(|(_, _, t)| t).sum();
-                if announced + total > MAX_BUFFERED {
-                    return Err(protocol(format!("unfinished messages would hold over {MAX_BUFFERED} bytes")));
+                let announced: u64 = self.partial.iter().map(|(_, _, t)| *t as u64).sum();
+                // Proved in `verify/Simee/Aapframe`: within both limits, the first frame inside it.
+                match start(total, frame.payload.len() as u64, announced) {
+                    Reassembly::Partial { .. } => {}
+                    _ if announced > sim_aapframe::MAX_BUFFERED - u64::from(total) => {
+                        return Err(protocol(format!("unfinished messages would hold over {MAX_BUFFERED} bytes")));
+                    }
+                    _ => return Err(protocol("a first frame bigger than the message")),
                 }
+                let total = total as usize;
                 let mut payload = Vec::with_capacity(total.min(MAX_PAYLOAD * 4));
                 payload.extend_from_slice(&frame.payload);
-                if payload.len() > total {
-                    return Err(protocol("a first frame bigger than the message"));
-                }
                 self.partial.push((frame.channel, Message { channel: frame.channel, flags: message_flags, payload }, total));
                 Ok(None)
             }
@@ -190,15 +191,22 @@ impl Assembler {
                     let (channel, ..) = self.partial.swap_remove(i);
                     return Err(protocol(format!("a frame of channel {channel} changes the message's flags mid-message")));
                 }
-                message.payload.extend_from_slice(&frame.payload);
-                if message.payload.len() > *total || (last && message.payload.len() != *total) {
-                    let (channel, ..) = self.partial.swap_remove(i);
-                    return Err(protocol(format!("channel {channel}'s message doesn't match its announced size")));
+                // Proved in `verify/Simee/Aapframe`: checked before the bytes are kept, so a
+                // message never holds more than it announced, and completes exactly at its size.
+                match more(message.payload.len() as u64, frame.payload.len() as u64, *total as u64, last) {
+                    Reassembly::Refused => {
+                        let (channel, ..) = self.partial.swap_remove(i);
+                        Err(protocol(format!("channel {channel}'s message doesn't match its announced size")))
+                    }
+                    Reassembly::Partial { .. } => {
+                        message.payload.extend_from_slice(&frame.payload);
+                        Ok(None)
+                    }
+                    Reassembly::Complete => {
+                        message.payload.extend_from_slice(&frame.payload);
+                        Ok(Some(self.partial.swap_remove(i).1))
+                    }
                 }
-                if !last {
-                    return Ok(None);
-                }
-                Ok(Some(self.partial.swap_remove(i).1))
             }
         }
     }

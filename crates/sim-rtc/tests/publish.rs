@@ -3,7 +3,7 @@
 //! bandwidth estimates, and DELETE when the publisher goes away. The fixtures are ten 96x64
 //! frames of ffmpeg's `testsrc` from libx264 (two GOPs), Constrained Baseline and Main.
 //!
-//! Needs a DTLS backend: Apple targets, or Linux with `--features rust-crypto` (skipped
+//! Needs a DTLS backend: every build but the cross-lints with no C compiler has one (skipped
 //! otherwise). An ignored test publishes to a real MediaMTX when one is on PATH.
 
 mod common;
@@ -21,7 +21,7 @@ fn skip() -> bool {
     if simee_rtc::crypto_available() {
         return false;
     }
-    eprintln!("SKIP: no DTLS backend in this build (Linux needs --features rust-crypto)");
+    eprintln!("SKIP: no DTLS backend in this build (a cross-lint cfg left it out)");
     true
 }
 
@@ -171,11 +171,34 @@ fn refuses_a_stream_whose_sps_does_not_match_the_session() {
         }
         other => panic!("{other:?}"),
     }
-    // And the other way round. (Levels are checked against the answer's, which str0m's answerer
-    // sets to its own 3.1: the unit tests in h264.rs cover a level above it.)
+    // And the other way round.
     let (mut publisher, _events) = connect(server.url("/whip"), ProfileLevelId::MAIN_3_1);
     let first = annex_b(&h264::access_units(BASELINE)[0]);
     assert!(matches!(publisher.send(&first, Duration::ZERO), Err(Error::ProfileMismatch { .. })));
+}
+
+/// A browser answers level 3.1 whatever it is offered, and decodes more (#5491): str0m's answerer
+/// does the same.
+#[test]
+fn a_stream_above_the_answered_level_is_sent_and_said() {
+    if skip() {
+        return;
+    }
+    let (server, viewers) = whip_server();
+    let (mut publisher, _events) = connect(server.url("/whip"), ProfileLevelId::new(0x42, 0xe0, 0x20));
+    let viewer = viewers.recv_timeout(WAIT).expect("viewer");
+    assert_eq!(publisher.negotiated_profile(), ProfileLevelId::CONSTRAINED_BASELINE_3_1);
+    let mut first = owned(&h264::access_units(BASELINE)[0]);
+    let sps = first.iter_mut().find(|n| ProfileLevelId::from_sps(n).is_some()).expect("an SPS");
+    let own = ProfileLevelId::from_sps(sps).expect("its level");
+    let unit = |nals: &[Vec<u8>]| annex_b(&nals.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    publisher.send(&unit(&first), Duration::ZERO).expect("a level within the answer");
+    assert_eq!(publisher.above_negotiated_level(), None, "{own}");
+    // The same picture, its SPS saying level 3.2.
+    first.iter_mut().find(|n| ProfileLevelId::from_sps(n).is_some()).expect("an SPS")[3] = 0x20;
+    assert!(matches!(publisher.send(&unit(&first), Duration::from_millis(33)), Ok(Sent::Queued { keyframe: true, .. })));
+    assert_eq!(publisher.above_negotiated_level().map(|p| p.level_idc), Some(0x20));
+    assert_eq!(received(&viewer, 2)[1], first, "it reached the viewer as it was");
 }
 
 #[test]

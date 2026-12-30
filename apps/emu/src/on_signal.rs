@@ -12,7 +12,7 @@
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Blocks SIGINT/SIGTERM/SIGHUP in this thread (and so in every thread created after it,
 /// including native libraries' threads) and returns a receiver that gets each one that arrives.
@@ -101,18 +101,27 @@ pub(crate) enum Forced {
 /// The stop watcher: waits for the first signal (`None` once no more can come), records it and
 /// runs `stop` (what the console's `kill` does), then waits up to `limit` for the orderly path,
 /// which exits the process first when it gets there. What forces the exit otherwise, with the
-/// signal whose exit code it is.
-pub(crate) fn watch(signals: &Receiver<i32>, limit: Duration, stop: impl FnOnce()) -> Option<(i32, Forced)> {
+/// signal whose exit code it is. Time in which `writing` holds (the disks are being written out)
+/// doesn't count: a slow drive takes as long as it takes (#5616).
+pub(crate) fn watch(signals: &Receiver<i32>, limit: Duration, stop: impl FnOnce(), writing: impl Fn() -> bool) -> Option<(i32, Forced)> {
+    const TICK: Duration = Duration::from_millis(100);
     let sig = signals.recv().ok()?;
     STOPPED_BY.store(sig, Ordering::SeqCst);
     stop();
-    let until = Instant::now() + limit;
-    match signals.recv_timeout(limit) {
-        Ok(second) => Some((second, Forced::Second(second))),
-        Err(RecvTimeoutError::Timeout) => Some((sig, Forced::Overrun)),
-        Err(RecvTimeoutError::Disconnected) => {
-            std::thread::sleep(until.saturating_duration_since(Instant::now()));
-            Some((sig, Forced::Overrun))
+    let mut left = limit;
+    loop {
+        let counts = !writing();
+        if counts && left.is_zero() {
+            return Some((sig, Forced::Overrun));
+        }
+        let tick = if counts { TICK.min(left) } else { TICK };
+        match signals.recv_timeout(tick) {
+            Ok(second) => return Some((second, Forced::Second(second))),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(tick),
+        }
+        if counts {
+            left = left.saturating_sub(tick);
         }
     }
 }
@@ -143,6 +152,20 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_stop_that_writes_a_slow_disk_out_is_not_cut_off() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(libc::SIGINT).expect("signal");
+        let looks = std::cell::Cell::new(0);
+        let writing = || {
+            looks.set(looks.get() + 1);
+            looks.get() <= 5
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(watch(&rx, Duration::from_millis(100), || (), writing), Some((libc::SIGINT, Forced::Overrun)));
+        assert!(started.elapsed() >= Duration::from_millis(600), "the limit starts once the disks are written");
+    }
 
     /// Checks the guard makes in `[from, to)` of its life, following its own schedule.
     #[cfg(unix)]
@@ -181,12 +204,12 @@ mod tests {
         tx.send(libc::SIGINT).expect("first");
         tx.send(libc::SIGTERM).expect("second");
         let mut stopped = false;
-        assert_eq!(watch(&rx, Duration::from_secs(60), || stopped = true), Some((libc::SIGTERM, Forced::Second(libc::SIGTERM))));
+        assert_eq!(watch(&rx, Duration::from_secs(60), || stopped = true, || false), Some((libc::SIGTERM, Forced::Second(libc::SIGTERM))));
         assert!(stopped, "the first signal stops the machine");
         tx.send(libc::SIGINT).expect("first");
-        assert_eq!(watch(&rx, Duration::ZERO, || ()), Some((libc::SIGINT, Forced::Overrun)));
+        assert_eq!(watch(&rx, Duration::ZERO, || (), || false), Some((libc::SIGINT, Forced::Overrun)));
         drop(tx);
-        assert_eq!(watch(&rx, Duration::ZERO, || panic!("no signal came")), None);
+        assert_eq!(watch(&rx, Duration::ZERO, || panic!("no signal came"), || false), None);
         // The status an orderly stop exits with is the one the signal set (#829: `_exit` keeps it).
         assert_eq!(stopped_code(), 130);
         assert_eq!(super::stopped(), ExitCode::from(130));

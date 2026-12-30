@@ -1,0 +1,948 @@
+{
+  "commerce": {
+    "backend": "fake",
+    "products": [
+      {
+        "id": "pro_monthly",
+        "title": "Pro",
+        "kind": "subscription",
+        "price": {
+          "amount": "4.99",
+          "currency": "USD"
+        },
+        "period": "P1M",
+        "trialPeriod": "P7D"
+      },
+      {
+        "id": "day_pass",
+        "title": "Day pass",
+        "kind": "subscription",
+        "price": {
+          "amount": "1",
+          "currency": "USD"
+        },
+        "period": "P1D"
+      },
+      {
+        "id": "club",
+        "title": "Club",
+        "kind": "subscription",
+        "price": {
+          "amount": "20",
+          "currency": "EUR"
+        }
+      },
+      {
+        "id": "coins_100",
+        "title": "100 coins",
+        "kind": "consumable",
+        "price": {
+          "amount": "0.99",
+          "currency": "USD"
+        }
+      },
+      {
+        "id": "no_ads",
+        "title": "Remove ads",
+        "kind": "nonConsumable",
+        "price": {
+          "amount": "2",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  "runs": [
+    {
+      "name": "a subscription is held for its trial and its period, and ends by itself",
+      "steps": [
+        {
+          "name": "buy",
+          "op": "buy",
+          "productId": "pro_monthly",
+          "outcome": {
+            "result": {
+              "status": "purchased"
+            }
+          },
+          "nowMs": 1000,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "active",
+                "endsAtMs": 3196801000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "result": {
+            "status": "purchased",
+            "transactionId": "t1"
+          },
+          "event": {
+            "productId": "pro_monthly",
+            "change": "purchased"
+          }
+        },
+        {
+          "name": "an owned product is refused, whatever was queued",
+          "op": "buy",
+          "productId": "pro_monthly",
+          "outcome": {
+            "error": {
+              "code": "cancelled",
+              "message": "no"
+            }
+          },
+          "nowMs": 2000,
+          "newId": "t2",
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "active",
+                "endsAtMs": 3196801000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "pro_monthly is already owned"
+          }
+        },
+        {
+          "name": "a second subscription without a trial",
+          "op": "buy",
+          "productId": "day_pass",
+          "outcome": {
+            "result": {
+              "status": "purchased"
+            }
+          },
+          "nowMs": 2000,
+          "newId": "t3",
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "active",
+                "endsAtMs": 3196801000
+              },
+              "day_pass": {
+                "status": "active",
+                "endsAtMs": 86402000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t3",
+              "productId": "day_pass",
+              "status": "purchased"
+            }
+          },
+          "result": {
+            "status": "purchased",
+            "transactionId": "t3"
+          },
+          "event": {
+            "productId": "day_pass",
+            "change": "purchased"
+          }
+        },
+        {
+          "name": "just before its end",
+          "op": "expire",
+          "nowMs": 86401999,
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "active",
+                "endsAtMs": 3196801000
+              },
+              "day_pass": {
+                "status": "active",
+                "endsAtMs": 86402000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t3",
+              "productId": "day_pass",
+              "status": "purchased"
+            }
+          },
+          "events": []
+        },
+        {
+          "name": "at its end",
+          "op": "expire",
+          "nowMs": 86402000,
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "active",
+                "endsAtMs": 3196801000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t3",
+              "productId": "day_pass",
+              "status": "purchased"
+            }
+          },
+          "events": [
+            {
+              "productId": "day_pass",
+              "change": "expire"
+            }
+          ]
+        },
+        {
+          "name": "the host steps the clock",
+          "op": "sooner",
+          "ms": 86400000,
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "active",
+                "endsAtMs": 3110401000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t3",
+              "productId": "day_pass",
+              "status": "purchased"
+            }
+          }
+        },
+        {
+          "name": "the stepped end",
+          "op": "expire",
+          "nowMs": 3110401000,
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "t3",
+              "productId": "day_pass",
+              "status": "purchased"
+            }
+          },
+          "events": [
+            {
+              "productId": "pro_monthly",
+              "change": "expire"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "what never ends by itself",
+      "steps": [
+        {
+          "name": "a subscription without a period",
+          "op": "buy",
+          "productId": "club",
+          "outcome": {
+            "result": {
+              "status": "purchased"
+            }
+          },
+          "nowMs": 0,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {
+              "club": {
+                "status": "active"
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "club",
+              "status": "purchased"
+            }
+          },
+          "result": {
+            "status": "purchased",
+            "transactionId": "t1"
+          },
+          "event": {
+            "productId": "club",
+            "change": "purchased"
+          }
+        },
+        {
+          "name": "a one-time purchase",
+          "op": "buy",
+          "productId": "no_ads",
+          "outcome": {
+            "result": {
+              "status": "purchased"
+            }
+          },
+          "nowMs": 0,
+          "newId": "t2",
+          "stored": {
+            "entitlements": {
+              "club": {
+                "status": "active"
+              },
+              "no_ads": {
+                "status": "active"
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t2",
+              "productId": "no_ads",
+              "status": "purchased"
+            }
+          },
+          "result": {
+            "status": "purchased",
+            "transactionId": "t2"
+          },
+          "event": {
+            "productId": "no_ads",
+            "change": "purchased"
+          }
+        },
+        {
+          "name": "a consumable is held by nobody",
+          "op": "buy",
+          "productId": "coins_100",
+          "outcome": {
+            "result": {
+              "status": "purchased"
+            }
+          },
+          "nowMs": 0,
+          "newId": "t3",
+          "stored": {
+            "entitlements": {
+              "club": {
+                "status": "active"
+              },
+              "no_ads": {
+                "status": "active"
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t3",
+              "productId": "coins_100",
+              "status": "purchased"
+            }
+          },
+          "result": {
+            "status": "purchased",
+            "transactionId": "t3"
+          }
+        },
+        {
+          "name": "much later",
+          "op": "expire",
+          "nowMs": 345600000000,
+          "stored": {
+            "entitlements": {
+              "club": {
+                "status": "active"
+              },
+              "no_ads": {
+                "status": "active"
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t3",
+              "productId": "coins_100",
+              "status": "purchased"
+            }
+          },
+          "events": []
+        }
+      ]
+    },
+    {
+      "name": "a pending purchase is settled by the host",
+      "steps": [
+        {
+          "name": "pending grants nothing",
+          "op": "buy",
+          "productId": "day_pass",
+          "outcome": {
+            "result": {
+              "status": "pending",
+              "transactionId": "p1"
+            }
+          },
+          "nowMs": 1000,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "p1",
+              "productId": "day_pass",
+              "status": "pending"
+            }
+          },
+          "result": {
+            "status": "pending",
+            "transactionId": "p1"
+          }
+        },
+        {
+          "name": "another transaction",
+          "op": "simulate",
+          "data": {
+            "transactionId": "p2",
+            "resolution": "approved"
+          },
+          "nowMs": 5000,
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "p1",
+              "productId": "day_pass",
+              "status": "pending"
+            }
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "No open transaction p2"
+          }
+        },
+        {
+          "name": "approved, held from now",
+          "op": "simulate",
+          "data": {
+            "transactionId": "p1",
+            "resolution": "approved"
+          },
+          "nowMs": 5000,
+          "stored": {
+            "entitlements": {
+              "day_pass": {
+                "status": "active",
+                "endsAtMs": 86405000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "p1",
+              "productId": "day_pass",
+              "status": "purchased"
+            }
+          },
+          "event": {
+            "productId": "day_pass",
+            "change": "purchased"
+          }
+        },
+        {
+          "name": "deferred",
+          "op": "buy",
+          "productId": "coins_100",
+          "outcome": {
+            "result": {
+              "status": "deferred"
+            }
+          },
+          "nowMs": 6000,
+          "newId": "t2",
+          "stored": {
+            "entitlements": {
+              "day_pass": {
+                "status": "active",
+                "endsAtMs": 86405000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t2",
+              "productId": "coins_100",
+              "status": "deferred"
+            }
+          },
+          "result": {
+            "status": "deferred",
+            "transactionId": "t2"
+          }
+        },
+        {
+          "name": "declined",
+          "op": "simulate",
+          "data": {
+            "transactionId": "t2",
+            "resolution": "declined"
+          },
+          "nowMs": 7000,
+          "stored": {
+            "entitlements": {
+              "day_pass": {
+                "status": "active",
+                "endsAtMs": 86405000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t2",
+              "productId": "coins_100",
+              "status": "declined"
+            }
+          }
+        },
+        {
+          "name": "settled only once",
+          "op": "simulate",
+          "data": {
+            "transactionId": "t2",
+            "resolution": "approved"
+          },
+          "nowMs": 7000,
+          "stored": {
+            "entitlements": {
+              "day_pass": {
+                "status": "active",
+                "endsAtMs": 86405000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t2",
+              "productId": "coins_100",
+              "status": "declined"
+            }
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "No open transaction t2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "the host moves a subscription through its life",
+      "steps": [
+        {
+          "name": "buy",
+          "op": "buy",
+          "productId": "pro_monthly",
+          "outcome": {
+            "result": {
+              "status": "purchased"
+            }
+          },
+          "nowMs": 0,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "active",
+                "endsAtMs": 3196800000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "result": {
+            "status": "purchased",
+            "transactionId": "t1"
+          },
+          "event": {
+            "productId": "pro_monthly",
+            "change": "purchased"
+          }
+        },
+        {
+          "name": "a renewal of an active one starts a period now, without a trial or an event",
+          "op": "simulate",
+          "data": {
+            "productId": "pro_monthly",
+            "change": "renew"
+          },
+          "nowMs": 86400000,
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "active",
+                "endsAtMs": 2678400000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          }
+        },
+        {
+          "name": "a grace period has no end of its own",
+          "op": "simulate",
+          "data": {
+            "productId": "pro_monthly",
+            "change": "gracePeriod"
+          },
+          "nowMs": 86400000,
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "gracePeriod"
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "event": {
+            "productId": "pro_monthly",
+            "change": "gracePeriod"
+          }
+        },
+        {
+          "name": "billing retry",
+          "op": "simulate",
+          "data": {
+            "productId": "pro_monthly",
+            "change": "billingRetry"
+          },
+          "nowMs": 86400000,
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "billingRetry"
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "event": {
+            "productId": "pro_monthly",
+            "change": "billingRetry"
+          }
+        },
+        {
+          "name": "renewed",
+          "op": "simulate",
+          "data": {
+            "productId": "pro_monthly",
+            "change": "renew"
+          },
+          "nowMs": 172800000,
+          "stored": {
+            "entitlements": {
+              "pro_monthly": {
+                "status": "active",
+                "endsAtMs": 2764800000
+              }
+            },
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "event": {
+            "productId": "pro_monthly",
+            "change": "renew"
+          }
+        },
+        {
+          "name": "refunded",
+          "op": "simulate",
+          "data": {
+            "productId": "pro_monthly",
+            "change": "refund"
+          },
+          "nowMs": 172800000,
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "event": {
+            "productId": "pro_monthly",
+            "change": "refund"
+          }
+        },
+        {
+          "name": "a second refund changes nothing",
+          "op": "simulate",
+          "data": {
+            "productId": "pro_monthly",
+            "change": "refund"
+          },
+          "nowMs": 172800000,
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          }
+        },
+        {
+          "name": "what is not held can't renew",
+          "op": "simulate",
+          "data": {
+            "productId": "pro_monthly",
+            "change": "renew"
+          },
+          "nowMs": 172800000,
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "pro_monthly is not held"
+          }
+        },
+        {
+          "name": "a change of its own",
+          "op": "simulate",
+          "data": {
+            "productId": "pro_monthly",
+            "change": "purchased"
+          },
+          "nowMs": 172800000,
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "error": {
+            "code": "invalid_args",
+            "message": "commerce.entitlementsChanged takes {productId, change: renew|expire|refund|gracePeriod|billingRetry} or {transactionId, resolution: approved|declined}"
+          }
+        },
+        {
+          "name": "one field too many",
+          "op": "simulate",
+          "data": {
+            "productId": "pro_monthly",
+            "change": "renew",
+            "receipt": "r"
+          },
+          "nowMs": 172800000,
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "error": {
+            "code": "invalid_args",
+            "message": "commerce.entitlementsChanged takes {productId, change: renew|expire|refund|gracePeriod|billingRetry} or {transactionId, resolution: approved|declined}"
+          }
+        },
+        {
+          "name": "a resolution of its own",
+          "op": "simulate",
+          "data": {
+            "transactionId": "t1",
+            "resolution": "maybe"
+          },
+          "nowMs": 172800000,
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "error": {
+            "code": "invalid_args",
+            "message": "commerce.entitlementsChanged takes {productId, change: renew|expire|refund|gracePeriod|billingRetry} or {transactionId, resolution: approved|declined}"
+          }
+        },
+        {
+          "name": "nothing",
+          "op": "simulate",
+          "data": {},
+          "nowMs": 172800000,
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": {
+              "transactionId": "t1",
+              "productId": "pro_monthly",
+              "status": "purchased"
+            }
+          },
+          "error": {
+            "code": "invalid_args",
+            "message": "commerce.entitlementsChanged takes {productId, change: renew|expire|refund|gracePeriod|billingRetry} or {transactionId, resolution: approved|declined}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "failures leave everything as it was",
+      "steps": [
+        {
+          "name": "cancelled keeps its code",
+          "op": "buy",
+          "productId": "no_ads",
+          "outcome": {
+            "error": {
+              "code": "cancelled",
+              "message": "Purchase cancelled"
+            }
+          },
+          "nowMs": 0,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": null
+          },
+          "error": {
+            "code": "cancelled",
+            "message": "Purchase cancelled"
+          }
+        },
+        {
+          "name": "any other code is a platform error",
+          "op": "buy",
+          "productId": "no_ads",
+          "outcome": {
+            "error": {
+              "code": "unavailable",
+              "message": "offline"
+            }
+          },
+          "nowMs": 0,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": null
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "offline"
+          }
+        },
+        {
+          "name": "a product the catalog does not list",
+          "op": "buy",
+          "productId": "gems",
+          "outcome": {
+            "result": {
+              "status": "purchased"
+            }
+          },
+          "nowMs": 0,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": null
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "Unknown product gems"
+          }
+        },
+        {
+          "name": "a status of its own",
+          "op": "buy",
+          "productId": "no_ads",
+          "outcome": {
+            "result": {
+              "status": "declined"
+            }
+          },
+          "nowMs": 0,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": null
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "the purchase result's status must be purchased, deferred or pending"
+          }
+        },
+        {
+          "name": "no result",
+          "op": "buy",
+          "productId": "no_ads",
+          "outcome": {
+            "result": null
+          },
+          "nowMs": 0,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": null
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "the purchase result's status must be purchased, deferred or pending"
+          }
+        },
+        {
+          "name": "a transaction id that is no text",
+          "op": "buy",
+          "productId": "no_ads",
+          "outcome": {
+            "result": {
+              "status": "purchased",
+              "transactionId": 7
+            }
+          },
+          "nowMs": 0,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": null
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "Invalid transaction id"
+          }
+        },
+        {
+          "name": "a transaction id that is empty",
+          "op": "buy",
+          "productId": "no_ads",
+          "outcome": {
+            "result": {
+              "status": "purchased",
+              "transactionId": ""
+            }
+          },
+          "nowMs": 0,
+          "newId": "t1",
+          "stored": {
+            "entitlements": {},
+            "lastTransaction": null
+          },
+          "error": {
+            "code": "platform_error",
+            "message": "Invalid transaction id"
+          }
+        }
+      ]
+    }
+  ]
+}

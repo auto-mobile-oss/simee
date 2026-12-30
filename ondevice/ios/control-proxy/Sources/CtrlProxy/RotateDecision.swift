@@ -183,7 +183,9 @@ struct FoldableRotateDecision: Sendable {
     private func result(appAxis: AppAxis?, performed: Bool, error: String? = nil) -> RotateResult {
         RotateResult(
             previousOrientation: appAxisBefore?.rawValue ?? "unknown",
-            currentOrientation: error == nil ? target.orientation : (appAxis?.rawValue ?? "unknown"),
+            // Only the app's axis is verified: the pose cannot tell landscape_left from
+            // landscape_right, or portrait from upside down, so report the axis (#4104).
+            currentOrientation: error == nil ? target.axis.rawValue : (appAxis?.rawValue ?? "unknown"),
             value: error == nil ? target.axis.value : (appAxis?.value ?? 0),
             rotationPerformed: performed,
             error: error

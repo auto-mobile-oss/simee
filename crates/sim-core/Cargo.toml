@@ -25,11 +25,15 @@ sim-trace.workspace = true
 base64.workspace = true
 # `screenshot`: JPEG screenshots.
 jpeg-encoder.workspace = true
+# `dex_critical`: a dex file's SHA-1 signature.
+sha1.workspace = true
 # `cert`.
 sha2.workspace = true
 # `highlight`: labels' 8x8 bitmap font.
 font8x8.workspace = true
 png.workspace = true
+# `frame`: 8-bit PNGs, in strips on several threads.
+sim-png.workspace = true
 serde.workspace = true
 # `perf`: record manifests, their index and the retention file. `float_roundtrip`: `a11y::wire`
 # hashes the binary64 a number's text means (docs/observe.md "Hashing"), so a float must parse to
@@ -41,10 +45,16 @@ roxmltree.workspace = true
 unicode-segmentation.workspace = true
 # `logview`: the Logs pane's find and highlight rules.
 regex.workspace = true
+# Feature pins, unused here (#4293): every command builds these two with the features the codec crates and
+# proptest turn on elsewhere, so clippy, doc and the tests share their units. See the root Cargo.toml.
+num-traits.workspace = true
+regex-syntax.workspace = true
 # `gym::task`: task files are YAML, parsed with the position of each node.
 serde-saphyr.workspace = true
 # `perf::budget`: budget documents written in TOML.
 toml_edit.workspace = true
+# `living_world`: the same `log`, `sin` and `cos` on every host, so a replay matches the take.
+libm.workspace = true
 
 # `entropy`: not for wasm, where getrandom needs a JS backend this crate has no use for.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -63,6 +73,10 @@ emu-proto = { workspace = true, features = ["testing"] }
 # `environment`'s metering tests count the allocations a frame makes (none); installs the test
 # binaries' global allocator.
 allocation-counter.workspace = true
+# `screenshot/jpeg.rs`: a banded JPEG decodes to the pixels an unbanded one does.
+zune-jpeg.workspace = true
+# `broker/conformance.rs`: random action sequences of docs/specs/BrokerLease.tla.
+proptest.workspace = true
 
 [lints]
 workspace = true

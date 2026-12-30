@@ -1,13 +1,14 @@
 //! AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) as a simee [`Requirement`].
 //!
 //! Parsed as strictly as AutoMobile parses it: an explicit selector `kind` everywhere, unknown
-//! fields refused. What simee's model has no spelling for is refused rather than dropped:
-//! `model-type` hardware (name the device type), `deviceProfile` (a simulated OEM effect, not a
-//! device choice) and `watchos` specs (a runtime and device type, no version).
+//! fields refused. A `model-type` is a hardware family. What simee's model has no spelling for is
+//! refused rather than dropped: `deviceProfile` (a simulated OEM effect, not a device choice) and
+//! `watchos` specs (a runtime and device type, no version).
 
 use serde_json::{Map, Value};
 
 use super::{Archetype, Hardware, OsSpec, Refusal, Requirement};
+use crate::broker::automobile_config::model_type;
 use crate::form_factor::FormFactor;
 use crate::platform::Platform;
 
@@ -74,11 +75,31 @@ fn hardware(platform: Platform, value: Option<&Value>) -> Result<Option<Hardware
             only_keys(map, &["kind", "profileId"], "hardware")?;
             Ok(Some(Hardware::Exact(string(map, "profileId", "hardware")?)))
         }
-        ("model-type", Platform::Ios) => Err(Refusal::unsupported(
-            "a model-type selector (iPhone Pro, iPad Air 11-inch, ...) has no simee spelling; name the device type with exact-model, or an archetype",
-            Some("hardware.modelType"),
-        )),
+        ("model-type", Platform::Ios) => {
+            only_keys(map, &["kind", "modelType"], "hardware")?;
+            Ok(Some(Hardware::Family(family(&model_type(map.get("modelType").unwrap_or(&Value::Null), "hardware.modelType")?))))
+        }
         (other, _) => Err(Refusal::invalid(format!("unsupported {} hardware selector {other:?}", platform.label()), "hardware.kind")),
+    }
+}
+
+/// The family ([`super::families`]) a checked `modelType` {family, variant, sizeInches?} names.
+fn family(model: &Value) -> String {
+    let text = |key: &str| model[key].as_str().unwrap_or_default();
+    let line = match (text("family"), text("variant")) {
+        ("ipad", "standard") => "iPad",
+        ("ipad", "mini") => "iPad mini",
+        ("ipad", "air") => "iPad Air",
+        ("ipad", _) => "iPad Pro",
+        ("duo", _) => "iPhone Duo",
+        (_, "pro") => "iPhone Pro",
+        (_, "pro-max") => "iPhone Pro Max",
+        (_, "air") => "iPhone Air",
+        _ => "iPhone",
+    };
+    match text("sizeInches") {
+        "" => line.to_owned(),
+        size => format!("{line} {size}-inch"),
     }
 }
 

@@ -1,0 +1,12 @@
+Found by: copies host_memory_goes_away_for_a_copy_too
+
+--- a/crates/emu-x86run/src/ram.rs
++++ b/crates/emu-x86run/src/ram.rs
+@@ -89,7 +89,6 @@ impl Memory {
+             .ok_or_else(|| invalid("unmapping host memory that isn't mapped"))?;
+         let gone = mapped.swap_remove(i);
+         // After the mapping is gone from the list, so that no page made from it has the new stamp.
+-        self.stamp.store(new_stamp(), Ordering::SeqCst);
+         Ok(gone.owner)
+     }
+ 

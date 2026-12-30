@@ -9,15 +9,17 @@
 //! A process is a hog when it
 //! - stays at or over [`CPU_PCT`] of one core in each third of the last [`WINDOW_S`] seconds (a
 //!   burst that ends inside the window fails the third it is absent from), or
-//! - is a singleton by name (one instance at a time, like a daemon) that was replaced by a new pid
+//! - is a daemon (its parent is the init system, pid 1: launchd or systemd, which is what restarts
+//!   a crashed one) and a singleton by name (one instance at a time) that was replaced by a new pid
 //!   or start time at least [`MIN_RESPAWNS`] times in the last [`RESPAWN_WINDOW_S`] seconds, at
 //!   [`RESPAWNS_PER_MIN`] or more per minute, the latest inside [`RESPAWN_FRESH_S`] seconds.
 //!
 //! Limits: a process that starts and exits between two 1 s samples is never seen, so a crash loop
 //! faster than the sampling interval reads as no respawns; names are matched as the kernel keeps
-//! them (Linux `comm`, 15 bytes). Reading every process's CPU needs `/proc`, so only Linux reports
-//! hogs for now ([`AVAILABLE`]); macOS's libproc table is read per pid, and only for device
-//! processes, so extending it to every process is a per-second cost this crate doesn't pay yet.
+//! them (Linux `comm`, 15 bytes; macOS `p_comm`, 16). Linux reads `/proc/<pid>/stat`; macOS reads
+//! libproc's table and one `proc_pid_rusage` per process, and for another user's daemon its
+//! coalition's CPU time (all through `sim-coresim`, no fork). A process whose CPU time this user may
+//! read neither way is judged by respawns only. Windows reports none ([`AVAILABLE`]).
 
 use std::collections::{HashMap, VecDeque};
 
@@ -26,14 +28,10 @@ use serde::Serialize;
 use crate::usage::{self, Proc};
 
 /// Whether this host's processes can be read for hogs.
-pub const AVAILABLE: bool = cfg!(target_os = "linux");
+pub const AVAILABLE: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 /// Why `host` reports no hogs where [`AVAILABLE`] is false.
-pub const UNAVAILABLE: &str = if cfg!(target_os = "macos") {
-    "unavailable on macOS yet: libproc is read per pid and only for device processes, not for every process each second"
-} else {
-    "hogs read /proc, which only Linux has"
-};
+pub const UNAVAILABLE: &str = "hogs read /proc (Linux) or libproc (macOS), which this host has neither of";
 
 /// The CPU, as a percent of one core, a process must hold in each third of [`WINDOW_S`].
 pub const CPU_PCT: f64 = 30.0;
@@ -56,8 +54,9 @@ pub struct Row {
     pub proc: Proc,
     /// When it started, in the host's own unit (it only has to differ for a reused pid).
     pub start: u64,
-    /// CPU time used so far (user and system), nanoseconds.
-    pub cpu_ns: u64,
+    /// CPU time used so far (user and system), nanoseconds; `None` when this user may not read it
+    /// (macOS: another user's process that shares its coalition), so it is judged by respawns only.
+    pub cpu_ns: Option<u64>,
 }
 
 /// One pass over the host's processes, devices excluded.
@@ -71,14 +70,25 @@ pub struct Table {
 }
 
 impl Table {
+    /// Host processes (devices excluded) whose CPU time this user may not read.
+    pub fn unreadable(&self) -> usize {
+        self.rows.iter().filter(|r| r.cpu_ns.is_none()).count()
+    }
+}
+
+impl Table {
     /// Builds a table from every process, dropping the ones that belong to a device or to simee
     /// ([`usage::attribute`]'s rules), and the descendants of either.
     pub fn new(at_ns: u64, wall_s: u64, rows: Vec<Row>) -> Table {
         let procs: Vec<Proc> = rows.iter().map(|r| r.proc.clone()).collect();
-        let owned = usage::attribute(&procs);
-        let skip: std::collections::HashSet<i32> = owned.devices.iter().flat_map(|g| g.pids.iter().copied()).chain(owned.simee).collect();
-        let rows = rows.into_iter().filter(|r| !skip.contains(&r.proc.pid)).collect();
-        Table { at_ns, wall_s, rows }
+        Table::outside(at_ns, wall_s, rows, &usage::attribute(&procs))
+    }
+
+    /// [`Table::new`] with the devices' processes and simee's already told apart.
+    pub(crate) fn outside(at_ns: u64, wall_s: u64, rows: Vec<Row>, owned: &usage::Attribution) -> Table {
+        let skip: std::collections::HashSet<i32> =
+            owned.devices.iter().flat_map(|g| g.pids.iter()).chain(owned.simee.iter()).copied().collect();
+        Table { at_ns, wall_s, rows: rows.into_iter().filter(|r| !skip.contains(&r.proc.pid)).collect() }
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -86,13 +96,42 @@ impl Table {
     }
 }
 
+/// A process as [`leaders`] sees it.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Member {
+    pub pid: i32,
+    pub ppid: i32,
+    pub coalition: u64,
+    /// This user may read its CPU time.
+    pub readable: bool,
+}
+
+/// The process each coalition's CPU time is reported under: the kernel tells any user how much a
+/// coalition used, and launchd starts each daemon in its own, so this is what a root daemon's CPU
+/// time is read from. The leader is the one launchd started, else the lowest pid. A coalition with
+/// a readable process in it (a terminal with a `sudo` command) has none: its total would count that
+/// process twice.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn leaders(members: impl IntoIterator<Item = Member>) -> HashMap<u64, i32> {
+    let mut found: HashMap<u64, Option<(bool, i32)>> = HashMap::new();
+    for m in members {
+        let lead = found.entry(m.coalition).or_insert(Some((m.ppid != 1, m.pid)));
+        *lead = lead.filter(|_| !m.readable).map(|l| l.min((m.ppid != 1, m.pid)));
+    }
+    found.into_iter().filter_map(|(id, lead)| Some((id, lead?.1))).collect()
+}
+
 /// A host process that is starving the devices.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Hog {
     pub process: String,
     pub pid: i32,
-    /// Percent of one core over the last [`WINDOW_S`] seconds (or as long as it has been seen).
-    pub cpu_pct: f64,
+    /// Percent of one core over the last [`WINDOW_S`] seconds (or as long as it has been seen);
+    /// absent when this user may not read its CPU time. On macOS another user's daemon counts with
+    /// the processes it started, whose time the kernel gives as one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f64>,
     /// 0 when the process isn't respawning.
     pub respawns_per_min: f64,
     /// Unix seconds when it was first reported.
@@ -105,9 +144,10 @@ pub struct Hog {
 impl Hog {
     /// Why it is reported: spinning, respawning, or both.
     pub fn why(&self) -> String {
-        let spin = format!("{} (pid {}) is using {:.0}% of a core", self.process, self.pid, self.cpu_pct);
+        let cpu = self.cpu_pct.unwrap_or_default();
+        let spin = format!("{} (pid {}) is using {cpu:.0}% of a core", self.process, self.pid);
         let loop_ = format!("{} is respawning {:.0} times a minute", self.process, self.respawns_per_min);
-        match (self.respawns_per_min > 0.0, self.cpu_pct >= CPU_PCT) {
+        match (self.respawns_per_min > 0.0, cpu >= CPU_PCT) {
             (true, true) => format!("{loop_} and {spin}"),
             (true, false) => loop_,
             _ => spin,
@@ -122,7 +162,7 @@ pub enum Os {
     MacOs,
 }
 
-/// The OS this build runs on (hogs are read on Linux only, so any other non-macOS host shows none), whose hints [`hint_for`] gives.
+/// The OS this build runs on (hogs are read on Linux and macOS, so any other host shows none), whose hints [`hint_for`] gives.
 pub const HOST_OS: Os = if cfg!(target_os = "macos") { Os::MacOs } else { Os::Linux };
 
 /// A known offender: the names it runs as and the fix for each OS (`None`: no safe command there,
@@ -211,6 +251,7 @@ pub struct Tracker {
     since: HashMap<String, u64>,
     hogs: Vec<Hog>,
     tables: u64,
+    unreadable: usize,
 }
 
 impl Tracker {
@@ -223,6 +264,11 @@ impl Tracker {
         self.tables
     }
 
+    /// Host processes whose CPU time the last table couldn't read (judged by respawns only).
+    pub fn unreadable(&self) -> usize {
+        self.unreadable
+    }
+
     /// The hogs as of the last table, worst first.
     pub fn hogs(&self) -> &[Hog] {
         &self.hogs
@@ -230,6 +276,7 @@ impl Tracker {
 
     pub fn update(&mut self, t: &Table) {
         self.tables += 1;
+        self.unreadable = t.unreadable();
         self.track_cpu(t);
         self.track_respawns(t);
         self.classify(t);
@@ -239,14 +286,15 @@ impl Tracker {
         let keep_from = t.at_ns.saturating_sub((WINDOW_S + 2) * NS);
         let mut live: std::collections::HashSet<Key> = std::collections::HashSet::new();
         for r in &t.rows {
+            let Some(cpu_ns) = r.cpu_ns else { continue };
             let key = (r.proc.pid, r.start);
             live.insert(key);
             let h = self.hist.entry(key).or_insert_with(|| Hist { name: r.proc.name.clone(), samples: VecDeque::new() });
-            if h.samples.back().is_some_and(|&(at, cpu)| t.at_ns <= at || r.cpu_ns < cpu) {
+            if h.samples.back().is_some_and(|&(at, cpu)| t.at_ns <= at || cpu_ns < cpu) {
                 // A clock that went back or a counter that did: start the process over.
                 h.samples.clear();
             }
-            h.samples.push_back((t.at_ns, r.cpu_ns));
+            h.samples.push_back((t.at_ns, cpu_ns));
             // Keep one sample at or before the window's start to measure from.
             while h.samples.get(1).is_some_and(|&(at, _)| at <= keep_from) {
                 h.samples.pop_front();
@@ -257,7 +305,9 @@ impl Tracker {
 
     fn track_respawns(&mut self, t: &Table) {
         let mut by_name: HashMap<&str, Vec<Key>> = HashMap::new();
-        for r in &t.rows {
+        // Only the init system restarts a crashed daemon: a script that runs `gh` or `cut` every
+        // few seconds also makes one new process at a time, but under its shell, not pid 1.
+        for r in t.rows.iter().filter(|r| r.proc.ppid == 1) {
             by_name.entry(r.proc.name.as_str()).or_default().push((r.proc.pid, r.start));
         }
         let window = RESPAWN_WINDOW_S * NS;
@@ -312,9 +362,16 @@ impl Tracker {
             let steady = (0..3).all(|i| Tracker::pct(&h.samples, start + i * third, start + (i + 1) * third) >= CPU_PCT);
             if steady {
                 let cpu_pct = Tracker::pct(&h.samples, start, last);
-                let hog = Hog { process: h.name.clone(), pid, cpu_pct, respawns_per_min: 0.0, since: t.wall_s, hint: hint_for(&h.name) };
+                let hog = Hog {
+                    process: h.name.clone(),
+                    pid,
+                    cpu_pct: Some(cpu_pct),
+                    respawns_per_min: 0.0,
+                    since: t.wall_s,
+                    hint: hint_for(&h.name),
+                };
                 match found.get(&h.name) {
-                    Some(o) if o.cpu_pct >= cpu_pct => {}
+                    Some(o) if o.cpu_pct.unwrap_or_default() >= cpu_pct => {}
                     _ => {
                         found.insert(h.name.clone(), hog);
                     }
@@ -333,7 +390,7 @@ impl Tracker {
                 continue;
             }
             let live = self.singles.get(name).map_or(0, |s| s.key.0);
-            let cpu = self.singles.get(name).and_then(|s| self.hist.get(&s.key)).map_or(0.0, |h| {
+            let cpu = self.singles.get(name).and_then(|s| self.hist.get(&s.key)).map(|h| {
                 let (last, _) = h.samples.back().copied().unwrap_or_default();
                 Tracker::pct(&h.samples, last.saturating_sub(window), last)
             });
@@ -358,7 +415,8 @@ impl Tracker {
             })
             .collect();
         hogs.sort_by(|a, b| {
-            b.cpu_pct.total_cmp(&a.cpu_pct).then(b.respawns_per_min.total_cmp(&a.respawns_per_min)).then(a.process.cmp(&b.process))
+            let cpu = |h: &Hog| h.cpu_pct.unwrap_or(-1.0);
+            cpu(b).total_cmp(&cpu(a)).then(b.respawns_per_min.total_cmp(&a.respawns_per_min)).then(a.process.cmp(&b.process))
         });
         self.hogs = hogs;
     }
@@ -389,11 +447,27 @@ pub fn parse_stat(text: &str) -> Option<Stat> {
     Some(Stat { pid, name, ppid: i32::try_from(field(4)?).ok()?, cpu_ticks: field(14)?.checked_add(field(15)?)?, start_ticks: field(22)? })
 }
 
+/// Whether pid 2 is the kernel's `kthreadd`, the parent of every kernel thread. Only the root PID
+/// namespace has it at pid 2: inside a sandbox's own namespace the first child is pid 2, an ordinary
+/// process, and its children aren't kernel threads.
+#[cfg(target_os = "linux")]
+fn kthreadd_is_pid_two() -> bool {
+    std::fs::read_to_string("/proc/2/stat").ok().and_then(|t| parse_stat(&t)).is_some_and(|s| s.name == "kthreadd")
+}
+
+/// Whether a process is a kernel thread: `kthreadd` itself, or one of its children.
+#[cfg(target_os = "linux")]
+fn is_kernel_thread(pid: i32, ppid: i32, kthreadd: bool) -> bool {
+    kthreadd && (pid == 2 || ppid == 2)
+}
+
 /// Reads the host's processes without forking.
 #[derive(Default)]
 pub struct Reader {
     #[cfg(target_os = "linux")]
     began: Option<std::time::Instant>,
+    #[cfg(target_os = "macos")]
+    pass: crate::pass::Reader,
 }
 
 impl Reader {
@@ -405,13 +479,14 @@ impl Reader {
         let at_ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let wall_s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let hz = rustix::param::clock_ticks_per_second().max(1);
+        let kthreadd = kthreadd_is_pid_two();
         let mut rows = Vec::new();
         for e in std::fs::read_dir("/proc").ok()?.flatten() {
             let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
             // A process that exited since the listing is skipped.
             let Some(st) = std::fs::read_to_string(e.path().join("stat")).ok().and_then(|t| parse_stat(&t)) else { continue };
             // Kernel threads (children of kthreadd) belong to no one simee could ask.
-            if st.pid == 2 || st.ppid == 2 {
+            if is_kernel_thread(st.pid, st.ppid, kthreadd) {
                 continue;
             }
             let argv = if usage::wants_argv(&st.name) {
@@ -422,13 +497,19 @@ impl Reader {
                 Vec::new()
             };
             let proc = Proc { pid, ppid: st.ppid, name: st.name, argv, ..Proc::default() };
-            rows.push(Row { proc, start: st.start_ticks, cpu_ns: st.cpu_ticks.saturating_mul(NS / hz) });
+            rows.push(Row { proc, start: st.start_ticks, cpu_ns: Some(st.cpu_ticks.saturating_mul(NS / hz)) });
         }
         Some(Table::new(at_ns, wall_s, rows))
     }
 
+    /// One pass over libproc's table (`crate::pass`).
+    #[cfg(target_os = "macos")]
+    pub fn read(&mut self) -> Option<Table> {
+        self.pass.everything().into_table()
+    }
+
     /// One pass over the host's processes; `None` where they can't be read (see [`UNAVAILABLE`]).
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn read(&mut self) -> Option<Table> {
         None
     }
@@ -439,7 +520,7 @@ mod tests {
     use super::*;
 
     fn row(pid: i32, ppid: i32, name: &str, start: u64, cpu_s: f64) -> Row {
-        Row { proc: Proc { pid, ppid, name: name.to_owned(), ..Proc::default() }, start, cpu_ns: (cpu_s * NS as f64) as u64 }
+        Row { proc: Proc { pid, ppid, name: name.to_owned(), ..Proc::default() }, start, cpu_ns: Some((cpu_s * NS as f64) as u64) }
     }
 
     fn table(t_s: u64, rows: Vec<Row>) -> Table {
@@ -464,7 +545,7 @@ mod tests {
         let tr = run(WINDOW_S + 2, rows);
         let [h] = tr.hogs() else { panic!("{:?}", tr.hogs()) };
         assert_eq!((h.process.as_str(), h.pid), ("WirelessRadioManagerd", 10));
-        assert!((h.cpu_pct - 60.0).abs() < 1.0, "{}", h.cpu_pct);
+        assert!(h.cpu_pct.is_some_and(|c| (c - 60.0).abs() < 1.0), "{:?}", h.cpu_pct);
         assert_eq!(h.respawns_per_min, 0.0);
         assert_eq!(h.hint, hint_for("WirelessRadioManagerd"));
         assert!((1_000_027..=1_000_000 + WINDOW_S + 2).contains(&h.since), "{}", h.since);
@@ -547,7 +628,54 @@ mod tests {
         // Same pid, new start time every 5 s: a respawn, and its CPU never subtracts across it.
         let tr = run(40, |t| vec![row(100, 1, "bluetoothd", t / 5, (t % 5) as f64 * 0.1)]);
         assert_eq!(tr.hogs().len(), 1);
-        assert!(tr.hogs()[0].cpu_pct < CPU_PCT);
+        assert!(tr.hogs()[0].cpu_pct.is_some_and(|c| c < CPU_PCT));
+    }
+
+    #[test]
+    fn a_tool_a_script_runs_in_a_loop_is_not_a_respawning_daemon() {
+        // `gh` started every 5 s by a polling shell (pid 40): new pids, one at a time, not init's.
+        let tr = run(40, |t| vec![row(40, 1, "zsh", 1, 0.0), row(500 + (t / 5) as i32, 40, "gh", 100 + t / 5, 0.05)]);
+        assert!(tr.hogs().is_empty(), "{:?}", tr.hogs());
+    }
+
+    /// A row whose CPU time this user may not read (macOS: a root daemon), with no start time.
+    fn unreadable(pid: i32, name: &str) -> Row {
+        Row { cpu_ns: None, ..row(pid, 1, name, 0, 0.0) }
+    }
+
+    #[test]
+    fn an_unreadable_daemon_is_reported_by_its_respawns_with_no_cpu() {
+        // A root bluetoothd replaced by a new pid every 5 s, which this user can't read the CPU of.
+        let tr = run(40, |t| vec![unreadable(500 + (t / 5) as i32, "bluetoothd"), row(11, 1, "quiet", 6, t as f64 * 0.01)]);
+        let [h] = tr.hogs() else { panic!("{:?}", tr.hogs()) };
+        assert_eq!((h.process.as_str(), h.pid, h.cpu_pct), ("bluetoothd", 508, None));
+        assert!(h.respawns_per_min >= RESPAWNS_PER_MIN, "{}", h.respawns_per_min);
+        assert!(h.why().contains("respawning"), "{}", h.why());
+        assert_eq!(tr.unreadable(), 1);
+    }
+
+    #[test]
+    fn a_coalitions_cpu_goes_to_the_daemon_launchd_started() {
+        let m = |pid, ppid, coalition, readable| Member { pid, ppid, coalition, readable };
+        let all = [
+            m(90, 95, 7, false), // a daemon's child with a lower pid than it
+            m(95, 1, 7, false),
+            m(120, 1, 8, false),
+            m(300, 1, 9, true), // a terminal and the sudo it runs
+            m(301, 300, 9, false),
+            m(401, 400, 10, false), // a sudo first, then the terminal
+            m(400, 1, 10, true),
+        ];
+        let mut found: Vec<(u64, i32)> = leaders(all).into_iter().collect();
+        found.sort_unstable();
+        assert_eq!(found, [(7, 95), (8, 120)]);
+    }
+
+    #[test]
+    fn an_unreadable_steady_process_is_never_a_cpu_hog() {
+        let tr = run(WINDOW_S + 5, |_| vec![unreadable(605, "mds"), unreadable(756, "WirelessRadioManagerd")]);
+        assert!(tr.hogs().is_empty(), "{:?}", tr.hogs());
+        assert_eq!(tr.unreadable(), 2);
     }
 
     #[test]
@@ -556,7 +684,7 @@ mod tests {
         emu.proc.argv = vec!["emu".into(), "-avd".into(), "pixel".into()];
         let rows = |t: u64| {
             let mut e = emu.clone();
-            e.cpu_ns = t * NS * 3 / 2;
+            e.cpu_ns = Some(t * NS * 3 / 2);
             let mut child = row(51, 50, "worker", 2, t as f64 * 1.2);
             child.proc.ppid = 50;
             // The same name, respawning under the device.
@@ -637,25 +765,53 @@ mod tests {
         assert_eq!(parse_stat("1 (a) S 1"), None);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_live_host_reads_its_processes() {
-        let t = Reader::default().read().expect("/proc");
+        let t = Reader::default().read().expect("/proc or libproc");
         let me = std::process::id() as i32;
         assert!(t.rows().iter().any(|r| r.proc.pid == me), "this test process is a host process");
     }
 
-    /// `cargo test -p simee-host --release -- --ignored --nocapture hogs_read_cost`
+    /// Without root most daemons refuse `proc_pid_rusage`; their coalitions answer.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn root_daemons_have_a_cpu_time_on_macos() {
+        let mut r = Reader::default();
+        let t = r.read().expect("libproc");
+        let daemons: Vec<&Row> = t.rows().iter().filter(|r| r.proc.ppid == 1 && r.start == 0).collect();
+        let read = daemons.iter().filter(|r| r.cpu_ns.is_some()).count();
+        assert!(read * 2 >= daemons.len(), "{read} of {} daemons this user may not inspect", daemons.len());
+        let logd = |t: &Table| t.rows().iter().find(|r| r.proc.name == "logd" && r.proc.ppid == 1).and_then(|r| r.cpu_ns);
+        let (before, after) = (logd(&t), logd(&r.read().expect("libproc")));
+        assert!(before.is_some() && after >= before, "logd used {before:?}, then {after:?}");
+    }
+
+    /// A sandbox's PID namespace has an ordinary process at pid 2 (the first child there), and its
+    /// children must stay in the table: they are kernel threads only when pid 2 is `kthreadd`.
     #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_of_pid_two_is_a_kernel_thread_only_when_pid_two_is_kthreadd() {
+        assert!(is_kernel_thread(2, 0, true));
+        assert!(is_kernel_thread(40, 2, true));
+        assert!(!is_kernel_thread(2, 1, false));
+        assert!(!is_kernel_thread(4321, 2, false));
+        assert!(!is_kernel_thread(40, 1, true));
+    }
+
+    /// `cargo test -p simee-host --release -- --ignored --nocapture hogs_read_cost`
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     #[ignore = "a measurement"]
     fn hogs_read_cost() {
         let mut r = Reader::default();
         let (mut tr, n) = (Tracker::new(), 200);
         let t0 = std::time::Instant::now();
-        let rows = (0..n).map(|_| r.read().expect("/proc").rows().len()).last().unwrap_or(0);
+        let rows = (0..n).map(|_| r.read().expect("/proc or libproc").rows().len()).last().unwrap_or(0);
         println!("read: {:?} per pass over {rows} processes", t0.elapsed() / n);
-        let t = r.read().expect("/proc");
+        #[cfg(target_os = "macos")]
+        println!("of {} in libproc's table (the rest this user may not read)", sim_coresim::procs::list().len());
+        let t = r.read().expect("/proc or libproc");
         let t0 = std::time::Instant::now();
         for _ in 0..n {
             tr.update(&t);

@@ -8,6 +8,7 @@
 pub mod bound;
 pub mod desktop_app;
 pub mod lanes;
+pub mod prototype_models;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -27,8 +28,9 @@ pub fn usage() -> String {
      check            what the change needs (the pre-push hook runs this)\n  \
      check --quick    linters, fmt, host clippy and tests only\n  \
      check --all      every step, whatever changed\n  \
-     docs             rewrite the generated blocks of docs/api.md and docs/mcp.md from the method table\n{}",
-        desktop_app::USAGE
+     docs             rewrite the generated docs (docs/api/methods/, a block of docs/mcp.md), and the clients' method file and wrappers, from the method table\n{}\n{}",
+        desktop_app::USAGE,
+        prototype_models::USAGE
     )
 }
 
@@ -50,14 +52,22 @@ pub fn parse(args: &[String]) -> Result<Mode, Failure> {
     }
 }
 
-/// The command behind `cargo xtask docs`: the test that renders the generated doc blocks, told to
+/// The command behind `cargo xtask docs`: the tests that render the generated doc blocks and the clients' files, told to
 /// rewrite them (`SIMEE_BLESS=1`) instead of failing on a stale one (#1764).
 pub fn docs_command() -> (&'static str, Vec<&'static str>) {
-    ("cargo", vec!["test", "--package", "simee-mcp", "--lib", "generated_docs_are_current"])
+    ("cargo", vec!["test", "--package", "simee-mcp", "--lib", "--", "generated_docs_are_current", "generated_clients_are_current"])
 }
 
 /// The generated doc files `cargo xtask docs` may rewrite, under the repository root.
-const DOC_FILES: [&str; 2] = ["docs/api.md", "docs/mcp.md"];
+const DOC_FILES: [&str; 7] = [
+    "docs/api/methods",
+    "docs/mcp.md",
+    "clients/methods.json",
+    "clients/python/src/simee/_methods.py",
+    "clients/python/src/simee/results.py",
+    "clients/go/methods.go",
+    "clients/go/results.go",
+];
 
 /// The environment the generator test runs with: bless mode, and the checkout to write into. The
 /// test's own `CARGO_MANIFEST_DIR` is a path baked in when it was built, which a moved or reused
@@ -69,7 +79,7 @@ pub fn docs_env(root: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
 /// Whether `cargo test` output says the generator test ran: a filter that matches nothing exits 0
 /// with `running 0 tests`, which must not read as "the blocks are current".
 pub fn generator_ran(output: &str) -> bool {
-    output.contains("generated_docs_are_current ... ok")
+    output.contains("generated_docs_are_current ... ok") && output.contains("generated_clients_are_current ... ok")
 }
 
 /// The files whose text differs between two snapshots taken in `DOC_FILES` order.
@@ -77,8 +87,19 @@ pub fn changed_docs<'a>(before: &[Option<String>], after: &[Option<String>], nam
     names.iter().zip(before.iter().zip(after)).filter(|(_, (b, a))| b != a).map(|(n, _)| *n).collect()
 }
 
+/// What a generated path holds: a file's text, or for a directory every file's name and text in
+/// name order (so a page added, removed or changed shows as a change).
+fn read_doc(path: &Path) -> Option<String> {
+    if !path.is_dir() {
+        return std::fs::read_to_string(path).ok();
+    }
+    let mut names: Vec<_> = std::fs::read_dir(path).ok()?.flatten().map(|e| e.path()).collect();
+    names.sort();
+    Some(names.iter().map(|p| format!("{}\n{}", p.display(), std::fs::read_to_string(p).unwrap_or_default())).collect())
+}
+
 fn read_docs(root: &Path) -> Vec<Option<String>> {
-    DOC_FILES.iter().map(|f| std::fs::read_to_string(root.join(f)).ok()).collect()
+    DOC_FILES.iter().map(|f| read_doc(&root.join(f))).collect()
 }
 
 fn regenerate_docs(root: &Path) -> Result<(), Failure> {
@@ -95,8 +116,8 @@ fn regenerate_docs(root: &Path) -> Result<(), Failure> {
         return Err(Failure::Check);
     }
     match changed_docs(&before, &read_docs(root), &DOC_FILES).as_slice() {
-        [] => println!("docs/api.md and docs/mcp.md: generated blocks are current"),
-        files => println!("rewrote the generated blocks in {}", files.join(", ")),
+        [] => println!("docs/api/methods/, docs/mcp.md and clients/: generated files are current"),
+        files => println!("rewrote the generated docs in {}", files.join(", ")),
     }
     Ok(())
 }
@@ -104,6 +125,9 @@ fn regenerate_docs(root: &Path) -> Result<(), Failure> {
 pub fn run(args: &[String]) -> Result<(), Failure> {
     if args.first().map(String::as_str) == Some("desktop-app") {
         return desktop_app::run(&repo_root(), std::env::consts::OS, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("prototype-models") {
+        return prototype_models::run(&repo_root(), &args[1..]);
     }
     if let [task, pid_file] = args
         && task == "bound-probe"
@@ -143,13 +167,28 @@ pub struct Host {
     pub os: String,
     /// Running under GitHub Actions (`GITHUB_ACTIONS` set), where other jobs cover some steps (#2921).
     pub is_ci: bool,
-    /// [`NEUTRAL_ELSEWHERE_VAR`] is `1`: fmt and both lockfile checks, which come out the same on
-    /// every host, run in another job (windows.yml sets it; ci.yml's `checks` runs them).
+    /// [`NEUTRAL_ELSEWHERE_VAR`] is `1`: fmt, the lockfile checks and `ci-scope.py check`, which come out
+    /// the same on every host, run in another job (ci.yml's `windows` sets it; its `checks` runs them).
     pub neutral_elsewhere: bool,
+    /// [`CLIPPY_ELSEWHERE_VAR`] is `1`: the workspace's clippy runs in another job of the same
+    /// workflow (ci.yml's `windows`, its `big` half).
+    pub clippy_elsewhere: bool,
+    /// The packages [`TESTS_ELSEWHERE_VAR`] names: another job of the same workflow runs their tests.
+    pub tests_elsewhere: Vec<String>,
 }
 
-/// Set to `1` by a CI job whose workflow runs fmt and both lockfile checks in another job.
+/// Set to `1` by a CI job whose workflow runs fmt, the lockfile checks and `ci-scope.py check` in another job.
 pub const NEUTRAL_ELSEWHERE_VAR: &str = "SIMEE_CHECK_NEUTRAL_ELSEWHERE";
+
+/// Set to `1` by a CI job whose workflow runs the workspace's clippy in another job.
+pub const CLIPPY_ELSEWHERE_VAR: &str = "SIMEE_CHECK_CLIPPY_ELSEWHERE";
+
+/// The packages, separated by spaces, whose tests another job of the workflow runs (ci.yml's `windows`,
+/// split in two: both halves read the same list, so none falls between them).
+pub const TESTS_ELSEWHERE_VAR: &str = "SIMEE_CHECK_TESTS_ELSEWHERE";
+
+/// What the skipped clippy step says.
+const CLIPPY_SKIP: &str = "another job of this workflow runs it (SIMEE_CHECK_CLIPPY_ELSEWHERE)";
 
 /// What a skipped platform-neutral step says.
 const NEUTRAL_SKIP: &str = "CI's checks job runs it on every pull request (SIMEE_CHECK_NEUTRAL_ELSEWHERE)";
@@ -160,6 +199,8 @@ impl Host {
             os: std::env::consts::OS.to_owned(),
             is_ci: std::env::var_os("GITHUB_ACTIONS").is_some(),
             neutral_elsewhere: neutral_elsewhere(std::env::var_os(NEUTRAL_ELSEWHERE_VAR)),
+            clippy_elsewhere: neutral_elsewhere(std::env::var_os(CLIPPY_ELSEWHERE_VAR)),
+            tests_elsewhere: std::env::var(TESTS_ELSEWHERE_VAR).unwrap_or_default().split_whitespace().map(str::to_owned).collect(),
         }
     }
 }
@@ -180,8 +221,6 @@ pub struct Tools {
     pub nextest: bool,
     /// Rust targets installed with rustup.
     pub targets: Vec<String>,
-    /// `cargo xwin` (which cross-checks the Windows target without Visual Studio).
-    pub xwin: bool,
     /// clang, which assembles psm (Rune's stacker) for the desktop's macOS cross-lint from Linux.
     pub clang: bool,
 }
@@ -209,7 +248,6 @@ impl Tools {
             let python3 = spawn("python3", &["--version"]);
             let python = spawn("python", &["--version"]);
             let nextest = spawn("cargo", &["nextest", "--version"]);
-            let xwin = spawn("cargo", &["xwin", "--version"]);
             let clang = spawn("clang", &["--version"]);
             let targets = scope.spawn(|| {
                 output(root, "rustup", &["target", "list", "--installed"])
@@ -232,7 +270,6 @@ impl Tools {
                 python: ok(python3) || ok(python),
                 nextest: ok(nextest),
                 targets: targets.join().unwrap_or_default(),
-                xwin: ok(xwin),
                 clang: ok(clang),
             }
         })
@@ -298,10 +335,8 @@ pub fn docs_only(changed: &[String]) -> bool {
     !changed.is_empty() && changed.iter().all(|f| f.ends_with(".md") || f.starts_with("docs/") || f.ends_with(".png"))
 }
 
-/// Whether the stub tests of the scripts can see the change: a script, a workflow or a hook
-/// changed, or git couldn't say what changed. They take about 45 s together, and CI's
-/// `checks` job runs all but two of them on every pull request (docs/development.md
-/// "What a pull request runs" names the two).
+/// Whether the script tests (`scripts/script-tests.sh`) can see the change: a script, a workflow
+/// or a hook changed, or git couldn't say what changed. CI's `checks` job runs them too (the `script` lane of scripts/ci/checks.sh).
 pub fn touches_scripts(changed: &[String]) -> bool {
     changed.is_empty() || changed.iter().any(|f| f.starts_with("scripts/") || f.starts_with(".github/") || f.starts_with(".githooks/"))
 }
@@ -317,58 +352,56 @@ fn touches_transcribe(changed: &[String]) -> bool {
     })
 }
 
+/// Whether the change can break `tear/`'s build: its own files, a crate under `crates/` (it path-depends on
+/// most of them, and the rest are their dependencies), or the root manifest and lock (#3778).
+fn touches_tear(changed: &[String]) -> bool {
+    changed.iter().any(|f| {
+        f.starts_with("tear/")
+            || f.starts_with("crates/")
+            || f.starts_with(".cargo/")
+            || matches!(f.as_str(), "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml")
+    })
+}
+
 fn touches_desktop(changed: &[String]) -> bool {
     changed.iter().any(|f| f.starts_with("desktop/"))
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 40] = [
-    "xcode-env test",
-    "mac pool test",
-    "nightly red issue test",
-    "desktop-app test",
-    "bench-summary test",
-    "environment bench test",
-    "bench checkpoint test",
-    "release-changelog test",
-    "automobile-gate test",
-    "check-new-crates test",
-    "crate maps test",
-    "e2e harness test",
-    "sim-core modules test",
-    "qemu-build test",
-    "ios-safe-areas test",
-    "farm-bench-ios test",
-    "farm-bench-android test",
-    "windows-matrix test",
-    "winget-manifest test",
-    "golden-cache test",
-    "apt-install test",
-    "cache-usage test",
-    "pr-wall-time test",
-    "tear script test",
-    "ci-scope test",
-    "lint test",
+pub const SHARED_LABELS: [&str; 26] = [
+    "script tests",
     "fmt",
+    "fmt (Cmd enum)",
     "fmt (desktop)",
+    "fmt (tear)",
     "desktop lockfile",
     "website lockfile",
-    "sim-core (wasm32-unknown-unknown)",
+    "tear lockfile",
+    "sim-core, sim-body (wasm32-unknown-unknown)",
     "clippy",
     "rustdoc",
+    "rustdoc (private items)",
     "macOS test list",
     "crate maps",
+    "repo rules",
+    "fixture provenance",
+    "python client",
+    "python client lint",
+    "go client",
     "clippy (transcribe)",
     "tests",
     "desktop clippy",
     "desktop rustdoc",
+    "desktop rustdoc (private items)",
     "desktop tests",
+    "tear clippy",
 ];
 
-/// How many of [`SHARED_LABELS`], from the first, are the stub tests of the scripts.
-const STUB_TESTS: usize = 26;
+/// How many of [`SHARED_LABELS`], from the first, are the script tests: one step, `scripts/script-tests.sh`,
+/// which runs every `scripts/**/test-*.sh` (#4027).
+const STUB_TESTS: usize = 1;
 
-/// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
+/// The target CI's `windows` job checks, cross-checked from the other hosts when its std is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
 /// The target the website builds sim-core for (`website/`, CI's website `build` job).
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
@@ -384,6 +417,11 @@ const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) 
 const NO_APPLE_SDK: &str = "target.aarch64-apple-darwin.rustflags=[\"--cfg\", \"simee_no_apple_sdk\"]";
 /// [`NO_APPLE_SDK`] for the Intel Mac target (#240).
 const NO_APPLE_SDK_X86: &str = "target.x86_64-apple-darwin.rustflags=[\"--cfg\", \"simee_no_apple_sdk\"]";
+/// The Linux cross-lint from macOS has no C compiler for aws-lc: `--cfg simee_no_cross_c` leaves out
+/// `sim-aap`'s fake phone, whose certificates need it. Nothing shipped sets it.
+const NO_CROSS_C_LINUX: &str = "target.x86_64-unknown-linux-gnu.rustflags=[\"--cfg\", \"simee_no_cross_c\"]";
+/// [`NO_CROSS_C_LINUX`] for the Windows cross-lint from Linux and macOS.
+const NO_CROSS_C_WINDOWS: &str = "target.x86_64-pc-windows-msvc.rustflags=[\"--cfg\", \"simee_no_cross_c\"]";
 /// What a macOS cross-lint from Linux prints about [`NO_APPLE_SDK`].
 const NO_APPLE_SDK_NOTE: &str = "with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit";
 /// The C compiler for the desktop's macOS cross-lint: clang assembles psm's `.s` with no SDK.
@@ -414,7 +452,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     let stub_skip = if !have.bash {
         Some("bash not installed")
     } else if mode == Mode::Changed && !touches_scripts(changed) {
-        Some("no script, workflow or hook changed (CI runs it)")
+        Some("no script, workflow or hook changed")
     } else {
         None
     };
@@ -423,63 +461,33 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(skip(label, why));
         }
     } else {
-        steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
-        // Needs jq, like scripts/check.sh's step: with none it says so and passes.
-        steps.push(step(
-            "mac pool test",
-            "bash",
-            &[
-                "-c",
-                "command -v jq >/dev/null 2>&1 || { echo 'skipped: jq not installed'; exit 0; }; exec bash scripts/ci/test-mac-pool.sh",
-            ],
-        ));
-        steps.push(step("nightly red issue test", "bash", &["scripts/ci/test-nightly-red-issue.sh"]));
-        steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
-        steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("environment bench test", "bash", &["scripts/bench/test-environment.sh"]));
-        // Needs python3 too, like the one above.
-        steps.push(step("bench checkpoint test", "bash", &["scripts/bench/test-checkpoint.sh"]));
-        steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
-        steps.push(step("automobile-gate test", "bash", &["scripts/test-automobile-gate.sh"]));
-        steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("crate maps test", "bash", &["scripts/test-check-map.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("e2e harness test", "bash", &["scripts/test-e2e-harness.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("sim-core modules test", "bash", &["scripts/test-sim-core-modules.sh"]));
-        steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
-        steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
-        steps.push(step("farm-bench-ios test", "bash", &["scripts/test-farm-bench-ios.sh"]));
-        steps.push(step("farm-bench-android test", "bash", &["scripts/test-farm-bench-android.sh"]));
-        steps.push(step("windows-matrix test", "bash", &["scripts/test-windows-matrix-summary.sh"]));
-        steps.push(step("winget-manifest test", "bash", &["scripts/test-winget-manifest.sh"]));
-        steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
-        steps.push(step("apt-install test", "bash", &["scripts/ci/test-apt-install.sh"]));
-        steps.push(step("cache-usage test", "bash", &["scripts/ci/test-cache-usage.sh"]));
-        steps.push(step("pr-wall-time test", "bash", &["scripts/test-pr-wall-time.sh"]));
-        steps.push(step("tear script test", "bash", &["scripts/test-tear.sh"]));
-        // Needs python3 too: with none it says it skipped and passes.
-        steps.push(step("ci-scope test", "bash", &["scripts/test-ci-scope.sh"]));
-        // The linters against seeded defects (a fixture repository); each one it lacks is a skip line.
-        steps.push(step("lint test", "bash", &["scripts/test-lint.sh"]));
+        steps.push(step("script tests", "bash", &["scripts/script-tests.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
         steps.push(skip("build", "only docs changed; nothing to build"));
         return steps;
     }
-    if host.neutral_elsewhere {
-        steps.push(skip("fmt", NEUTRAL_SKIP));
-    } else {
-        steps.push(step("fmt", "cargo", &["fmt", "--all", "--check"]));
+    // tear/ is a third workspace; its models are `mod`s of main.rs, which rustfmt follows (#3778).
+    for (label, program, args) in [
+        ("fmt", "cargo", &["fmt", "--all", "--check"][..]),
+        ("fmt (desktop)", "rustfmt", &["--check", "--edition", "2024", "desktop/src/main.rs"]),
+        ("fmt (tear)", "rustfmt", &["--check", "--edition", "2024", "tear/src/main.rs"]),
+    ] {
+        steps.push(if host.neutral_elsewhere { skip(label, NEUTRAL_SKIP) } else { step(label, program, args) });
     }
-    steps.push(step("fmt (desktop)", "rustfmt", &["--check", "--edition", "2024", "desktop/src/main.rs"]));
+    // The one enum `cargo fmt` can't reach.
+    steps.push(if host.neutral_elsewhere {
+        skip("fmt (Cmd enum)", NEUTRAL_SKIP)
+    } else if have.bash {
+        step("fmt (Cmd enum)", "bash", &["scripts/lint.sh", "cmd-enum"])
+    } else {
+        skip("fmt (Cmd enum)", "bash not installed")
+    });
     // desktop/ and website/ are their own workspaces linking root crates: a dependency change there
-    // leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing. Both
-    // are checked in ci.yml's `checks` too; where `neutral_elsewhere` they are skipped here (the
+    // leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing. All
+    // three are checked in ci.yml's `checks` too; where `neutral_elsewhere` they are skipped here (the
     // first one pays for fetching the crates outside the root workspace: ~50 s on Windows).
-    for dir in ["desktop", "website"] {
+    for dir in ["desktop", "website", "tear"] {
         let manifest = format!("{dir}/Cargo.toml");
         if host.neutral_elsewhere {
             steps.push(skip(&format!("{dir} lockfile"), NEUTRAL_SKIP));
@@ -494,24 +502,35 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     // The website builds sim-core for wasm (#1604): a module not gated off it breaks only that
     // build. One crate, seconds warm, so before the workspace's clippy.
     if mode != Mode::Quick {
-        let label = format!("sim-core ({WASM_TARGET})");
+        let label = format!("sim-core, sim-body ({WASM_TARGET})");
         if have.targets.iter().any(|t| t == WASM_TARGET) {
-            steps.push(step(&label, "cargo", &["check", "-p", "simee-core", "--target", WASM_TARGET, "--quiet"]));
+            steps.push(step(&label, "cargo", &["check", "-p", "simee-core", "-p", "simee-body", "--target", WASM_TARGET, "--quiet"]));
         } else {
             steps.push(skip(&label, &format!("rustup target add {WASM_TARGET}")));
         }
     }
-    steps.push(step("clippy", "cargo", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
-    if host.os == "windows" {
-        steps.push(skip("rustdoc", "CI documents the workspace on Linux; Windows builds Android devices only"));
+    if host.clippy_elsewhere {
+        steps.push(skip("clippy", CLIPPY_SKIP));
     } else {
+        steps.push(step("clippy", "cargo", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
+    }
+    if host.os == "windows" {
+        for label in ["rustdoc", "rustdoc (private items)"] {
+            steps.push(skip(label, "CI documents the workspace on Linux; Windows builds Android devices only"));
+        }
+    } else {
+        // CI's own command, which warns of a public item's link to a private one; then the same with
+        // private items documented, which finds broken links inside private docs (#3381, #3829).
+        steps.push(step("rustdoc", "cargo", &["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--quiet"]));
         steps.push(step(
-            "rustdoc",
+            "rustdoc (private items)",
             "cargo",
             &["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--document-private-items", "--quiet"],
         ));
     }
-    if have.python {
+    if host.neutral_elsewhere {
+        steps.push(skip("macOS test list", NEUTRAL_SKIP));
+    } else if have.python {
         steps.push(step("macOS test list", "python3", &["scripts/ci-scope.py", "check"]));
     } else {
         steps.push(skip("macOS test list", "python3 not installed"));
@@ -520,6 +539,39 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("crate maps", "python3", &["scripts/check-map.py"]));
     } else {
         steps.push(skip("crate maps", "python3 not installed"));
+    }
+    if host.os == "windows" {
+        steps.push(skip("repo rules", "repo-rules has no Windows build; CI's checks job runs it"));
+    } else if have.bash {
+        steps.push(step("repo rules", "bash", &["scripts/repo-rules.sh"]));
+    } else {
+        steps.push(skip("repo rules", "bash not installed"));
+    }
+    if have.python {
+        steps.push(step("fixture provenance", "python3", &["-I", "scripts/check-fixture-provenance.py"]));
+    } else {
+        steps.push(skip("fixture provenance", "python3 not installed"));
+    }
+    if have.python {
+        steps.push(step("python client", "python3", &["-I", "-m", "unittest", "discover", "-s", "clients/python/tests"]));
+    } else {
+        steps.push(skip("python client", "python3 not installed"));
+    }
+    // It says so itself when uv isn't installed.
+    if host.os == "windows" {
+        steps.push(skip("python client lint", "its virtual environment is laid out for unix; CI's checks job runs it"));
+    } else if have.bash {
+        steps.push(step("python client lint", "bash", &["scripts/python-client.sh"]));
+    } else {
+        steps.push(skip("python client lint", "bash not installed"));
+    }
+    // It says so itself when Go isn't installed.
+    if host.os == "windows" {
+        steps.push(skip("go client", "its fake server is a unix socket; CI's checks job runs it"));
+    } else if have.bash {
+        steps.push(step("go client", "bash", &["scripts/go-client.sh"]));
+    } else {
+        steps.push(skip("go client", "bash not installed"));
     }
     // `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
     // feature, so the clippy above never compiles it (#2952). A heavy first build: with --all, or
@@ -550,6 +602,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                     steps.push(note(&label, NO_APPLE_SDK_NOTE));
                     args.extend(["--config", if target == "x86_64-apple-darwin" { NO_APPLE_SDK_X86 } else { NO_APPLE_SDK }]);
                     args.extend(["--config", NO_BUNDLED_SQLITE]);
+                } else {
+                    args.extend(["--config", NO_CROSS_C_LINUX]);
                 }
                 args.extend(["--all-targets", "--quiet", "--", "-D", "warnings"]);
                 steps.push(step(&label, "cargo", &args));
@@ -563,18 +617,17 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         let label = format!("clippy ({WINDOWS_TARGET})");
         if !have.targets.iter().any(|t| t == WINDOWS_TARGET) {
             steps.push(skip(&label, &format!("rustup target add {WINDOWS_TARGET}")));
-        } else if !have.xwin {
-            steps.push(skip(&label, "cargo install cargo-xwin"));
         } else {
             steps.push(note(&label, CROSS_NOTE));
             steps.push(step(
                 &label,
                 "cargo",
                 &[
-                    "xwin",
                     "clippy",
                     "--workspace",
                     "--no-default-features",
+                    "--config",
+                    NO_CROSS_C_WINDOWS,
                     "--all-targets",
                     "--target",
                     WINDOWS_TARGET,
@@ -608,10 +661,10 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     } else {
         vec!["cargo", "test", "--workspace", "--no-fail-fast", "--quiet"]
     };
-    if host.os == "windows" {
-        let at = cargo_tests.iter().position(|a| *a == "--workspace").map_or(cargo_tests.len(), |i| i + 1);
-        cargo_tests.splice(at..at, ["--exclude", "xtask"]);
-    }
+    let own = (host.os == "windows").then_some("xtask");
+    let excluded = own.into_iter().chain(host.tests_elsewhere.iter().map(String::as_str)).flat_map(|p| ["--exclude", p]);
+    let at = cargo_tests.iter().position(|a| *a == "--workspace").map_or(cargo_tests.len(), |i| i + 1);
+    cargo_tests.splice(at..at, excluded);
     let mut tests = if have.bash && host.os != "windows" {
         let mut args = vec!["scripts/check-tmp-leaks.sh", "--"];
         args.extend(&cargo_tests);
@@ -650,7 +703,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         // they build cold with unoptimized dependencies and took 44 minutes of the job's 60 (#2921).
         let desktop_elsewhere = host.os == "windows" && host.is_ci;
         if desktop_elsewhere {
-            for label in ["desktop clippy", "desktop rustdoc", "desktop tests"] {
+            for label in ["desktop clippy", "desktop rustdoc", "desktop rustdoc (private items)", "desktop tests"] {
                 steps.push(skip(label, DESKTOP_WINDOWS_SKIP));
             }
         } else {
@@ -685,14 +738,28 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             }
         }
         if !desktop_elsewhere {
+            steps.push(desktop("desktop rustdoc", &["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--quiet"]));
             steps.push(desktop(
-                "desktop rustdoc",
+                "desktop rustdoc (private items)",
                 &["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--document-private-items", "--quiet"],
             ));
             steps.push(desktop("desktop tests", &["test", "--quiet"]));
         }
         if host.os != "macos" && !desktop_elsewhere {
             steps.push(note("desktop tests", MAC_ONLY_TESTS_NOTE));
+        }
+    }
+    // tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a
+    // stale lock), without running a model (#3778). Windows builds Android devices only.
+    if mode != Mode::Quick && (mode == Mode::All || touches_tear(changed)) {
+        if host.os == "windows" {
+            steps.push(skip("tear clippy", "the models build on Unix hosts only; the Tear nightly lints them on Linux"));
+        } else {
+            steps.push(step(
+                "tear clippy",
+                "cargo",
+                &["clippy", "--locked", "--manifest-path", "tear/Cargo.toml", "--all-targets", "--quiet", "--", "-D", "warnings"],
+            ));
         }
     }
     if mode == Mode::Changed && !changed.is_empty() {
@@ -721,7 +788,7 @@ fn gate_steps(steps: &mut [Planned], host: &Host) {
     for planned in steps {
         let Planned::Run(step) = planned else { continue };
         step.gate = match step.label.as_str() {
-            "clippy" | "rustdoc" | "tests" => host_gate,
+            "clippy" | "rustdoc" | "rustdoc (private items)" | "tests" => host_gate,
             l if l.starts_with("clippy (") && l.contains("-apple-darwin") => Some(Gate::Lint),
             l if l.starts_with("clippy (") && l.contains("-unknown-linux-gnu") => Some(Gate::Linux),
             _ => None,
@@ -733,9 +800,12 @@ fn gate_steps(steps: &mut [Planned], host: &Host) {
 /// `fix_hint` prints the same text (a test keeps them equal).
 pub fn fix_hint(label: &str) -> Option<&'static str> {
     match label {
-        "sim-core (wasm32-unknown-unknown)" => Some(WASM_FIX),
+        "sim-core, sim-body (wasm32-unknown-unknown)" => Some(WASM_FIX),
         "desktop lockfile" => Some(LOCK_FIX_DESKTOP),
         "website lockfile" => Some(LOCK_FIX_WEBSITE),
+        "tear lockfile" => Some(LOCK_FIX_TEAR),
+        "fmt (tear)" => Some(FMT_FIX_TEAR),
+        "tear clippy" => Some(CLIPPY_FIX_TEAR),
         _ => None,
     }
 }
@@ -743,9 +813,15 @@ pub fn fix_hint(label: &str) -> Option<&'static str> {
 /// [`fix_hint`] for a stale `desktop/Cargo.lock` or `website/Cargo.lock` (#1636).
 const LOCK_FIX_DESKTOP: &str = "a root crate's dependencies changed and desktop/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path desktop/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
 const LOCK_FIX_WEBSITE: &str = "a root crate's dependencies changed and website/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path website/Cargo.toml' (or any cargo build there) and commit the lock; CI's --locked jobs fail on it";
+const LOCK_FIX_TEAR: &str = "a root crate's dependencies changed and tear/Cargo.lock didn't follow: run 'cargo update --workspace --manifest-path tear/Cargo.toml' (or any cargo build there) and commit the lock; the Tear nightly's --locked build fails on it";
+/// [`fix_hint`] for a failed `tear/` clippy, which `--locked` also makes fail on a stale lock (#3778).
+const CLIPPY_FIX_TEAR: &str = "tear/ didn't lint or build: fix the warning above, or if it says the lock needs updating run 'cargo metadata --format-version 1 --manifest-path tear/Cargo.toml >/dev/null' and commit tear/Cargo.lock (reproduce with 'cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets -- -D warnings')";
+/// [`fix_hint`] for an unformatted file under `tear/src` (#3778).
+const FMT_FIX_TEAR: &str =
+    "a file under tear/src isn't rustfmt-clean: run 'rustfmt --edition 2024 tear/src/main.rs' (it follows every model's mod) and commit";
 
 /// [`fix_hint`] for sim-core's wasm check (#1604).
-const WASM_FIX: &str = "the website builds sim-core for wasm: gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = \"wasm\")) on its mod line in crates/sim-core/src/lib.rs, as recording is, and so the modules that use it";
+const WASM_FIX: &str = "the website builds sim-core and sim-body for wasm (the 3D device view, #3655): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = \"wasm\")) on its mod line in the lib.rs of crates/sim-core, crates/sim-body), as recording is, and so the modules that use it";
 
 /// The labels in `plan`'s output, in order (for tests and for `--list`-style output).
 pub fn labels(steps: &[Planned]) -> Vec<&str> {
@@ -846,11 +922,13 @@ fn execute(root: &Path, steps: &[Planned], scope: &lanes::LazyScope<impl Fn() ->
             Planned::Run(_) => {}
         }
     }
-    let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+    let granted = std::env::var(lanes::GRANTED_CORES_VAR).ok();
+    let cpus = lanes::cores(granted.as_deref(), std::thread::available_parallelism().map_or(2, std::num::NonZero::get));
+    let all_tests = std::env::var_os(lanes::ALL_TESTS_VAR).is_some_and(|v| !v.is_empty() && v != "0");
     let outcomes = lanes::schedule(
         steps,
         lanes::light_workers(cpus),
-        &|step: &Step| match scoped_tests(step, scope.get()) {
+        &|step: &Step| match narrowed_by(step, scope, all_tests) {
             Some(narrowed) => run_step(root, &narrowed),
             None => run_step(root, step),
         },
@@ -891,11 +969,17 @@ fn execute(root: &Path, steps: &[Planned], scope: &lanes::LazyScope<impl Fn() ->
     Ok(())
 }
 
+/// [`scoped_tests`] for a gated step. A step with no gate never asks for the scope: it takes a python pass over
+/// the tree (32 to 43 s on a Windows runner), and every step waited for it, on a host that gates none.
+fn narrowed_by(step: &Step, scope: &lanes::LazyScope<impl Fn() -> lanes::Scope>, all_tests: bool) -> Option<Step> {
+    step.gate.and_then(|_| scoped_tests(step, scope.get(), all_tests))
+}
+
 /// The tests step narrowed to the crates `ci-scope.py` says the change reaches, or `None` to run
 /// it as planned: not a scoped (`Mode::Changed`) run, no list (`all`, empty, unparsable), or
-/// `SIMEE_CHECK_ALL_TESTS` set. CI's `linux` job keeps testing the whole workspace.
-fn scoped_tests(step: &Step, scope: &lanes::Scope) -> Option<Step> {
-    if step.label != "tests" || step.gate.is_none() || std::env::var_os(lanes::ALL_TESTS_VAR).is_some_and(|v| !v.is_empty() && v != "0") {
+/// `all_tests` (`SIMEE_CHECK_ALL_TESTS` set, read once by the caller). CI's `linux` job keeps testing the whole workspace.
+fn scoped_tests(step: &Step, scope: &lanes::Scope, all_tests: bool) -> Option<Step> {
+    if step.label != "tests" || step.gate.is_none() || all_tests {
         return None;
     }
     // A Linux host's list also keeps the crates only Linux builds; a Mac's is `tests=`.
@@ -966,19 +1050,19 @@ mod tests {
     use super::*;
 
     fn linux() -> Host {
-        Host { os: "linux".into(), is_ci: false, neutral_elsewhere: false }
+        Host { os: "linux".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false, tests_elsewhere: vec![] }
     }
 
     fn windows() -> Host {
-        Host { os: "windows".into(), is_ci: false, neutral_elsewhere: false }
+        Host { os: "windows".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false, tests_elsewhere: vec![] }
     }
 
     fn mac_host() -> Host {
-        Host { os: "macos".into(), is_ci: false, neutral_elsewhere: false }
+        Host { os: "macos".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false, tests_elsewhere: vec![] }
     }
 
     fn in_ci(os: &str) -> Host {
-        Host { os: os.into(), is_ci: true, neutral_elsewhere: false }
+        Host { os: os.into(), is_ci: true, neutral_elsewhere: false, clippy_elsewhere: false, tests_elsewhere: vec![] }
     }
 
     /// #2921: the Windows job's second, cold, unoptimized run of the desktop suite took 44 minutes.
@@ -1018,28 +1102,73 @@ mod tests {
         assert!(neutral_elsewhere(Some("1".into())));
     }
 
-    /// windows.yml sets SIMEE_CHECK_NEUTRAL_ELSEWHERE: fmt and both lockfile checks (about 14 s and
-    /// 50 s of the Windows job's serial path) are left to ci.yml's `checks`.
+    /// ci.yml's `windows` sets SIMEE_CHECK_NEUTRAL_ELSEWHERE: what `checks` runs with the same command and
+    /// the same answer on every host is left to it, and nothing else.
     #[test]
-    fn neutral_elsewhere_skips_fmt_and_both_lockfiles_only() {
+    fn neutral_elsewhere_skips_only_what_the_checks_job_runs() {
+        const NEUTRAL: [&str; 7] =
+            ["fmt", "fmt (desktop)", "fmt (tear)", "desktop lockfile", "website lockfile", "tear lockfile", "macOS test list"];
+        let checks = std::fs::read_to_string(repo_root().join("scripts/ci/checks.sh")).expect("scripts/ci/checks.sh");
         let elsewhere = Host { neutral_elsewhere: true, ..in_ci("windows") };
         let steps = plan(Mode::All, &elsewhere, &all_tools(), &[]);
         let ran: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
-        for label in ["fmt", "desktop lockfile", "website lockfile"] {
+        for label in NEUTRAL {
             assert!(!ran.contains(&label), "{label} ran");
             assert!(
                 steps.iter().any(|s| matches!(s, Planned::Skip { label: l, why } if l == label && why.contains("checks"))),
                 "{label} names its home"
             );
         }
-        for label in ["fmt (desktop)", "clippy", "tests"] {
+        for label in ["crate maps", "fixture provenance", "python client", "clippy", "tests"] {
             assert!(ran.contains(&label), "{label} still runs");
         }
         let default_steps = plan(Mode::All, &in_ci("windows"), &all_tools(), &[]);
         let default_ran: Vec<&str> =
             default_steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
-        for label in ["fmt", "desktop lockfile", "website lockfile"] {
+        for label in NEUTRAL {
             assert!(default_ran.contains(&label), "without the variable {label} runs");
+        }
+        for planned in &default_steps {
+            let Planned::Run(s) = planned else { continue };
+            if NEUTRAL.contains(&s.label.as_str()) {
+                let command = format!("|{} {}", s.program, s.args.join(" "));
+                assert!(checks.contains(&command), "the checks job runs {}: {command}", s.label);
+            }
+        }
+    }
+
+    /// ci.yml's `windows` sets SIMEE_CHECK_CLIPPY_ELSEWHERE in its `rest` half: the `big` half runs the
+    /// workspace's clippy, so `rest` skips it and says why; the tests still run.
+    #[test]
+    fn clippy_elsewhere_skips_only_clippy() {
+        let elsewhere = Host { clippy_elsewhere: true, ..in_ci("windows") };
+        let steps = plan(Mode::All, &elsewhere, &all_tools(), &[]);
+        let ran: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
+        assert!(!ran.contains(&"clippy"), "clippy ran");
+        assert!(
+            steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "clippy" && why.contains("CLIPPY_ELSEWHERE"))),
+            "clippy names why"
+        );
+        assert!(ran.contains(&"tests") && ran.contains(&"fmt"), "the rest still runs");
+        let default_steps = plan(Mode::All, &in_ci("windows"), &all_tools(), &[]);
+        assert!(default_steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "clippy")), "default runs clippy");
+    }
+
+    #[test]
+    fn tests_elsewhere_leaves_out_only_the_named_packages() {
+        let half = Host { tests_elsewhere: vec!["simee-core".into(), "simee-body".into()], ..in_ci("windows") };
+        for nextest in [false, true] {
+            let args = |host: &Host| {
+                let steps = plan(Mode::All, host, &Tools { nextest, ..all_tools() }, &[]);
+                steps
+                    .iter()
+                    .find_map(|s| if let Planned::Run(s) = s { (s.label == "tests").then(|| s.args.clone()) } else { None })
+                    .expect("tests")
+            };
+            let left_out = ["--exclude", "simee-core", "--exclude", "simee-body"].map(String::from);
+            let (whole, half) = (args(&in_ci("windows")), args(&half));
+            let at = half.windows(4).position(|w| w == left_out).expect("left out");
+            assert_eq!([&half[..at], &half[at + 4..]].concat(), whole, "nothing else changes");
         }
     }
 
@@ -1050,7 +1179,6 @@ mod tests {
             python: true,
             nextest: true,
             targets: vec!["aarch64-apple-darwin".into(), "x86_64-apple-darwin".into(), WINDOWS_TARGET.into(), WASM_TARGET.into()],
-            xwin: true,
             clang: true,
         }
     }
@@ -1089,6 +1217,7 @@ mod tests {
         let (program, args) = docs_command();
         assert_eq!(program, "cargo");
         assert!(args.contains(&"generated_docs_are_current"), "{args:?}");
+        assert!(args.contains(&"generated_clients_are_current"), "the clients' files are regenerated with the docs: {args:?}");
         assert!(parse(&["docs".to_owned()]).is_err(), "`docs` is a task of its own, not a check mode");
     }
 
@@ -1097,7 +1226,9 @@ mod tests {
         let env = docs_env(Path::new("/work/tree"));
         assert!(env.contains(&("SIMEE_BLESS", "1".into())));
         assert!(env.contains(&("SIMEE_REPO_ROOT", "/work/tree".into())), "{env:?}");
-        assert!(generator_ran("test docs_gen::generated_docs_are_current ... ok\n"));
+        let both = "test docs_gen::generated_docs_are_current ... ok\ntest client_gen::generated_clients_are_current ... ok\n";
+        assert!(generator_ran(both));
+        assert!(!generator_ran("test docs_gen::generated_docs_are_current ... ok\n"), "a run that skipped the clients' test");
         assert!(!generator_ran("running 0 tests\n\ntest result: ok. 0 passed"));
         let (a, b) = (Some("a".to_owned()), Some("b".to_owned()));
         assert_eq!(changed_docs(&[a.clone(), a.clone()], &[a.clone(), b], &DOC_FILES), ["docs/mcp.md"]);
@@ -1107,44 +1238,7 @@ mod tests {
     #[test]
     fn a_docs_only_change_runs_the_linters_and_stops() {
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["README.md", "docs/windows.md", "assets/x.png"]));
-        assert_eq!(
-            labels(&steps),
-            [
-                "shellcheck",
-                "shfmt",
-                "lychee",
-                "typos",
-                "actionlint",
-                "yamllint",
-                "xcode-env test",
-                "mac pool test",
-                "nightly red issue test",
-                "desktop-app test",
-                "bench-summary test",
-                "environment bench test",
-                "bench checkpoint test",
-                "release-changelog test",
-                "automobile-gate test",
-                "check-new-crates test",
-                "crate maps test",
-                "e2e harness test",
-                "sim-core modules test",
-                "qemu-build test",
-                "ios-safe-areas test",
-                "farm-bench-ios test",
-                "farm-bench-android test",
-                "windows-matrix test",
-                "winget-manifest test",
-                "golden-cache test",
-                "apt-install test",
-                "cache-usage test",
-                "pr-wall-time test",
-                "tear script test",
-                "ci-scope test",
-                "lint test",
-                "build",
-            ]
-        );
+        assert_eq!(labels(&steps), ["shellcheck", "shfmt", "lychee", "typos", "actionlint", "yamllint", "script tests", "build",]);
         assert!(matches!(steps.last(), Some(Planned::Skip { why, .. }) if why.contains("only docs changed")));
         // --all and --quick don't take the shortcut; an empty change list (git can't say) doesn't either.
         assert!(labels(&plan(Mode::All, &linux(), &all_tools(), &files(&["README.md"]))).contains(&"tests"));
@@ -1169,6 +1263,7 @@ mod tests {
             [
                 ("clippy".to_owned(), Some(Linux)),
                 ("rustdoc".to_owned(), Some(Linux)),
+                ("rustdoc (private items)".to_owned(), Some(Linux)),
                 ("clippy (aarch64-apple-darwin)".to_owned(), Some(Lint)),
                 ("clippy (x86_64-apple-darwin)".to_owned(), Some(Lint)),
                 ("tests".to_owned(), Some(Linux)),
@@ -1187,6 +1282,7 @@ mod tests {
             [
                 ("clippy".to_owned(), Some(Lint)),
                 ("rustdoc".to_owned(), Some(Lint)),
+                ("rustdoc (private items)".to_owned(), Some(Lint)),
                 ("clippy (x86_64-unknown-linux-gnu)".to_owned(), Some(Linux)),
                 ("tests".to_owned(), Some(Lint)),
             ]
@@ -1229,14 +1325,17 @@ mod tests {
         };
         // A desktop change CI's linux job doesn't build (ci-scope: linux=false, lint=false).
         let (ran_closed, skipped) = ran(Scope { linux: false, lint: false, tests: None, tests_linux: None });
-        assert_eq!(skipped, ["clippy", "rustdoc", "clippy (aarch64-apple-darwin)", "clippy (x86_64-apple-darwin)", "tests"]);
+        assert_eq!(
+            skipped,
+            ["clippy", "rustdoc", "rustdoc (private items)", "clippy (aarch64-apple-darwin)", "clippy (x86_64-apple-darwin)", "tests"]
+        );
         for label in ["fmt", "clippy (x86_64-pc-windows-msvc)", "desktop clippy", "desktop tests"] {
             assert!(ran_closed.iter().any(|l| l == label), "{label} must still run: {ran_closed:?}");
         }
         // The same change once the scope says the linux job builds it: nothing is skipped.
         let (ran_open, skipped_open) = ran(Scope::EVERYTHING);
         assert!(skipped_open.is_empty());
-        for label in ["clippy", "rustdoc", "tests", "clippy (aarch64-apple-darwin)"] {
+        for label in ["clippy", "rustdoc", "rustdoc (private items)", "tests", "clippy (aarch64-apple-darwin)"] {
             assert!(ran_open.iter().any(|l| l == label), "{label} must run when its inputs changed: {ran_open:?}");
         }
     }
@@ -1288,8 +1387,20 @@ mod tests {
     }
 
     #[test]
+    fn repo_rules_run_where_there_is_a_build_and_say_so_where_there_is_none() {
+        let files = files(&["crates/sim-core/src/lib.rs"]);
+        let ran = |host: &Host, have: &Tools| {
+            plan(Mode::Changed, host, have, &files).into_iter().find(|s| labels(std::slice::from_ref(s)).contains(&"repo rules"))
+        };
+        let steps = ran(&linux(), &all_tools());
+        assert!(matches!(&steps, Some(Planned::Run(s)) if s.program == "bash" && s.args == ["scripts/repo-rules.sh"]));
+        let windows_have = Tools { bash: true, ..all_tools() };
+        assert!(matches!(ran(&windows(), &windows_have), Some(Planned::Skip { why, .. }) if why.contains("no Windows build")));
+    }
+
+    #[test]
     fn windows_runs_fmt_clippy_and_tests_without_bash() {
-        let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false, clang: false };
+        let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], clang: false };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
         assert_eq!(
@@ -1297,11 +1408,15 @@ mod tests {
             [
                 "fmt",
                 "fmt (desktop)",
+                "fmt (tear)",
                 "desktop lockfile",
                 "website lockfile",
+                "tear lockfile",
                 "clippy",
                 "macOS test list",
                 "crate maps",
+                "fixture provenance",
+                "python client",
                 "tests",
                 "xtask tests"
             ]
@@ -1325,8 +1440,8 @@ mod tests {
             plan(Mode::Quick, &linux(), have, &[])
                 .iter()
                 .filter(|s| {
-                    matches!(s, Planned::Run(s) if s.label.ends_with(" test"))
-                        || matches!(s, Planned::Skip { label, .. } if label.ends_with(" test"))
+                    matches!(s, Planned::Run(s) if s.label == "script tests")
+                        || matches!(s, Planned::Skip { label, .. } if label == "script tests")
                 })
                 .map(|s| matches!(s, Planned::Run(_)))
                 .collect()
@@ -1347,20 +1462,21 @@ mod tests {
         let ran = |mode, changed: &[&str]| {
             plan(mode, &linux(), &all_tools(), &files(changed))
                 .iter()
-                .filter(|s| matches!(s, Planned::Run(s) if s.label.ends_with(" test")))
+                .filter(|s| matches!(s, Planned::Run(s) if s.label == "script tests"))
                 .count()
         };
         // A Rust-only or docs-only change skips all of them, and says why; every label stays.
         assert_eq!(ran(Mode::Changed, &["crates/sim-core/src/lib.rs"]), 0);
         assert_eq!(ran(Mode::Changed, &["README.md"]), 0);
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["crates/sim-core/src/lib.rs"]));
-        assert!(steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "ci-scope test" && why.contains("CI runs it"))));
+        assert!(steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "script tests" && why.contains("no script"))));
         for changed in [&["scripts/check.sh"][..], &[".github/workflows/ci.yml"], &[".githooks/pre-push"], &[]] {
             assert_eq!(ran(Mode::Changed, changed), STUB_TESTS, "{changed:?}");
         }
         assert_eq!(ran(Mode::Quick, &["crates/sim-core/src/lib.rs"]), STUB_TESTS);
         assert_eq!(ran(Mode::All, &["crates/sim-core/src/lib.rs"]), STUB_TESTS);
-        assert!(SHARED_LABELS[..STUB_TESTS].iter().all(|l| l.ends_with(" test")) && !SHARED_LABELS[STUB_TESTS].ends_with(" test"));
+        assert_eq!(SHARED_LABELS[..STUB_TESTS], ["script tests"]);
+        assert_ne!(SHARED_LABELS[STUB_TESTS], "script tests");
     }
 
     #[test]
@@ -1368,14 +1484,22 @@ mod tests {
         let docs = |host: &Host, changed: &[&str]| plan(Mode::Changed, host, &all_tools(), &files(changed));
         let steps = docs(&linux(), &["a.rs"]);
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "rustdoc"
+            && s.args == ["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--quiet"])));
+        assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "rustdoc (private items)"
             && s.args == ["--config", DENY_DOC_WARNINGS, "doc", "--workspace", "--no-deps", "--document-private-items", "--quiet"])));
+        let order = labels(&steps);
+        assert!(order.iter().position(|l| *l == "rustdoc") < order.iter().position(|l| *l == "rustdoc (private items)"));
         assert!(!labels(&steps).contains(&"desktop rustdoc"), "the desktop is documented only when it changed");
         let desktop = docs(&linux(), &["desktop/src/main.rs"]);
         assert!(desktop.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc" && s.dir == Some("desktop"))));
         assert!(desktop.iter().any(
-            |s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc" && s.args.iter().any(|a| a == "--document-private-items"))
+            |s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc (private items)" && s.args.iter().any(|a| a == "--document-private-items"))
+        ));
+        assert!(desktop.iter().any(
+            |s| matches!(s, Planned::Run(s) if s.label == "desktop rustdoc" && !s.args.iter().any(|a| a == "--document-private-items"))
         ));
         assert!(docs(&windows(), &["a.rs"]).iter().any(|s| matches!(s, Planned::Skip { label, .. } if label == "rustdoc")));
+        assert!(docs(&windows(), &["a.rs"]).iter().any(|s| matches!(s, Planned::Skip { label, .. } if label == "rustdoc (private items)")));
     }
 
     #[test]
@@ -1419,6 +1543,11 @@ mod tests {
         assert!(cross_args(&on_linux, "clippy (aarch64-apple-darwin)").is_some_and(|a| has_cfg(&a)));
         assert!(cross_args(&steps, "clippy (x86_64-unknown-linux-gnu)").is_some_and(|a| !has_cfg(&a)));
         assert!(NO_APPLE_SDK.contains("simee_no_apple_sdk"), "the cfg the manifests name");
+        // It has no C compiler for Linux, though: sim-aap's tests, which need aws-lc's, are left out.
+        assert!(
+            cross_args(&steps, "clippy (x86_64-unknown-linux-gnu)")
+                .is_some_and(|a| a.windows(2).any(|w| w == ["--config", NO_CROSS_C_LINUX]))
+        );
         // The Intel Mac target is linted beside Apple silicon's, with its own cfg (#240).
         let intel = cross_args(&on_linux_all, "clippy (x86_64-apple-darwin)").expect("the Intel Mac clippy");
         assert!(intel.iter().any(|a| a == "--no-default-features"));
@@ -1461,7 +1590,7 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_clippy_needs_its_std_and_xwin_and_skips_loudly() {
+    fn the_windows_clippy_needs_its_std_and_skips_loudly() {
         let win = format!("clippy ({WINDOWS_TARGET})");
         let skipped = |have: &Tools, mode| {
             plan(mode, &linux(), have, &files(&["a.rs"])).into_iter().find_map(|s| match s {
@@ -1474,9 +1603,7 @@ mod tests {
         assert!(runs(&all_tools(), Mode::Changed, &mac_host()));
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["a.rs"]));
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == win
-            && s.args == ["xwin", "clippy", "--workspace", "--no-default-features", "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
-        let no_xwin = Tools { xwin: false, ..all_tools() };
-        assert_eq!(skipped(&no_xwin, Mode::Changed).as_deref(), Some("cargo install cargo-xwin"));
+            && s.args == ["clippy", "--workspace", "--no-default-features", "--config", NO_CROSS_C_WINDOWS, "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
         let no_std = Tools { targets: vec![], ..all_tools() };
         assert_eq!(skipped(&no_std, Mode::Changed), Some(format!("rustup target add {WINDOWS_TARGET}")));
         assert!(!runs(&all_tools(), Mode::Quick, &linux()) && skipped(&all_tools(), Mode::Quick).is_none(), "--quick skips it silently");
@@ -1488,13 +1615,13 @@ mod tests {
     /// from every host; without the target it says what to install.
     #[test]
     fn sim_core_is_checked_for_the_websites_wasm_target() {
-        let label = format!("sim-core ({WASM_TARGET})");
+        let label = format!("sim-core, sim-body ({WASM_TARGET})");
         let planned = |mode, host: &Host, have: &Tools| plan(mode, host, have, &files(&["crates/sim-core/src/lib.rs"]));
         for host in [linux(), windows(), mac_host()] {
             let steps = planned(Mode::Changed, &host, &all_tools());
             assert!(
                 steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == label
-                    && s.program == "cargo" && s.args == ["check", "-p", "simee-core", "--target", WASM_TARGET, "--quiet"])),
+                    && s.program == "cargo" && s.args == ["check", "-p", "simee-core", "-p", "simee-body", "--target", WASM_TARGET, "--quiet"])),
                 "{:?}",
                 labels(&steps)
             );
@@ -1525,7 +1652,7 @@ mod tests {
     #[test]
     fn the_desktop_and_website_lock_files_are_checked_on_every_build() {
         for mode in [Mode::Changed, Mode::Quick, Mode::All] {
-            for dir in ["desktop", "website"] {
+            for dir in ["desktop", "website", "tear"] {
                 let label = format!("{dir} lockfile");
                 let steps = plan(mode, &linux(), &all_tools(), &files(&["crates/emu-avd/Cargo.toml"]));
                 let manifest = format!("{dir}/Cargo.toml");
@@ -1545,6 +1672,51 @@ mod tests {
         }
         let docs = plan(Mode::Changed, &linux(), &all_tools(), &files(&["docs/a.md"]));
         assert!(!labels(&docs).contains(&"desktop lockfile"), "a docs-only change builds nothing");
+    }
+
+    /// #3778: tear/ is its own workspace no other step formats; main.rs's `mod`s pull every model in.
+    /// The format check builds nothing, runs on every push and in `--quick`, and says how to fix.
+    #[test]
+    fn tear_is_format_checked_on_every_push() {
+        for mode in [Mode::Changed, Mode::Quick, Mode::All] {
+            let steps = plan(mode, &linux(), &all_tools(), &files(&["crates/emu-avd/Cargo.toml"]));
+            assert!(
+                steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "fmt (tear)" && s.program == "rustfmt"
+                    && s.args == ["--check", "--edition", "2024", "tear/src/main.rs"])),
+                "{:?}",
+                labels(&steps)
+            );
+        }
+        let fix = fix_hint("fmt (tear)").expect("a fix");
+        assert!(fix.contains("rustfmt --edition 2024 tear/src/main.rs"), "{fix}");
+        let script = std::fs::read_to_string(repo_root().join("scripts/check.sh")).expect("scripts/check.sh");
+        assert!(script.contains("step \"fmt (tear)\" rustfmt --check --edition 2024 tear/src/main.rs"));
+        let quoted = fix.replace('\'', "'\"'\"'");
+        assert!(script.contains(&format!("\"fmt (tear)\") echo '{quoted}' ;;")), "scripts/check.sh's fix_hint says the same");
+    }
+
+    /// #3778: tear/'s clippy runs with `--locked` when tear/, a crate or the root manifests changed, not in `--quick`.
+    #[test]
+    fn tear_clippy_runs_when_tear_or_a_crate_it_uses_changed() {
+        let has = |mode, changed: &[&str]| labels(&plan(mode, &linux(), &all_tools(), &files(changed))).contains(&"tear clippy");
+        assert!(has(Mode::All, &["README.md"]));
+        assert!(has(Mode::Changed, &["tear/src/signpost.rs"]));
+        assert!(has(Mode::Changed, &["crates/emu-ext4/src/lib.rs"]));
+        assert!(has(Mode::Changed, &["Cargo.lock"]));
+        assert!(has(Mode::Changed, &["rust-toolchain.toml"]) && has(Mode::Changed, &[".cargo/config.toml"]));
+        assert!(!has(Mode::Changed, &["docs/tear.md"]));
+        assert!(!has(Mode::Changed, &["apps/simee/src/main.rs"]));
+        assert!(!has(Mode::Quick, &["tear/src/main.rs"]));
+        let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["tear/src/main.rs"]));
+        assert!(
+            steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "tear clippy"
+            && s.args == ["clippy", "--locked", "--manifest-path", "tear/Cargo.toml", "--all-targets", "--quiet", "--", "-D", "warnings"]))
+        );
+        let fix = fix_hint("tear clippy").expect("a fix");
+        assert!(fix.contains("cargo metadata --format-version 1 --manifest-path tear/Cargo.toml"), "{fix}");
+        let script = std::fs::read_to_string(repo_root().join("scripts/check.sh")).expect("scripts/check.sh");
+        let quoted = fix.replace('\'', "'\"'\"'");
+        assert!(script.contains(&format!("\"tear clippy\") echo '{quoted}' ;;")), "scripts/check.sh's fix_hint says the same");
     }
 
     #[test]
@@ -1580,7 +1752,7 @@ mod tests {
         let step = scoped_tests_step();
         let run = |line: &str| {
             let scope = lanes::Scope::parse(&format!("linux=true\nlint=true\n{line}\n")).expect("scope");
-            scoped_tests(&step, &scope).map(|s| s.args)
+            scoped_tests(&step, &scope, false).map(|s| s.args)
         };
         let has = |args: &Option<Vec<String>>, a: &str| args.as_ref().is_some_and(|v| v.iter().any(|x| x == a));
         // crates/sim-prototype/src/contract.rs
@@ -1608,26 +1780,50 @@ mod tests {
     fn a_mac_reads_tests_and_a_linux_host_reads_tests_linux() {
         let scope = lanes::Scope::parse("linux=true\nlint=true\ntests=a\ntests_linux=all\n").expect("scope");
         let linux_step = scoped_tests_step();
-        assert!(scoped_tests(&linux_step, &scope).is_none());
+        assert!(scoped_tests(&linux_step, &scope, false).is_none());
         let mac_step = Step { gate: Some(lanes::Gate::Lint), ..linux_step };
-        assert!(scoped_tests(&mac_step, &scope).is_some_and(|s| s.args.iter().any(|a| a == "a")));
+        assert!(scoped_tests(&mac_step, &scope, false).is_some_and(|s| s.args.iter().any(|a| a == "a")));
     }
 
     #[test]
     fn only_a_scoped_tests_step_is_narrowed() {
         let scope = lanes::Scope::parse("linux=true\nlint=true\ntests_linux=simee-prototype\n").expect("scope");
         let step = scoped_tests_step();
-        assert!(scoped_tests(&step, &scope).is_some());
+        assert!(scoped_tests(&step, &scope, false).is_some());
         // `--all` plans no gate, and runs everything.
         let all = plan(Mode::All, &linux(), &all_tools(), &[]);
         let all_step = all.iter().find_map(|p| match p {
             Planned::Run(s) if s.label == "tests" => Some(s),
             _ => None,
         });
-        assert!(all_step.is_some_and(|s| scoped_tests(s, &scope).is_none()));
+        assert!(all_step.is_some_and(|s| scoped_tests(s, &scope, false).is_none()));
         // Another step's `--workspace` is none of this function's business.
         let clippy = Step { label: "clippy".into(), ..step };
-        assert!(scoped_tests(&clippy, &scope).is_none());
+        assert!(scoped_tests(&clippy, &scope, false).is_none());
+    }
+
+    /// Windows gates no step, so none may wait for `ci-scope.py` (32 to 43 s there).
+    #[test]
+    fn a_step_with_no_gate_never_asks_for_the_scope() {
+        let asked = std::cell::Cell::new(0);
+        let scope = lanes::LazyScope::new(|| {
+            asked.set(asked.get() + 1);
+            lanes::Scope::parse("linux=true\nlint=true\ntests_linux=simee-prototype\n").expect("scope")
+        });
+        for planned in plan(Mode::Changed, &windows(), &all_tools(), &files(&["crates/sim-core/src/lib.rs"])) {
+            if let Planned::Run(step) = planned {
+                assert!(narrowed_by(&step, &scope, false).is_none(), "{}", step.label);
+            }
+        }
+        assert_eq!(asked.get(), 0);
+        assert!(narrowed_by(&scoped_tests_step(), &scope, false).is_some(), "a gated tests step is still narrowed");
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn all_tests_runs_the_step_as_planned() {
+        let scope = lanes::Scope::parse("linux=true\nlint=true\ntests_linux=simee-prototype\n").expect("scope");
+        assert!(scoped_tests(&scoped_tests_step(), &scope, true).is_none());
     }
 
     #[test]
@@ -1746,7 +1942,6 @@ mod tests {
             python: works("python3", &["--version"]) || works("python", &["--version"]),
             nextest: works("cargo", &["nextest", "--version"]),
             targets,
-            xwin: works("cargo", &["xwin", "--version"]),
             clang: works("clang", &["--version"]),
         }
     }

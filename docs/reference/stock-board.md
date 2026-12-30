@@ -39,6 +39,12 @@ and with Wi-Fi the mac80211_hwsim radio at slot 13 (stock puts all three on PCI;
 transport). With `-balloon` (off by default) simee also adds virtio-balloon at slot 14, which the stock board leaves
 empty; without it the board is unchanged.
 
+With `hw.sdCard=yes` and `-sdcard F`, stock 37.2.13 puts the card at slot 31 and moves vendor, metadata, userdata,
+cache and system down one each, while `androidboot.boot_devices` still names slot 27. Measured on an arm64 API 30
+image on 2026-12-26: init finds no `/dev/block/by-name/super`, reboots and starts over, 21
+times before the run was stopped. simee puts the card at slot 11, described last, so it is `vdf` (which `fstab.ranchu` has vold manage as
+`sdcard`) and the other five keep their slots and names (#3592).
+
 ## PCI devices (stock)
 
 virtio-snd, 2× virtio-console (logcat on `hvc1`, modem/bluetooth/uwb vports), 11× virtio-input,
@@ -54,11 +60,13 @@ The virtio-console ports (`/sys/class/virtio-ports/*/name`, emulator 37.2.13, 20
 | `vport8p2` | `uwb`, a named console port (a plain named port on `/dev/uwb0` images) | `hvc2`: the UWB HAL opens the tty (`/dev/uwb0`, the vport, on canary images) | port 3 |
 | `vport8p3` | `bluetooth` | `/dev/bluetooth0`, `bt_vhci_forwarder` | port 4 |
 | `vport9p1` | `modem` | the radio HAL | port 1 |
+| none | none, and no console | goldfish-logcat, instead of `hvc1` (#2720) | port 11, only when emu has changed the service to use it |
 
 The guest finds ports by name and numbers console ports in port order, so only the console
 ports' relative order matters (uwb must be the third). Images whose `vendor-build.prop` sets
 `ro.vendor.uwb.dev=/dev/uwb0` (android-canary-20261104) get `uwb` as a `virtserialport`
-instead, on stock (37.2.13, which reads that property) and simee alike. Stock serves bluetooth and uwb from
+instead, on stock (37.2.13, which reads that property) and simee alike. The API 37.2 watch image opens
+`/dev/uwb0` too but ships no `vendor-build.prop`: there simee reads the image's `init.ranchu.rc` (#5676). Stock serves bluetooth and uwb from
 netsimd; simee from a built-in controller with no peers (docs/research/bluetooth.md).
 
 The touch screen, `adb shell getevent -p` and `dumpsys input` on the same AVDs under both
@@ -66,11 +74,12 @@ The touch screen, `adb shell getevent -p` and `dumpsys input` on the same AVDs u
 
 | Device | Stock (identical on all three) | simee (identical on all three) |
 | --- | --- | --- |
-| `virtio_input_multi_touch_1` | keys `BTN_TOOL_RUBBER`, `BTN_STYLUS`; `ABS_X`/`ABS_Y`/`ABS_MT_POSITION_*` 0..32767 whatever the display, `ABS_Z` 0..1, `ABS_MT_TOUCH_MAJOR`/`MINOR` 0..2147483647, `ABS_MT_ORIENTATION` 0..90, `ABS_MT_SLOT` 0..10, `ABS_MT_TOOL_TYPE` 0..15, `ABS_MT_TRACKING_ID` 0..65535, `ABS_MT_PRESSURE` 0..1024; `SW_LID`; no input props; ids 0000:0000 v0 | the same (`getevent -p` and the InputReader block of `dumpsys input` identical on the tablet, 2026-11-26) |
+| `virtio_input_multi_touch_1` | keys `BTN_TOOL_RUBBER`, `BTN_STYLUS`; `ABS_X`/`ABS_Y`/`ABS_MT_POSITION_*` 0..32767 whatever the display, `ABS_Z` 0..1, `ABS_MT_TOUCH_MAJOR`/`MINOR` 0..2147483647, `ABS_MT_ORIENTATION` 0..90, `ABS_MT_SLOT` 0..10, `ABS_MT_TOOL_TYPE` 0..15, `ABS_MT_TRACKING_ID` 0..65535, `ABS_MT_PRESSURE` 0..1024; `SW_LID`; no input props; ids 0000:0000 v0 | the same, except no keys: stock's `BTN_TOOL_RUBBER` and `BTN_STYLUS` are left off. Deliberate (#4182): stock has the same bug. Those keys give the screen Android's `STYLUS` source, the IME lists it as a stylus device, and every tap on a text field opens Gboard's "Try out your stylus" sheet instead of the keyboard (checked on stock 37.2.13 and emu, android-36 google_apis arm64, [PR #4211's comment](https://github.com/auto-mobile-oss/simee/pull/4211#issuecomment-7685054081) and its evidence). With them left off the device is `TOUCHSCREEN` only, the keyboard opens and `MT_TOOL_PEN` hover, down, move and up still work. Once any device has the stylus source, Gboard treats finger taps as pen taps again, so the keys live on a separate device (the next row) that exists only when asked for |
+| the stylus device (`hw.stylus=yes` in the AVD's `config.ini`; default off) | none: stock's pen rides on the touch screen | `virtio_input_stylus` on virtio-mmio slot 12 (an empty slot otherwise): `BTN_TOUCH`, `BTN_TOOL_PEN`, `BTN_TOOL_RUBBER`, `BTN_STYLUS`, `ABS_X`/`ABS_Y` 0..32767, `ABS_PRESSURE` 0..1024, `INPUT_PROP_DIRECT`. The console `pen` and `Device::stylus` send to it when present, so the eraser and barrel button work; apps then see a stylus device and Gboard's onboarding comes back for finger taps. Without it `pen ... eraser` and `pen ... button` answer `KO` naming `hw.stylus`, and a plain pen still goes through the screen's `MT_TOOL_PEN` |
 | guest's view of it | classes `KEYBOARD \| TOUCH \| TOUCH_MT \| SWITCH`; `DIRECT`, `TOUCH_SCREEN` (no input properties: the image's `virtio_input_multi_touch_1.idc` sets `touch.deviceType = touchScreen`, found in every local vendor image from API 31 to 37; without that file, or under another device name, Android would treat it as a pointer); size calibration `GEOMETRIC`, orientation `interpolated`; `RawToDisplay` scale 2560/32768 | the same |
 | a finger (stock: its mouse, gRPC `sendMouse`; simee: console `touch`, `display.sock`, the desktop) | down: tracking id (= slot), position, pressure 1024, touch major and minor 0x500; a move: the position that changed; the lift: pressure 0, tracking id -1. Cooked (`dumpsys input`): pressure 1.0, touch major 81.25 on the tablet | the same events and cooked values |
 | pixel → axis | `p × 32767 / size`, truncated: a tap at (100, 200) reaches apps at (99.922, 199.951), left of and above the pixel asked for | the smallest value at or past `p × 32768 / size` (Android's mapping back): (100, 200) arrives as (100.000, 200.000), and every pixel of a 2560, 1600, 1280, 720 or 454 axis comes back as itself plus under a pixel. Deliberate: stock's lands outside a view whose edge is the pixel tapped |
-| a pen | pen slot 10, tool type pen or `MT_TOOL_MAX` + `BTN_TOOL_RUBBER`, `BTN_STYLUS`; gRPC pressure as sent (0..1024). Hovering sends no tracking id, so the guest sees no hover (`dumpsys input`: no pointer) | the same codes; a hovering pen takes the slot's tracking id at zero pressure, so apps get hover events (deliberate: more than stock). The console's `pen ... pressure N` is 1..255, scaled to 0..1024; a press without one is stock's 0x81 |
+| a pen | pen slot 10, tool type pen or `MT_TOOL_MAX` + `BTN_TOOL_RUBBER`, `BTN_STYLUS`; gRPC pressure as sent (0..1024). Hovering sends no tracking id, so the guest sees no hover (`dumpsys input`: no pointer) | the same axes and tool type, but no `BTN_TOOL_RUBBER` or `BTN_STYLUS` events: the eraser and the barrel button are refused unless the stylus device is on (above). A hovering pen takes the slot's tracking id at zero pressure, so apps get hover events (deliberate: more than stock). The console's `pen ... pressure N` is 1..255, scaled to 0..1024; a press without one is stock's 0x81 |
 | slot count on API 30 (kernel 5.4; 5.10 does the same) | the same `getevent -p` as above on the API 30 `google_apis` image, classes `TOUCH \| TOUCH_MT \| SWITCH`, configuration `finger` (2026-11-26). That kernel's virtio_input takes the slot count from `ABS_MT_TRACKING_ID`'s config max, then sets the slot axis to 0..slots-1 and the tracking id to 0..65535 itself: stock's slots 0..10 put its tracking id max at 11 | the tracking id's config max is 11 too. With 65535 (before #93) the 5.4 kernel sized 65535 slots, its 5 MiB event buffer failed (`virtio_input: probe of virtio1 failed with error -12`), and the guest had no touch screen (`notouch`: every accessibility gesture canceled). Kernels from 5.15 take the slots from `ABS_MT_SLOT`, so API 33+ see no change |
 | how many | 11 (`virtio_input_multi_touch_1`..`_11`), one per display: the guest's `com.android.emulator.multidisplay` associates `_2`..`_11` with its virtual displays (`AssociatedDisplay: displayId='virtual:com.android.emulator.multidisplay:…'`), which a single-display device doesn't have, so they take no input | 1. Deliberate until simee has multiple displays: the extra ten would sit on no display |
 
@@ -187,7 +196,26 @@ API level: an M3 guest's `/proc/cpuinfo` has no `bti`. emu keeps the host's BT f
 up and clears it below 33 and when the AVD's level is unknown (`guest_id_aa64pfr1` in
 `crates/emu-vmm/src/vcpu.rs`). Below 33 it stays hidden because API 31's bionic maps BTI-marked
 libraries with `PROT_BTI`, which WebView 91's renderer sandbox kills (#2178). Every other field
-is the host's. Decided 2026-12-07 (#2271); the API 30/33/36 boots are not yet checked on a device.
+is the host's. Decided 2026-12-07 (#2271). Minor releases count as their major level: 36.1 and 37.x
+images see BTI from #5199 on. On an
+M3 Max, API 33 (google_apis) and 37.0 (Wear) boot with `bti` in `/proc/cpuinfo` (2026-12-25); the API 30 and 36
+boots are not yet checked.
+
+## The x86_64 board, seen from the guest
+
+`scripts/ci/x86-guest-compare.sh` boots API 36 `default` x86_64 on simee's own board and on
+stock (emulator 37.3.10), and `scripts/ci/x86-guest-differences.toml` lists every difference with its
+reason (#4822; first run 2026-12-25). From stock's tables and sysfs there:
+
+- The DSDT's COM1 (#2301): `_HID` `PNP0501`, `_UID` 1 and a `_CRS` (I/O `0x3f8`, 8 ports, IRQ 4)
+  byte for byte the same as emu's. Stock writes `_UID` as `OneOp` where emu writes a byte constant, the
+  same number to the guest. Its `_STA` reads the port's enable bit from the PIIX and answers 0x0f; emu
+  has none, which ACPI defines as 0x0f. Stock's sits under `\_SB.PCI0.ISA`, emu's under `\_SB`. Both
+  guests bind `ttyS0` to it.
+- The goldfish devices are ACPI devices at fixed addresses: the battery `GFSH0001` at `0xff010000`
+  (interrupt 16), the pipe `GFSH0003` (interrupt 18), `goldfish_sync` `GFSH0006` (interrupt 21).
+- The guest's clock source is kvm-clock and its CPU a model of stock's own ("Android virtual
+  processor", no AVX, no TSC deadline timer).
 
 ## Facts that cost time to find
 

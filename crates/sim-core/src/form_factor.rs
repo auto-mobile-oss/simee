@@ -24,6 +24,22 @@ pub enum FormFactor {
     Vision,
 }
 
+/// Refuses a touch on a simulator with no touch screen (#4857): an Apple TV took a tap as a press
+/// that left the app, and a Vision Pro did nothing, both answered ok. `method` is the API's name.
+pub fn refuse_touch(method: &str, form_factor: Option<FormFactor>) -> Result<(), String> {
+    const TOUCHES: [&str; 8] = ["tap", "swipe", "scroll", "pinch", "multi_touch", "drag_path", "drag_and_drop", "touch"];
+    let (device, instead) = match form_factor {
+        Some(FormFactor::Tv) => ("Apple TV", "`remote_swipe`, `focus_navigate` or `button`"),
+        Some(FormFactor::Vision) => ("Vision Pro", "`vision`"),
+        _ => return Ok(()),
+    };
+    if TOUCHES.contains(&method) {
+        Err(format!("`{method}` isn't supported on {device}, which has no touch screen: use {instead}"))
+    } else {
+        Ok(())
+    }
+}
+
 impl FormFactor {
     pub const ALL: [FormFactor; 7] = [
         FormFactor::Phone,
@@ -56,6 +72,27 @@ impl FormFactor {
             Self::Tv => "TV",
             Self::Auto => "Auto",
             Self::Vision => "Vision",
+        }
+    }
+
+    /// The device a refusal asks for when a feature needs this form factor on `platform` (#4205):
+    /// `an iPad`, `a Wear OS watch`.
+    pub fn needed_device(self, platform: Platform) -> &'static str {
+        match (platform, self) {
+            (Platform::Ios, Self::Phone) => "an iPhone",
+            (Platform::Ios, Self::Tablet) => "an iPad",
+            (Platform::Ios, Self::Foldable) => "an iPhone Duo",
+            (Platform::Ios, Self::Watch) => "an Apple Watch",
+            (Platform::Ios, Self::Tv) => "an Apple TV",
+            (Platform::Ios, Self::Auto) => "a CarPlay head unit",
+            (Platform::Ios, Self::Vision) => "an Apple Vision Pro",
+            (Platform::Android, Self::Phone) => "a phone",
+            (Platform::Android, Self::Tablet) => "a tablet",
+            (Platform::Android, Self::Foldable) => "a foldable",
+            (Platform::Android, Self::Watch) => "a Wear OS watch",
+            (Platform::Android, Self::Tv) => "an Android TV device",
+            (Platform::Android, Self::Auto) => "an Android Automotive device",
+            (Platform::Android, Self::Vision) => "an Android XR headset",
         }
     }
 
@@ -352,6 +389,18 @@ pub enum InputMethod {
 }
 
 impl InputMethod {
+    /// The form factor a device needs for this input, `None` for an input every device has.
+    pub fn needs_form_factor(self) -> Option<FormFactor> {
+        match self {
+            Self::Touch | Self::Keyboard | Self::Buttons => None,
+            Self::Hinge => Some(FormFactor::Foldable),
+            Self::Rotary => Some(FormFactor::Watch),
+            Self::DPad => Some(FormFactor::Tv),
+            Self::HeadUnit => Some(FormFactor::Auto),
+            Self::Gaze | Self::Pinch => Some(FormFactor::Vision),
+        }
+    }
+
     /// The name each platform uses for this input.
     pub fn label(self, platform: Platform) -> &'static str {
         match (self, platform) {
@@ -585,6 +634,25 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn a_refusal_names_the_device_a_feature_needs() {
+        let needs = |input: InputMethod, platform| input.needs_form_factor().map(|f| f.needed_device(platform));
+        assert_eq!(needs(InputMethod::Hinge, Platform::Android), Some("a foldable"));
+        assert_eq!(needs(InputMethod::Rotary, Platform::Android), Some("a Wear OS watch"));
+        assert_eq!(needs(InputMethod::Rotary, Platform::Ios), Some("an Apple Watch"));
+        assert_eq!(FormFactor::Tablet.needed_device(Platform::Ios), "an iPad");
+        // Inputs every device has name no form factor.
+        for input in [InputMethod::Touch, InputMethod::Keyboard, InputMethod::Buttons] {
+            assert_eq!(input.needs_form_factor(), None, "{input:?}");
+        }
+        // Every other input's device is one that offers it.
+        for f in FormFactor::ALL {
+            for platform in [Platform::Android, Platform::Ios] {
+                assert!(f.needed_device(platform).starts_with("a"), "{f:?} {platform:?}");
+            }
+        }
+    }
+
+    #[test]
     fn physical_kinds_validate() {
         for f in [FormFactor::Phone, FormFactor::Tablet, FormFactor::Foldable] {
             let k = Kind::physical(Platform::Android, f).expect("physical");
@@ -660,6 +728,18 @@ mod tests {
         assert_eq!((k.form_factor, k.sub_platform.as_str()), (FormFactor::Foldable, "ios"));
         assert_eq!(apple_type_form_factor(&format!("{dt}iPhone-Duo"), "iPhone"), Some(FormFactor::Foldable));
         assert_eq!(apple_type_form_factor(&format!("{dt}iPhone-17"), "iPhone"), Some(FormFactor::Phone));
+    }
+
+    #[test]
+    fn touches_are_refused_where_there_is_no_touch_screen() {
+        for method in ["tap", "swipe", "touch", "drag_and_drop"] {
+            let tv = refuse_touch(method, Some(FormFactor::Tv)).expect_err("a TV");
+            assert!(tv.contains("no touch screen") && tv.contains("`remote_swipe`"), "{tv}");
+            assert!(refuse_touch(method, Some(FormFactor::Vision)).expect_err("a headset").contains("`vision`"));
+            assert_eq!(refuse_touch(method, Some(FormFactor::Watch)), Ok(()));
+            assert_eq!(refuse_touch(method, None), Ok(()));
+        }
+        assert_eq!(refuse_touch("remote_swipe", Some(FormFactor::Tv)), Ok(()));
     }
 
     #[test]

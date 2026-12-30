@@ -7,6 +7,7 @@
     @MainActor
     private func performPrototypeAccessibilityEscape(_ model: PrototypeModel?) -> Bool {
         guard let model else { return false }
+        if model.media?.exitFullscreen() == true { return true }
         if model.popTopmostStack() { return true }
         guard model.hasEscape else { return false }
         model.dismiss(reason: .user)
@@ -38,6 +39,10 @@
         override func loadView() {
             view = PrototypeLayersView(model: model)
         }
+
+        // A video over the whole window hides the bars; it is drawn in the top layer.
+        override var childForStatusBarHidden: UIViewController? { top }
+        override var childForHomeIndicatorAutoHidden: UIViewController? { top }
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -211,13 +216,13 @@
             // An open dialog makes the page behind it inert for accessibility, as it is for touches
             // (#10899). VoiceOver honours this collapse; the XCUITest snapshot needs the UIKit flags
             // `PrototypeLayersViewController.apply` sets on the page's hosting view.
-            let pageAccessibility = model.spec?.root.layerAccessibility(
-                state: model.state,
-                pages: model.pages,
-                stacks: model.stacks,
-                data: model.spec?.data
-            )
-                ?? .container
+            let pageAccessibility = model.ownSheetOpen ? PrototypeLayerAccessibility(inert: true)
+                : model.spec?.root.layerAccessibility(
+                    state: model.state,
+                    pages: model.pages,
+                    stacks: model.stacks,
+                    data: model.spec?.data
+                ) ?? .container
             ZStack {
                 if let spec = model.spec {
                     let chrome = PrototypeHostChrome(

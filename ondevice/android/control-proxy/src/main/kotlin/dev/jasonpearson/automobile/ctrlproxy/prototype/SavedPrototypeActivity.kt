@@ -29,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.jasonpearson.automobile.ctrlproxy.CtrlProxyTheme
 import dev.jasonpearson.automobile.ctrlproxy.R
+import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
 import dev.jasonpearson.automobile.prototype.AutoMobilePrototype
 import dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost
 import dev.jasonpearson.automobile.prototype.PrototypeAssets
@@ -60,7 +61,14 @@ class SavedPrototypeActivity : ComponentActivity() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val interactions = Mutex()
   private var state by mutableStateOf<SavedPrototypeScreenState>(SavedPrototypeScreenState.Loading)
-  private val platform by lazy { prototypeRuntimePlatform(this) }
+  private val platform by lazy {
+    prototypeRuntimePlatform(
+      this,
+      media = { id -> media[id]?.content?.file?.toURI()?.toString() },
+    )
+  }
+  /** The video and audio saved with the prototype on screen. */
+  private var media: Map<String, PrototypeMediaAsset> = emptyMap()
   private var runtime: PrototypeRuntime? = null
   private var content by mutableStateOf<SavedPrototypeContent?>(null)
 
@@ -161,6 +169,7 @@ class SavedPrototypeActivity : ComponentActivity() {
 
   private fun prepareContent(loaded: SavedPrototypeLoadResult.Loaded) {
     val source = SavedPrototypeAssetSource(loaded)
+    media = loaded.media
     val host =
       EmbeddedPrototypeHost(scope, interactions, SavedPrototypeActivityDependencies.ioDispatcher)
         .apply {

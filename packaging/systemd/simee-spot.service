@@ -1,0 +1,13 @@
+# On an EC2 spot instance: stops simee's server and its devices when the notice comes that the instance
+# will be taken away. docs/farm.md, "A machine that is taken away".
+[Unit]
+Description=Stop simee's devices when this spot instance is taken away
+After=network-online.target simee-devices.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/simee-spot-watch simee-mcp.service simee-devices.service
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

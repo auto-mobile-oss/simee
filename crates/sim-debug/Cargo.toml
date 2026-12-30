@@ -18,6 +18,10 @@ doctest = false
 [dependencies]
 serde.workspace = true
 
+# Opening device files without following a symlink in the last component.
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 

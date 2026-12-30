@@ -3,7 +3,7 @@ package dev.jasonpearson.automobile.ctrlproxy.prototype
 import androidx.compose.runtime.*
 
 internal val PROTOTYPE_ANIMATED_MODAL_ROLES =
-  setOf("drawer", "bottomSheet", "dialog", "snackbar", "menu")
+  setOf("drawer", "bottomSheet", "dialog", "snackbar", "menu", "popover")
 
 /** Retains the last open panel until AnimatedVisibility finishes, including tree removal. */
 internal class PrototypeDrawerLayers {

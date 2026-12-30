@@ -100,6 +100,45 @@ impl Entry {
     }
 }
 
+impl Entry {
+    /// The inverse of [`Entry::report`]: the entry a report's first line and text say, with the
+    /// same time, tag, process, pid, summary and text. The package isn't in the first line; it is
+    /// read back from the text's `Package:` header when there is one. `None` for text whose first
+    /// line isn't a crash report's (a note such as `incomplete: ...`, or another tag's).
+    pub fn from_report(report: &str) -> Option<Entry> {
+        let (head, text) = report.split_once('\n').unwrap_or((report, ""));
+        let mut words = head.splitn(3, ' ');
+        let (date, clock, rest) = (words.next()?, words.next()?, words.next()?);
+        if !is_date(date) || !is_clock(clock) {
+            return None;
+        }
+        // The summary may hold `: ` itself; the process and tag never do.
+        let (left, summary) = match rest.split_once(": ") {
+            Some((l, s)) => (l, Some(s.to_owned())),
+            None => (rest, None),
+        };
+        let mut parts = left.split_whitespace();
+        let tag = parts.next()?;
+        let kind = Kind::of(tag)?;
+        let mut process = None;
+        let mut pid = None;
+        while let Some(word) = parts.next() {
+            if word == "pid" {
+                pid = parts.next().and_then(|p| p.parse().ok());
+            } else {
+                process = Some(word.to_owned());
+            }
+        }
+        let package = text
+            .lines()
+            .take_while(|l| !l.trim().is_empty())
+            .find_map(|l| l.strip_prefix("Package: "))
+            .and_then(|v| v.split_whitespace().next())
+            .map(str::to_owned);
+        Some(Entry { time: format!("{date} {clock}"), tag: tag.to_owned(), kind, process, pid, package, summary, text: text.to_owned() })
+    }
+}
+
 /// The crash entries in `out` (one or more `dumpsys dropbox --print` outputs back to back), newest
 /// first. Entries of other tags, binary entries and entries whose contents are gone are left out.
 pub fn parse(out: &str) -> Vec<Entry> {
@@ -354,6 +393,21 @@ Abort message: 'boom'
 2026-11-28 22:00:00 SYSTEM_TOMBSTONE (contents lost)
 
 ";
+
+    #[test]
+    fn a_report_reads_back_as_its_entry() {
+        let entries = parse(OUT);
+        assert!(entries.len() >= 4);
+        for e in &entries {
+            assert_eq!(Entry::from_report(&e.report()).as_ref(), Some(e), "{}", e.report());
+        }
+        // Parts the first line leaves out stay out; a summary with `: ` in it survives.
+        let bare = Entry { process: None, pid: None, package: None, summary: Some("a: b".into()), ..entries[0].clone() };
+        assert_eq!(Entry::from_report(&Entry { text: "x".into(), ..bare.clone() }.report()).map(|e| e.summary), Some(Some("a: b".into())));
+        assert_eq!(Entry::from_report("incomplete: data_app_anr was cut"), None);
+        assert_eq!(Entry::from_report("2026-11-29 10:15:42 netstats pid 1"), None, "not a crash tag");
+        assert_eq!(Entry::from_report(""), None);
+    }
 
     #[test]
     fn every_crash_tag_is_read_newest_first() {

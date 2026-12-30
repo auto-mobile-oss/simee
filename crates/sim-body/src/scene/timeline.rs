@@ -89,6 +89,29 @@ pub struct Step {
     pub finish: Option<Value>,
 }
 
+/// The changes a step can make: its fields besides the timing (`at_ms`, `duration_ms`, `ease`,
+/// `wait_ms`, `with_previous`, `device`). A demo clip's `scene` steps name one (#3605).
+pub const KINDS: &[&str] = &[
+    "reset",
+    "view",
+    "yaw",
+    "pitch",
+    "zoom",
+    "pan_x",
+    "pan_y",
+    "one_to_one",
+    "lens_mm",
+    "focus",
+    "focus_mm",
+    "f_number",
+    "flip",
+    "spin",
+    "hinge",
+    "studio",
+    "environment",
+    "finish",
+];
+
 /// The method a planned call makes.
 pub const SCENE_SET: &str = "scene_set";
 pub const ENVIRONMENT: &str = "environment";

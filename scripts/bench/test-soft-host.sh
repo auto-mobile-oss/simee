@@ -58,7 +58,7 @@ check "cloud-host.sh: a GitHub Actions runner is detected" "$(
 check "cloud-host.sh: --kind wins, and options after -- go to soft-host.sh" "$(
   out=$(CLAUDE_CODE_REMOTE=true "$here/cloud-host.sh" --plan --kind hive --rounds 5 --out "$work/cloud" -- --memory 2048)
   grep -q '^kind: hive$' <<<"$out" &&
-    grep -q '^soft-host: .*soft-host.sh --build-qemu --out .*/cloud-host-hive-[0-9-]* --rounds 5 --memory 2048$' <<<"$out" &&
+    grep -q '^soft-host: .*soft-host.sh --out .*/cloud-host-hive-[0-9-]* --rounds 5 --memory 2048$' <<<"$out" &&
     grep -q '^encode: .*encode-linux.sh --out .* --rounds 5$' <<<"$out" && echo ok
 )"
 check "cloud-host.sh: --skip-encode leaves the encoder out" "$(
@@ -72,4 +72,25 @@ check "cloud-host.sh: a bad --kind or an unknown option is refused, exit 2" "$(
   [ "$a" = 2 ] && [ "$b" = 2 ] && echo ok
 )"
 check "cloud-host.sh --plan writes nothing" "$(if [ ! -e "$work/cloud" ]; then echo ok; fi)"
+
+# This checkout's emu has no QEMU: naming one without another emu stops the run before any build round
+# (#4388); with --emu (v0.6.0's, say) the environment is that emu's business.
+soft() { # exit code of soft-host.sh with nothing to build
+  "$here/soft-host.sh" --skip-build --quick --no-quiet-gate --image "$work/no-image" --out "$work/q" --port 5720 "$@" >"$work/soft.out" 2>&1
+  echo $?
+}
+for v in EMU_X86_BOARD=qemu EMU_QEMU=/x; do
+  check "soft-host.sh with $v and no --emu is exit 2 and says what to do" "$(
+    export "${v?}"
+    export SIMEE_BENCH_CACHE="$work/empty-cache"
+    [ "$(soft)" = 2 ] && grep -q 'v0.6.0 was the last emu with QEMU' "$work/soft.out" && [ -z "$(ls "$work/q" 2>/dev/null)" ] && echo ok
+  )"
+done
+check "soft-host.sh takes EMU_X86_BOARD=qemu with an --emu of its own" "$(
+  # /bin/true is no emu: it stops later, at the image or the boot.
+  export EMU_X86_BOARD=qemu SIMEE_BENCH_CACHE="$work/empty-cache"
+  soft --emu /bin/true --simee /bin/true >/dev/null
+  ! grep -q 'emu has no QEMU' "$work/soft.out" && echo ok
+)"
+check "soft-host.sh --qemu is refused, exit 2" "$([ "$(soft --qemu /x)" = 2 ] && echo ok)"
 [ "$fails" = 0 ] || exit 1

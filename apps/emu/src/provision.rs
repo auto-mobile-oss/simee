@@ -8,11 +8,10 @@ use emu_sdk::{Host, Sdk, renderer};
 
 use crate::args::Opts;
 
-/// Whether this host boots guests with the renderer (and so needs it): Apple silicon, and x86_64
-/// Linux in software mode. KVM on arm64 Linux boots without one so far.
-const BOOTS: bool = cfg!(any(hv_hvf, soft));
-/// The ABI this host boots, `None` where it boots none (Windows, Intel Macs): KVM on arm64 Linux
-/// boots arm64 guests though it needs no renderer ([`BOOTS`]).
+/// Whether this host boots guests with the renderer (and so needs it): Apple silicon, arm64 Linux
+/// with KVM, and x86_64 Linux with it or without.
+const BOOTS: bool = cfg!(boots);
+/// The ABI this host boots, `None` where it boots none (Windows, Intel Macs).
 const HOST_ABI: Option<&str> = if cfg!(soft) {
     Some("x86_64")
 } else if cfg!(any(hv_hvf, hv_kvm)) {
@@ -21,7 +20,7 @@ const HOST_ABI: Option<&str> = if cfg!(soft) {
     None
 };
 const DEFAULT_TAG: &str = "google_apis";
-/// The images this host boots: software mode on x86_64 Linux runs x86_64 images only.
+/// The images this host boots: x86_64 Linux runs x86_64 images only.
 const DEFAULT_ABI: &str = if cfg!(soft) { "x86_64" } else { "arm64-v8a" };
 
 /// The SDK to provision: the resolved SDK root, else the platform default; created if missing.
@@ -29,6 +28,35 @@ fn sdk(env: &Env, opts: &Opts) -> Result<Sdk> {
     let mut sdk = Sdk::new(env.sdk_or_default())?;
     sdk.refresh = opts.refresh;
     Ok(sdk)
+}
+
+/// The license check before a download from Google's repository (#3029): names `d`'s license
+/// (title and URL), then accepts it by `-accept-licenses`, `SIMEE_ACCEPT_ANDROID_SDK_LICENSE`, an
+/// acceptance remembered for this SDK root, or a yes at a terminal, and otherwise refuses.
+fn accept_license(sdk: &Sdk, opts: &Opts, d: &emu_sdk::Download) -> Result<()> {
+    let mut terminal = emu_sdk::license::ask_on_terminal();
+    let ask = terminal.as_mut().map(|f| f as &mut dyn FnMut(&emu_sdk::license::Terms) -> bool);
+    license_gate(sdk.root(), &sdk.terms_of(d), opts.accept_licenses, emu_sdk::license::env_accepts(), ask)
+}
+
+/// [`accept_license`] with the host's answers given: the flag, the variable and a person to ask.
+fn license_gate(
+    root: &std::path::Path,
+    terms: &emu_sdk::license::Terms,
+    flag: bool,
+    env: bool,
+    ask: Option<&mut dyn FnMut(&emu_sdk::license::Terms) -> bool>,
+) -> Result<()> {
+    use emu_sdk::license::{self, Consent, Via};
+    let mut consent = Consent { flag, env, how: "-accept-licenses", ask };
+    if consent.ask.is_none() && !flag && !env && !license::is_remembered(root, terms) {
+        eprintln!("emu: license: {}", terms.line());
+    }
+    match license::require(root, terms, &mut consent)? {
+        Via::Remembered | Via::Asked => {}
+        via => println!("license: {} (accepted by {})", terms.line(), via.name()),
+    }
+    Ok(())
 }
 
 /// The channels `-channel` allows: stable alone by default.
@@ -42,7 +70,13 @@ pub fn provision_command(sysdir: &str) -> Option<String> {
     let parts: Vec<&str> = sysdir.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).take(4).collect();
     let [abi, tag, platform, "system-images"] = parts.as_slice() else { return None };
     let api = platform.strip_prefix("android-").unwrap_or(platform);
-    Some(format!("emu -provision {api} -tag {tag} -abi {abi}"))
+    Some(provision_line(api, tag, abi))
+}
+
+/// `emu -provision <api> -tag <tag> -abi <abi>`: the whole command, so that running it again picks the
+/// same system image, not the default one.
+fn provision_line(api: &str, tag: &str, abi: &str) -> String {
+    format!("emu -provision {api} -tag {tag} -abi {abi}")
 }
 
 /// The warning `-provision` gives when `abi` isn't the one this host boots (`host_abi`, `None`
@@ -98,6 +132,14 @@ pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
 }
 
 pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
+    // Before anything is downloaded, as a boot refuses before it starts anything.
+    #[cfg(soft)]
+    {
+        crate::software::refuse_qemu().map_err(anyhow::Error::msg)?;
+        if let Err(why) = crate::software::x86_board(opts.accel) {
+            eprintln!("emu: warning: no guest starts here as things are: {why}");
+        }
+    }
     let sdk = sdk(env, opts)?;
     let tag = opts.tag.as_deref().unwrap_or(DEFAULT_TAG);
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
@@ -138,9 +180,7 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
         if BOOTS {
             renderer(&sdk, opts, opts.provision_renderer)?;
         } else {
-            println!(
-                "skipping the renderer: emu renders guests only on Apple silicon and x86_64 Linux (-provision-renderer installs it anyway)"
-            );
+            println!("skipping the renderer: emu renders guests only on Apple silicon and Linux (-provision-renderer installs it anyway)");
         }
     }
 
@@ -215,6 +255,7 @@ fn install(sdk: &Sdk, opts: &Opts, path: &str, resolve: impl FnOnce() -> emu_sdk
         println!("  into {}", sdk.root().join(&dir).display());
         return Ok(());
     }
+    accept_license(sdk, opts, &d)?;
     println!("installing {path} r{}", d.revision);
     let dest = sdk.install(&d)?;
     println!("installed {path} r{} at {}", d.revision, dest.display());
@@ -242,11 +283,49 @@ fn installed_and_current(
 /// then, unless it's a dry run, initializes it once so the first boot finds Metal's shader
 /// cache warm ([`warm_renderer`]).
 fn renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
-    install_renderer(sdk, opts, update)?;
+    let prefer = emu_sdk::fork::preference();
+    let fork_wanted = prefer == emu_sdk::fork::Preference::Fork;
+    match install_renderer(sdk, opts, update) {
+        Ok(()) => {}
+        // arm64 Linux: Google publishes no emulator package, and the fork's backend alone serves.
+        Err(e) if fork_wanted && matches!(e.downcast_ref::<emu_sdk::Error>(), Some(emu_sdk::Error::NoArchive(..))) => {
+            println!("note: no Google renderer for this host ({e}); installing the fork's alone");
+        }
+        Err(e) => return Err(e),
+    }
+    // `-provision-renderer` installs the pinned fork release beside Google's (a 2 MB overlay that
+    // changes nothing where Google's is the default until SIMEE_RENDERER_SOURCE=fork picks it); plain `-provision` only when the
+    // fork is the source in force. A failure is fatal when nothing else loads, or the fork was asked for by name.
+    if (update || fork_wanted)
+        && let Err(e) = install_fork(sdk, opts)
+    {
+        let named = std::env::var(emu_sdk::fork::SOURCE_ENV).ok();
+        if fork_failure_is_fatal(fork_wanted, named.as_deref(), renderer::choose_lenient(sdk.root()).is_some()) {
+            return Err(e);
+        }
+        eprintln!("{}", fork_retry_warning(&format!("{e:#}"), fork_wanted));
+    }
     if !opts.dry_run {
         warm_renderer(sdk.root());
     }
     Ok(())
+}
+
+/// Whether a fork release that couldn't be installed ends the provision: only when the fork is the
+/// source in force (`wanted`) and either nothing `usable` is installed or `named` (the text of
+/// `SIMEE_RENDERER_SOURCE`) asks for it. Otherwise the renderer that is there runs.
+fn fork_failure_is_fatal(wanted: bool, named: Option<&str>, usable: bool) -> bool {
+    wanted && (!usable || named.is_some_and(|n| !n.trim().is_empty()))
+}
+
+/// What a provision that goes on without the fork release says.
+fn fork_retry_warning(why: &str, wanted: bool) -> String {
+    let runs = if wanted {
+        "the renderer already installed runs instead (Google's draws with SwiftShader on Linux, which is slower); `emu -provision-renderer` tries again"
+    } else {
+        "Google's renderer, the default, is unaffected"
+    };
+    format!("emu: the gfxstream fork release wasn't installed: {why}; {runs}")
 }
 
 /// Initializes the renderer boots will use once, in a child process: its init compiles ANGLE's
@@ -255,7 +334,12 @@ fn renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
 #[cfg(hv_hvf)]
 fn warm_renderer(root: &std::path::Path) {
     let Some(lib64) = renderer::find_lib64(root) else { return };
-    let (ok, warmed, took) = crate::vkprobe::warm(&lib64);
+    let (mut ok, mut warmed, mut took) = crate::vkprobe::warm(&lib64);
+    // The renderer boots will run instead, when that one doesn't run here.
+    if !ok && let Some(google) = crate::renderer_check::fallback(root, true) {
+        eprintln!("{}", google.notice);
+        (ok, warmed, took) = crate::vkprobe::warm(&google.lib64);
+    }
     if !ok {
         println!("renderer probed in {:.1} s; MoltenVK didn't come up, so boots use lavapipe (software Vulkan)", took.as_secs_f64());
     } else if warmed {
@@ -267,6 +351,60 @@ fn warm_renderer(root: &std::path::Path) {
 
 #[cfg(not(hv_hvf))]
 fn warm_renderer(_: &std::path::Path) {}
+
+/// Installs the pinned gfxstream fork release (`emu_sdk::fork`, `renderer-pin.txt`) as an overlay
+/// of Google's `lib64` with the pinned lavapipe (`lavapipe-pin.txt`) beside it, unless it is installed over the base an install now would use. Verified
+/// by the pin's size and SHA-256; staged and swapped in whole, keeping the previous tag.
+fn install_fork(sdk: &Sdk, opts: &Opts) -> Result<()> {
+    use emu_sdk::fork;
+    let root = sdk.root();
+    let pin = fork::pin()?;
+    let host = renderer::host();
+    let Some(asset) = pin.asset_for(host) else {
+        println!("skipping the gfxstream fork release {}: it has no build for {host}", pin.release);
+        return Ok(());
+    };
+    let lavapipe = fork::lavapipe_pin()?;
+    let lvp = fork::Lavapipe::pinned(&lavapipe, host);
+    let lvp_asset = lavapipe.asset_for(host);
+    let prefer = fork::preference();
+    let have = fork::current_install(root, &pin.release, lvp.as_ref());
+    if opts.dry_run {
+        let state = if have.is_some() { " (installed)" } else { "" };
+        let d = fork::download(&pin, asset, &fork::base_url());
+        println!("renderer fork: gfxstream {}{state}, selected by {}=fork (in force: {prefer})", pin.release, fork::SOURCE_ENV);
+        println!("  url    {}", d.url);
+        println!("  size   {} ({})", d.size, emu_sdk::format_size(d.size));
+        println!("  sha256 {}", asset.sha256);
+        println!("  over   {} (Google's lib64, the fallback)", fork::overlay_base(root));
+        if let Some(a) = lvp_asset {
+            let d = fork::download_of(&lavapipe.release, a, &fork::lavapipe_base_url());
+            println!("  lavapipe {} (Mesa {}, LLVM {})", lavapipe.release, lavapipe.mesa, lavapipe.llvm);
+            println!("    url    {}", d.url);
+            println!("    size   {} ({})", d.size, emu_sdk::format_size(d.size));
+            println!("    sha256 {}", a.sha256);
+        } else {
+            println!("  lavapipe none: {} has no build for {host}", lavapipe.release);
+        }
+        println!("  into   {}", fork::dir(root, &pin.release).join("lib64").display());
+        return Ok(());
+    }
+    if let Some(i) = have {
+        println!("have renderer fork {} ({}, over {})", pin.release, i.lib64().display(), i.marker.base);
+    } else {
+        println!("installing renderer fork {} ({}, {})", pin.release, asset.file, emu_sdk::format_size(asset.size));
+        if let Some(a) = lvp_asset {
+            println!("  with lavapipe {} ({}, {})", lavapipe.release, a.file, emu_sdk::format_size(a.size));
+        }
+        let i = sdk.install_renderer_fork(&pin, Some((&lavapipe, &fork::lavapipe_base_url())), host, &fork::base_url())?;
+        println!("installed renderer fork {} at {} (over {})", pin.release, i.lib64().display(), i.marker.base);
+    }
+    if let Some(c) = renderer::choose_lenient(root) {
+        let how = if prefer == fork::Preference::Fork { String::new() } else { format!("; {}=fork selects the fork", fork::SOURCE_ENV) };
+        println!("emu will use {} ({}{how})", c.lib64.display(), c.reason);
+    }
+    Ok(())
+}
 
 /// Installs the gfxstream renderer out of the `emulator` package. With `update` the newest
 /// stable revision is installed unless it already is; without it (plain `-provision`) any
@@ -307,6 +445,7 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         println!("have renderer r{} ({})", d.revision, i.lib64().display());
         return Ok(());
     }
+    accept_license(sdk, opts, &d)?;
     println!("installing renderer r{} (lib64 of the {} package)", d.revision, renderer::PACKAGE);
     // Asked again under the renderer's lock: a concurrent install may have finished meanwhile.
     let present = || installed_and_current(&renderer::installed(root), renderer::current_revision(root), d.revision).is_some();
@@ -367,10 +506,10 @@ pub fn provision_tracing(env: &Env, version: &str, opts: &Opts) -> Result<()> {
     Ok(())
 }
 
-/// The license ids the user accepted on the command line: `-accept-licenses` accepts the Android
-/// SDK license, which is what the refusal message names.
+/// The license ids the user accepted on the command line or in the environment
+/// (`SIMEE_ACCEPT_ANDROID_SDK_LICENSE`): `-accept-licenses` accepts the Android SDK license, which is what the refusal message names.
 fn accepted_licenses(opts: &Opts) -> Vec<&'static str> {
-    if opts.accept_licenses { vec![emu_sdk::dhu::SDK_LICENSE] } else { Vec::new() }
+    if opts.accept_licenses || emu_sdk::license::env_accepts() { vec![emu_sdk::dhu::SDK_LICENSE] } else { Vec::new() }
 }
 
 /// The "have" line for an installed DHU: the revision on disk, which may be newer than the plan's.
@@ -402,7 +541,7 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
     if accepted_licenses(opts).is_empty() {
         bail!(
             "{} is under the Android SDK license '{}', which doesn't allow redistribution, so simee fetches it from \
-             Google only when you accept it: read the terms at https://developer.android.com/studio/terms and rerun with -accept-licenses",
+             Google only when you accept it: read the terms at https://developer.android.com/studio/terms and rerun with -accept-licenses (or set SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1)",
             dhu::PACKAGE,
             plan.license.as_ref().map_or(dhu::SDK_LICENSE, |l| l.id.as_str())
         );
@@ -415,7 +554,7 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
         }
         Err(emu_sdk::Error::License(id)) => bail!(
             "{} is under the Android SDK license '{id}', which doesn't allow redistribution, so simee fetches it from \
-             Google only when you accept it: read the terms at https://developer.android.com/studio/terms and rerun with -accept-licenses",
+             Google only when you accept it: read the terms at https://developer.android.com/studio/terms and rerun with -accept-licenses (or set SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1)",
             dhu::PACKAGE
         ),
         Err(e) => Err(e.into()),
@@ -424,6 +563,34 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
+    /// GL composition on the fork's renderer needs its window-ops table, which emu writes only into
+    /// a build in `emu_gfxstream::FORK_BUILDS`. A new pin without its row would send API 30 to 34
+    /// guests on macOS back to Vulkan composition, with only a line on stderr (#1542, #2102).
+    #[test]
+    fn the_pinned_fork_release_is_one_whose_window_ops_are_known() {
+        let pin = emu_sdk::fork::pin().expect("pin");
+        let mac = pin.asset_for(emu_sdk::Host::MACOS_ARM64).expect("a macos-arm64 archive");
+        assert!(
+            emu_gfxstream::FORK_BUILDS.iter().any(|b| b.release == pin.release && b.archive_sha256 == mac.sha256),
+            "renderer-pin.txt names {} ({}), which has no row in emu_gfxstream::FORK_BUILDS: check that build as its doc says and add it",
+            pin.release,
+            mac.sha256
+        );
+    }
+
+    #[test]
+    fn a_fork_that_wont_install_ends_the_provision_only_without_another_renderer_or_when_named() {
+        use super::fork_failure_is_fatal as fatal;
+        // Apple silicon and x86_64 Linux, offline: Google's is installed and runs.
+        assert!(!fatal(true, None, true) && !fatal(true, Some(""), true));
+        // arm64 Linux has no other, and SIMEE_RENDERER_SOURCE=fork asked for this one.
+        assert!(fatal(true, None, false) && fatal(true, Some("fork"), true));
+        // Google's is the source in force (SIMEE_RENDERER_SOURCE=prebuilt, or the host's default).
+        assert!(!fatal(false, None, true) && !fatal(false, None, false));
+        let w = super::fork_retry_warning("offline", true);
+        assert!(w.contains("offline") && w.contains("`emu -provision-renderer` tries again"), "{w}");
+    }
+
     #[test]
     fn the_fix_for_a_missing_image_fills_in_api_tag_and_abi() {
         assert_eq!(
@@ -560,9 +727,8 @@ mod tests {
 
     #[test]
     fn accepting_the_android_sdk_license_installs_the_dhu_and_a_second_run_keeps_it() {
-        // curl fetches the archive and unzip unpacks it.
-        if !emu_sdk::testing::have_tools("accepting_the_android_sdk_license_installs_the_dhu_and_a_second_run_keeps_it", &["curl", "unzip"])
-        {
+        // curl fetches the archive.
+        if !emu_sdk::testing::have_tools("accepting_the_android_sdk_license_installs_the_dhu_and_a_second_run_keeps_it", &["curl"]) {
             return;
         }
         let (work, sdk) = dhu_sandbox("dhu-accept");
@@ -582,6 +748,80 @@ mod tests {
         let err = install_dhu(&sdk, &plan, &opts("-provision-dhu -accept-licenses")).expect_err("not the named license");
         assert!(err.to_string().contains("some-other-license"), "{err}");
         assert!(emu_sdk::dhu::executable(sdk.root()).is_none());
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    fn root(name: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("emu-provision-license-{name}"))
+    }
+
+    #[test]
+    fn a_download_without_acceptance_is_refused_naming_the_flag_and_the_license() {
+        let dir = root("refuse");
+        let err = license_gate(&dir, &emu_sdk::license::Terms::android_sdk(), false, false, None).expect_err("refused").to_string();
+        assert!(err.contains("-accept-licenses") && err.contains("SIMEE_ACCEPT_ANDROID_SDK_LICENSE"), "{err}");
+        assert!(err.contains("developer.android.com/studio/terms"), "{err}");
+    }
+
+    #[test]
+    fn the_flag_the_variable_and_a_person_each_accept_and_a_second_run_is_not_asked() {
+        let terms = emu_sdk::license::Terms::android_sdk();
+        for (flag, env) in [(true, false), (false, true)] {
+            let dir = root("accept");
+            license_gate(&dir, &terms, flag, env, None).expect("accepted");
+            license_gate(&dir, &terms, false, false, None).expect("remembered");
+        }
+        let dir = root("asked");
+        let mut asked = 0;
+        let mut yes = |_: &emu_sdk::license::Terms| {
+            asked += 1;
+            true
+        };
+        license_gate(&dir, &terms, false, false, Some(&mut yes)).expect("asked");
+        license_gate(&dir, &terms, false, false, None).expect("remembered");
+        assert_eq!(asked, 1);
+        let dir = root("no");
+        let mut no = |_: &emu_sdk::license::Terms| false;
+        assert!(license_gate(&dir, &terms, false, false, Some(&mut no)).is_err());
+    }
+
+    #[test]
+    fn a_preview_package_names_its_own_license() {
+        let dir = root("preview");
+        license_gate(&dir, &emu_sdk::license::Terms::android_sdk(), true, false, None).expect("sdk license");
+        let preview = emu_sdk::license::Terms {
+            id: "android-sdk-preview-license".into(),
+            name: "Android SDK Preview License".into(),
+            url: "https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml".into(),
+            hash: None,
+        };
+        let err = license_gate(&dir, &preview, false, false, None).expect_err("another license").to_string();
+        assert!(err.contains("android-sdk-preview-license") && err.contains("Android SDK Preview License"), "{err}");
+    }
+
+    #[test]
+    fn an_install_stops_at_the_license_before_any_download() {
+        let (work, mut sdk) = dhu_sandbox("install-refuse");
+        // The manifest comes from the cache, offline: the license is read from it, nothing is fetched.
+        sdk.offline = true;
+        std::fs::create_dir_all(sdk.downloads()).expect("downloads");
+        let manifest = include_str!("../../../crates/emu-sdk/testdata/repository2-3.xml");
+        std::fs::write(sdk.cache_path(&emu_sdk::repository_url()), manifest).expect("cache");
+        let d = emu_sdk::Download {
+            path: "platform-tools".into(),
+            revision: emu_sdk::Revision { major: 1, ..emu_sdk::Revision::default() },
+            api_level: None,
+            tags: Vec::new(),
+            channel: "stable".into(),
+            url: "file:///nonexistent.zip".into(),
+            size: 1,
+            sha1: "0".repeat(40),
+        };
+        // No terminal under a test, so nobody to ask.
+        let err = install(&sdk, &opts("-provision-package platform-tools"), "platform-tools", || Ok(d)).expect_err("refused");
+        assert!(err.to_string().contains("-accept-licenses"), "{err}");
+        let fetched: Vec<_> = std::fs::read_dir(sdk.downloads()).expect("dir").flatten().map(|e| e.file_name()).collect();
+        assert_eq!(fetched.len(), 1, "only the cached manifest, no archive: {fetched:?}");
         let _ = std::fs::remove_dir_all(work);
     }
 

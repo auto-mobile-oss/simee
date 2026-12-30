@@ -42,6 +42,7 @@ use sim_core::a11y::ios_act;
 pub use sim_core::a11y::ios_automation::Mode as AutomationMode;
 use sim_core::a11y::ios_automation::{self, Found, Marker, Switches};
 use sim_core::a11y::ios_ax::{self, Defaults, Observation, Reply, Screen};
+use sim_core::a11y::screen_reader;
 use sim_core::a11y::watch::{self, IosWatchMessage, Settled, pokes::Event};
 
 use crate::{Device, Error, Result};
@@ -56,6 +57,9 @@ const READY_WITHIN: Duration = Duration::from_secs(10);
 const WRITE_WITHIN: Duration = Duration::from_secs(5);
 /// How long an `act` waits for the app's answer (plus [`ANSWER_SLACK`]).
 const ACT_WITHIN: Duration = Duration::from_secs(5);
+/// How long the helper asks the elements of a read which one has the screen reader's focus. It stops
+/// asking then; the answer gets [`ANSWER_SLACK`] more, for a call it was in.
+const FOCUS_WITHIN: Duration = Duration::from_secs(5);
 /// How long an answer may take beyond the helper's own retry wait: a first read after an app
 /// launched took a few hundred milliseconds in the spikes, a web page's one more call each.
 const ANSWER_SLACK: Duration = Duration::from_secs(30);
@@ -102,6 +106,12 @@ impl Default for Automation {
     }
 }
 
+/// Reads the interface's clockwise quarter turns from portrait now; `None` when it can't.
+pub type TurnReader = Box<dyn FnMut() -> Option<u8> + Send>;
+
+/// How many reads an [`AxServer::observe`] makes at most while the interface turns under it.
+const TURN_READS: u32 = 3;
+
 /// A running accessibility helper on one device.
 pub struct AxServer {
     /// The helper's pid; `None` for a test's stand-in, which nothing may signal.
@@ -123,6 +133,7 @@ pub struct AxServer {
     automation: Automation,
     /// Whether [`AxServer::stop`] ran.
     stopped: bool,
+    turns: Option<TurnReader>,
 }
 
 impl AxServer {
@@ -227,6 +238,7 @@ impl AxServer {
             broken: None,
             automation: Automation::default(),
             stopped: false,
+            turns: None,
         })
     }
 
@@ -349,7 +361,8 @@ impl AxServer {
         self.pid
     }
 
-    /// The screen the helper's frames are converted for (pixels per point, size in pixels).
+    /// The screen the helper's frames are converted for: its size in pixels, and its pixels per
+    /// point as of the last read (the device type's before one).
     pub fn screen(&self) -> Screen {
         self.screen
     }
@@ -359,15 +372,45 @@ impl AxServer {
         self.udid.as_deref()
     }
 
+    /// Has every [`AxServer::observe`] look at the interface's turn before and after its read.
+    pub fn read_turns_with(&mut self, turns: TurnReader) {
+        self.turns = Some(turns);
+    }
+
     /// Every window on screen with its tree: SpringBoard's (alerts included) and each on-screen
-    /// app's (its keyboard included), web content hung under its host.
+    /// app's (its keyboard included), web content hung under its host. With a turn reader
+    /// ([`AxServer::read_turns_with`]), a read during which the interface turned is made again
+    /// (three times in all), and the answer's `turn` says how it ended (#4455).
     pub fn observe(&mut self) -> Result<Observation> {
-        let springboard = self.udid.as_deref().and_then(springboard_pid);
-        match self.request(&ios_ax::observe_request(springboard, self.wait_ms))? {
+        let Some(mut turns) = self.turns.take() else { return self.observe_once() };
+        let read = self.observe_steady(&mut turns);
+        self.turns = Some(turns);
+        read
+    }
+
+    fn observe_steady(&mut self, turns: &mut TurnReader) -> Result<Observation> {
+        let mut before = turns();
+        let mut left = TURN_READS;
+        loop {
+            let mut o = self.observe_once()?;
+            let after = turns();
+            o.turn = ios_ax::turn_over_read(before, after);
+            left -= 1;
+            if left == 0 || !matches!(o.turn, Some(ios_ax::Turn::Turning(_))) {
+                return Ok(o);
+            }
+            before = after;
+        }
+    }
+
+    fn observe_once(&mut self) -> Result<Observation> {
+        let shell = self.udid.as_deref().and_then(shell);
+        match self.request(&ios_ax::observe_request(shell, self.wait_ms))? {
             Reply::Observation(o) => {
                 if o.automation.is_some() {
                     self.automation.last = o.automation;
                 }
+                self.screen.scale = o.scale.unwrap_or(self.screen.scale);
                 Ok(o)
             }
             Reply::Pong => Err(service("the helper answered pong to observe".into())),
@@ -388,6 +431,20 @@ impl AxServer {
             e => e,
         })?;
         ios_act::parse_acted(&answer).map_err(|message| Error::Service { op: "act", message })
+    }
+
+    /// Where the app wants the element `ax_id` of the last read pressed, as parts of its box
+    /// ([`ios_act::parse_point`]); `None` when it doesn't say.
+    pub fn activation_point(&mut self, ax_id: &str) -> Option<(f64, f64)> {
+        let answer = self.request_raw(ios_act::point_request(ax_id).to_string().as_bytes(), ACT_WITHIN).ok()?;
+        ios_act::parse_point(&answer)
+    }
+
+    /// The element of the last read that has the screen reader's focus
+    /// ([`screen_reader::parse_focus`]), and how each process answered.
+    pub fn reader_focus(&mut self) -> Result<screen_reader::IosFocus> {
+        let answer = self.request_raw(&screen_reader::focus_request(FOCUS_WITHIN), FOCUS_WITHIN)?;
+        screen_reader::parse_focus(&answer).map_err(|message| Error::Service { op: "reader_focus", message })
     }
 
     /// Breaks the connection to the helper, as a request that timed out does: the drop then sends
@@ -416,7 +473,7 @@ impl AxServer {
     /// app on screen and waits up to `wait` for their answers; otherwise it answers at once with
     /// `automation: false` and runs nothing. It never turns automation mode on.
     pub fn settle(&mut self, wait: Duration) -> Result<Settled> {
-        let springboard = self.udid.as_deref().and_then(springboard_pid);
+        let springboard = self.udid.as_deref().and_then(shell).map(|(pid, _)| pid);
         let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         let body = self.request_raw(&watch::ios_settle_request(springboard, wait_ms), wait)?;
         match watch::parse_ios_watch(&body).map_err(service)? {
@@ -547,6 +604,22 @@ impl Prefs {
             PrefsError::Unanswered(service(read_error(&e, within)))
         })?;
         ios_ax::parse_defaults(&body).map_err(untouched)
+    }
+
+    /// The main display as it is now, `None` where the device doesn't say. After an error the
+    /// connection is done.
+    pub fn screen(&mut self, within: Duration) -> Result<Option<ios_ax::LiveScreen>> {
+        if self.closed() {
+            return Err(service("the helper closed its end of the connection".into()));
+        }
+        let frame = ios_ax::encode_frame(&ios_ax::screen_request()).map_err(Error::Invalid)?;
+        self.stream.write_all(&frame).map_err(|e| service(format!("sending to the helper: {e}")))?;
+        self.stream.set_read_timeout(Some(within.max(Duration::from_millis(1)))).ok();
+        let body = read_frame(&mut self.stream).map_err(|e| {
+            self.stream.shutdown(std::net::Shutdown::Both).ok();
+            service(read_error(&e, within))
+        })?;
+        ios_ax::parse_screen(&body).map_err(service)
     }
 
     /// Whether the connection can't carry a request: the helper closed its end (it exited), or
@@ -864,10 +937,11 @@ pub(crate) fn socket_path() -> Result<PathBuf> {
     Ok(path)
 }
 
-/// The device's running SpringBoard, from its process tree.
-fn springboard_pid(udid: &str) -> Option<i32> {
+/// The device's running shell (SpringBoard, or another platform's: `ios_ax::SHELLS`), as its pid and
+/// bundle id, from its process tree.
+fn shell(udid: &str) -> Option<(i32, &'static str)> {
     let root = crate::procs::launchd_sim(udid)?;
-    crate::procs::tree(root).into_iter().find(|&pid| crate::procs::proc(pid).is_some_and(|p| p.name() == "SpringBoard"))
+    crate::procs::tree(root).into_iter().find_map(|pid| Some((pid, ios_ax::shell_of_process(crate::procs::proc(pid)?.name())?)))
 }
 
 #[cfg(test)]

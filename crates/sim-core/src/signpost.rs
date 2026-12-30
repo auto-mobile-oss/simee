@@ -26,7 +26,18 @@ pub fn predicate(pid: u32) -> String {
 
 /// The arguments of the in-device `log` that streams `pid`'s commits as JSON lines.
 pub fn log_args(pid: u32) -> Vec<String> {
-    ["stream", "--signpost", "--style", "ndjson", "--predicate"].iter().map(|a| (*a).to_owned()).chain([predicate(pid)]).collect()
+    stream_args(Some(&predicate(pid)))
+}
+
+/// The arguments of the in-device `log` that streams the signposts `predicate` keeps, as JSON lines.
+/// With no predicate it passes no `--predicate`: an iOS 27.2 simulator's `log stream` returns
+/// nothing for the literal `TRUEPREDICATE` (#4543).
+pub fn stream_args(predicate: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = ["stream", "--signpost", "--style", "ndjson"].iter().map(|a| (*a).to_owned()).collect();
+    if let Some(p) = predicate {
+        args.extend(["--predicate".to_owned(), p.to_owned()]);
+    }
+    args
 }
 
 /// Mach ticks to nanoseconds: `ticks * numer / denom` (24 MHz here: 125 / 3).

@@ -16,10 +16,12 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import dev.jasonpearson.automobile.protocol.PrototypeAction
 import dev.jasonpearson.automobile.protocol.PrototypeButtonNode
+import dev.jasonpearson.automobile.protocol.PrototypeContent
 import dev.jasonpearson.automobile.protocol.PrototypeDismissAction
 import dev.jasonpearson.automobile.protocol.PrototypeEmitAction
 import dev.jasonpearson.automobile.protocol.PrototypeEvent
 import dev.jasonpearson.automobile.protocol.PrototypeEventKind
+import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
 import dev.jasonpearson.automobile.protocol.PrototypePushAction
 import dev.jasonpearson.automobile.protocol.PrototypeRequestAction
 import dev.jasonpearson.automobile.protocol.PrototypeRequestError
@@ -32,6 +34,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeStorageBlock
 import dev.jasonpearson.automobile.protocol.PrototypeStoredValues
 import dev.jasonpearson.automobile.protocol.PrototypeSwitchNode
 import dev.jasonpearson.automobile.protocol.PrototypeToggleAction
+import java.io.File
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -51,6 +54,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -746,5 +750,28 @@ class SavedPrototypeActivityTest {
     shadowOf(Looper.getMainLooper()).idle()
 
     assertTrue(device.cancelled)
+  }
+
+  @Test
+  fun `a saved prototype's player finds the file saved with it`() {
+    val file = File.createTempFile("clip", ".mp4").apply { writeBytes(ByteArray(64)) }
+    val spec =
+      """{"id":"panel","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["media"]},
+        "media":{"players":{"main":{"kind":"video","source":{"asset":"clip"}}}},
+        "root":{"type":"text","testTag":"why","text":"{platform:/media/players/main/error}"}}"""
+    fun shown(media: Map<String, PrototypeMediaAsset>): String {
+      val saved = store.save(SavedPrototypeSaveRequest("panel", "Panel", spec, emptyList(), media))
+      assertTrue("$saved", saved is SavedPrototypeSaveResult.Saved)
+      val activity = launch()
+      shadowOf(Looper.getMainLooper()).idle()
+      compose.waitForIdle()
+      val text = checkNotNull(root(activity).find("why")).config[SemanticsProperties.Text]
+      return text.joinToString("")
+    }
+    assertEquals("source_not_found", shown(emptyMap()))
+    // There is no decoder here, so all a JVM can tell is that the file isn't missing.
+    val clip = PrototypeMediaAsset("video/mp4", PrototypeContent.of(file))
+    assertNotEquals("source_not_found", shown(mapOf("clip" to clip)))
+    file.delete()
   }
 }

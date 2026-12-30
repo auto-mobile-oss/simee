@@ -126,6 +126,10 @@ cc -std=gnu11 -O2 -pthread -o /tmp/netshape_test crates/sim-netshape/native/nets
 /tmp/netshape_test bench
 ```
 
+or `scripts/bench/netshape.sh --rounds 5`, which does the same once per round under the quiet-host
+gate and writes the medians and a host record (`python3 -I scripts/bench/summarize.py check` says
+whether the run may enter `benchmarks.md`).
+
 ## Verification
 
 - `cargo nextest run -p simee-netshape` builds `native/netshape_test.c` with the host C compiler and
@@ -201,11 +205,15 @@ it shows the shape, not a publishable value (see [benchmarks-pending.md](../benc
    `__sendto` under `my_send`, 9 in the shaper's own code (all `reload`'s `clock_gettime`, which
    goes through `_mach_boottime_usec` and `gettimeofday`), and none in `getsockopt` or
    `pthread_mutex_lock`.
-6. **Kernel cross-check: not run.** `scripts/pf-shape.sh` needs root and this host has no
-   passwordless `sudo`; it is left for the owner.
+6. **Kernel cross-check: not run on a Mac.** `scripts/pf-shape.sh` needs root, and the owner
+   dropped this comparison from #1239 (2026-12-12): the shaper's numbers above were never set
+   against pf + dummynet on a Mac.
 
-Still open: a quiet-host run of the C bench for a `benchmarks.md` row, and the reload check's
-clock (step 5's `sample`: `CLOCK_UPTIME_RAW` would skip the `gettimeofday` path).
+Still open: a quiet-host run of the C bench for a `benchmarks.md` row
+(`scripts/bench/netshape.sh --rounds 5`, which builds `netshape_test.c` and runs its `bench` once
+per round under the quiet gate; until a run passes, the Mac numbers are the smoke ranges in step 1
+and [benchmarks-pending.md](../benchmarks-pending.md)), and the reload check's clock (step 5's
+`sample`: `CLOCK_UPTIME_RAW` would skip the `gettimeofday` path).
 
 Reproduce steps 2-5 (paths are examples):
 
@@ -223,5 +231,6 @@ Reproduce steps 2-5 (paths are examples):
 4. Overhead: `simee exec <udid> <probe> tcp <lan-ip> 18083 20000` and `... udp <lan-ip> 18084 3000`
    on the same device uninjected and boot-injected with `preset: none`, waiting a minute or two
    after each boot; `sample <probe pid> 4` during a long run.
-5. Kernel cross-check (needs sudo): `scripts/pf-shape.sh apply --ports 41000:41999 --latency-ms 200`
-   with `port_base: 41000` in the profile. Shaped sockets still bind into the range.
+5. Kernel cross-check (needs sudo; not run on a Mac, see step 6):
+   `scripts/pf-shape.sh apply --ports 41000:41999 --latency-ms 200` with `port_base: 41000` in the
+   profile. Shaped sockets still bind into the range.

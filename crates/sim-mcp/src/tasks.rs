@@ -28,6 +28,31 @@ const POLL_MS: u64 = 1000;
 /// can't interrupt it), so it counts until it ends.
 pub const MAX_RUNNING: usize = 8;
 
+/// The planted bug of the Tear model of tasks (`tear/`): a finish that overwrites a task's
+/// canceled state. Nothing else turns it on.
+#[cfg(feature = "tear")]
+pub mod plant {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FINISH_OVERWRITES: AtomicBool = AtomicBool::new(false);
+
+    /// Plants the bug, or removes it.
+    pub fn set_finish_overwrites(on: bool) {
+        FINISH_OVERWRITES.store(on, Ordering::SeqCst);
+    }
+
+    pub(super) fn finish_overwrites() -> bool {
+        FINISH_OVERWRITES.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(not(feature = "tear"))]
+mod plant {
+    pub(super) const fn finish_overwrites() -> bool {
+        false
+    }
+}
+
 /// Writes one outgoing JSON-RPC line.
 pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -71,6 +96,8 @@ pub type OnStep = Arc<dyn Fn(&Note) + Send + Sync>;
 #[derive(Clone, Default)]
 pub struct Ctl {
     pub canceled: Arc<AtomicBool>,
+    /// The client has gone: nobody reads the call's result.
+    pub gone: Arc<AtomicBool>,
     pub note: Arc<Mutex<Note>>,
     on_step: Vec<OnStep>,
 }
@@ -80,6 +107,19 @@ impl Ctl {
     pub fn on_step(mut self, f: OnStep) -> Ctl {
         self.on_step.push(f);
         self
+    }
+
+    /// Runs `f`, a task's call: what a canceled one had finished is its result, unless the client has gone.
+    pub fn run_task<R>(&self, f: impl FnOnce() -> R) -> R {
+        let gone = self.gone.clone();
+        sim_api::with_client_hooks(self.hooks(), move || gone.load(Ordering::Relaxed), f)
+    }
+
+    /// Runs `f`, a call its request waits for: a canceled request is never answered, so nobody reads
+    /// what it had finished.
+    pub fn run_blocking<R>(&self, f: impl FnOnce() -> R) -> R {
+        let gone = self.canceled.clone();
+        sim_api::with_client_hooks(self.hooks(), move || gone.load(Ordering::Relaxed), f)
     }
 
     /// The hooks that hand this to `sim-api`'s calls on the thread that runs them.
@@ -333,7 +373,7 @@ impl Tasks {
             self.announce(&table, id);
             return;
         }
-        if !matches!(entry.state, State::Working) {
+        if !matches!(entry.state, State::Working) && !plant::finish_overwrites() {
             return;
         }
         entry.state = match outcome {
@@ -356,11 +396,17 @@ impl Tasks {
         }
     }
 
-    /// The task, for `tasks/get`.
+    /// The task, for `tasks/get`. A session's inline token is in the first answer with the result
+    /// only: the task kept until its time to live is up doesn't hold it.
     pub fn get(&self, id: &str) -> Option<Value> {
         let mut table = self.lock();
         self.sweep(&mut table);
-        table.entries.get(id).map(|e| self.detail(id, e))
+        let entry = table.entries.get_mut(id)?;
+        let detail = self.detail(id, entry);
+        if let State::Completed(result) = &mut entry.state {
+            crate::scope::forget_token(result);
+        }
+        Some(detail)
     }
 
     /// Cancels a working task; `false` for an id that isn't one. A task already finished stays as
@@ -376,6 +422,23 @@ impl Tasks {
             self.announce(&table, id);
         }
         true
+    }
+
+    /// Cancels every working task: their client has gone.
+    pub fn cancel_all(&self) {
+        let working: Vec<String> = {
+            let table = self.lock();
+            table.entries.values().for_each(|e| e.ctl.gone.store(true, Ordering::Relaxed));
+            table.entries.iter().filter(|(_, e)| matches!(e.state, State::Working)).map(|(id, _)| id.clone()).collect()
+        };
+        for id in working {
+            self.cancel(&id);
+        }
+    }
+
+    /// Whether a task's call still runs, a canceled task's included.
+    pub fn running(&self) -> bool {
+        self.running.load(Ordering::SeqCst) > 0
     }
 
     /// Starts telling `sink` about these tasks, under `subscription`. `acknowledge` is called first

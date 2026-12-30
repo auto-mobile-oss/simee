@@ -20,7 +20,7 @@ name: Windows desktop smoke
 on:
   push:
     branches: [main]
-    # The desktop and every crate it builds (desktop/Cargo.toml's path dependencies and theirs),
+    # The desktop and every crate it builds (desktop/Cargo.toml's path dependencies and theirs; `scripts/ci-scope.py check` finds one missing),
     # what they inherit from the root workspace, and this job's own files.
     paths:
       - "desktop/**"
@@ -31,7 +31,10 @@ on:
       - "crates/emu-sparse/**"
       - "crates/sim-android/**"
       - "crates/sim-api/**"
+      - "crates/sim-api-record/**"
       - "crates/sim-api-core/**"
+      - "crates/sim-prefs-links/**"
+      - "crates/sim-api-camera/**"
       - "crates/sim-apple-tooling/**"
       - "crates/sim-audio/**"
       - "crates/sim-body/**"
@@ -44,11 +47,29 @@ on:
       - "crates/sim-debug/**"
       - "crates/sim-encode/**"
       - "crates/sim-host/**"
+      - "crates/sim-hostapp/**"
       - "crates/sim-hostclock/**"
       - "crates/sim-netshape/**"
+      - "crates/sim-png/**"
       - "crates/sim-rtc/**"
       - "crates/sim-trace/**"
       - "crates/sim-winpipe/**"
+      - "crates/emu-adbframe/**"
+      - "crates/emu-blockmath/**"
+      - "crates/emu-elfload/**"
+      - "crates/emu-elfmath/**"
+      - "crates/emu-erofsmath/**"
+      - "crates/emu-guestclock/**"
+      - "crates/emu-hostart/**"
+      - "crates/emu-libset/**"
+      - "crates/emu-rammap/**"
+      - "crates/emu-whpx/**"
+      - "crates/emu-x86dec/**"
+      - "crates/sim-api-stream/**"
+      - "crates/sim-api-tooling/**"
+      - "crates/sim-plan/**"
+      - "crates/sim-prototype/**"
+      - "crates/sim-recording/**"
       - "assets/brand/**"
       - "Cargo.toml"
       - ".cargo/**"
@@ -95,10 +116,9 @@ jobs:
       # OpenH264's x86 assembly (#2024), as in ci.yml's `desktop-windows`: windows-latest doesn't
       # ship nasm.
       - name: Install nasm
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        shell: bash
+        run: ../scripts/ci/nasm.sh
+        timeout-minutes: 10
       # Restores the entry ci.yml's `desktop-windows` saves on main (the same `ci` profile build);
       # this job never saves one, so it adds nothing to the repository's 10 GB cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

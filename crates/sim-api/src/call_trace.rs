@@ -1,8 +1,10 @@
 //! An opt-in trace of API calls (#2738): with `SIMEE_CALL_TRACE` naming a file, every call
 //! appends one JSON line: the method, the device asked for, the call's time in ms and whether it
 //! succeeded, plus `wait_idle`'s own `waited_ms`, `frames` and `first_frame_ms` (when it waited for an
-//! input's first frame; null when none came). So a harness that drives simee can
-//! be measured from outside it (how much of each step is the idle wait, how many waits time out).
+//! input's first frame; null when none came), and `backend_used`, the path a two-backend method ran
+//! (`native` or `stock`, #3466). So a harness that drives simee can be measured from outside it
+//! (how much of each step is the idle wait, how many waits time out), and can check which simee
+//! method, on which path, a tool such as AutoMobile called for a step.
 //! No parameter, result or error text is written: only the names and numbers above.
 
 use std::io::Write;
@@ -32,6 +34,12 @@ pub(crate) fn line(method: &str, p: &Value, took: Duration, result: &Result<Valu
                 l[key] = v.clone();
             }
         }
+    }
+    // Only the two path names `backend::run` writes, so no result text can reach the trace.
+    if let Ok(r) = result
+        && let Some(used) = r.get("backend_used").and_then(Value::as_str).filter(|u| matches!(*u, "native" | "stock"))
+    {
+        l["backend_used"] = json!(used);
     }
     l
 }
@@ -75,6 +83,19 @@ mod tests {
         // Another method's result fields stay out (only `wait_idle`'s wait is copied).
         let l = line("tap", &json!({"device": "d"}), Duration::from_millis(3), &Ok(json!({"waited_ms": 1})));
         assert_eq!(l, json!({"method": "tap", "device": "d", "ms": 3.0, "ok": true}));
+    }
+
+    #[test]
+    fn a_two_backend_call_says_which_path_ran_and_nothing_else_of_its_result() {
+        let ok: Result<Value, String> =
+            Ok(json!({"backend_used": "stock", "fallback_reason": "native failed: no agent", "value": "secret"}));
+        let l = line("settings", &json!({"device": "emulator-5554", "backend": "auto"}), Duration::from_millis(40), &ok);
+        assert_eq!(l, json!({"method": "settings", "device": "emulator-5554", "ms": 40.0, "ok": true, "backend_used": "stock"}));
+        // Anything but a path name stays out, and so does a failed call's.
+        let odd: Result<Value, String> = Ok(json!({"backend_used": "typed text"}));
+        assert!(line("key", &json!({}), Duration::from_millis(1), &odd).get("backend_used").is_none());
+        let failed: Result<Value, String> = Err("native and stock both failed".into());
+        assert!(line("key", &json!({}), Duration::from_millis(1), &failed).get("backend_used").is_none());
     }
 
     #[test]

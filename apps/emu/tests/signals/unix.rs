@@ -105,7 +105,7 @@ fn child(dir: &Path) -> ExitCode {
                 println!("stopping");
                 stop.store(true, Ordering::SeqCst);
             };
-            let Some((sig, forced)) = on_signal::watch(&signals, Duration::from_secs(600), stopping) else { return };
+            let Some((sig, forced)) = on_signal::watch(&signals, Duration::from_secs(600), stopping, || false) else { return };
             eprintln!("emu: forced: {forced:?}");
             std::process::exit(on_signal::exit_code(sig));
         });

@@ -48,6 +48,11 @@ pub struct McpSafety {
 }
 
 impl McpSafety {
+    /// `--read-only`, asked for by the host config.
+    pub fn set_read_only(&mut self) {
+        self.read_only = true;
+    }
+
     /// The policy: the file's, with the flags over its default.
     fn policy(&self) -> Result<Policy> {
         let mut policy = match &self.policy {
@@ -94,8 +99,8 @@ impl McpSafety {
     pub fn install(&self) -> Result<()> {
         let safety = Safety::new(self.policy()?, self.audit()?);
         match safety.audit_path() {
-            Some(path) => eprintln!("simee mcp: audit log {}", path.display()),
-            None => eprintln!("simee mcp: no audit log (--no-audit-log)"),
+            Some(path) => sim_core::serve_log::info("simee::mcp", &format!("simee mcp: audit log {}", path.display())),
+            None => sim_core::serve_log::info("simee::mcp", "simee mcp: no audit log (--no-audit-log)"),
         }
         Safety::install(safety).map_err(anyhow::Error::msg)
     }
@@ -238,6 +243,7 @@ mod tests {
                 duration_ms: 5,
                 detail: None,
                 admission: None,
+                preauthorized: None,
             });
         }
         let read = |extra: &[&str], json: bool| {

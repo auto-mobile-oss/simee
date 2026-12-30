@@ -27,8 +27,10 @@ pub enum StreamCmd {
     /// the server and ends when its lease (renewed by `stream status` or `stream watch`) lapses.
     Start {
         device: String,
-        /// The WHIP endpoint to publish to (e.g. http://127.0.0.1:8889/device-1/whip).
-        #[arg(long)]
+        /// The WHIP endpoint to publish to: https, or http on this host (e.g.
+        /// http://127.0.0.1:8889/device-1/whip). Named as the
+        /// API's `whip_url` parameter; `--whip` is the short spelling.
+        #[arg(long = "whip-url", alias = "whip")]
         whip: String,
         /// A file holding the WHIP bearer token (the whole file, trimmed). Preferred: the token
         /// is neither in the process arguments nor printed.
@@ -38,6 +40,10 @@ pub enum StreamCmd {
         /// list, so prefer `--token-file` or the environment variable.
         #[arg(long, env = "SIMEE_STREAM_TOKEN", hide_env_values = true)]
         token: Option<String>,
+        /// Also publish to an http endpoint on another host, for a trusted network: anyone on the way
+        /// can read and change the session's setup. Never with a token.
+        #[arg(long)]
+        allow_plaintext: bool,
         /// Frames per second (default 30).
         #[arg(long)]
         fps: Option<u32>,
@@ -82,12 +88,15 @@ pub enum StreamCmd {
 pub fn run(command: StreamCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration) -> bool, out: &mut dyn Write) -> Result<()> {
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     match command {
-        StreamCmd::Start { device, whip, token_file, token, fps, max_size, bitrate, input, json } => {
+        StreamCmd::Start { device, whip, token_file, token, allow_plaintext, fps, max_size, bitrate, input, json } => {
             let token = match token_file {
                 Some(path) => Some(read_token(&path)?),
                 None => token.filter(|t| !t.is_empty()),
             };
-            let params = start_params(&device, &whip, token.as_deref(), fps, max_size, bitrate, input);
+            let mut params = start_params(&device, &whip, token.as_deref(), fps, max_size, bitrate, input);
+            if allow_plaintext {
+                params["allow_plaintext"] = json!(true);
+            }
             let r = api.call("stream_start", params)?;
             if json {
                 return print_json(out, &r);
@@ -348,7 +357,10 @@ mod tests {
         let StreamCmd::Start { device, whip, fps, max_size, bitrate, input, token_file, .. } = c else { panic!("not start") };
         assert_eq!((device.as_str(), whip.as_str()), ("booted", "http://127.0.0.1:8889/d/whip"));
         assert_eq!((fps, max_size, bitrate, input, token_file), (Some(15), Some(0), Some(1_000_000), true, None));
-        assert!(parse(&["start", "booted"]).is_err(), "--whip is required");
+        assert!(parse(&["start", "booted"]).is_err(), "--whip-url is required");
+        // #4204: the API's name works as the flag, and `--whip` keeps working.
+        let long = parse(&["start", "d", "--whip-url", "http://h/w"]).expect("--whip-url parses");
+        assert!(matches!(long, StreamCmd::Start { whip, .. } if whip == "http://h/w"));
         assert!(parse(&["start", "d", "--whip", "u", "--token", "a", "--token-file", "f"]).is_err(), "one token source");
         assert!(matches!(parse(&["watch", "s-1"]), Ok(StreamCmd::Watch { .. })));
         assert!(matches!(parse(&["list"]), Ok(StreamCmd::List { device: None, .. })));
@@ -361,6 +373,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let file = dir.join("token");
         std::fs::write(&file, "  s3cret-token\n").expect("write");
+        let mut api = Fake::default();
+        let lan = parse(&["start", "d", "--whip", "http://h/w", "--allow-plaintext"]).expect("parses");
+        run_with(lan, &mut api, &mut vec![]).0.expect("start");
+        assert_eq!(api.calls[0].1, json!({"device": "d", "whip_url": "http://h/w", "allow_plaintext": true}));
         let c =
             parse(&["start", "d", "--whip", "http://h/w", "--token-file", file.to_str().expect("utf8"), "--fps", "10"]).expect("parses");
         let mut api = Fake::default();

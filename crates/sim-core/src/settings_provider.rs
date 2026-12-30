@@ -312,6 +312,25 @@ impl std::fmt::Display for AgentError {
     }
 }
 
+impl AgentError {
+    /// Whether the agent's cached binders are dead (#4183): the system server restarted under it (a
+    /// `locale` change does that), so a call answers `DeadObjectException` (or the `DeadSystemException` a framework call makes of it) before any service ran
+    /// it, and a fresh agent can send the request again. A failure the agent says came after the
+    /// command ran (`(after the command ran)`) is never stale: the change was made, and sending it
+    /// again, or running stock, would make it twice.
+    pub fn is_stale(&self) -> bool {
+        matches!(self, AgentError::Refused(m) if is_stale_text(m))
+    }
+}
+
+/// [`AgentError::is_stale`] for an error's text.
+pub fn is_stale_text(text: &str) -> bool {
+    (text.contains("DeadObjectException") || text.contains("DeadSystemException")) && !text.contains(RAN)
+}
+
+/// What the agent's error says when the command had already run.
+const RAN: &str = "(after the command ran)";
+
 /// The agent's reply, checked: its fields on `"ok": true`, else why not.
 pub fn agent_reply(text: &str) -> Result<serde_json::Value, AgentError> {
     let line = text.trim_end_matches(['\n', '\r']);
@@ -327,6 +346,34 @@ pub fn agent_reply(text: &str) -> Result<serde_json::Value, AgentError> {
             })
         }
         None => Err(AgentError::Malformed(format!("no `ok`: {}", clip(line)))),
+    }
+}
+
+/// Whether an agent request may be sent again after its connection dropped with no whole reply
+/// (#4276): the agent may have run it, so only a request whose second run leaves the device as
+/// one run would is repeated. Those are the reads (a provider `get` or `list`, `ping`, `clock`,
+/// `users`, a service dump, `appops get`, `ime list`, `ime current` and `ime editor`), a provider `put` or
+/// `delete` (the row ends with the value either way), and the service commands that set a state
+/// rather than add to one: `appops set`, `cmd notification allow_dnd`, `disallow_dnd`,
+/// `allow_listener` and `disallow_listener`, `cmd package grant` and `revoke`, and its queries. Anything else
+/// (an intent, a notification post, a content insert or call, a log read that clears, `quit`) is
+/// never repeated.
+pub fn agent_repeatable(request: &serde_json::Value) -> bool {
+    let field = |k: &str| request.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
+    let verb = request.get("args").and_then(|a| a.get(0)).and_then(serde_json::Value::as_str).unwrap_or("");
+    match field("op") {
+        "get" | "list" | "ping" | "clock" | "users" | "put" | "delete" | "capture" => true,
+        "ime" => matches!(field("action"), "list" | "current" | "editor"),
+        "svc" => match (field("call"), field("service")) {
+            ("dump", _) => true,
+            ("shell", "appops") => matches!(verb, "get" | "set"),
+            ("shell", "notification") => matches!(verb, "allow_dnd" | "disallow_dnd" | "allow_listener" | "disallow_listener"),
+            ("shell", "package") => {
+                matches!(verb, "grant" | "revoke" | "query-activities" | "resolve-activity" | "query-services" | "query-receivers")
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -517,6 +564,24 @@ mod tests {
         assert_eq!(refused.to_string(), "the settings agent: SecurityException: no");
         assert!(matches!(agent_reply(""), Err(AgentError::Malformed(_))));
         assert!(matches!(agent_reply("{}"), Err(AgentError::Malformed(_))));
+        for dead in [
+            "DeadObjectException",
+            "put: android.os.DeadObjectException: null",
+            "current: android.os.DeadSystemException: The system died; earlier logs will point to the root cause",
+            "ime: android.os.DeadObjectException",
+        ] {
+            assert!(AgentError::Refused(dead.into()).is_stale(), "{dead}");
+        }
+        // A call that raised isn't a dead binder, and a change that ran is never sent again.
+        for not in [
+            "ime: java.lang.reflect.InvocationTargetException",
+            "binder: dead object",
+            "set (after the command ran): android.os.DeadObjectException",
+        ] {
+            assert!(!AgentError::Refused(not.into()).is_stale(), "{not}");
+        }
+        assert!(!refused.is_stale(), "a refusal isn't a dead binder");
+        assert!(!AgentError::Version("DeadObjectException".into()).is_stale());
     }
 
     #[test]
@@ -530,5 +595,50 @@ mod tests {
         assert_eq!(rows["e"].as_deref(), Some(""));
         assert!(agent_rows(&json!({"ok": true, "rows": ["noequals"]})).is_err());
         assert!(agent_rows(&json!({"ok": true})).is_err());
+    }
+
+    /// Only reads and requests that set a state are repeated after a dropped connection (#4276);
+    /// a post, an intent or a content insert would run twice.
+    #[test]
+    fn only_requests_safe_to_run_twice_are_repeatable() {
+        use crate::app_ops::Command;
+        let line = |op: &str| -> serde_json::Value {
+            serde_json::from_str(&agent_request(op, Namespace::Global, None, Some("k"), Some("v"), "x")).expect("json")
+        };
+        for op in ["get", "list", "put", "delete"] {
+            assert!(agent_repeatable(&line(op)), "{op}");
+        }
+        let repeatable = [
+            Command::OpsGet { package: "p".into(), op: None },
+            Command::OpsSet { package: "p".into(), op: "o".into(), mode: "allow".into() },
+            Command::Setting { key: "k".into() },
+            Command::Listener { component: "p/.S".into(), allow: true },
+            Command::Listener { component: "p/.S".into(), allow: false },
+            Command::Dnd { package: "p".into(), allow: true },
+            Command::Dnd { package: "p".into(), allow: false },
+            Command::Permission { package: "p".into(), grant: true },
+            Command::Permission { package: "p".into(), grant: false },
+            Command::DumpPackage { package: "p".into() },
+            Command::DumpNotification,
+            Command::Sdk,
+        ];
+        for c in &repeatable {
+            assert!(agent_repeatable(&c.agent_request()), "{c:?}");
+        }
+        let post = Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None };
+        assert!(!agent_repeatable(&post.agent_request()), "a second post is a second notification");
+        for once in [
+            serde_json::json!({"op": "intent", "action": "start"}),
+            serde_json::json!({"op": "content", "action": "insert"}),
+            serde_json::json!({"op": "logs", "clear": true}),
+            serde_json::json!({"op": "quit"}),
+            serde_json::json!({"op": "ime", "action": "set", "id": "a/.B"}),
+            serde_json::json!({"op": "svc", "call": "shell", "service": "notification", "args": ["set_dnd", "on"]}),
+            serde_json::json!({"op": "svc", "call": "shell", "service": "appops", "args": ["reset"]}),
+            serde_json::json!({}),
+        ] {
+            assert!(!agent_repeatable(&once), "{once}");
+        }
+        assert!(agent_repeatable(&serde_json::json!({"op": "ime", "action": "list", "user": -2})));
     }
 }

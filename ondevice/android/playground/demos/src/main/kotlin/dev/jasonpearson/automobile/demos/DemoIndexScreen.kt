@@ -54,6 +54,8 @@ data class DemoIndexNavigation(
   val onNavigateToCollapsingComposer: () -> Unit = {},
   val onNavigateToSharedRowIdList: () -> Unit = {},
   val onNavigateToControlShapes: () -> Unit = {},
+  val onNavigateToAccessibilityFields: () -> Unit = {},
+  val onNavigateToGlassEffects: () -> Unit = {},
   val onNavigateToEmbeddedPrototype: () -> Unit = {},
   val onNavigateBack: () -> Unit = {},
 )
@@ -87,6 +89,8 @@ fun DemoIndexScreen(navigation: DemoIndexNavigation) {
           navigation.onNavigateToCollapsingComposer,
           navigation.onNavigateToSharedRowIdList,
           navigation.onNavigateToControlShapes,
+          navigation.onNavigateToAccessibilityFields,
+          navigation.onNavigateToGlassEffects,
         )
 
     Scaffold(
@@ -277,6 +281,8 @@ private fun toolingDemos(
   onNavigateToCollapsingComposer: () -> Unit,
   onNavigateToSharedRowIdList: () -> Unit,
   onNavigateToControlShapes: () -> Unit,
+  onNavigateToAccessibilityFields: () -> Unit,
+  onNavigateToGlassEffects: () -> Unit,
 ): List<DemoEntry> =
   listOf(
     DemoEntry(
@@ -314,5 +320,19 @@ private fun toolingDemos(
       description = "Flat Text/Switch siblings, switches sharing one id and a readout-less slider.",
       buttonLabel = "Open Control Shapes",
       onClick = onNavigateToControlShapes,
+    ),
+    DemoEntry(
+      id = "demo_accessibility_fields",
+      title = "Accessibility Fields",
+      description = "Compose test tags kept out of resource ids, and a container with a title.",
+      buttonLabel = "Open Accessibility Fields",
+      onClick = onNavigateToAccessibilityFields,
+    ),
+    DemoEntry(
+      id = "demo_glass_effects",
+      title = "Glass Effects",
+      description = "Haze's frosted glass, Compose's blur and an AGSL shader, standing still.",
+      buttonLabel = "Open Glass Effects",
+      onClick = onNavigateToGlassEffects,
     ),
   )

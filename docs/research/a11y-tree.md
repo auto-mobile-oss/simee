@@ -5,7 +5,7 @@ Decision (2026-12-04): no agent in the device or the app on either platform.
 | Platform | Source | Cost per call | Notes |
 | --- | --- | --- | --- |
 | iOS 27.2 simulator | `AXPTranslator` (AccessibilityPlatformTranslation) driven through `-[SimDevice sendAccessibilityRequestAsync:completionQueue:completionHandler:]` by a bridge-token delegate | first call in a process 3.3 s (framework and service load), then 8-10 ms for a 9-node tree | `sim-coresim`'s `ax.rs`; frames are points, scaled to screen pixels |
-| Android API 36 `google_apis` AVD (4 vCPU) | `uiautomator dump --compressed` over `adb exec-out` | 1.93-2.06 s, five calls, 12-node tree, an animation running (none failed) | the time is the JVM start, not the tree size |
+| Android API 36 `google_apis` AVD (4 vCPU) | `uiautomator dump --compressed` over `adb exec-out` | 1.93-2.06 s, five calls, 12-node tree, an animation running (none failed) | the time isn't the tree's size: `uiautomator` printing only its usage took 0.93 s of a 1.94 s dump (medians of 6, 2026-12-29, same image, 4 vCPU, Mac in use), so about half is its start and half is the wait for a still screen and the read |
 
 Numbers are smoke numbers from one host (the research comment on #671, simee 4279b39a, 2026-12-04),
 not a benchmark-protocol run; they are not in `docs/benchmarks.md`.
@@ -18,10 +18,41 @@ lacks the heading flag, state description, pane title and accessibility focus. I
 simee installs and talks to over adb is the real fix for speed and for those fields. Until then the
 fields are null and `docs/api.md` says so.
 
+Decision (2026-12-29, the owner, #5160): `a11y_tree`, `a11y_element` and `a11y_audit` on Android read
+through observe's UiAutomation server by default (`native/SimeeUi.java`, #2104), started for the call and
+stopped after it when none runs: a program in `/data/local/tmp`, no APK and no accessibility service. The
+dump stays as `backend: stock`, and `auto` falls back to it when the server can't be started or read. The
+two trees differ in their windows, node ids and audit findings, so baselines recorded from a dump may need
+recording again.
+
 ## TalkBack
 
 A running TalkBack stays enabled across a dump, but its focus ring resets to the first element. This
 matters for screen-reader navigation (#673).
+
+### VoiceOver's focus (#673)
+
+Found in the iOS 26.5 simulator's frameworks by disassembly: `-[AXElement assistiveTechFocused]` reads
+accessibility attribute **2018** of an element, which UIKit answers from `accessibilityElementIsFocused`, and VoiceOver sets the
+same attribute when it moves. So the in-device helper asks each element of its last read for 2018 until one says yes
+(`{"op":"reader_focus"}`), then that one for its hint (attribute **2002**, `accessibilityHint`). It asks
+for at most 5 s, and a process that answers `kAXErrorCannotComplete` is asked nothing more. An element that answers with an AX
+error, or wasn't asked, counts as not answered; when no element says yes and one of the app in front didn't answer,
+`screen_reader_nav` says the focus can't be read. Seen on iPhone 17 simulators (iOS 26.5 and 27.2, 2026-12-29): the element that
+says yes is the one VoiceOver's box is on in a screenshot.
+
+### Whether VoiceOver takes a simulator's touches (#673)
+
+VoiceOver takes touches with an HID event filter, which `-[AXEventTapManager _installHIDFilter:skipDeviceMatching:filterEvents:]`
+(AccessibilityUtilities, iOS 26.5) installs for services matched by usage. Of the digitizers a simulator's touch screen is page 13,
+usage 4, and that pair is in the list only when `-[AXSettings automationTrueTouch]` is on. Without it VoiceOver on iOS 26.5 is on and
+draws its box, but every touch goes to the app: a swipe scrolls or types, and `next` never moves. With `AutomationTrueTouch` true in
+`com.apple.Accessibility` before VoiceOver starts, its swipes, four-finger tap and double tap work on 26.5. On 27.2 they work either
+way. `accessibility {voiceover: true}` writes it.
+
+VoiceOver's double tap asks the element to activate, and when the app says no (`accessibilityActivate` false, a plain UIKit button
+or switch) it presses at a point. For touches from a simulator that point is where the finger was, not the element's: a double tap in
+the middle of the screen pressed nothing, one on the element pressed it, on both runtimes.
 
 ## What was not verified in this change
 

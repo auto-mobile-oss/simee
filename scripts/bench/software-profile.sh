@@ -2,7 +2,7 @@
 # Android software mode (Linux without KVM): a smaller screen and a 30 Hz display, alone and
 # together, on one AVD.
 #
-#   scripts/bench/software-profile.sh --qemu QEMU (or EMU_QEMU) [--image DIR]
+#   scripts/bench/software-profile.sh [--emu BIN] [--image DIR]
 #                                     [--arms "default lcd540 vsync30 lite shipped"]
 #                                     [--memory MB] [--settle S] [--window S] [--port N]
 #                                     [--rounds N] [--quick] [--out DIR]
@@ -28,14 +28,19 @@
 # proportional set size (shared guest RAM counted once) and its peak resident size sampled during
 # the boot.
 #
-# Needs an x86_64 Linux host with no /dev/kvm, QEMU 11 or newer (--qemu), the renderer
+# The guest runs on simee's own x86-64 CPU, as `emu -avd` runs it here. --emu BIN measures another build:
+# v0.6.0's, the last one with QEMU, runs it in QEMU's TCG with EMU_X86_BOARD=qemu and EMU_QEMU.
+#
+# Needs an x86_64 Linux host with no /dev/kvm, the renderer
 # (`emu -provision-renderer`) and the API 36 default x86_64 image (--image, default
 # system-images/android-36/default/x86_64 under $ANDROID_HOME). --quick: one round of the default
 # and lite arms with --settle 20 --window 20, a smoke test and not a number to publish.
-# Reproduces docs/android.md's software-lite table.
+# Reproduces docs/android.md's software-lite table, which was measured in QEMU.
 set -uo pipefail
+# Provisioning downloads Android SDK packages under the Android SDK License (https://developer.android.com/studio/terms);
+# this unattended script accepts it (#3029).
+export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 . "$(dirname "$0")/lib.sh"
-qemu=${EMU_QEMU:-}
 image=system-images/android-36/default/x86_64
 arms="default lcd540 vsync30 lite"
 memory=1536
@@ -44,8 +49,8 @@ window=""
 port=5740
 while [ $# -gt 0 ]; do
   case $1 in
-    --qemu)
-      qemu=$2
+    --emu)
+      BENCH_EMU=$2
       shift 2
       ;;
     --image)
@@ -87,7 +92,6 @@ settle=${settle:-240}
 window=${window:-60}
 if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then bench_skip "software mode is measured on x86_64 Linux"; fi
 if [ -e /dev/kvm ]; then bench_skip "this host has /dev/kvm; software mode is for hosts without it"; fi
-if [ -z "$qemu" ] || [ ! -x "$qemu" ]; then bench_skip "needs --qemu or EMU_QEMU: qemu-system-x86_64, 11 or newer"; fi
 android_env
 image_dir "$image"
 android_port "$port"
@@ -125,27 +129,36 @@ pss_mb() {
     [ -r "/proc/$p/smaps_rollup" ] && awk '/^Pss:/ { s += $2 } END { print s + 0 }' "/proc/$p/smaps_rollup"
   done | awk '{ s += $1 } END { printf "%d\n", s / 1024 }'
 }
-# swipe_run LABEL: one scripts/android-jank.sh run, sampled.
+# swipe_run LABEL: one scripts/android-jank.sh run, sampled. A run that failed records `failed` for
+# every field (its reason is in jank.log), not a 0 from the sums below.
 swipe_run() {
   local label=$1 t0 out secs frames cpu
   t0=$(now)
-  out=$("$BENCH_REPO/scripts/android-jank.sh" "emulator-$port" "$BOOT_PID" 2>/dev/null)
+  out=$(BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} bench_jank "$BENCH_WORK/jank.log" "emulator-$port" "$BOOT_PID") || bench_log "$a: android-jank.sh failed: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
   secs=$(since "$t0" 1)
-  field() { printf '%s\n' "$out" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
-  frames=$(field frames)
-  cpu=$(field host_cpu_pct)
-  bench_sample "$a" "$label: frames rendered in 20 swipes" "${frames:-0}"
-  bench_sample "$a" "$label: frames per second of the run" "$(awk -v f="${frames:-0}" -v s="$secs" 'BEGIN { printf "%.2f", f / s }')"
-  bench_sample "$a" "$label: janky frames, %" "$(field janky_pct)"
-  bench_sample "$a" "$label: frame time p50, ms" "$(field p50)"
-  bench_sample "$a" "$label: frame time p90, ms" "$(field p90)"
-  bench_sample "$a" "$label: host cores while swiping" "$(awk -v c="${cpu:-0}" 'BEGIN { printf "%.2f", c / 100 }')"
+  frames=$(jank_field frames "$out")
+  cpu=$(jank_field host_cpu_pct "$out")
+  bench_sample "$a" "$label: frames rendered in 20 swipes" "$frames"
+  if [ "$frames" = failed ]; then
+    bench_sample "$a" "$label: frames per second of the run" failed
+  else
+    bench_sample "$a" "$label: frames per second of the run" "$(awk -v f="$frames" -v s="$secs" 'BEGIN { printf "%.2f", f / s }')"
+  fi
+  bench_sample "$a" "$label: janky frames, %" "$(jank_field janky_pct "$out")"
+  bench_sample "$a" "$label: frame time p50, ms" "$(jank_field p50 "$out")"
+  bench_sample "$a" "$label: frame time p90, ms" "$(jank_field p90 "$out")"
+  if [ "$cpu" = failed ] || [ -z "$cpu" ]; then
+    bench_sample "$a" "$label: host cores while swiping" failed
+  else
+    bench_sample "$a" "$label: host cores while swiping" "$(awk -v c="$cpu" 'BEGIN { printf "%.2f", c / 100 }')"
+  fi
 }
 
 # warm_up AVD LOG: the AVD's first boot after it was made, then a minute settling; not counted.
 warm_up() {
-  android_boot "$qemu_env" "$1" "$port" "$2" || bench_die "$1's first boot failed; see $2"
-  bench_log "$1: first boot ${BOOT_S}s (not counted)"
+  android_boot emu "$1" "$port" "$2" || bench_die "$1's first boot failed; see $2"
+  cpu=$(guest_cpu "$2")
+  bench_log "$1: first boot ${BOOT_S}s (not counted); $cpu"
   sleep 60
   android_stop "$BOOT_PID" "$port"
 }
@@ -162,7 +175,6 @@ arm_csv=${arm_list[0]}
 for a in "${arm_list[@]:1}"; do arm_csv+=",$a"; done
 avd="bench-profile-$$"
 avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory "$memory" -lcd 720x1280@320
-qemu_env="emu:EMU_QEMU=$qemu"
 BENCH_ROUND=0
 apply_arm default
 warm_up "$avd" "$BENCH_WORK/first-boot.log"
@@ -171,12 +183,12 @@ for a in "${arm_list[@]}"; do
   if [ "$a" = shipped ]; then
     # As a user runs it: -create-avd builds (or clones) the golden user data of this screen size.
     shipped_avd="bench-profile-shipped-$$"
-    env ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
-      EMU_QEMU="$qemu" "$BENCH_EMU" -create-avd "$shipped_avd" -sysdir "$IMAGE_DIR" -cores 4 -memory "$memory" \
-      -profile software-lite >"$BENCH_WORK/create-shipped.log" 2>&1 || {
+    if ! env ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
+      "$BENCH_EMU" -create-avd "$shipped_avd" -sysdir "$IMAGE_DIR" -cores 4 -memory "$memory" \
+      -profile software-lite >"$BENCH_WORK/create-shipped.log" 2>&1; then
       cat "$BENCH_WORK/create-shipped.log" >&2
       bench_die "emu -create-avd -profile software-lite failed"
-    }
+    fi
     bench_on_exit avd_delete "$shipped_avd"
     bench_log "created $shipped_avd: $(grep '^golden:' "$BENCH_WORK/create-shipped.log" | tail -1)"
     warm_up "$shipped_avd" "$BENCH_WORK/first-boot-shipped.log"
@@ -193,7 +205,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     boot_avd=$avd
     if [ "$a" = shipped ]; then boot_avd=$shipped_avd; else apply_arm "$a"; fi
     t0=$(now)
-    if ! android_boot "$qemu_env" "$boot_avd" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-$a.log"; then
+    if ! android_boot emu "$boot_avd" "$port" "$BENCH_WORK/boot-$BENCH_ROUND-$a.log"; then
       bench_sample "$a" "warm boot: launch until sys.boot_completed, s" never
       android_stop "$BOOT_PID" "$port"
       continue
@@ -217,4 +229,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     android_stop "$BOOT_PID" "$port"
   done
 done
-bench_finish "$arm_csv" "Image: $IMAGE_DIR, AVD 4 vCPUs, $memory MB; warm boots (one uncounted first boot) with -no-window -no-audio -no-boot-anim -no-snapshot-save; QEMU $("$qemu" --version | head -1)."
+bench_finish "$arm_csv" "Image: $IMAGE_DIR, AVD 4 vCPUs, $memory MB; warm boots (one uncounted first boot) with -no-window -no-audio -no-boot-anim -no-snapshot-save; $cpu."

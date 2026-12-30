@@ -14,25 +14,31 @@ junit.xml
 !ondevice/ios/**/*.png
 !ondevice/samples/**/*.png
 !ondevice/test/fixtures/**/*.png
+!ondevice/goldens/**/*.png
 /desktop/target
 /tear/target
 /scratch
 /bench
 __pycache__/
-# The on-device projects' build output (scripts/ondevice-build.sh, ondevice/): Gradle, and xcodegen's
+# The on-device projects' build output (scripts/ondevice-build.sh, ondevice/): xcodegen's
 # generated project and Xcode's derived data.
 /ondevice/out
-/ondevice/android/.gradle
-/ondevice/android/.kotlin
-/ondevice/android/local.properties
-/ondevice/android/build
-/ondevice/android/**/build
-/ondevice/android/*/.gradle
 /ondevice/ios/*.xcodeproj
 /ondevice/ios/*/*.xcodeproj
 /ondevice/ios/*/.build
 /ondevice/ios/*/.swiftpm
+/ondevice/ios/prototype-agent/Sources/AutoMobilePrototypeAgentCore/PrototypeContractData.swift
 /ondevice/ios/DerivedData
 /ondevice/ios/build
 *.xcuserstate
 xcuserdata/
+
+# Bazel (docs/bazel.md): its output links, and grotz's address and key.
+/bazel-*
+/user.bazelrc
+/MODULE.bazel.lock
+
+# What building the Python client leaves behind.
+/clients/python/src/simee.egg-info/
+/clients/python/build/
+/clients/python/dist/

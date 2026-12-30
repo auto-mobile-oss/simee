@@ -15,14 +15,19 @@
 //! its own. The directory gets all of its entries again, sorted as EROFS's lookup requires, in new
 //! blocks, and its inode (left where it is) points at them (`FLAT_PLAIN`).
 //!
+//! A file is replaced the same way ([`Editor::replace_file`]), as a compressed one can't be changed where it is: the new inode
+//! takes the old one's header and label, and the directory's entry points at it.
+//!
 //! What is supported is what Android's images are: 4–64 KiB blocks, compact and extended inodes,
 //! shared and inline extended attributes, uncompressed (`FLAT_PLAIN`, `FLAT_INLINE`)
-//! directories. LZ4-compressed files are read (`zdata`, #2719); chunked files can be listed but not read. Features that change
+//! directories. LZ4-compressed files are read (`zdata`, #2719) and take small edits where they are (#5968); chunked files can be
+//! listed but not read. Features that change
 //! how inodes or block addresses are laid out (48-bit addresses, or any this doesn't know) are
 //! refused.
 
 use crate::edit::crc32c;
 use crate::hostfs::FileExt;
+use emu_erofsmath as math;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Error, ErrorKind};
@@ -124,6 +129,8 @@ pub struct Editor<'a> {
     /// The next block a new file or directory takes, and the end of the free range.
     next: u64,
     end: u64,
+    /// Where the free range began.
+    first_new: u64,
     staged: BTreeMap<u64, Vec<u8>>,
     /// The superblock's incompatible features (`LZ4_0PADDING` changes how compressed files read).
     incompat: u32,
@@ -140,7 +147,7 @@ impl<'a> Editor<'a> {
             return Err(bad(format!("no EROFS superblock (magic {MAGIC:#x})")));
         }
         let bits = sb[12];
-        if !(12..=16).contains(&bits) {
+        if math::block_size(bits).is_none() {
             return Err(unsupported(format!("EROFS block size 2^{bits}: 4–64 KiB are edited")));
         }
         let incompat = u32_at(&sb, 80);
@@ -155,17 +162,42 @@ impl<'a> Editor<'a> {
         if incompat & !INCOMPAT_KNOWN != 0 {
             return Err(unsupported(format!("EROFS incompatible features {:#x}", incompat & !INCOMPAT_KNOWN)));
         }
-        let block = 1u64 << bits;
-        let blocks = u64::from(u32_at(&sb, 36));
-        let meta = u64::from(u32_at(&sb, 40)) * block;
+        let blocks = u32_at(&sb, 36);
         let root = u64::from(u16_at(&sb, 14));
-        let xattr_area = u64::from(u32_at(&sb, 44)) * block;
-        if blocks * block > len || meta >= len {
-            return Err(bad(format!("EROFS of {blocks} blocks is bigger than its partition ({len} bytes)")));
+        let lay = math::layout(bits, blocks, u32_at(&sb, 40), u32_at(&sb, 44), len, free.start, free.end)
+            .ok_or_else(|| bad(format!("EROFS of {blocks} blocks is bigger than its partition ({len} bytes)")))?;
+        Ok(Editor {
+            file,
+            base,
+            len,
+            block: lay.block,
+            meta: lay.meta,
+            root,
+            xattr_area: lay.xattr_area,
+            next: lay.next,
+            end: lay.end,
+            first_new: lay.next,
+            staged: BTreeMap::new(),
+            incompat,
+        })
+    }
+
+    /// Has the filesystem hold `writes` (byte offset in it, bytes), an earlier edit's: reads see them, and new blocks come after
+    /// theirs. Every new block of an earlier edit has to be among them whole ([`Editor::is_new`]).
+    pub fn lay(&mut self, writes: impl IntoIterator<Item = (u64, Vec<u8>)>) -> io::Result<()> {
+        for (off, data) in writes {
+            self.write_at(off, &data)?;
+            let after = (off + data.len() as u64).div_ceil(self.block);
+            if (self.first_new..self.end).contains(&(after.saturating_sub(1))) {
+                self.next = self.next.max(after);
+            }
         }
-        let next = free.start.max(blocks * block).div_ceil(block);
-        let end = free.end.min(len) / block;
-        Ok(Editor { file, base, len, block, meta, root, xattr_area, next, end, staged: BTreeMap::new(), incompat })
+        Ok(())
+    }
+
+    /// Whether the block at byte `off` is one the filesystem as it came doesn't use.
+    pub fn is_new(&self, off: u64) -> bool {
+        (self.first_new..self.end).contains(&(off / self.block))
     }
 
     /// The writes that make the image hold the edits: (byte offset in the filesystem, whole
@@ -203,6 +235,44 @@ impl<'a> Editor<'a> {
         self.data(&ino)
     }
 
+    /// Where `len` bytes of the regular file `path` from byte `at` lie in the filesystem, as
+    /// [`crate::read::Reader::byte_runs`] says it: (offset from the filesystem's start, length)
+    /// runs in file order. A compressed file's bytes have no place of their own, which is an error,
+    /// and so is a place in the superblock's block, whose checksum a write there would break. Says
+    /// where the image has them: a file added here isn't in it yet.
+    pub fn byte_runs(&self, path: &str, at: u64, len: u64) -> io::Result<Vec<(u64, u64)>> {
+        let ino = self.lookup(path)?;
+        if ino.mode & S_IFMT != S_IFREG {
+            return Err(bad(format!("{path} is not a regular file")));
+        }
+        let end =
+            at.checked_add(len).filter(|&e| e <= ino.size).ok_or_else(|| bad(format!("{path}: bytes {at}+{len} are past its end")))?;
+        // The bytes in whole blocks, and where the rest is.
+        let (full, tail_at) = match ino.layout() {
+            LAYOUT_FLAT_PLAIN => (ino.size, 0),
+            LAYOUT_FLAT_INLINE => {
+                let tail = math::inline_tail(ino.at, ino.head as u64, ino.xattrs as u64, ino.size, self.block)
+                    .ok_or_else(|| bad("an inline tail crosses a block"))?;
+                (tail.full, tail.tail_at)
+            }
+            other => return Err(unsupported(format!("{path} is compressed or in chunks (EROFS data layout {other})"))),
+        };
+        let mut out = Vec::new();
+        if at < full {
+            out.push((self.data_start(&ino)? + at, end.min(full) - at));
+        }
+        if end > full {
+            out.push((tail_at + (at.max(full) - full), end - at.max(full)));
+        }
+        out.retain(|r| r.1 > 0);
+        for &(off, n) in &out {
+            if off < self.block || math::read_range(off, n, self.len).is_none() {
+                return Err(bad(format!("{path}: bytes {off}+{n} are the superblock's or past the partition")));
+            }
+        }
+        Ok(out)
+    }
+
     /// Adds the regular file `dir/name` holding `data`.
     pub fn add_file(&mut self, dir: &str, name: &str, data: &[u8]) -> io::Result<()> {
         if name.is_empty() || name.len() > 255 || name.contains('/') || name == "." || name == ".." {
@@ -219,9 +289,58 @@ impl<'a> Editor<'a> {
         if entries.iter().any(|(n, _, _)| n == name.as_bytes()) {
             return Err(Error::new(ErrorKind::AlreadyExists, format!("{dir}/{name} exists")));
         }
+        let nid = self.new_file(dir, &parent, &entries, data)?;
+        entries.push((name.as_bytes().to_vec(), nid, FT_REG));
+        self.rewrite_dir(&parent, entries)
+    }
+
+    /// Has the regular file `path` (absolute) hold `data`, of any length: a new inode with the old one's owner, mode and SELinux
+    /// label, which every other name of a hard-linked file doesn't see.
+    pub fn replace_file(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        let old = self.lookup(path)?;
+        if old.mode & S_IFMT != S_IFREG {
+            return Err(bad(format!("{path} is not a regular file")));
+        }
+        if data.len() as u64 > MAX_FILE {
+            return Err(Error::new(ErrorKind::InvalidInput, format!("{path}: {} bytes is too big", data.len())));
+        }
+        let (dir, name) = path.trim_end_matches('/').rsplit_once('/').ok_or_else(|| bad(format!("{path} is not absolute")))?;
+        let parent = self.lookup(if dir.is_empty() { "/" } else { dir })?;
+        let mut entries = self.entries(&parent)?;
+        let i = entries
+            .iter()
+            .position(|(n, _, _)| n == name.as_bytes())
+            .ok_or_else(|| Error::new(ErrorKind::NotFound, format!("{path}: no {name}")))?;
+        entries[i].1 = self.new_inode(path, &old, true, data)?;
+        self.rewrite_dir(&parent, entries)
+    }
+
+    /// Puts `edits` (byte in the file, bytes) into the compressed regular file `path` (absolute) where it is, taking no new block:
+    /// the clusters they are in are compressed again, smaller than `mkfs.erofs` does it (#5968). False, and nothing changed, when
+    /// one doesn't fit, or the file isn't compressed that way. Every other name of a hard-linked file sees the change.
+    pub fn edit_in_place(&mut self, path: &str, edits: &[(u64, Vec<u8>)]) -> io::Result<bool> {
+        let ino = self.lookup(path)?;
+        if ino.mode & S_IFMT != S_IFREG || ino.size > MAX_FILE {
+            return Err(bad(format!("{path} is not a regular file of a size this reads")));
+        }
+        if edits.iter().any(|(at, bytes)| at.checked_add(bytes.len() as u64).is_none_or(|end| end > ino.size)) {
+            return Err(bad(format!("{path}: an edit past its end")));
+        }
+        if !matches!(ino.layout(), zdata::LAYOUT_COMPRESSED_FULL | zdata::LAYOUT_COMPRESSED_COMPACT) {
+            return Ok(false);
+        }
+        let Some(clusters) = zdata::edited(self, &ino, edits)? else { return Ok(false) };
+        for (at, bytes) in clusters {
+            self.write_at(at, &bytes)?;
+        }
+        Ok(true)
+    }
+
+    /// A new regular file holding `data` for the directory `parent`, named `dir` in errors: its inode number.
+    fn new_file(&mut self, dir: &str, parent: &Inode, entries: &[Entry], data: &[u8]) -> io::Result<u64> {
         // The owner, mode and label of a regular file beside it, or the directory's own.
         let mut like = None;
-        for (_, nid, ft) in &entries {
+        for (_, nid, ft) in entries {
             if *ft == FT_REG {
                 let i = self.inode(*nid)?;
                 if i.mode & S_IFMT == S_IFREG {
@@ -231,22 +350,31 @@ impl<'a> Editor<'a> {
             }
         }
         let regular = like.is_some();
-        let like = like.unwrap_or(parent.clone());
+        self.new_inode(dir, &like.unwrap_or(parent.clone()), regular, data)
+    }
+
+    /// A new inode of a regular file holding `data`, with `like`'s owner and label, and its mode when that is a `regular` file's:
+    /// its number. `of` names it in errors.
+    fn new_inode(&mut self, of: &str, like: &Inode, regular: bool, data: &[u8]) -> io::Result<u64> {
         if like.format & !FORMAT_KNOWN != 0 {
-            return Err(unsupported(format!("inode format {:#x} in {dir}", like.format)));
+            return Err(unsupported(format!("inode format {:#x} in {of}", like.format)));
         }
         let mut head = self.read_at(like.at, like.head)?;
-        let label = self.selinux_only(&like)?;
+        let label = self.selinux_only(like)?;
         head[2..4].copy_from_slice(&(if label.is_empty() { 0 } else { 1 + (label.len() - 12) / 4 } as u16).to_le_bytes());
         head.extend(label);
         if !regular {
             head[4..6].copy_from_slice(&(S_IFREG | 0o644).to_le_bytes());
         }
         let extended = like.format & 1 != 0;
-        let inline = head.len() + data.len() <= self.block as usize;
-        let data_blocks = if inline { 0 } else { (data.len() as u64).div_ceil(self.block) };
+        // The header and the label of a sibling with many of them can outgrow the block.
+        let placing = math::new_inode(head.len() as u64, data.len() as u64, self.block)
+            .ok_or_else(|| bad(format!("the inode header and xattrs of {of} don't fit a block")))?;
+        let (inline, data_blocks) = (placing.inline, placing.data_blocks);
+        // The inode number first, so a refusal stages nothing.
+        let nid =
+            math::new_nid(self.next, self.block, self.meta).ok_or_else(|| bad("the metadata area starts after the new inode's block"))?;
         let at = self.alloc(1 + data_blocks)?;
-        let nid = (at * self.block - self.meta) / 32;
         let layout = if inline { LAYOUT_FLAT_INLINE } else { LAYOUT_FLAT_PLAIN };
         head[0..2].copy_from_slice(&((like.format & 1) | (layout << 1)).to_le_bytes());
         if extended {
@@ -268,12 +396,12 @@ impl<'a> Editor<'a> {
             for (i, chunk) in data.chunks(self.block as usize).enumerate() {
                 let mut b = vec![0u8; self.block as usize];
                 b[..chunk.len()].copy_from_slice(chunk);
-                self.staged.insert(at + 1 + i as u64, b);
+                let n = math::data_block(at, i as u64, data_blocks).ok_or_else(|| bad("a data block past the new file's blocks"))?;
+                self.staged.insert(n, b);
             }
         }
         self.staged.insert(at, first);
-        entries.push((name.as_bytes().to_vec(), nid, FT_REG));
-        self.rewrite_dir(&parent, entries)
+        Ok(nid)
     }
 
     /// `like`'s extended attributes cut down to `security.selinux` (shared or inline): the xattr
@@ -293,8 +421,10 @@ impl<'a> Editor<'a> {
         };
         let mut ids = Vec::new();
         for i in 0..shared {
-            let id = body.get(12 + i * 4..16 + i * 4).ok_or_else(|| bad("shared xattr ids past the inode's xattrs"))?;
-            let at = self.xattr_area + u64::from(u32_at(id, 0)) * 4;
+            let from =
+                math::shared_id(i as u64, body.len() as u64).ok_or_else(|| bad("shared xattr ids past the inode's xattrs"))? as usize;
+            let id = &body[from..from + 4];
+            let at = math::shared_xattr_at(self.xattr_area, u32_at(id, 0)).ok_or_else(|| bad("a shared xattr past 64 bits"))?;
             if is_label(&self.read_at(at, 4 + SELINUX.len())?) {
                 ids.extend_from_slice(id);
             }
@@ -302,12 +432,13 @@ impl<'a> Editor<'a> {
         let mut inline = Vec::new();
         let mut at = 12 + shared * 4;
         while at + 4 <= body.len() {
-            let len = (4 + body[at] as usize + u16_at(&body, at + 2) as usize).next_multiple_of(4);
-            let e = body.get(at..at + len).ok_or_else(|| bad("an inline xattr past the inode's xattrs"))?;
+            let end = math::inline_entry(at as u64, body.len() as u64, body[at], u16_at(&body, at + 2))
+                .ok_or_else(|| bad("an inline xattr past the inode's xattrs"))? as usize;
+            let e = &body[at..end];
             if is_label(e) {
                 inline.extend_from_slice(e);
             }
-            at += len;
+            at = end;
         }
         if ids.is_empty() && inline.is_empty() {
             return Ok(Vec::new());
@@ -341,20 +472,20 @@ impl<'a> Editor<'a> {
     /// `n` free blocks in a row: the first one's number.
     fn alloc(&mut self, n: u64) -> io::Result<u64> {
         let at = self.next;
-        if at + n > self.end {
+        let Some(next) = math::alloc_range(at, n, self.end) else {
             return Err(Error::new(
                 ErrorKind::StorageFull,
                 format!("no room past the EROFS filesystem for {n} more blocks (blocks {at}..{} are free)", self.end),
             ));
-        }
-        for b in at..at + n {
+        };
+        for b in at..next {
             let data = self.read_at(b * self.block, self.block as usize)?;
             if data.iter().any(|&x| x != 0) {
                 return Err(bad(format!("block {b} past the EROFS filesystem isn't free (it isn't zeros)")));
             }
         }
-        self.next = at + n;
-        self.grow_to(self.next)?;
+        self.next = next;
+        self.grow_to(next)?;
         Ok(at)
     }
 
@@ -407,18 +538,18 @@ impl<'a> Editor<'a> {
     }
 
     fn inode(&self, nid: u64) -> io::Result<Inode> {
-        let at = nid
-            .checked_mul(32)
-            .and_then(|o| o.checked_add(self.meta))
-            .filter(|&a| a + 64 <= self.len)
-            .ok_or_else(|| bad(format!("inode {nid} is past the partition")))?;
+        let at = math::inode_at(nid, self.meta, self.len).ok_or_else(|| bad(format!("inode {nid} is past the partition")))?;
         let h = self.read_at(at, 64)?;
         let format = u16_at(&h, 0);
-        let extended = format & 1 != 0;
-        let icount = u16_at(&h, 2) as usize;
-        let xattrs = if icount == 0 { 0 } else { 12 + (icount - 1) * 4 };
-        let (size, head) = if extended { (u64_at(&h, 8), 64) } else { (u64::from(u32_at(&h, 8)), 32) };
+        let head = math::head_len(format) as usize;
+        let xattrs = math::xattr_len(u16_at(&h, 2)) as usize;
+        let size = if head == 64 { u64_at(&h, 8) } else { u64::from(u32_at(&h, 8)) };
         Ok(Inode { at, format, mode: u16_at(&h, 4), size, raw: u32_at(&h, 16), head, xattrs })
+    }
+
+    /// The first byte of `ino`'s flat data: its `raw` block.
+    fn data_start(&self, ino: &Inode) -> io::Result<u64> {
+        math::data_start(ino.raw, self.block).ok_or_else(|| bad("a data block address past 64 bits"))
     }
 
     fn data(&self, ino: &Inode) -> io::Result<Vec<u8>> {
@@ -426,17 +557,13 @@ impl<'a> Editor<'a> {
             return Err(bad(format!("{} bytes is too big to read", ino.size)));
         }
         let size = ino.size as usize;
-        let block = self.block as usize;
         match ino.layout() {
-            LAYOUT_FLAT_PLAIN => self.read_at(u64::from(ino.raw) * self.block, size),
+            LAYOUT_FLAT_PLAIN => self.read_at(self.data_start(ino)?, size),
             LAYOUT_FLAT_INLINE => {
-                let full = size / block * block;
-                let mut out = if full > 0 { self.read_at(u64::from(ino.raw) * self.block, full)? } else { Vec::new() };
-                let tail_at = ino.at + (ino.head + ino.xattrs) as u64;
-                if (tail_at % self.block) as usize + (size - full) > block {
-                    return Err(bad("an inline tail crosses a block"));
-                }
-                out.extend(self.read_at(tail_at, size - full)?);
+                let tail = math::inline_tail(ino.at, ino.head as u64, ino.xattrs as u64, ino.size, self.block)
+                    .ok_or_else(|| bad("an inline tail crosses a block"))?;
+                let mut out = if tail.full > 0 { self.read_at(self.data_start(ino)?, tail.full as usize)? } else { Vec::new() };
+                out.extend(self.read_at(tail.tail_at, tail.len as usize)?);
                 Ok(out)
             }
             zdata::LAYOUT_COMPRESSED_FULL | zdata::LAYOUT_COMPRESSED_COMPACT if !ino.is_dir() => zdata::read(self, ino),
@@ -455,19 +582,19 @@ impl<'a> Editor<'a> {
 
     /// `n` bytes at `off` in the filesystem, the staged blocks laid over the file's.
     fn read_at(&self, off: u64, n: usize) -> io::Result<Vec<u8>> {
-        if off + n as u64 > self.len {
-            return Err(bad(format!("bytes {off}..{} are past the partition", off + n as u64)));
+        if math::read_range(off, n as u64, self.len).is_none() {
+            return Err(bad(format!("bytes {off}+{n} are past the partition")));
         }
         let mut out = vec![0u8; n];
         self.file.read_exact_at(&mut out, self.base + off)?;
-        if n == 0 {
+        let Some((first, last)) = math::block_range(off, n as u64, self.block) else {
             return Ok(out);
-        }
-        let (first, last) = (off / self.block, (off + n as u64 - 1) / self.block);
-        for (b, data) in self.staged.range(first..=last) {
-            let start = b * self.block;
-            let (from, to) = (start.max(off), (start + self.block).min(off + n as u64));
-            out[(from - off) as usize..(to - off) as usize].copy_from_slice(&data[(from - start) as usize..(to - start) as usize]);
+        };
+        for (&b, data) in self.staged.range(first..=last) {
+            if let Some(p) = math::staged_piece(b, off, n as u64, self.block) {
+                let (at, within, len) = (p.at as usize, p.within as usize, p.len as usize);
+                out[at..at + len].copy_from_slice(&data[within..within + len]);
+            }
         }
         Ok(out)
     }
@@ -476,14 +603,14 @@ impl<'a> Editor<'a> {
     fn write_at(&mut self, off: u64, data: &[u8]) -> io::Result<()> {
         let mut pos = 0usize;
         while pos < data.len() {
-            let at = off + pos as u64;
-            let b = at / self.block;
+            let p = math::write_piece(off, pos as u64, data.len() as u64, self.block, self.len)
+                .ok_or_else(|| bad(format!("bytes {off}+{} are past the partition", data.len())))?;
+            let b = p.block;
             if !self.staged.contains_key(&b) {
                 let cur = self.read_at(b * self.block, self.block as usize)?;
                 self.staged.insert(b, cur);
             }
-            let within = (at % self.block) as usize;
-            let n = (self.block as usize - within).min(data.len() - pos);
+            let (within, n) = (p.within as usize, p.len as usize);
             self.staged.get_mut(&b).expect("staged")[within..within + n].copy_from_slice(&data[pos..pos + n]);
             pos += n;
         }
@@ -508,16 +635,14 @@ fn parse_dir_block(blk: &[u8]) -> io::Result<Vec<Entry>> {
         return Err(bad("a directory block shorter than one entry"));
     }
     let first = u16_at(blk, 8) as usize;
-    if first < DIRENT || !first.is_multiple_of(DIRENT) || first >= blk.len() {
-        return Err(bad(format!("a directory block's first name at {first}")));
-    }
-    let n = first / DIRENT;
+    let n = math::dir_entries(first as u64, blk.len() as u64).ok_or_else(|| bad(format!("a directory block's first name at {first}")))?
+        as usize;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let d = &blk[i * DIRENT..(i + 1) * DIRENT];
         let start = u16_at(d, 8) as usize;
         let end = if i + 1 < n { u16_at(blk, (i + 1) * DIRENT + 8) as usize } else { blk.len() };
-        if start < first || start > end || end > blk.len() {
+        if !math::dir_name_span(first as u64, start as u64, end as u64, blk.len() as u64) {
             return Err(bad("a directory entry's name is out of its block"));
         }
         let name = &blk[start..end];
@@ -533,15 +658,14 @@ fn pack_dir(entries: &[Entry], block: usize) -> io::Result<(Vec<Vec<u8>>, u64)> 
     let mut groups: Vec<&[Entry]> = Vec::new();
     let (mut start, mut used) = (0usize, 0usize);
     for (i, (name, _, _)) in entries.iter().enumerate() {
-        let need = DIRENT + name.len();
-        if need > block {
-            return Err(bad("a directory entry bigger than a block"));
+        match math::dir_step(used as u64, name.len() as u64, block as u64) {
+            math::DirStep::TooBig => return Err(bad("a directory entry bigger than a block")),
+            math::DirStep::NewBlock { used: u } => {
+                groups.push(&entries[start..i]);
+                (start, used) = (i, u as usize);
+            }
+            math::DirStep::Fits { used: u } => used = u as usize,
         }
-        if used + need > block {
-            groups.push(&entries[start..i]);
-            (start, used) = (i, 0);
-        }
-        used += need;
     }
     groups.push(&entries[start..]);
     let mut blocks = Vec::with_capacity(groups.len());
@@ -551,7 +675,9 @@ fn pack_dir(entries: &[Entry], block: usize) -> io::Result<(Vec<Vec<u8>>, u64)> 
         for (i, (name, nid, ft)) in g.iter().enumerate() {
             let d = &mut b[i * DIRENT..(i + 1) * DIRENT];
             d[0..8].copy_from_slice(&nid.to_le_bytes());
-            d[8..10].copy_from_slice(&(name_at as u16).to_le_bytes());
+            let at16 =
+                math::dir_name_at(name_at as u64, name.len() as u64, block as u64).ok_or_else(|| bad("a directory name past its block"))?;
+            d[8..10].copy_from_slice(&at16.to_le_bytes());
             d[10] = *ft;
             b[name_at..name_at + name.len()].copy_from_slice(name);
             name_at += name.len();
@@ -587,6 +713,26 @@ pub mod fixture {
         pub meta_in_block0: bool,
         /// Every inode also carries a `security.capability` xattr, after its label.
         pub capability: bool,
+        /// Files of a block or more are compressed with LZ4, two blocks of the file to a cluster of one; one whose blocks
+        /// don't compress to half can't be in it.
+        pub compressed: bool,
+    }
+
+    /// `data` compressed for blocks from `next` on: its map header and full index, and the clusters.
+    fn compress(data: &[u8], next: usize) -> (Vec<u8>, Vec<u8>) {
+        let (mut index, mut clusters) = (vec![0u8; 8], Vec::new());
+        for (k, two) in data.chunks(2 * BLOCK).enumerate() {
+            let block = lz4::smallest(two);
+            clusters.resize((k + 1) * BLOCK - block.len(), 0);
+            clusters.extend(block);
+            // HEAD1 at the start of its cluster, then the one NONHEAD that goes on with it.
+            index.extend([1, 0, 0, 0]);
+            index.extend(((next + k) as u32).to_le_bytes());
+            if two.len() > BLOCK {
+                index.extend([2, 0, 0, 0, 1, 0, 1, 0]);
+            }
+        }
+        (index, clusters)
     }
 
     pub fn image_with(root: Node, size: usize, opts: Opts) -> (Vec<u8>, usize) {
@@ -648,7 +794,17 @@ pub mod fixture {
                 x.push(0);
             }
             let icount = 1 + (x.len() - 12) / 4;
-            let full = data.len() / BLOCK * BLOCK;
+            let compressed = opts.compressed && mode & S_IFMT == S_IFREG && data.len() >= BLOCK;
+            let (layout, size) = (if compressed { zdata::LAYOUT_COMPRESSED_FULL } else { LAYOUT_FLAT_INLINE }, data.len());
+            let data = if compressed {
+                let (index, clusters) = compress(&data, next);
+                // The index is where an inline tail would be, 8-byte aligned.
+                x.resize((32 + x.len()).next_multiple_of(8) - 32, 0);
+                [clusters, index].concat()
+            } else {
+                data
+            };
+            let full = if compressed { size.div_ceil(2 * BLOCK) * BLOCK } else { size / BLOCK * BLOCK };
             let raw = if full > 0 {
                 let at = next;
                 next += full / BLOCK;
@@ -659,11 +815,11 @@ pub mod fixture {
             };
             let at = at_of(i);
             let h = &mut img[at..at + 32];
-            h[0..2].copy_from_slice(&(LAYOUT_FLAT_INLINE << 1).to_le_bytes());
+            h[0..2].copy_from_slice(&(layout << 1).to_le_bytes());
             h[2..4].copy_from_slice(&(icount as u16).to_le_bytes());
             h[4..6].copy_from_slice(&mode.to_le_bytes());
             h[6..8].copy_from_slice(&1u16.to_le_bytes());
-            h[8..12].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            h[8..12].copy_from_slice(&(size as u32).to_le_bytes());
             h[16..20].copy_from_slice(&raw.to_le_bytes());
             h[20..24].copy_from_slice(&(i as u32 + 1).to_le_bytes());
             img[at + 32..at + 32 + x.len()].copy_from_slice(&x);
@@ -679,12 +835,14 @@ pub mod fixture {
         sb[16..24].copy_from_slice(&(flat.len() as u64).to_le_bytes());
         sb[36..40].copy_from_slice(&(next as u32).to_le_bytes());
         sb[40..44].copy_from_slice(&u32::from(!opts.meta_in_block0).to_le_bytes());
+        sb[80..84].copy_from_slice(&(if opts.compressed { zdata::INCOMPAT_LZ4_0PADDING } else { 0 }).to_le_bytes());
         let crc = crc32c(!0, &img[SUPERBLOCK..BLOCK]);
         img[SUPERBLOCK + 4..SUPERBLOCK + 8].copy_from_slice(&crc.to_le_bytes());
         (img, next * BLOCK)
     }
 }
 
+mod lz4;
 #[cfg(test)]
 mod tests;
 mod zdata;

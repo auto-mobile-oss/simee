@@ -61,7 +61,7 @@ fn point(rt: &Runtime<Host>, t: u64, track: Option<Track>) -> (f32, f32) {
     let tl = &rt.state.tl;
     let ly = match track {
         Some(track) => {
-            let lane = lanes::layout(&rt.state.hidden, GAP).into_iter().find(|l| l.track == track).unwrap();
+            let lane = laid_out(&rt.state.tl, &rt.state.hidden).into_iter().find(|l| l.track == track).unwrap();
             RULER_H + lane.y + lane.h / 2.0
         }
         None => RULER_H / 2.0,
@@ -75,10 +75,43 @@ fn the_lanes_fill_the_width_beside_their_names() {
     let [_, _, w, h] = rect(&rt, LANES_KEY);
     assert_eq!(rt.state.tl.view.width(), w, "the view is as wide as the lanes are laid out");
     assert!(w > 800.0 && w < 1000.0 - LABEL_W, "{w}");
-    assert_eq!(h, RULER_H + lanes::layout(&[], GAP).last().map(|l| l.y + l.h).unwrap());
+    assert_eq!(h, RULER_H + laid_out(&rt.state.tl, &[]).last().map(|l| l.y + l.h).unwrap());
     for track in Track::ALL {
-        assert!(rt.find(&label_key(track)).is_some(), "{track:?} has its name");
+        let shown = track != Track::Signposts;
+        assert_eq!(rt.find(&label_key(track)).is_some(), shown, "{track:?} has its name, signposts only with a collection");
     }
+}
+
+#[test]
+fn a_signpost_collection_has_a_lane_and_its_intervals_a_tooltip() {
+    let mut rt = window();
+    let before = rect(&rt, LANES_KEY)[3];
+    let mut data = (*rt.state.tl.data).clone();
+    let row = |t: u64, end: Option<u64>, name: &str| Signpost {
+        t: t as i64,
+        end: end.map(|e| e as i64),
+        open: false,
+        pid: 7,
+        name: name.into(),
+        category: "com.acme:net".into(),
+    };
+    data.push_signpost(&row(20 * S, Some(30 * S), "fetch"));
+    data.push_signpost(&row(40 * S, None, "tick"));
+    data.finish();
+    rt.update(|h, _| {
+        h.tl.data = std::sync::Arc::new(data);
+        h.tl.generation += 1;
+    });
+    settle(&mut rt);
+    assert!(rt.find(&label_key(Track::Signposts)).is_some());
+    assert_eq!(rect(&rt, LANES_KEY)[3], before + lanes::height(Track::Signposts) + GAP);
+    // The lane's first of three rows holds both.
+    let layout = laid_out(&rt.state.tl, &[]);
+    let lane = layout.iter().find(|l| l.track == Track::Signposts).unwrap();
+    let text = |t: u64| hover_at(&rt.state.tl, &layout, rt.state.tl.view.x_of(t), RULER_H + lane.y + 2.0).unwrap().hit.text;
+    let (fetch, tick) = (text(25 * S), text(40 * S));
+    assert!(fetch.starts_with("fetch · com.acme:net · ") && fetch.ends_with(" for 10.0 s"), "{fetch}");
+    assert!(tick.starts_with("tick · com.acme:net · "), "{tick}");
 }
 
 #[test]
@@ -169,7 +202,7 @@ fn pressing_a_lane_name_hides_it_and_its_chip_shows_it_again() {
     assert_eq!(rt.state.hidden, [Track::Perf]);
     assert!(rt.find(&label_key(Track::Perf)).is_none());
     let h = rect(&rt, LANES_KEY)[3];
-    assert_eq!(h, RULER_H + lanes::layout(&[Track::Perf], GAP).last().map(|l| l.y + l.h).unwrap());
+    assert_eq!(h, RULER_H + laid_out(&rt.state.tl, &[Track::Perf]).last().map(|l| l.y + l.h).unwrap());
     let (x, y) = rt.find(&hidden_key(Track::Perf)).expect("its chip");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -209,6 +242,7 @@ fn fake(calls: &mut Vec<Value>, method: &str, p: &Value) -> Result<Value, String
             }
             "network" => vec![json!({"t": 10, "end": 20, "method": "GET", "url": "u", "status": 404})],
             "perf" => vec![json!({"t": 0, "m": "cpu.pct", "v": 12.0})],
+            "signposts" => vec![json!({"t": 30, "end": 45, "pid": 7, "name": "fetch", "category": "com.acme:net"})],
             _ => Vec::new(),
         }
     };
@@ -231,7 +265,7 @@ fn fake(calls: &mut Vec<Value>, method: &str, p: &Value) -> Result<Value, String
                 t0_ns: 10,
                 t1_ns: 50,
                 record_id: Some("r9".into()),
-                extra: Default::default(),
+                extra: [("source".to_owned(), json!("signposts"))].into_iter().collect(),
             }];
             serde_json::to_value(m).map_err(|e| e.to_string())
         }
@@ -256,6 +290,7 @@ fn read_pages_every_track_into_the_lanes() {
     assert_eq!(manifest.span.t1_ns, 100);
     assert_eq!((data.input.len(), data.logs.len(), data.log_errors, data.flows.len()), (1, 5, vec![30], 1));
     assert_eq!(data.perf["cpu.pct"], [(0, 12.0)]);
+    assert_eq!((data.signposts.items[0].t, data.signposts.items[0].end), (30, 45));
     assert_eq!(data.attachments[0].record_id.as_deref(), Some("r9"));
     let logs: Vec<_> = calls.iter().filter(|c| c["p"]["track"] == "logs").map(|c| c["p"].clone()).collect();
     assert_eq!(logs.len(), 3, "three pages of two");

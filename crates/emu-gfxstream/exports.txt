@@ -1,6 +1,6 @@
 # Checked-in copy of simee/exports.txt from the gfxstream fork, for tests/exports.rs (#3098).
 # Source: https://github.com/auto-mobile-oss/gfxstream, branch `simee`, path simee/exports.txt,
-# at commit ef85941933d76722e43717cfe6f8aec1735615af (the commit release simee-2026.12.12 builds).
+# at commit 11935d771315186b433979df11e984a4cefb15b6 (the commit release simee-2026.12.31 builds).
 # Refresh it with the renderer pin (crates/emu-sdk/renderer-pin.txt):
 #   gh api repos/auto-mobile-oss/gfxstream/contents/simee/exports.txt?ref=<tag> --jq .content | base64 -d
 # Below, the fork's own file, unchanged:
@@ -16,6 +16,13 @@ stream_renderer_ctx_detach_resource
 stream_renderer_export_blob
 stream_renderer_fill_caps
 stream_renderer_get_cap_set
+stream_renderer_gl_channel_create
+stream_renderer_gl_channel_destroy
+stream_renderer_gl_channel_read
+stream_renderer_gl_channel_stop
+stream_renderer_gl_channel_wait_writable
+stream_renderer_gl_channel_write
+stream_renderer_gl_process
 stream_renderer_init
 stream_renderer_resource_attach_iov
 stream_renderer_resource_create

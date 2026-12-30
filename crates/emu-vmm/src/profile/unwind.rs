@@ -12,6 +12,9 @@
 //! up the stack, except across [`MAX_STACK_SWITCHES`] switches between stacks (an interrupt or
 //! overflow stack back to the task's), so a cycle in a corrupt chain ends instead of looping. A
 //! zero FP or return address ends the chain (the kernel's final record has both zero).
+//!
+//! What differs between architectures is a [`Space`]: how an address translates and where a frame
+//! pointer's record is. arm64's is [`Translation`], x86-64's is in [`super::x86`].
 
 use sim_trace::profile::Stop;
 
@@ -21,6 +24,35 @@ use super::mmu::{PhysMem, Translation};
 pub const MAX_DEPTH: usize = 128;
 /// How many times FP may move down (a switch to another stack) in one walk.
 pub const MAX_STACK_SWITCHES: u32 = 2;
+
+/// The address space of a stopped vCPU, and its frame records.
+pub trait Space {
+    /// The guest physical address `va` is at; `None` when it isn't mapped.
+    fn translate(&self, mem: &impl PhysMem, va: u64) -> Option<u64>;
+
+    /// A code or frame address without the authentication code or tag the guest put in it.
+    fn strip(&self, va: u64) -> u64 {
+        va
+    }
+
+    /// Where the frame pointer `fp` says the caller's frame pointer and the return address are.
+    fn record(&self, fp: u64) -> Result<(u64, u64), Stop> {
+        if fp & 7 != 0 {
+            return Err(Stop::BadFrame);
+        }
+        Ok((fp, fp.checked_add(8).ok_or(Stop::Unmapped)?))
+    }
+}
+
+impl Space for Translation {
+    fn translate(&self, mem: &impl PhysMem, va: u64) -> Option<u64> {
+        Translation::translate(self, mem, va).ok()
+    }
+
+    fn strip(&self, va: u64) -> u64 {
+        Translation::strip(self, va)
+    }
+}
 
 /// A one-entry cache of the last page translated: a walk's records are mostly on one page.
 struct LastPage {
@@ -33,10 +65,10 @@ struct LastPage {
 const PAGE: u64 = 4096;
 
 impl LastPage {
-    fn read(&mut self, regs: &Translation, mem: &impl PhysMem, va: u64) -> Option<u64> {
+    fn read(&mut self, space: &impl Space, mem: &impl PhysMem, va: u64) -> Option<u64> {
         let page = va & !(PAGE - 1);
         if !self.valid || self.va_page != page {
-            self.ipa_page = regs.translate(mem, page).ok()?;
+            self.ipa_page = space.translate(mem, page)?;
             self.va_page = page;
             self.valid = true;
         }
@@ -46,11 +78,11 @@ impl LastPage {
 
 /// The stack from `pc` and the FP chain at `fp`: the PC first, then each return address. Both
 /// are stripped of pointer authentication codes and tags.
-pub fn unwind(regs: &Translation, mem: &impl PhysMem, pc: u64, fp: u64, max_depth: usize) -> (Vec<u64>, Stop) {
+pub fn unwind(space: &impl Space, mem: &impl PhysMem, pc: u64, fp: u64, max_depth: usize) -> (Vec<u64>, Stop) {
     let max_depth = max_depth.clamp(1, MAX_DEPTH);
     let mut pcs = Vec::with_capacity(16.min(max_depth));
-    pcs.push(regs.strip(pc));
-    let mut fp = regs.strip(fp);
+    pcs.push(space.strip(pc));
+    let mut fp = space.strip(fp);
     let mut switches = 0;
     let mut cache = LastPage { va_page: 0, ipa_page: 0, valid: false };
     loop {
@@ -60,13 +92,14 @@ pub fn unwind(regs: &Translation, mem: &impl PhysMem, pc: u64, fp: u64, max_dept
         if pcs.len() >= max_depth {
             return (pcs, Stop::Depth);
         }
-        if fp & 7 != 0 {
-            return (pcs, Stop::BadFrame);
-        }
-        let (Some(next), Some(ret)) = (cache.read(regs, mem, fp), fp.checked_add(8).and_then(|lr| cache.read(regs, mem, lr))) else {
+        let (next_at, ret_at) = match space.record(fp) {
+            Ok(at) => at,
+            Err(stop) => return (pcs, stop),
+        };
+        let (Some(next), Some(ret)) = (cache.read(space, mem, next_at), cache.read(space, mem, ret_at)) else {
             return (pcs, Stop::Unmapped);
         };
-        let (next, ret) = (regs.strip(next), regs.strip(ret));
+        let (next, ret) = (space.strip(next), space.strip(ret));
         if ret == 0 {
             return (pcs, Stop::End);
         }

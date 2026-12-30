@@ -50,7 +50,7 @@ pub struct EventCounts {
 /// Destructive single-event delivery. Filters and cursors leave unmatched events pending. The
 /// wire high-water rule drops even previously unseen late lower sequences, so accepted arrivals
 /// are already ordered. A reconnect must reuse its buffer.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct EventBuffer {
     events: Vec<PrototypeEvent>,
     last_sequence: Option<u64>,

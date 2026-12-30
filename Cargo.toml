@@ -8,7 +8,7 @@ members = ["crates/*", "apps/simee", "apps/emu", "xtask"]
 exclude = ["desktop", "tear"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.7.1"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
@@ -21,44 +21,81 @@ homepage = "https://github.com/auto-mobile-oss/simee"
 # The workspace crates, published to crates.io as `simee-*` (scripts/publish.sh), each library
 # named after its package (`simee_core`). The keys keep the old names, so dependents say
 # `sim_core::`; the `=` pins move with the workspace version (scripts/release.sh).
-sim-core = { package = "simee-core", path = "crates/sim-core", version = "=0.5.1" }
-sim-aap = { package = "simee-aap", path = "crates/sim-aap", version = "=0.5.1" }
-sim-a11y = { package = "simee-a11y", path = "crates/sim-a11y", version = "=0.5.1" }
-sim-prototype = { package = "simee-prototype", path = "crates/sim-prototype", version = "=0.5.1" }
-emu-proto = { package = "simee-emu-proto", path = "crates/emu-proto", version = "=0.5.1" }
-sim-apple-tooling = { package = "simee-apple-tooling", path = "crates/sim-apple-tooling", version = "=0.5.1" }
-sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.5.1" }
-sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.5.1" }
-sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.5.1" }
-sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.5.1" }
-sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.5.1" }
-sim-netshape = { package = "simee-netshape", path = "crates/sim-netshape", version = "=0.5.1" }
-sim-host = { package = "simee-host", path = "crates/sim-host", version = "=0.5.1" }
-sim-audio = { package = "simee-audio", path = "crates/sim-audio", version = "=0.5.1" }
-sim-camera = { package = "simee-camera", path = "crates/sim-camera", version = "=0.5.1" }
-sim-android = { package = "simee-android", path = "crates/sim-android", version = "=0.5.1" }
-sim-body = { package = "simee-body", path = "crates/sim-body", version = "=0.5.1" }
-sim-plan = { package = "simee-plan", path = "crates/sim-plan", version = "=0.5.1" }
-sim-recording = { package = "simee-recording", path = "crates/sim-recording", version = "=0.5.1" }
-sim-bundle = { package = "simee-bundle", path = "crates/sim-bundle", version = "=0.5.1" }
-sim-rtc = { package = "simee-rtc", path = "crates/sim-rtc", version = "=0.5.1" }
-sim-encode = { package = "simee-encode", path = "crates/sim-encode", version = "=0.5.1" }
-emu-container = { package = "simee-emu-container", path = "crates/emu-container", version = "=0.5.1" }
-emu-avd = { package = "simee-emu-avd", path = "crates/emu-avd", version = "=0.5.1" }
-emu-gfxstream = { package = "simee-emu-gfxstream", path = "crates/emu-gfxstream", version = "=0.5.1" }
-emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.5.1" }
-emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.5.1" }
-emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.5.1" }
-emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.5.1" }
-emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.5.1" }
-emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.5.1" }
-emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.5.1" }
-emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.5.1" }
-sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.5.1" }
-sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.5.1" }
-sim-seqlock = { package = "simee-seqlock", path = "crates/sim-seqlock", version = "=0.5.1" }
+sim-core = { package = "simee-core", path = "crates/sim-core", version = "=0.7.1" }
+sim-aap = { package = "simee-aap", path = "crates/sim-aap", version = "=0.7.1" }
+sim-aapframe = { package = "simee-aapframe", path = "crates/sim-aapframe", version = "=0.7.1" }
+sim-a11y = { package = "simee-a11y", path = "crates/sim-a11y", version = "=0.7.1" }
+sim-prototype = { package = "simee-prototype", path = "crates/sim-prototype", version = "=0.7.1" }
+emu-proto = { package = "simee-emu-proto", path = "crates/emu-proto", version = "=0.7.1" }
+sim-apple-tooling = { package = "simee-apple-tooling", path = "crates/sim-apple-tooling", version = "=0.7.1" }
+sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.7.1" }
+sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.7.1" }
+sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.7.1" }
+sim-prefs-links = { package = "simee-prefs-links", path = "crates/sim-prefs-links", version = "=0.7.1" }
+sim-api-tooling = { package = "simee-api-tooling", path = "crates/sim-api-tooling", version = "=0.7.1" }
+sim-api-record = { package = "simee-api-record", path = "crates/sim-api-record", version = "=0.7.1", default-features = false }
+sim-api-stream = { package = "simee-api-stream", path = "crates/sim-api-stream", version = "=0.7.1" }
+sim-api-camera = { package = "simee-api-camera", path = "crates/sim-api-camera", version = "=0.7.1" }
+sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.7.1" }
+sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.7.1" }
+sim-netshape = { package = "simee-netshape", path = "crates/sim-netshape", version = "=0.7.1" }
+sim-host = { package = "simee-host", path = "crates/sim-host", version = "=0.7.1" }
+sim-audio = { package = "simee-audio", path = "crates/sim-audio", version = "=0.7.1" }
+sim-camera = { package = "simee-camera", path = "crates/sim-camera", version = "=0.7.1" }
+sim-android = { package = "simee-android", path = "crates/sim-android", version = "=0.7.1" }
+sim-body = { package = "simee-body", path = "crates/sim-body", version = "=0.7.1" }
+sim-plan = { package = "simee-plan", path = "crates/sim-plan", version = "=0.7.1" }
+sim-recording = { package = "simee-recording", path = "crates/sim-recording", version = "=0.7.1" }
+sim-bundle = { package = "simee-bundle", path = "crates/sim-bundle", version = "=0.7.1" }
+sim-rtc = { package = "simee-rtc", path = "crates/sim-rtc", version = "=0.7.1" }
+sim-encode = { package = "simee-encode", path = "crates/sim-encode", version = "=0.7.1" }
+emu-container = { package = "simee-emu-container", path = "crates/emu-container", version = "=0.7.1" }
+emu-hostart = { package = "simee-emu-hostart", path = "crates/emu-hostart", version = "=0.7.1" }
+emu-avd = { package = "simee-emu-avd", path = "crates/emu-avd", version = "=0.7.1" }
+emu-gfxstream = { package = "simee-emu-gfxstream", path = "crates/emu-gfxstream", version = "=0.7.1" }
+emu-x86cpu = { package = "simee-emu-x86cpu", path = "crates/emu-x86cpu", version = "=0.7.1" }
+emu-x86interp = { package = "simee-emu-x86interp", path = "crates/emu-x86interp", version = "=0.7.1" }
+emu-x86gen = { package = "simee-emu-x86gen", path = "crates/emu-x86gen", version = "=0.7.1" }
+emu-x86cache = { package = "simee-emu-x86cache", path = "crates/emu-x86cache", version = "=0.7.1" }
+emu-x86run = { package = "simee-emu-x86run", path = "crates/emu-x86run", version = "=0.7.1" }
+emu-x86soft = { package = "simee-emu-x86soft", path = "crates/emu-x86soft", version = "=0.7.1" }
+emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.7.1" }
+emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.7.1" }
+emu-diskmath = { package = "simee-emu-diskmath", path = "crates/emu-diskmath", version = "=0.7.1" }
+emu-ioapic = { package = "simee-emu-ioapic", path = "crates/emu-ioapic", version = "=0.7.1" }
+emu-lapic = { package = "simee-emu-lapic", path = "crates/emu-lapic", version = "=0.7.1" }
+emu-pciaddr = { package = "simee-emu-pciaddr", path = "crates/emu-pciaddr", version = "=0.7.1" }
+emu-rammap = { package = "simee-emu-rammap", path = "crates/emu-rammap", version = "=0.7.1" }
+emu-ticks = { package = "simee-emu-ticks", path = "crates/emu-ticks", version = "=0.7.1" }
+emu-x86walk = { package = "simee-emu-x86walk", path = "crates/emu-x86walk", version = "=0.7.1" }
+emu-vsockcredit = { package = "simee-emu-vsockcredit", path = "crates/emu-vsockcredit", version = "=0.7.1" }
+emu-netpkt = { package = "simee-emu-netpkt", path = "crates/emu-netpkt", version = "=0.7.1" }
+emu-gpumath = { package = "simee-emu-gpumath", path = "crates/emu-gpumath", version = "=0.7.1" }
+emu-guestclock = { package = "simee-emu-guestclock", path = "crates/emu-guestclock", version = "=0.7.1" }
+emu-pipeframe = { package = "simee-emu-pipeframe", path = "crates/emu-pipeframe", version = "=0.7.1" }
+emu-peermem = { package = "simee-emu-peermem", path = "crates/emu-peermem", version = "=0.7.1" }
+emu-adbframe = { package = "simee-emu-adbframe", path = "crates/emu-adbframe", version = "=0.7.1" }
+emu-blockmath = { package = "simee-emu-blockmath", path = "crates/emu-blockmath", version = "=0.7.1" }
+emu-elfload = { package = "simee-emu-elfload", path = "crates/emu-elfload", version = "=0.7.1" }
+emu-elfmath = { package = "simee-emu-elfmath", path = "crates/emu-elfmath", version = "=0.7.1" }
+emu-erofsmath = { package = "simee-emu-erofsmath", path = "crates/emu-erofsmath", version = "=0.7.1" }
+emu-libset = { package = "simee-emu-libset", path = "crates/emu-libset", version = "=0.7.1" }
+emu-virtq = { package = "simee-emu-virtq", path = "crates/emu-virtq", version = "=0.7.1" }
+emu-x86math = { package = "simee-emu-x86math", path = "crates/emu-x86math", version = "=0.7.1" }
+emu-x86dec = { package = "simee-emu-x86dec", path = "crates/emu-x86dec", version = "=0.7.1" }
+emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.7.1" }
+emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.7.1" }
+emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.7.1" }
+emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.7.1" }
+emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.7.1" }
+emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.7.1" }
+sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.7.1" }
+sim-png = { package = "simee-png", path = "crates/sim-png", version = "=0.7.1" }
+sim-hostapp = { package = "simee-hostapp", path = "crates/sim-hostapp", version = "=0.7.1" }
+sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.7.1" }
+sim-seqlock = { package = "simee-seqlock", path = "crates/sim-seqlock", version = "=0.7.1" }
 # Without its `pipe` feature (and so without sim-core): the crates that use the pipes turn it on.
-sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.5.1", default-features = false }
+sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.7.1", default-features = false }
 # Not published: the synthetic device display and Chromium harness; `sim-api`'s record tests use its display.
 sim-whep-tests = { package = "simee-whep-tests", path = "crates/sim-whep-tests" }
 
@@ -72,7 +109,9 @@ jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 # Camera sources (sim-camera): `image:<path>` JPEG decoding (pure Rust, the decoder the desktop's
 # image stack already uses), `qr:<text>` encoding (Nayuki's reference encoder, no dependencies) and
 # the 8x8 bitmap font the test card and `text:<text>` draw with (public domain, data only).
-zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+# `neon` and `x86` are zune-jpeg's vector code (#5156), picked at runtime: every Motion JPEG camera
+# frame is decoded here. They bring `unsafe` into the crate, which forbids it without them.
+zune-jpeg = { version = "0.5", default-features = false, features = ["std", "neon", "x86"] }
 qrcodegen = { version = "1", default-features = false }
 font8x8 = { version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -87,14 +126,32 @@ fancy-regex = { version = "0.16", default-features = false, features = ["std", "
 # Property tests (sim-prototype): no shrinking forks or persistence, so they run anywhere.
 proptest = { version = "1", default-features = false, features = ["std"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+# Feature pins (sim-core): crates no workspace code names, whose feature set differs between the
+# commands CI runs in turn, so the next command rebuilt them and everything above them (#4293).
+# `num-traits/i128` is turned on by the codec crates behind simee's `hevc`/`vp9`/`av1`, and `regex-syntax`
+# gets its default features from proptest, a dev-dependency that doc and `-p` builds don't select.
+# scripts/check-feature-unification.py fails when another case appears.
+num-traits = { version = "0.2", default-features = false, features = ["i128"] }
+regex-syntax = "0.8"
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 thiserror = "2"
 crc32fast = { version = "1", default-features = false, features = ["std"] }
+# sim-png's compressor. Pinned: `join_after` relies on how this version ends a stream; its tests cover a bump.
+fdeflate = { version = "=0.3.7", default-features = false }
 # zlib-rs: ~2x miniz_oxide's inflate on a gzip kernel; runtime_detection lets it use the CPU's
 # crc32 instructions.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+# Brotli bodies in inspected flows (sim-netshape's `capture`, #4858): URLSession and Chrome ask for `br`.
+brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
+# xz decoding for the in-process xip reader (sim-apple-tooling's `xip`, #3662): pure Rust, no C, and no
+# unsafe code without its `optimization` feature, which gained nothing on Xcode's files.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
+# Reading the SDK's zip archives (emu-sdk's `archive`, #3671): one code path on every host, so
+# Windows (no `unzip`) and minimal Linux images provision too. Inflate through flate2 above.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Host entropy (sim-core's `entropy`): one call on unix and Windows, which has no /dev/urandom.
 getrandom = { version = "0.4", default-features = false }
+libm = { version = "0.2", default-features = false }
 libc = { version = "0.2", default-features = false }
 loom = { version = "0.7", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
@@ -107,8 +164,9 @@ widestring = { version = "1", default-features = false, features = ["std"] }
 # The Win32 calls `sim-winpipe` and `emu-whpx` make (the only unsafe on Windows): token and pipe
 # identity, the client open's security level, a pipe's access list, Job Objects for a child's
 # whole tree (with ToolHelp to resume a child created suspended); the Windows Hypervisor
-# Platform (`Win32_System_Hypervisor`). Raw bindings, no runtime.
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Hypervisor", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
+# Platform (`Win32_System_Hypervisor`), and its probe's pending-restart key (`Win32_System_Registry`).
+# Raw bindings, no runtime.
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Hypervisor", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading"] }
 # Media Foundation camera capture in `simee-camera`'s `mf.rs` (COM interfaces: device enumeration,
 # the source reader), the device-interface notification behind hot-plug, and the camera privacy
 # registry keys.
@@ -119,22 +177,33 @@ signal-hook = { version = "0.4.6", default-features = false, features = ["iterat
 # SHA-256 for the container backend's image pins (emu-container): the digest every OCI blob is
 # checked against before it is unpacked.
 sha2 = { version = "0.11", default-features = false }
+# HMAC-SHA-256 for the signature on an S3 runtime cache's requests (simee-apple-tooling).
+hmac = { version = "0.13", default-features = false }
 # The user-mode NAT behind virtio-net (emu-vmm): smoltcp's TCP state machine, in safe Rust. Its
 # unsafe code is only in the tap, raw-socket and bpf backends, which stay off.
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp"] }
+# x86 decoding for simee's own CPU translator (emu-x86dec only; docs/research/x86-coverage.md): pure
+# Rust tables, MIT. `instr_info` is what an instruction does to flags and control flow and the CPUID
+# feature it needs. AVX-512, XOP and 3DNow! are left out: no Android guest is offered them.
+# `encoder` and `code_asm` are for tests alone, and named here so that every command builds the crate once (docs/build.md, "Feature unification").
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "encoder", "code_asm", "instr_info", "no_evex", "no_xop", "no_d3now"] }
+# Tests only: a second decoder, written apart from iced-x86, that emu-x86dec is compared with (0BSD).
+yaxpeax-arch = { version = "0.3", default-features = false }
+yaxpeax-x86 = { version = "2.2", default-features = false, features = ["std", "fmt"] }
 # The GDB remote protocol (emu-vmm's `gdb/`): protocol only, no_std-capable; `std` for the
 # `Connection` impls over TCP and Unix sockets. `gdbstub_arch` is the AArch64 register layout.
 gdbstub = { version = "0.7", default-features = false, features = ["std"] }
 gdbstub_arch = { version = "0.3", default-features = false }
 # SDK repository manifests (emu-sdk): a small read-only XML tree.
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
-# The SDK repository publishes sha1 checksums; dependency-free pure Rust.
-sha1_smol = { version = "1", default-features = false }
+# The SDK repository publishes sha1 checksums of multi-GB archives: this one uses the CPU's SHA instructions.
+sha1 = { version = "0.11", default-features = false }
 # Device bundles (sim-bundle): chunk and whole-disk hashes, and per-chunk compression. blake3's
 # `std` gives `update_reader` (it falls back to Rust intrinsics when no C compiler targets the
 # build). lz4_flex is pure Rust with its unsafe fast paths off (`safe-encode`, `safe-decode`): no
 # C toolchain, so `scripts/check.sh` lints the Linux target from macOS too.
 blake3 = { version = "1", default-features = false, features = ["std"] }
+memchr = { version = "2", default-features = false, features = ["std"] }
 lz4_flex = { version = "0.14", default-features = false, features = ["safe-encode", "safe-decode"] }
 # Bundle tree paths compared as a case- and normalization-insensitive volume (APFS's default)
 # compares names (sim-bundle). Pure Rust tables.
@@ -205,7 +274,7 @@ webpki-roots = { version = "=1.0.12", default-features = false }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 # Objective-C runtime bindings. Only sim-coresim may depend on these.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSValue"] }
 # Objective-C blocks, for the simulator service's completion handlers (sim-coresim only).
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 # Tests only (sim-core's dev-dependencies): a global allocator that counts the allocations of the
@@ -227,8 +296,12 @@ unused_must_use = "deny"
 # `simee_no_apple_sdk`: the macOS cross-lint from a host with no Apple SDK (`scripts/check.sh`,
 # `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
 # dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
-# shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).  `loom`: the schedule-exploring models (docs/verification.md).
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(kani)", "cfg(loom)"] }
+# shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).
+# `loom`: the concurrency models, and the two seqlock faults `scripts/check-loom.sh` puts in to see them found.
+# `simee_no_cross_c`: the Linux and Windows cross-lints from a host with no C compiler for them. It
+# leaves out sim-aap's fake phone, whose certificates need aws-lc's C, sim-rtc's DTLS backend, for the same reason, and
+# blake3's assembly.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(simee_no_cross_c)", "cfg(kani)", "cfg(loom)", "cfg(simee_no_writer_fence)", "cfg(simee_no_reader_fences)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
@@ -262,7 +335,10 @@ opt-level = 3
 [profile.dev.package.base64]
 opt-level = 3
 # `-provision` checks each multi-GB system image download's SHA-1.
-[profile.dev.package.sha1_smol]
+[profile.dev.package.sha1]
+opt-level = 3
+# `host_app` hashes an APK it hasn't seen, tens to hundreds of megabytes.
+[profile.dev.package.sha2]
 opt-level = 3
 [profile.dev.package.cpal]
 opt-level = 2
@@ -284,6 +360,43 @@ opt-level = 1
 [profile.dev.package.simee-body]
 opt-level = 2
 
+# simee-prototype's tests sweep every corpus spec and every hostile tree the contract allows. At
+# opt-level 0 the widget check's 10 s budget failed when the runner shared its CPUs, and the corpus
+# embed tests ran to nextest's 30 s kill. The sweeps parse and print specs with serde_json, so it is
+# optimized too. The assertions keep their budgets. `test` and `ci` inherit these.
+[profile.dev.package.simee-prototype]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 3
+
+# The x86-64 translator's tests decode, generate and run every opcode with many operands. At opt-level 0
+# five of them took 45 to 120 s each on a slow runner, where nextest's limit is 120 s, and one was stopped
+# there twice. Overflow checks and assertions stay on. `test` and `ci` inherit these.
+[profile.dev.package.iced-x86]
+opt-level = 2
+[profile.dev.package.yaxpeax-x86]
+opt-level = 2
+[profile.dev.package.yaxpeax-arch]
+opt-level = 2
+[profile.dev.package.simee-emu-x86dec]
+opt-level = 2
+[profile.dev.package.simee-emu-x86gen]
+opt-level = 2
+[profile.dev.package.simee-emu-x86interp]
+opt-level = 2
+[profile.dev.package.simee-emu-x86run]
+opt-level = 2
+[profile.dev.package.simee-emu-x86diff]
+opt-level = 2
+[profile.dev.package.simee-emu-x86cache]
+opt-level = 2
+[profile.dev.package.simee-emu-x86math]
+opt-level = 2
+[profile.dev.package.simee-emu-x86cpu]
+opt-level = 2
+[profile.dev.package.simee-emu-x86walk]
+opt-level = 2
+
 # Tests don't run guests: build the VMM crates unoptimized there, which takes the incremental
 # test build after a sim-core change from ~17 s to ~10 s (opt-level 1 is for running `emu`).
 [profile.test.package.simee-emu-vmm]
@@ -298,7 +411,36 @@ opt-level = 0
 opt-level = 3
 [profile.dev.package.fdeflate]
 opt-level = 3
+[profile.dev.package.simee-png]
+opt-level = 3
 [profile.dev.package.miniz_oxide]
+opt-level = 3
+
+# The encode tests (simee-encode's offline takes and recorder, simee-api's scene recorder) cost
+# ~51 s of a CI run at opt-level 0. `test` and `ci` inherit these overrides (#3524). simee-encode's
+# own Rust (the frame conversion and the rate loops around the encoder) is most of that time.
+[profile.dev.package.simee-encode]
+opt-level = 2
+# The VP9 and AV1 decoders, and what turns their pictures into pixels: unoptimized they are slower than the video plays.
+[profile.dev.package.rusty_vp9]
+opt-level = 3
+[profile.dev.package.re_rav1d]
+opt-level = 3
+[profile.dev.package.simee-camera]
+opt-level = 3
+
+# OpenH264's C++: `openh264-sys2` compiles it with `cc`, which takes the package's opt-level.
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+[profile.dev.package.openh264]
+opt-level = 3
+# `screenshot`'s JPEG encode of a full-size framebuffer.
+[profile.dev.package.jpeg-encoder]
+opt-level = 3
+# Device bundles hash and compress every chunk of a disk image.
+[profile.dev.package.blake3]
+opt-level = 3
+[profile.dev.package.lz4_flex]
 opt-level = 3
 
 [profile.dev.build-override]

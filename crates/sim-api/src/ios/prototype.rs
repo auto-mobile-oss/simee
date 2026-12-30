@@ -4,8 +4,11 @@
 //! insert theirs: `DYLD_INSERT_LIBRARIES` in the environment CoreSimulator launches the app with.
 //! Each launch gets its own loopback port and token (`sim_core::prototype_agent`); the call then
 //! connects to the agent and checks its handshake, so a launch that answers has an agent ready for
-//! the prototype methods. The connection is closed again: the agent keeps listening, and a
-//! client connects with the `port` and `token` the result carries.
+//! `prototype`, which connects with the `port` and `token` this process remembers ([`remember`]). The
+//! handshake's own connection is closed: the agent keeps listening, for another client too.
+//!
+//! A viewer (#4052: an app of its own with the agent built in) needs no insertion: it says in its
+//! container which port and token its agent has, and the launch reads them there.
 //!
 //! Simulator only: code signing keeps an injected library out of a physical device's apps. No
 //! stock tool inserts a library into a launch and talks to it (`simctl launch` passes
@@ -27,19 +30,36 @@ pub(super) const CONNECT_WITHIN: Duration = Duration::from_secs(20);
 /// How long the agent has to answer `hello` once connected (AutoMobile's handshake timeout).
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
 
-/// What the native path's check found: the dylib to insert.
-pub(super) struct Ready {
-    dylib: PathBuf,
+/// What the native path's check found.
+pub(super) enum Ready {
+    /// An app to insert this dylib into.
+    Insert(PathBuf),
+    /// A viewer (`agent::VIEWER_EXECUTABLE`), which has the agent built in, and its data container.
+    Viewer(PathBuf),
 }
 
 /// The native path's check, before anything reaches the device: a target the agent can be
 /// injected into and a built agent ([`agent::PATH_ENV`] is this process's: the server's, when a
 /// `simee serve` answers the call). The launch always starts a fresh process: dyld inserts the
 /// agent only at launch.
-pub(super) fn check(bundle: &str) -> Result<Ready, String> {
+/// `data` is the device's data directory.
+pub(super) fn check(bundle: &str, data: &Path) -> Result<Ready, String> {
     agent::check_target(bundle)?;
+    if is_viewer(bundle, data) {
+        let container = crate::db::find_container(&data.join("Containers/Data/Application"), bundle)
+            .ok_or_else(|| format!("{bundle} has no data container on this simulator; install it again"))?;
+        return Ok(Ready::Viewer(container));
+    }
     let explicit = std::env::var_os(agent::PATH_ENV).map(PathBuf::from);
-    Ok(Ready { dylib: find_dylib(explicit, std::env::current_exe().ok().as_deref())? })
+    Ok(Ready::Insert(find_dylib(explicit, std::env::current_exe().ok().as_deref())?))
+}
+
+/// Whether the installed `bundle` is a viewer.
+fn is_viewer(bundle: &str, data: &Path) -> bool {
+    let app = crate::db::find_container(&data.join("Containers/Bundle/Application"), bundle)
+        .and_then(|dir| std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "app")));
+    let info = app.and_then(|app| crate::prototype_stamp::ios::read_info(&std::fs::read(app.join("Info.plist")).ok()?).ok());
+    info.is_some_and(|i| i.get("CFBundleExecutable").and_then(|v| v.as_str()) == Some(agent::VIEWER_EXECUTABLE))
 }
 
 /// The built agent: the newest candidate that is a file (`sim_core::prototype_agent::newest`), made
@@ -57,24 +77,74 @@ fn find_dylib(explicit: Option<PathBuf>, exe: Option<&Path>) -> Result<PathBuf, 
 }
 
 /// The native path: a port and token for this launch, the agent inserted after whatever `env`
-/// already inserts, the launch, then the handshake within `within` ([`CONNECT_WITHIN`]). Answers
-/// `{pid, prototype}`.
+/// already inserts, the launch, then the handshake within `within` ([`CONNECT_WITHIN`]). A viewer
+/// picks its own port and token, and the launch reads them from its container. Answers `{pid, prototype}`.
 pub(super) fn launch(
     ready: Ready,
     env: &mut Vec<(String, String)>,
     within: Duration,
     start: impl FnOnce(&[(String, String)]) -> Result<i32, String>,
 ) -> Result<Value, String> {
+    let dylib = match ready {
+        Ready::Insert(dylib) => dylib,
+        Ready::Viewer(container) => return launch_viewer(&container.join(agent::ENDPOINT_FILE), env, within, start),
+    };
     // The port stays bound until just before the launch, so the window in which another process
     // can take it is the launch itself.
     let (held, port) = free_port()?;
     let token = sim_core::entropy::hex(16).map_err(|e| e.to_string())?;
-    super::insert_library(env, &ready.dylib)?;
+    super::insert_library(env, &dylib)?;
     env.extend(agent::launch_env(port, &token));
     drop(held);
     let pid = start(env)?;
     let handshake = handshake(port, &token, within).map_err(|e| format!("the app launched (pid {pid}) but {e}"))?;
     Ok(json!({"pid": pid, "prototype": handshake.to_json(port, &token)}))
+}
+
+/// [`launch`] for a viewer, whose agent writes `endpoint` when it listens.
+fn launch_viewer(
+    endpoint: &Path,
+    env: &[(String, String)],
+    within: Duration,
+    start: impl FnOnce(&[(String, String)]) -> Result<i32, String>,
+) -> Result<Value, String> {
+    // The last run's, which a viewer that was killed leaves behind.
+    match std::fs::remove_file(endpoint) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", endpoint.display())),
+        _ => {}
+    }
+    let pid = start(env)?;
+    let deadline = Instant::now() + within;
+    // Written whole (a rename), so a file that is there can be read.
+    let text = loop {
+        match std::fs::read_to_string(endpoint) {
+            Ok(text) => break text,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                return Err(format!(
+                    "the app launched (pid {pid}) but its prototype agent didn't say where it listens within {} s ({}: {e}): the app exited \
+                     or is still starting",
+                    within.as_secs(),
+                    endpoint.display()
+                ));
+            }
+        }
+    };
+    let failed = |e: String| format!("the app launched (pid {pid}) but {e}");
+    let (port, token) = agent::parse_endpoint(&text).map_err(failed)?;
+    let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
+    let handshake = handshake(port, &token, left).map_err(failed)?;
+    Ok(json!({"pid": pid, "prototype": handshake.to_json(port, &token)}))
+}
+
+/// Tells `prototype` how to reach the agent [`launch`] answered with; `data` is the device's data directory.
+pub(super) fn remember(udid: &str, data: &Path, bundle: &str, launched: &Value) {
+    let agent = &launched["prototype"];
+    if let (Some(port), Some(token)) = (agent["port"].as_u64().and_then(|p| u16::try_from(p).ok()), agent["token"].as_str()) {
+        let container = crate::db::find_container(&data.join("Containers/Data/Application"), bundle);
+        let app = crate::prototype::Launched { bundle: bundle.to_owned(), port, token: token.to_owned(), container };
+        crate::prototype::launched(udid, app);
+    }
 }
 
 /// A loopback port nothing listens on now, for the agent to listen on. Simulator apps share the
@@ -200,7 +270,7 @@ mod tests {
         let (seen_tx, seen_rx) = std::sync::mpsc::channel();
         let mut env = vec![("DYLD_INSERT_LIBRARIES".to_owned(), "/shaper.dylib".to_owned())];
         // No agent answers: the launch is made and the handshake's error names its pid.
-        let why = launch(Ready { dylib: PathBuf::from("/b/AutoMobilePrototypeAgent.dylib") }, &mut env, Duration::from_millis(200), |e| {
+        let why = launch(Ready::Insert(PathBuf::from("/b/AutoMobilePrototypeAgent.dylib")), &mut env, Duration::from_millis(200), |e| {
             seen_tx.send(e.to_vec()).expect("send");
             Ok(42)
         })
@@ -221,7 +291,7 @@ mod tests {
         let shim_env = vec![("SIMEE_APP_SHIM_MIC_DIR".to_owned(), "/d/mic".to_owned())];
         super::super::add_app_shim(&mut env, shim_env, || Ok(PathBuf::from("/c/app_shim.dylib"))).expect("shim");
         let (tx, rx) = std::sync::mpsc::channel();
-        let ready = Ready { dylib: PathBuf::from("/b/AutoMobilePrototypeAgent.dylib") };
+        let ready = Ready::Insert(PathBuf::from("/b/AutoMobilePrototypeAgent.dylib"));
         launch(ready, &mut env, Duration::from_millis(100), |e| {
             tx.send(e.to_vec()).expect("send");
             Ok(7)
@@ -239,7 +309,47 @@ mod tests {
 
     #[test]
     fn the_check_refuses_system_apps() {
-        assert!(check("com.apple.Preferences").err().expect("system").contains("system apps"));
+        assert!(check("com.apple.Preferences", Path::new("/nonexistent")).err().expect("system").contains("system apps"));
+    }
+
+    #[test]
+    fn a_viewer_is_told_by_its_executable_and_reached_through_its_endpoint_file() {
+        let data = sim_core::scratch::Scratch::new("simee-viewer");
+        let plist = |path: PathBuf, key: &str, value: &str| {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            use crate::prefs::plist::{Plist, encode};
+            let entries = vec![(key.to_owned(), Plist::String(value.to_owned()))];
+            std::fs::write(path, encode(&Plist::Dict(entries)).expect("a plist")).expect("write");
+        };
+        let meta = ".com.apple.mobile_container_manager.metadata.plist";
+        let (apps, containers) = (data.path().join("Containers/Bundle/Application"), data.path().join("Containers/Data/Application"));
+        for (id, exe) in [("a.viewer", agent::VIEWER_EXECUTABLE), ("a.plain", "Plain")] {
+            plist(apps.join(id).join(meta), "MCMMetadataIdentifier", id);
+            plist(apps.join(id).join("X.app/Info.plist"), "CFBundleExecutable", exe);
+            plist(containers.join(id).join(meta), "MCMMetadataIdentifier", id);
+        }
+        assert!(!is_viewer("a.plain", data.path()) && !is_viewer("a.none", data.path()));
+        let Ok(Ready::Viewer(container)) = check("a.viewer", data.path()) else { panic!("not a viewer") };
+        assert_eq!(container, containers.join("a.viewer"));
+
+        // A run that was killed left its endpoint: the launch waits for the new one.
+        let endpoint = container.join(agent::ENDPOINT_FILE);
+        std::fs::create_dir_all(endpoint.parent().expect("parent")).expect("dir");
+        std::fs::write(&endpoint, "{\"port\":1,\"token\":\"old\"}").expect("old");
+        let why =
+            launch(Ready::Viewer(container.clone()), &mut Vec::new(), Duration::from_millis(100), |_| Ok(5)).expect_err("nobody wrote it");
+        assert!(why.contains("pid 5") && why.contains("didn't say where it listens"), "{why}");
+        let (port, served) =
+            fake_agent("t0ken", r#"{"type":"hello_result","agentVersion":"1","protocolVersion":1,"capabilities":["show"]}"#);
+        let mut env = Vec::new();
+        let out = launch(Ready::Viewer(container), &mut env, Duration::from_secs(5), |_| {
+            std::fs::write(&endpoint, json!({"port": port, "token": "t0ken"}).to_string()).map_err(|e| e.to_string())?;
+            Ok(6)
+        })
+        .expect("connected");
+        served.join().expect("served");
+        assert_eq!((&out["pid"], &out["prototype"]["port"]), (&json!(6), &json!(port)));
+        assert!(env.is_empty(), "nothing is inserted");
     }
 
     #[test]

@@ -102,12 +102,14 @@ pub(crate) struct Options {
 
 /// `source`, `duration_s` and `top`, each checked against the source's limits.
 pub(crate) fn options(p: &Value) -> Result<Options, String> {
+    // `backend` picks the path of iOS's source uikit (#741); every Android source has one.
+    crate::backend::refuse_on_bypass("ui_updates", p, "on Android")?;
     let (source, max) = match str_param(p, "source").unwrap_or("inspector") {
         "inspector" => (Source::Inspector, MAX_SECONDS),
         "trace" => (Source::Trace, TRACE_MAX_SECONDS),
-        "instruments" => {
+        ios @ ("instruments" | "uikit") => {
             return Err(format!(
-                "source `instruments` is xctrace's SwiftUI template, for iOS devices; an Android app's sources are: {}",
+                "source `{ios}` is an iOS device's (instruments: xctrace's SwiftUI template; uikit: UIKit's update signposts); an Android app's sources are: {}",
                 SOURCES.join(", ")
             ));
         }
@@ -383,7 +385,11 @@ mod tests {
         let err = run(&mut s, json!({"app": "com.example.app", "source": "sampler"})).expect_err("unknown source");
         assert_eq!(err, "unknown source `sampler` for an Android device; its sources are: inspector, trace");
         let err = run(&mut s, json!({"app": "com.example.app", "source": "instruments"})).expect_err("an iOS source");
-        assert!(err.starts_with("source `instruments` is xctrace's SwiftUI template, for iOS devices"), "{err}");
+        assert!(err.starts_with("source `instruments` is an iOS device's"), "{err}");
+        let err = run(&mut s, json!({"app": "com.example.app", "source": "uikit"})).expect_err("an iOS source");
+        assert!(err.starts_with("source `uikit` is an iOS device's"), "{err}");
+        let err = run(&mut s, json!({"app": "com.example.app", "backend": "stock"})).expect_err("one path");
+        assert!(err.contains("on Android has one path"), "{err}");
         std::fs::remove_dir_all(&root).ok();
     }
 

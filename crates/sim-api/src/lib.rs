@@ -18,6 +18,8 @@
 //! macOS hosts; elsewhere they fail with a clear reason.
 
 mod a11y;
+mod a11y_audit;
+mod act_around;
 mod add_files;
 mod android;
 mod android_app_ops;
@@ -34,81 +36,150 @@ mod android_controls;
 mod android_crash;
 mod android_ctrlproxy;
 mod android_display_profile;
+mod android_displays;
 mod android_fault;
 mod android_files;
 mod android_fingerprint;
+mod android_hang;
 mod android_haptics;
 mod android_ime;
 mod android_intent;
+mod android_keystore;
 mod android_locale;
 mod android_logs;
 mod android_media;
+mod android_media_session;
 mod android_mem;
 mod android_method_trace;
+mod android_motion;
 mod android_net;
 mod android_notify;
 mod android_park;
-mod android_prototype;
+mod android_push_readiness;
+mod android_resources;
 mod android_screen_lock;
 mod android_settings;
 mod android_settings_provider;
+mod android_stand_ins;
 mod android_state;
 mod android_system;
+mod android_test;
 mod android_transfer;
 mod android_ui_updates;
 mod android_vm_profile;
 mod android_wake_unlock;
+mod apk_check;
 mod app_bundle;
 mod app_info;
+mod app_list;
 // The in-app shim (#2948): only the iOS backend launches with it; its environment is tested everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;
 mod app_state;
+mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
-mod camera;
+mod ble_peripheral;
+mod by_selector;
+mod integrity;
+mod ui_state;
+mod wait_for;
+mod work_dir;
+pub(crate) use sim_api_camera as camera;
+// Host tooling and storage, below the table (#3425).
+pub(crate) use sim_api_tooling::{storage, tooling};
+mod camera_host;
+#[cfg(all(test, unix))]
+mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
-mod bounded;
+pub(crate) use sim_api_core::bounded;
+mod call_log;
+mod call_spans;
 mod call_trace;
-#[cfg_attr(not(unix), allow(dead_code))]
-mod camera_device;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod compare;
+mod content_seed;
 mod contrast;
 mod db;
+mod devtools;
 mod doctor;
+mod drives;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
+#[cfg(all(test, unix))]
+mod error_codes_tests;
+mod in_set;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
+pub use pool_timer::run_pools;
+mod device_incidents;
 mod device_queue;
+/// The per-device call queue's steps for the Tear models (`tear/`).
+#[cfg(feature = "tear")]
+pub use device_queue::tear as tear_device_queue;
+mod build_app;
+mod demo_list;
+mod demo_render;
 mod device_reset;
+mod device_snapshot;
+mod failure;
 mod farm;
+mod farm_metrics;
 mod finish;
+mod focus_navigate;
 mod forward;
 pub mod frames;
 mod gym_check;
 mod highlight;
+mod host_app;
+mod host_app_ios;
+pub mod host_codecs;
+mod host_test;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
 mod idle;
+mod ime_typing;
 mod inspect;
 mod install_check;
+mod install_guard;
 #[cfg(target_os = "macos")]
 mod ios;
+/// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use ios::helpers::write_all as write_ios_helpers;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+mod kill_profile;
+mod last_action;
 mod lease;
+mod left;
+mod places;
 mod plan_run;
+mod plan_runs;
+mod plan_suite;
 mod pool_runner;
+mod pool_timer;
+mod prototype;
+mod prototype_export;
+mod prototype_run;
+mod prototype_stamp;
+mod reader_press;
+mod ready;
+mod record_calls;
+mod record_touches;
 mod sdk_request;
+mod session_broker;
+mod share_sheet;
+mod talkback_stock;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
+mod ios_failures;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;
 // Reads the main thread through macOS's libproc; its watcher and its tests build on every host.
@@ -120,81 +191,129 @@ mod ios_links;
 #[cfg(test)]
 mod ios_service;
 mod journal;
+mod journal_facets;
 mod keyboard;
 #[cfg(target_os = "macos")]
 mod launchctl_helper;
 // The helper's slot logic; only the macOS glue calls it outside tests.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod launchctl_slot;
-mod launchd_env;
+pub(crate) use sim_api_core::launchd_env;
 mod links;
+mod manufacturer_profile;
+mod mcp_front;
 mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+pub mod metrics;
+mod mic_source;
+mod perf_query;
+mod perf_watch;
+#[cfg(test)]
+mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
+mod notification;
 mod observe;
+mod observe_handoff;
 #[cfg(target_os = "macos")]
 mod observe_ios;
+mod observe_shot;
 mod outputs;
 pub(crate) use sim_api_core::params;
 // The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
 mod android_users;
 mod android_widgets;
 mod app_series;
+mod device_sampler;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
+mod part_of_screen;
 mod perf;
 pub mod physical;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod pointer_mark;
 pub mod prefs;
-mod procgroup;
+pub(crate) use sim_api_core::procgroup;
 pub(crate) use sim_api_core::progress;
 mod record;
+#[cfg(test)]
+mod record_tests;
+mod refuse_early;
+mod relocate;
 mod route;
 pub mod scene;
+mod scene_layout;
 mod scene_play;
 mod scene_record;
+pub mod scene_renderer;
 mod scene_view;
 mod schema;
+mod screen_reader_nav;
 pub mod sdk_arm;
 pub mod sdk_arm_ios;
 pub mod sdk_events;
 pub mod sdk_host;
 pub mod settle;
 mod shrink;
+// `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
 pub mod shutdown;
+mod shutdown_all;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
-mod sizer;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod signposts;
+mod sleep_hold;
 mod startup;
-mod storage;
-mod storage_dedupe;
-mod storage_leftovers;
-mod storage_runtimes;
-mod storage_trim;
-mod stream;
+// A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod stock_stream;
+#[cfg(all(test, unix))]
+mod storage_tests;
+// Streams, below the table (#1656).
+pub(crate) use sim_api_stream as stream;
+mod stream_host;
+#[cfg(test)]
+mod stream_tests;
+mod swipe_edge;
 mod system_alert;
+mod system_alert_ios;
+mod system_alert_policy;
+mod table_hash;
 mod tasks;
+/// What the Tear models (`tear/`) reach private code by.
+#[cfg(feature = "tear")]
+pub mod tear_seams;
 mod thumbnail;
-mod tooling;
+mod tooling_host;
 mod touch_latency;
-mod transcode;
+mod trace;
+use sim_api_record::transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use transcode::tear as tear_transcode;
+mod synthesize;
 mod transcribe;
 pub(crate) use sim_api_core::transport;
+#[cfg(unix)]
+pub use sim_api_core::transport::hung_up;
 mod wear;
+// The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod nav_reader;
+mod navigation;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_symbols;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_trace;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ui_uikit;
+mod undo;
 mod usage;
 pub mod video;
 // Only the iOS backend measures; the files and the runner are tested on every host.
@@ -203,7 +322,7 @@ mod xctrace;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -214,7 +333,7 @@ use transport::{Listener, Stream};
 
 pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
-pub use camera_device::source_kind;
+pub use device_sampler::{DeviceSampler, sample_device};
 pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
@@ -226,6 +345,8 @@ pub use record::{
     Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
     set_log_sources,
 };
+pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};
+pub use sim_api_camera::device::source_kind;
 pub use sim_camera::device::DeviceKind;
 
 /// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host
@@ -233,6 +354,20 @@ pub use sim_camera::device::DeviceKind;
 /// is refused, saying it is parked. Taken off before the method sees its parameters. The MCP
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
+
+/// A parameter `session_open`, `plan_runs`, `prototype_export` and `farm_status` take from the MCP server for a client
+/// limited to some devices: `{devices: [id], create?: bool}`, the only devices the session may take (and
+/// whether it may make one), whose runs count, whose prototypes were shown or that `headroom` counts. It only narrows a call; no schema lists it.
+pub const WITHIN: &str = "_within";
+
+/// How `pools {name}` and `pool_delete` answer for a pool that isn't there.
+pub const NO_POOL: &str = "no pool `";
+
+/// What the lease owner of a broker session starts with; the session's id follows.
+pub const SESSION_OWNER: &str = session_broker::OWNER;
+
+/// The parameter that asks for the recording note in a result (the result envelope, #4119): off by default.
+pub use failure::RECORDING_HINT;
 
 /// simee's state directory: the folder [`use_state_dir`] gave this process, else
 /// `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS,
@@ -242,6 +377,12 @@ pub const PASSIVE: &str = "_passive";
 /// audit log.
 pub fn state_dir() -> Option<PathBuf> {
     sim_core::state_dir::state_dir()
+}
+
+/// Where a call whose `params` carry the owner of an open session with an artifact directory leaves
+/// the output `name`: `outputs/<name>` in it (#4283).
+pub fn session_output(params: &serde_json::Value, name: &str) -> Option<PathBuf> {
+    session_broker::saved::output(params, name)
 }
 
 /// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
@@ -394,25 +535,35 @@ impl<S> std::ops::Deref for TestStore<S> {
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
+pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
+pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
-pub use outputs::output_schema;
-pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
-pub use schema::input_schema;
+pub use outputs::{mismatch, output_def, output_schema, output_schema_with_refs, with_unparked};
+pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks, with_client_hooks};
+pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use storage::executes as reclaim_executes;
+pub use table_hash::{method_hashes, table_hash};
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
+pub use tooling::images::changes as images_change;
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
+pub use undo::refuse as refuse_undone;
 
-/// What a `tooling_setup` call with `args` does, for the person confirming it: the Xcode, runtimes
+/// What a `tooling_setup` call with `args` does, for the person confirming it: for Apple's, the Xcode, runtimes
 /// and `xcode-select` asked for, and from the plan saved under its token the step count and every
 /// license it accepts (#1357).
 pub fn setup_consent(args: &serde_json::Value) -> String {
+    if tooling::android_setup::is_android(args) {
+        return tooling::android_setup::consent(state_dir().as_deref(), args);
+    }
     tooling::setup::consent(state_dir().as_deref(), args)
 }
 
-/// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a
+/// The default socket path: `$SIMEE_SOCKET`, else `simee.sock` in `$SIMEE_STATE_DIR` when that is
+/// set (so servers of different state directories don't share one, #4204), else
+/// `$TMPDIR/simee.sock`. On Windows the API is a
 /// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
 /// `\\.\pipe\simee-<sid>`, named for the account's SID ([`sim_core::pipe`]).
 pub fn default_socket() -> PathBuf {
@@ -425,7 +576,17 @@ pub fn default_socket() -> PathBuf {
         std::env::var("USERNAME").ok().as_deref(),
     ));
     #[cfg(not(windows))]
-    std::env::temp_dir().join("simee.sock")
+    socket_in(std::env::var_os("SIMEE_STATE_DIR").as_deref(), &std::env::temp_dir())
+}
+
+/// `simee.sock` in the absolute, non-empty `state_dir`, else in `tmp`; a path too long for a Unix
+/// socket falls back to `/tmp/simee-<hash of the directory>.sock`, still one per directory.
+#[cfg(not(windows))]
+fn socket_in(state_dir: Option<&std::ffi::OsStr>, tmp: &Path) -> PathBuf {
+    match state_dir.map(Path::new).filter(|d| d.is_absolute()) {
+        Some(dir) => fit_socket(dir, "simee", Path::new("/tmp")),
+        None => tmp.join("simee.sock"),
+    }
 }
 
 /// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`, or on a host where that
@@ -532,6 +693,9 @@ struct Response<'a> {
     binary: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a str>,
+    /// The failure's code, class and retry hint (#4279), beside the text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_detail: Option<Value>,
     id: &'a Value,
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -544,14 +708,29 @@ struct Response<'a> {
 /// Appends one method's response line (with its newline) to `out`, saying that `binary` raw bytes
 /// follow it when there are some.
 fn respond(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, out: &mut Vec<u8>) {
-    respond_warning(id, outcome, binary, None, out);
+    respond_warning(id, outcome, binary, None, None, out);
 }
 
 /// [`respond`], with the deprecation notice of the method that answered.
-fn respond_warning(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, warning: Option<&'static str>, out: &mut Vec<u8>) {
+pub(crate) fn respond_warning(
+    id: &Value,
+    outcome: &Result<Value, String>,
+    binary: Option<usize>,
+    warning: Option<&'static str>,
+    device: Option<&str>,
+    out: &mut Vec<u8>,
+) {
     let response = match outcome {
-        Ok(result) => Response { binary, error: None, id, ok: true, result: Some(result), warning },
-        Err(error) => Response { binary: None, error: Some(error), id, ok: false, result: None, warning },
+        Ok(result) => Response { binary, error: None, error_detail: None, id, ok: true, result: Some(result), warning },
+        Err(error) => Response {
+            binary: None,
+            error: Some(error),
+            error_detail: Some(sim_core::error_detail::classify(error).to_json(device)),
+            id,
+            ok: false,
+            result: None,
+            warning,
+        },
     };
     // Serializing a `Value` and plain fields into memory cannot fail.
     serde_json::to_writer(&mut *out, &response).ok();
@@ -569,16 +748,20 @@ fn reply(
     out: &mut Vec<u8>,
     call: impl FnOnce(&str, &Value) -> Result<Value, String>,
 ) -> Option<Vec<u8>> {
-    let req = match serde_json::from_str::<Request>(line) {
+    // A request may carry a saved `observe` frame (`screen_compare`'s, `system_alert`'s): past serde_json's own nesting limit.
+    let req = match sim_core::spans::span("parse", || {
+        sim_a11y::wire::parse_json(line.as_bytes()).and_then(|v| serde_json::from_value::<Request>(v).map_err(|e| e.to_string()))
+    }) {
         Ok(req) => req,
         Err(e) => {
             respond(&Value::Null, &Err(format!("bad request: {e}")), None, out);
             return None;
         }
     };
-    // A static answer is written as its stored bytes (the same line `respond` would make).
-    if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned && methods::deprecation(&req.method).is_none())
-    {
+    // A static answer is written as its stored bytes (the same line `respond` would make), unless
+    // calls are counted or all logged.
+    let canned = canned && !metrics::enabled() && !call_log::every_call() && methods::deprecation(&req.method).is_none();
+    if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned) {
         out.extend_from_slice(b"{\"id\":");
         serde_json::to_writer(&mut *out, &req.id).ok();
         out.extend_from_slice(b",\"ok\":true,\"result\":");
@@ -591,7 +774,14 @@ fn reply(
         false => (call(&req.method, &req.params), None),
     };
     let bytes = bytes.filter(|_| outcome.is_ok());
-    respond_warning(&req.id, &outcome, bytes.as_ref().map(Vec::len), methods::deprecation(&req.method), out);
+    respond_warning(
+        &req.id,
+        &outcome,
+        bytes.as_ref().map(Vec::len),
+        methods::deprecation(&req.method),
+        req.params.get("device").and_then(Value::as_str),
+        out,
+    );
     bytes
 }
 
@@ -622,11 +812,47 @@ pub fn call_method_binary(session: &mut methods::Session, method: &str, params: 
 /// Requests are read through a buffer this large, and responses read back through one too.
 const IO_BUFFER: usize = 64 * 1024;
 
+/// The API connections open now, and how many were ever made.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+static MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// How many API connections this process has open, and how many it has served since it started: a
+/// watcher that looks now and then still sees one that came and went between two looks.
+pub fn connections() -> (usize, usize) {
+    (OPEN.load(Ordering::SeqCst), MADE.load(Ordering::SeqCst))
+}
+
 fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send + Sync)) {
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    OPEN.fetch_add(1, Ordering::SeqCst);
+    MADE.fetch_add(1, Ordering::SeqCst);
+    let _open = Open;
     let mut session = make();
     // A socket connection is a lease holder of its own; its close ends the leases it holds.
     session.lease.bind();
-    serve_stream(stream, true, |m, p| methods::call(&mut session, m, p));
+    serve_waiting(stream, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
+}
+
+/// [`serve_stream`] for the API's connections: a client that goes while its call boots devices
+/// cancels it (#6042), as an MCP client's cancel does, so the call stops at its next safe point and
+/// undoes what it made. A client that only finished sending is still there. Every other method
+/// runs to its end, whether or not anyone still listens.
+pub(crate) fn serve_waiting(stream: Stream, mut call: impl FnMut(&str, &Value) -> Result<Value, String>) {
+    let gone: Option<std::rc::Rc<dyn Fn() -> bool>> = transport::gone_check(&stream).map(std::rc::Rc::from);
+    serve_stream(stream, true, |m, p| match &gone {
+        Some(gone) if matches!(m, "boot" | "boot_many" | "golden_ensure" | "session_open") => {
+            let gone = std::rc::Rc::clone(gone);
+            let canceled = std::rc::Rc::clone(&gone);
+            let hooks = CallHooks { canceled: Box::new(move || canceled()), progress: Box::new(|_| {}) };
+            with_client_hooks(hooks, move || gone(), || call(m, p))
+        }
+        _ => call(m, p),
+    });
 }
 
 /// Answers the requests on `stream` with `call`, one at a time, until it closes. Only the API's own
@@ -648,7 +874,12 @@ fn serve_stream(stream: Stream, canned: bool, mut call: impl FnMut(&str, &Value)
             let _ = writer.write_all(&out);
             break;
         };
-        let bytes = reply(&line, true, canned, &mut out, |m, p| shutdown::outcome(call(m, p)));
+        let bytes = call_spans::request(|method| {
+            reply(&line, true, canned, &mut out, |m, p| {
+                m.clone_into(method);
+                shutdown::outcome(sim_core::spans::span("call", || call(m, p)))
+            })
+        });
         // The bytes go out from the result's own buffer, not copied after the line.
         if writer.write_all(&out).and_then(|()| bytes.map_or(Ok(()), |b| writer.write_all(&b))).is_err() {
             break;
@@ -773,11 +1004,13 @@ pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
 }
 
 /// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its
-/// files, and every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
+/// files, every on-demand trace, so no `perfetto` or `xctrace` outlives the server (#668), and
+/// every iOS device's kept log stream (`logs {stream: true}`), and in a shutdown waits
 /// for the transcode worker to requeue its job: call it before the process exits.
 pub fn stop_streams() {
     stream::stop_all();
     record::stop_all();
+    trace::stop_all();
     ios::stop_log_streams();
     // The reader connections `observe` keeps, and their `adb forward`s: a static is never dropped.
     observe::close_kept();
@@ -785,6 +1018,13 @@ pub fn stop_streams() {
     if shutdown::shutting_down() {
         transcode::wait_for_shutdown();
     }
+}
+
+/// Puts back what this process holds devices at (`screen_awake`, and what the leases ending with it
+/// changed), before a long-lived process that isn't [`serve`] exits on a signal.
+pub fn restore_devices() {
+    #[cfg(unix)]
+    awake::restore_on_exit(methods::Session::default);
 }
 
 /// How long a shutdown gives the calls in flight to finish, or to stop at a safe point, before it
@@ -802,24 +1042,31 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 ///
 /// Once a signal arrives, [`call_canceled`] is true for every call in this process, as a watched
 /// caller's cancel is for its own call.
+///
+/// `listening` is called once the socket is bound; its error ends the server.
 #[cfg(unix)]
-pub fn serve(path: &Path) -> std::io::Result<i32> {
+pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
-    tooling::check::start_daily();
+    tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     record::startup_scan();
-    serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
+    watch_sessions();
+    run_pools();
+    serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, listening)
 }
 
 /// Listens on the named pipe `path` names (`transport.rs`) and serves connections until the
 /// process is stopped. Windows has no signals, and its console events aren't watched yet (#245),
 /// so there is no orderly shutdown here: a Ctrl-C ends the process, the pipe goes with it, and a
-/// call in flight is cut off.
+/// call in flight is cut off. `listening` is called once the pipe is bound; its error ends the server.
 #[cfg(not(unix))]
-pub fn serve(path: &Path) -> std::io::Result<i32> {
-    tooling::check::start_daily();
+pub fn serve(path: &Path, listening: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<i32> {
+    tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     let listener = bind(path)?;
+    listening()?;
+    watch_sessions();
+    run_pools();
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
     loop {
@@ -828,7 +1075,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
             // Out of handles, say: keep serving, without spinning, and say so once.
             Err(e) => {
                 if !std::mem::replace(&mut said, true) {
-                    eprintln!("simee: accepting a connection failed ({e}); still serving");
+                    sim_core::serve_log::warn("sim_api", &format!("simee: accepting a connection failed ({e}); still serving"));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -846,9 +1093,14 @@ fn reconcile_pairs(make: &MakeSession) {
 
 /// [`serve`]'s loop and shutdown, with each connection's session made by `make` and `drain` for
 /// how long the calls in flight get; `ready` is called once the socket is bound and the signals
-/// are watched.
+/// are watched, and its error ends the server.
 #[cfg(unix)]
-fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: impl FnOnce()) -> std::io::Result<i32> {
+fn serve_until_signal(
+    path: &Path,
+    make: MakeSession,
+    drain: Duration,
+    ready: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<i32> {
     let listener = bind(path)?;
     // Held until the shutdown has removed the file: a socket still bound keeps its inode.
     shutdown::remove_on_exit(path);
@@ -856,30 +1108,39 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
     // The shutdown runs on a thread of its own while this one goes on accepting, and says it is
     // done on a socket of the server's own: nothing depends on the socket file still being there.
     let (done, says_done) = Stream::pair()?;
+    let at_exit = Arc::clone(&make);
     shutdown::watch(move |_| {
-        shut_down(drain);
+        shut_down(drain, at_exit);
         let _ = (&says_done).write_all(&[1]);
     })?;
+    if let Err(e) = ready() {
+        shutdown::remove_sockets();
+        return Err(e);
+    }
     // The saved Wear OS pairs whose devices still run after a restart get their bridges back.
     reconcile_pairs(&make);
     let threads = Threads::new(make);
-    ready();
     let served = accept_until_done(&listener, &done, &threads);
     if served.is_err() {
-        shut_down(drain);
+        shut_down(drain, Arc::clone(&threads.make));
     }
     drop(listener);
     served.map(|()| shutdown::signal().map_or(0, shutdown::exit_code))
 }
 
 /// [`serve`]'s shutdown: the calls in flight get `drain`, then the streams (WHIP streams,
-/// recordings and iOS log streams) stop and the sockets are removed.
+/// recordings and iOS log streams) stop, the devices get back what this server held them at
+/// ([`awake::restore_on_exit`], through a session `make` makes) and the sockets are removed.
 #[cfg(unix)]
-fn shut_down(drain: Duration) {
-    if !shutdown::drain(drain) {
-        sim_api_core::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
+fn shut_down(drain: Duration, make: MakeSession) {
+    let until = std::time::Instant::now() + drain;
+    let ended = shutdown::drain(drain);
+    // The calls of the MCP front, when it serves beside the socket.
+    if !mcp_front::front().is_none_or(|f| f.drain(until.saturating_duration_since(std::time::Instant::now()))) || !ended {
+        sim_core::serve_log::warn("sim_api", &format!("simee: calls still running after {} s: stopping anyway", drain.as_secs()));
     }
     stop_streams();
+    awake::restore_on_exit(move || make());
     shutdown::remove_sockets();
 }
 
@@ -913,7 +1174,9 @@ fn accept_until_done(listener: &Listener, done: &Stream, threads: &Arc<Threads>)
 
 /// Serves on a background thread; returns once the socket is bound.
 pub fn serve_in_background(path: PathBuf) -> std::io::Result<()> {
-    serve_in_background_with(path, methods::Session::default)
+    serve_in_background_with(path, methods::Session::default)?;
+    watch_sessions();
+    Ok(())
 }
 
 /// [`serve_in_background`] with each connection's session made by `make` (a test's own SDK and
@@ -949,11 +1212,61 @@ pub fn set_long_lived() {
     LONG_LIVED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether this process outlives the calls it runs: a server, or [`set_long_lived`]'s.
+pub(crate) fn long_lived() -> bool {
+    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether input one call holds (a pinch, a pointer button) can be let go by a later call: a
 /// server, or a long-lived in-process caller ([`set_long_lived`]). The connections `observe` keeps
 /// are kept only then too.
 pub(crate) fn holds_across_calls() -> bool {
-    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+    #[cfg(test)]
+    if let Some(pinned) = HOLDS_PIN.with(std::cell::Cell::get) {
+        return pinned;
+    }
+    long_lived()
+}
+
+pub use call_log::heartbeat as log_heartbeat;
+
+/// Releases broker sessions when their time is up, from now on: whichever process opened them, for
+/// as long as this one runs (#5119), and keeps the host awake while a device is in use (#5563). [`serve`] and [`serve_in_background`] call it; an MCP server
+/// calls it for itself.
+pub fn watch_sessions() {
+    session_broker::watch_sessions();
+    sleep_hold::start();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`pin_holds_on_thread`]'s answer for this thread.
+    static HOLDS_PIN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pins this thread's [`holds_across_calls`], for a test that must not depend on the process-wide
+/// flags another test sets (a crate's tests run as threads of one process under `cargo test` and Bazel).
+#[cfg(all(test, unix))]
+pub(crate) fn pin_holds_on_thread(holds: bool) {
+    HOLDS_PIN.with(|pin| pin.set(Some(holds)));
+}
+
+/// `touch`: refuses an `up` with no `down` before it, where a `down` can have been remembered: a
+/// server, or a long-lived in-process caller. A one-shot process (each CLI command without a
+/// server) can't know, so it lets the `up` through (#4207).
+pub(crate) fn touch_check(device: &str, phase: sim_core::gesture::Phase) -> Result<(), String> {
+    touch_check_if(holds_across_calls(), device, phase)
+}
+
+fn touch_check_if(holds: bool, device: &str, phase: sim_core::gesture::Phase) -> Result<(), String> {
+    if holds { params::touch_check(device, phase) } else { Ok(()) }
+}
+
+/// `touch`: notes a sample that reached `device`, where a later call can see it.
+pub(crate) fn touch_sent(device: &str, phase: sim_core::gesture::Phase) {
+    if holds_across_calls() {
+        params::touch_sent(device, phase);
+    }
 }
 
 fn bind(path: &Path) -> std::io::Result<Listener> {
@@ -1029,7 +1342,8 @@ impl Client {
         self.stream.get_mut().write_all(&request).map_err(|e| e.to_string())?;
         self.line.clear();
         self.stream.read_until(b'\n', &mut self.line).map_err(|e| e.to_string())?;
-        let mut value: Value = serde_json::from_slice(&self.line).map_err(|e| format!("bad response: {e}"))?;
+        // Past serde_json's own nesting limit: an `observe` tree is read to depth 100.
+        let mut value: Value = sim_a11y::wire::parse_json(&self.line).map_err(|e| format!("bad response: {e}"))?;
         if self.line.capacity() > IO_BUFFER {
             self.line = Vec::new();
         }
@@ -1057,8 +1371,51 @@ impl Client {
     }
 }
 
+/// A socket file nobody listens on, as a crashed server leaves, for the tests that expect a refusal.
+///
+/// The listener is bound and dropped in a child process, never here: a test thread that forks
+/// meanwhile hands its child a copy of any listener this process holds, and the socket accepts
+/// until that child execs, so a connect that must be refused succeeds.
+#[cfg(all(test, unix))]
+pub(crate) mod stale_socket {
+    use std::path::Path;
+
+    const PATH: &str = "SIMEE_STALE_SOCKET_PATH";
+
+    /// Leaves a socket file at `path` with no listener, and none in this process.
+    pub(crate) fn leave(path: &Path) {
+        let exe = std::env::current_exe().expect("exe");
+        let status = std::process::Command::new(exe)
+            .args(["--exact", "stale_socket::binds_and_exits", "--test-threads=1"])
+            .env(PATH, path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn");
+        assert!(status.success(), "the child that binds the socket failed: {status}");
+        assert!(path.exists(), "the child left no socket at {}", path.display());
+    }
+
+    /// The child of [`leave`]: binds the socket and exits, which closes the listener and keeps the file.
+    #[test]
+    fn binds_and_exits() {
+        let Some(path) = std::env::var_os(PATH) else { return };
+        drop(std::os::unix::net::UnixListener::bind(path).expect("bind"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_up_with_no_down_is_refused_only_where_a_down_is_remembered() {
+        use sim_core::gesture::Phase;
+        let e = super::touch_check_if(true, "touch-gate-dev", Phase::Up).expect_err("a server remembers no down");
+        assert!(e.contains("send `down` first"), "{e}");
+        super::touch_check_if(false, "touch-gate-dev", Phase::Up)
+            .expect("a one-shot CLI process can't know: `simee touch --phase down` ran in another");
+        super::touch_check_if(true, "touch-gate-dev", Phase::Move).expect("neighboring phases are unchanged");
+    }
+
     use serde_json::json;
 
     use super::*;
@@ -1163,6 +1520,23 @@ mod tests {
         assert_eq!(fit_socket(Path::new("/tmp/t"), "simee-desktop", Path::new("/tmp")), Path::new("/tmp/t/simee-desktop.sock"));
     }
 
+    /// RUSTSEC-2026-0650: a deeply nested `params` overflowed the stack in serde_json 1.0.154 (the
+    /// process aborted); from 1.0.157 it is a parse error, answered like any bad request (#3944).
+    #[test]
+    fn a_deeply_nested_params_payload_gets_an_error_reply() {
+        let mut s = methods::Session::default();
+        let nested = |depth: usize| format!("{}1{}", r#"{"_passive":["#.repeat(depth), "]}".repeat(depth));
+        let line = format!(r#"{{"id":9,"method":"help","params":{}}}"#, nested(400));
+        let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.starts_with("bad request")), "{reply}");
+        // Neighbor: a payload within the depth limit is parsed.
+        let line = format!(r#"{{"id":10,"method":"help","params":{}}}"#, nested(20));
+        let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+        assert_eq!(reply["id"], 10);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+
     #[test]
     fn help_and_errors_need_no_device() {
         let mut s = methods::Session::default();
@@ -1184,6 +1558,25 @@ mod tests {
         let result = call(&path, "help", Value::Null).expect("help");
         assert!(result.as_array().is_some_and(|m| m.iter().any(|x| x["method"] == "tap")));
         std::fs::remove_file(path).ok();
+    }
+
+    /// #4204: servers of different state directories have different default sockets; with none set
+    /// (or a relative one) the default is `$TMPDIR/simee.sock` as it always was.
+    #[cfg(unix)]
+    #[test]
+    fn the_default_socket_follows_the_state_directory() {
+        let tmp = Path::new("/var/tmp-x");
+        let (a, b) = (std::ffi::OsStr::new("/state/a"), std::ffi::OsStr::new("/state/b"));
+        assert_eq!(socket_in(Some(a), tmp), PathBuf::from("/state/a/simee.sock"));
+        assert_ne!(socket_in(Some(a), tmp), socket_in(Some(b), tmp));
+        assert_eq!(socket_in(None, tmp), PathBuf::from("/var/tmp-x/simee.sock"), "no state directory: as before");
+        assert_eq!(socket_in(Some(std::ffi::OsStr::new("")), tmp), PathBuf::from("/var/tmp-x/simee.sock"));
+        assert_eq!(socket_in(Some(std::ffi::OsStr::new("rel")), tmp), PathBuf::from("/var/tmp-x/simee.sock"), "relative: ignored");
+        let long = std::ffi::OsString::from(format!("/{}", "d".repeat(120)));
+        let short = socket_in(Some(&long), tmp);
+        assert!(short.starts_with("/tmp") && short.as_os_str().len() < 100, "{}", short.display());
+        // The Python client computes the same name (clients/python/src/simee/client.py).
+        assert_eq!(short, PathBuf::from("/tmp/simee-79cc3099d4ac92fe.sock"));
     }
 
     /// #725: a socket path too long for a `sockaddr_un` is refused up front, by the server (the
@@ -1225,7 +1618,8 @@ mod tests {
     fn old_response(id: &Value, outcome: &Result<Value, String>) -> String {
         match outcome {
             Ok(result) => serde_json::json!({"id": id, "ok": true, "result": result}),
-            Err(error) => serde_json::json!({"id": id, "ok": false, "error": error}),
+            Err(error) => serde_json::json!({"id": id, "ok": false, "error": error,
+                "error_detail": sim_core::error_detail::classify(error).to_json(None)}),
         }
         .to_string()
     }
@@ -1246,6 +1640,19 @@ mod tests {
         }
         let mut s = methods::Session::default();
         assert_eq!(handle_line(&mut s, "not json"), old_response(&Value::Null, &Err(bad_request("not json"))));
+    }
+
+    #[test]
+    fn a_failed_call_carries_error_detail_beside_its_text() {
+        let mut s = methods::Session::default();
+        let v: Value =
+            serde_json::from_str(&handle_line(&mut s, r#"{"id":1,"method":"no_such_method","params":{"device":"d1"}}"#)).expect("json");
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].is_string());
+        assert_eq!((v["error_detail"]["code"].as_str(), v["error_detail"]["class"].as_str()), (Some("unknown_method"), Some("request")));
+        assert_eq!(v["error_detail"]["device"], "d1");
+        let ok: Value = serde_json::from_str(&handle_line(&mut s, r#"{"id":2,"method":"help"}"#)).expect("json");
+        assert!(ok.get("error_detail").is_none());
     }
 
     fn bad_request(line: &str) -> String {
@@ -1597,7 +2004,7 @@ mod tests {
         let threads = Threads::new(make);
         for n in 1..=3 {
             let mut client = connect_to(&threads);
-            assert_eq!(client.call("identity", &Value::Null).as_ref(), Ok(identity()));
+            assert_eq!(client.call("identity", &Value::Null), Ok(table_hash::identity()));
             drop(client);
             wait_until("the thread waits for the next connection", || threads.idle().len() == 1);
             assert_eq!(made.lock().expect("made").len(), n, "a session of its own for each connection");
@@ -1612,7 +2019,7 @@ mod tests {
         let threads = Threads::with_limits(make, 2, Duration::from_millis(300));
         let mut clients: Vec<Client> = (0..4).map(|_| connect_to(&threads)).collect();
         for client in &mut clients {
-            assert_eq!(client.call("identity", &Value::Null).as_ref(), Ok(identity()));
+            assert_eq!(client.call("identity", &Value::Null), Ok(table_hash::identity()));
         }
         let ids = made.lock().expect("made").clone();
         assert_eq!(ids.len(), 4);
@@ -1623,7 +2030,7 @@ mod tests {
         wait_until("idle threads end after a while", || threads.idle().is_empty());
         // A connection after that is served on a new thread.
         let mut client = connect_to(&threads);
-        assert_eq!(client.call("identity", &Value::Null).as_ref(), Ok(identity()));
+        assert_eq!(client.call("identity", &Value::Null), Ok(table_hash::identity()));
         assert!(!ids.contains(made.lock().expect("made").last().expect("made")));
     }
 

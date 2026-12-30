@@ -5,7 +5,8 @@
 //! root is refused with the reason, since `userdata` is encrypted on the host and nothing else
 //! can read it. The app's files cross adb as `tar` (the guest's toybox): out through
 //! `exec-out`, in as a temp file the checked [`Adb::write_file`] uploads into the app's own
-//! container (so an upload is verified and can't be redirected), unpacked from there.
+//! container (so an upload is verified and can't be redirected), unpacked from there. The files the
+//! app has are removed after that upload, never before.
 //!
 //! What goes in a bundle passes [`sim_bundle::app::filter`]: no path or link that leaves the
 //! app's files, no caches. An import filters again (the bundle is untrusted), empties the data
@@ -131,7 +132,13 @@ impl Adb {
             Some(dir) => format!("if [ -d {d} ]; then tar -cf - {d}; fi", d = shell_quote(&format!("./{dir}"))),
         };
         let script = format!("{}; {}; {tar}", guard(loc, &loc.path), enter(&shell_quote(&loc.root)));
-        self.exec_out(&access.wrap(&script), MAX_PART_BYTES as usize + ERR_CAP)
+        let raw = self.exec_out(&access.wrap(&script), MAX_PART_BYTES as usize + ERR_CAP)?;
+        // `only` names a directory the app may not have: the script then prints nothing, which is an
+        // empty part, not a failed `tar`.
+        if only.is_some() && raw.is_empty() {
+            return Ok(raw);
+        }
+        tar_shaped(raw)
     }
 
     /// Exports `package` to `to` (a `.tar` file, else a new directory): the parts `include` names
@@ -204,7 +211,14 @@ impl Adb {
                         only: Option<&str>,
                         keep: Option<&[&str]>|
          -> Result<(), String> {
-            let raw = match self.tar_out(access, loc, only) {
+            // `adb exec-out` merges stderr into the stream: a command that failed before `tar` ran
+            // answers its message where the archive should be. An app's external dir is also one
+            // `run-as` can't always reach (its FUSE mount), which the shell can: ask that too.
+            let tried = match self.tar_out(access, loc, only) {
+                Err(_) if loc.kind == Kind::External && matches!(access, Access::RunAs(_)) => self.tar_out(&Access::Shell, loc, only),
+                other => other,
+            };
+            let raw = match tried {
                 Ok(raw) => raw,
                 Err(e) if loc.kind == Kind::External && e.contains("no such container") => {
                     dropped.push(format!("{name}: the app has no external directory"));
@@ -297,11 +311,23 @@ impl Adb {
             if files.is_empty() {
                 return Err("the bundle's binary part holds no APK".into());
             }
-            let mut args: Vec<String> = vec!["install-multiple".into(), "-r".into()];
-            args.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            let (_, text) = self.run(&refs, self.deadlines.install)?;
-            if !text.lines().any(|l| l.trim() == "Success") || text.contains("Failure") {
+            let install = |test_only: bool| -> Result<String, String> {
+                let mut args: Vec<String> = vec!["install-multiple".into(), "-r".into()];
+                if test_only {
+                    args.push("-t".into());
+                }
+                args.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                Ok(self.run(&refs, self.deadlines.install)?.1)
+            };
+            let ok = |text: &str| text.lines().any(|l| l.trim() == "Success") && !text.contains("Failure");
+            let mut text = install(false)?;
+            // A bundle of a debug build holds a `testOnly` APK, which only `-t` installs (older
+            // bundles don't say so, hence the retry on exactly that error).
+            if text.contains("INSTALL_FAILED_TEST_ONLY") {
+                text = install(true)?;
+            }
+            if !ok(&text) {
                 return Err(format!("installing {package}: {}", last_line(&text)));
             }
             installed = true;
@@ -332,6 +358,9 @@ impl Adb {
                 let mut clean = Vec::new();
                 let input = fs::File::open(&source).map_err(|e| format!("{}: {e}", source.display()))?;
                 let done = app::filter(input, &mut clean, &policy).map_err(|e| e.to_string())?;
+                // An archive with no entry is only end blocks, which the guest's toybox `tar` calls
+                // "Not tar" (#4523): there is nothing to unpack, so the part is only cleared.
+                let empty = done.files + done.dirs + done.symlinks == 0;
                 skipped.extend(done.dropped.iter().map(|d| format!("{:?}: {d}", part.kind)));
                 let name = format!("{:?}", part.kind).to_lowercase();
                 if loc.kind == Kind::External && self.shell(&format!("[ -d {} ]", shell_quote(&loc.root)), self.deadlines.query).is_err() {
@@ -340,14 +369,26 @@ impl Adb {
                     ));
                     continue;
                 }
-                if replace {
-                    self.clear_container(&loc.root, allow)?;
+                if empty {
+                    if replace {
+                        self.clear_container(&loc.root, allow)?;
+                    }
+                    applied.push(name);
+                    continue;
                 }
+                // Uploaded beside what the app has, which goes only once the device holds the whole
+                // archive and can read it (#4963): until then a full disk or a lost adb costs nothing.
                 let upload = format!("{}/{UPLOAD}", loc.root.trim_start_matches('/'));
                 self.write_file(&upload, &clean, allow)?;
                 let restore = part_access.is_root() && loc.kind == Kind::Data;
+                let system = if loc.kind == Kind::Data { "! -name lib " } else { "" };
+                let clear = if replace {
+                    format!("find . -mindepth 1 -maxdepth 1 {system}! -name {UPLOAD} -exec rm -rf {{}} + || exit 1; ")
+                } else {
+                    String::new()
+                };
                 let mut script = format!(
-                    "{}; {}; o=$(stat -c '%u:%g' .) || exit 1; tar -xpf ./{UPLOAD}; s=$?; rm -f ./{UPLOAD}; [ $s -eq 0 ] || exit $s",
+                    "{}; {}; o=$(stat -c '%u:%g' .) || exit 1; tar -tf ./{UPLOAD} >/dev/null || {{ rm -f ./{UPLOAD}; exit 1; }}; {clear}tar -xpf ./{UPLOAD}; s=$?; rm -f ./{UPLOAD}; [ $s -eq 0 ] || exit $s",
                     guard(&loc, &loc.root),
                     enter(&shell_quote(&loc.root))
                 );
@@ -361,6 +402,18 @@ impl Adb {
         }
         Ok(Imported { package, applied, skipped, installed, uid, manifest: m })
     }
+}
+
+/// `raw` when it is a tar stream (whole 512-byte blocks, at least a header and the end blocks),
+/// else the error it says: `adb exec-out` has no exit status and merges stderr into the stream, so
+/// a failure shows as a short text where the archive should be (#4202).
+fn tar_shaped(raw: Vec<u8>) -> Result<Vec<u8>, String> {
+    if raw.len() >= 1024 && raw.len().is_multiple_of(512) {
+        return Ok(raw);
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let text = text.trim();
+    Err(if text.is_empty() { "tar printed nothing".to_owned() } else { last_line(text).to_owned() })
 }
 
 #[cfg(all(test, unix))]
@@ -460,6 +513,17 @@ mod tests {
         out
     }
 
+    #[test]
+    fn a_failure_in_the_tar_stream_is_the_error_not_a_bad_archive() {
+        // What `adb exec-out` answers when the command failed before `tar` ran (#4202): its
+        // message, which the archive reader called "the archive ends inside a header".
+        let msg = b"sh: realpath: /sdcard/Android/data/com.example.app: Permission denied\n".to_vec();
+        assert_eq!(tar_shaped(msg), Err("sh: realpath: /sdcard/Android/data/com.example.app: Permission denied".into()));
+        assert_eq!(tar_shaped(Vec::new()), Err("tar printed nothing".into()));
+        assert!(tar_shaped(vec![0; 1000]).is_err(), "not whole blocks");
+        assert_eq!(tar_shaped(vec![0; 10240]).map(|v| v.len()), Ok(10240));
+    }
+
     fn files_of(bundle: &Path) -> Reader {
         Reader::open(bundle).expect("open")
     }
@@ -522,6 +586,55 @@ mod tests {
     }
 
     #[test]
+    fn prefs_of_an_app_without_shared_prefs_export_as_an_empty_part() {
+        let f = fixture("noprefs", Root::Su);
+        seed(&f);
+        fs::remove_dir_all(f.fake.on_device("data/user/0/com.example.release/shared_prefs")).expect("wipe");
+        let to = f.root.join("noprefs.tar");
+        f.adb.app_export(source(), RELEASE, incl(&["prefs"]), NONE, &to, &Options::default()).expect("no shared_prefs is an empty part");
+    }
+
+    #[test]
+    fn an_app_whose_data_is_only_empty_dirs_exports_and_imports() {
+        // A never-launched app: its data dir holds `cache` and `code_cache`, both left out (#4523).
+        let f = fixture("emptydata", Root::Su);
+        let data = f.fake.on_device("data/user/0/com.example.release");
+        fs::remove_dir_all(&data).expect("wipe");
+        fs::create_dir_all(data.join("cache")).expect("cache");
+        fs::create_dir_all(data.join("code_cache")).expect("code_cache");
+        let to = f.root.join("empty.tar");
+        f.adb.app_export(source(), RELEASE, incl(&["binary", "data"]), NONE, &to, &Options::default()).expect("export");
+        let stage = Stage::new("empty-check").expect("stage");
+        files_of(&to).extract(&stage.0).expect("extract");
+        assert_eq!(fs::read(stage.0.join(DATA_TAR)).expect("data tar").len(), 1024, "a valid archive of nothing");
+
+        fs::remove_dir_all(f.fake.on_device("data/app/~~Ef==")).expect("uninstall");
+        f.fake.install_as(RELEASE);
+        let done = f.adb.app_import(files_of(&to), NONE).expect("import of an empty data part");
+        assert_eq!(done.applied, vec!["binary", "data"]);
+    }
+
+    /// #4963: the app's data used to be cleared before the archive was on the device.
+    #[test]
+    fn a_failed_upload_leaves_the_apps_data_as_it_was() {
+        for (tag, root) in [("upfailsu", Root::Su), ("upfailadbd", Root::Adbd)] {
+            let f = fixture(tag, root);
+            seed(&f);
+            let to = f.root.join("release.tar");
+            f.adb.app_export(source(), RELEASE, incl(&["data", "external"]), NONE, &to, &Options::default()).expect("export");
+            let data = f.fake.on_device("data/user/0/com.example.release");
+            let external = f.fake.on_device("sdcard/Android/data/com.example.release/files/ext.txt");
+            fs::write(data.join("newer.txt"), b"since the export").expect("newer");
+            f.fake.fail_upload();
+            f.adb.app_import(files_of(&to), NONE).expect_err("the upload fails");
+            assert_eq!(fs::read(data.join("newer.txt")).expect("still there"), b"since the export", "{tag}");
+            assert_eq!(fs::read(data.join("databases/app.db")).expect("still there"), b"SQLite format 3\0rows", "{tag}");
+            assert_eq!(fs::read(&external).expect("still there"), b"external", "{tag}");
+            assert!(!data.join(UPLOAD).exists(), "{tag}: nothing is left of the upload");
+        }
+    }
+
+    #[test]
     fn an_import_installs_unpacks_and_gives_the_files_the_destinations_owner() {
         let f = fixture("import", Root::Su);
         seed(&f);
@@ -555,6 +668,36 @@ mod tests {
         assert!(!chowns.iter().any(|c| c.starts_with("10123")), "the export's uid is never reused: {chowns:?}");
         let labels = f.fake.restorecons();
         assert!(labels.contains(&"data/user/0/com.example.release/databases/app.db".to_owned()), "{labels:?}");
+    }
+
+    #[test]
+    fn an_import_of_a_test_only_apk_retries_with_t() {
+        let f = fixture("testonly", Root::Su);
+        seed(&f);
+        let to = f.root.join("t.tar");
+        f.adb.app_export(source(), RELEASE, incl(&["binary"]), NONE, &to, &Options::default()).expect("export");
+        f.fake.install_as(RELEASE);
+        f.fake.test_only();
+        let done = f.adb.app_import(files_of(&to), NONE).expect("import");
+        assert!(done.installed);
+        let calls = f.fake.calls();
+        let installs: Vec<_> = calls.iter().filter(|c| c.starts_with("install-multiple")).collect();
+        assert_eq!(installs.len(), 2, "{calls:?}");
+        assert!(installs[0].starts_with("install-multiple -r ") && installs[1].starts_with("install-multiple -r -t "), "{installs:?}");
+    }
+
+    #[test]
+    fn an_import_of_a_normal_apk_installs_once_without_t() {
+        let f = fixture("notestonly", Root::Su);
+        seed(&f);
+        let to = f.root.join("n.tar");
+        f.adb.app_export(source(), RELEASE, incl(&["binary"]), NONE, &to, &Options::default()).expect("export");
+        f.fake.install_as(RELEASE);
+        f.adb.app_import(files_of(&to), NONE).expect("import");
+        let calls = f.fake.calls();
+        let installs: Vec<_> = calls.iter().filter(|c| c.starts_with("install-multiple")).collect();
+        assert_eq!(installs.len(), 1, "{calls:?}");
+        assert!(!installs[0].contains(" -t "), "{installs:?}");
     }
 
     #[test]

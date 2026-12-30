@@ -7,11 +7,12 @@ use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{msg_send, sel};
-use objc2_foundation::{NSError, NSString};
-use sim_core::boot_watch::{IfStuck, Overran, SERVICE, WATCHDOG, boot_call};
+use objc2_foundation::{NSError, NSNumber, NSString};
+use sim_core::boot_watch::{IfStuck, Overran, SERVICE, WATCHDOG, Watchdog, boot_call};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{apple_kind, apple_type_form_factor};
 use sim_core::hid::Orientation;
+use sim_core::ios_status_bar::StatusBar;
 use sim_core::platform::Platform;
 
 use crate::display::Display;
@@ -142,6 +143,71 @@ mod boot_options_tests {
 }
 
 #[cfg(test)]
+mod set_call_tests {
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    use super::*;
+
+    /// Waits (up to 5 s) until `w` has no abandoned call named `op` left.
+    fn until_answered(w: &Watchdog, op: &str) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while w.outstanding(op) {
+            assert!(Instant::now() < end, "{op} still blocked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_set_read_the_service_never_answers_is_an_error_within_the_limit_naming_the_call_and_the_wait() {
+        static W: Watchdog = Watchdog::new();
+        let (release, never) = mpsc::channel::<()>();
+        let within = Duration::from_millis(50);
+        let started = Instant::now();
+        let r: Result<Vec<u8>> = set_call(&W, "devicesByUDID allValues", within, move || {
+            never.recv().ok();
+            Ok(vec![])
+        });
+        let took = started.elapsed();
+        let Err(e @ Error::TimedOut { op: "devicesByUDID allValues", after }) = r else { panic!("expected TimedOut: {r:?}") };
+        assert_eq!(after, within);
+        assert!(took >= within && took < Duration::from_secs(5), "{took:?}");
+        let msg = e.to_string();
+        assert!(msg.contains("devicesByUDID allValues") && msg.contains("50ms"), "{msg}");
+
+        // The same read again while the first is still blocked: refused at once, no new thread.
+        let started = Instant::now();
+        let r: Result<()> = set_call(&W, "devicesByUDID allValues", Duration::from_secs(60), || unreachable!("never started"));
+        assert!(
+            matches!(&r, Err(Error::Stuck { op: "devicesByUDID allValues", pending }) if pending == &["devicesByUDID allValues"]),
+            "{r:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // Another kind of read still runs: a stuck listing doesn't stop a UDID lookup.
+        let r: Result<u8> = set_call(&W, "devicesByUDID objectForKey:", Duration::from_secs(5), || Ok(7));
+        assert_eq!(r.ok(), Some(7));
+
+        // Once the service answers the abandoned call, the read runs again.
+        release.send(()).ok();
+        until_answered(&W, "devicesByUDID allValues");
+        let r: Result<u8> = set_call(&W, "devicesByUDID allValues", Duration::from_secs(5), || Ok(1));
+        assert_eq!(r.ok(), Some(1));
+    }
+
+    #[test]
+    fn a_set_read_that_answers_returns_its_answer_or_its_error() {
+        static W: Watchdog = Watchdog::new();
+        let r: Result<u8> = set_call(&W, "defaultDeviceSetWithError:", SET_CALL_WITHIN, || Ok(3));
+        assert_eq!(r.ok(), Some(3));
+        let r: Result<u8> = set_call(&W, "defaultDeviceSetWithError:", SET_CALL_WITHIN, || Err(Error::Unusable("nil".into())));
+        assert!(matches!(r, Err(Error::Unusable(_))), "{r:?}");
+        assert!(W.stuck(SERVICE).is_empty(), "nothing left behind");
+        assert_eq!(SET_CALL_WITHIN, CONNECT_WITHIN, "a set read gets the connect's limit");
+    }
+}
+
+#[cfg(test)]
 mod developer_dir_tests {
     use super::*;
 
@@ -181,26 +247,16 @@ mod developer_dir_tests {
     }
 }
 
-/// Status bar overrides. Raw values follow the service's enums: data network 0 = hidden, 1 = Wi-Fi,
-/// 2 = 3G, 3 = 4G, 4 = LTE, 5 = LTE-A, 6 = LTE+, 7 = 5G, 8 = 5G+, 9 = 5G UWB, 10 = 5G UC; Wi-Fi and
-/// cellular modes 0 = not supported, 1 = searching, 2 = failed, 3 = active; battery state
-/// 0 = charging, 1 = charged, 2 = discharging.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StatusBar {
-    pub time: Option<String>,
-    pub data_network: Option<u64>,
-    pub wifi: Option<(u64, u64)>,
-    pub cellular: Option<(u64, u64)>,
-    pub operator: Option<String>,
-    pub battery: Option<(u64, u64)>,
-}
-
 /// Output of a process run inside the device.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExecOutput {
     pub pid: i32,
     pub stdout: String,
     pub stderr: String,
+    /// The program's wait status as the service's termination handler reported it (a `waitpid`
+    /// status: 256 for exit code 1; decode it with `sim_core::signal::decode_wait_status`); `None`
+    /// when the handler didn't answer in time.
+    pub status: Option<i32>,
 }
 
 /// A program started inside the device by [`Device::exec_start`], not yet waited for. Holds
@@ -211,20 +267,31 @@ pub struct Running {
     path: String,
     out: std::io::PipeReader,
     err: std::io::PipeReader,
+    status: std::sync::mpsc::Receiver<i32>,
 }
 
 impl Running {
     /// Reads the program's output to EOF; one still running after `timeout` (none: no limit) is
     /// killed and the call is an error.
     pub fn wait(self, timeout: Option<std::time::Duration>) -> Result<ExecOutput> {
-        let Running { pid, path, out, err } = self;
+        let Running { pid, path, out, err, status } = self;
         let Some(read) = sim_core::bounded::read_both(out, err, timeout) else {
             crate::procs::signal(pid, libc::SIGKILL).ok();
             let secs = timeout.unwrap_or_default().as_secs_f64();
             return Err(Error::Service { op: "exec", message: format!("{path} didn't finish in {secs}s, so it was killed") });
         };
         let (stdout, stderr) = read.map_err(|e| Error::Invalid(format!("read: {e}")))?;
-        Ok(ExecOutput { pid, stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: String::from_utf8_lossy(&stderr).into_owned() })
+        // The pipes close when the program does, and the handler runs just after, on a queue of
+        // the service's own (no run loop needed: it answers in a CLI that has none). Measured on
+        // iOS 27.2 it can still be pending when the pipes close (6 in 10 `defaults` runs read
+        // nothing without waiting), so wait briefly; it arrives within milliseconds (#4195).
+        let status = status.recv_timeout(Duration::from_secs(2)).ok();
+        Ok(ExecOutput {
+            pid,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            status,
+        })
     }
 }
 
@@ -258,12 +325,51 @@ fn watched<T: Send + 'static>(
     within: Duration,
     call: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    match WATCHDOG.within(SERVICE, &name, if_stuck, within, move || crate::autoreleasepool(call)) {
+    watched_by(&WATCHDOG, op, name, if_stuck, within, call)
+}
+
+/// [`watched`] on `watchdog`: the process's [`WATCHDOG`] in use, a test's own in unit tests.
+fn watched_by<T: Send + 'static>(
+    watchdog: &'static Watchdog,
+    op: &'static str,
+    name: String,
+    if_stuck: IfStuck,
+    within: Duration,
+    call: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match watchdog.within(SERVICE, &name, if_stuck, within, move || crate::autoreleasepool(call)) {
         Ok(answer) => answer,
         Err(Overran::Deadline) => Err(Error::TimedOut { op, after: within }),
         Err(Overran::Stuck(pending)) => Err(Error::Stuck { op, pending }),
         Err(Overran::Lost(why)) => Err(Error::Service { op, message: why }),
     }
+}
+
+/// How long a call that reads the device set may take (opening the default set, listing its
+/// devices, looking a UDID up in it) before it is abandoned as wedged (#4171). Each is one round
+/// trip to the same service the connect waits on, so it gets the connect's limit
+/// ([`CONNECT_WITHIN`]): long enough for a loaded host, short enough that a wedged service is an
+/// error instead of a `devices` or `resolve` that never returns.
+const SET_CALL_WITHIN: Duration = CONNECT_WITHIN;
+
+/// Runs `call`, a device-set read named `op` (the selectors it sends), bounded by `within` on
+/// `watchdog` (see [`watched`]): one that doesn't return is [`Error::TimedOut`] naming `op` and the
+/// wait. Unlike a connect or a boot it still starts while an unrelated call (a boot, say) is stuck
+/// in the service, since a read often answers then; but while an earlier `op` abandoned at its
+/// deadline is still blocked it answers [`Error::Stuck`] at once, so a wedged service leaks at most
+/// one thread per kind of read, not one per call. An abandoned read counts as stuck for the whole
+/// service: every later connect and boot in the process answers [`Error::Stuck`] until it returns
+/// (#2380's fail-fast), not only reads of its own kind.
+fn set_call<T: Send + 'static>(
+    watchdog: &'static Watchdog,
+    op: &'static str,
+    within: Duration,
+    call: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    if watchdog.outstanding(op) {
+        return Err(Error::Stuck { op, pending: vec![op.to_owned()] });
+    }
+    watched_by(watchdog, op, op.to_owned(), IfStuck::Proceed, within, call)
 }
 
 /// Connects to the simulator service for the developer directory within `within`: the shared
@@ -322,8 +428,9 @@ impl Context {
         Self::open_within(set, CONNECT_WITHIN)
     }
 
-    /// [`Context::open`], with connecting to the service bounded by `within` (#2380): a wedged
-    /// service is [`Error::TimedOut`] instead of a call that never returns.
+    /// [`Context::open`], with connecting to the service and then opening the set each bounded by
+    /// `within` (#2380, #4171): a wedged service is [`Error::TimedOut`] instead of a call that
+    /// never returns.
     pub fn open_within(set: Option<&str>, within: Duration) -> Result<Self> {
         if let Some(path) = set {
             if !path.starts_with('/') {
@@ -331,25 +438,36 @@ impl Context {
             }
             // Opening a set makes nothing: a caller that creates devices makes its directory first.
             if !std::path::Path::new(path).is_dir() {
-                return Err(Error::Invalid(format!("the device set {path} doesn't exist: `create` a device in it to make it")));
+                return Err(Error::Invalid(sim_core::device::missing_device_set(path)));
             }
         }
         let (context, kit) = connect(within)?;
-        let set: std::result::Result<Obj, Retained<NSError>> = match set {
+        let service = SendObj(context.clone());
+        let set = match set {
             None => {
                 rt::require(&context, sel!(defaultDeviceSetWithError:))?;
-                // SAFETY: the method exists (checked) and takes NSError**, returning the device set.
-                unsafe { msg_send![&*context, defaultDeviceSetWithError: _] }
+                set_call(&WATCHDOG, "defaultDeviceSetWithError:", within, move || {
+                    // Moved whole, so the thread owns the retain (not a capture of the field).
+                    let service = service;
+                    // SAFETY: the method exists (checked) and takes NSError**, returning the device set.
+                    let set: std::result::Result<Obj, Retained<NSError>> = unsafe { msg_send![&*service.0, defaultDeviceSetWithError: _] };
+                    set.map(SendObj).map_err(|e| rt::service_error("open device set", &e))
+                })?
             }
             Some(path) => {
                 rt::require(&context, sel!(deviceSetWithPath:error:))?;
-                // SAFETY: the method exists (checked) and takes (NSString, NSError**), returning the
-                // device set at that path (nil with the error set on failure).
-                unsafe { msg_send![&*context, deviceSetWithPath: &*rt::nsstring(path), error: _] }
+                let path = path.to_owned();
+                set_call(&WATCHDOG, "deviceSetWithPath:error:", within, move || {
+                    let service = service;
+                    // SAFETY: the method exists (checked) and takes (NSString, NSError**), returning the
+                    // device set at that path (nil with the error set on failure).
+                    let set: std::result::Result<Obj, Retained<NSError>> =
+                        unsafe { msg_send![&*service.0, deviceSetWithPath: &*rt::nsstring(&path), error: _] };
+                    set.map(SendObj).map_err(|e| rt::service_error("open device set", &e))
+                })?
             }
         };
-        let set = set.map_err(|e| rt::service_error("open device set", &e))?;
-        Ok(Self { context, set, kit })
+        Ok(Self { context, set: set.0, kit })
     }
 
     /// The directory of this connection's device set.
@@ -369,7 +487,7 @@ impl Context {
 
     /// Resolves a UDID, a name, or `booted`.
     pub fn device(&self, query: &str) -> Result<Device> {
-        match self.by_udid(query) {
+        match self.by_udid(query)? {
             Some(device) => Ok(device),
             None => self.resolve(query).map(|(device, _)| device),
         }
@@ -380,25 +498,35 @@ impl Context {
     /// service's live one (`-devicesByUDID` copies it per call; the copy is lazy), so a deleted
     /// device misses and a renamed one reads its new name. `None` when `query` isn't a UDID, no
     /// device has it, or the service has no such dictionary: the caller then selects.
-    fn by_udid(&self, query: &str) -> Option<Device> {
+    /// Bounded by [`SET_CALL_WITHIN`] (#4171): a service that doesn't answer is [`Error::TimedOut`].
+    fn by_udid(&self, query: &str) -> Result<Option<Device>> {
         if !sim_core::device::is_udid(query) {
-            return None;
+            return Ok(None);
         }
-        let devices = rt::optional_prop(&self.set, sel!(devicesByUDID))?;
-        let cls = rt::class(c"NSUUID").ok()?;
-        // SAFETY: `alloc` returns an uninitialized instance, consumed by the init call below.
-        let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![cls, alloc] };
-        // SAFETY: `-[NSUUID initWithUUIDString:]` takes an NSString and returns nil unless it is a
-        // UUID (any case).
-        let key: Option<Obj> = unsafe { msg_send![alloc, initWithUUIDString: &*rt::nsstring(query)] };
-        // SAFETY: the dictionary maps NSUUIDs to SimDevices; `objectForKey:` returns nil or the value.
-        let obj: Option<Obj> = unsafe { msg_send![&*devices, objectForKey: &*key?] };
-        obj.map(|obj| Device { obj, kit: self.kit })
+        let set = SendObj(self.set.clone());
+        let query = query.to_owned();
+        let found = set_call(&WATCHDOG, "devicesByUDID objectForKey:", SET_CALL_WITHIN, move || {
+            // Moved whole, so the thread owns the retain (not a capture of the field).
+            let set = set;
+            let Some(devices) = rt::optional_prop(&set.0, sel!(devicesByUDID)) else { return Ok(None) };
+            let Ok(cls) = rt::class(c"NSUUID") else { return Ok(None) };
+            // SAFETY: `alloc` returns an uninitialized instance, consumed by the init call below.
+            let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![cls, alloc] };
+            // SAFETY: `-[NSUUID initWithUUIDString:]` takes an NSString and returns nil unless it is
+            // a UUID (any case).
+            let key: Option<Obj> = unsafe { msg_send![alloc, initWithUUIDString: &*rt::nsstring(&query)] };
+            let Some(key) = key else { return Ok(None) };
+            // SAFETY: the dictionary maps NSUUIDs to SimDevices; `objectForKey:` returns nil or the
+            // value.
+            let obj: Option<Obj> = unsafe { msg_send![&*devices, objectForKey: &*key] };
+            Ok(obj.map(SendObj))
+        })?;
+        Ok(found.map(|obj| Device { obj: obj.0, kit: self.kit }))
     }
 
     /// Resolves a UDID, a name, or `booted`, with the device's info (read while selecting).
     pub fn resolve(&self, query: &str) -> Result<(Device, DeviceInfo)> {
-        if let Some(device) = self.by_udid(query) {
+        if let Some(device) = self.by_udid(query)? {
             let info = device.info();
             return Ok((device, info));
         }
@@ -418,7 +546,7 @@ impl Context {
                 match select(&keys, query) {
                     Selection::One(i) => i,
                     Selection::None => return Err(Error::NotFound(query.to_owned())),
-                    Selection::Ambiguous => return Err(Error::Ambiguous(query.to_owned())),
+                    Selection::Ambiguous => return Err(Error::Ambiguous(sim_core::device::ambiguous(&keys, query, "a UDID"))),
                 }
             }
         };
@@ -435,14 +563,22 @@ impl Context {
 
     /// Every device in the set, in no order: the UDID-keyed dictionary's values where the service
     /// has one, as `-[SimDeviceSet devices]` sorts them all (`-[SimDevice compare:]`, which reads
-    /// each runtime) on every call, ~0.9 ms with 89 simulators against microseconds.
+    /// each runtime) on every call, ~0.9 ms with 89 simulators against microseconds. Bounded by
+    /// [`SET_CALL_WITHIN`] (#4171): a service that doesn't answer is [`Error::TimedOut`].
     fn unsorted_devices(&self) -> Result<Vec<Device>> {
-        let list: Obj = match rt::optional_prop(&self.set, sel!(devicesByUDID)) {
-            // SAFETY: `allValues` on an NSDictionary returns a non-nil NSArray.
-            Some(by_udid) => unsafe { msg_send![&*by_udid, allValues] },
-            None => rt::object_prop(&self.set, sel!(devices))?,
-        };
-        Ok(rt::array_items(&list).into_iter().map(|obj| Device { obj, kit: self.kit }).collect())
+        let set = SendObj(self.set.clone());
+        let op = if rt::responds(&self.set, sel!(devicesByUDID)) { "devicesByUDID allValues" } else { "devices" };
+        let list = set_call(&WATCHDOG, op, SET_CALL_WITHIN, move || {
+            // Moved whole, so the thread owns the retain (not a capture of the field).
+            let set = set;
+            let list: Obj = match rt::optional_prop(&set.0, sel!(devicesByUDID)) {
+                // SAFETY: `allValues` on an NSDictionary returns a non-nil NSArray.
+                Some(by_udid) => unsafe { msg_send![&*by_udid, allValues] },
+                None => rt::object_prop(&set.0, sel!(devices))?,
+            };
+            Ok(rt::array_items(&list).into_iter().map(SendObj).collect::<Vec<_>>())
+        })?;
+        Ok(list.into_iter().map(|obj| Device { obj: obj.0, kit: self.kit }).collect())
     }
 
     /// Installed runtimes.
@@ -521,6 +657,16 @@ impl Context {
         Ok(Device { obj: cloned.map_err(|e| rt::service_error("clone", &e))?, kit: self.kit })
     }
 
+    /// [`Context::clone_device`] into another set, on any volume (`simctl clone <device> <name> <set>`).
+    pub fn clone_device_into(&self, device: &Device, name: &str, to: &Context) -> Result<Device> {
+        self.can_clone_into()?;
+        // SAFETY: the method exists (checked) and takes (SimDevice, NSString, SimDeviceSet, NSError**),
+        // returning the new SimDevice (nil with the error set on failure).
+        let cloned: std::result::Result<Obj, Retained<NSError>> =
+            unsafe { msg_send![&*self.set, cloneDevice: &*device.obj, name: &*rt::nsstring(name), toSet: &*to.set, error: _] };
+        Ok(Device { obj: cloned.map_err(|e| rt::service_error("clone", &e))?, kit: self.kit })
+    }
+
     /// Renames a device (`simctl rename`): the service writes the new name into the device's
     /// `device.plist`, so a rescan, `simctl list` and Simulator.app read it. A running device can
     /// be renamed.
@@ -529,6 +675,26 @@ impl Context {
         // SAFETY: the method exists (checked) and takes (NSString, NSError**), returning BOOL.
         let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*device.obj, rename: &*rt::nsstring(name), error: _] };
         done.map_err(|e| rt::service_error("rename", &e))
+    }
+
+    /// Whether this CoreSimulator has what [`Context::create`] calls.
+    pub fn can_create(&self) -> Result<()> {
+        rt::require(&self.set, sel!(createDeviceWithType:runtime:name:error:))
+    }
+
+    /// Whether this CoreSimulator has what [`Context::clone_device`] calls.
+    pub fn can_clone(&self) -> Result<()> {
+        rt::require(&self.set, sel!(cloneDevice:name:error:))
+    }
+
+    /// Whether this CoreSimulator has what [`Context::clone_device_into`] calls.
+    pub fn can_clone_into(&self) -> Result<()> {
+        rt::require(&self.set, sel!(cloneDevice:name:toSet:error:))
+    }
+
+    /// Whether this CoreSimulator has what [`Context::delete`] calls.
+    pub fn can_delete(&self) -> Result<()> {
+        rt::require(&self.set, sel!(deleteDevice:error:))
     }
 
     /// Deletes a device and its data.
@@ -768,11 +934,12 @@ mod launch_error_tests {
     }
 
     #[test]
-    fn any_other_refusal_keeps_the_services_own_message() {
+    fn any_other_refusal_keeps_the_services_own_message_and_its_reason() {
         let e = wrapped("NotFound", "Application info provider (FBSApplicationLibrary) returned nil for \"dev.simee.tiny\"");
         assert_eq!(
             message(&e),
-            "launch failed: Simulator device failed to launch dev.simee.tiny. (The request to open \"dev.simee.tiny\" failed.)"
+            "launch failed: Simulator device failed to launch dev.simee.tiny. (The request to open \"dev.simee.tiny\" failed.; \
+             The operation couldn’t be completed. Application info provider (FBSApplicationLibrary) returned nil for \"dev.simee.tiny\")"
         );
         assert_eq!(
             launch_error("dev.simee.tiny", ptr::null_mut()).to_string(),
@@ -808,6 +975,55 @@ unsafe extern "C" {
 }
 
 /// Runs a `BOOL`-returning, `NSError**`-taking device method by name.
+/// A CoreSimulator call behind a method that also has a `simctl` path, for [`Device::offers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimCall {
+    Location,
+    ClearLocation,
+    Appearance,
+    ContentSize,
+    ReadContentSize,
+    Push,
+    OpenUrl,
+    StatusBar,
+    ReadStatusBar,
+    ClearStatusBar,
+    Install,
+    Uninstall,
+    Terminate,
+    Launch,
+    Boot,
+    Shutdown,
+    Erase,
+}
+
+impl SimCall {
+    fn selector(self) -> Sel {
+        match self {
+            SimCall::Location => sel!(setLocationWithLatitude:andLongitude:error:),
+            SimCall::ClearLocation => sel!(clearSimulatedLocationWithError:),
+            SimCall::Appearance => sel!(setUIInterfaceStyle:error:),
+            SimCall::ContentSize => sel!(setContentSizeCategory:error:),
+            SimCall::ReadContentSize => sel!(currentContentSizeCategory),
+            SimCall::Push => sel!(sendPushNotificationForBundleID:jsonPayload:error:),
+            SimCall::OpenUrl => sel!(openURL:error:),
+            // One of five that came together.
+            SimCall::StatusBar => sel!(overrideStatusBarTimeString:error:),
+            SimCall::ReadStatusBar => {
+                sel!(currentStatusBarOverridesForTimeString:dataNetworkType:wiFiMode:wiFiBars:cellularMode:operatorName:cellularBars:batteryState:batteryLevel:showNotCharging:error:)
+            }
+            SimCall::ClearStatusBar => sel!(clearStatusBarOverrides:error:),
+            SimCall::Install => sel!(installApplication:withOptions:error:),
+            SimCall::Uninstall => sel!(uninstallApplication:withOptions:error:),
+            SimCall::Terminate => sel!(terminateApplicationWithID:error:),
+            SimCall::Launch => sel!(launchApplicationWithID:options:error:),
+            SimCall::Boot => sel!(bootWithOptions:error:),
+            SimCall::Shutdown => sel!(shutdownWithError:),
+            SimCall::Erase => sel!(eraseContentsAndSettingsWithError:),
+        }
+    }
+}
+
 macro_rules! device_call {
     ($self:ident, $op:literal, $($sel:ident : $arg:expr),+) => {{
         rt::require(&$self.obj, sel!($($sel:)+ error:))?;
@@ -1060,6 +1276,31 @@ impl Device {
         device_call!(self, "terminate", terminateApplicationWithID: &*rt::nsstring(bundle_id))
     }
 
+    /// Adds photos and videos to a booted device's Photos library (what `simctl addmedia` calls).
+    pub fn add_media(&self, paths: &[String]) -> Result<()> {
+        let urls: Vec<Obj> = paths.iter().map(|p| rt::file_url(p)).collect();
+        let urls = rt::object_array(&urls);
+        // It throws, making an error with no domain, for a video the device can't read: a damaged
+        // one, or a valid one in a codec it lacks (VP9). The other files are added all the same.
+        rt::catching("add media", || device_call!(self, "add media", addMedia: &*urls))
+    }
+
+    /// Adds the certificate file at `path` to a booted device's trusted roots (what `simctl
+    /// keychain add-root-cert` calls).
+    pub fn add_root_certificate(&self, path: &str) -> Result<()> {
+        device_call!(self, "add a root certificate", addCertificateAtURL: &*rt::file_url(path), trustAsRoot: true)
+    }
+
+    /// Whether this CoreSimulator has what [`Device::add_media`] calls.
+    pub fn can_add_media(&self) -> Result<()> {
+        rt::require(&self.obj, sel!(addMedia:error:))
+    }
+
+    /// Whether this CoreSimulator has what [`Device::add_root_certificate`] calls.
+    pub fn can_add_root_certificate(&self) -> Result<()> {
+        rt::require(&self.obj, sel!(addCertificateAtURL:trustAsRoot:error:))
+    }
+
     /// Bundle identifiers of installed apps.
     pub fn installed_apps(&self) -> Result<Vec<String>> {
         rt::require(&self.obj, sel!(installedAppsWithError:))?;
@@ -1073,6 +1314,30 @@ impl Device {
         Ok(ids)
     }
 
+    /// The installed apps as the service records them: each one's ids, names, versions, `ApplicationType` and `Path`.
+    pub fn installed_app_records(&self) -> Result<Vec<std::collections::BTreeMap<String, String>>> {
+        rt::require(&self.obj, sel!(installedAppsWithError:))?;
+        // SAFETY: the method exists (checked) and takes NSError**, returning an NSDictionary keyed by bundle id.
+        let apps: std::result::Result<Obj, Retained<NSError>> = unsafe { msg_send![&*self.obj, installedAppsWithError: _] };
+        let apps = apps.map_err(|e| rt::service_error("list apps", &e))?;
+        // SAFETY: NSDictionary responds to `allValues`, returning an NSArray.
+        let values: Obj = unsafe { msg_send![&*apps, allValues] };
+        let texts = [
+            "CFBundleIdentifier",
+            "CFBundleDisplayName",
+            "CFBundleName",
+            "CFBundleShortVersionString",
+            "CFBundleVersion",
+            "ApplicationType",
+            "Path",
+        ];
+        Ok(rt::array_items(&values)
+            .iter()
+            .filter(|app| rt::responds(app, sel!(objectForKey:)))
+            .map(|app| texts.iter().filter_map(|k| rt::dict_string(app, k).map(|v| ((*k).to_owned(), v))).collect())
+            .collect())
+    }
+
     /// Switches between light and dark UI.
     pub fn set_appearance(&self, appearance: Appearance) -> Result<()> {
         let style: isize = match appearance {
@@ -1082,9 +1347,23 @@ impl Device {
         device_call!(self, "set appearance", setUIInterfaceStyle: style)
     }
 
+    /// Whether the CoreSimulator in use has `call`: [`Error::Unavailable`], naming it, when it doesn't.
+    /// Nothing reaches the device.
+    pub fn offers(&self, call: SimCall) -> Result<()> {
+        rt::require(&self.obj, call.selector())
+    }
+
     /// Sets the simulated location.
     pub fn set_location(&self, latitude: f64, longitude: f64) -> Result<()> {
         device_call!(self, "set location", setLocationWithLatitude: latitude, andLongitude: longitude)
+    }
+
+    /// Takes the simulated location away (`simctl location clear`).
+    pub fn clear_location(&self) -> Result<()> {
+        rt::require(&self.obj, sel!(clearSimulatedLocationWithError:))?;
+        // SAFETY: the method exists (checked) and takes NSError**, returning BOOL.
+        let done: std::result::Result<(), Retained<NSError>> = unsafe { msg_send![&*self.obj, clearSimulatedLocationWithError: _] };
+        done.map_err(|e| rt::service_error("clear location", &e))
     }
 
     /// Grants or revokes a privacy permission (`all`, `photos`, `camera`, ...) for an app.
@@ -1144,6 +1423,50 @@ impl Device {
         Ok(())
     }
 
+    /// The status bar overrides in force; an item `None` isn't overridden. The service answers each
+    /// as an object, nil when it has no override.
+    pub fn status_bar(&self) -> Result<StatusBar> {
+        rt::require(
+            &self.obj,
+            sel!(currentStatusBarOverridesForTimeString:dataNetworkType:wiFiMode:wiFiBars:cellularMode:operatorName:cellularBars:batteryState:batteryLevel:showNotCharging:error:),
+        )?;
+        let mut out: [*mut AnyObject; 10] = [ptr::null_mut(); 10];
+        let [time, network, wifi, wifi_bars, cellular, operator, cellular_bars, battery, level, not_charging] = &mut out;
+        // SAFETY: the method exists (checked) and takes ten `id *` out-parameters and an
+        // NSError**, returning BOOL; each points at a slot of `out`, which outlives the call.
+        let done: std::result::Result<(), Retained<NSError>> = unsafe {
+            msg_send![
+                &*self.obj,
+                currentStatusBarOverridesForTimeString: &raw mut *time,
+                dataNetworkType: &raw mut *network,
+                wiFiMode: &raw mut *wifi,
+                wiFiBars: &raw mut *wifi_bars,
+                cellularMode: &raw mut *cellular,
+                operatorName: &raw mut *operator,
+                cellularBars: &raw mut *cellular_bars,
+                batteryState: &raw mut *battery,
+                batteryLevel: &raw mut *level,
+                showNotCharging: &raw mut *not_charging,
+                error: _
+            ]
+        };
+        done.map_err(|e| rt::service_error("read status bar", &e))?;
+        // SAFETY: each slot is nil or an autoreleased object the call stored; retained here.
+        let objects = out.map(|o| unsafe { Retained::retain(o) });
+        let text = |i: usize| objects[i].as_ref().and_then(|o| o.downcast_ref::<NSString>()).map(|s| s.to_string());
+        let num = |i: usize| objects[i].as_ref().and_then(|o| o.downcast_ref::<NSNumber>()).map(|n| n.unsignedLongLongValue());
+        let pair = |mode: usize, value: usize| num(mode).map(|m| (m, num(value).unwrap_or(0)));
+        Ok(StatusBar {
+            // Where clocks have 12 hours, the service keeps "9:41" with the space that comes before AM.
+            time: text(0).map(|t| t.trim_end_matches('\u{202f}').to_owned()),
+            data_network: num(1),
+            wifi: pair(2, 3),
+            cellular: pair(4, 6),
+            operator: text(5),
+            battery: pair(7, 8),
+        })
+    }
+
     /// Removes every status bar override.
     pub fn clear_status_bar(&self) -> Result<()> {
         device_call!(self, "clear status bar", clearStatusBarOverrides: u64::MAX)
@@ -1163,9 +1486,31 @@ impl Device {
         done.map_err(|e| rt::service_error("reset keychain", &e))
     }
 
-    /// Sets the Dynamic Type size (0 = extra small … 6 = XXXL, 7… = accessibility sizes).
+    /// Sets the Dynamic Type size (0 = extra small … 6 = XXXL, 7… = accessibility sizes). The
+    /// service counts from 1, 0 being no size (Xcode 27.2: `simctl ui content_size` agrees).
     pub fn set_content_size(&self, category: i64) -> Result<()> {
-        device_call!(self, "content size", setContentSizeCategory: category as isize)
+        device_call!(self, "content size", setContentSizeCategory: category as isize + 1)
+    }
+
+    /// The Dynamic Type size in force, as [`Device::set_content_size`] takes it; `None` when the
+    /// device has none (it is off, or a kind without text sizes).
+    pub fn content_size(&self) -> Result<Option<i64>> {
+        rt::require(&self.obj, sel!(currentContentSizeCategory))?;
+        // SAFETY: the method exists (checked), takes nothing and returns NSInteger.
+        let category: isize = unsafe { msg_send![&*self.obj, currentContentSizeCategory] };
+        Ok((category > 0).then(|| category as i64 - 1))
+    }
+
+    /// Whether Increase Contrast is on; `None` when the device can't say.
+    pub fn increase_contrast(&self) -> Result<Option<bool>> {
+        rt::require(&self.obj, sel!(currentIncreaseContrastMode))?;
+        // SAFETY: the method exists (checked), takes nothing and returns NSInteger.
+        let mode: isize = unsafe { msg_send![&*self.obj, currentIncreaseContrastMode] };
+        Ok(match mode {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        })
     }
 
     /// Turns Increase Contrast on or off.
@@ -1236,6 +1581,19 @@ impl Device {
     /// [`Device::spawn`] with the child's stdin, stdout and stderr each wired to a host file
     /// descriptor (or left unset).
     pub fn spawn_io(&self, path: &str, args: &[String], env: &[(String, String)], fds: [Option<i32>; 3]) -> Result<i32> {
+        self.spawn_notify(path, args, env, fds, None)
+    }
+
+    /// [`Device::spawn_io`] that also sends the program's wait status to `done` when the service
+    /// reports it terminated.
+    pub fn spawn_notify(
+        &self,
+        path: &str,
+        args: &[String],
+        env: &[(String, String)],
+        fds: [Option<i32>; 3],
+        done: Option<std::sync::mpsc::Sender<i32>>,
+    ) -> Result<i32> {
         let [stdin, stdout, stderr] = fds;
         rt::require(&self.obj, sel!(spawnWithPath:options:terminationHandler:error:))?;
         let options = rt::mutable_dictionary();
@@ -1260,8 +1618,18 @@ impl Device {
             *const std::ffi::c_void,
             *mut *mut NSError,
         ) -> i32;
+        let block = done.map(|tx| {
+            let tx = std::sync::Mutex::new(tx);
+            block2::RcBlock::with_encoding::<_, _, _, rt::IntBlock>(move |status: i32| {
+                if let Ok(tx) = tx.lock() {
+                    tx.send(status).ok();
+                }
+            })
+        });
+        let handler = block.as_ref().map_or(ptr::null(), |b| (&**b as *const block2::Block<dyn Fn(i32)>).cast());
         // SAFETY: `objc_msgSend` is called through the method's signature
-        // (NSString, NSDictionary, block, NSError**) -> int; a nil termination block is accepted.
+        // (NSString, NSDictionary, block, NSError**) -> int; the termination block, when given, is
+        // an `int` block that `block` keeps alive past the call (the service copies it), else nil.
         let send: Spawn = unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
         let mut error: *mut NSError = ptr::null_mut();
         let path = rt::nsstring(path);
@@ -1272,7 +1640,7 @@ impl Device {
                 sel!(spawnWithPath:options:terminationHandler:error:),
                 (&*path as &NSString as *const NSString).cast(),
                 &*options,
-                ptr::null(),
+                handler,
                 &mut error,
             )
         };
@@ -1303,15 +1671,17 @@ impl Device {
         let candidates = self.program(path)?;
         let (out_r, out_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
         let (err_r, err_w) = std::io::pipe().map_err(|e| Error::Invalid(format!("pipe: {e}")))?;
+        let (status_tx, status) = std::sync::mpsc::channel();
         let mut result = Err(Error::NotFound(path.to_owned()));
         for candidate in &candidates {
-            result = self.spawn(candidate, args, env, Some(out_w.as_raw_fd()), Some(err_w.as_raw_fd()));
+            result =
+                self.spawn_notify(candidate, args, env, [None, Some(out_w.as_raw_fd()), Some(err_w.as_raw_fd())], Some(status_tx.clone()));
             if result.is_ok() {
                 break;
             }
         }
         drop((out_w, err_w));
-        Ok(Running { pid: result?, path: path.to_owned(), out: out_r, err: err_r })
+        Ok(Running { pid: result?, path: path.to_owned(), out: out_r, err: err_r, status })
     }
 
     /// Starts `path` inside the device, resolved as [`Device::exec`] does, and returns its pid and
@@ -1368,12 +1738,13 @@ impl Device {
         };
         let mut candidates: Vec<String> =
             inside.iter().map(|p| format!("{root}{p}")).filter(|p| std::path::Path::new(p).exists()).collect();
-        // A simulator binary built on the host (e.g. a test tool) runs from its host path.
-        if candidates.is_empty() && path.starts_with('/') && std::path::Path::new(path).is_file() {
+        // A simulator binary built on the host (e.g. a test tool) runs from its host path; the
+        // host's own system programs don't (they fail in dyld and leave a host crash report, #4195).
+        if candidates.is_empty() && sim_core::device_proc::host_program_allowed(path) && std::path::Path::new(path).is_file() {
             candidates.push(path.to_owned());
         }
         if candidates.is_empty() {
-            return Err(Error::NotFound(format!("{path} in the device runtime")));
+            return Err(Error::Invalid(format!("no such program in the device runtime: {path}")));
         }
         Ok(candidates)
     }
@@ -1420,6 +1791,12 @@ impl Device {
         let info = device_type_info(&ty);
         let (w, h) = (info.screen_width.round(), info.screen_height.round());
         (w >= 1.0 && h >= 1.0).then_some((w as u32, h as u32))
+    }
+
+    /// [`Device::display`] and [`Device::external_display`], if there is one, for the price of one of
+    /// them. The device must be booted.
+    pub fn main_and_external_displays(&self) -> Result<(Display, Option<Display>)> {
+        Display::main_and_external(&self.obj, self.main_screen())
     }
 
     /// The external display (an iPhone's CarPlay screen once attached), not the main one.

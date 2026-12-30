@@ -186,3 +186,17 @@ fn a_step_carries_the_lens_and_a_focus_pull_is_a_step_over_its_duration() {
         assert!(e.contains(want), "{e}");
     }
 }
+
+#[test]
+fn kinds_are_the_changes_a_step_has() {
+    // serde names every field of a step when a key isn't one.
+    let e = parse(&json!([{"nope": 1}])).expect_err("unknown key");
+    let fields = e.split("expected one of ").nth(1).expect("lists the fields");
+    let named: Vec<&str> = fields.split(", ").map(|f| f.trim_matches(|c| c == '`' || c == '\n')).collect();
+    let timing = ["at_ms", "with_previous", "duration_ms", "ease", "wait_ms", "device"];
+    let mut changes: Vec<&str> = named.iter().copied().filter(|f| !timing.contains(f)).collect();
+    let mut kinds = KINDS.to_vec();
+    changes.sort_unstable();
+    kinds.sort_unstable();
+    assert_eq!(changes, kinds, "{e}");
+}

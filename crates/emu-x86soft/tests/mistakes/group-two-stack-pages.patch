@@ -1,0 +1,14 @@
+Found by: groups the_stacks_known_moves
+Found by: x86gen tests::groups::what_is_in_a_group
+
+--- a/crates/emu-x86gen/src/group.rs
++++ b/crates/emu-x86gen/src/group.rs
+@@ -162,7 +162,7 @@ impl Plan {
+                 last: at,
+                 slot: None,
+                 // The stack has one at a time: another may put its page in the kept entry.
+-                before: last.filter(|_| base != RSP),
++                before: last,
+                 made: false,
+             });
+             group

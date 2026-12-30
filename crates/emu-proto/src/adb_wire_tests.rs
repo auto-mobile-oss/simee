@@ -105,6 +105,7 @@ fn the_handshake_signs_the_token_and_comes_online() {
     let mut h = Handshake::default();
     let cnxn = h.start();
     assert_eq!((cnxn.command, cnxn.arg0, cnxn.arg1), (A_CNXN, VERSION, MAX_PAYLOAD));
+    assert_eq!(Handshake::offering(SMALL_PAYLOAD).start().arg1, SMALL_PAYLOAD);
     assert_eq!(cnxn.payload, b"host::features=shell_v2,cmd,stat_v2");
 
     let mut sign = signer(b"SIG");
@@ -223,6 +224,18 @@ fn the_shell_service_is_raw_v2_where_spoken() {
 }
 
 #[test]
+fn the_package_service_is_abb_exec_then_exec_cmd_then_none() {
+    let device = |features: &str| Device { version: VERSION, max_payload: MAX_PAYLOAD, banner: format!("device::features={features}") };
+    let args: Vec<String> = ["install", "-r", "-S", "42"].map(String::from).to_vec();
+    assert_eq!(
+        package_service(&device("shell_v2,cmd,abb_exec"), &args).as_deref(),
+        Some(["abb_exec:package", "install", "-r", "-S", "42"].join("\0").as_str())
+    );
+    assert_eq!(package_service(&device("shell_v2,cmd"), &args).as_deref(), Some("exec:cmd package install -r -S 42"));
+    assert_eq!(package_service(&device("shell_v2"), &args), None, "Android 6 and older push the file instead");
+}
+
+#[test]
 fn sync_requests_are_id_length_and_data() {
     assert_eq!(sync::stat("/sdcard").expect("stat"), b"STAT\x07\0\0\0/sdcard");
     assert_eq!(sync::send("/data/local/tmp/a", 0o100_644).expect("send"), b"SEND\x17\0\0\0/data/local/tmp/a,33188");
@@ -309,4 +322,15 @@ fn adbds_handshake_messages_come_with_zero_sums_and_decode_unchecked() {
     let mut d = Decoder::default();
     d.feed(&wire);
     assert_eq!(d.message().expect("unchecked").map(|m| (m.command, m.arg0)), Some((A_AUTH, AUTH_TOKEN)));
+}
+
+#[test]
+fn a_shell_packet_of_the_largest_length_waits_instead_of_overflowing() {
+    // `5 + len` overflows a 32-bit usize (the website's wasm build); the length is counted in u64.
+    let mut r = ShellReader::default();
+    r.feed(&[1, 0xff, 0xff, 0xff, 0xff, b'x']);
+    assert_eq!(r.packet(), None, "waits for the rest");
+    let mut r = ShellReader::default();
+    r.feed(&ShellPacket::encode(shell_id::STDOUT, b"ok"));
+    assert_eq!(r.packet().map(|p| p.data), Some(b"ok".to_vec()));
 }

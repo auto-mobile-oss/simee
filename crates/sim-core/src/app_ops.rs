@@ -8,16 +8,18 @@
 use serde_json::{Value, json};
 
 use crate::intent::quote;
+use crate::notifications::Look;
 
 /// The modes `appops set` takes.
 pub const MODES: &[&str] = &["allow", "ignore", "deny", "default", "foreground"];
 
-/// An op name as the caller wrote it: `SCHEDULE_EXACT_ALARM`, or `android:schedule_exact_alarm`.
-/// Letters, digits, `_` and one optional `android:` prefix; nothing a shell reads specially.
+/// An op name as `appops` takes it: `SCHEDULE_EXACT_ALARM` or `android:schedule_exact_alarm` (the
+/// prefix is dropped: `appops` says "Unknown operation string" for it). Letters, digits and `_`;
+/// nothing a shell reads specially.
 pub fn op_name(op: &str) -> Result<&str, String> {
     let bare = op.strip_prefix("android:").unwrap_or(op);
     if !bare.is_empty() && bare.len() <= 64 && bare.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        Ok(op)
+        Ok(bare)
     } else {
         Err(format!("`{op}` isn't an app op name (like SCHEDULE_EXACT_ALARM)"))
     }
@@ -224,12 +226,25 @@ pub enum Command {
     Permission { package: String, grant: bool },
     /// `dumpsys package <package>`.
     DumpPackage { package: String },
+    /// `dumpsys activity service <component>`: what a running app service says of itself.
+    DumpService { component: String },
     /// `dumpsys notification --noredact`.
     DumpNotification,
     /// `getprop ro.build.version.sdk`.
     Sdk,
-    /// `cmd notification post [-t <title>] <tag> <text>` (#2471).
-    Post { tag: String, title: Option<String>, text: String },
+    /// `cmd notification post [-S bigpicture --picture file://<device path>] [-t <title>] <tag> <text>` (#2471).
+    Post { tag: String, title: Option<String>, text: String, picture: Option<String> },
+    /// A post with a channel or action buttons (#2471), which only the agent can make: `cmd
+    /// notification post` has no option for either.
+    Notify { tag: String, title: Option<String>, text: String, picture: Option<String>, look: Look },
+}
+
+/// `NotificationManager.IMPORTANCE_*` by number.
+const IMPORTANCES: [&str; 6] = ["none", "min", "low", "default", "high", "max"];
+
+/// A picture on the device as `cmd notification`'s icon spec.
+fn file(path: &str) -> String {
+    format!("file://{path}")
 }
 
 impl Command {
@@ -244,12 +259,17 @@ impl Command {
             Command::Dnd { package, allow } => np::dnd_command(package, *allow),
             Command::Permission { package, grant } => np::permission_command(package, *grant),
             Command::DumpPackage { package } => np::package_command(package),
+            Command::DumpService { component } => format!("dumpsys activity service {}", quote(component)),
             Command::DumpNotification => "dumpsys notification --noredact".to_owned(),
             Command::Sdk => "getprop ro.build.version.sdk".to_owned(),
-            Command::Post { tag, title, text } => {
+            Command::Post { tag, title, text, picture } => {
+                let picture =
+                    picture.as_deref().map_or_else(String::new, |p| format!("-S bigpicture --picture {} ", crate::intent::quote(&file(p))));
                 let title = title.as_deref().map_or_else(String::new, |t| format!("-t {} ", crate::intent::quote(t)));
-                format!("cmd notification post {title}{} {}", crate::intent::quote(tag), crate::intent::quote(text))
+                format!("cmd notification post {picture}{title}{} {}", crate::intent::quote(tag), crate::intent::quote(text))
             }
+            // The agent's call: no shell line does it.
+            Command::Notify { .. } => "INotificationManager.enqueueNotificationWithTag".to_owned(),
         }
     }
 
@@ -257,7 +277,12 @@ impl Command {
     pub fn changes(&self) -> bool {
         matches!(
             self,
-            Command::OpsSet { .. } | Command::Listener { .. } | Command::Dnd { .. } | Command::Permission { .. } | Command::Post { .. }
+            Command::OpsSet { .. }
+                | Command::Listener { .. }
+                | Command::Dnd { .. }
+                | Command::Permission { .. }
+                | Command::Post { .. }
+                | Command::Notify { .. }
         )
     }
 
@@ -284,15 +309,25 @@ impl Command {
                 shell("package", vec![if *grant { "grant" } else { "revoke" }, package, crate::notification_policy::POST_PERMISSION])
             }
             Command::DumpPackage { package } => dump("package", vec![package]),
+            Command::DumpService { component } => dump("activity", vec!["service", component]),
             Command::DumpNotification => dump("notification", vec!["--noredact"]),
             Command::Sdk => json!({"op": "ping"}),
-            Command::Post { tag, title, text } => {
+            Command::Post { tag, title, text, picture } => {
+                let picture = picture.as_deref().map(file);
                 let mut args = vec!["post"];
+                if let Some(p) = &picture {
+                    args.extend(["-S", "bigpicture", "--picture", p]);
+                }
                 if let Some(t) = title {
                     args.extend(["-t", t.as_str()]);
                 }
                 args.extend([tag.as_str(), text.as_str()]);
                 shell("notification", args)
+            }
+            Command::Notify { tag, title, text, picture, look } => {
+                let actions: Vec<Value> = look.actions.iter().map(|a| json!({"label": a.label, "intent": a.intent})).collect();
+                json!({"op": "notify", "tag": tag, "title": title, "text": text, "picture": picture,
+                    "channel": look.channel, "importance": look.importance, "actions": actions})
             }
         }
     }
@@ -308,6 +343,17 @@ impl Command {
                 Some(Value::Null) => Ok(("null\n".to_owned(), true)),
                 _ => Err(malformed("`value`")),
             },
+            // Nothing was posted: the channel was there, and Android lets an app lower a channel, never raise it.
+            Command::Notify { look, .. } if reply.get("posted") == Some(&Value::Bool(false)) => {
+                let is = reply.get("importance").and_then(Value::as_u64).and_then(|i| IMPORTANCES.get(i as usize)).unwrap_or(&"unknown");
+                Err(crate::error_detail::coded(
+                    "bad_request",
+                    format!(
+                        "nothing was posted: the channel `{}` has importance {is}, which can't be raised once the channel is there; give another `channel`",
+                        look.channel
+                    ),
+                ))
+            }
             Command::Sdk => reply.get("api").and_then(Value::as_u64).map(|a| (format!("{a}\n"), true)).ok_or_else(|| malformed("`api`")),
             _ => {
                 let output = reply.get("output").and_then(Value::as_str).ok_or_else(|| malformed("`output`"))?;
@@ -367,16 +413,26 @@ mod tests {
                 "dumpsys package 'com.example.app'",
                 json!(["dump", "package", ["com.example.app"]]),
             ),
+            (
+                Command::DumpService { component: "com.example.app/.Svc".into() },
+                "dumpsys activity service 'com.example.app/.Svc'",
+                json!(["dump", "activity", ["service", "com.example.app/.Svc"]]),
+            ),
             (Command::DumpNotification, "dumpsys notification --noredact", json!(["dump", "notification", ["--noredact"]])),
             (
-                Command::Post { tag: "t".into(), title: Some("It's".into()), text: "hi".into() },
+                Command::Post { tag: "t".into(), title: Some("It's".into()), text: "hi".into(), picture: None },
                 "cmd notification post -t 'It'\\''s' 't' 'hi'",
                 json!(["shell", "notification", ["post", "-t", "It's", "t", "hi"]]),
             ),
             (
-                Command::Post { tag: "t".into(), title: None, text: "hi".into() },
+                Command::Post { tag: "t".into(), title: None, text: "hi".into(), picture: None },
                 "cmd notification post 't' 'hi'",
                 json!(["shell", "notification", ["post", "t", "hi"]]),
+            ),
+            (
+                Command::Post { tag: "t".into(), title: None, text: "hi".into(), picture: Some("/data/local/tmp/a.png".into()) },
+                "cmd notification post -S bigpicture --picture 'file:///data/local/tmp/a.png' 't' 'hi'",
+                json!(["shell", "notification", ["post", "-S", "bigpicture", "--picture", "file:///data/local/tmp/a.png", "t", "hi"]]),
             ),
         ];
         for (cmd, line, svc) in cases {
@@ -395,6 +451,20 @@ mod tests {
                 )
             );
         }
+        let look = Look::parse(
+            &json!({"channel": "alerts", "importance": "high", "actions": [{"label": "Go", "intent": {"action": "a.B", "kind": "broadcast"}}]}),
+        );
+        let look = look.expect("ok").expect("a look");
+        let notify = Command::Notify { tag: "t".into(), title: None, text: "hi".into(), picture: None, look };
+        let req = notify.agent_request();
+        assert_eq!((&req["op"], &req["channel"], &req["importance"]), (&json!("notify"), &json!("alerts"), &json!(4)));
+        assert_eq!(
+            (&req["actions"][0]["label"], &req["actions"][0]["intent"]["kind"], notify.changes()),
+            (&json!("Go"), &json!("broadcast"), true)
+        );
+        assert_eq!(notify.agent_output(&json!({"ok": true, "output": "", "code": 0})), Ok((String::new(), true)));
+        let e = notify.agent_output(&json!({"ok": true, "posted": false, "importance": 2})).expect_err("not posted");
+        assert!(e.starts_with("bad_request: ") && e.contains("`alerts` has importance low"), "{e}");
         let setting = Command::Setting { key: "enabled_notification_listeners".into() };
         assert_eq!(setting.shell_line(), "settings get secure 'enabled_notification_listeners'");
         assert_eq!(setting.agent_request(), json!({"op": "get", "ns": "secure", "user": 0, "key": "enabled_notification_listeners"}));
@@ -576,7 +646,8 @@ mod tests {
     #[test]
     fn names_and_modes_are_checked_before_a_shell_sees_them() {
         assert!(op_name("SCHEDULE_EXACT_ALARM").is_ok());
-        assert!(op_name("android:schedule_exact_alarm").is_ok());
+        assert_eq!(op_name("android:SYSTEM_ALERT_WINDOW"), Ok("SYSTEM_ALERT_WINDOW"));
+        assert_eq!(op_name("SYSTEM_ALERT_WINDOW"), Ok("SYSTEM_ALERT_WINDOW"));
         for bad in ["", "A B", "A;reboot", "$(reboot)", "A'B", "A\nB"] {
             assert!(op_name(bad).is_err(), "{bad:?}");
         }

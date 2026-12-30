@@ -324,6 +324,192 @@ fn a_step_while_running_runs_on_from_its_end() {
     assert!(lead > (60 * SEC - 100 * MS) as i64 && lead <= (60 * SEC) as i64, "lead {lead}");
 }
 
+/// A guest with an alarm every `every` of its time that sleeps between them, until `stop`: the times it woke at, in ns since the start.
+fn sleeper(rig: &Rig, every: u64, stop: &Arc<AtomicBool>) -> JoinHandle<Vec<u64>> {
+    let (clock, guest, stop) = (rig.clock.clone(), rig.guest.clone(), stop.clone());
+    let start = guest.now();
+    let due = Arc::new(AtomicU64::new(start + every));
+    let next = (due.clone(), guest.clone());
+    clock.set_alarm(Box::new(move || Some(next.0.load(Ordering::SeqCst).saturating_sub(next.1.now()))));
+    std::thread::spawn(move || {
+        let mut woke = Vec::new();
+        while !stop.load(Ordering::SeqCst) {
+            clock.fell_asleep();
+            while guest.now() < due.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            woke.push(guest.now() - start);
+            due.store(guest.now() + every, Ordering::SeqCst);
+            clock.woke();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        woke
+    })
+}
+
+#[test]
+fn a_step_through_sleep_stops_at_each_alarm() {
+    let rig = Rig::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let guest = sleeper(&rig, 1000 * SEC, &stop);
+    let slept = rig.clock.step_asleep(3500 * SEC, Duration::from_secs(10)).expect("applied");
+    stop.store(true, Ordering::SeqCst);
+    let woke = guest.join().expect("the guest");
+    assert_eq!(slept, Slept { naps: 4, left_ns: 0 });
+    // The guest's own millisecond or so awake adds to each.
+    for (n, at) in (1..).zip(&woke[..3]) {
+        assert!((n * 1000 * SEC..(n * 1000 + 5) * SEC).contains(at), "alarm {n} at {at}");
+    }
+    let lead = rig.clock.lead_ns();
+    assert!(lead > (3499 * SEC) as i64 && lead <= (3500 * SEC) as i64, "lead {lead}");
+}
+
+#[test]
+fn alarms_close_together_fire_together() {
+    let rig = Rig::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let guest = sleeper(&rig, SEC, &stop);
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_secs(10)).expect("applied");
+    stop.store(true, Ordering::SeqCst);
+    guest.join().expect("the guest");
+    assert_eq!(slept, Slept { naps: NAPS, left_ns: 0 });
+}
+
+#[test]
+fn a_guest_that_stays_awake_is_left_the_rest_of_the_step() {
+    let rig = Rig::new();
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_millis(20)).expect("nothing to apply");
+    assert_eq!(slept, Slept { naps: 0, left_ns: 3600 * SEC });
+    assert_eq!(rig.clock.lead_ns(), 0);
+}
+
+/// Only the look at the alarm comes between the clock seeing the guest asleep and the jump: here it wakes just then.
+#[test]
+fn a_guest_that_wakes_before_the_jump_is_not_jumped() {
+    let rig = Rig::new();
+    let clock = rig.clock.clone();
+    rig.clock.set_alarm(Box::new(move || {
+        clock.woke();
+        None
+    }));
+    rig.clock.fell_asleep();
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_millis(20)).expect("applied");
+    assert_eq!(slept, Slept { naps: 0, left_ns: 3600 * SEC });
+    assert_eq!(rig.clock.lead_ns(), 0);
+}
+
+/// The x86 board's sleep: the vCPU that suspended the machine waits in the clock.
+#[test]
+fn the_cpu_that_sleeps_wakes_for_its_alarm_a_rouse_and_a_stop() {
+    let clock = Arc::new(GuestClock::new());
+    clock.allow_sleep();
+    let gate = clock.bind(Arc::new(Still), 1);
+    let mut seen = Seen::default();
+    gate.pass(0, &mut seen, || None);
+    let left = Arc::new(AtomicU64::new(u64::MAX));
+    let alarm = left.clone();
+    clock.set_alarm(Box::new(move || Some(alarm.load(Ordering::SeqCst)).filter(|&ns| ns != u64::MAX)));
+    let stopping = Arc::new(AtomicBool::new(false));
+    let wakes: [(&str, &dyn Fn()); 3] = [
+        ("a rouse", &|| clock.rouse()),
+        ("the alarm", &|| left.store(0, Ordering::SeqCst)),
+        ("a stop", &|| stopping.store(true, Ordering::SeqCst)),
+    ];
+    for (why, wake) in wakes {
+        left.store(u64::MAX, Ordering::SeqCst);
+        let (c, s) = (clock.clone(), stopping.clone());
+        let cpu = std::thread::spawn(move || c.sleep(0, || s.load(Ordering::SeqCst)));
+        assert!(clock.wait_asleep(true, Duration::from_secs(10)), "{why}");
+        // Out of the gate: a hold needs nobody to leave the guest.
+        gate.hold(|| {}, Duration::ZERO).expect("held");
+        gate.release(None);
+        assert!(clock.is_asleep(), "{why}");
+        wake();
+        cpu.join().expect("awake");
+        assert!(!clock.is_asleep(), "{why}");
+        gate.hold(|| {}, Duration::ZERO).expect_err("it runs again");
+    }
+}
+
+/// A step, a resume and another rate bring a sleeping guest's alarm closer: it looks again at once.
+#[test]
+fn a_change_of_the_clock_is_told_to_a_sleeping_guest() {
+    type Change = fn(&GuestClock);
+    let changes: [(&str, Change); 3] = [
+        ("a step", |c| {
+            c.step(SEC).expect("stepped");
+        }),
+        ("a resume", |c| {
+            c.resume().expect("resumed");
+        }),
+        ("a rate", |c| {
+            c.set_rate(Rate::parse("10").expect("a rate")).expect("set");
+        }),
+    ];
+    for (what, change) in changes {
+        let rig = Rig::new();
+        let told = || rig.clock.sleep.told.load(Ordering::SeqCst);
+        let before = told();
+        change(&rig.clock);
+        assert!(told() > before, "{what}");
+    }
+}
+
+/// The guest is on its way to wake for its alarm: a step that went on would make it late.
+#[test]
+fn a_step_waits_for_a_guest_whose_alarm_is_due() {
+    let rig = Rig::new();
+    let due = Arc::new(AtomicBool::new(true));
+    let next = due.clone();
+    rig.clock.set_alarm(Box::new(move || next.load(Ordering::SeqCst).then_some(0)));
+    rig.clock.fell_asleep();
+    let clock = rig.clock.clone();
+    let guest = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        let lead = clock.lead_ns();
+        due.store(false, Ordering::SeqCst);
+        clock.woke();
+        lead
+    });
+    let slept = rig.clock.step_asleep(3600 * SEC, Duration::from_millis(200)).expect("nothing to apply");
+    assert_eq!((guest.join().expect("the guest"), slept), (0, Slept { naps: 0, left_ns: 3600 * SEC }));
+}
+
+/// A counter that stands still, for a clock with no guest behind it.
+struct Still;
+
+impl ClockBackend for Still {
+    fn host_ticks(&self) -> u64 {
+        0
+    }
+    fn freq_hz(&self) -> u64 {
+        SEC
+    }
+    fn kick_all(&self) {}
+    fn apply_offset(&self, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_sleeping_guest_is_roused() {
+    let clock = GuestClock::new();
+    assert!(!clock.may_sleep());
+    clock.allow_sleep();
+    assert!(clock.may_sleep() && !clock.is_asleep());
+    clock.fell_asleep();
+    assert!(!clock.take_rouse());
+    assert!(clock.wait_asleep(true, Duration::ZERO) && !clock.wait_asleep(false, Duration::ZERO));
+    clock.rouse();
+    assert!(clock.take_rouse() && !clock.take_rouse(), "once");
+    clock.woke();
+    assert!(!clock.is_asleep());
+    // A key pressed while the guest is falling asleep.
+    clock.rouse();
+    clock.fell_asleep();
+    assert!(clock.take_rouse());
+}
+
 #[test]
 fn a_fast_rate_fires_a_timer_in_a_tenth_of_the_time() {
     let rig = Rig::new();
@@ -377,4 +563,80 @@ fn a_vcpu_going_out_takes_its_deadline_with_it() {
     gate.publish(1, Some(50));
     gate.out(0);
     assert_eq!(gate.deadlines(), vec![None, Some(50)]);
+}
+
+#[test]
+fn a_paired_clock_follows_the_counter_and_never_goes_back() {
+    const HZ: u64 = 2_500_000_000;
+    let mut c = PairedClock::default();
+    c.held(5 * HZ, 5 * SEC + 40);
+    assert_eq!(c.at(5 * HZ, HZ), 5 * SEC + 40, "frozen and resumed at once");
+    assert_eq!(c.at(3605 * HZ, HZ), 3605 * SEC + 40, "stepped an hour");
+    // Later holds read the clock a little off (it runs by the host's own rate): the pair they are
+    // computed from stays the first, so thousands of them add no drift.
+    for n in 1..=10_000u64 {
+        let ticks = 3605 * HZ + n * HZ / 100;
+        c.held(ticks, 3605 * SEC + 40 + n * 10 * MS - 300);
+        assert_eq!(c.at(ticks, HZ), 3605 * SEC + 40 + n * 10 * MS);
+    }
+    // A clock that ran ahead of the counter waits for it rather than going back.
+    c.held(4000 * HZ, 4001 * SEC);
+    assert_eq!(c.at(4000 * HZ, HZ), 4001 * SEC);
+    assert_eq!(c.at(4002 * HZ, HZ), 4002 * SEC + 40);
+}
+
+#[test]
+fn an_unbound_clock_leads_by_nothing_and_binds_again() {
+    let rig = Rig::new();
+    rig.clock.step(3600 * SEC).expect("step");
+    rig.clock.freeze().expect("freeze");
+    assert!(rig.clock.lead_ns() > 0 && rig.clock.is_frozen());
+    rig.clock.unbind();
+    assert!(!rig.clock.is_frozen() && rig.clock.is_plain());
+    let s = rig.clock.status();
+    assert!(!s.applied && s.lead_ns.unsigned_abs() < SEC, "{s:?}");
+    assert!(matches!(rig.clock.freeze(), Err(ClockError::NotApplied(_))));
+    let gate = rig.clock.bind(rig.host.clone(), 1);
+    assert_eq!(rig.clock.status().mode, Mode::Running(Rate::REAL));
+    assert!(rig.clock.status().applied && !gate.is_collecting());
+    // The rig's own vCPU waits at the gate it started with.
+    rig.gate.release(None);
+}
+
+#[test]
+fn a_vcpu_stopped_in_its_timer_interrupt_is_unarmed_even_after_it_settled() {
+    let gate = Gate::new(1, 0);
+    gate.collect(true);
+    let mut seen = Seen::default();
+    gate.pass(0, &mut seen, || None);
+    // It re-armed its timer, which then fired again before the hold: no deadline, but one to come.
+    gate.publish(0, Some(50));
+    gate.publish(0, Some(90));
+    assert!(gate.settled(60) && !gate.unarmed(60));
+    assert!(gate.settled(60) && gate.unarmed(95), "fired, and not taken yet");
+    // Held there: having nothing armed is not the same as having said so at a halt.
+    let hold = |gate: &Gate, seen: &mut Seen| {
+        std::thread::scope(|s| {
+            s.spawn(|| gate.pass(0, seen, || None));
+            gate.hold(|| {}, Duration::from_secs(5)).expect("hold");
+            let unarmed = gate.unarmed(60);
+            gate.release(None);
+            unarmed
+        })
+    };
+    gate.lock().held = true;
+    gate.held.store(true, Ordering::SeqCst);
+    assert!(hold(&gate, &mut seen));
+    // At a WFI with its timer off it has none to come, and still hasn't when it is held there.
+    gate.publish(0, None);
+    assert!(gate.settled(60) && !gate.unarmed(60));
+    gate.lock().held = true;
+    gate.held.store(true, Ordering::SeqCst);
+    assert!(!hold(&gate, &mut seen));
+    // It woke and ran on, so what it said there no longer holds.
+    gate.publish(0, None);
+    gate.pass(0, &mut seen, || None);
+    gate.lock().held = true;
+    gate.held.store(true, Ordering::SeqCst);
+    assert!(hold(&gate, &mut seen));
 }

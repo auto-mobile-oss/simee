@@ -1,0 +1,27 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-apple-tooling",
+    crate_name = "sim_apple_tooling",
+    crate_features = ["testing"],
+    deps = [
+        "//crates/sim-core:simee-core",
+    ],
+    test_data = [
+        "//crates/sim-core:testdata",
+    ],
+    test_skip = [
+        "runtime_fetch::s3::tests::over_http::",
+        "runtime_fetch::tests::a_mirror_and_a_fake_are_read_through_get_from",
+        "runtime_fetch::tests::a_mirrors_redirect_is_followed_only_to_https",
+        "runtime_fetch::tests::a_slow_transfer_that_moves_is_not_ended",
+        "runtime_fetch::tests::a_stalled_transfer_is_tried_again_and_resumed",
+        "runtime_fetch::tests::a_try_that_brought_enough_has_the_retries_counted_anew",
+        "runtime_fetch::tests::curl_downloads_from_a_local_server_and_bounds_the_size",
+        "runtime_fetch::tests::curl_resumes_a_partial_file",
+        "runtime_fetch::tests::fetch_text_reads_a_bounded_document",
+    ],
+)

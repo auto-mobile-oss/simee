@@ -1,5 +1,14 @@
 import Foundation
 
+/// What a manifest list holds, spelled as its key and its folder.
+enum PrototypeBundleGroup: String {
+    case assets, fonts, media
+
+    init(type: String) {
+        self = PrototypeMediaFiles.extensions[type] != nil ? .media : type.hasPrefix("font/") ? .fonts : .assets
+    }
+}
+
 struct PrototypeBundleManifest {
     struct Asset {
         let id: PrototypeBundleID
@@ -11,19 +20,27 @@ struct PrototypeBundleManifest {
     let specSha256: String
     let assets: [Asset]
     let fonts: [Asset]
+    let media: [Asset]
     let requires: [String]
+    private static let plainKeys: Set = ["bundleFormatVersion", "specSha256", "assets", "fonts", "requires"]
 
     init(_ data: Data) throws {
         let document = try PrototypeBundleJSON(data, code: .manifestInvalid, path: "bundle.json")
         guard let fields = document.value.objectFields,
-              Set(fields.keys) == ["bundleFormatVersion", "specSha256", "assets", "fonts", "requires"],
-              fields["bundleFormatVersion"] == .number(1),
+              let keys = Self.keys(version: fields["bundleFormatVersion"]), Set(fields.keys) == keys,
               let hash = fields["specSha256"]?.stringValue, Self.validHash(hash),
               case let .array(images) = fields["assets"], case let .array(fonts) = fields["fonts"]
         else { throw PrototypeBundleFailure(.manifestInvalid, "bundle.json") }
         specSha256 = hash
-        assets = try images.map(Self.record)
-        self.fonts = try fonts.map(Self.record)
+        var clips: [JSONValue] = []
+        if let listed = fields["media"] {
+            guard case let .array(items) = listed, !items.isEmpty
+            else { throw PrototypeBundleFailure(.manifestInvalid, "bundle.json") }
+            clips = items
+        }
+        assets = try images.map { try Self.record($0, media: false) }
+        self.fonts = try fonts.map { try Self.record($0, media: false) }
+        media = try clips.map { try Self.record($0, media: true) }
         guard case let .array(required) = fields["requires"] else {
             throw PrototypeBundleFailure(.requiresInvalid, "bundle.json")
         }
@@ -37,10 +54,10 @@ struct PrototypeBundleManifest {
         }
         requires = names
         var ids = Set<PrototypeBundleID>()
-        for (records, font) in [(assets, false), (self.fonts, true)] {
+        for (records, group) in [(assets, PrototypeBundleGroup.assets), (self.fonts, .fonts), (media, .media)] {
             for record in records {
                 try bundleRequire(ids.insert(record.id).inserted, .manifestInvalid, record.id.string)
-                try bundleRequire(record.mediaType.hasPrefix("font/") == font, .manifestInvalid, record.file)
+                try bundleRequire(PrototypeBundleGroup(type: record.mediaType) == group, .manifestInvalid, record.file)
                 try bundleRequire(
                     record.file == Self.file(type: record.mediaType, hash: record.sha256),
                     .manifestInvalid,
@@ -50,14 +67,28 @@ struct PrototypeBundleManifest {
         }
     }
 
-    private static func record(_ value: JSONValue) throws -> Asset {
+    /// Version 2 is version 1 with media, so a bundle without media still opens in an older reader.
+    private static func keys(version: JSONValue?) -> Set<String>? {
+        switch version {
+        case .number(1): plainKeys
+        case .number(2): plainKeys.union(["media"])
+        default: nil
+        }
+    }
+
+    private static func `extension`(_ type: String) -> String? {
+        PrototypeSavedLayout.extensions[type] ?? PrototypeMediaFiles.extensions[type]
+    }
+
+    private static func record(_ value: JSONValue, media: Bool) throws -> Asset {
         if value.objectFields?["mediaType"]?.stringValue == PrototypeCustomShaders.mimeType {
             throw PrototypeBundleFailure(.customShadersUnsupported, "bundle.json")
         }
         guard let fields = value.objectFields, Set(fields.keys) == ["id", "file", "sha256", "mediaType"],
               let id = fields["id"]?.stringValue, validID(id), let file = fields["file"]?.stringValue,
               let hash = fields["sha256"]?.stringValue, validHash(hash),
-              let type = fields["mediaType"]?.stringValue, PrototypeSavedLayout.extensions[type] != nil
+              let type = fields["mediaType"]?.stringValue, Self.extension(type) != nil,
+              (PrototypeMediaFiles.extensions[type] != nil) == media
         else { throw PrototypeBundleFailure(.manifestInvalid, "bundle.json") }
         return Asset(id: PrototypeBundleID(id), file: file, sha256: hash, mediaType: type)
     }
@@ -72,7 +103,7 @@ struct PrototypeBundleManifest {
     }
 
     static func file(type: String, hash: String) -> String {
-        "\(type.hasPrefix("font/") ? "fonts" : "assets")/\(hash).\(PrototypeSavedLayout.extensions[type] ?? "")"
+        "\(PrototypeBundleGroup(type: type).rawValue)/\(hash).\(Self.extension(type) ?? "")"
     }
 
     static func typeMatches(_ type: String, _ data: Data) -> Bool {
@@ -85,7 +116,7 @@ struct PrototypeBundleManifest {
                 bytes[8 ..< 12].elementsEqual("WEBP".utf8)
         case "font/ttf": return bytes.starts(with: [0, 1, 0, 0]) || bytes.starts(with: "true".utf8)
         case "font/otf": return bytes.starts(with: "OTTO".utf8)
-        default: return false
+        default: return PrototypeMediaFiles.matches(type, data)
         }
     }
 }

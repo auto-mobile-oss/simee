@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 pub use sim_core::settle::{
-    Cpu, Entry, IOS_SAMPLE_EVERY, Load, Mark, Procs, Replay, Rule, Settler, Tree, default_concurrency, default_settle_timeout, replay, tree,
+    Busy, Cpu, Entry, IOS_SAMPLE_EVERY, Load, Mark, Procs, Replay, Rule, Settler, Tree, default_concurrency, default_settle_timeout,
+    replay, tree,
 };
 
 use crate::params::{opt_bool, opt_u64};
@@ -44,11 +45,56 @@ pub(crate) fn options(p: &Value) -> Result<(Rule, Duration), String> {
     Ok((rule, opt_u64(p, "timeout_s").map_or_else(|| default_settle_timeout(1), Duration::from_secs)))
 }
 
-/// Why a wait that ran out of time didn't settle.
+/// [`options`] for an Android guest: in software mode (`software`) the CPU threshold the caller
+/// didn't give is [`sim_core::settle::SOFTWARE_CPU_PCT`] (#4389).
+pub(crate) fn options_for(p: &Value, software: bool) -> Result<(Rule, Duration), String> {
+    let (rule, timeout) = options(p)?;
+    let explicit = !matches!(p.get("cpu_pct"), None | Some(Value::Null));
+    Ok((if software { rule.for_software(explicit) } else { rule }, timeout))
+}
+
+/// Why a wait that ran out of time didn't settle, naming the busiest process it saw when it knows.
 pub(crate) fn not_settled(settler: &Settler, rule: Rule, timeout: Duration) -> String {
+    format!("device did not settle within {}s {}", timeout.as_secs(), last_load(settler, rule))
+}
+
+/// How the error of an iOS call canceled on its way starts.
+#[cfg(target_os = "macos")]
+pub(crate) const CANCELED: &str = "canceled";
+/// How the error of a boot starts whose cancel came before its device was up: whoever shut the device
+/// down then may have come too early to stop it.
+pub(crate) const CANCELED_BOOTING: &str = "canceled while it booted";
+/// How the error of a settle wait starts that heard of its call's cancel: the device was up, so the shutdown of whoever let go
+/// of the call stopped it, and another call may have booted it since (#6042).
+pub(crate) const CANCELED_SETTLING: &str = "canceled while it settled";
+
+/// How the error of a `boot {ready: "ui"}` canceled once its device was up starts.
+pub(crate) const CANCELED_READING: &str = "canceled before its screen could be read";
+
+/// The last window as a wait's error gives it: the judged load, and the busiest process
+/// (`name (pid, N % of a core)`) when its name was read.
+fn last_load(settler: &Settler, rule: Rule) -> String {
     let what = if rule.foreground { " in the foreground" } else { "" };
     let pct = settler.load().map_or_else(|| "no process tree".to_owned(), |l| format!("{:.0} % of a core{what}", l.judged_pct(&rule)));
-    format!("device did not settle within {}s ({pct} over the last {}s)", timeout.as_secs(), rule.window.as_secs())
+    let mut said = format!("({pct} over the last {}s)", rule.window.as_secs());
+    if let Some(Busy { pid, name: Some(name), cpu_pct }) = settler.busiest(1).pop() {
+        said.push_str(&format!("; the busiest process was {name} (pid {pid}, {cpu_pct:.0} % of a core)"));
+    }
+    said
+}
+
+/// How many processes an unsettled result lists.
+#[cfg(any(target_os = "macos", test))]
+const BUSIEST: usize = 5;
+
+/// What a wait that ran out of time adds to its result: why, and the processes that were busy
+/// over the last window, busiest first (by the CPU the rule judges).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn put_unsettled(result: &mut Value, settler: &Settler, rule: Rule, timeout: Duration) {
+    result["settled"] = json!(false);
+    result["settle_error"] = json!(not_settled(settler, rule, timeout));
+    let busiest = settler.busiest(BUSIEST).into_iter();
+    result["busiest"] = busiest.map(|b| json!({"name": b.name, "pid": b.pid, "cpu_pct": round(b.cpu_pct)})).collect();
 }
 
 /// A settle wait's last figures: processes, and CPU over the window (all of it, and the
@@ -70,11 +116,29 @@ pub(crate) fn round(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
-/// How a settle wait ended: `at` seconds after it started, or `None` when it ran out of time;
-/// the settler holds the last CPU figure and process count either way.
+/// How a settle wait ended: `at` seconds after it started, or `None` when it ran out of time or
+/// its call was `canceled`; the settler holds the last CPU figure and process count either way.
 pub(crate) struct Settled {
     pub at: Option<f64>,
+    pub canceled: bool,
     pub settler: Settler,
+}
+
+impl Settled {
+    /// Why the wait didn't settle: canceled, or out of time.
+    pub fn error(&self, rule: Rule, timeout: Duration) -> String {
+        if self.canceled {
+            return format!("{CANCELED_SETTLING} {}", last_load(&self.settler, rule));
+        }
+        not_settled(&self.settler, rule, timeout)
+    }
+
+    /// What a boot canceled while its device settled answers: the wait's last load and the timings
+    /// so far, the device up `boot_s` into the call and the call now `at_s` old.
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    pub fn canceled_after(&self, rule: Rule, boot_s: f64, at_s: f64) -> String {
+        format!("{}; it had booted in {} s and settled for {} s", self.error(rule, Duration::ZERO), round(boot_s), round(at_s - boot_s))
+    }
 }
 
 /// A settle wait's clock: seconds from any origin, and the pause between two samples.
@@ -121,6 +185,9 @@ pub(crate) enum Gate {
 /// boot call's, read by a thread spawned later) counts from there. Every sample
 /// counts toward the window, those taken while the gate was [`Gate::Booting`] too, so a burst
 /// during the boot or just after it is still in the window when the wait may answer.
+///
+/// A call canceled on this thread ([`crate::progress::call_canceled`]) ends the wait before its
+/// next sample; a wait on a thread of its own hears of it from its call (`Beside::finish`).
 pub(crate) fn wait(
     mut settler: Settler,
     timeout: Duration,
@@ -131,8 +198,9 @@ pub(crate) fn wait(
     let mut opened: Option<f64> = None;
     loop {
         let g = gate();
-        if g == Gate::Abandoned {
-            return Settled { at: None, settler };
+        let canceled = crate::progress::call_canceled();
+        if g == Gate::Abandoned || canceled {
+            return Settled { at: None, canceled, settler };
         }
         if g == Gate::Open && opened.is_none() {
             opened = Some(clock.now());
@@ -141,13 +209,72 @@ pub(crate) fn wait(
             && settler.push(t, tree)
             && opened.is_some()
         {
-            return Settled { at: Some(clock.now()), settler };
+            return Settled { at: Some(clock.now()), canceled: false, settler };
         }
         if opened.is_some_and(|o| clock.now() - o >= timeout.as_secs_f64()) {
-            return Settled { at: None, settler };
+            return Settled { at: None, canceled: false, settler };
         }
         clock.pause();
     }
+}
+
+/// A settle wait on a thread of its own beside a boot (#2184): it samples from the boot call on,
+/// so its window fills while the device boots and its profile is applied, and may answer once
+/// [`Beside::finish`] opens its gate. Dropped before that (the boot failed), the wait is abandoned
+/// and its thread ends at its next sample. Only iOS boots this way.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) struct Beside {
+    gate: std::sync::Arc<std::sync::Mutex<Gate>>,
+    ended: std::sync::mpsc::Receiver<Settled>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Beside {
+    /// Starts `wait` (a [`wait`] behind the gate it is given) on its thread.
+    pub fn start(wait: impl FnOnce(&mut dyn FnMut() -> Gate) -> Settled + Send + 'static) -> Beside {
+        let gate = std::sync::Arc::new(std::sync::Mutex::new(Gate::Booting));
+        let (tx, ended) = std::sync::mpsc::channel();
+        let theirs = gate.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(wait(&mut || *lock(&theirs)));
+        });
+        Beside { gate, ended }
+    }
+
+    /// The boot is done: the wait may answer. Returns how it ended; once `canceled` says so, that
+    /// is at its next sample at the latest.
+    pub fn finish(self, canceled: &dyn Fn() -> bool) -> Result<Settled, String> {
+        use std::sync::mpsc::RecvTimeoutError;
+        *lock(&self.gate) = Gate::Open;
+        loop {
+            match self.ended.recv_timeout(CANCEL_LOOK) {
+                Ok(settled) => return Ok(settled),
+                Err(RecvTimeoutError::Disconnected) => return Err("the settle wait panicked".into()),
+                Err(RecvTimeoutError::Timeout) if canceled() => {
+                    *lock(&self.gate) = Gate::Abandoned;
+                    let ended = self.ended.recv().map_err(|_| "the settle wait panicked".to_owned())?;
+                    return Ok(Settled { at: None, canceled: true, ..ended });
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for Beside {
+    fn drop(&mut self) {
+        *lock(&self.gate) = Gate::Abandoned;
+    }
+}
+
+/// How often a call waiting for its settle wait looks whether it was canceled.
+#[cfg(any(target_os = "macos", test))]
+const CANCEL_LOOK: Duration = Duration::from_millis(20);
+
+#[cfg(any(target_os = "macos", test))]
+fn lock(gate: &std::sync::Mutex<Gate>) -> std::sync::MutexGuard<'_, Gate> {
+    gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A [`Settler`] for `rule`: [`Settler::since_boot`] for a device this call booted, and
@@ -198,16 +325,127 @@ pub(crate) fn put_trace(result: &mut Value, settler: &Settler, rule: Rule, open_
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A device's tree with SpringBoard and `cpu` s of CPU used.
     fn sample(cpu: f64) -> Tree {
-        Tree { cpu: [(110, Cpu { total_s: cpu, background_s: 0.0 })].into(), springboard: true }
+        Tree { cpu: [(110, Cpu { total_s: cpu, background_s: 0.0 })].into(), springboard: true, ..Tree::default() }
     }
 
     /// iOS's `settle` reads these: the same defaults, keys and messages as before Android shared
     /// them (`ios.rs`'s own tests pin them on macOS too).
+    #[test]
+    fn software_mode_lifts_the_default_threshold_unless_one_is_given() {
+        let none = json!({});
+        assert_eq!(options_for(&none, false).expect("o").0.cpu_pct, 10.0);
+        assert_eq!(options_for(&none, true).expect("o").0.cpu_pct, sim_core::settle::SOFTWARE_CPU_PCT);
+        assert_eq!(options_for(&json!({"cpu_pct": 10}), true).expect("o").0.cpu_pct, 10.0, "explicit stands");
+        assert_eq!(options_for(&json!({"cpu_pct": null}), true).expect("o").0.cpu_pct, sim_core::settle::SOFTWARE_CPU_PCT);
+    }
+
+    /// The tree #6023 measured: a device's `diagnosticd` at 41 % of a core and `apsd` at 20 %,
+    /// and a little of everything else, `t` seconds in.
+    pub(crate) fn never_quiet(t: f64) -> Tree {
+        let rows = [(100, "launchd_sim", 0.0), (110, "SpringBoard", 0.01), (120, "diagnosticd", 0.41), (121, "apsd", 0.2)];
+        Tree {
+            cpu: rows.iter().map(|r| (r.0, Cpu { total_s: r.2 * t, background_s: 0.0 })).collect(),
+            names: rows.iter().map(|r| (r.0, r.1.to_owned())).collect(),
+            springboard: true,
+        }
+    }
+
+    #[test]
+    fn a_timeout_names_the_busiest_process_and_its_result_lists_them() {
+        let mut clock = Ticks::default();
+        let mut t = -1.0;
+        let rule = Rule::default();
+        let settled = wait(
+            Settler::since_boot(rule),
+            Duration::from_secs(30),
+            || {
+                t += 1.0;
+                Some((t, never_quiet(t)))
+            },
+            &mut clock,
+            || Gate::Open,
+        );
+        let timeout = Duration::from_secs(30);
+        let e = "device did not settle within 30s (62 % of a core in the foreground over the last 10s); \
+                 the busiest process was diagnosticd (pid 120, 41 % of a core)";
+        assert_eq!((settled.at, settled.canceled, settled.error(rule, timeout).as_str()), (None, false, e));
+        let mut r = json!({});
+        put_unsettled(&mut r, &settled.settler, rule, timeout);
+        assert_eq!(
+            r,
+            json!({"settled": false, "settle_error": e, "busiest": [
+                {"name": "diagnosticd", "pid": 120, "cpu_pct": 41.0}, {"name": "apsd", "pid": 121, "cpu_pct": 20.0},
+                {"name": "SpringBoard", "pid": 110, "cpu_pct": 1.0}]})
+        );
+    }
+
+    #[test]
+    fn a_canceled_call_ends_its_wait_before_the_next_sample() {
+        let mut clock = Ticks::default();
+        let samples = std::rc::Rc::new(std::cell::Cell::new(0));
+        let taken = samples.clone();
+        let hooks = crate::CallHooks { canceled: Box::new(move || taken.get() == 3), progress: Box::new(|_| {}) };
+        let rule = Rule::default();
+        let settled = crate::with_call_hooks(hooks, || {
+            wait(
+                Settler::new(rule),
+                Duration::from_secs(600),
+                || {
+                    samples.set(samples.get() + 1);
+                    let t = f64::from(samples.get());
+                    Some((t, never_quiet(t)))
+                },
+                &mut clock,
+                || Gate::Open,
+            )
+        });
+        assert!(settled.at.is_none() && settled.canceled);
+        assert_eq!((samples.get(), clock.pauses), (3, 3), "no sample after the cancel");
+        let e = settled.error(rule, Duration::from_secs(600));
+        assert!(e.starts_with("canceled while it settled (62 % of a core") && e.contains("diagnosticd"), "{e}");
+    }
+
+    /// A [`Beside`] over a device that never goes quiet, sampled every `every`.
+    pub(crate) fn beside_busy(every: Duration, timeout: Duration) -> Beside {
+        Beside::start(move |gate| {
+            let start = std::time::Instant::now();
+            let sample = || {
+                let t = start.elapsed().as_secs_f64();
+                Some((t, never_quiet(t)))
+            };
+            let rule = Rule { window: Duration::from_millis(100), ..Rule::default() };
+            wait(Settler::since_boot(rule), timeout, sample, &mut Host { start, every }, gate)
+        })
+    }
+
+    #[test]
+    fn a_wait_beside_a_boot_ends_within_a_sample_of_the_cancel_and_with_the_boot() {
+        let every = Duration::from_millis(500);
+        let canceled = std::time::Instant::now() + Duration::from_millis(700);
+        let settled = beside_busy(every, Duration::from_secs(600)).finish(&|| std::time::Instant::now() >= canceled).expect("ended");
+        assert!(settled.canceled && settled.at.is_none() && settled.settler.procs() == 4);
+        // One sample interval, and slack for a loaded host: nowhere near the 600 s deadline.
+        assert!(canceled.elapsed() < every + Duration::from_secs(5), "{:?}", canceled.elapsed());
+        // No cancel: its own timeout.
+        let late = beside_busy(Duration::from_millis(5), Duration::from_millis(50)).finish(&|| false).expect("ended");
+        assert!(!late.canceled && late.at.is_none());
+        // The boot failed: dropped, the wait ends too.
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(Beside::start(move |gate| {
+            while gate() != Gate::Abandoned {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            tx.send(()).ok();
+            Settled { at: None, canceled: false, settler: Settler::new(Rule::default()) }
+        }));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(()), "abandoned");
+    }
+
     #[test]
     fn settle_options_are_unchanged_for_ios() {
         let (rule_, timeout) = options(&json!({})).expect("defaults");
@@ -229,7 +467,7 @@ mod tests {
     #[test]
     fn a_settle_result_is_unchanged_for_ios() {
         let mut settler = Settler::new(Rule::default());
-        let tree = |total_s, background_s| Tree { cpu: [(1, Cpu { total_s, background_s })].into(), springboard: true };
+        let tree = |total_s, background_s| Tree { cpu: [(1, Cpu { total_s, background_s })].into(), springboard: true, ..Tree::default() };
         settler.push(0.0, tree(0.0, 0.0));
         settler.push(10.0, tree(3.0, 2.0));
         let mut r = json!({});

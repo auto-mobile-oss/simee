@@ -268,7 +268,7 @@ private class DiskToolDefinitionsSource(
   private val path: Path,
 ) : ToolDefinitionsSource {
   override fun load(): List<ToolDefinitionSnapshot> {
-    val content = Files.readString(path)
+    val content = path.toFile().readText()
     return json.decodeFromString(content)
   }
 }

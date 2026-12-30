@@ -3310,7 +3310,7 @@ mod tests {
         /// SetValue lands in the form.
         #[test]
         fn multi_line_fields_are_editable_text_areas_for_accessibility() {
-            use rune::accesskit::{Action, ActionData, Role};
+            use rune::rune_a11y::{Action, ActionData, Role};
             type Read = fn(&State) -> String;
             /// A scene, the field's key, its scroll area's key, its label, and how to read its text.
             type Case = (fn(&mut State), &'static str, &'static str, &'static str, Read);

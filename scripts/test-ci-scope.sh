@@ -29,14 +29,29 @@ expect("repo= steps out of it", here_vars('repo=$(cd "$(dirname "$0")/.." && pwd
 
 # (path, jobs it needs); every other job must be false. Paths exist in this tree.
 cases = [
-    ("docs/android.md", set()),
+    ("docs/roadmap-android.md", set()),
     ("AGENTS.md", set()),
     ("docs/mcp.md", {"lint", "mac", "linux"}),  # sim-mcp's tests read its tool table
     (".github/workflows/windows.yml", set()),
     (".github/workflows/cache-prune.yml", set()),
     (".github/workflows/ci.yml", set(cs.JOBS)),
     ("Cargo.lock", {"lint", "mac", "emu", "streaming", "kvm", "arm64", "linux", "desktop_mac", "streaming_mac"}),
-    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),  # no `linux`: the gate skips clippy and the tests for it
+    ("desktop/src/main.rs", {"desktop", "desktop_mac"}),
+    # The CLI test that checks every `simee ...` command in shipped text reads desktop/src at run
+    # time (#3951): a file that names one runs `linux` (#3945's empty_state.rs), one that doesn't doesn't.
+    ("docs/android.md", {"linux"}),  # apps/emu's tests read it at run time
+    ("ondevice/test/fixtures/prototype-bundle/corpus.json", {"linux", "ondevice"}),  # sim-prototype's tests
+    # ondevice/ links to both (#4056).
+    ("crates/sim-prototype/contract/prototype-spec-contract.json", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac", "arm64", "linux", "ondevice"}),
+    ("crates/sim-prototype/testdata/prototype-spec/corpus.json", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac", "arm64", "linux", "ondevice"}),
+    # Read through `format!("{}/../../ondevice/..", env!("CARGO_MANIFEST_DIR"))` (#4008), a placeholder counting its directory.
+    ("ondevice/test/fixtures/ime-commit-contract.json", {"linux", "ondevice"}),
+    ("ondevice/test/fixtures/pinch-golden-vectors.json", {"linux", "ondevice"}),
+    ("ondevice/test/fixtures/pinch-path-golden-vectors.json", {"linux", "ondevice"}),
+    ("ondevice/test/fixtures/shareSheet/android11-chooser-observe.json", {"linux", "ondevice"}),
+    ("ondevice/android/auto-mobile-sdk/src/debug/kotlin/dev/jasonpearson/automobile/sdk/DebugInspectorAccess.kt", {"ondevice"}),  # source alone: no `linux` (#4008)
+    ("desktop/src/a11y_audit.rs", {"desktop", "desktop_mac"}),
+    ("desktop/src/empty_state.rs", {"desktop", "desktop_mac", "linux"}),  # no `linux`: the gate skips clippy and the tests for it
     ("website/src/main.rs", set()),  # nor `lint` or `linux`: a separate workspace
     ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
     ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),
@@ -46,7 +61,8 @@ cases = [
     # reads the whole closure: a change to a crate's other files skips the Mac's run.
     ("crates/sim-encode/src/lib.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
     ("crates/sim-rtc/src/lib.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
-    ("crates/sim-whep-tests/src/lib.rs", {"lint", "mac", "streaming", "streaming_mac", "arm64", "linux"}),
+    ("crates/sim-whep-tests/src/lib.rs", {"lint", "streaming", "streaming_mac", "linux"}),  # nothing builds on it (#4348)
+    ("crates/sim-android/src/synthetic_display.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
     ("crates/sim-api/src/video.rs", {"lint", "mac", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
     ("crates/sim-mcp/src/http.rs", {"lint", "mac", "streaming", "streaming_mac", "arm64", "linux"}),
     ("crates/sim-core/src/stream.rs", {"lint", "mac", "emu", "desktop", "streaming", "streaming_mac", "arm64", "linux"}),
@@ -59,15 +75,21 @@ cases = [
     ("scripts/mediamtx" + ".sh", {"streaming", "streaming_mac"}),
     ("tests/mediamtx/mediamtx.yml", {"lint", "mac", "streaming", "streaming_mac", "arm64", "linux"}),
     ("ondevice/MAP.md", {"ondevice"}),
+    # host_app's end-to-end tests (#4487) and the Playground they start.
+    ("ondevice/android/playground/app/BUILD.bazel", {"ondevice", "host_app"}),
+    ("scripts/ci/host-app.sh", {"host_app"}),
+    ("apps/simee/tests/e2e_host_app.rs", {"lint", "mac", "arm64", "linux", "host_app"}),
     ("crates/sim-coresim/src/axwatch.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac"}),  # macOS-only: no linux
     ("crates/sim-coresim/src/lib.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "linux"}),  # its own #![cfg]
-    ("crates/emu-kvm/src/lib.rs", {"kvm", "arm64", "linux"}),
+    ("crates/emu-kvm/src/kvm.rs", {"kvm", "arm64", "linux"}),
+    ("crates/emu-kvm/src/lib.rs", {"lint", "mac", "emu", "kvm", "arm64", "linux"}),  # its slot table builds everywhere
     # `mac` is `lint` narrowed to what can differ on the Mac: a file with no cfg that differs, in a
     # crate no kept-whole crate depends on, is linted by the cross-clippy and tested on Linux.
     ("xtask/src/lib.rs", {"lint", "linux"}),
     ("crates/emu-fdt/src/lib.rs", {"lint", "emu", "arm64", "linux"}),
     ("crates/emu-vmm/src/acpi.rs", {"lint", "emu", "arm64", "linux"}),
-    ("crates/emu-vmm/src/display.rs", {"lint", "mac", "emu", "arm64", "linux"}),  # a cfg that differs
+    ("crates/emu-vmm/src/display.rs", {"lint", "emu", "arm64", "linux"}),
+    ("crates/emu-vmm/src/graphics.rs", {"lint", "mac", "emu", "arm64", "linux"}),  # a cfg that differs
     ("crates/emu-vmm/Cargo.toml", {"lint", "mac", "emu", "arm64", "linux"}),
     # `sim-api` links it (`prototype`, #3330): the crates that depend on `sim-api` build and test it.
     ("crates/sim-prototype/src/lib.rs", {"lint", "mac", "desktop", "streaming", "arm64", "linux"}),
@@ -75,6 +97,9 @@ cases = [
     # No CI job runs it. Spelled in two parts: a script ci.yml runs (this one) that names another
     # makes that one a script CI runs too.
     ("scripts/parity" + ".sh", set()),
+    # tear/ is built by no pull request job (#4064): `checks` runs its fmt and lockfile checks.
+    ("tear/src/main.rs", set()),
+    ("tear/Cargo.lock", set()),
 ]
 for p, _ in cases:
     expect("%s exists" % p, os.path.lexists(os.path.join(cs.ROOT, p)))
@@ -126,7 +151,7 @@ got = ci_edit(in_block("kvm-arm64-smoke", "runs-on:", "# edited\n    runs-on:"))
 expect("a kvm-arm64-smoke edit sets only arm64, got %s" % got, got == {"arm64"})
 expect("a lint-test edit: everything", ci_edit(in_block("lint-test", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a mac-route edit: everything", ci_edit(in_block("mac-route", "runs-on:", "# edited\n    runs-on:")) is None)
-expect("a plan edit: everything", ci_edit(in_block("plan", "runs-on:", "# edited\n    runs-on:")) is None)
+expect("a runner-scope edit: everything", ci_edit(in_block("runner-scope", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a ci-ok edit: everything", ci_edit(in_block("ci-ok", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a workflow-level env edit: everything", ci_edit(lambda t: t.replace("RUST_BACKTRACE: short", "RUST_BACKTRACE: full", 1)) is None)
 expect("a YAML anchor in a Linux job: everything",
@@ -143,16 +168,24 @@ for wide in ("desktop", "streaming"):
 fetch = mac_job.split("- name: MediaMTX", 1)[1].split("run:", 1)[0]
 expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'true'" in fetch)
 
-# `lint-test` starts on `mac` (not `lint`) or a narrow Mac scope, and `ci-ok` fails a skipped
-# `lint-test` exactly when those same four scopes say a macOS job was needed.
+# `lint-test` starts on `mac` (not `lint`) or a narrow Mac scope, and `ci-ok`'s plan wants
+# it exactly when those same four scopes say a macOS job was needed.
 ci_text = open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read()
 run_if = next(l for l in mac_job.splitlines() if l.strip().startswith("if:"))
-scopes_of = lambda t: sorted(set(re.findall(r"needs\.plan\.outputs\.(\w+)", t)))
-expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice: %s" % run_if,
-       scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "streaming_mac"])
-wanted = next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("MAC_WANTED:"))
-expect("ci-ok wants lint-test for the same scopes: %s" % wanted, scopes_of(wanted) == scopes_of(run_if) and "!= 'push'" in wanted)
-expect("ci-ok fails a skipped lint-test that was wanted", 'MAC_RESULT" = skipped' in cs.ci_blocks(ci_text)["ci-ok"])
+scopes_of = lambda t: sorted(set(re.findall(r"needs\.runner-scope\.outputs\.(\w+)", t)))
+# A push to main never starts it here: post-merge-mac.yml runs it (#4289), scoped by push-mac-scope.sh.
+expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice (and pr_mac, #4220), never on a push: %s" % run_if,
+       scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "pr_mac", "streaming_mac"] and "github.event_name != 'push'" in run_if)
+# ci-ok wants lint-test for the same scopes through the plan (scripts/ci/ci-plan.sh, tested by scripts/ci/test-ci-plan.sh).
+# The wasm check (#3918) runs for a change that reaches simee-core or simee-body, and gates ci-ok.
+wasm_job = cs.ci_blocks(ci_text)["wasm"]
+# The rule is in scripts/ci/job-scope.sh (tested by scripts/ci/test-job-scope.sh): wasm's first step runs it.
+expect("wasm decides in its first step, by job-scope.sh", "job-scope.sh wasm" in wasm_job)
+js = open(os.path.join(cs.ROOT, "scripts/ci/job-scope.sh"), encoding="utf-8").read()
+expect("wasm runs when the change reaches simee-core or simee-body", all(t in js for t in ("reaches simee-core", "reaches simee-body", '$tests == all')))
+expect("wasm checks the website's target", "cargo check --locked -p simee-core -p simee-body --target wasm32-unknown-unknown" in wasm_job)
+expect("ci-ok waits for wasm", " wasm," in next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("needs:")))
+expect("ci-ok judges the jobs against runner-scope's plan", "ci-verdict" in cs.ci_blocks(ci_text)["ci-ok"] and "outputs.plan" in cs.ci_blocks(ci_text)["ci-ok"])
 
 # `mac-filter`: the nextest filterset that keeps, on a pull request's macOS run, the tests that can
 # behave differently there. Over a synthetic workspace: one crate with a macOS-only module, one
@@ -211,6 +244,17 @@ with tempfile.TemporaryDirectory() as root:
     expect("mac-filter: a crate with no macOS code of its own keeps every test: %s" % filt, filt == "package(=downstream)")
     filt, _ = cs.at_root(root, lambda: cs.mac_filter(cs.workspace(), []))
     expect("mac-filter: no crates, no tests: %s" % filt, filt == "none()")
+
+# windows-desktop-smoke.yml's push paths hold every crate the desktop builds, and no crate that is gone.
+smoke_crates = cs.at_root(cs.ROOT, cs.workspace)
+smoke_local = cs.desktop_deps(smoke_crates)
+smoke = cs.read(cs.DESKTOP_SMOKE)
+line = '      - "crates/sim-core/**"\n'
+expect("desktop smoke: the paths are complete", cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke) == [])
+expect("desktop smoke: a missing crate is named", smoke.count(line) == 1 and
+       ["crates/sim-core;" in e for e in cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke.replace(line, ""))] == [True])
+expect("desktop smoke: a crate that is gone is named",
+       ["crates/gone," in e for e in cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke.replace(line, line + line.replace("sim-core", "gone")))] == [True])
 
 # `mac`: `lint` narrowed to what the Mac can tell apart from Linux. Over a synthetic workspace: `base`
 # is depended on by `dispatch` (a module declared once per platform, so the Mac keeps all its
@@ -282,7 +326,7 @@ with tempfile.TemporaryDirectory() as dest:
 # (paths, linux=, tests_linux=); a trailing "+" lists crates that must be there (dependents come and go).
 tests_rows = [
     (["docs/build.md"], False, []),
-    (["crates/emu-kvm/src/lib.rs"], True, ["all"]),
+    (["crates/emu-kvm/src/kvm.rs"], True, ["all"]),
     (["crates/emu-whpx/src/lib.rs"], True, ["all"]),
     (["crates/sim-winpipe/src/lib.rs"], True, ["all"]),
     (["scripts/check.sh"], True, ["all"]),
@@ -291,7 +335,7 @@ tests_rows = [
     (["xtask/src/lib.rs"], True, ["xtask"]),
     (["crates/sim-prototype/src/contract.rs"], True, ["simee-prototype", "+"]),
     # A Linux-only change paired with another crate's: the pair must not select a short list.
-    (["crates/emu-kvm/src/lib.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
+    (["crates/emu-kvm/src/kvm.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
     (["crates/sim-camera/src/v4l2.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
 ]
 for paths, linux, want in tests_rows:
@@ -303,12 +347,57 @@ for paths, linux, want in tests_rows:
     expect("tests_linux= for %s: %r, want %r" % (paths, got[cs.TESTS_LINUX], want), ok)
     expect("linux= for %s is %s" % (paths, linux), bool(got["linux"]) == linux)
 # The pair that `tests=` alone under-tests on Linux: it lists neither emu-kvm's nor sim-camera's crates.
-pair = cs.scopes(["crates/emu-kvm/src/lib.rs", "crates/sim-prototype/src/contract.rs"])
+pair = cs.scopes(["crates/emu-kvm/src/kvm.rs", "crates/sim-prototype/src/contract.rs"])
 expect("tests= is the short list for emu-kvm + sim-prototype (the Mac's): %r" % pair[cs.TESTS], cs.ALL not in pair[cs.TESTS])
 core = cs.scopes(["crates/sim-core/src/lib.rs"])[cs.TESTS_LINUX]
 expect("a sim-core change reaches its dependents (about two dozen), not all: %d" % len(core), cs.ALL not in core and 10 < len(set(core)) < len(cs.workspace()))
 out = subprocess.run(["python3", "-I", os.environ["SIMEE_CI_SCOPE"], "changes", "--all"], input="", capture_output=True, text=True).stdout
 expect("changes prints tests_linux=: %r" % out[-80:], re.search(r"^tests_linux=all$", out, re.M) is not None)
+
+# gated_spans, includes and Crate.deps keep what they computed: a changed text, target, override,
+# `[workspace.dependencies]` rename or dependency table must never get an earlier answer, and no
+# caller can edit a kept answer.
+gate = '#[cfg(target_os = "macos")]\nmod a { fn f() {} }\n#[cfg(test)]\nmod t { }\n'
+mac_spans, linux_spans = cs.gated_spans(gate, cs.MAC), cs.gated_spans(gate, cs.LINUX)
+expect("gated_spans: macOS gates off nothing, Linux the macOS module: %r %r" % (mac_spans, linux_spans), len(mac_spans) == 0 and len(linux_spans) == 1)
+expect("gated_spans: `test` is open without an override, off with one", len(cs.gated_spans(gate, cs.LINUX)) == 1 and len(cs.gated_spans(gate, cs.LINUX, {"test": False})) == 2)
+moved = dict(cs.MAC)
+expect("gated_spans: macOS env", len(cs.gated_spans(gate, moved)) == 0)
+moved["target_os"] = "linux"  # the same dict object, other contents
+expect("gated_spans: an env edited in place is a new key", len(cs.gated_spans(gate, moved)) == 1)
+expect("gated_spans: another text gets its own spans", len(cs.gated_spans("#[cfg(windows)]\nmod w { }\n", cs.LINUX)) == 1 and len(cs.gated_spans("mod w { }\n", cs.LINUX)) == 0)
+expect("gated_spans: the kept answer is immutable", isinstance(linux_spans, tuple) and all(isinstance(x, tuple) for x in linux_spans))
+
+def write(root, rel, text):
+    os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+    with open(os.path.join(root, rel), "w") as fh:
+        fh.write(text)
+
+with tempfile.TemporaryDirectory() as tmp:
+    root_toml = lambda pkg: '[workspace]\nmembers = ["c"]\n[workspace.dependencies]\nfoo = { package = "%s" }\n' % pkg
+    write(tmp, "Cargo.toml", root_toml("one"))
+    write(tmp, "c/Cargo.toml", '[package]\nname = "c"\n[dependencies]\nfoo.workspace = true\n[dev-dependencies]\nd = "1"\n')
+    write(tmp, "c/src/lib.rs", 'const A: &str = include_str!("a.txt");\n#[cfg(target_os = "macos")]\nconst B: &str = include_str!("b.txt");\n')
+    def read_back():
+        crate = cs.workspace()["c"]
+        return crate, crate.deps(), crate.deps(dev=True), cs.includes("c/src/lib.rs", cs.LINUX), cs.includes("c/src/lib.rs", cs.MAC)
+    crate, deps, dev, lin, mac = cs.at_root(tmp, read_back)
+    expect("deps: a workspace rename resolves: %r" % (deps,), deps == (("one", None),))
+    expect("deps: dev adds the dev section: %r" % (dev,), dev == (("one", None), ("d", None)))
+    expect("includes: macOS reads both files, Linux the first: %r %r" % (mac, lin), [p for p, _ in lin] == ["c/src/a.txt"] and [p for p, _ in mac] == ["c/src/a.txt", "c/src/b.txt"])
+    expect("deps and includes: kept answers are immutable", all(isinstance(v, tuple) for v in (deps, dev, lin, mac)))
+    # The same tree path, rewritten: a new rename, a new dependency table, another source.
+    write(tmp, "Cargo.toml", root_toml("two"))
+    write(tmp, "c/Cargo.toml", '[package]\nname = "c"\n[dependencies]\nfoo.workspace = true\ne = "1"\n')
+    write(tmp, "c/src/lib.rs", 'const A: &str = include_str!("z.txt");\n')
+    cs._WORKSPACE_PACKAGES.pop(tmp, None)
+    crate2, deps2, dev2, lin2, mac2 = cs.at_root(tmp, read_back)
+    expect("deps: a rewritten manifest and rename give new deps: %r" % (deps2,), deps2 == (("two", None), ("e", None)))
+    expect("includes: a rewritten source gives its new reads: %r" % (lin2,), [p for p, _ in lin2] == ["c/src/z.txt"] and [p for p, _ in mac2] == ["c/src/z.txt"])
+    # The same Crate object, its root's renames changed under it.
+    write(tmp, "Cargo.toml", root_toml("three"))
+    cs._WORKSPACE_PACKAGES.pop(tmp, None)
+    expect("deps: a Crate read before a rename change follows it", cs.at_root(tmp, lambda: crate2.deps()) == (("three", None), ("e", None)))
 
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)

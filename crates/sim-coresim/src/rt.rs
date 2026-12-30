@@ -17,7 +17,8 @@ pub(crate) type Obj = Retained<AnyObject>;
 
 /// An Objective-C object handed between threads. Retaining, releasing and messaging an object
 /// from any thread is allowed for the classes used here (a `SimDevice`, a service context, a
-/// boot's options dictionary, an accessibility response object).
+/// boot's options dictionary, an accessibility response object, a device set read on a
+/// bounded thread, #4171).
 pub(crate) struct SendObj(pub(crate) Obj);
 
 // SAFETY: see the type's note; the objects are only retained, released and passed to the
@@ -99,6 +100,17 @@ unsafe impl ManualBlockEncoding for ObjBlock {
     type Arguments = (*mut AnyObject,);
     type Return = ();
     const ENCODING_CSTR: &'static CStr = c"v16@?0@8";
+}
+
+/// `void (^)(int)`.
+pub(crate) struct IntBlock;
+
+// SAFETY: a block returning void and taking one `int`: a 12-byte frame, the block at 0 and the
+// int at 8 (what clang emits for `^(int status) {}`).
+unsafe impl ManualBlockEncoding for IntBlock {
+    type Arguments = (i32,);
+    type Return = ();
+    const ENCODING_CSTR: &'static CStr = c"v12@?0i8";
 }
 
 /// `void (^)(void)`.
@@ -301,6 +313,17 @@ pub(crate) fn nsbool(v: bool) -> Obj {
     unsafe { msg_send![class!(NSNumber), numberWithBool: v] }
 }
 
+/// An `NSArray` of `items`.
+pub(crate) fn object_array(items: &[Obj]) -> Obj {
+    // SAFETY: `+[NSMutableArray array]` returns a new empty mutable array.
+    let array: Obj = unsafe { msg_send![class!(NSMutableArray), array] };
+    for item in items {
+        // SAFETY: `addObject:` takes a non-nil object.
+        let _: () = unsafe { msg_send![&*array, addObject: &**item] };
+    }
+    array
+}
+
 /// An `NSArray` of strings.
 pub(crate) fn string_array(items: &[String]) -> Obj {
     // SAFETY: `+[NSMutableArray array]` returns a new empty mutable array.
@@ -373,17 +396,48 @@ pub(crate) fn service_error(op: &'static str, error: &NSError) -> Error {
     // The service's own description is generic ("failed to complete the requested operation"); the
     // runtime's reason, when there is one, is the underlying error ("Runtime does not support
     // userInterfaceStyle" on tvOS).
-    if let Some(underlying) = underlying_error(error) {
-        let reason = string_prop(&underlying, sel!(localizedDescription));
-        if !reason.is_empty() && reason != message {
-            message = format!("{message} ({reason})");
+    // Each error's own failure reason too: an install's cause ("missing its bundle executable") is
+    // one of those, some levels down (#4858).
+    let failure = |e: &AnyObject| string_prop(e, sel!(localizedFailureReason));
+    let mut reasons = vec![failure(error)];
+    let mut next = underlying_error(error);
+    for _ in 0..8 {
+        let Some(e) = next.take() else { break };
+        reasons.push(string_prop(&e, sel!(localizedDescription)));
+        reasons.push(failure(&e));
+        next = underlying_error(&e);
+    }
+    let mut said = message.clone();
+    let mut kept: Vec<String> = Vec::new();
+    for reason in reasons {
+        if !reason.trim().is_empty() && !said.contains(reason.trim()) {
+            said.push_str(&reason);
+            kept.push(reason);
         }
+    }
+    if !kept.is_empty() {
+        message = format!("{message} ({})", kept.join("; "));
     }
     Error::Service { op, message }
 }
 
+/// Runs `call`, with an Objective-C exception it throws as [`Error::Service`]: one that reaches Rust
+/// aborts the process. For the calls known to throw; the exception's own reason is in the error.
+#[cfg(not(simee_no_apple_sdk))]
+pub(crate) fn catching<T>(op: &'static str, call: impl FnOnce() -> Result<T>) -> Result<T> {
+    objc2::exception::catch(std::panic::AssertUnwindSafe(call)).unwrap_or_else(|thrown| {
+        let reason = thrown.map(|e| string_prop(&e, sel!(reason))).unwrap_or_default();
+        Err(Error::Service { op, message: format!("the simulator service threw an exception: {reason}") })
+    })
+}
+
+#[cfg(simee_no_apple_sdk)]
+pub(crate) fn catching<T>(_: &'static str, call: impl FnOnce() -> Result<T>) -> Result<T> {
+    call()
+}
+
 /// An error's `NSUnderlyingErrorKey` entry, when it is an error.
-fn underlying_error(error: &NSError) -> Option<Obj> {
+fn underlying_error(error: &AnyObject) -> Option<Obj> {
     let info = optional_prop(error, sel!(userInfo))?;
     if !responds(&info, sel!(objectForKey:)) {
         return None;
@@ -410,11 +464,25 @@ mod tests {
     use super::*;
 
     /// The signature clang writes for a block returning void: `v`, the frame size, the block
-    /// itself at 0, then each (pointer-sized) argument at its offset.
+    /// itself at 0, then each argument at its offset. The arguments follow the block packed, so
+    /// the frame ends where the last one does: an `int` takes 4 bytes, an object 8.
     fn void_block_signature<E: ManualBlockEncoding<Return = ()>>() -> String {
-        let args = <E::Arguments as EncodeArguments>::ENCODINGS;
-        let each: String = args.iter().enumerate().map(|(i, arg)| format!("{arg}{}", 8 * (i + 1))).collect();
-        format!("v{}@?0{each}", 8 * (args.len() + 1))
+        let mut offset = 8;
+        let mut each = String::new();
+        for arg in <E::Arguments as EncodeArguments>::ENCODINGS {
+            each += &format!("{arg}{offset}");
+            offset += argument_size(arg);
+        }
+        format!("v{offset}@?0{each}")
+    }
+
+    /// The bytes an argument takes after the block, by its encoding.
+    fn argument_size(arg: &Encoding) -> usize {
+        match arg {
+            Encoding::Int => 4,
+            Encoding::Object => 8,
+            other => panic!("the block tests have no size for `{other}`"),
+        }
     }
 
     #[test]
@@ -423,6 +491,8 @@ mod tests {
         assert_eq!(ErrorBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ErrorBlock>().as_str()));
         assert_eq!(ObjErrorBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ObjErrorBlock>().as_str()));
         assert_eq!(void_block_signature::<ObjErrorBlock>(), "v24@?0@8@16");
+        assert_eq!(void_block_signature::<IntBlock>(), "v12@?0i8");
+        assert_eq!(IntBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<IntBlock>().as_str()));
         assert_eq!(VoidBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<VoidBlock>().as_str()));
         assert_eq!(ObjObjBlock::ENCODING_CSTR.to_str(), Ok(void_block_signature::<ObjObjBlock>().as_str()));
     }

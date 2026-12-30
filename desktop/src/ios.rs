@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use std::time::Instant;
 
+use crate::scan::{ScanCause, ScanError};
 use rune::NativeSurface;
 use rune::native_surface::macos::PixelBuffer;
 use sim_core::device::{DeviceInfo, DeviceState};
@@ -133,7 +134,7 @@ impl Live {
         for (target, [a, b], phase) in routed {
             let Some(screen_id) = pair_digitizer(target) else { continue };
             if let Err(e) = hid.touch_pair(screen_id, a, b, phase) {
-                eprintln!("touch pair: {e}");
+                dlog!("touch pair: {e}");
             }
         }
         self.kick();
@@ -147,30 +148,28 @@ impl Live {
                 Target::Screen(id) => hid.screen_touch(id, at, phase, None),
             };
             if let Err(e) = sent {
-                eprintln!("touch: {e}");
+                dlog!("touch: {e}");
             }
         }
         self.kick();
     }
 
     /// Presses or releases a hardware button. Callers schedule the release so the UI never sleeps.
-    pub fn button(&self, button: Button, direction: Direction) {
-        let Some(hid) = &self.hid else { return };
+    pub fn button(&self, button: Button, direction: Direction) -> Result<(), String> {
+        let Some(hid) = &self.hid else { return Ok(()) };
         crate::record::note_button(&self.udid, &format!("{button:?}").to_lowercase(), direction);
-        if let Err(e) = hid.button(button, direction) {
-            self.shared.fail(button.as_str(), e);
-        }
+        let sent = hid.button(button, direction).map_err(|e| e.to_string());
         self.kick();
+        sent
     }
 
     /// Turns an Apple Watch's Digital Crown by rotary ticks (negative turns back).
-    pub fn crown(&self, ticks: i32) {
-        let Some(hid) = &self.hid else { return };
+    pub fn crown(&self, ticks: i32) -> Result<(), String> {
+        let Some(hid) = &self.hid else { return Ok(()) };
         crate::record::note_rotary(&self.udid, ticks);
-        if let Err(e) = hid.crown(f64::from(ticks) * CROWN_UNITS_PER_TICK) {
-            eprintln!("crown: {e}");
-        }
+        let sent = hid.crown(f64::from(ticks) * CROWN_UNITS_PER_TICK).map_err(|e| e.to_string());
         self.kick();
+        sent
     }
 
     /// Rotates the device 90° clockwise from the orientation it's in, whoever set it (#800), and
@@ -181,7 +180,7 @@ impl Live {
     /// blocking this one, the latest press only (a held ⌘→ sends two sweeps, not twenty). Any
     /// other device takes the orientation event directly: one message, milliseconds, what the
     /// API's `rotate` sends it too.
-    pub fn rotate(&mut self) {
+    pub fn rotate(&mut self) -> Result<(), String> {
         let now = Instant::now();
         let info = self.device.info();
         let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
@@ -194,23 +193,25 @@ impl Live {
                 self.shared.wake();
             }
             let (udid, shared) = (self.udid.clone(), self.shared.clone());
-            if !crate::device::push_press(&mut self.rotator, || api_rotator(udid, shared), press, next) {
+            let pushed = crate::device::push_press(&mut self.rotator, || api_rotator(udid, shared), press, next);
+            self.kick();
+            if !pushed {
                 self.shared.abandon_turn(press);
-                self.shared.fail("rotate", "no rotate thread");
+                return Err("no rotate thread".into());
             }
-        } else {
+            return Ok(());
+        }
+        let result = {
             let next = self.shared.rotate_from(|| self.device.orientation().ok().flatten(), now).clockwise();
             let turn = crate::device::turn_at(&info.device_type_id, info.form_factor, raw, next, shown);
-            match self.device.set_orientation(next) {
-                Ok(()) => {
-                    if self.shared.turned_to(next, turn, carplay, now, crate::device::TURN_SETTLE) {
-                        self.shared.wake();
-                    }
+            self.device.set_orientation(next).map(|()| {
+                if self.shared.turned_to(next, turn, carplay, now, crate::device::TURN_SETTLE) {
+                    self.shared.wake();
                 }
-                Err(e) => self.shared.fail("rotate", e),
-            }
-        }
+            })
+        };
         self.kick();
+        result.map_err(|e| e.to_string())
     }
 
     /// The device's data directory on the host.
@@ -245,19 +246,18 @@ impl Live {
                 Ok::<(), sim_coresim::Error>(())
             })();
             if let Err(e) = r {
-                eprintln!("key: {e}");
+                dlog!("key: {e}");
             }
         }
         self.kick();
     }
 
-    pub fn toggle_appearance(&mut self) {
+    pub fn toggle_appearance(&mut self) -> Result<(), String> {
         self.dark = !self.dark;
         let mode = if self.dark { Appearance::Dark } else { Appearance::Light };
-        if let Err(e) = self.device.set_appearance(mode) {
-            self.shared.fail("appearance", e);
-        }
+        let set = self.device.set_appearance(mode).map_err(|e| e.to_string());
         self.kick();
+        set
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
@@ -323,7 +323,7 @@ fn spawn_capture(
             let opened = open().and_then(|c| c.device(&udid)).and_then(|d| d.builtin_displays().map(|(m, i)| (d, m, i)));
             let (device, main, inner) = match opened {
                 Ok(d) => d,
-                Err(e) => return eprintln!("capture: {e}"),
+                Err(e) => return dlog!("capture: {e}"),
             };
             // Only an iPhone or iPad turns; a watch, TV or headset keeps its panel's orientation.
             let turns = device.info().form_factor.is_none_or(sim_core::rotation::turns);
@@ -461,7 +461,7 @@ fn spawn_capture(
                                 }
                                 Err(e) => {
                                     turn = None;
-                                    eprintln!("capture: {e}");
+                                    dlog!("capture: {e}");
                                 }
                             }
                         }
@@ -485,7 +485,7 @@ fn spawn_capture(
                     let before = change;
                     let fresh = change.look(moved, verifying, contents);
                     if matches!((before, change), (Change::Unverified(_), Change::Contents(_))) {
-                        eprintln!("capture: the CarPlay surface's seed doesn't follow its frames; comparing its contents");
+                        dlog!("capture: the CarPlay surface's seed doesn't follow its frames; comparing its contents");
                     }
                     // While the window asks (a foldable's posture change in 3D), each frame's verdict
                     // goes before it does, and once at the ask: blank or lit (sim_body::screen_hold).
@@ -498,7 +498,7 @@ fn spawn_capture(
                         changed = fresh;
                         frame_id += 1;
                         if let Err(e) = native.push(buffer.clone(), frame_id) {
-                            eprintln!("present: {e}");
+                            dlog!("present: {e}");
                         }
                         shared.frames.fetch_add(1, Ordering::Relaxed);
                         if let Ok(mut m) = shared.monitor.lock() {
@@ -509,7 +509,7 @@ fn spawn_capture(
                 let trusted = pacer.trusts_announcements();
                 let wait = pacer.polled(changed, announced, Instant::now());
                 if trusted && !pacer.trusts_announcements() {
-                    eprintln!("capture: frames changed without their callback; polling");
+                    dlog!("capture: frames changed without their callback; polling");
                 }
                 std::thread::park_timeout(wait);
             }
@@ -551,7 +551,7 @@ fn pacer_for(watch: &sim_coresim::Result<FrameWatch>, now: Instant) -> Pacer {
     match watch {
         Ok(_) => pacer.announcing(),
         Err(e) => {
-            eprintln!("capture: no frame callback ({e}); polling");
+            dlog!("capture: no frame callback ({e}); polling");
             pacer
         }
     }
@@ -723,14 +723,39 @@ fn open() -> sim_coresim::Result<Context> {
     Context::open(scope.ios_set.as_deref())
 }
 
-/// [`open`] with its error as the window's status text.
-pub fn open_context() -> Result<Context, String> {
-    open().map_err(|e| e.to_string())
+/// [`open`] with its error as the window's status text; for a set nothing has made yet it is
+/// [`ScanCause::NoSet`].
+pub fn open_context() -> Result<Context, ScanError> {
+    let set = crate::scope::Scope::from_env().map_err(ScanError::other)?.ios_set;
+    match ScanError::unmade_set(set.as_deref()) {
+        Some(e) => Err(e),
+        None => open().map_err(scan_error),
+    }
+}
+
+/// Whether the service answers and lists its devices, for [`crate::service_link::Link`]: the calls that
+/// can block until their deadline, on a thread that holds nothing up.
+pub fn probe_service() -> Result<(), ScanError> {
+    open_context()?.devices().map(drop).map_err(scan_error)
+}
+
+/// A service error with its cause: the variant says it, never the text.
+fn scan_error(e: sim_coresim::Error) -> ScanError {
+    // Out of time, or an earlier call still is: the service may yet answer (#5898).
+    if matches!(e, sim_coresim::Error::TimedOut { .. } | sim_coresim::Error::Stuck { .. }) {
+        return crate::service_link::waiting();
+    }
+    let cause = match &e {
+        sim_coresim::Error::Setup(_) => ScanCause::Xcode,
+        sim_coresim::Error::Unavailable(_) => ScanCause::Service,
+        _ => ScanCause::Other,
+    };
+    ScanError::new(cause, e.to_string())
 }
 
 /// Lists devices for the picker. Errors become an empty list plus a message.
-pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {
-    let mut devices: Vec<DeviceInfo> = ctx.devices().map_err(|e| e.to_string())?.iter().map(Device::info).filter(|d| d.available).collect();
+pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, ScanError> {
+    let mut devices: Vec<DeviceInfo> = ctx.devices().map_err(scan_error)?.iter().map(Device::info).filter(|d| d.available).collect();
     devices.sort_by_key(|d| (d.state != DeviceState::Booted, d.runtime_id.clone(), d.name.clone()));
     Ok(devices)
 }
@@ -738,6 +763,8 @@ pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {
 /// Boots a device and waits until its home screen draws (booting blocks for seconds): the window
 /// runs it as the device's job ([`crate::jobs`]).
 pub fn boot(udid: &str) -> Result<(), String> {
+    // Not while a canceled call is shutting it down.
+    sim_api::refuse_undone(sim_core::platform::Platform::Ios, udid)?;
     let result = open().and_then(|c| c.device(udid)).and_then(|d| {
         if d.state() != DeviceState::Booted {
             d.boot()?;

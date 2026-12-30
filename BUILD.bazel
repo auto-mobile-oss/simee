@@ -1,0 +1,221 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+exports_files([
+    "Cargo.toml",
+    "Cargo.lock",
+])
+
+# Files the on-device builds' tests read outside their own packages (ondevice/MAP.md).
+filegroup(
+    name = "ondevice_test_data",
+    srcs = glob([
+        "ondevice/benchmark/**",
+        "ondevice/schemas/**",
+        "ondevice/test/**",
+    ]),
+    visibility = ["//ondevice:__subpackages__"],
+)
+
+# The icons' R8 rules are made from its `iconName` list.
+exports_files(
+    ["ondevice/schemas/prototype-spec-contract.json"],
+    visibility = ["//ondevice/android/prototype-app-shell:__subpackages__"],
+)
+
+# The JSON schemas the Android protocol module carries as Java resources and the iOS prototype agent as text.
+filegroup(
+    name = "ondevice_schemas",
+    srcs = [
+        "ondevice/schemas/prototype-asset-contract.json",
+        "ondevice/schemas/prototype-platform-permissions.json",
+        "ondevice/schemas/prototype-spec-contract.json",
+    ],
+    visibility = [
+        "//ondevice/android/protocol:__pkg__",
+        "//ondevice/ios/prototype-agent:__pkg__",
+    ],
+)
+
+# Files above crates/ that crates/sim-android's tests read.
+filegroup(
+    name = "simee_android_repo_files",
+    srcs = [
+        "scripts/sign-run.sh",
+    ],
+    visibility = ["//crates/sim-android:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-api-camera's tests read.
+filegroup(
+    name = "simee_api_camera_repo_files",
+    srcs = [
+        "shims/ios-camera/build.sh",
+    ],
+    visibility = ["//crates/sim-api-camera:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-api's tests read.
+filegroup(
+    name = "simee_api_repo_files",
+    srcs = [
+        "//ondevice/ios/prototype-agent:Viewer/Info.plist",
+        "//ondevice/ios/prototype-agent:Viewer/Viewer.entitlements",
+        "docs/api.md",
+        "docs/benchmarks.md",
+        "docs/camera.md",
+        "docs/cli.md",
+        "docs/streaming.md",
+    ] + glob(["demos/**"]),
+    visibility = ["//crates/sim-api:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-body's tests read.
+filegroup(
+    name = "simee_body_repo_files",
+    srcs = glob(["assets/brand/**"]),
+    visibility = ["//crates/sim-body:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-camera's tests read.
+filegroup(
+    name = "simee_camera_repo_files",
+    srcs = [
+        "assets/macos/Info.plist.in",
+        "scripts/desktop-app.sh",
+    ],
+    visibility = ["//crates/sim-camera:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-core's tests read.
+filegroup(
+    name = "simee_core_repo_files",
+    srcs = [
+        "demos/net/shaping.yaml",
+        "demos/scene/spin.yaml",
+        "docs/api.md",
+        "docs/cli.md",
+        "docs/development.md",
+        "ondevice/test/fixtures/ios-contract/runner-responses.json",
+        "scripts/hypervisor.entitlements",
+    ] + glob(["ondevice/test/fixtures/*"]) + glob(["ondevice/test/fixtures/shareSheet/*"]),
+    visibility = ["//crates/sim-core:__pkg__"],
+)
+
+# Files above crates/ that apps/emu's tests read.
+filegroup(
+    name = "simee_emu_repo_files",
+    srcs = [
+        "docs/android.md",
+    ],
+    visibility = ["//apps/emu:__pkg__"],
+)
+
+# Files above crates/ that crates/emu-x86dec's tests read.
+filegroup(
+    name = "simee_emu_x86dec_integration_files",
+    srcs = [
+        "docs/research/x86-coverage/executed.tsv",
+    ],
+    visibility = ["//crates/emu-x86dec:__pkg__"],
+)
+
+# Files above crates/ that crates/emu-x86gen's tests read.
+filegroup(
+    name = "simee_emu_x86gen_repo_files",
+    srcs = [
+        "docs/research/x86-coverage/executed.tsv",
+    ],
+    visibility = ["//crates/emu-x86gen:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-host's tests read.
+filegroup(
+    name = "simee_host_repo_files",
+    srcs = [
+        "docs/benchmarks.md",
+    ],
+    visibility = ["//crates/sim-host:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-mcp's tests read.
+filegroup(
+    name = "simee_mcp_repo_files",
+    srcs = [
+        "clients/go/enums.go",
+        "clients/go/methods.go",
+        "clients/go/results.go",
+        "clients/go/schema/schemas.json",
+        "clients/go/table.go",
+        "clients/methods.json",
+        "clients/python/src/simee/_methods.py",
+        "clients/python/src/simee/results.py",
+        "clients/python/src/simee/schemas.json",
+        "docs/mcp.md",
+    ] + glob(["docs/api/methods/**"], exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]) + glob(["ondevice/test/fixtures/prototype-concepts/**"]),
+    visibility = ["//crates/sim-mcp:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-prototype's tests read.
+filegroup(
+    name = "simee_prototype_integration_files",
+    srcs = [
+        "ondevice/schemas/prototype-asset-contract.json",
+        "ondevice/test/fixtures/prototype-media-transport/cases.json",
+    ] + glob(["ondevice/test/fixtures/prototype-bundle/**"]) + glob(["ondevice/test/fixtures/prototype-spec/action-traces/**"]),
+    visibility = ["//crates/sim-prototype:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-prototype's tests read.
+filegroup(
+    name = "simee_prototype_repo_files",
+    srcs = [
+        "ondevice/test/fixtures/prototype-spec/derive/collections.json",
+    ] + glob(["assets/**"]),
+    visibility = ["//crates/sim-prototype:__pkg__"],
+)
+
+# Files above crates/ that apps/simee's tests read.
+filegroup(
+    name = "simee_repo_files",
+    srcs = [
+        "demos/scene/spin.yaml",
+    ],
+    visibility = ["//apps/simee:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-rtc's tests read.
+filegroup(
+    name = "simee_rtc_integration_files",
+    srcs = [
+        "tests/mediamtx/mediamtx.yml",
+    ],
+    visibility = ["//crates/sim-rtc:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-whep-tests's tests read.
+filegroup(
+    name = "simee_whep_tests_repo_files",
+    srcs = [
+        "tests/mediamtx/mediamtx.yml",
+    ],
+    visibility = ["//crates/sim-whep-tests:__pkg__"],
+)
+
+# Files above crates/ that xtask's tests read.
+filegroup(
+    name = "xtask_repo_files",
+    srcs = [
+        "//ondevice/android/protocol:src/main/kotlin/dev/jasonpearson/automobile/protocol/PrototypeCapabilityLists.generated.kt",
+        "//ondevice/android/protocol:src/main/kotlin/dev/jasonpearson/automobile/protocol/PrototypeSpecModels.generated.kt",
+        "//ondevice/android/prototype-app-shell/map:src/main/assets/capabilities.json",
+        "//ondevice/android/prototype-app-shell:src/base/assets/capabilities.json",
+        "//ondevice/ios/prototype-agent:Sources/AutoMobilePrototypeAgentCore/PrototypeCapabilityLists.generated.swift",
+        "//ondevice/ios/prototype-agent:Sources/AutoMobilePrototypeAgentCore/PrototypeSpecModels.generated.swift",
+        "Cargo.toml",
+        "clients/go/methods.go",
+        "clients/go/results.go",
+        "clients/methods.json",
+        "clients/python/src/simee/_methods.py",
+        "clients/python/src/simee/results.py",
+    ] + glob(["clients/python/tests/**"]) + glob(["docs/**"], exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]) + glob(["scripts/**"]),
+    visibility = ["//xtask:__pkg__"],
+)

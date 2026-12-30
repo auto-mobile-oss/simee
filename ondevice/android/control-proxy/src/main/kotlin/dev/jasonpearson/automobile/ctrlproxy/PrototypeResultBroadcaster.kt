@@ -14,6 +14,7 @@ import dev.jasonpearson.automobile.protocol.SavedPrototypeEntry
 import dev.jasonpearson.automobile.protocol.SavedPrototypeErrorCode
 import dev.jasonpearson.automobile.protocol.SavedPrototypeInfo
 import dev.jasonpearson.automobile.protocol.SavedPrototypePinInfo
+import kotlinx.serialization.json.JsonObject
 
 /** The socket the prototype results leave through; the service resolves its lateinit server. */
 internal interface PrototypeResultTransport {
@@ -65,6 +66,12 @@ internal class PrototypeResultBroadcaster(
 
   override suspend fun sendMediaRefusal(requestId: String?, code: String, error: String) =
     emit(requestId) { prototypeMediaRefusalFrame(requestId, code, error) }
+
+  override suspend fun sendMediaItems(requestId: String?, items: List<JsonObject>) =
+    emit(requestId) { prototypeMediaFrame(requestId, items = items) }
+
+  override suspend fun sendMediaChunk(requestId: String?, dataBase64: String, size: Long) =
+    emit(requestId) { prototypeMediaFrame(requestId, data = dataBase64, size = size) }
 
   override suspend fun sendPatched(
     requestId: String?,

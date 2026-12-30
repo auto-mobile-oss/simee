@@ -1,7 +1,7 @@
 import Foundation
 
-/// Transport callbacks are marshalled to the main actor by the transport adapter. No device or
-/// host transport is installed in this slice; tests drive the listener explicitly.
+/// Opens a channel's connection: `PrototypeDeviceChannelTransport` from the app itself,
+/// `PrototypeHostChannelTransport` through the host. Callbacks arrive on the main actor.
 @MainActor
 protocol PrototypeChannelTransport {
     func open(_ request: PrototypeChannelOpenRequest, listener: PrototypeChannelListener) throws
@@ -46,6 +46,8 @@ struct PrototypeChannelError: Error, Equatable {
 struct PrototypeRealtimeConfig {
     let host: any PrototypeChannelTransport
     let device: any PrototypeChannelTransport
+    /// Channels, realtime calls and reads; then `via: "device"` channels.
+    static let capabilities = ["prototype_platform_realtime_v1", "prototype_platform_realtime_device_v1"]
     var random: () -> Double = { Double.random(in: 0 ..< 1) }
     var newID: () -> String = { UUID().uuidString }
 }
@@ -58,6 +60,8 @@ struct PrototypeChannelEffect {
     var state: JSONValue?
     var eventName: String?
     var event: JSONValue = .null
+    /// Made by `simulate_prototype_platform`: the event says so.
+    var simulated = false
     var actions: [JSONValue] = []
 }
 
@@ -65,12 +69,13 @@ struct PrototypeChannelEffect {
 struct PrototypeChannelSink {
     typealias Exclusive = (@MainActor () throws -> Void) async throws -> Void
     let exclusively: Exclusive
-    let isCurrent: (String) -> Bool
+    /// Whether the effect's declaration is still the shown one's.
+    let isCurrent: (PrototypeChannelEffect) -> Bool
     let apply: (PrototypeChannelEffect) throws -> Void
 
     func commit(_ effect: PrototypeChannelEffect) async throws {
         try await exclusively {
-            guard isCurrent(effect.channel) else { return }
+            guard isCurrent(effect) else { return }
             try apply(effect)
         }
     }

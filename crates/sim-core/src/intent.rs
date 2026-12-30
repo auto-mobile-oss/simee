@@ -132,6 +132,8 @@ pub struct Intent {
     pub user: Option<User>,
     /// `am start -W`: wait for the launch and report it.
     pub wait: bool,
+    /// Send nothing: say who would take it ([`crate::intent_query`], #4966).
+    pub dry_run: bool,
 }
 
 /// `Intent` flag names and their values (`android.content.Intent`), with or without the `FLAG_`
@@ -399,10 +401,19 @@ impl Intent {
             Some(Value::Bool(b)) => *b,
             Some(other) => return Err(format!("`wait` must be true or false, not {other}")),
         };
+        let dry_run = match p.get("dry_run") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(other) => return Err(format!("`dry_run` must be true or false, not {other}")),
+        };
         if wait && kind != Kind::Start {
             return Err("`wait` (am start -W) goes with kind `start`".into());
         }
-        Ok(Intent { kind, action, data, mime, categories, component, package, extras, flags, user, wait })
+        let intent = Intent { kind, action, data, mime, categories, component, package, extras, flags, user, wait, dry_run };
+        if dry_run {
+            crate::intent_query::queries(&intent)?;
+        }
+        Ok(intent)
     }
 
     /// The command's words, each with whether it is `am`'s own (a command or option name, never

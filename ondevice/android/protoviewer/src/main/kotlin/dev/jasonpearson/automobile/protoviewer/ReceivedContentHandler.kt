@@ -40,11 +40,9 @@ internal class ReceivedContentHandler(
       ?.value
       ?.filter { it.isReceived && affected(it) }
       ?.forEach { ViewerLaunch.close(context, it.libraryId) }
-    return withContext(services.io) {
-      services.blocklist.change()
-      // Hidden content must not keep holding library quota: delete it, keep only the hash/host.
-      services.repository.purgeBlocked()
-      services.repository.list()
-    }
+    withContext(services.io) { services.blocklist.change() }
+    // Hidden content must not keep holding library quota: delete it, keep only the hash/host.
+    services.purgeBlocked()
+    return withContext(services.io) { services.repository.list() }
   }
 }

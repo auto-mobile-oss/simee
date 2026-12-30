@@ -30,7 +30,7 @@ pub(crate) const METHODS: &[&str] = &["mem_artifacts", "mem_artifact", "mem_arti
 /// to the default with a warning on stderr: a saved report must never turn into a failed call.
 pub(crate) fn budget() -> u64 {
     ma::budget(std::env::var("SIMEE_MEM_ARTIFACTS_GB").ok().as_deref()).unwrap_or_else(|e| {
-        eprintln!("simee: {e}; using the default budget");
+        sim_core::serve_log::warn("sim_api", &format!("simee: {e}; using the default budget"));
         ma::DEFAULT_BUDGET_BYTES
     })
 }

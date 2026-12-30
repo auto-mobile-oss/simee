@@ -98,8 +98,8 @@ mod mac {
         match device {
             Device::Ios { udid } => {
                 let context = sim_coresim::Context::new().map_err(|e| e.to_string())?;
-                let display = context.device(&udid).and_then(|d| d.display()).map_err(|e| e.to_string())?;
-                let source = IosSource::new(display).map_err(|e| e.to_string())?;
+                let device = context.device(&udid).map_err(|e| e.to_string())?;
+                let source = IosSource::new(device).map_err(|e| e.to_string())?;
                 let _motion = (!still).then(|| Motion::ios(&udid, Duration::from_millis(700)));
                 bench(&label, source, config, pacing, seconds, out)
             }

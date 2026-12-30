@@ -15,7 +15,7 @@ use emu_hvf::GuestRam;
 
 use super::net::{Backend, RxReady};
 use super::queue::{Chain, Queue};
-use super::{Activation, Doorbell, ID_WIFI, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Doorbell, ID_WIFI, Interrupt, VirtioDevice, queue_bit};
 use crate::net::wifi::{Wifi as Ap, ap::BEACON_TU};
 
 const TXQ: usize = 0;
@@ -35,20 +35,23 @@ type Parts = (Box<dyn Backend>, Ap);
 
 pub struct Wifi {
     parts: Option<Parts>,
-    worker: Option<(Arc<Doorbell>, JoinHandle<Parts>)>,
+    /// Both queues' and the backend's.
+    bell: Arc<Doorbell>,
+    worker: Option<JoinHandle<Parts>>,
 }
 
 impl Wifi {
     pub fn new(backend: Box<dyn Backend>) -> Wifi {
-        Wifi { parts: Some((backend, Ap::default())), worker: None }
+        Wifi { parts: Some((backend, Ap::default())), bell: Arc::default(), worker: None }
     }
 
     fn stop_worker(&mut self) {
-        if let Some((bell, handle)) = self.worker.take() {
-            bell.stop();
+        if let Some(handle) = self.worker.take() {
+            self.bell.stop();
             if let Ok(p) = handle.join() {
                 self.parts = Some(p);
             }
+            self.bell.restart();
         }
     }
 }
@@ -78,8 +81,7 @@ impl VirtioDevice for Wifi {
         self.stop_worker();
         let (mut backend, mut ap) = self.parts.take().ok_or("wifi backend lost")?;
         ap.reset();
-        let bell = Arc::new(Doorbell::default());
-        backend.attach(RxReady::new(bell.clone()));
+        backend.attach(RxReady::new(self.bell.clone()));
         let event_idx = act.features & super::mmio::F_RING_EVENT_IDX != 0;
         let mut w = Worker {
             mem: act.mem,
@@ -93,12 +95,12 @@ impl VirtioDevice for Wifi {
             tx_buf: Vec::new(),
             to_guest: Vec::new(),
             to_lan: Vec::new(),
-            irq_due: false,
+            irq_due: 0,
             dropped: 0,
             start: Instant::now(),
             next_beacon: None,
         };
-        let b = bell.clone();
+        let b = self.bell.clone();
         let handle = std::thread::Builder::new()
             .name("virtio-wifi".into())
             .spawn(move || {
@@ -120,13 +122,16 @@ impl VirtioDevice for Wifi {
                 (w.backend, w.ap)
             })
             .map_err(|e| e.to_string())?;
-        self.worker = Some((bell, handle));
+        self.worker = Some(handle);
         Ok(())
     }
     fn notify(&mut self, _queue: u16) {
-        if let Some((bell, _)) = &self.worker {
-            bell.ring();
+        if self.worker.is_some() {
+            self.bell.ring();
         }
+    }
+    fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
+        Some(self.bell.clone())
     }
     fn reset(&mut self) {
         self.stop_worker();
@@ -150,7 +155,7 @@ struct Worker {
     tx_buf: Vec<u8>,
     to_guest: Vec<Vec<u8>>,
     to_lan: Vec<Vec<u8>>,
-    irq_due: bool,
+    irq_due: u64,
     /// Messages dropped for being larger than the guest's rx buffer.
     dropped: u64,
     /// The AP's clock (its TSF) counts from here.
@@ -210,9 +215,7 @@ impl Worker {
                 break;
             }
         }
-        if std::mem::take(&mut self.irq_due) {
-            self.irq.raise(INT_USED_RING);
-        }
+        self.irq.raise_queues(std::mem::take(&mut self.irq_due));
     }
 
     fn drain_tx(&mut self) {
@@ -245,7 +248,7 @@ impl Worker {
             used = true;
         }
         if used && self.txq.should_notify(&self.mem) {
-            self.irq_due = true;
+            self.irq_due |= queue_bit(TXQ);
         }
     }
 
@@ -285,7 +288,7 @@ impl Worker {
             used = true;
         }
         if used && self.rxq.should_notify(&self.mem) {
-            self.irq_due = true;
+            self.irq_due |= queue_bit(RXQ);
         }
     }
 }
@@ -299,6 +302,7 @@ mod tests {
     use crate::irq::TestLine;
     use crate::net::wifi::ap::tests::{assoc, auth, data_from_sta, probe};
     use crate::net::wifi::{ap, hwsim};
+    use crate::ram_reports::Reports;
     use crate::virtio::mmio::{F_RING_EVENT_IDX, F_VERSION_1, MmioTransport};
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
@@ -492,14 +496,16 @@ mod tests {
             tx_buf: Vec::new(),
             to_guest: Vec::new(),
             to_lan: Vec::new(),
-            irq_due: false,
+            irq_due: 0,
             dropped: 0,
             start: Instant::now(),
             next_beacon: None,
         };
         w.pending.push_back(vec![7; 64]);
         w.pending.push_back(vec![8; 10]);
+        let reports = Reports::watch(&mem, &[rx.used_idx_at()]);
         w.fill_rx();
+        reports.completed(1, &[RAM_BASE + 0x10_000]);
         assert_eq!((w.dropped, w.pending.len()), (1, 0), "the big one dropped, the small one delivered");
         assert_eq!(rx.used_idx(&mem), 1);
         assert_eq!(rx.used(&mem, 0).1, 10, "only the one that fit completed the buffer");

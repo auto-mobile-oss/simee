@@ -79,8 +79,8 @@ fn check(units: &[AccessUnit], encoder: &VtEncoder) {
 fn an_ios_device_encodes_and_decodes() {
     let Some(udid) = env("SIMEE_E2E_UDID") else { return eprintln!("SKIP: set SIMEE_E2E_UDID to a booted device") };
     let context = sim_coresim::Context::new().expect("context");
-    let display = context.device(&udid).and_then(|d| d.display()).expect("display");
-    let mut source = IosSource::new(display).expect("source");
+    let device = context.device(&udid).expect("display");
+    let mut source = IosSource::new(device).expect("source");
     let (units, encoder) = encode(&mut source);
     check(&units, &encoder);
 }

@@ -7,7 +7,6 @@
 //! (`apps/emu/build.rs`) can name a stable path. Installing a revision keeps the others: the one
 //! `current` named before is the rollback copy ([`PREVIOUS`]) and [`crate::Sdk::prune`] removes
 //! superseded revisions past retention.
-use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -19,12 +18,18 @@ use crate::{Error, Host, Revision};
 /// The repository package that carries the renderer.
 pub const PACKAGE: &str = "emulator";
 /// The renderer library; a `lib64` without it isn't a renderer. The macOS package carries a
-/// `.dylib`, the Linux one a `.so`.
-pub const BACKEND: &str = if cfg!(target_os = "macos") { "libgfxstream_backend.dylib" } else { "libgfxstream_backend.so" };
+/// `.dylib`, the Linux one a `.so`, the Windows one (and the fork's) a `.dll`.
+pub const BACKEND: &str = if cfg!(target_os = "macos") {
+    "libgfxstream_backend.dylib"
+} else if cfg!(windows) {
+    "libgfxstream_backend.dll"
+} else {
+    "libgfxstream_backend.so"
+};
 
 /// The host whose `emulator` package carries a renderer this one can load: Apple silicon's on
 /// macOS, the host's own elsewhere. Google publishes the package for macOS (arm64, x64), Linux x64
-/// and Windows x64 (37.x), so on arm64 Linux this resolves to nothing and provisioning says so.
+/// and Windows x64 (37.x), so on arm64 Linux and Windows this resolves to nothing and provisioning says so.
 pub fn host() -> Host {
     if cfg!(target_os = "macos") { Host::MACOS_ARM64 } else { Host::current() }
 }
@@ -70,15 +75,11 @@ pub fn sdk_arch_mismatch(sdk_root: &Path) -> Option<String> {
     (have != host).then(|| format!("the SDK's emulator/lib64 is built for {have}, this host runs {host}"))
 }
 
-/// `/usr/bin/unzip` arguments that unpack just the renderer from `archive` into `dest`.
-pub fn unzip_args(archive: &Path, dest: &Path) -> Vec<OsString> {
-    let mut args: Vec<OsString> = vec!["-q".into(), archive.into()];
-    args.extend(INCLUDE.iter().map(OsString::from));
-    args.push("-x".into());
-    args.extend(EXCLUDE.iter().map(OsString::from));
-    args.push("-d".into());
-    args.push(dest.into());
-    args
+/// Whether the archive member `name` is part of the renderer: it matches one of [`INCLUDE`] and
+/// none of [`EXCLUDE`] (`unzip`-style wildcards, a `*` crossing directories).
+pub fn wanted(name: &str) -> bool {
+    use crate::archive::wildcard;
+    INCLUDE.iter().any(|p| wildcard(p, name)) && !EXCLUDE.iter().any(|p| wildcard(p, name))
 }
 
 /// The contents of [`MARKER`].
@@ -325,10 +326,8 @@ pub fn choose_pinned(
         let have: Vec<&str> = forks.iter().map(|f| f.marker.release.as_str()).collect();
         let pin = pinned.unwrap_or("none");
         if found {
-            skipped.push(format!(
-                "the pinned gfxstream release {pin} is not installed (installed: {}); emu -provision-renderer",
-                have.join(", ")
-            ));
+            let is = if prefer == Preference::Fork { "is preferred but not installed" } else { "is not installed" };
+            skipped.push(format!("the pinned gfxstream release {pin} {is} (installed: {}); emu -provision-renderer", have.join(", ")));
         } else {
             skipped.push(format!(
                 "the pinned gfxstream release {pin} is not installed; using the newest installed, {}",
@@ -378,6 +377,28 @@ pub fn check_override(dir: &Path) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+/// A source asked for by name (`named`, [`crate::fork::named`]) must be the one `choice` loads: like a
+/// bad override, one that can't is an error, never a quiet other renderer. An override wins over the
+/// name, and no choice at all is for the caller to refuse.
+pub fn check_named_source(named: Option<crate::fork::Preference>, choice: Option<&Choice>) -> Result<(), String> {
+    use crate::fork::{Preference, SOURCE_ENV};
+    let (Some(want), Some(c)) = (named, choice) else { return Ok(()) };
+    let loads = match c.source {
+        Source::Override => return Ok(()),
+        Source::Fork => Preference::Fork,
+        Source::SdkPackage | Source::Simee => Preference::Prebuilt,
+    };
+    if loads == want {
+        return Ok(());
+    }
+    let why = if c.skipped.is_empty() { "it is not installed".to_owned() } else { c.skipped.join("; ") };
+    Err(format!(
+        "{SOURCE_ENV}={want} names a renderer that can't be used: {why}. emu -provision-renderer installs what this host has; without \
+         {SOURCE_ENV} the one in {} runs",
+        c.lib64.display()
+    ))
 }
 
 static FLAG_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

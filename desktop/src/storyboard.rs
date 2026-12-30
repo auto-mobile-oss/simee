@@ -426,7 +426,7 @@ fn open_field(s: &mut Window) {
 /// The pane's body in the main window.
 pub fn body(s: &Window, t: Theme) -> El {
     if let Some(why) = crate::sidebar::why_empty(s, PaneId::Storyboard) {
-        return crate::sidebar::no_device(PaneId::Storyboard, &why, t);
+        return crate::sidebar::no_device_for(s, PaneId::Storyboard, &why, t);
     }
     let sb = &s.storyboard;
     let mut c = col().key("panel-storyboard").w_full().gap(8.0).child(crate::sidebar::header(PaneId::Storyboard, Vec::new(), t)).child(

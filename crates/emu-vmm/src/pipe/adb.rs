@@ -9,10 +9,10 @@ use std::collections::VecDeque;
 use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::Thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
@@ -22,7 +22,18 @@ use crate::notify::Waker;
 use super::{HostMsg, PipeCtx, PipeHandler, PipeService, WorkerEvent};
 
 pub const ADBD_VSOCK_PORT: u32 = 5555;
+/// How long a client waits between two vsock offers while a guest boots ([`FAST_FOR`] from its first
+/// refusal): adb has the device this long after adbd listens, at most (#3933).
+const RETRY_FAST: Duration = Duration::from_millis(25);
+const FAST_FOR: Duration = Duration::from_secs(30);
+/// The wait after that: a guest that has no adbd on vsock isn't asked 40 times a second for ever.
 const RETRY: Duration = Duration::from_millis(500);
+/// How long an offer waits for the guest's answer before the client is offered again, doubled each time up to [`ANSWER_MAX`]. A
+/// guest answers in under a millisecond, but one whose vsock driver is just starting can take a request and never answer it:
+/// API 34's (Linux 6.1) lost the first one in most boots, and the device stayed `offline`.
+const ANSWER: Duration = Duration::from_millis(250);
+/// Offers to a guest that has no vsock driver pile up unread, so they get rare.
+const ANSWER_MAX: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 struct Matchmaker {
@@ -77,10 +88,17 @@ impl Matchmaker {
 }
 
 /// Where the listener sends host clients: the running machine's vsock worker and legacy pipes.
-#[derive(Default)]
 struct Route {
     vsock: Option<Sender<WorkerEvent>>,
     mm: Arc<Mutex<Matchmaker>>,
+    /// How long a refused vsock offer waits before the next one, after the quick first ones (see [`RETRY`]).
+    retry: Duration,
+}
+
+impl Default for Route {
+    fn default() -> Self {
+        Route { vsock: None, mm: Arc::default(), retry: RETRY }
+    }
 }
 
 /// The adb port, bound once per emulator and kept across guest resets (as stock keeps it), so a
@@ -93,6 +111,9 @@ struct Route {
 pub struct AdbListener {
     pub port: u16,
     route: Arc<Mutex<Route>>,
+    /// `-delay-adb`: while Some, host clients wait here, connected but unanswered (`adb devices`
+    /// shows `offline`), until [`open`](Self::open) hands them on.
+    held: Arc<Mutex<Option<Vec<TcpStream>>>>,
     /// Closing this wakes the accept thread to exit.
     wake: Option<Waker>,
     /// Accept-loop iterations, for the idle-wakeup test.
@@ -110,8 +131,9 @@ impl AdbListener {
         listener.set_nonblocking(true)?;
         let (wake, woken) = crate::notify::pair()?;
         let route = Arc::new(Mutex::new(Route::default()));
+        let held: Arc<Mutex<Option<Vec<TcpStream>>>> = Arc::default();
         let turns = Arc::new(AtomicUsize::new(0));
-        let (r, t) = (route.clone(), turns.clone());
+        let (r, t, h) = (route.clone(), turns.clone(), held.clone());
         let thread = std::thread::Builder::new().name("adb-listen".into()).spawn(move || {
             loop {
                 t.fetch_add(1, Ordering::Relaxed);
@@ -139,32 +161,38 @@ impl AdbListener {
                 // macOS hands out accepted sockets with the listener's O_NONBLOCK.
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
-                let (waiting, vsock, mm) = {
-                    let route = r.lock().unwrap_or_else(|e| e.into_inner());
-                    (route.mm.lock().unwrap_or_else(|e| e.into_inner()).guests.pop_front(), route.vsock.clone(), route.mm.clone())
-                };
-                match (waiting, vsock) {
-                    (Some(ctx), _) => {
-                        ctx.send(HostMsg::Attach(stream));
-                    }
-                    (None, Some(vsock)) => {
-                        let p = Pending::new(stream);
-                        mm.lock().unwrap_or_else(|e| e.into_inner()).clients.push_back(p.clone());
-                        connect_vsock(p, vsock, mm, port);
-                    }
-                    (None, None) => {}
+                if let Some(held) = h.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    held.retain(still_open);
+                    held.push(stream);
+                    continue;
                 }
+                route_client(&r, stream, port);
             }
         })?;
-        Ok(AdbListener { port, route, wake: Some(wake), turns, thread: Some(thread) })
+        Ok(AdbListener { port, route, held, wake: Some(wake), turns, thread: Some(thread) })
+    }
+
+    /// `-delay-adb`: from now on host clients wait, connected but unanswered, until
+    /// [`open`](Self::open). Called before each boot of the guest, so a reboot holds them again.
+    pub fn hold(&self) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Vec::new);
+    }
+
+    /// Ends a [`hold`](Self::hold) (the guest reported boot completed): the clients still
+    /// connected go to adbd, and new ones go straight there. Nothing happens when not held.
+    pub fn open(&self) {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner()).take();
+        for stream in held.into_iter().flatten().filter(still_open) {
+            route_client(&self.route, stream, self.port);
+        }
     }
 
     /// Sends host clients to a new machine from now on; `vsock` is its vsock worker's event
     /// channel. The previous machine's waiting legacy pipes are forgotten.
     pub fn attach(self: &Arc<Self>, vsock: Sender<WorkerEvent>) -> AdbService {
         let mm = Arc::new(Mutex::new(Matchmaker::default()));
-        *self.route.lock().unwrap_or_else(|e| e.into_inner()) = Route { vsock: Some(vsock), mm: mm.clone() };
-        AdbService { mm, port: self.port, _listener: self.clone() }
+        *self.route.lock().unwrap_or_else(|e| e.into_inner()) = Route { vsock: Some(vsock), mm: mm.clone(), retry: RETRY };
+        AdbService { mm, port: self.port, retry: RETRY, _listener: self.clone() }
     }
 }
 
@@ -177,10 +205,33 @@ impl Drop for AdbListener {
     }
 }
 
+/// Sends one host client to the attached machine: a legacy pipe already waiting, else adbd on
+/// vsock; hung up on when no machine is attached.
+fn route_client(route: &Mutex<Route>, stream: TcpStream, port: u16) {
+    let (waiting, vsock, mm, retry) = {
+        let route = route.lock().unwrap_or_else(|e| e.into_inner());
+        (route.mm.lock().unwrap_or_else(|e| e.into_inner()).guests.pop_front(), route.vsock.clone(), route.mm.clone(), route.retry)
+    };
+    match (waiting, vsock) {
+        (Some(ctx), _) => {
+            ctx.send(HostMsg::Attach(stream));
+        }
+        (None, Some(vsock)) => {
+            let p = Pending::new(stream);
+            mm.lock().unwrap_or_else(|e| e.into_inner()).clients.push_back(p.clone());
+            connect_vsock(p, vsock, mm, port, retry);
+        }
+        (None, None) => {}
+    }
+}
+
 /// One machine's end of the adb bridge: its legacy `qemud:adb` pipes.
 pub struct AdbService {
     mm: Arc<Mutex<Matchmaker>>,
     pub port: u16,
+    /// The wait before a refused vsock offer is made again; [`RETRY`] outside tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    retry: Duration,
     _listener: Arc<AdbListener>,
 }
 
@@ -189,6 +240,15 @@ impl AdbService {
     /// attached to `vsock`, the vsock worker's event channel.
     pub fn bind(port: u16, vsock: Sender<WorkerEvent>) -> std::io::Result<AdbService> {
         Ok(Arc::new(AdbListener::bind(port)?).attach(vsock))
+    }
+
+    /// [`bind`](Self::bind) with a vsock retry of `retry`, so a test doesn't wait out [`RETRY`].
+    #[cfg(test)]
+    fn bind_with_retry(port: u16, vsock: Sender<WorkerEvent>, retry: Duration) -> std::io::Result<AdbService> {
+        let mut svc = AdbService::bind(port, vsock)?;
+        svc.retry = retry;
+        svc._listener.route.lock().unwrap_or_else(|e| e.into_inner()).retry = retry;
+        Ok(svc)
     }
 
     /// Tells a running adb server about us (`host:emulator:<port>`), so `adb devices` lists
@@ -284,41 +344,88 @@ fn still_open(s: &TcpStream) -> bool {
 /// meanwhile, or at the next retry for a pipe already waiting. The adb server connects once,
 /// usually before that adbd is up, and the device would stay `offline` otherwise. A guest whose
 /// vsock device never starts never answers the offer at all, so the `accept` can't wait for it.
-fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmaker>>, port: u16) {
-    let (mine, retry, v, mm2) = (p.clone(), p, vsock.clone(), mm.clone());
-    let make: super::MakeHandler = Box::new(move |ctx| {
-        if !mine.claim() {
-            // A legacy pipe took the client first: this connection gets nothing and closes.
-            return Box::new(TcpForward::default()) as Box<dyn PipeHandler>;
-        }
-        mm2.lock().unwrap_or_else(|e| e.into_inner()).forget(&mine);
-        Box::new(TcpForward::start(&mine.stream, ctx)) as Box<dyn PipeHandler>
-    });
-    let refused = Box::new(move || {
-        let _ = std::thread::Builder::new().name("adb-retry".into()).spawn(move || {
-            std::thread::sleep(RETRY);
-            if retry.claimed.load(Ordering::SeqCst) {
+fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmaker>>, port: u16, retry_after: Duration) {
+    let spawned = std::thread::Builder::new().name("adb-retry".into()).spawn(move || {
+        let mut first_refusal = None;
+        let mut patience = ANSWER;
+        loop {
+            match offer(&p, &vsock, &mm, patience) {
+                Answer::Settled => return,
+                Answer::Refused | Answer::Dropped => {}
+                // Should the guest answer this offer after all, the first connection claims the client.
+                Answer::Silent => patience = (patience * 2).min(ANSWER_MAX),
+            }
+            let since = first_refusal.get_or_insert_with(Instant::now).elapsed();
+            std::thread::sleep(if since < FAST_FOR { retry_after.min(RETRY_FAST) } else { retry_after });
+            if p.claimed.load(Ordering::SeqCst) {
                 return;
             }
-            if !still_open(&retry.stream) {
-                mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&retry);
+            if !still_open(&p.stream) {
+                mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&p);
                 // The adb server gave up on this attempt before adbd came up; ask it to
                 // reconnect so the device shows up as soon as adbd listens.
                 AdbService::announce_port(port);
                 return;
             }
             let waiting = mm.lock().unwrap_or_else(|e| e.into_inner()).guests.pop_front();
-            match (waiting, retry.stream.try_clone()) {
-                (Some(ctx), Ok(stream)) if retry.claim() => {
-                    mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&retry);
+            match (waiting, p.stream.try_clone()) {
+                (Some(ctx), Ok(stream)) if p.claim() => {
+                    mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&p);
                     ctx.send(HostMsg::Attach(stream));
+                    return;
                 }
-                (Some(ctx), _) => mm.lock().unwrap_or_else(|e| e.into_inner()).guests.push_front(ctx),
-                (None, _) => connect_vsock(retry, v, mm, port),
+                (Some(ctx), _) => {
+                    mm.lock().unwrap_or_else(|e| e.into_inner()).guests.push_front(ctx);
+                    return;
+                }
+                (None, _) => {}
             }
-        });
+        }
     });
-    let _ = vsock.send(WorkerEvent::Connect { guest_port: ADBD_VSOCK_PORT, make, refused });
+    if let Err(e) = spawned {
+        eprintln!("emu: adb: no thread to connect a client to adbd: {e}");
+    }
+}
+
+/// What became of one vsock offer.
+enum Answer {
+    /// The guest accepted the connection, or the worker is gone.
+    Settled,
+    /// Nothing listens there yet.
+    Refused,
+    /// The vsock device was reset with the offer unanswered, as when a guest's driver starts over: its worker forgets
+    /// the offer, and the next boot's adbd hasn't heard of the client.
+    Dropped,
+    /// The guest didn't answer in time.
+    Silent,
+}
+
+/// One vsock offer of `p` to adbd; waits up to `patience` for its answer.
+fn offer(p: &Pending, vsock: &Sender<WorkerEvent>, mm: &Arc<Mutex<Matchmaker>>, patience: Duration) -> Answer {
+    let (mine, mm) = (p.clone(), mm.clone());
+    let (said, answer) = std::sync::mpsc::channel();
+    let accepted = said.clone();
+    let make: super::MakeHandler = Box::new(move |ctx| {
+        let _ = accepted.send(Answer::Settled);
+        if !mine.claim() {
+            // A legacy pipe or an earlier offer's connection has the client: this one gets nothing and closes.
+            ctx.send(HostMsg::Close);
+            return Box::new(TcpForward::default()) as Box<dyn PipeHandler>;
+        }
+        mm.lock().unwrap_or_else(|e| e.into_inner()).forget(&mine);
+        Box::new(TcpForward::start(&mine.stream, ctx)) as Box<dyn PipeHandler>
+    });
+    let refused = Box::new(move || {
+        let _ = said.send(Answer::Refused);
+    });
+    if vsock.send(WorkerEvent::Connect { guest_port: ADBD_VSOCK_PORT, make, refused }).is_err() {
+        return Answer::Settled;
+    }
+    match answer.recv_timeout(patience) {
+        Ok(answer) => answer,
+        Err(RecvTimeoutError::Timeout) => Answer::Silent,
+        Err(RecvTimeoutError::Disconnected) => Answer::Dropped,
+    }
 }
 
 /// Host end of a forwarded stream: TCP bytes → guest, guest bytes → TCP.
@@ -743,6 +850,9 @@ mod tests {
 
     use super::*;
 
+    /// A vsock retry short enough that no test waits long for it.
+    const TEST_RETRY: Duration = Duration::from_millis(40);
+
     fn next(events: &Receiver<WorkerEvent>) -> WorkerEvent {
         events.recv_timeout(Duration::from_secs(5)).expect("an event")
     }
@@ -824,7 +934,7 @@ mod tests {
     #[test]
     fn host_clients_become_vsock_connections_to_adbd() {
         let (vsock, events) = channel();
-        let svc = AdbService::bind(0, vsock).expect("bind");
+        let svc = AdbService::bind_with_retry(0, vsock, TEST_RETRY).expect("bind");
         assert_ne!(svc.port, 0, "the port actually bound");
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, svc.port)).expect("connect");
         let WorkerEvent::Connect { guest_port, make, refused } = next(&events) else { panic!("expected a connect") };
@@ -848,6 +958,43 @@ mod tests {
         drop(client);
         assert!(matches!(data(&from_host), HostMsg::Close), "the client leaving closes the pipe");
         assert!(!h.host_msg(HostMsg::Close, &mut Vec::new()));
+        h.closed();
+    }
+
+    /// #3933: a guest that is still booting is asked every [`RETRY_FAST`], not every [`RETRY`].
+    #[test]
+    fn a_booting_guest_is_asked_again_quickly() {
+        let (vsock, events) = channel();
+        let svc = AdbService::bind(0, vsock).expect("bind");
+        let _client = TcpStream::connect((Ipv4Addr::LOCALHOST, svc.port)).expect("connect");
+        let started = Instant::now();
+        for _ in 0..20 {
+            let WorkerEvent::Connect { refused, .. } = next(&events) else { panic!("expected a connect") };
+            refused();
+        }
+        assert!(started.elapsed() < RETRY * 10, "20 refusals took {:?}", started.elapsed());
+    }
+
+    /// API 34's guest can lose a request made while its vsock driver starts. The client is offered again, and an answer to the lost
+    /// request that comes after all takes nothing from the connection made meanwhile.
+    #[test]
+    fn a_client_is_offered_again_when_the_guest_never_answers() {
+        let (vsock, events) = channel();
+        let svc = AdbService::bind_with_retry(0, vsock, TEST_RETRY).expect("bind");
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, svc.port)).expect("connect");
+        // Held, not dropped: the worker keeps both for as long as the guest says nothing.
+        let WorkerEvent::Connect { make: lost, refused: _unsent, .. } = next(&events) else { panic!("expected a connect") };
+        let WorkerEvent::Connect { make, refused, .. } = next(&events) else { panic!("expected another offer") };
+        let (pipe_events, from_host) = channel();
+        let mut h = make(PipeCtx { conn: 3, events: pipe_events.clone() });
+        drop(refused);
+        assert!(h.guest_data(b"CNXN", &mut Vec::new()));
+        assert_eq!(read_exactly(&mut client, 4), b"CNXN");
+        let mut late = lost(PipeCtx { conn: 4, events: pipe_events });
+        assert!(matches!(from_host.try_recv(), Ok(WorkerEvent::Host { conn: 4, msg: HostMsg::Close })), "a late connection closes");
+        assert!(!late.host_msg(HostMsg::Close, &mut Vec::new()));
+        assert!(!late.guest_data(b"CNXN", &mut Vec::new()));
+        assert!(events.recv_timeout(ANSWER * 3).is_err(), "no more offers for a connected client");
         h.closed();
     }
 
@@ -884,7 +1031,7 @@ mod tests {
     #[test]
     fn a_client_offered_on_vsock_goes_to_a_legacy_pipe_that_accepts_later() {
         let (vsock, events) = channel();
-        let svc = AdbService::bind(0, vsock).expect("bind");
+        let svc = AdbService::bind_with_retry(0, vsock, TEST_RETRY).expect("bind");
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, svc.port)).expect("connect");
         let WorkerEvent::Connect { make, refused, .. } = next(&events) else { panic!("expected a connect") };
         let (pipe_events, _from_host) = channel();
@@ -898,7 +1045,7 @@ mod tests {
         let mut late = make(PipeCtx { conn: 8, events: pipe_events });
         assert!(!late.guest_data(b"CNXN", &mut Vec::new()), "a late vsock connection closes");
         refused();
-        assert!(events.recv_timeout(RETRY * 2).is_err(), "no more offers for a claimed client");
+        assert!(events.recv_timeout(svc.retry * 2).is_err(), "no more offers for a claimed client");
         pipe.closed();
     }
 
@@ -906,7 +1053,7 @@ mod tests {
     #[test]
     fn a_waiting_legacy_pipe_takes_the_client_at_its_vsock_retry() {
         let (vsock, events) = channel();
-        let svc = AdbService::bind(0, vsock).expect("bind");
+        let svc = AdbService::bind_with_retry(0, vsock, TEST_RETRY).expect("bind");
         let (pipe_events, from_host) = channel();
         let mut pipe = svc.open("qemud:adb", PipeCtx { conn: 6, events: pipe_events }).expect("adb pipe");
         let mut to_guest = Vec::new();
@@ -920,7 +1067,7 @@ mod tests {
         let (pipe_events2, from_host2) = channel();
         let mut second = svc.open("qemud:adb", PipeCtx { conn: 7, events: pipe_events2 }).expect("adb pipe");
         assert!(second.guest_data(b"accept", &mut Vec::new()));
-        connect_vsock(p, vsock2, svc.mm.clone(), svc.port);
+        connect_vsock(p, vsock2, svc.mm.clone(), svc.port, svc.retry);
         let WorkerEvent::Connect { refused, .. } = next(&events2) else { panic!("expected a connect") };
         refused();
         assert!(matches!(data(&from_host2), HostMsg::Attach(_)), "the retry hands the client to the waiting pipe");
@@ -1006,6 +1153,33 @@ mod tests {
         let _client = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
         assert!(matches!(next(&events), WorkerEvent::Connect { .. }), "the client goes to the new guest");
         assert!(old_pipe.try_recv().is_err(), "not to the old guest's pipe");
+    }
+
+    /// `-delay-adb`: a held client stays connected with nothing offered to adbd until `open`, a
+    /// client that hung up meanwhile is dropped, and after `open` clients go straight through.
+    #[test]
+    fn a_held_client_waits_for_open_then_reaches_adbd() {
+        let listener = Arc::new(AdbListener::bind(0).expect("bind"));
+        listener.hold();
+        let (vsock, events) = channel();
+        let _svc = listener.attach(vsock);
+        let gone = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
+        drop(gone);
+        let mut held = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
+        assert!(events.recv_timeout(Duration::from_millis(300)).is_err(), "nothing reaches adbd while held");
+        held.set_read_timeout(Some(Duration::from_millis(50))).expect("timeout");
+        assert!(held.read(&mut [0u8; 1]).is_err(), "the held client is neither answered nor hung up on");
+
+        listener.open();
+        let WorkerEvent::Connect { make, refused, .. } = next(&events) else { panic!("the held client goes to adbd") };
+        let (pipe_events, _from_host) = channel();
+        let mut h = make(PipeCtx { conn: 3, events: pipe_events });
+        drop(refused);
+        assert!(events.recv_timeout(Duration::from_millis(200)).is_err(), "the one that hung up doesn't");
+        let _later = TcpStream::connect((Ipv4Addr::LOCALHOST, listener.port)).expect("connect");
+        assert!(matches!(next(&events), WorkerEvent::Connect { .. }), "after open, clients go straight through");
+        listener.open();
+        h.closed();
     }
 
     /// Before any machine attaches (or after one's worker is gone) a client is hung up on.

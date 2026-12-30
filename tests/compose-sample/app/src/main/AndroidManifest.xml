@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.simee.composesample">
     <application
         android:label="Compose sample"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -16,5 +16,9 @@
             android:name=".SecondActivity"
             android:exported="true"
             android:process=":second" />
+        <!-- One change that recomposes many composables, counted by the app itself. -->
+        <activity
+            android:name=".FanOutActivity"
+            android:exported="true" />
     </application>
 </manifest>

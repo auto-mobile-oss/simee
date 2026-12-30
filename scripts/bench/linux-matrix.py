@@ -8,7 +8,8 @@
 
 Run by .github/workflows/bench-linux-matrix.yml: emu against the stock emulator on GitHub's x86_64
 runner with nested KVM, one configuration (API level, image tag, vCPUs and RAM, renderer) per job,
-both arms in the same job (scripts/bench/linux-kvm.sh --arms "emu stock").
+both arms in the same job (scripts/bench/linux-kvm.sh --arms "native stock"): emu on its own
+x86 board, what it runs on KVM by default, with no QEMU.
 
 `plan` prints the cells as the workflow's matrix (`{"include": [...]}`) and, on stderr, which
 cells were left out and why. SPEC narrows the default cells: space- or semicolon-separated
@@ -29,7 +30,7 @@ import re
 import sys
 
 LABEL = 'GitHub runner, nested KVM, x86_64, not publishable'
-EMU = 'emu-kvm'
+EMU = 'emu-native'
 STOCK = 'SDK emulator'
 MAX_CELLS = 20
 APIS = ('30', '33', '34', '35', '36')
@@ -38,14 +39,11 @@ SHAPES = ('2x2048', '4x4096')
 GPUS = ('auto', 'swiftshader_indirect')
 # APIs the default matrix leaves out, and why. Each is still a cell when `api=` names it.
 PRUNED_APIS = {
-    '30': 'emu software mode (Linux, QEMU with KVM) offers graphics over virtio-gpu only, and API 29-33 images '
-          'draw over the goldfish opengles pipe, which crates/emu-vmm/src/soft.rs does not serve: no boot to '
-          'sys.boot_completed is expected. A probe: run with api=30',
-    '33': 'the same as API 30 (API 31-33 draw over the opengles pipe too, docs/android.md). A probe: run with api=33',
+    '30': 'the default matrix stays at 15 cells. Run it with api=30',
+    '33': 'the same as API 30. Run it with api=33',
 }
-# The explicit-renderer cells: emu always renders on SwiftShader in software mode, so the only
-# question is the stock emulator with -gpu swiftshader_indirect against its own default. One shape
-# and tag keeps the total near 15.
+# The explicit-renderer cells: both arms on SwiftShader, where emu's own default on Linux is lavapipe.
+# One shape and tag keeps the total near 15.
 GPU_RULE = ('default', '4x4096')
 
 # Short column names for the cross-cell table, in table order. Measures not here go in the JSON only.
@@ -111,8 +109,7 @@ def plan(spec=''):
                     c['id'] = cell_id(c)
                     cells.append(c)
     left_out.append(('-gpu swiftshader_indirect beyond the default tag at 4x4096',
-                     'emu renders on SwiftShader in software mode whatever -gpu says, so the explicit cells test only '
-                     "the stock emulator's renderer choice; one tag and shape per API keeps the total near 15"))
+                     'they compare the two tools on one renderer; one tag and shape per API keeps the total near 15'))
     if len(cells) > MAX_CELLS:
         raise ValueError(f'{len(cells)} cells: more than {MAX_CELLS}; narrow the filter (the account shares its concurrency)')
     if not cells:

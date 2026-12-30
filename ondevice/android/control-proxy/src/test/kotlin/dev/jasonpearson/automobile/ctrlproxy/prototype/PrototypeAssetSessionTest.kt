@@ -164,6 +164,35 @@ class PrototypeAssetSessionTest {
   }
 
   @Test
+  fun `dropping what was retired leaves later puts and the ids in use`() {
+    put("old", 50)
+    put("used", 50)
+    val ticket = store.retire()
+    assertEquals(50, store.read("old")?.size) // readable until dropped
+    assertTrue(put("new", 60) is PrototypeAssetPutResult.Stored) // over the caps with the old two
+    store.dropRetired(ticket, inUse = setOf("used"))
+    worker.runAll()
+    assertEquals(setOf("used", "new"), store.ids().toSet())
+    assertEquals(110L, store.totalByteCount)
+    assertEquals(2, files.stored.size)
+    assertTrue(put("more") is PrototypeAssetPutResult.Rejected) // what stayed counts again
+  }
+
+  @Test
+  fun `a put still writing when it was retired is dropped, before or after it finishes`() {
+    var ticket = 0L
+    files.onWrite = { ticket = otherThread { store.retire() } }
+    assertTrue(put("a") is PrototypeAssetPutResult.Stored)
+    store.dropRetired(ticket)
+    files.onWrite = { otherThread { store.dropRetired(store.retire()) } }
+    val late = put("b") as PrototypeAssetPutResult.Rejected
+    assertEquals(PrototypeAssetRejection.SESSION_ENDED, late.reason)
+    worker.runAll()
+    assertEquals(0, store.count)
+    assertTrue(files.stored.isEmpty())
+  }
+
+  @Test
   fun `staying in one session keeps assets across calls`() {
     put("a")
     assertEquals("a", store.lookup("a")?.id)

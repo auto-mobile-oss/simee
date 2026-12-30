@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# needs: jq
 # Tests for scripts/ci/cache-mtimes.sh in a scratch git repository, with a fake `cargo` that
 # names two packages and logs its `clean` calls:
 #
@@ -21,6 +22,9 @@ case "$1" in
   metadata) echo '{"packages":[{"name":"simee-a"},{"name":"simee-b"}]}' ;;
   clean)
     echo "clean $*" >>"$CARGO_LOG"
+    # As cargo does: a directory without the marker is refused.
+    while [ $# -gt 0 ] && [ "$1" != --target-dir ]; do shift; done
+    grep -qs '^Signature: 8a477f597d28d172789f06886806bc55' "$2/CACHEDIR.TAG" || exit 101
     [ -z "${CLEAN_FAILS:-}" ] || exit 101
     ;;
   *) exit 3 ;;
@@ -34,13 +38,16 @@ git init -q "$repo"
 git -C "$repo" config user.email t@example.com
 git -C "$repo" config user.name t
 commit() { git -C "$repo" add -A && git -C "$repo" commit -q -m "$1"; }
-mkdir -p "$repo/crates/a/src" "$repo/crates/a/tests" "$repo/crates/b/src" "$repo/desktop" "$repo/target/ci"
+mkdir -p "$repo/crates/a/src" "$repo/crates/a/tests" "$repo/crates/b/src" "$repo/desktop" "$repo/tear" "$repo/target/ci"
 printf '[package]\nname = "simee-a"\n' >"$repo/crates/a/Cargo.toml"
 echo 'pub fn a() {}' >"$repo/crates/a/src/lib.rs"
 echo 'pub fn util() {}' >"$repo/crates/a/src/util.rs"
 echo '#[test] fn t() {}' >"$repo/crates/a/tests/t.rs"
 echo 'pub fn b() {}' >"$repo/crates/b/src/lib.rs"
 echo '[package]' >"$repo/desktop/Cargo.toml"
+printf '[[package]]\nname = "desktop-app"\nversion = "0.1.0"\n\n[[package]]\nname = "simee-a"\nversion = "0.1.0"\n\n[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n' >"$repo/desktop/Cargo.lock"
+echo '[package]' >"$repo/tear/Cargo.toml"
+echo '# lock' >"$repo/tear/Cargo.lock"
 echo /target >"$repo/.gitignore"
 commit base
 base=$(git -C "$repo" rev-parse HEAD)
@@ -112,6 +119,19 @@ else
 fi
 mkdir -p "$repo/target/ci"
 
+# An entry that lost its CACHEDIR.TAG (or holds a broken one) keeps its dependencies.
+for tag in missing broken; do
+  rm -rf "$stamp" "$repo/target/CACHEDIR.TAG"
+  [ $tag = missing ] || echo "not a signature" >"$repo/target/CACHEDIR.TAG"
+  mkdir -p "$repo/target/ci/deps"
+  run --stamp "$stamp" --save-if true target
+  if [ "$rc" = 0 ] && purged && [ -d "$repo/target/ci/deps" ] && [[ $out != *"cargo clean failed"* ]] && [[ $out == *"has no CACHEDIR.TAG"* ]]; then
+    pass "a $tag CACHEDIR.TAG is written before cargo clean"
+  else
+    fail "a $tag CACHEDIR.TAG is written before cargo clean"
+  fi
+done
+
 # A change to one source file: only it is new, every other tracked file is dated 2000.
 git -C "$repo" checkout -q -B t "$base"
 echo 'pub fn a() { let _ = 1; }' >"$repo/crates/a/src/lib.rs"
@@ -151,7 +171,53 @@ with_change "a removed test target purges" 1 'git rm -q crates/a/tests/t.rs'
 with_change "a renamed test target purges" 1 'git mv crates/a/tests/t.rs crates/a/tests/u.rs'
 with_change "a removed module does not purge" 0 'git rm -q crates/a/src/util.rs'
 with_change "the desktop's manifest does not purge" 0 'echo "# d" >>desktop/Cargo.toml'
+with_change "the tear workspace's manifest does not purge" 0 'echo "# t" >>tear/Cargo.toml'
+with_change "the tear workspace's lockfile does not purge" 0 'echo "# t" >>tear/Cargo.lock'
 with_change "an added file does not purge" 0 'echo x >crates/b/src/new.rs'
+
+# A cached `desktop/target` belongs to the desktop workspace, and a cross target is named to cargo.
+purged_desktop() { grep -q -- "clean --manifest-path desktop/Cargo.toml --profile ci --target-dir desktop/target -p desktop-app -p simee-a --target aarch64-apple-darwin" "$CARGO_LOG"; }
+mkdir -p "$repo/desktop/target/ci"
+rm -rf "$stamp"
+run --stamp "$stamp" --save-if true --target aarch64-apple-darwin target desktop/target
+if [ "$rc" = 0 ] && purged_desktop && grep -q -- "--target-dir target -p simee-a -p simee-b --target aarch64-apple-darwin" "$CARGO_LOG"; then
+  pass "a saving run purges each workspace's crates for the cross target"
+else
+  fail "a saving run purges each workspace's crates for the cross target"
+fi
+git -C "$repo" checkout -q -B t "$base"
+echo "# d" >>"$repo/desktop/Cargo.toml"
+commit "desktop manifest"
+stamp_at "$base"
+run --stamp "$stamp" target desktop/target
+if [ "$rc" = 0 ] && grep -q -- "--manifest-path desktop/Cargo.toml" "$CARGO_LOG" && [[ $out == *"desktop/Cargo.toml changed"* ]]; then
+  pass "the desktop's manifest purges when its target dir is cached"
+else
+  fail "the desktop's manifest purges when its target dir is cached"
+fi
+
+# `--purge` deletes the crates built from this repository, dates no file and records no commit.
+rm -rf "$stamp"
+before=$(mtime "$repo/crates/a/src/lib.rs")
+run --purge desktop/target
+if [ "$rc" = 0 ] && grep -q -- "clean --manifest-path desktop/Cargo.toml --profile ci --target-dir desktop/target -p desktop-app -p simee-a$" "$CARGO_LOG" &&
+  [ "$(mtime "$repo/crates/a/src/lib.rs")" = "$before" ] && [ ! -e "$stamp" ]; then
+  pass "--purge only deletes the desktop's and the root's crates"
+else
+  fail "--purge only deletes the desktop's and the root's crates"
+fi
+# A failing `cargo clean` must not leave an entry without its dependencies.
+mkdir -p "$repo/desktop/target/ci/deps"
+CLEAN_FAILS=1 run --purge desktop/target
+if [ "$rc" = 0 ] && [ -d "$repo/desktop/target/ci/deps" ] && [[ $out == *"::warning::"* ]]; then
+  pass "--purge leaves the target dir alone when cargo clean fails"
+else
+  fail "--purge leaves the target dir alone when cargo clean fails"
+fi
+run --purge --stamp "$stamp" target
+if [ "$rc" = 2 ]; then pass "--purge takes no stamp"; else fail "--purge takes no stamp"; fi
+run --purge
+if [ "$rc" = 2 ]; then pass "--purge needs a target dir"; else fail "--purge needs a target dir"; fi
 
 [ "$fails" = 0 ] || exit 1
 echo "all cache-mtimes.sh tests passed"

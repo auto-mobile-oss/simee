@@ -38,11 +38,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # Restore only, from the Linux test job's entry: the repository's Actions cache is full, so a
-      # separate entry would only evict others.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The toolchain, and ci.yml's `linux` entry (the same prefix and paths), restore-only: the
+      # repository's Actions cache is near its limit, so a separate entry would only evict others.
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         with:
-          shared-key: linux
-          save-if: false
-      - run: cargo test --locked -p simee-mcp --test conformance -- --nocapture
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+      # The `linux` job's linker, which its entry was built with.
+      - run: scripts/ci/apt-install.sh mold
+        timeout-minutes: 10
+      - uses: ./.github/actions/mold
+      # Only the crates a change since the entry's commit reaches are built again
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if false target
+      # The entry's profile.
+      - run: cargo test --locked --profile ci -p simee-mcp --test conformance -- --nocapture

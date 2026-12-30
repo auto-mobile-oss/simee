@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use sim_api::catalog;
 
 use crate::rpc::{Ctx, RpcError};
-use crate::tools::{CORE, TOOLSETS_ENV, Toolsets};
+use crate::tools::{self, CORE, SET_TOOL, TOOLSETS_ENV, Toolsets};
 
 /// One argument a prompt takes. MCP prompt arguments are strings.
 pub struct Arg {
@@ -296,8 +296,11 @@ fn toolsets_note(tools: &[&str], served: &Toolsets) -> String {
             want.push_str(set);
         }
     }
+    // Only what the operator left to the client: the rest needs the restart.
+    let may: Vec<&str> = missing.iter().copied().filter(|t| tools::may_turn_on(t, served)).collect();
+    let turn_on = if may.is_empty() { String::new() } else { format!("turn on {} with `{SET_TOOL}`, or ", quote(&may)) };
     note.push_str(&format!(
-        " This server serves {} and not {}: ask the user to restart simee mcp with {TOOLSETS_ENV}={want} (or all) first.",
+        " This server serves {} and not {}: {turn_on}ask the user to restart simee mcp with {TOOLSETS_ENV}={want} (or all) first.",
         served.label(),
         quote(&missing)
     ));

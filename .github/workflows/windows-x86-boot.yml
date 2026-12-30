@@ -26,6 +26,10 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "crates/emu-ioapic/**"
+      - "crates/emu-pciaddr/**"
+      - "crates/emu-rammap/**"
+      - "crates/emu-ticks/**"
       - "crates/emu-vmm/src/x86/**"
       - "crates/emu-vmm/src/hv/**"
       - "crates/emu-vmm/src/vcpu.rs"
@@ -41,6 +45,10 @@ on:
   push:
     branches: [main]
     paths:
+      - "crates/emu-ioapic/**"
+      - "crates/emu-pciaddr/**"
+      - "crates/emu-rammap/**"
+      - "crates/emu-ticks/**"
       - "crates/emu-vmm/src/x86/**"
       - "crates/emu-vmm/src/hv/**"
       - "crates/emu-vmm/src/vcpu.rs"
@@ -65,6 +73,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
+  # Accepts the Android SDK License (and a preview license) for the SDK packages emu -provision
+  # downloads (#3029, #3622): CI has no terminal to ask at.
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
   RUST_BACKTRACE: short
   RUSTUP_MAX_RETRIES: 10
 
@@ -76,19 +87,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Provisioning unpacks with the host's `unzip` (#1583). The windows-2025 image from 20261207 no
-      # longer has it on PATH; Git for Windows still ships one (as in windows.yml).
-      - name: unzip on PATH
-        shell: pwsh
-        run: |
-          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
-            $git = "C:\Program Files\Git\usr\bin"
-            if (Test-Path "$git\unzip.exe") {
-              $git | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-            } else {
-              choco install unzip -y --no-progress
-            }
-          }
       # An SDK of the job's own (the runner's preinstalled one is at ANDROID_HOME otherwise).
       - name: SDK location
         shell: bash

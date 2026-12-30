@@ -3,16 +3,38 @@
 //!
 //! [`for_node`] tries, in order: the resource id (`elementId`), the text, the content description,
 //! the same three inside the nearest container that is itself selected by id or text alone, then
-//! the class with its index. Matching follows AutoMobile's defaults: exact, case-sensitive, and
-//! only on-screen nodes count, so a duplicate scrolled out of view doesn't make a text ambiguous.
-//! A `text` selector matches a node's text, content description or hint, as `tapOn`'s does.
+//! the class with its index. Matching is AutoMobile's resolver (`resolve`, #4459, #4456): exact
+//! text first, then case-insensitive contains, and only on-screen nodes count, so a duplicate
+//! scrolled out of view doesn't make a text ambiguous. A selector `for_node` gives selects its
+//! node and no other under those rules, and a tap on it reaches that node's clickable owner. A
+//! `text` selector matches a node's text, content description, label or value, or, with nothing
+//! else matching, the hint of an input field, as `tapOn`'s does.
 //!
-//! Pure, no I/O. [`Selector::to_json`] is the object a plan step's `tapOn` takes.
+//! Pure, no I/O. [`Selector::to_json`] is the object a plan step's `tapOn` takes, and
+//! [`Query::from_json`] reads it back.
 
 use serde_json::{Map, Value, json};
-use sim_a11y::Bounds;
-use sim_a11y::wire::{Node, ObserveFrame};
+use sim_a11y::wire::{Node, ObserveFrame, Window};
+use sim_a11y::{Bounds, ClipScope, ios_owner};
 
+mod covered;
+mod resolve;
+pub use resolve::{
+    Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, other_display, press_point, resolve, resolve_all,
+    resolve_field, shows,
+};
+pub mod scroll_search;
+mod sibling;
+pub mod stable_tap;
+pub mod still;
+pub mod suggest;
+
+#[cfg(test)]
+mod covered_tests;
+#[cfg(test)]
+mod resolve_tests;
+#[cfg(test)]
+mod sibling_tests;
 #[cfg(test)]
 mod tests;
 
@@ -32,7 +54,8 @@ pub enum Field {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selector {
     pub field: Field,
-    /// Which match of the field, in the frame's reading order; `None` is all of them.
+    /// Which match of the field, in the resolver's ranking (topmost window, smaller box, reading
+    /// order); `None` is all of them.
     pub index: Option<usize>,
     /// The selector only looks under the nodes this one selects.
     pub container: Option<Box<Selector>>,
@@ -45,30 +68,104 @@ struct Flat<'a> {
     /// One past the last descendant: the subtree is `i + 1..end`.
     end: usize,
     on_screen: bool,
+    /// iOS: the flat index of the switch, checkbox, radio or slider this node is the label of
+    /// ([`sim_a11y::ios_owner`], #4452).
+    labels: Option<usize>,
+    /// The window's place in the frame, topmost first (windows with no root don't count).
+    window: usize,
+    /// One of the soft keyboard's own elements ([`keyboards_own`], #5106).
+    key: bool,
+    /// On the display looked at. A node of another display is never `on_screen`.
+    here: bool,
 }
 
+/// Whether `node`, in the window `w`, is the soft keyboard's: a key, or anything else the keyboard
+/// app draws. On Android the framework's buttons in that window (`android:id/input_method_nav_back`)
+/// are not: their resource id names another package (AutoMobile's `isImeOwnedId`).
+fn keyboards_own(w: &Window, node: &Node, ios: bool) -> bool {
+    let package = || native_str(node, "resource-id").and_then(|id| id.split_once(":id/")).map(|(package, _)| package);
+    w.kind == "keyboard" && (ios || package().is_none_or(|p| w.app.as_deref().is_none_or(|app| app == p)))
+}
+
+/// Where a window's nodes are read from: its display's box, its place in the frame and the platform.
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    screen: Option<Bounds>,
+    window: usize,
+    of: &'a Window,
+    here: bool,
+    ios: bool,
+}
+
+/// The display a gesture that names none goes to: Android's default display, 0, or the only one of
+/// a frame read from another.
+fn main_display(frame: &ObserveFrame) -> i64 {
+    if frame.displays.iter().any(|d| d.id == 0) { 0 } else { frame.displays.first().map_or(0, |d| d.id) }
+}
+
+/// The frame's nodes, those of the main display on screen: a selector's gesture goes there, so an
+/// element of another display would be pressed at its place on the wrong one (#5112).
 fn flatten(frame: &ObserveFrame) -> Vec<Flat<'_>> {
-    fn walk<'a>(node: &'a Node, parent: Option<usize>, screen: Option<Bounds>, out: &mut Vec<Flat<'a>>) {
+    flatten_on(frame, main_display(frame))
+}
+
+/// [`flatten`] with the nodes of `display` on screen.
+fn flatten_on(frame: &ObserveFrame, display: i64) -> Vec<Flat<'_>> {
+    fn walk<'a>(node: &'a Node, parent: Option<usize>, site: Site<'_>, (scope, in_copy): (ClipScope, bool), out: &mut Vec<Flat<'a>>) {
         let at = out.len();
-        out.push(Flat { node, parent, end: at + 1, on_screen: on_screen(node, screen) });
+        let ios = site.ios;
+        // iOS: a row scrolled out of the list that holds it is drawn off screen (#4508).
+        let scope = scope.enter(&node.native);
+        // An iOS read lists some rows twice (#4453): a copy and its subtree are the original's twin,
+        // not other elements, so they neither win a lookup nor make `unique` ambiguous (#4520).
+        let in_copy = in_copy || (ios && node.native.contains_key(sim_a11y::ios_dupes::DUPLICATE_OF));
+        let shown = site.here && on_screen(node, site.screen, ios) && !(ios && scope.hides(node.bounds)) && !in_copy;
+        out.push(Flat {
+            node,
+            parent,
+            end: at + 1,
+            on_screen: shown,
+            labels: None,
+            window: site.window,
+            key: keyboards_own(site.of, node, ios),
+            here: site.here,
+        });
+        let inner = scope.within(node.role, node.bounds);
         for child in &node.children {
-            walk(child, Some(at), screen, out);
+            walk(child, Some(at), site, (inner, in_copy), out);
         }
         out[at].end = out.len();
     }
     let mut out = Vec::new();
-    for window in &frame.windows {
+    let ios = frame.platform == "ios";
+    for (rank, window) in frame.windows.iter().filter(|w| w.root.is_some()).enumerate() {
         let Some(root) = &window.root else { continue };
         let screen =
             frame.displays.iter().find(|d| d.id == window.display).map(|d| Bounds { x: 0, y: 0, width: d.width, height: d.height });
-        walk(root, None, screen, &mut out);
+        let base = out.len();
+        walk(
+            root,
+            None,
+            Site { screen, window: rank, of: window, here: window.display == display, ios },
+            (ClipScope::default(), false),
+            &mut out,
+        );
+        if ios {
+            // Pre-order, as the walk is: a node's number in the tree is its flat index less `base`.
+            for (text, control) in ios_owner::labeled_controls(root).into_iter().enumerate() {
+                out[base + text].labels = control.map(|c| base + c);
+            }
+        }
     }
     out
 }
 
 /// Whether a person can see the node: a box with area that meets the display, and, on Android,
-/// the reader's `visible_to_user` flag when it gives flags.
-fn on_screen(node: &Node, screen: Option<Bounds>) -> bool {
+/// the reader's `visible_to_user` flag when it gives flags. An iOS node's `flags` are not that
+/// reader's: a secure field carries `password` alone (#4494) and is as visible as any other. The
+/// caller clips an iOS node by the scroll views that hold it, and drops one the read lists twice
+/// ([`flatten`]).
+fn on_screen(node: &Node, screen: Option<Bounds>, ios: bool) -> bool {
     let Some(b) = node.bounds.filter(|b| b.width > 0 && b.height > 0) else { return false };
     if let Some(s) = screen {
         let inside = b.x < s.x + s.width && b.y < s.y + s.height && b.x + b.width > s.x && b.y + b.height > s.y;
@@ -76,7 +173,12 @@ fn on_screen(node: &Node, screen: Option<Bounds>) -> bool {
             return false;
         }
     }
-    node.native.get("flags").and_then(Value::as_array).is_none_or(|f| f.iter().any(|v| v == "visible_to_user"))
+    ios || node.native.get("flags").and_then(Value::as_array).is_none_or(|f| f.iter().any(|v| v == "visible_to_user"))
+}
+
+/// The nodes of the main display a person can see, topmost window first, in reading order.
+pub fn nodes_on_screen(frame: &ObserveFrame) -> Vec<&Node> {
+    flatten(frame).into_iter().filter(|f| f.on_screen).map(|f| f.node).collect()
 }
 
 fn non_empty(s: Option<&str>) -> Option<&str> {
@@ -115,47 +217,43 @@ fn class(node: &Node) -> Option<&str> {
     native_str(node, "class")
 }
 
-impl Field {
-    fn value(&self) -> &str {
-        match self {
-            Field::ElementId(v) | Field::Text(v) | Field::ContentDescription(v) | Field::ClassName(v) => v,
-        }
-    }
-
-    fn holds(&self, node: &Node, ios: bool) -> bool {
-        let want = Some(self.value());
-        match self {
-            Field::ElementId(_) => element_id(node) == want,
-            Field::Text(_) => text(node, ios) == want || description(node) == want || non_empty(node.hint.as_deref()) == want,
-            Field::ContentDescription(_) => description(node) == want,
-            Field::ClassName(_) => class(node) == want,
-        }
-    }
-}
-
 impl Selector {
     fn plain(field: Field) -> Selector {
         Selector { field, index: None, container: None }
     }
 
-    /// The flat indexes the selector selects, in reading order.
+    /// The resolver's query for the field alone.
+    fn query(&self) -> Query {
+        let mut q = Query::default();
+        match &self.field {
+            Field::ElementId(v) => q.element_id = Some(v.clone()),
+            Field::Text(v) => q.text = Some(v.clone()),
+            Field::ContentDescription(v) => q.content_description = Some(v.clone()),
+            Field::ClassName(v) => q.class_name = Some(v.clone()),
+        }
+        q
+    }
+
+    /// The flat indexes the selector selects, in reading order; with an `index`, the one the
+    /// resolver ranks there.
     fn select(&self, flat: &[Flat<'_>], ios: bool) -> Vec<usize> {
-        let in_scope: Vec<usize> = match &self.container {
-            None => (0..flat.len()).collect(),
+        let q = self.query();
+        let found = |scope: Option<usize>| resolve::matched(flat, &q, ios, scope).map(|(v, _)| v).unwrap_or_default();
+        let mut found: Vec<usize> = match &self.container {
+            None => found(None),
             Some(c) => {
-                let mut v = Vec::new();
-                for i in c.select(flat, ios) {
-                    v.extend(i + 1..flat[i].end);
-                }
+                let mut v: Vec<usize> = c.select(flat, ios).into_iter().flat_map(|i| found(Some(i))).collect();
                 v.sort_unstable();
                 v.dedup();
                 v
             }
         };
-        let found: Vec<usize> = in_scope.into_iter().filter(|&i| flat[i].on_screen && self.field.holds(flat[i].node, ios)).collect();
         match self.index {
             None => found,
-            Some(n) => found.get(n).copied().into_iter().collect(),
+            Some(n) => {
+                resolve::rank(flat, &mut found, Intent::Inspect, ios);
+                found.get(n).copied().into_iter().collect()
+            }
         }
     }
 
@@ -226,12 +324,21 @@ pub fn for_node(frame: &ObserveFrame, node: &Node) -> Option<Selector> {
     }
     let class = Field::ClassName(class(node)?.to_owned());
     let all = Selector::plain(class.clone());
-    let same = all.select(&flat, ios);
+    let mut same = all.select(&flat, ios);
     if same == [target] {
         return Some(all);
     }
-    let index = same.iter().position(|&i| i == target)?;
-    Some(Selector { field: class, index: Some(index), container: None })
+    // `index` counts in the resolver's ranking, not the reading order, and a tap ranks the clickable
+    // owners of the matches where a look ranks the matches themselves. Offer the position in
+    // either list and keep the one that gives this node to a look and its owner to a tap.
+    resolve::rank(&flat, &mut same, Intent::Inspect, ios);
+    let owner = resolve::tap_owner(&flat, target, ios);
+    let by_tap = resolve::ranked_targets(&flat, &all.query(), ios, Intent::Tap);
+    [same.iter().position(|&i| i == target), by_tap.iter().position(|&i| i == owner)].into_iter().flatten().find_map(|index| {
+        let selector = Selector { field: class.clone(), index: Some(index), container: None };
+        let tapped = resolve::first_target(&flat, &Query { index: Some(index), ..all.query() }, ios, Intent::Tap);
+        (selector.select(&flat, ios) == [target] && tapped == Some(owner)).then_some(selector)
+    })
 }
 
 /// The selector of the node at `id` (its path) in window `window`; see [`for_node`].

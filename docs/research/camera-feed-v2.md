@@ -29,9 +29,28 @@ The last one is what protocol 2 uses: no deprecated API, the surface is reachabl
 right simee sends, and the simulator service gives the host the device's namespace.
 
 `IOSurfaceIsInUse` on the host is true from the moment the port is sent (the right in flight) until
-the receiver has freed the right and every `CVPixelBuffer` it made of the surface (measured: in use
-while the app held its buffer, free about 0.5 s after it released it). So a sender that writes only
-surfaces not in use never writes one an app is reading: `sim_coresim::SurfaceRing` relies on that.
+the receiver has freed the right and every `CVPixelBuffer` it made of the surface. So a sender that
+writes only surfaces not in use never writes one an app is reading: `sim_coresim::SurfaceRing` relies
+on that.
+
+It is false again well within one frame of the app letting go (#3279). `camera-feed-v2/release.sh`
+sends 610 frames at 30 fps through a ring of 8 while the simulator process keeps the newest 1, 3 or 7
+buffers, and the host polls every 0.5 ms (an iPhone 17 on iOS 27.2, 2026-12-26, 1-minute load 26 to
+35, 3 runs each):
+
+| Buffers kept | Release seen by the host, p50 | p95 | Slowest of about 1,790 | Frames dropped |
+| --- | --- | --- | --- | --- |
+| 1 | 0.14-0.16 ms | 0.8-1.2 ms | 6.3 ms | 0 |
+| 3 | 0.15-0.17 ms | 0.8-1.2 ms | 8.0 ms | 0 |
+| 7 | 0.15-0.17 ms | 0.8-1.0 ms | 3.5 ms | 0 |
+
+A frame lasts 33 ms, so a ring of 8 always has a surface for an app that keeps up to 7. An app that
+keeps all 8 gets no new frame until it lets one go. (This page used to say about 0.5 s, which was how
+often the first probe looked.)
+
+The same probe on a simulator in its own device set (`simctl --set`) hands its surfaces over the same
+way: 0 dropped in 3 runs of 610, slowest release 10.8 ms, while the host was busy booting it (load 306
+to 403).
 
 ## Numbers: the transport alone
 
@@ -111,10 +130,10 @@ of value:
    on the host. That needs a frame type that can carry a retained `CVPixelBuffer` through the hub,
    behind a macOS-only path, since `simee-camera` links no IOSurface.
 2. **Bigger socket buffers for protocol 1** (a few lines in `feed.rs` and the shim): readers that
-   stay on bytes (emu's `feed:` source, an old shim, a device outside the default set) get about 4x
+   stay on bytes (emu's `feed:` source, an old shim) get about 4x
    cheaper frames.
-3. Devices of another device set (`--set`) get bytes today: the link opens the default set. Pass
-   the set through `Feeds` when that matters.
+3. Devices of another device set (`--set`) got bytes, the link opening the default set. Done (#3279):
+   the link opens the set the device's data directory is in.
 
 ## Limits
 

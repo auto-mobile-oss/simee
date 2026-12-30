@@ -54,11 +54,9 @@ impl Queue {
         }
         let deadline = Instant::now() + max_wait;
         let mut state = self.lock();
-        let id = state.next;
-        state.next += 1;
-        state.queues.entry(key.to_owned()).or_default().push_back(id);
+        let id = Self::take(&mut state, key);
         loop {
-            if state.queues.get(key).and_then(VecDeque::front) == Some(&id) {
+            if Self::ready(&state, key, id) {
                 break;
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -73,6 +71,20 @@ impl Queue {
         drop(state);
         HELD.with(|h| h.borrow_mut().insert(key.to_owned()));
         Ok(Ticket { held: Some((self, key.to_owned(), id)) })
+    }
+
+    /// Takes the next number at the back of `key`'s queue. [`enter`](Self::enter) and the Tear
+    /// seam (`tear::Line`) both order callers through this, [`ready`](Self::ready) and `remove`.
+    fn take(state: &mut State, key: &str) -> u64 {
+        let id = state.next;
+        state.next += 1;
+        state.queues.entry(key.to_owned()).or_default().push_back(id);
+        id
+    }
+
+    /// Whether `id` is at the front of `key`'s queue: its turn.
+    fn ready(state: &State, key: &str, id: u64) -> bool {
+        state.queues.get(key).and_then(VecDeque::front) == Some(&id)
     }
 
     fn remove(state: &mut State, key: &str, id: u64) {
@@ -97,6 +109,40 @@ impl Drop for Ticket<'_> {
         HELD.with(|h| h.borrow_mut().remove(&key));
         Queue::remove(&mut queue.lock(), &key, id);
         queue.changed.notify_all();
+    }
+}
+
+/// What the Tear model (`tear/`) drives: the queue's steps without a thread to wait on. The
+/// model takes a number, asks whether it is `ready`, and leaves, so it decides who runs and a
+/// replay is exact. It bypasses `HELD` (one thread, many callers) and the `Condvar` wake-up.
+#[cfg(feature = "tear")]
+pub mod tear {
+    use super::*;
+
+    /// One queue, driven a step at a time.
+    #[derive(Default)]
+    pub struct Line(Queue);
+
+    impl Line {
+        /// A caller arrives on `key`: its number.
+        pub fn take(&self, key: &str) -> u64 {
+            Queue::take(&mut self.0.lock(), key)
+        }
+
+        /// Whether `number` is at the front of `key`.
+        pub fn ready(&self, key: &str, number: u64) -> bool {
+            Queue::ready(&self.0.lock(), key, number)
+        }
+
+        /// The planted bug: `ready` without the front check, true for any number still queued.
+        pub fn ready_unchecked(&self, key: &str, number: u64) -> bool {
+            self.0.lock().queues.get(key).is_some_and(|q| q.contains(&number))
+        }
+
+        /// `number` is done or gave up (a timeout): it leaves `key`'s queue.
+        pub fn leave(&self, key: &str, number: u64) {
+            Queue::remove(&mut self.0.lock(), key, number);
+        }
     }
 }
 
@@ -135,6 +181,17 @@ mod tests {
         }
         assert_eq!(*order.lock().expect("order"), [0, 1, 2, 3, 4, 5]);
         assert_eq!(q.len("d"), 0);
+    }
+
+    #[test]
+    fn numbers_are_ready_in_the_order_taken_and_a_leaver_is_skipped() {
+        let q = Queue::default();
+        let mut st = q.lock();
+        let ids: Vec<u64> = (0..3).map(|_| Queue::take(&mut st, "d")).collect();
+        assert_eq!([true, false, false], [0, 1, 2].map(|i| Queue::ready(&st, "d", ids[i])));
+        Queue::remove(&mut st, "d", ids[1]);
+        Queue::remove(&mut st, "d", ids[0]);
+        assert!(Queue::ready(&st, "d", ids[2]));
     }
 
     #[test]

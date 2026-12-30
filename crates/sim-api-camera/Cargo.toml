@@ -1,0 +1,41 @@
+[package]
+name = "simee-api-camera"
+description = "simee's device camera methods: camera_sources, camera_link, camera_unlink and camera_links, and the feeds that serve a camera's source."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "automation"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[features]
+# The fixtures `simee-api`'s tests of the camera methods under the real method table build on
+# (`src/testing.rs`): a fake host, simulators and feeds.
+testing = ["sim-android/testing", "dep:emu-avd"]
+
+[dependencies]
+serde_json.workspace = true
+sim-core.workspace = true
+# The methods call the table and read its device sets through the seam (#3380).
+sim-api-core.workspace = true
+sim-android.workspace = true
+# Camera sources, the feed and the host's cameras; `device:` sources are read here (`src/device.rs`),
+# not in sim-camera, which emu links: emu reads them from the server as a `feed:`.
+sim-camera.workspace = true
+sim-coresim.workspace = true
+emu-avd = { workspace = true, optional = true }
+
+[dev-dependencies]
+sim-api-core = { workspace = true, features = ["testing"] }
+sim-android = { workspace = true, features = ["testing"] }
+emu-avd.workspace = true
+
+[lints]
+workspace = true

@@ -5,7 +5,7 @@
 //! - **Lanes**, top to bottom: the video (a filmstrip's place until the player supplies
 //!   thumbnails), input (taps as dots, swipes as bars), device events, app events and crashes,
 //!   network flows (bars colored by status, overlapping flows in rows), logs (density, errors as
-//!   ticks), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`),
+//!   ticks), signposts (an iOS collection's intervals in rows; shown when the recording has one), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`),
 //!   attachments (bars) and markers. Pressing a lane's name hides it; the hidden ones are chips
 //!   under the lanes that show them again ([`crate::registry::Prefs`]' `timeline_hidden`).
 //! - **Data** is read once on a thread of its own from `recording` and `recording_events` pages
@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use sim_api::Session;
 use sim_recording::recording::Manifest;
 use sim_recording::recording::events::{Event, Flow, Sample};
+use sim_recording::recording::perfetto_export::Signpost;
 use sim_recording::timeline::lanes::{self, Data, Glyph, Hit, Lane, Press, RULER_H, Target, Tone, View};
 use sim_recording::timeline::{Cursor, Track};
 
@@ -177,6 +178,15 @@ pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, id: &st
             true
         })?;
     }
+    if manifest.attachments.iter().any(|a| a.extra.get("source").is_some_and(|s| s == "signposts")) {
+        // A collection's trace that can't be read leaves its lane out, not the whole timeline.
+        let _ = pages(call, id, "signposts", None, None, &mut |row| {
+            if let Ok(s) = serde_json::from_value::<Signpost>(row) {
+                data.push_signpost(&s);
+            }
+            true
+        });
+    }
     data.finish();
     Ok((manifest, data))
 }
@@ -257,6 +267,16 @@ fn lane_color(track: Track) -> Color {
     }
 }
 
+/// The lanes `tl` shows with `hidden` left out: the signposts lane only when the recording has a
+/// collection, which is an iOS one and rare.
+pub fn laid_out(tl: &Timeline, hidden: &[Track]) -> Vec<Lane> {
+    let mut out = hidden.to_vec();
+    if tl.data.signposts.is_empty() {
+        out.push(Track::Signposts);
+    }
+    lanes::layout(&out, GAP)
+}
+
 /// The lanes' height under the ruler.
 fn lanes_h(layout: &[Lane]) -> f32 {
     layout.last().map_or(0.0, |l| l.y + l.h)
@@ -305,6 +325,7 @@ fn lanes_canvas(tl: &Timeline, layout: &[Lane], t: Theme) -> El {
                 glyphs(shape, &items, top, lane.h, lane.track)
             }
             Track::Network => glyphs(shape, &lanes::flows(v, d), top, lane.h / lanes::FLOW_ROWS as f32, Track::Network),
+            Track::Signposts => glyphs(shape, &lanes::signposts(v, d), top, lane.h / lanes::FLOW_ROWS as f32, Track::Signposts),
             Track::Logs => {
                 let density = lanes::logs(v, d);
                 for c in 0..density.counts.len() {
@@ -399,10 +420,10 @@ fn hover_at(tl: &Timeline, layout: &[Lane], x: f32, y: f32) -> Option<Hover> {
 }
 
 fn on_drag<S>(s: &mut S, d: &Drag, hidden: &[Track], hooks: Hooks<S>) {
-    let layout = lanes::layout(hidden, GAP);
     let mut open = None;
     {
         let Some((tl, cursor)) = (hooks.at)(s) else { return };
+        let layout = laid_out(tl, hidden);
         let scrub = d.start_y < RULER_H;
         match (d.phase, lanes::press(&tl.view, d.start_x, d.x, scrub)) {
             (Phase::Down, Press::Seek(t)) if scrub => cursor.seek(t),
@@ -450,7 +471,7 @@ impl Names {
 
 /// [`view`] with the host's lane names.
 pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: Theme, dark: bool, hooks: Hooks<S>, names: Names) -> El {
-    let layout = lanes::layout(hidden, GAP);
+    let layout = laid_out(tl, hidden);
     let h = RULER_H + lanes_h(&layout);
     let w = tl.view.columns() as f32;
     let hidden_bits: u16 = hidden.iter().fold(0, |b, t| b | 1 << Track::ALL.iter().position(|a| a == t).unwrap_or(0));
@@ -468,8 +489,8 @@ pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], 
         .child(canvas(marks_over(tl, cursor, h, t)).size(w, h).absolute(0.0, 0.0).inert())
         .on_drag(move |s: &mut S, d: &mut Drag, _: &mut Tx| on_drag(s, d, &hidden_list, hooks))
         .on_pointer_move_local(move |s: &mut S, p: rune::PointerEvent, _: &mut Tx| {
-            let layout = lanes::layout(&hidden_move, GAP);
             if let Some((tl, _)) = (hooks.at)(s) {
+                let layout = laid_out(tl, &hidden_move);
                 tl.hover = hover_at(tl, &layout, p.x, p.y);
             }
         })
@@ -567,7 +588,7 @@ pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], 
     )));
     if names.chips && !hidden.is_empty() {
         let mut chips = row().w_full().gap(6.0).pl(LABEL_W).child(text("Hidden:".to_owned()).font(type_::LABEL).color(t.text_secondary));
-        for &track in hidden {
+        for &track in hidden.iter().filter(|&&t| t != Track::Signposts || !tl.data.signposts.is_empty()) {
             chips = chips.child(
                 text(format!("+ {}", (names.label)(track)))
                     .key(hidden_key(track))
@@ -643,7 +664,7 @@ pub fn scene(s: &mut State) {
     let mut session = crate::player::PlaybackSession::fixed("20261201-110000", opened, &crate::player::counter_frame(w, h, 47), crash);
     session.cursor.select_range(42_000_000_000, 50_000_000_000);
     let mut timeline = Timeline::new(&session.id, duration, data, 760.0);
-    let layout = lanes::layout(&[], GAP);
+    let layout = laid_out(&timeline, &[]);
     let app = layout.iter().find(|l| l.track == Track::App).map_or(0.0, |l| l.y + l.h / 2.0);
     timeline.hover = hover_at(&timeline, &layout, timeline.view.x_of(crash), RULER_H + app);
     session.timeline = Some(timeline);

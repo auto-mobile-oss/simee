@@ -1,0 +1,80 @@
+{
+  "spec": {
+    "id": "v",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "requires": {
+      "platform": ["media"]
+    },
+    "platform": {
+      "on": {
+        "media.fullscreenChanged": [
+          {
+            "type": "emit",
+            "name": "mode"
+          }
+        ]
+      }
+    },
+    "media": {
+      "players": {
+        "main": {
+          "kind": "video",
+          "source": {
+            "asset": "trailer"
+          }
+        }
+      }
+    },
+    "root": {
+      "type": "column",
+      "children": [
+        {
+          "type": "videoPlayer",
+          "id": "hero",
+          "player": "main",
+          "fullscreen": "yes"
+        },
+        {
+          "type": "text",
+          "text": "{platform:/media/players/main/fullscreen}"
+        },
+        {
+          "type": "button",
+          "label": "Full screen",
+          "onTap": [
+            {
+              "type": "platform",
+              "call": "media.enterFullscreen",
+              "args": {
+                "player": {
+                  "value": "main"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "button",
+          "label": "Back",
+          "onTap": [
+            {
+              "type": "platform",
+              "call": "media.exitFullscreen",
+              "args": {
+                "player": {
+                  "value": "main"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expectedPath": "root.children[0].fullscreen",
+  "expectedMessage": "Invalid boolean value"
+}

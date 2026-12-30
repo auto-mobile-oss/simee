@@ -81,6 +81,17 @@ fn limits_convert_to_the_metric_unit() {
 }
 
 #[test]
+fn a_signpost_interval_is_a_time_in_ms_and_lower_is_better() {
+    let m = "signpost.com_apple_uikit.updatecycle.updatesequence.ms";
+    assert_eq!(metric_unit(m), Some("ms"));
+    assert_eq!(lower_is_better(m), Some(true));
+    assert_eq!(parse_rule(&format!("{m} p95 <= 0.5 s")).map(|r| r.limit), Ok(Limit::Value(500.0)));
+    assert_eq!(parse_rule(&format!("{m} p95 <= 40ms")).map(|r| r.limit), Ok(Limit::Value(40.0)));
+    // A neighbor that merely contains "ms" stays unknown.
+    assert_eq!(metric_unit("native.ios.alarms"), None);
+}
+
+#[test]
 fn a_bad_rule_says_what_is_wrong() {
     for (line, want) in [
         ("", "empty"),
@@ -232,6 +243,15 @@ fn a_metric_the_platform_cannot_record_is_not_evaluated_with_why() {
     assert!(r.results[1].reason.as_deref().is_some_and(|w| w.contains("no `native.ios.hitch_ms_per_s` samples")));
     let r = check(&rules, &Series::new(), android(), FailOn::Error);
     assert!(r.results[1].reason.as_deref().is_some_and(|w| w.contains("iOS-only")));
+}
+
+#[test]
+fn an_empty_sampler_metric_names_the_variable_that_starts_the_sampler() {
+    let rules = [parse_rule("frames.fps p50 >= 55").expect("rule"), parse_rule("signpost.app.net.load.ms p95 <= 40").expect("rule")];
+    let r = check(&rules, &Series::new(), android(), FailOn::Error);
+    assert!(r.results[0].reason.as_deref().is_some_and(|w| w.contains("SIMEE_PERF_SAMPLE=on")), "{:?}", r.results[0]);
+    // A signpost's intervals come from `signposts`, not the sampler.
+    assert!(r.results[1].reason.as_deref().is_some_and(|w| !w.contains("SIMEE_PERF_SAMPLE")), "{:?}", r.results[1]);
 }
 
 /// A baseline recorded from the smooth fixture, plus `extra` spread on the fps p50.
@@ -476,4 +496,30 @@ fn a_baseline_of_unknown_exactness_is_still_judged() {
     let at = Against { baseline: Some(&busy), ..Against::new(Platform::Android, 1) };
     let o = evaluate(&rules[0], &fixture(true), at);
     assert!(o.reason.as_deref().is_some_and(|w| w.contains("`replace: true`")), "{o:?}");
+}
+
+/// #5024: seconds nothing moved in aren't a frame rate. They are left out, and with too few others
+/// the rule is not judged; a janky animation still fails.
+#[test]
+fn a_still_screen_is_not_judged_on_its_frame_rate() {
+    let rules = [parse_rule("frames.fps p50 >= 55 error").expect("rule")];
+    let run = |fps: &dyn Fn(i64) -> (f64, bool)| {
+        let at = |f: &dyn Fn(i64) -> f64| ((0..60).map(|s| Agg::sample(s * 1000, f(s))).collect::<Vec<_>>(), true);
+        let series =
+            Series::from([("frames.fps".to_owned(), at(&|s| fps(s).0)), (STILL_METRIC.to_owned(), at(&|s| f64::from(u8::from(fps(s).1))))]);
+        evaluate(&rules[0], &series, android())
+    };
+    let still = run(&|_| (0.0, true));
+    assert_eq!((still.verdict, still.samples), (Verdict::NotEvaluated, 0));
+    assert!(still.reason.as_deref().is_some_and(|r| r.starts_with(STILL_REASON) && r.contains("60 of 60")), "{still:?}");
+    let tick = run(&|s| (10.0, s >= 3));
+    assert_eq!((tick.verdict, tick.samples), (Verdict::NotEvaluated, 3), "a few moving seconds are too few: {tick:?}");
+    let janky = run(&|s| if s < 40 { (0.0, true) } else { (30.0, false) });
+    assert_eq!((janky.verdict, janky.value, janky.samples), (Verdict::Fail, Some(30.0), 20));
+    let smooth = run(&|s| if s < 40 { (0.0, true) } else { (60.0, false) });
+    assert_eq!((smooth.verdict, smooth.value), (Verdict::Pass, Some(60.0)));
+    // A rolled-up point is left out only when the whole of it was still.
+    let half = Agg { min: 0.0, ..Agg::sample(0, 1.0) };
+    let series = Series::from([("frames.fps".into(), (vec![Agg::sample(0, 30.0)], false)), (STILL_METRIC.into(), (vec![half], false))]);
+    assert_eq!(judged(&series, "frames.fps").1, 0);
 }

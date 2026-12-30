@@ -98,6 +98,19 @@ impl Display {
     }
 }
 
+/// Whether the device type `device_type_id` has the built-in screen `which` names: `outer` and
+/// `inner` are an iPhone Duo's two, so any other device type is refused them, as Android refuses a
+/// display its device lacks. The main screen and CarPlay's (checked apart) pass.
+pub fn check_builtin(which: Display, device_type_id: &str) -> Result<(), String> {
+    match which {
+        Display::Builtin(screen) if !folds(device_type_id) => {
+            let name = screen.as_str();
+            Err(format!("display={name} is an iPhone Duo's {name} screen; this device has one built-in screen (use `main`)"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The screen in use given whether each of a two-screen device's screens shows anything: the
 /// inner one when only it is lit, else the outer one (folded, booting, or both black).
 pub fn active(outer_lit: bool, inner_lit: bool) -> Screen {
@@ -154,6 +167,12 @@ pub const SWAP_WAIT: std::time::Duration = std::time::Duration::from_millis(250)
 /// again: often enough to follow either within a few frames.
 pub const TURN_RECHECK: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// [`TURN_HOLD`] and [`SWAP_WAIT`] while a fold is known to be under way ([`TurnHold::folding`]): no
+/// real turn is delayed then, and on a busy Mac (iOS 27.2, load average 106) the screens took 0.7
+/// to 1.2 s to swap after the read changed, and the read up to 0.6 s to follow a swap.
+pub const FOLD_HOLDS: (std::time::Duration, std::time::Duration) =
+    (std::time::Duration::from_millis(2500), std::time::Duration::from_millis(1500));
+
 /// What a look at a two-screen device's screens found, for [`TurnHold::look`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
@@ -187,22 +206,30 @@ pub struct TurnHold {
     held: Option<(Rotation, std::time::Instant)>,
     /// When a swap was first seen waiting for its read.
     swap: Option<std::time::Instant>,
+    /// A fold is known to be under way: wait [`FOLD_HOLDS`].
+    folding: bool,
 }
 
 impl TurnHold {
+    /// The hold for a caller that knows the device is being folded: it waits [`FOLD_HOLDS`].
+    pub fn folding() -> Self {
+        Self { folding: true, ..Self::default() }
+    }
+
     /// One look: what it found (`look`), the turn shown now (`shown`) and the turn of the screen
     /// in use as read now (`read`).
     pub fn look(&mut self, look: Look, shown: Rotation, read: Rotation, now: std::time::Instant) -> Step {
+        let (turn_hold, swap_wait) = if self.folding { FOLD_HOLDS } else { (TURN_HOLD, SWAP_WAIT) };
         let waited = |since: std::time::Instant, limit| now.saturating_duration_since(since) >= limit;
         match look {
             Look::First => {
-                *self = Self::default();
+                *self = Self { folding: self.folding, ..Self::default() };
                 Step::Turn(read)
             }
             Look::Swap => {
                 self.held = None;
                 let since = *self.swap.get_or_insert(now);
-                if read != shown || waited(since, SWAP_WAIT) {
+                if read != shown || waited(since, swap_wait) {
                     self.swap = None;
                     Step::Turn(read)
                 } else {
@@ -217,7 +244,7 @@ impl TurnHold {
                 }
                 match self.held {
                     Some((held, since)) if held == read => {
-                        if !waited(since, TURN_HOLD) {
+                        if !waited(since, turn_hold) {
                             return Step::Keep;
                         }
                         self.held = None;
@@ -236,6 +263,47 @@ impl TurnHold {
     /// [`TURN_RECHECK`].
     pub fn holding(&self) -> bool {
         self.held.is_some() || self.swap.is_some()
+    }
+}
+
+/// The screen and turn an iPhone Duo's pictures show. A fold changes the interface orientation both
+/// screens report before or after they swap, so [`TurnHold`] says when a turn read counts, as in the
+/// desktop's view (#3054): without it a fold shows sideways for up to a second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Facing {
+    shown: Option<(Screen, Rotation)>,
+    hold: TurnHold,
+}
+
+impl Facing {
+    /// Goes on from the screen and turn last `shown`; with none, the first look counts as read.
+    pub fn from(shown: Option<(Screen, Rotation)>) -> Self {
+        Self { shown, hold: TurnHold::default() }
+    }
+
+    /// [`Facing::from`] while the device is known to be folding ([`TurnHold::folding`]).
+    pub fn folding(shown: Option<(Screen, Rotation)>) -> Self {
+        Self { shown, hold: TurnHold::folding() }
+    }
+
+    /// The screen and turn to show, with `screen` in use and `read` its turn as read now.
+    pub fn look(&mut self, screen: Screen, read: Rotation, now: std::time::Instant) -> (Screen, Rotation) {
+        let (look, shown) = match self.shown {
+            None => (Look::First, (screen, read)),
+            Some(shown) => (if shown.0 == screen { Look::Same } else { Look::Swap }, shown),
+        };
+        let next = match self.hold.look(look, shown.1, read, now) {
+            Step::Keep | Step::Wait => shown,
+            Step::Turn(turn) => (screen, turn),
+        };
+        self.shown = Some(next);
+        next
+    }
+
+    /// Whether what it shows may be about to change: look again within [`TURN_RECHECK`]. When it
+    /// isn't, it shows the screen and turn of the last look.
+    pub fn holding(&self) -> bool {
+        self.hold.holding()
     }
 }
 
@@ -1102,11 +1170,52 @@ pub fn logged_angle<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<f64>
 /// Another SpringBoard's lines (an earlier boot's or a respring's: the log outlives them) are
 /// left out.
 pub fn resting_angle<'a>(lines: impl IntoIterator<Item = &'a str>, springboard: i32) -> Option<f64> {
+    rested(lines, springboard).map(|(angle, _)| angle)
+}
+
+/// [`resting_angle`], and whether the line that says so is one the hinge stopped at (a pose, a
+/// transition's end or a stall) rather than a sweep's target or an orientation deferral's pose.
+pub fn rested<'a>(lines: impl IntoIterator<Item = &'a str>, springboard: i32) -> Option<(f64, bool)> {
     lines
         .into_iter()
         .filter(|l| springboard_pid(l) == Some(springboard) && (l.contains("currentPose:") || settled_line(l)))
-        .filter_map(angle_in)
+        .filter_map(|l| angle_in(l).map(|a| (a, end_line(l))))
         .last()
+}
+
+/// Where a fold to `target` left the hinge when no end for it was read as it moved, with what says so
+/// (`fold`'s `angle_source`, #5916). `moved` is whether its sweep went anywhere ([`swept`]) and
+/// `resting` what SpringBoard's log says after it ([`rested`]):
+/// - `springboard`: the end SpringBoard logged for the sweep, read late;
+/// - `springboard_sweep`: the sweep's own target. SpringBoard logs no pose for a sweep that crosses no
+///   swap boundary, and answers once the sweep is over;
+/// - `springboard_current`: the hinge was there already, by SpringBoard's own account;
+/// - `screen`: SpringBoard's log holds no pose, no sweep went anywhere and the target is one of the two
+///   ends, whose screen alone is lit (`lit`, [`lit_rest`]);
+/// - `requested`: nothing read says so, and the angle is the request's.
+pub fn unmoved(target: f64, moved: bool, resting: Option<(f64, bool)>, lit: Option<f64>) -> (f64, &'static str) {
+    match resting {
+        Some((at, ended)) if (at - target).abs() <= 1.0 => match (moved, ended) {
+            (false, _) => (at, "springboard_current"),
+            (true, true) => (at, "springboard"),
+            (true, false) => (at, "springboard_sweep"),
+        },
+        Some(_) => (target, "requested"),
+        None if !moved && expected_screen(target).is_some() && lit.and_then(expected_screen) == expected_screen(target) => {
+            (target, "screen")
+        }
+        None => (target, "requested"),
+    }
+}
+
+/// Whether `lines` say a sweep went anywhere: SpringBoard logs one from where the hinge is to where it
+/// is, too (`absoluteSweeping (100.0 -> 100.0 ...`).
+pub fn swept<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    lines.into_iter().any(|l| {
+        let Some((_, sweep)) = l.split_once(SWEEPING) else { return false };
+        let from = sweep.split_once(" -> ").and_then(|(from, _)| from.trim().parse::<f64>().ok());
+        from.zip(angle_in(l)).is_none_or(|(from, to)| (from - to).abs() > 1.0)
+    })
 }
 
 /// Where the hinge rests by the lit screen, for a SpringBoard whose log shows no pose (iOS 27.2
@@ -1206,21 +1315,24 @@ const SWEEPING: &str = "absoluteSweeping (";
 /// when they started: the primary one of the last display transition that `COMPLETED`
 /// (`.cover:pri .inner:off`), else `before` when SpringBoard logged a pose but no transition (the
 /// hinge moved without crossing its swap boundary), else `None` (nothing logged).
-pub fn logged_screen<'a>(before: Screen, lines: impl IntoIterator<Item = &'a str>) -> Option<Screen> {
-    let mut posed = false;
-    let mut moved = None;
-    for line in lines.into_iter().filter(|l| l.contains("SpringBoard")) {
-        posed |= angle_in(line).is_some();
-        // A transition SpringBoard canceled (the hinge stopped short) names the primary screen too.
-        if let Some((_, transition)) = line.split_once("COMPLETED:").or_else(|| line.split_once("CANCELLED:")) {
-            if transition.contains(".inner:pri") {
-                moved = Some(Screen::Inner);
-            } else if transition.contains(".cover:pri") {
-                moved = Some(Screen::Outer);
-            }
-        }
-    }
-    moved.or(posed.then_some(before))
+pub fn logged_screen<'a>(before: Screen, lines: impl IntoIterator<Item = &'a str> + Clone) -> Option<Screen> {
+    let posed = || lines.clone().into_iter().any(|l| l.contains("SpringBoard") && angle_in(l).is_some());
+    moved_to(lines.clone()).or_else(|| posed().then_some(before))
+}
+
+/// The primary screen of the last display transition SpringBoard's lines say is over. One that was
+/// canceled (the hinge stopped short) names the primary screen too.
+pub fn moved_to<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<Screen> {
+    let over = |line: &'a str| line.split_once("COMPLETED:").or_else(|| line.split_once("CANCELLED:"));
+    lines
+        .into_iter()
+        .filter(|l| l.contains("SpringBoard"))
+        .filter_map(|line| {
+            let (_, transition) = over(line)?;
+            let inner = transition.contains(".inner:pri").then_some(Screen::Inner);
+            inner.or_else(|| transition.contains(".cover:pri").then_some(Screen::Outer))
+        })
+        .last()
 }
 
 /// The last `<degrees>° (` in a line, or where it says the hinge `stalled at <degrees>°`, clamped to
@@ -1248,7 +1360,64 @@ fn angle_in(line: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_second_built_in_screen_is_the_duo_s_alone() {
+        let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+        let phone = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
+        for which in [Display::Builtin(Screen::Outer), Display::Builtin(Screen::Inner)] {
+            assert_eq!(check_builtin(which, duo), Ok(()));
+            let e = check_builtin(which, phone).expect_err("one screen");
+            assert!(e.contains("this device has one built-in screen"), "{e}");
+        }
+        assert!(check_builtin(Display::Builtin(Screen::Outer), phone).expect_err("outer").starts_with("display=outer"));
+        assert_eq!(check_builtin(Display::Active, phone), Ok(()));
+        assert_eq!(check_builtin(Display::CarPlay, phone), Ok(()));
+    }
+
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_fold_never_shows_a_screen_at_the_other_ones_turn() {
+        let (start, ms) = (std::time::Instant::now(), std::time::Duration::from_millis);
+        let (outer, inner) = ((Screen::Outer, Rotation::Deg0), (Screen::Inner, Rotation::Deg90));
+        let mut f = Facing::default();
+        assert_eq!(f.look(outer.0, outer.1, start), outer);
+        // Unfolding: the new turn is read 300 ms before the inner screen lights.
+        assert_eq!(f.look(Screen::Outer, Rotation::Deg90, start + ms(10)), outer);
+        assert!(f.holding(), "looked at again though no frame comes");
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg90, start + ms(310)), inner);
+        assert!(!f.holding());
+        // Folding: the outer screen lights first, and its turn follows.
+        assert_eq!(f.look(Screen::Outer, Rotation::Deg90, start + ms(1000)), inner, "until the read settles");
+        assert_eq!(f.look(Screen::Outer, Rotation::Deg0, start + ms(1050)), outer);
+        // A swap whose turn stays, and a turn with no fold, show a little later.
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg0, start + ms(2000)), outer);
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg0, start + ms(2000) + SWAP_WAIT), (Screen::Inner, Rotation::Deg0));
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg90, start + ms(3000)), (Screen::Inner, Rotation::Deg0));
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg90, start + ms(3000) + TURN_HOLD), inner);
+    }
+
+    #[test]
+    fn a_picture_taken_on_its_own_goes_on_from_the_last_one() {
+        let now = std::time::Instant::now();
+        let mut first = Facing::from(None);
+        assert_eq!(first.look(Screen::Inner, Rotation::Deg90, now), (Screen::Inner, Rotation::Deg90));
+        assert!(!first.holding(), "nothing to compare with: as read");
+        let last = Some((Screen::Outer, Rotation::Deg0));
+        let mut turning = Facing::from(last);
+        turning.look(Screen::Outer, Rotation::Deg90, now);
+        assert!(turning.holding(), "a fold may be under way");
+        let mut unfolded = Facing::from(last);
+        assert_eq!(unfolded.look(Screen::Inner, Rotation::Deg90, now), (Screen::Inner, Rotation::Deg90));
+        assert!(!unfolded.holding(), "folded long ago: at once");
+        // A fold known to be under way is waited for longer than a turn that may be real.
+        let mut folding = Facing::folding(last);
+        folding.look(Screen::Outer, Rotation::Deg90, now);
+        assert_eq!(folding.look(Screen::Outer, Rotation::Deg90, now + TURN_HOLD * 2), (Screen::Outer, Rotation::Deg0));
+        assert!(folding.holding());
+        assert_eq!(folding.look(Screen::Inner, Rotation::Deg90, now + TURN_HOLD * 3), (Screen::Inner, Rotation::Deg90));
+        assert!(!folding.holding());
+    }
 
     #[test]
     fn an_unfold_whose_read_lands_first_never_turns_the_outer_screen() {
@@ -2158,5 +2327,33 @@ mod tests {
         }
         assert_eq!(many.lines().count(), KEPT_POSES);
         assert_eq!(kept_pose(&many, &KeptPose { udid: "0", springboard: 1, started_s: 1 }), None, "the oldest went");
+    }
+
+    #[test]
+    fn a_fold_to_where_the_hinge_is_says_what_confirms_it() {
+        // A Duo just booted: SpringBoard logged `fullyClosed` as it started.
+        assert_eq!(unmoved(CLOSED, false, Some((0.0, true)), Some(CLOSED)), (CLOSED, "springboard_current"));
+        // `fold opened` again, and a repeated half-opened, whose screen would say nothing.
+        assert_eq!(unmoved(OPEN, false, Some((179.6, true)), Some(OPEN)), (179.6, "springboard_current"));
+        assert_eq!(unmoved(100.0, false, Some((100.0, true)), Some(OPEN)), (100.0, "springboard_current"));
+        // No pose in the log: the lit screen, at the ends alone.
+        assert_eq!(unmoved(OPEN, false, None, Some(OPEN)), (OPEN, "screen"));
+        assert_eq!(unmoved(CLOSED, false, None, Some(CLOSED)), (CLOSED, "screen"));
+        assert_eq!(unmoved(100.0, false, None, Some(OPEN)), (100.0, "requested"));
+        assert_eq!(unmoved(OPEN, false, None, Some(CLOSED)), (OPEN, "requested"), "the other screen");
+        assert_eq!(unmoved(OPEN, false, None, None), (OPEN, "requested"), "both or neither lit");
+        // The hinge was sent off and no end was read: the last pose is where it came from.
+        assert_eq!(unmoved(OPEN, true, Some((100.0, true)), Some(OPEN)), (OPEN, "requested"));
+        assert_eq!(unmoved(OPEN, true, None, Some(OPEN)), (OPEN, "requested"));
+        assert!(swept(["SpringBoard[1:2] absoluteSweeping (0 -> 180 over 0.5s, position=1)"]) && !swept(["SpringBoard[1:2] x"]));
+        assert!(!swept(["SpringBoard[1:2] absoluteSweeping (100.0 -> 100.0 over 0.42s, position=0.56)"]), "it stayed put");
+        // A sweep that crosses no swap boundary logs its target and no pose; an end read late is an end.
+        let book_to_flat = [
+            "2026-11-29 15:44:52.439 Df SpringBoard[46142:1bc3ece5] [com.apple.SpringBoard:DevicePose] SBDisplayToolServiceCoordinator: absoluteSweeping (100.0 -> 180.0 over 0.42s, position=0.56)",
+        ];
+        assert!(swept(book_to_flat));
+        assert_eq!(rested(book_to_flat, 46142), Some((OPEN, false)));
+        assert_eq!(unmoved(OPEN, true, rested(book_to_flat, 46142), Some(OPEN)), (OPEN, "springboard_sweep"));
+        assert_eq!(unmoved(OPEN, true, Some((OPEN, true)), Some(OPEN)), (OPEN, "springboard"));
     }
 }

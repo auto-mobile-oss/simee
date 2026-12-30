@@ -141,6 +141,11 @@ pub struct Settings {
     /// The console ports the window's Android boots pick from, `5700-5798` (#658); stock's
     /// 5554-5682 when unset. `SIMEE_EMU_PORTS` wins over it.
     pub emu_ports: Option<String>,
+    /// Whether the window's Android boots start emu with `-gpu metal` (macOS, #1642): its frames
+    /// then come as IOSurfaces the window shows zero-copy. Off (emu's default renderer, frames
+    /// read back into pixels) unless set; an emulator running already keeps its renderer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub android_gpu_metal: bool,
     /// Whether the device list is in resource mode ([`crate::resources`]); Resources is not a pane
     /// (#701), and migration leaves it as it was.
     pub resources: crate::resources::Prefs,
@@ -204,6 +209,26 @@ pub struct Settings {
     /// a warning or a failure ([`crate::health::first_run`], #2382): never again by itself.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub health_first_run_done: bool,
+    /// The DevTools host's dock side, size and selected panel ([`crate::devtools`], #3862). Kept
+    /// whether or not this build has the host, so a debug build's choices survive a release run.
+    #[serde(skip_serializing_if = "DevtoolsPrefs::is_default")]
+    pub devtools: DevtoolsPrefs,
+}
+
+/// Where the DevTools host docks, how big it is and which panel shows. A size of 0 is the
+/// default for the dock side; an empty panel is the first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevtoolsPrefs {
+    pub dock: sim_core::devtools::Dock,
+    pub size: f32,
+    pub panel: String,
+}
+
+impl DevtoolsPrefs {
+    fn is_default(&self) -> bool {
+        *self == DevtoolsPrefs::default()
+    }
 }
 
 impl Default for Settings {
@@ -227,6 +252,7 @@ impl Default for Settings {
             popouts: BTreeMap::new(),
             screenshot_dir: None,
             emu_ports: None,
+            android_gpu_metal: false,
             resources: crate::resources::Prefs::default(),
             pane: None,
             popout_panes: BTreeMap::new(),
@@ -248,6 +274,7 @@ impl Default for Settings {
             settings_page: String::new(),
             keymap: BTreeMap::new(),
             health_first_run_done: false,
+            devtools: DevtoolsPrefs::default(),
         }
     }
 }
@@ -572,6 +599,19 @@ mod tests {
             },
             ..Settings::default()
         }
+    }
+
+    /// #1642: the Metal renderer for the window's Android boots is kept when set, and off in a
+    /// file from before it (which holds no key, as a default file doesn't).
+    #[test]
+    fn the_android_metal_renderer_is_kept_and_off_in_an_older_file() {
+        let dir = TempDir::new();
+        write(&dir.file(), &Settings::default()).unwrap();
+        assert!(!std::fs::read_to_string(dir.file()).unwrap().contains("android_gpu_metal"), "off: no key");
+        write(&dir.file(), &Settings { android_gpu_metal: true, ..sample() }).unwrap();
+        assert!(Store::open(dir.file()).current.android_gpu_metal);
+        std::fs::write(dir.file(), r#"{"version": 1, "last_device": "A"}"#).unwrap();
+        assert!(!Store::open(dir.file()).current.android_gpu_metal);
     }
 
     #[test]

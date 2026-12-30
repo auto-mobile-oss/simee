@@ -181,6 +181,65 @@ final class WatchCommandHandlerTests: XCTestCase {
         }
     }
 
+    private func watchNode(
+        _ id: String, _ bounds: (Int, Int, Int, Int), children: [SdkViewNode]? = nil
+    ) -> SdkViewNode {
+        SdkViewNode(
+            className: "XCUIElementType(1)",
+            bounds: SdkBounds(left: bounds.0, top: bounds.1, right: bounds.2, bottom: bounds.3),
+            accessibilityIdentifier: id, children: children
+        )
+    }
+
+    private func occlusion(_ nodes: [SdkViewNode]) -> [String: Bool] {
+        var flags: [String: Bool] = [:]
+        func walk(_ node: SdkViewNode) {
+            if let id = node.accessibilityIdentifier { flags[id] = node.isOccluded }
+            node.children?.forEach(walk)
+        }
+        nodes.forEach(walk)
+        return flags
+    }
+
+    private let screen = SdkBounds(left: 0, top: 0, right: 208, bottom: 248)
+
+    func testAlertIsDrawnOverTheAppAndCoversTheRowsBehindIt() {
+        // The permission alert over the fixture on a 46mm watch, as captured on watchOS 27.2 (#4104):
+        // a row wholly on screen, one running off its bottom, and one below it.
+        let app = [watchNode("list", (0, 163, 208, 400), children: [
+            watchNode("row-1", (2, 169, 206, 225)),
+            watchNode("row-2", (2, 230, 206, 286)),
+            watchNode("row-3", (2, 291, 206, 347)),
+        ])]
+        let alert = watchNode("alert", (0, 0, 208, 248), children: [watchNode("allow", (0, 241, 208, 291))])
+        let children = watchForegroundChildren(app: app, alerts: [alert], screen: screen)
+        XCTAssertEqual(children.map(\.accessibilityIdentifier), ["list", "alert"])
+        XCTAssertEqual(
+            occlusion(children),
+            ["list": true, "row-1": true, "row-2": true, "row-3": false, "alert": false, "allow": false]
+        )
+    }
+
+    func testAppNodesOutsideAnAlertStayUncovered() {
+        // A short alert covers only what lies wholly inside it.
+        let app = [
+            watchNode("header", (0, 0, 187, 40)),
+            watchNode("straddling", (0, 90, 187, 130)),
+            watchNode("footer", (0, 180, 187, 223)),
+        ]
+        let alert = watchNode("alert", (0, 0, 187, 100))
+        let children = watchForegroundChildren(app: app, alerts: [alert], screen: screen)
+        XCTAssertEqual(
+            occlusion(children), ["header": true, "straddling": false, "footer": false, "alert": false]
+        )
+    }
+
+    func testNoAlertLeavesTheAppTreeUnchanged() {
+        let app = [watchNode("row-1", (2, 163, 185, 214))]
+        let children = watchForegroundChildren(app: app, alerts: [], screen: screen)
+        XCTAssertEqual(occlusion(children), ["row-1": false])
+    }
+
     func testSystemAlertsIgnoreEmptyAlerts() {
         let tree = WatchAlertTree(element: "root", children: [
             WatchAlertTree(element: "empty", elementType: 7),

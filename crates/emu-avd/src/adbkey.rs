@@ -18,6 +18,9 @@ use rsa::{Pkcs1v15Sign, PrivateKey};
 
 const BITS: usize = 2048;
 
+/// How long a key made here has to stay before it counts as the host's ([`settled`]): longer than adb takes to make one.
+const WATCH: Duration = Duration::from_secs(2);
+
 /// An adb host key: the private key and its `adbkey.pub` line.
 pub struct AdbKey {
     key: PrivateKey,
@@ -96,13 +99,14 @@ impl AdbKey {
 
     /// The key in `dir` (`adbkey`), made there first when there is none. A new key's file is
     /// created with mode 0600 and never replaces one another process wrote meanwhile; its
-    /// `adbkey.pub` is written too when absent.
+    /// `adbkey.pub` is written too when absent. An adb that was making its own at that moment replaces it, so a new key is
+    /// watched for 2 seconds, and the answer is the one that is there in the end (#6052).
     pub fn load_or_create(dir: &Path) -> Result<AdbKey, String> {
-        AdbKey::load_or_create_with(dir, AdbKey::generate)
+        AdbKey::load_or_create_with(dir, WATCH, AdbKey::generate)
     }
 
     /// [`AdbKey::load_or_create`] with the key maker passed in, so a test can skip the prime search.
-    fn load_or_create_with(dir: &Path, make: impl FnOnce() -> Result<AdbKey, String>) -> Result<AdbKey, String> {
+    fn load_or_create_with(dir: &Path, watch: Duration, make: impl FnOnce() -> Result<AdbKey, String>) -> Result<AdbKey, String> {
         let path = dir.join("adbkey");
         match std::fs::read_to_string(&path) {
             Ok(pem) => return AdbKey::from_pem(&pem).map_err(|e| format!("{}: {e}", path.display())),
@@ -119,7 +123,33 @@ impl AdbKey {
             return Err(format!("{}: {e}", path.display()));
         }
         let _ = write_new(&dir.join("adbkey.pub"), format!("{}\n", key.public_line()).as_bytes(), 0o644);
-        Ok(key)
+        settled(dir, key, watch)
+    }
+
+    /// Makes sure `dir` has an `adbkey.pub` for a boot to pass to the guest (#5662): from `adbkey` when only that is there,
+    /// else as a new pair. True when it wrote one. Without it, a device whose first boot comes before adb's own first use is
+    /// not authorized, and an image that takes the key only on its first boot never is.
+    pub fn ensure_public(dir: &Path) -> Result<bool, String> {
+        AdbKey::ensure_public_with(dir, WATCH, AdbKey::generate)
+    }
+
+    /// [`AdbKey::ensure_public`] with the key maker passed in, as [`AdbKey::load_or_create_with`] has it.
+    fn ensure_public_with(dir: &Path, watch: Duration, make: impl FnOnce() -> Result<AdbKey, String>) -> Result<bool, String> {
+        if matches!(crate::debug_boot::host_key(dir), crate::debug_boot::HostKey::Public(_)) {
+            return Ok(false);
+        }
+        let private = dir.join("adbkey");
+        // An adb server that starts at the same moment may still be writing its own.
+        let key = if private.exists() {
+            read_key_settling(&private, 10, Duration::from_millis(50))?
+        } else {
+            AdbKey::load_or_create_with(dir, watch, make)?
+        };
+        let public = dir.join("adbkey.pub");
+        match write_new(&public, format!("{}\n", key.public_line()).as_bytes(), 0o644) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(format!("{}: {e}", public.display())),
+            _ => Ok(true),
+        }
     }
 
     /// The host's key ([`android_dir`]), loaded once per process.
@@ -162,6 +192,28 @@ fn read_key_settling(path: &Path, tries: u32, pause: Duration) -> Result<AdbKey,
     Err(last)
 }
 
+/// The key `dir` has once its files stayed the same for `watch`, `key` being the one just written there. adb looks for a key, makes
+/// one, and then writes it over whatever is there by now: a device given `key` before that would never trust the host (#6052).
+fn settled(dir: &Path, mut key: AdbKey, watch: Duration) -> Result<AdbKey, String> {
+    let base64 = |line: &str| line.split_whitespace().next().unwrap_or_default().to_owned();
+    let mut since = std::time::Instant::now();
+    while since.elapsed() < watch {
+        std::thread::sleep((watch / 20).max(Duration::from_millis(1)));
+        // Unreadable for a moment is adb writing it.
+        let now = read_key_settling(&dir.join("adbkey"), 10, Duration::from_millis(50))?;
+        if base64(now.public_line()) != base64(key.public_line()) {
+            key = now;
+            since = std::time::Instant::now();
+        }
+    }
+    // adb writes the public half after the private one. Without it, or with the replaced key's, it is written here.
+    let public = dir.join("adbkey.pub");
+    if std::fs::read_to_string(&public).map(|line| base64(&line)).ok() != Some(base64(key.public_line())) {
+        std::fs::write(&public, format!("{}\n", key.public_line())).map_err(|e| format!("{}: {e}", public.display()))?;
+    }
+    Ok(key)
+}
+
 /// Creates `path` with `mode`, failing if it exists.
 fn write_new(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     use sim_core::hostfs::OpenOptionsExt;
@@ -195,6 +247,56 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_finds_a_public_key_whatever_the_host_had() {
+        let line = AdbKey::from_pem(PEM).expect("key").public_line().split(' ').next().expect("base64").to_owned();
+        let public = |dir: &Path| std::fs::read_to_string(dir.join("adbkey.pub")).expect("adbkey.pub");
+        let never = || -> Result<AdbKey, String> { panic!("the host has a key") };
+        // Nothing: the pair is made, and the next boot leaves it alone.
+        let dir = scratch("ensure");
+        assert_eq!(AdbKey::ensure_public_with(&dir, Duration::ZERO, || AdbKey::from_pem(PEM)), Ok(true));
+        assert!(public(&dir).starts_with(&line) && dir.join("adbkey").is_file());
+        assert_eq!(AdbKey::ensure_public_with(&dir, Duration::ZERO, never), Ok(false));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Only the private key: its public line.
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("adbkey"), PEM).expect("adbkey");
+        assert_eq!(AdbKey::ensure_public_with(&dir, Duration::ZERO, never), Ok(true));
+        assert!(public(&dir).starts_with(&line));
+        // adb's own is kept as it is.
+        std::fs::write(dir.join("adbkey.pub"), "QAAAAB== user@host\n").expect("pub");
+        assert_eq!(AdbKey::ensure_public_with(&dir, Duration::ZERO, never), Ok(false));
+        assert_eq!(public(&dir), "QAAAAB== user@host\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_key_adb_replaces_right_after_is_not_the_one_a_device_gets() {
+        const ADBS: &str = include_str!("../../sim-android/testdata/adb-testkey-2.pem");
+        let adbs = AdbKey::from_pem(ADBS).expect("adb's").public_line().to_owned();
+        // adb has written both halves, or only the private one by the time emu looks.
+        for both in [true, false] {
+            let dir = scratch(if both { "replaced" } else { "half-replaced" });
+            let writer = {
+                let (dir, adbs) = (dir.clone(), adbs.clone());
+                std::thread::spawn(move || {
+                    while !dir.join("adbkey.pub").is_file() {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                    std::fs::write(dir.join("adbkey"), ADBS).expect("adbkey");
+                    if both {
+                        std::fs::write(dir.join("adbkey.pub"), format!("{adbs}\n")).expect("adbkey.pub");
+                    }
+                })
+            };
+            assert_eq!(AdbKey::ensure_public_with(&dir, Duration::from_millis(600), || AdbKey::from_pem(PEM)), Ok(true));
+            writer.join().expect("adb");
+            assert_eq!(std::fs::read_to_string(dir.join("adbkey.pub")).expect("adbkey.pub"), format!("{adbs}\n"));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
     fn a_key_still_being_written_is_waited_for() {
         let dir = scratch("settle");
         std::fs::create_dir_all(&dir).expect("dir");
@@ -208,7 +310,8 @@ mod tests {
                 std::fs::write(path, pem).expect("write");
             })
         };
-        let key = read_key_settling(&path, 10, Duration::from_millis(20)).expect("settled");
+        // Up to 30 s, as a busy machine can hold the writer up (#6029): only a write that never ends fails this.
+        let key = read_key_settling(&path, 1500, Duration::from_millis(20)).expect("settled");
         assert_eq!(key.to_pem().expect("pem"), pem);
         writer.join().expect("writer");
         std::fs::write(&path, "").expect("empty again");
@@ -219,7 +322,7 @@ mod tests {
     #[test]
     fn a_new_keys_public_half_is_0644() {
         let dir = scratch("modes");
-        let _ = AdbKey::load_or_create_with(&dir, || AdbKey::from_pem(PEM)).expect("make");
+        let _ = AdbKey::load_or_create_with(&dir, Duration::ZERO, || AdbKey::from_pem(PEM)).expect("make");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

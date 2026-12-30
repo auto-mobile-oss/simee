@@ -1,0 +1,91 @@
+name: Slow disk
+
+# Boots, stops and parallel boots of Android devices on a disk made slow with device-mapper and a
+# cgroup limit (#5616): scripts/ci/slow-disk.sh says how, and fails when a time limit ends something
+# that was getting on. `drive` is a spinning disk's delay and rate (8 ms a request, 120 MB/s) and
+# `one-head` adds that it serves 120 requests a second, whoever asks; `throttled` is a network
+# volume at its limit (5 ms, 40 MB/s, 250 requests a second); `fast` is the runner's own, to compare with.
+
+on:
+  workflow_dispatch:
+    inputs:
+      boot_timeout:
+        description: Seconds `simee boot` may take (empty, its default)
+        default: ""
+  pull_request:
+    paths:
+      - "scripts/ci/slow-disk.sh"
+      - ".github/workflows/slow-disk.yml"
+
+concurrency:
+  group: slow-disk-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  boots:
+    name: boots (${{ matrix.disk }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {disk: fast, delay: 0, mbps: 2000, iops: 0}
+          - {disk: drive, delay: 8, mbps: 120, iops: 0}
+          - {disk: one-head, delay: 8, mbps: 120, iops: 120}
+          - {disk: throttled, delay: 5, mbps: 40, iops: 250}
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_NET_RETRY: 10
+      RUSTUP_MAX_RETRIES: 10
+      # Accepts the Android SDK License for what the setup downloads, as linux-x86-boot.yml does.
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+    steps:
+      - name: Paths
+        run: |
+          echo "ANDROID_HOME=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: software-mode
+          save-if: false
+      - name: Build simee and emu
+        run: cargo build --locked --release -p simee-emu -p simee
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+      - name: Set up
+        timeout-minutes: 20
+        run: |
+          target/release/simee tooling setup --platform android --plan --json > plan.json
+          token=$(python3 -I -c 'import json; print(json.load(open("plan.json"))["plan_token"])')
+          target/release/simee tooling setup --platform android --plan-token "$token"
+          df -h "$RUNNER_TEMP"
+      - name: Boot and stop
+        env:
+          SLOW_BOOT_TIMEOUT: ${{ inputs.boot_timeout }}
+        run: scripts/ci/slow-disk.sh target/release/simee slow ${{ matrix.delay }} ${{ matrix.mbps }} ${{ matrix.iops }}
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Android devices on a disk: ${{ matrix.disk }}"
+            echo
+            cat slow/table.md || echo "Nothing was measured."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: slow-disk-${{ matrix.disk }}
+          path: slow/
+          if-no-files-found: ignore

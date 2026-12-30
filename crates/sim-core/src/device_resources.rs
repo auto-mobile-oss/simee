@@ -1,275 +1,519 @@
-//! Widgets and Live Activities as launchd job sets (#3482, part of #2519): which jobs each
-//! `device_resources` field names, the enable and disable planned through the [`Ledger`] (so the
-//! owner's earlier overrides come back on undo), and the state read back from `launchctl list`
-//! and `launchctl print-disabled`. Pure: the iOS calls stay with the method.
+//! What `device_resources` switches (#2519, #3482): the background work of a device in named groups, as
+//! data. On iOS a group is launchd jobs, on Android optional system apps, a setting or the backup manager.
+//! The groups are AutoMobile's (`iosDeviceResourceCatalog.ts`, `androidDeviceResourceCatalog.ts`): narrow
+//! and disjoint, with shared app infrastructure left out. Here too: the call's reading, and each group's
+//! state from what `launchctl`, `pm` and `dumpsys` print. Pure.
 
-use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
 
 use crate::foreground::launchd_jobs;
-use crate::launchd::{self, Ledger};
+use crate::platform::Platform;
+use crate::settings_provider::Namespace;
 
-/// WidgetKit's daemon.
-pub const CHRONOD: &str = "com.apple.chronod";
-/// ActivityKit's daemon.
-pub const LIVEACTIVITIESD: &str = "com.apple.liveactivitiesd";
-/// A running widget renderer's job label starts with this: evidence that widgets are live.
-pub const WIDGET_RENDERER_PREFIX: &str = "UIKitApplication:com.apple.chrono.WidgetRenderer-";
-
-/// A resource `device_resources` switches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Resource {
-    Widgets,
-    LiveActivities,
+/// What a resource is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parts {
+    /// launchd labels in the device's `system` domain.
+    Jobs(&'static [&'static str]),
+    /// System packages, those an image has.
+    Packages(&'static [&'static str]),
+    /// Settings that are 0 when it is off.
+    Settings(Namespace, &'static [&'static str]),
+    /// The backup manager (`bmgr enable`).
+    Backup,
 }
 
-impl Resource {
-    pub const ALL: [Resource; 2] = [Resource::Widgets, Resource::LiveActivities];
+#[derive(Debug, PartialEq, Eq)]
+pub struct Resource {
+    pub name: &'static str,
+    /// What it does, or what goes with it.
+    pub about: &'static str,
+    pub parts: Parts,
+}
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Resource::Widgets => "widgets",
-            Resource::LiveActivities => "live_activities",
-        }
-    }
+const fn jobs(name: &'static str, labels: &'static [&'static str], about: &'static str) -> Resource {
+    Resource { name, about, parts: Parts::Jobs(labels) }
+}
 
-    /// The jobs launchd's overrides switch for this resource.
-    pub fn labels(self) -> &'static [&'static str] {
-        match self {
-            Resource::Widgets => &[CHRONOD],
-            Resource::LiveActivities => &[LIVEACTIVITIESD],
-        }
-    }
+const fn apps(name: &'static str, packages: &'static [&'static str], about: &'static str) -> Resource {
+    Resource { name, about, parts: Parts::Packages(packages) }
+}
 
-    /// The name this resource is recorded under in the [`Ledger`].
-    pub fn profile(self) -> &'static str {
-        match self {
-            Resource::Widgets => "resource:widgets",
-            Resource::LiveActivities => "resource:live_activities",
-        }
+pub const IOS: &[Resource] = &[
+    jobs("wallpaper_rendering", &["com.apple.PosterBoard"], "Home and Lock Screen wallpaper"),
+    jobs("widgets", &["com.apple.chronod"], "widget refresh, app widgets included"),
+    jobs("live_activities", &["com.apple.liveactivitiesd"], "Live Activities and the Dynamic Island"),
+    jobs(
+        "health_services",
+        &["com.apple.healthd", "com.apple.healthappd", "com.apple.healthcontentd", "com.apple.healtheventsd", "com.apple.healthrecordsd"],
+        "HealthKit data; Health integrations stop working without it",
+    ),
+    jobs("home_services", &["com.apple.homed", "com.apple.homeeventsd"], "HomeKit accessories and automations"),
+    jobs(
+        "fitness_services",
+        &[
+            "com.apple.fitcore",
+            "com.apple.fitcore.session",
+            "com.apple.fitnesscoachingd",
+            "com.apple.fitnessintelligenced",
+            "com.apple.activityawardsd",
+            "com.apple.activitysharingd",
+        ],
+        "Fitness, awards and activity sharing",
+    ),
+    jobs(
+        "family_services",
+        &[
+            "com.apple.familycircled",
+            "com.apple.FamilyControlsAgent",
+            "com.apple.familynotification",
+            "com.apple.askpermissiond",
+            "com.apple.asktod",
+        ],
+        "Family Sharing and parental controls",
+    ),
+    jobs(
+        "screen_time",
+        &["com.apple.ScreenTimeAgent", "com.apple.ScreenTimeSettingsAgent", "com.apple.UsageTrackingAgent"],
+        "Screen Time limits and usage tracking",
+    ),
+    jobs("news_services", &["com.apple.newsd"], "Apple News content"),
+    jobs("weather_services", &["com.apple.weatherd"], "Weather forecasts"),
+    jobs("tips_services", &["com.apple.tipsd"], "Tips content"),
+    jobs("game_services", &["com.apple.gamed", "com.apple.gamesaved"], "Game Center and saved games, not controllers"),
+    jobs(
+        "maps_sync",
+        &["com.apple.Maps.mapssyncd", "com.apple.Maps.mapspushd", "com.apple.Maps.geocorrectiond", "com.apple.maps.destinationd"],
+        "Maps favorites, history and suggestions, not MapKit or location",
+    ),
+    jobs("advertising", &["com.apple.ap.promotedcontentd"], "Apple's promoted content"),
+    jobs(
+        "diagnostic_reporting",
+        &["com.apple.diagnosticextensionsd", "com.apple.feedbackd", "com.apple.rtcreportingd", "com.apple.geoanalyticsd"],
+        "diagnostic collectors, feedback and call-quality reports",
+    ),
+    jobs(
+        "siri_and_app_intents",
+        &["com.apple.assistantd", "com.apple.assistant_service", "com.apple.assistant_cdmd", "com.apple.siriactionsd", "com.apple.linkd"],
+        "Siri requests, Shortcuts and App Intents",
+    ),
+    jobs(
+        "speech_services",
+        &["com.apple.corespeechd", "com.apple.speechmaintenanced", "com.apple.sirittsd"],
+        "speech recognition, dictation and Siri's voice",
+    ),
+    jobs(
+        "media_transcoding",
+        &["com.apple.photos.ImageConversionService", "com.apple.photos.VideoConversionService"],
+        "Photos conversions; imports and the photo picker may fail without it",
+    ),
+    jobs("photo_analysis", &["com.apple.photoanalysisd"], "Photos search and recognition, not the library"),
+    jobs(
+        "assistant_suggestions",
+        &[
+            "com.apple.siriinferenced",
+            "com.apple.siriknowledged",
+            "com.apple.parsecd",
+            "com.apple.parsec-fbf",
+            "com.apple.proactiveeventtrackerd",
+        ],
+        "Siri's knowledge and suggestions",
+    ),
+    jobs(
+        "apple_intelligence",
+        &[
+            "com.apple.intelligenceplatformd",
+            "com.apple.intelligencecontextd",
+            "com.apple.intelligencetasksd",
+            "com.apple.generativeexperiencesd",
+        ],
+        "Apple Intelligence and the system writing tools",
+    ),
+    jobs(
+        "search_indexing",
+        &[
+            "com.apple.searchd",
+            "com.apple.searchtoold",
+            "com.apple.spotlightknowledged",
+            "com.apple.spotlightknowledged.updater",
+            "com.apple.corespotlightservice",
+        ],
+        "Spotlight and Settings search, with the indexes apps give it",
+    ),
+    jobs(
+        "app_store_services",
+        &["com.apple.appstored", "com.apple.appstorecomponentsd"],
+        "App Store installs and updates, not push or StoreKit payments",
+    ),
+    jobs(
+        "apple_media_sync",
+        &["com.apple.itunescloudd", "com.apple.musicd", "com.apple.videosubscriptionsd", "com.apple.assetsubscriptiond"],
+        "Apple Music and purchased media, not playback in apps",
+    ),
+    jobs("mail_services", &["com.apple.email.maild"], "Mail in the background"),
+    jobs("calendar_services", &["com.apple.calaccessd"], "the calendar database EventKit reads"),
+    jobs("reminder_services", &["com.apple.remindd"], "the Reminders database"),
+    jobs(
+        "personal_data_sync",
+        &["com.apple.exchangesyncd", "com.apple.dataaccess.dataaccessd"],
+        "Exchange, CalDAV and CardDAV sync, not local contacts",
+    ),
+    jobs(
+        "safari_sync",
+        &["com.apple.SafariBookmarksSyncAgent", "com.apple.Safari.History"],
+        "Safari's bookmark and history sync, not WebKit",
+    ),
+    jobs(
+        "icloud_settings_sync",
+        &["com.apple.cloudsettingssyncagent", "com.apple.syncdefaultsd", "com.apple.icloudsubscriptionoptimizerd"],
+        "iCloud's settings sync, not accounts, CloudKit or Drive",
+    ),
+    jobs(
+        "messaging_maintenance",
+        &["com.apple.imautomatichistorydeletionagent", "com.apple.imcore.imtransferagent", "com.apple.facetimemessagestored"],
+        "Messages cleanup and attachment transfer",
+    ),
+    jobs("watch_connectivity", &["com.apple.wcd", "com.apple.companiond"], "talking to a paired watch"),
+    jobs("car_play", &["com.apple.carkitd"], "CarPlay connections"),
+    jobs("tv_remote", &["com.apple.tvremoted"], "Apple TV discovery and remote control"),
+    jobs("find_my", &["com.apple.findmy.findmylocated"], "Find My, not location in apps"),
+    jobs("continuity", &["com.apple.rapportd"], "nearby-device discovery, not share sheets"),
+    jobs(
+        "wallet_services",
+        &["com.apple.passd", "com.apple.financed", "com.apple.merchantd", "com.apple.coreidvd"],
+        "Wallet and Apple Pay; payment sheets, StoreKit's among them, may fail without it",
+    ),
+    jobs("business_services", &["com.apple.businessservicesd"], "Apple's business messaging"),
+];
+
+pub const ANDROID: &[Resource] = &[
+    Resource {
+        name: "animations",
+        about: "the three system animation scales (0 when off, 1 when on)",
+        parts: Parts::Settings(Namespace::Global, &["window_animation_scale", "transition_animation_scale", "animator_duration_scale"]),
+    },
+    Resource { name: "screensavers", about: "screensavers", parts: Parts::Settings(Namespace::Secure, &["screensaver_enabled"]) },
+    Resource { name: "backup", about: "the backup manager's schedule; backup and restore tests need it", parts: Parts::Backup },
+    apps("mail_app", &["com.google.android.gm", "com.android.email"], "the mail app and its mail links"),
+    apps("calendar_app", &["com.google.android.calendar", "com.android.calendar"], "the calendar app, not the calendar provider"),
+    apps("contacts_app", &["com.google.android.contacts", "com.android.contacts"], "the contacts app, not the contacts provider"),
+    apps("maps_app", &["com.google.android.apps.maps"], "Google Maps and its navigation links"),
+    apps("video_app", &["com.google.android.youtube"], "YouTube and its links"),
+    apps("music_app", &["com.google.android.apps.youtube.music"], "YouTube Music"),
+    apps("photos_app", &["com.google.android.apps.photos"], "Google Photos, not the media store or the document picker"),
+    apps("assistant_app", &["com.google.android.googlequicksearchbox"], "Google Search and the Assistant"),
+    apps("digital_wellbeing", &["com.google.android.apps.wellbeing"], "usage tracking, focus and app limits"),
+    apps("printing", &["com.android.printspooler", "com.google.android.printservice.recommendation"], "printing"),
+    apps(
+        "accessibility_apps",
+        &["com.google.android.marvin.talkback", "com.google.android.accessibility.accessibilitymenu"],
+        "TalkBack and the accessibility menu",
+    ),
+    apps("text_to_speech", &["com.google.android.tts"], "Google's speech synthesis"),
+    apps("store_app", &["com.android.vending"], "the Play Store; billing and licensing may fail without it"),
+    apps(
+        "health_connect",
+        &["com.google.android.healthconnect.controller", "com.google.android.health.connect.backuprestore"],
+        "Health Connect",
+    ),
+    apps("ad_services", &["com.google.android.adservices.api"], "the advertising and privacy APIs"),
+    apps("on_device_personalization", &["com.google.android.ondevicepersonalization.services"], "on-device personalization"),
+    apps(
+        "wallpaper_apps",
+        &[
+            "com.google.android.apps.wallpaper",
+            "com.google.android.apps.wallpaper.nexus",
+            "com.android.wallpaper.livepicker",
+            "com.android.wallpaper",
+        ],
+        "the wallpaper picker and live wallpapers, not the wallpaper shown",
+    ),
+    apps("dialer_app", &["com.google.android.dialer"], "Google's dialer"),
+    apps("messages_app", &["com.google.android.apps.messaging"], "Google Messages"),
+    apps("google_play_services", &["com.google.android.gms"], "Google Play services; push, sign-in and location in many apps need it"),
+    apps("google_services_framework", &["com.google.android.gsf"], "Google's accounts and push"),
+];
+
+pub fn all(platform: Platform) -> &'static [Resource] {
+    match platform {
+        Platform::Ios => IOS,
+        Platform::Android => ANDROID,
     }
 }
 
-/// The `device_resources` arguments: `Some(true)` turns a resource on, `Some(false)` off.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// `name` as the table spells it: AutoMobile's `liveActivities` is `live_activities`.
+fn snake(name: &str) -> String {
+    name.chars().fold(String::new(), |mut out, c| {
+        if c.is_ascii_uppercase() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+        out
+    })
+}
+
+/// One `device_resources` call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
-    pub widgets: Option<bool>,
-    pub live_activities: Option<bool>,
+    /// What to turn on (true) or off, in the table's order.
+    pub set: Vec<(&'static Resource, bool)>,
+    /// Put back what simee turned off.
+    pub restore: bool,
 }
 
 impl Request {
-    /// The resources asked for, with their wanted state; an error when neither field is set.
-    pub fn wanted(&self) -> Result<Vec<(Resource, bool)>, String> {
-        let wanted: Vec<_> = [(Resource::Widgets, self.widgets), (Resource::LiveActivities, self.live_activities)]
-            .into_iter()
-            .filter_map(|(r, v)| Some((r, v?)))
-            .collect();
-        if wanted.is_empty() {
-            return Err("device_resources needs widgets or live_activities (true or false)".to_owned());
-        }
-        Ok(wanted)
-    }
-}
-
-/// What a plan changes in the overrides file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Plan {
-    /// The overrides file's entries after the change.
-    pub entries: Vec<(String, bool)>,
-    /// The ledger after the change.
-    pub ledger: Ledger,
-    /// Whether the file or the ledger changed.
-    pub changed: bool,
-    /// Labels that stay disabled on a request to enable: another profile holds them, the owner
-    /// disabled them before, or their prior override was never read.
-    pub kept: Vec<String>,
-}
-
-/// Plans `wanted` over the overrides `entries` (`launchctl print-disabled`, [`None`] when it
-/// couldn't be read) and `ledger`. `profiles` are the other launchd profiles (name, labels) that
-/// may hold a label, as [`Ledger::undo`] takes them.
-pub fn plan(wanted: &[(Resource, bool)], entries: Option<&[(String, bool)]>, ledger: &Ledger, profiles: &[(&str, &[&str])]) -> Plan {
-    let mut out = Plan { entries: entries.unwrap_or_default().to_vec(), ledger: ledger.clone(), ..Plan::default() };
-    for &(resource, on) in wanted {
-        let labels = resource.labels();
-        if on {
-            let applied = out.ledger.applied.iter().any(|a| a == resource.profile());
-            if applied {
-                let undo = out.ledger.undo(resource.profile(), labels, profiles);
-                out.entries = launchd::restore(&out.entries, &undo.restore);
-                out.kept.extend(undo.kept);
-                out.changed = true;
-            } else if entries.is_some() && launchd::all_disabled(&out.entries, labels) {
-                // Disabled by the owner or something else, not by us: enabling is explicit.
-                out.entries = launchd::with(&out.entries, labels, false);
-                out.changed = true;
+    pub fn parse(platform: Platform, p: &Value) -> Result<Request, String> {
+        let restore = match p.get("restore") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(other) => return Err(format!("`restore` is true or false, not {other}")),
+        };
+        let mut wanted = BTreeMap::new();
+        match p.get("resources") {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(o)) => {
+                for (name, value) in o {
+                    let on = match value {
+                        Value::Bool(b) => *b,
+                        Value::String(s) if s == "enabled" => true,
+                        Value::String(s) if s == "disabled" => false,
+                        other => return Err(format!("`resources.{name}` is true (on) or false (off), not {other}")),
+                    };
+                    let name = snake(name);
+                    if !all(platform).iter().any(|r| r.name == name) {
+                        let known: Vec<&str> = all(platform).iter().map(|r| r.name).collect();
+                        return Err(format!("`resources` has no `{name}` on {} ({})", platform.as_str(), known.join(", ")));
+                    }
+                    wanted.insert(name, on);
+                }
             }
-        } else {
-            let changed = match entries {
-                Some(before) => out.ledger.apply(resource.profile(), labels, before),
-                None => out.ledger.apply_unread(resource.profile(), labels),
-            };
-            let entries = launchd::with(&out.entries, labels, true);
-            out.changed |= changed || entries != out.entries;
-            out.entries = entries;
+            Some(other) => return Err(format!("`resources` is an object of name to true or false, not {other}")),
         }
+        if restore && !wanted.is_empty() {
+            return Err("give `resources` or `restore`, not both".to_owned());
+        }
+        let set = all(platform).iter().filter_map(|r| Some((r, *wanted.get(r.name)?))).collect();
+        Ok(Request { set, restore })
     }
-    out
+
+    /// The resources the answer covers: those set, or every one.
+    pub fn shown(&self, platform: Platform) -> Vec<&'static Resource> {
+        if self.set.is_empty() { all(platform).iter().collect() } else { self.set.iter().map(|(r, _)| *r).collect() }
+    }
 }
 
-/// A resource's state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+/// A resource's state, or one of its parts'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     On,
     Off,
-    Unknown,
+    /// Some parts on, some off; or a job that runs until the next boot, or starts with it.
+    Mixed,
+    /// This runtime or image has none of it.
+    Missing,
 }
 
-/// One resource read back.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Status {
-    pub resource: Resource,
-    pub state: State,
-    /// A job of the resource runs (for widgets, a renderer counts too).
-    pub running: bool,
-    /// Disabled in the overrides but a job still has a pid: the next boot stops it.
-    pub reboot_pending: bool,
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::On => "on",
+            State::Off => "off",
+            State::Mixed => "mixed",
+            State::Missing => "missing",
+        }
+    }
+
+    /// The state of a whole whose parts are `parts`; missing ones don't count.
+    pub fn of(parts: impl IntoIterator<Item = State>) -> State {
+        parts.into_iter().filter(|s| *s != State::Missing).reduce(|a, b| if a == b { a } else { State::Mixed }).unwrap_or(State::Missing)
+    }
 }
 
-/// Reads each resource from `launchctl list` and `launchctl print-disabled` (`None`: that read
-/// failed). A job disabled in the overrides is off; otherwise a job listed is on; with neither
-/// saying so the state is unknown.
-pub fn read(list: Option<&str>, print_disabled: Option<&str>) -> Vec<Status> {
-    let jobs = list.map(launchd_jobs);
-    let overrides = print_disabled.map(launchd::parse_print_disabled);
-    Resource::ALL
-        .iter()
-        .map(|&resource| {
-            let labels = resource.labels();
-            let pid_of = |label: &str| jobs.as_ref()?.iter().find(|(l, _)| l == label)?.1;
-            let listed = |label: &str| jobs.as_ref().is_some_and(|j| j.iter().any(|(l, _)| l == label));
-            let running = labels.iter().any(|l| pid_of(l).is_some())
-                || (resource == Resource::Widgets
-                    && jobs.as_ref().is_some_and(|j| j.iter().any(|(l, p)| p.is_some() && l.starts_with(WIDGET_RENDERER_PREFIX))));
-            let off = overrides.as_ref().is_some_and(|o| launchd::all_disabled(o, labels));
-            let state = if off {
-                State::Off
-            } else if labels.iter().any(|l| listed(l)) {
-                State::On
-            } else {
-                State::Unknown
-            };
-            Status { resource, state, running, reboot_pending: off && running }
-        })
-        .collect()
+// ---- iOS ----------------------------------------------------------------------------------------
+
+/// Whether turning `r` off on a running device goes wrong, and how (AutoMobile's
+/// `iosDeviceResourceHazards.ts`).
+pub fn hazard(r: &Resource) -> Option<&'static str> {
+    (r.name == "calendar_services").then_some(
+        "stopping com.apple.calaccessd on a running simulator makes Calendar retry its lost connection in a loop that keeps a core \
+         busy until the next boot (measured by AutoMobile on iOS 27.0)",
+    )
+}
+
+/// The label a job's property list `file` in the runtime defines, when it is one of the table's: the
+/// file's name, but for the few whose file is named otherwise.
+pub fn label_of(file: &str) -> Option<&'static str> {
+    let stem = file.strip_suffix(".plist")?;
+    let label = match stem {
+        "com.apple.Maps.pushdaemon" => "com.apple.Maps.mapspushd",
+        "com.apple.imtransferagent" => "com.apple.imcore.imtransferagent",
+        "com.apple.familynotificationd" => "com.apple.familynotification",
+        "com.apple.CloudSettingsSyncAgent" => "com.apple.cloudsettingssyncagent",
+        other => other,
+    };
+    let labels = |r: &'static Resource| if let Parts::Jobs(labels) = r.parts { labels } else { &[] };
+    IOS.iter().flat_map(labels).find(|l| **l == label).copied()
+}
+
+/// What launchd says about its jobs: the labels it has loaded and the overrides it keeps.
+#[derive(Clone, Debug, Default)]
+pub struct Launchd {
+    loaded: BTreeSet<String>,
+    disabled: BTreeSet<String>,
+}
+
+impl Launchd {
+    /// From `launchctl list` and `launchctl print-disabled system`.
+    pub fn read(list: &str, print_disabled: &str) -> Launchd {
+        let disabled = crate::launchd::parse_print_disabled(print_disabled);
+        Launchd {
+            loaded: launchd_jobs(list).into_iter().map(|(label, _)| label).collect(),
+            disabled: disabled.into_iter().filter(|(_, off)| *off).map(|(label, _)| label).collect(),
+        }
+    }
+
+    pub fn loaded(&self, label: &str) -> bool {
+        self.loaded.contains(label)
+    }
+
+    pub fn disabled(&self, label: &str) -> bool {
+        self.disabled.contains(label)
+    }
+
+    /// `label`'s state; `installed`: the runtime has its property list.
+    pub fn state(&self, label: &str, installed: bool) -> State {
+        match (self.loaded(label), self.disabled(label)) {
+            (false, _) if !installed => State::Missing,
+            (true, false) => State::On,
+            (false, true) => State::Off,
+            _ => State::Mixed,
+        }
+    }
+}
+
+// ---- Android ------------------------------------------------------------------------------------
+
+/// The names `pm list packages` prints.
+pub fn packages(out: &str) -> BTreeSet<String> {
+    out.lines().filter_map(|l| l.trim().strip_prefix("package:")).map(str::to_owned).collect()
+}
+
+/// `package:`'s enabled setting for `user` in `cmd package dump <package>` (0 default, 1 enabled, 2 to 4
+/// disabled), when it is installed for that user.
+pub fn enabled_setting(dump: &str, user: u32) -> Option<u8> {
+    let head = format!("User {user}: ");
+    let line = dump.lines().map(str::trim).find(|l| l.starts_with(&head) && l.contains(" installed=true"))?;
+    let word = line.split_whitespace().find_map(|w| w.strip_prefix("enabled="))?;
+    word.parse().ok().filter(|n| *n <= 4)
+}
+
+/// `pm`'s verb that writes the enabled setting `n`.
+pub fn enabled_verb(n: u8) -> &'static str {
+    match n {
+        0 => "default-state",
+        1 => "enable",
+        2 => "disable",
+        3 => "disable-user",
+        _ => "disable-until-used",
+    }
+}
+
+/// What `bmgr enabled` answers.
+pub fn backup_enabled(out: &str) -> Option<bool> {
+    let word = out.trim().strip_prefix("Backup Manager currently ")?;
+    match word {
+        "enabled" => Some(true),
+        "disabled" => Some(false),
+        _ => None,
+    }
+}
+
+/// The roles whose holder is left alone: the device uses it.
+pub const ROLES: [&str; 5] = ["HOME", "BROWSER", "DIALER", "SMS", "ASSISTANT"];
+
+/// Whether `package` is the app in front in `dumpsys activity activities`.
+pub fn in_front(activities: &str, package: &str) -> bool {
+    let component = format!(" {package}/");
+    activities.lines().any(|l| (l.contains("mResumedActivity") || l.contains("topResumedActivity")) && l.contains(&component))
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
-
-    fn fixture() -> String {
-        let path = format!("{}/testdata/foreground/launchctl-list-ios27.2.txt", env!("CARGO_MANIFEST_DIR"));
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
-    }
-
-    fn entry(label: &str, disabled: bool) -> (String, bool) {
-        (label.to_owned(), disabled)
-    }
+    use serde_json::json;
 
     #[test]
-    fn device_resources_fixture_reads_both_running() {
-        let status = read(Some(&fixture()), None);
-        assert_eq!(status.len(), 2);
-        for s in &status {
-            assert_eq!((s.state, s.running, s.reboot_pending), (State::On, true, false), "{:?}", s.resource);
+    fn the_groups_are_disjoint_and_named_once() {
+        for table in [IOS, ANDROID] {
+            let mut names: Vec<&str> = table.iter().map(|r| r.name).collect();
+            let mut parts: Vec<&str> = table
+                .iter()
+                .flat_map(|r| match r.parts {
+                    Parts::Jobs(l) | Parts::Packages(l) | Parts::Settings(_, l) => l.to_vec(),
+                    Parts::Backup => vec!["backup"],
+                })
+                .collect();
+            for list in [&mut names, &mut parts] {
+                let n = list.len();
+                list.sort_unstable();
+                list.dedup();
+                assert_eq!(list.len(), n);
+            }
+            assert!(table.iter().all(|r| snake(r.name) == r.name && !r.about.is_empty()));
         }
     }
 
     #[test]
-    fn device_resources_disabled_with_pid_is_a_pending_reboot() {
-        let disabled = "disabled services = {\n\t\"com.apple.chronod\" => disabled\n}\n";
-        let status = read(Some(&fixture()), Some(disabled));
-        assert_eq!((status[0].state, status[0].reboot_pending), (State::Off, true));
-        assert_eq!((status[1].state, status[1].reboot_pending), (State::On, false));
+    fn a_call_names_resources_of_its_platform() {
+        let ios = |p| Request::parse(Platform::Ios, &p);
+        let r = ios(json!({"resources": {"liveActivities": "disabled", "widgets": true}})).unwrap();
+        assert_eq!(r.set.iter().map(|(r, on)| (r.name, *on)).collect::<Vec<_>>(), [("widgets", true), ("live_activities", false)]);
+        assert_eq!(r.shown(Platform::Ios).len(), 2);
+        assert_eq!(ios(json!({})).unwrap().shown(Platform::Ios).len(), IOS.len());
+        assert!(ios(json!({"resources": {"mail_app": false}})).unwrap_err().contains("no `mail_app` on ios (wallpaper_rendering"));
+        assert!(ios(json!({"resources": {"widgets": 0}})).unwrap_err().contains("resources.widgets"));
+        assert!(ios(json!({"resources": {"widgets": false}, "restore": true})).unwrap_err().contains("not both"));
+        assert!(Request::parse(Platform::Android, &json!({"restore": true})).unwrap().restore);
     }
 
     #[test]
-    fn device_resources_unread_is_unknown() {
-        assert!(read(None, None).iter().all(|s| s.state == State::Unknown && !s.running));
-        // Not listed and not disabled: a device that hasn't loaded them says nothing.
-        assert!(read(Some("PID\tStatus\tLabel\n"), None).iter().all(|s| s.state == State::Unknown));
-        let off = read(Some("PID\tStatus\tLabel\n"), Some("\"com.apple.liveactivitiesd\" => true"));
-        assert_eq!((off[1].state, off[1].reboot_pending), (State::Off, false));
+    fn a_job_is_on_when_loaded_and_off_when_disabled_and_unloaded() {
+        let path = format!("{}/testdata/foreground/launchctl-list-ios27.2.txt", env!("CARGO_MANIFEST_DIR"));
+        let list = std::fs::read_to_string(path).unwrap();
+        let l = Launchd::read(&list, "disabled services = {\n\t\"com.apple.chronod\" => disabled\n\t\"com.apple.newsd\" => true\n}\n");
+        assert_eq!(l.state("com.apple.liveactivitiesd", true), State::On);
+        assert_eq!(l.state("com.apple.chronod", true), State::Mixed, "still running");
+        let quiet = Launchd::read("PID\tStatus\tLabel\n", "\"com.apple.newsd\" => true");
+        assert_eq!(quiet.state("com.apple.newsd", true), State::Off);
+        assert_eq!(quiet.state("com.apple.tipsd", true), State::Mixed, "allowed, and not loaded");
+        assert_eq!(quiet.state("com.apple.tipsd", false), State::Missing);
     }
 
     #[test]
-    fn device_resources_renderer_alone_is_running_widgets() {
-        let list = "PID\tStatus\tLabel\n-\t0\tcom.apple.chronod\n7\t0\tUIKitApplication:com.apple.chrono.WidgetRenderer-Default[4f44][rb-legacy]\n";
-        let status = read(Some(list), None);
-        assert_eq!((status[0].state, status[0].running), (State::On, true));
-        assert!(!status[1].running);
+    fn a_whole_is_what_its_parts_agree_on() {
+        assert_eq!(State::of([State::On, State::Missing]), State::On);
+        assert_eq!(State::of([State::On, State::Off]), State::Mixed);
+        assert_eq!(State::of([State::Missing]), State::Missing);
     }
 
     #[test]
-    fn device_resources_off_plans_chronod_and_undo_restores_the_owners_value() {
-        // The owner had enabled chronod explicitly and disabled something else.
-        let before = vec![entry(CHRONOD, false), entry("com.apple.weatherd", true)];
-        let off = plan(&[(Resource::Widgets, false)], Some(&before), &Ledger::default(), &[]);
-        assert!(off.changed);
-        assert_eq!(off.entries, vec![entry(CHRONOD, true), entry("com.apple.weatherd", true)]);
-        assert_eq!(off.ledger.applied, ["resource:widgets"]);
-
-        let on = plan(&[(Resource::Widgets, true)], Some(&off.entries), &off.ledger, &[]);
-        assert_eq!(on.entries, before);
-        assert!(on.ledger.applied.is_empty() && on.ledger.prior.is_empty());
+    fn a_job_s_file_names_its_label() {
+        assert_eq!(label_of("com.apple.chronod.plist"), Some("com.apple.chronod"));
+        assert_eq!(label_of("com.apple.Maps.pushdaemon.plist"), Some("com.apple.Maps.mapspushd"));
+        assert_eq!(label_of("com.apple.backboardd.plist"), None);
     }
 
     #[test]
-    fn device_resources_undo_removes_an_override_that_was_never_there() {
-        let off = plan(&[(Resource::LiveActivities, false)], Some(&[]), &Ledger::default(), &[]);
-        let on = plan(&[(Resource::LiveActivities, true)], Some(&off.entries), &off.ledger, &[]);
-        assert!(on.entries.is_empty());
-    }
-
-    #[test]
-    fn device_resources_owner_disabled_stays_disabled_and_other_profiles_hold() {
-        let before = vec![entry(CHRONOD, true)];
-        let off = plan(&[(Resource::Widgets, false)], Some(&before), &Ledger::default(), &[]);
-        let on = plan(&[(Resource::Widgets, true)], Some(&off.entries), &off.ledger, &[]);
-        assert_eq!(on.entries, before);
-        assert_eq!(on.kept, [CHRONOD]);
-
-        let mut ledger = Ledger::default();
-        ledger.apply("slim", &[CHRONOD], &[]);
-        let off = plan(&[(Resource::Widgets, false)], Some(&[entry(CHRONOD, true)]), &ledger, &[]);
-        let slim: &[&str] = &[CHRONOD];
-        let on = plan(&[(Resource::Widgets, true)], Some(&off.entries), &off.ledger, &[("slim", slim)]);
-        assert_eq!(on.kept, [CHRONOD]);
-        assert_eq!(on.entries, vec![entry(CHRONOD, true)]);
-    }
-
-    #[test]
-    fn device_resources_on_without_our_record_enables_a_disabled_job_only() {
-        let on = plan(&[(Resource::Widgets, true)], Some(&[entry(CHRONOD, true)]), &Ledger::default(), &[]);
-        assert_eq!(on.entries, vec![entry(CHRONOD, false)]);
-        let idle = plan(&[(Resource::Widgets, true)], Some(&[]), &Ledger::default(), &[]);
-        assert!(!idle.changed && idle.entries.is_empty());
-    }
-
-    #[test]
-    fn device_resources_unread_overrides_leave_the_prior_unknown() {
-        let off = plan(&[(Resource::Widgets, false)], None, &Ledger::default(), &[]);
-        assert_eq!(off.ledger.prior, [(CHRONOD.to_owned(), launchd::Prior::Unknown)]);
-        let on = plan(&[(Resource::Widgets, true)], None, &off.ledger, &[]);
-        assert_eq!(on.kept, [CHRONOD]);
-    }
-
-    #[test]
-    fn device_resources_a_request_with_neither_field_is_refused() {
-        assert!(Request::default().wanted().expect_err("refused").contains("widgets or live_activities"));
-        let both = Request { widgets: Some(false), live_activities: Some(true) };
-        assert_eq!(both.wanted().expect("wanted"), [(Resource::Widgets, false), (Resource::LiveActivities, true)]);
+    fn a_package_s_setting_is_read_for_the_user_it_is_installed_for() {
+        let dump = "Preferred Activities User 0:\n    User 0: ceDataInode=1 installed=true hidden=false enabled=3 instant=false\n    User 10: installed=false enabled=1\n";
+        assert_eq!((enabled_setting(dump, 0), enabled_setting(dump, 10)), (Some(3), None));
+        assert_eq!((enabled_verb(0), enabled_verb(3)), ("default-state", "disable-user"));
+        assert_eq!(packages("package:a.b\npackage:c\n\n").len(), 2);
+        assert_eq!(backup_enabled("Backup Manager currently disabled\n"), Some(false));
+        assert!(in_front("  topResumedActivity=ActivityRecord{1 u0 com.a.b/.Main t2}", "com.a.b"));
+        assert!(!in_front("  topResumedActivity=ActivityRecord{1 u0 com.a.bc/.Main t2}", "com.a.b"));
     }
 }

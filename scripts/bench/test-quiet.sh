@@ -10,7 +10,9 @@
 #     (BENCH_QUIET_TARGETS: UDID, AVD name, serial) and what they started, while any other busy
 #     device still refuses; BENCH_PIDS entries in both formats (PID, PID|lstart|command);
 #   - thermal pressure and battery power, on Linux (/sys) and on macOS (pmset, powermetrics);
-#   - a bounded wait: a host that quietens within it passes, one that doesn't is refused in time;
+#   - a bounded wait: a host that quietens within it passes, one that doesn't is refused in time.
+#     The gate's wait runs on a fake clock (`date +%s` and `sleep` stubs on PATH, and a script of
+#     loads, one per sleep), so no case depends on how fast the host runs and none really waits;
 #   - the record: well-formed JSON with the fields the issue lists, beside each result, and
 #     marked unpublishable when the gate was skipped, the run was quick or a measure is noisy;
 #   - p50, p95 and IQR, the noise budgets, `summarize.py check`, and run-all.sh's --quiet.
@@ -33,6 +35,7 @@ hasnt() { ! grep -qF -- "$1" <<<"$2"; }
 # --- the fake host -----------------------------------------------------------------------------
 real_getconf=$(command -v getconf)
 real_id=$(command -v id)
+real_date=$(command -v date)
 mkdir -p "$work/bin" "$work/proc" "$work/sys"
 stub() { # name, body
   printf '#!/usr/bin/env bash\n%s\n' "$2" >"$work/bin/$1"
@@ -68,6 +71,8 @@ reset_host() { # a quiet Linux host with 8 CPUs, no sensors, no battery
   100    50 quiet.sh
 EOF
   : >"$FAKE_PS_ARGS"
+  mkdir -p "$work/clock"
+  : >"$work/clock/loads" # no load script: the load stays as it is
   export BENCH_QUIET_OS=Linux FAKE_NCPU=8 FAKE_UID=1000
   unset BENCH_QUIET_ALLOW_PIDS BENCH_QUIET_TARGETS BENCH_QUIET_MAX_LOAD BENCH_QUIET_LOAD_FACTOR
 }
@@ -86,17 +91,65 @@ supply() { # name type [key value]...
     shift 2
   done
 }
-gate() { # runs quiet.sh gate; sets out, err, rc
-  out=$("$here/quiet.sh" gate 2>"$work/err")
+gate() { # runs quiet.sh gate on the fake clock (no real waiting); sets out, err, rc, sleeps
+  fake_reset
+  out=$(PATH="$work/clock:$PATH" "$here/quiet.sh" gate 2>"$work/err")
   rc=$?
   err=$(cat "$work/err")
+  sleeps=$(cat "$work/clock/sleeps")
 }
 reasons() { "$here/quiet.sh" check; }
+
+# A fake clock for the gate's wait: `date +%s` and `sleep` stubs on PATH ($work/clock) keep the time
+# in $work/clock/ms. `sleep N` moves it N s and takes no time; after the Nth sleep the load is
+# line N of $work/clock/loads (the last line stays), so a case is decided by its data, not by how
+# fast the host runs. FAKE_READ_MS moves the clock on every read too, like a look that takes a while.
+# A gate that never ends is stopped after 30 sleeps. $work/clock/sleeps counts the sleeps.
+fake_reset() { # time at 1000 s, no sleeps yet
+  echo 1000000 >"$work/clock/ms"
+  echo 0 >"$work/clock/sleeps"
+}
+fake_clock() {
+  mkdir -p "$work/clock"
+  fake_reset
+  # Bash builtins only: a stub is forked on every look and sleep, so it must stay cheap on a busy host.
+  # shellcheck disable=SC2016 # the stubs expand their own variables when they run
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'if [ "${1:-}" != +%%s ]; then exec "%s" "$@"; fi\n' "$real_date"
+    printf 'read -r ms <"%s/clock/ms"\n' "$work"
+    printf 'echo $((ms / 1000)); echo $((ms + ${FAKE_READ_MS:-0})) >"%s/clock/ms"\n' "$work"
+  } >"$work/clock/date"
+  # shellcheck disable=SC2016
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'c="%s/clock"\n' "$work"
+    printf 'read -r n <"$c/sleeps"; n=$((n + 1)); echo "$n" >"$c/sleeps"\n'
+    printf '[ "$n" -gt 30 ] && { echo "fake sleep: the gate never ended" >&2; kill -TERM "$PPID"; exit 1; }\n'
+    # N or N.F seconds, to milliseconds
+    printf 'whole=${1%%%%.*}; frac=000; case $1 in *.*) frac=${1#*.}000 ;; *) ;; esac\n'
+    printf 'read -r ms <"$c/ms"; echo $((ms + whole * 1000 + 10#${frac:0:3})) >"$c/ms"\n'
+    printf 'i=0; l=\n'
+    printf 'while read -r line; do i=$((i + 1)); l=$line; [ "$i" = "$n" ] && break; done <"$c/loads"\n'
+    printf '[ -z "$l" ] || echo "$l" >"%s/loadavg"\n' "${BENCH_QUIET_PROC:-$work/proc}"
+  } >"$work/clock/sleep"
+  chmod +x "$work/clock/date" "$work/clock/sleep"
+}
+fake_clock
 
 # --- Linux -------------------------------------------------------------------------------------
 reset_host
 gate
 check "a quiet Linux host passes" "$([ "$rc" = 0 ] && [ "$out" = passed ] && echo ok)"
+f=$("$here/quiet.sh" facts)
+check "facts carry the os, the CPUs, the load and its limit" "$(has os=Linux "$f" && has ncpu=8 "$f" && has load1=0.20 "$f" && has load_limit=4.00 "$f" && echo ok)"
+
+# A quiet first look is not a wait, even when it ends in the next whole second: this clock moves
+# one second per read, so the look always spans one (the gate's clock is whole seconds).
+reset_host
+out=$(PATH="$work/clock:$PATH" FAKE_READ_MS=1000 BENCH_QUIET_WAIT=0 "$here/quiet.sh" gate 2>/dev/null)
+rc=$?
+check "a quiet first look passes, though its clock ends in the next second" "$([ "$rc" = 0 ] && [ "$out" = passed ] && echo ok)"
 
 echo "13.40 12.00 9.00 4/900 999" >"$work/proc/loadavg"
 gate
@@ -367,13 +420,13 @@ cat >"$FAKE_PS_ARGS" <<'PSEND'
   950 /x/emu -avd Mine -ports 5554,5555
   951 /x/emu -avd Theirs -ports 5556,5557
 PSEND
-out=$(cd "$work" && BENCH_QUIET_WAIT=0 bash -c '. "$1/lib.sh"; bench_target emulator-5554; bench_gate' _ "$here" 2>&1)
+out=$(cd "$work" && PATH="$work/clock:$PATH" BENCH_QUIET_WAIT=0 bash -c '. "$1/lib.sh"; bench_target emulator-5554; bench_gate' _ "$here" 2>&1)
 rc=$?
 check "bench_gate with bench_target refuses the device that isn't the target" "$([ "$rc" = 4 ] && has 'emu (pid 951)' "$out" && hasnt '(pid 950)' "$out" && echo ok)"
-out=$(cd "$work" && BENCH_QUIET_WAIT=0 bash -c '. "$1/lib.sh"; bench_target emulator-5554 Theirs; bench_gate' _ "$here" 2>&1)
+out=$(cd "$work" && PATH="$work/clock:$PATH" BENCH_QUIET_WAIT=0 bash -c '. "$1/lib.sh"; bench_target emulator-5554 Theirs; bench_gate' _ "$here" 2>&1)
 rc=$?
 check "and passes when both are named" "$([ "$rc" = 0 ] && echo ok)"
-out=$(BENCH_QUIET_WAIT=0 python3 -I -c '
+out=$(PATH="$work/clock:$PATH" BENCH_QUIET_WAIT=0 python3 -I -c '
 import sys
 sys.path.insert(0, sys.argv[1])
 import summarize
@@ -397,10 +450,10 @@ r=$(BENCH_QUIET_ALLOW_PIDS="$(printf '%s\n' '1000|Sat Nov 28 10:00:00 2026|/x/em
 check "the lstart and command in an entry are never read as PIDs" "$(has '(pid 1001)' "$r" && has '(pid 1002)' "$r" && hasnt '(pid 1000)' "$r" && echo ok)"
 r=$(BENCH_QUIET_ALLOW_PIDS="$(printf '%s\n' 1000 '1001|Sat Nov 28 10:00:01 2026|')" reasons)
 check "both formats may be mixed" "$(hasnt '(pid 1000)' "$r" && hasnt '(pid 1001)' "$r" && has '(pid 1002)' "$r" && echo ok)"
-out=$(cd "$work" && BENCH_QUIET_WAIT=0 bash -c '. "$1/lib.sh"; BENCH_PIDS=("1000|Sat Nov 28 10:00:00 2026|/x/emu -avd a" "1001|Sat Nov 28 10:00:01 2026|" "1002||"); bench_gate' _ "$here" 2>&1)
+out=$(cd "$work" && PATH="$work/clock:$PATH" BENCH_QUIET_WAIT=0 bash -c '. "$1/lib.sh"; BENCH_PIDS=("1000|Sat Nov 28 10:00:00 2026|/x/emu -avd a" "1001|Sat Nov 28 10:00:01 2026|" "1002||"); bench_gate' _ "$here" 2>&1)
 rc=$?
 check "bench_gate allows a run's tracked PIDs in the PID|lstart|command format" "$([ "$rc" = 0 ] && echo ok)"
-out=$(cd "$work" && BENCH_QUIET_WAIT=0 bash -c '. "$1/lib.sh"; BENCH_PIDS=(1000 1001 1002); bench_gate' _ "$here" 2>&1)
+out=$(cd "$work" && PATH="$work/clock:$PATH" BENCH_QUIET_WAIT=0 bash -c '. "$1/lib.sh"; BENCH_PIDS=(1000 1001 1002); bench_gate' _ "$here" 2>&1)
 rc=$?
 check "and in the plain PID format" "$([ "$rc" = 0 ] && echo ok)"
 
@@ -445,22 +498,24 @@ f=$("$here/quiet.sh" facts)
 check "macOS: no pmset output at all stays unavailable" "$(has thermal=unavailable "$f" && echo ok)"
 
 # --- the bounded wait --------------------------------------------------------------------------
+# On the fake clock: a look costs no time and each sleep is exactly BENCH_QUIET_POLL.
+reset_host
+printf '%s\n' "13.00 1 1 1/1 1" "0.10 1 1 1/1 1" >"$work/clock/loads"
+echo "13.00 1 1 1/1 1" >"$work/proc/loadavg"
+BENCH_QUIET_WAIT=30 BENCH_QUIET_POLL=5 gate
+check "a host that quietens within the wait passes, and says it waited" "$([ "$rc" = 0 ] && [ "$out" = "passed after 10 s" ] && [ "$sleeps" = 2 ] && echo ok)"
+check "and says it is waiting, once" "$([ "$(grep -c 'waiting for a quiet host (0 of 30 s)' <<<"$err")" = 1 ] && [ "$(grep -c 'waiting for' <<<"$err")" = 1 ] && echo ok)"
+
 reset_host
 echo "13.00 1 1 1/1 1" >"$work/proc/loadavg"
-(
-  sleep 1
-  echo "0.10 1 1 1/1 1" >"$work/proc/loadavg"
-) &
-out=$(BENCH_QUIET_WAIT=10 "$here/quiet.sh" gate 2>/dev/null)
-rc=$?
-wait
-check "a host that quietens within the wait passes, and says it waited" "$([ "$rc" = 0 ] && has 'passed after' "$out" && echo ok)"
+BENCH_QUIET_WAIT=10 BENCH_QUIET_POLL=5 gate
+check "a host that stays busy is refused after the wait, not before or long after" "$([ "$rc" = 4 ] && [ "$sleeps" = 2 ] && echo ok)"
+check "the refusal says how long it looked" "$(has 'looked for 10 s, BENCH_QUIET_WAIT=10)' "$err" && echo ok)"
+
+reset_host
 echo "13.00 1 1 1/1 1" >"$work/proc/loadavg"
-t0=$(date +%s)
-BENCH_QUIET_WAIT=2 gate
-t1=$(date +%s)
-check "a host that stays busy is refused after the wait, not before or long after" "$([ "$rc" = 4 ] && [ $((t1 - t0)) -ge 2 ] && [ $((t1 - t0)) -le 5 ] && echo ok)"
-check "the refusal says how long it looked" "$(has 'looked for 2 s' "$err" && echo ok)"
+BENCH_QUIET_WAIT=0 gate
+check "a wait of 0 refuses a busy host at the first look" "$([ "$rc" = 4 ] && [ "$sleeps" = 0 ] && echo ok)"
 
 # --- the record and the spread -----------------------------------------------------------------
 reset_host
@@ -502,9 +557,13 @@ while [ $# -gt 0 ]; do
   shift "$BENCH_SHIFT"
 done
 bench_start fake
+BENCH_ROUND_RANGE=${FAKE_RANGE:-0}
+BENCH_OR_RANGE=${FAKE_OR_RANGE:-}
 for v in $FAKE_VALUES; do
   BENCH_ROUND=$((BENCH_ROUND + 1))
-  bench_sample a "boot, s" "$v"
+  for call in ${v//,/ }; do bench_sample a "boot, s" "$call"; done # a round's calls: 1,2,3
+  for call in ${FAKE_IDLE:-}; do bench_sample a "boot after 1 s idle, s" "$call"; done
+  for call in ${FAKE_IDLE:+5 5 5}; do bench_sample b "boot after 1 s idle, s" "$call"; done
 done
 bench_finish "" "fake"
 EOF
@@ -561,11 +620,47 @@ assert r["publishable"] is False and any("no number: boot, s (a) every round exi
 print("ok")' "$rec")"
 check "summarize.py check fails it" "$(! python3 -I "$here/summarize.py" check "$rec" >/dev/null && echo ok)"
 
+# Many calls in a round (BENCH_ROUND_RANGE): the calls' IQR as ever, and the rounds must agree too.
+slow="11.6,11.6,11.6 10,10.1,10.2 10,10.1,10.2 10,10.1,10.2 10,10.1,10.2"
+FAKE_VALUES="10,10.1,10.2 10,10.2,10.3 10,10.1,10.2 10,10.1,10.4 10,10.1,10.2" FAKE_RANGE=1 fake
+check "rounds that agree are publishable, with every call in the result" "$(python3 -I -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+s = r["spread"]["a"]["boot, s"]
+assert r["record"]["publishable"] is True, r["record"]
+assert s["n"] == 15 and len(r["samples"]) == 15 and s["round_medians"] == [10.1, 10.2, 10.1, 10.1, 10.1] and r["medians"]["a"]["boot, s"] == 10.1, s
+print("ok")' "${rec%.host.json}.json")"
+check "and the table shows the rounds and how the calls scatter" "$(has '10.1 (rounds 10.1, 10.2, 10.1, 10.1, 10.1; middle half of the calls 10-10.2)' "$out" && echo ok)"
+FAKE_VALUES=$slow FAKE_RANGE=1 fake
+check "one slow round of five is noisy" "$(has "rounds' range/p50 0.15 over its budget 0.10" "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES=$slow fake
+check "which the calls' IQR alone lets pass" "$(has '"publishable": true' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="8,10,14 8,10,14 8,10,14 8,10,14 8,10,14" FAKE_RANGE=1 fake
+check "calls that scatter are noisy, though the rounds agree" "$(has 'IQR/p50 0.60 over its budget 0.10' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="10 10 10 10" FAKE_RANGE=1 fake
+check "the rounds' range needs 5 rounds" "$(has 'has 4 rounds with a number' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="10 10,failed,10 10 10 10" FAKE_RANGE=1 fake
+check "a call that failed makes the run not publishable" "$(has '1 calls gave no number' "$(cat "$rec")" && has '1 without a number)' "$out" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+
+# Metrics that may be given as a range (BENCH_OR_RANGE).
+export FAKE_OR_RANGE="* after 1 s idle, *" FAKE_RANGE=1 FAKE_VALUES="10 10 10 10 10"
+FAKE_IDLE="10 14 20" fake
+check "a noisy one is a range for every arm, and doesn't keep the other rows out" "$(has '| boot after 1 s idle, s (a range, not a benchmark row) | middle half 10-20, largest 20 | middle half 5-5, largest 5 |' "$out" && has '"publishable": true' "$(cat "$rec")" && has 'boot after 1 s idle, s' "$(cat "$rec")" && echo ok)"
+FAKE_IDLE="10 10 10" fake
+check "a steady one is a row like any other" "$(has '| boot after 1 s idle, s | 10 (rounds' "$out" && has '"ranges": []' "$(cat "$rec")" && echo ok)"
+FAKE_IDLE="10 failed 20" fake
+check "a call of one that failed still counts" "$(has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="10 10 10 10 20,20" FAKE_IDLE="10 14 20" fake
+check "and another row that is noisy still does" "$(has '"publishable": false' "$(cat "$rec")" && has 'boot, s (a)' "$(cat "$rec")" && echo ok)"
+unset FAKE_OR_RANGE FAKE_RANGE
+export FAKE_VALUES="10 10.2 10.4"
+
 fake --quick
 check "a --quick run is not publishable" "$(has 'smoke test' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
 
 echo "13.00 1 1 1/1 1" >"$work/proc/loadavg"
-fake
+fake_reset
+PATH="$work/clock:$PATH" fake
 check "a loaded host: the bench exits 4 and measures nothing" "$([ "$rc" = 4 ] && [ -z "$rec" ] && [ -z "$out" ] && echo ok)"
 check "the refusal reaches the user" "$(has 'refused: this host is not quiet for fakebench.sh' "$err" && has 'the 1-minute load is 13.00' "$err" && echo ok)"
 fake --no-quiet-gate
@@ -590,7 +685,8 @@ runall() { # args...; sets out, rc
   out=$(RUN_ALL_REGISTRY="$work/ra/registry" RUN_ALL_DIR="$work/ra" "$here/run-all.sh" "$@" 2>&1 </dev/null)
   rc=$?
 }
-runall
+fake_reset
+PATH="$work/clock:$PATH" runall
 check "run-all stops at a refusing benchmark and exits 4" "$([ "$rc" = 4 ] && has 'REFUSED  ref' "$out" && ! grep -q after.sh "$work/ra/ran" && echo ok)"
 runall --no-quiet-gate --only ok
 check "run-all passes --no-quiet-gate to each benchmark" "$([ "$rc" = 0 ] && grep -q -- '--no-quiet-gate' "$work/ra/ran" && echo ok)"
@@ -601,7 +697,8 @@ check "run-all --quiet refuses fewer than 3 rounds" "$([ "$rc" = 2 ] && has '3 o
 runall --quiet --no-quiet-gate
 check "run-all --quiet refuses --no-quiet-gate" "$([ "$rc" = 2 ] && has contradict "$out" && echo ok)"
 echo "13.00 1 1 1/1 1" >"$work/proc/loadavg"
-runall --quiet
+fake_reset
+PATH="$work/clock:$PATH" runall --quiet
 check "run-all --quiet looks first: a loaded host runs nothing" "$([ "$rc" = 4 ] && [ ! -s "$work/ra/ran" ] && has 'refused: this host is not quiet' "$out" && echo ok)"
 echo "0.10 1 1 1/1 1" >"$work/proc/loadavg"
 # A benchmark that writes a record: a noisy one is reported as NOISY and fails the run.

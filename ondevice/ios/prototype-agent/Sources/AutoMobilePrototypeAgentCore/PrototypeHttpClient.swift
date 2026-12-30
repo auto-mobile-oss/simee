@@ -24,11 +24,12 @@ struct PrototypeHttpRequest: Equatable, Sendable {
     /// An author-set content type (any letter case) wins in both cases. GET and HEAD send no body.
     init(
         job: PrototypeRequestJob, maxResponseBytes: Int = PrototypeLimits.maxResponseBytes,
-        isRemoteImage: Bool = false
+        isRemoteImage: Bool = false, timeoutMs: Int? = nil
     ) {
         method = job.method
         url = job.url
-        timeoutMs = job.effectiveTimeoutMs
+        // A spec's own requests are capped; a media download may take longer.
+        self.timeoutMs = timeoutMs ?? job.effectiveTimeoutMs
         self.maxResponseBytes = maxResponseBytes
         self.isRemoteImage = isRemoteImage
         var headers = job.headers

@@ -2,7 +2,7 @@
 //! `<avd>/simee/display.sock`, or on Windows an owner-only named pipe named from the AVD
 //! (`emu_avd::display_link`). The protocol (frame records one way, input lines the other) is
 //! `sim_core::stream`, shared with the clients that read it. A frame goes out when the guest posted
-//! a new one, at most every [`DEFAULT_INTERVAL`] (or what the client asked for with `fps <n>`),
+//! a new one, at most every [`frame_interval`] (or what the client asked for with `fps <n>`),
 //! read back once however many clients and screenshots want it ([`FrameStore::latest`]).
 //!
 //! A client that sends `shm` gets its frames through a shared ring: POSIX shared memory
@@ -32,16 +32,12 @@ use std::time::{Duration, Instant};
 
 use emu_hvf::SharedMap;
 use emu_proto::frame_trace::{self, Stage};
-use emu_vmm::display::{FrameStore, ReadCounts, SharedSurface};
+use emu_vmm::display::{FrameStore, ReadCounts, SharedSurface, frame_interval};
 use sim_core::gesture::Phase;
 use sim_core::pixels::{downscale_factor, downscale_into, downscaled_size};
 use sim_core::rotation::Rotation;
 use sim_core::stream::{FrameHeader, Input, Record, ring};
 
-/// The shortest time between two frames to one client unless it asks otherwise (`fps <n>`):
-/// 16 ms, so 60 Hz content goes out frame for frame. A frame posted after a quiet spell goes out
-/// at once; under a steady stream each goes out at most one interval after the last.
-const DEFAULT_INTERVAL: Duration = Duration::from_millis(16);
 /// The rates a client may ask for with `fps <n>`.
 const FPS: std::ops::RangeInclusive<u32> = 1..=240;
 /// Slots per ring: a client reading a frame within two frame intervals never races the writer.
@@ -95,6 +91,11 @@ pub fn start(
         }
     };
     remove_stale_rings(&dir);
+    // A deep AVD home is served at a short path (`display_link::endpoint`) in a directory made here.
+    if let Err(e) = display_link::prepare(avd_dir) {
+        eprintln!("emu: display: no display socket: {e}");
+        return None;
+    }
     let endpoint = display_link::endpoint(avd_dir);
     // A socket file is stale after a crash; a pipe is gone with its server.
     #[cfg(unix)]
@@ -102,7 +103,7 @@ pub fn start(
     let listener = match Listener::bind(&endpoint) {
         Ok(listener) => listener,
         Err(e) => {
-            eprintln!("emu: display: can't serve {}: {e}", endpoint.display());
+            eprintln!("emu: display: can't serve {}: {e}{}", endpoint.display(), display_link::length_note(&endpoint));
             return None;
         }
     };
@@ -156,7 +157,7 @@ struct Wants {
     /// The client turns frames itself (`rotates`): frames as the panel lies, with `EMUO`.
     rotates: AtomicBool,
     done: AtomicBool,
-    /// Frames per second asked for with `fps <n>`; 0 for [`DEFAULT_INTERVAL`].
+    /// Frames per second asked for with `fps <n>`; 0 for the display's own rate.
     fps: AtomicU32,
     /// Held while `max_width` or `done` changes and while a paused stream checks them, so a
     /// change can't land between that check and its wait on `changed`.
@@ -218,9 +219,12 @@ impl Wants {
         self.leases.lock().unwrap_or_else(|e| e.into_inner()).remove(&seq);
     }
 
-    fn interval(&self) -> Duration {
+    /// The shortest time between two frames to this client: what it asked for (`fps <n>`), else the display's own
+    /// ([`frame_interval`]), so its content goes out frame for frame. A frame posted after a quiet spell goes out at once; under a
+    /// steady stream each goes out at most one interval after the last.
+    fn interval(&self, display: &FrameStore) -> Duration {
         match self.fps.load(Ordering::Relaxed) {
-            0 => DEFAULT_INTERVAL,
+            0 => frame_interval(display.vsync_hz()),
             fps => Duration::from_secs(1) / fps,
         }
     }
@@ -421,7 +425,7 @@ fn frames(mut out: Stream, display: &FrameStore, wants: &Wants, stop: &AtomicBoo
             continue;
         }
         frame_trace::mark_lane(lane, n, Stage::Woken);
-        let interval = wants.interval();
+        let interval = wants.interval(display);
         if let Some(left) = tat.and_then(|t| t.checked_sub(interval / 2)).and_then(|t| t.checked_duration_since(Instant::now())) {
             std::thread::sleep(left);
         }
@@ -942,6 +946,9 @@ mod windows_tests;
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
+    /// The interval of a display up to 60 Hz.
+    const DEFAULT_INTERVAL: Duration = Duration::from_millis(16);
+
     use emu_vmm::display::{DisplaySink, Readback};
     use emu_vmm::virtio::input::{EV_KEY, EV_REL, InputEvent, Kind, REL_WHEEL};
     use sim_android::display::{Display, Frames, read_frame};
@@ -961,6 +968,10 @@ mod tests {
         let mut out = Vec::with_capacity(n);
         while out.len() < n {
             out.extend_from_slice(&period[..period.len().min(n - out.len())]);
+        }
+        // Readers get opaque frames.
+        for p in out.as_chunks_mut::<4>().0 {
+            p[3] = 0xff;
         }
         out
     }
@@ -1484,7 +1495,8 @@ mod tests {
         let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "touch");
         let (keyboard, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
         let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
-        let inputs = emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+        let inputs =
+            emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None, stylus: None };
         let rig = Rig::with("input", Some(inputs), None);
         let mut d = Display::connect(&rig.dir).expect("connect");
         for input in [
@@ -1531,7 +1543,8 @@ mod tests {
         let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "touch");
         let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
         let (_keyboard, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
-        let inputs = emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+        let inputs =
+            emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None, stylus: None };
         let rig = Rig::with("touches", Some(inputs), None);
         let mut d = Display::connect(&rig.dir).expect("connect");
         let two = |a: f32, b: f32, phase| Input::Touches { points: vec![(a, 640.0), (b, 640.0)], phase };
@@ -1568,7 +1581,8 @@ mod tests {
         let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "touch");
         let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
         let (_keyboard, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
-        let inputs = emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+        let inputs =
+            emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None, stylus: None };
         let rig = Rig::with("touches-lift", Some(inputs), None);
         let mut d = Display::connect(&rig.dir).expect("connect");
         let fingers = |n: usize, phase| Input::Touches { points: (0..n).map(|i| (100.0 + 100.0 * i as f32, 640.0)).collect(), phase };
@@ -1701,7 +1715,8 @@ mod tests {
             let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: sw, height: sh, screen: true }, "touch");
             let (_k, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
             let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
-            let inputs = emu_vmm::Inputs { screen: (sw, sh), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+            let inputs =
+                emu_vmm::Inputs { screen: (sw, sh), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None, stylus: None };
             let rig = Rig::with(&format!("turn-touch-{sw}"), Some(inputs), None);
             rig.store.posted(sw, sh);
             rig.store.set_view(view);
@@ -2037,9 +2052,12 @@ mod tests {
             assert_eq!(parse_fps(bad), None, "{bad}");
         }
         let w = Wants::default();
-        assert_eq!(w.interval(), DEFAULT_INTERVAL);
+        let store = FrameStore::default();
+        assert_eq!(w.interval(&store), DEFAULT_INTERVAL);
+        store.set_vsync_hz(120.0);
+        assert_eq!(w.interval(&store), Duration::from_millis(8), "every frame of a 120 Hz display");
         w.fps.store(120, Ordering::Relaxed);
-        assert_eq!(w.interval(), Duration::from_secs(1) / 120);
+        assert_eq!(w.interval(&store), Duration::from_secs(1) / 120);
         // A client asking for 10 fps of 60 Hz content gets about every sixth frame, the newest
         // each time; the first goes out at once. The line isn't `sim_core::stream`'s, so a
         // stream that doesn't send it is unchanged.

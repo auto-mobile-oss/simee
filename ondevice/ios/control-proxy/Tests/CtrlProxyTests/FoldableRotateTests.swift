@@ -60,10 +60,28 @@ final class FoldableRotateTests: XCTestCase {
         let setter = FakeSimulatedOrientationSetter()
         let response = try await rotate("landscape", panel: "cover", axes: [.portrait, .landscape], setter: setter)
         XCTAssertTrue(response.success)
-        XCTAssertEqual(response.currentOrientation, "landscape_left")
+        XCTAssertEqual(response.currentOrientation, "landscape")
         XCTAssertEqual(response.value, 1)
         let calls = await setter.calls()
         XCTAssertEqual(calls, [.landscapeLeft])
+    }
+
+    func testExactTargetsReportOnlyTheVerifiedAxis() async throws {
+        // The pose path verifies the app's axis, never a direction (#4104): an exact request
+        // succeeds with the axis it checked, not the direction it asked for.
+        let cases: [(String, String, [AppAxis?], String, Int)] = [
+            ("landscape_right", "cover", [.portrait, .landscape], "landscape", 1),
+            ("landscape_right", "inner", [.portrait, .landscape], "landscape", 1),
+            ("portrait_upside_down", "cover", [.landscape, .portrait], "portrait", 0),
+            ("portrait_upside_down", "inner", [.landscape, .portrait], "portrait", 0),
+        ]
+        for (request, panel, axes, reported, value) in cases {
+            let response = try await rotate(request, panel: panel, axes: axes, setter: FakeSimulatedOrientationSetter())
+            XCTAssertTrue(response.success, "\(panel) \(request)")
+            XCTAssertTrue(response.rotationPerformed, "\(panel) \(request)")
+            XCTAssertEqual(response.currentOrientation, reported, "\(panel) \(request)")
+            XCTAssertEqual(response.value, value, "\(panel) \(request)")
+        }
     }
 
     func testInnerPanelLandscapeTargetPostsPortraitPose() async throws {

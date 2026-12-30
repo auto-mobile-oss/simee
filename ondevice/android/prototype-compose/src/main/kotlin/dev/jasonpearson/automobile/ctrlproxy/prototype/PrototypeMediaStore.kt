@@ -2,6 +2,7 @@ package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import dev.jasonpearson.automobile.protocol.PrototypeAssetContract
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
+import java.io.File
 import java.io.IOException
 import java.util.logging.Level
 import java.util.logging.Logger
@@ -101,12 +102,32 @@ interface PrototypeMediaStore {
     thumbnail: ByteArray? = null,
   ): PrototypeMediaPutResult
 
+  /**
+   * [put] for bytes already on disk (#4055): on success [file] has moved into the store, and on a
+   * rejection it is still the caller's.
+   */
+  @Suppress("LongParameterList") // The optional fields are the item's media metadata.
+  fun putFile(
+    kind: PrototypeMediaKind,
+    mimeType: String,
+    file: File,
+    source: PrototypeMediaSource,
+    width: Int? = null,
+    height: Int? = null,
+    durationMs: Long? = null,
+    name: String? = null,
+    thumbnail: ByteArray? = null,
+  ): PrototypeMediaPutResult
+
   fun list(): List<PrototypeMediaItem>
 
   fun lookup(id: String): PrototypeMediaItem?
 
   /** Returns bytes for an item or its thumbnail, or null if the file is unavailable. */
   fun read(id: String): ByteArray?
+
+  /** The file of an item or its thumbnail; null when unknown or not file-backed. */
+  fun file(id: String): File?
 
   /** Removes an item and its thumbnail by the item's id. */
   fun remove(id: String): Boolean
@@ -133,11 +154,32 @@ class DefaultPrototypeMediaStore(
     val storedBytes: Long,
   )
 
+  /** Where an item's bytes come from: the heap, or a file that moves in. */
+  private class Content(val size: Long, val storeAs: (String) -> Unit)
+
   private val mutationLock = Any()
   private val monitor = Any()
   private val entries = linkedMapOf<String, Entry>()
   private var totalBytes = 0L
   private var nextFile = 0L
+
+  @Suppress("LongParameterList") // Mirrors the store interface.
+  override fun putFile(
+    kind: PrototypeMediaKind,
+    mimeType: String,
+    file: File,
+    source: PrototypeMediaSource,
+    width: Int?,
+    height: Int?,
+    durationMs: Long?,
+    name: String?,
+    thumbnail: ByteArray?,
+  ): PrototypeMediaPutResult =
+    store(
+      PrototypeMediaItem("", kind, mimeType, 0, source, "", width, height, durationMs, name),
+      Content(file.length()) { files.adopt(it, file) },
+      thumbnail,
+    )
 
   @Suppress("LongParameterList") // Mirrors the store interface.
   override fun put(
@@ -151,10 +193,22 @@ class DefaultPrototypeMediaStore(
     name: String?,
     thumbnail: ByteArray?,
   ): PrototypeMediaPutResult =
+    store(
+      PrototypeMediaItem("", kind, mimeType, 0, source, "", width, height, durationMs, name),
+      Content(bytes.size.toLong()) { files.write(it, bytes) },
+      thumbnail,
+    )
+
+  /** Stores [content] as [draft], which lacks only what the store gives it. */
+  private fun store(
+    draft: PrototypeMediaItem,
+    content: Content,
+    thumbnail: ByteArray?,
+  ): PrototypeMediaPutResult =
     synchronized(mutationLock) {
       val thumbnailSize = thumbnail?.size ?: 0
-      val storedBytes = bytes.size.toLong() + thumbnailSize
-      rejectionFor(kind, mimeType, bytes.size, thumbnail?.size)?.let {
+      val storedBytes = content.size + thumbnailSize
+      rejectionFor(draft.kind, draft.mimeType, content.size, thumbnail?.size)?.let {
         return@synchronized it
       }
       limitRejection(storedBytes)?.let {
@@ -169,33 +223,26 @@ class DefaultPrototypeMediaStore(
         )
       }
       val item =
-        PrototypeMediaItem(
+        draft.copy(
           id = id,
-          kind = kind,
-          mimeType = mimeType,
-          bytes = bytes.size,
-          source = source,
+          bytes = content.size.toInt(),
           createdAt = clock(),
-          width = width,
-          height = height,
-          durationMs = durationMs,
-          name = name,
           thumbnail = thumbnail?.let { id + THUMBNAIL_SUFFIX },
         )
       val entry =
         Entry(item, "asset-${nextFile++}", thumbnail?.let { "asset-${nextFile++}" }, storedBytes)
-      write(entry, bytes, thumbnail)
+      write(entry, content, thumbnail)
     }
 
   private fun rejectionFor(
     kind: PrototypeMediaKind,
     mimeType: String,
-    size: Int,
+    size: Long,
     thumbnailSize: Int?,
   ): PrototypeMediaPutResult.Rejected? {
     val mimeKind = mimeType.substringBefore('/').lowercase()
     return when {
-      size == 0 || thumbnailSize == 0 ->
+      size == 0L || thumbnailSize == 0 ->
         PrototypeMediaPutResult.Rejected(PrototypeMediaRejection.EMPTY, "Media data is empty.")
       !MIME_TYPE.matches(mimeType) ||
         PrototypeMediaKind.entries.none { it.name.lowercase() == mimeKind } ->
@@ -229,14 +276,15 @@ class DefaultPrototypeMediaStore(
 
   private fun write(
     entry: Entry,
-    bytes: ByteArray,
+    content: Content,
     thumbnail: ByteArray?,
   ): PrototypeMediaPutResult {
     try {
-      files.write(entry.fileName, bytes)
+      // The thumbnail first: a file that moved in can't be given back when a later write fails.
       if (thumbnail != null && entry.thumbnailFileName != null) {
         files.write(entry.thumbnailFileName, thumbnail)
       }
+      content.storeAs(entry.fileName)
     } catch (error: IOException) {
       logger.log(Level.WARNING, "Prototype media write failed", error)
       deleteFiles(entry)
@@ -259,15 +307,19 @@ class DefaultPrototypeMediaStore(
 
   override fun lookup(id: String): PrototypeMediaItem? = synchronized(monitor) { entries[id]?.item }
 
+  private fun fileName(id: String): String? =
+    synchronized(monitor) {
+      if (id.endsWith(THUMBNAIL_SUFFIX)) {
+        entries[id.removeSuffix(THUMBNAIL_SUFFIX)]?.thumbnailFileName
+      } else {
+        entries[id]?.fileName
+      }
+    }
+
+  override fun file(id: String): File? = fileName(id)?.let(files::file)
+
   override fun read(id: String): ByteArray? {
-    val fileName =
-      synchronized(monitor) {
-        if (id.endsWith(THUMBNAIL_SUFFIX)) {
-          entries[id.removeSuffix(THUMBNAIL_SUFFIX)]?.thumbnailFileName
-        } else {
-          entries[id]?.fileName
-        }
-      } ?: return null
+    val fileName = fileName(id) ?: return null
     return try {
       files.read(fileName)
     } catch (error: IOException) {

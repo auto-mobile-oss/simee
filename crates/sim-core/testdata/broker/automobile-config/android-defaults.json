@@ -1,0 +1,12 @@
+{
+  "platform": "android",
+  "policyVersion": "defaults-android-1",
+  "hardware": {
+    "omitted": "phone",
+    "profiles": [
+      { "archetype": "phone", "profileId": "pixel_phone" },
+      { "archetype": "tablet", "profileId": "pixel_tablet" }
+    ]
+  },
+  "os": { "selector": { "kind": "exact", "version": "15" }, "preferredVersion": "15" }
+}

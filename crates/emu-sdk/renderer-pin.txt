@@ -1,17 +1,23 @@
 # The gfxstream renderer simee releases from its fork, auto-mobile-oss/gfxstream (#3098): one tag
 # and, per host, one archive pinned by size and SHA-256. `emu -provision-renderer` reads this file
-# (crates/emu-sdk/src/fork.rs); a new release edits it and nothing else. Google's prebuilt stays
-# the default and the fallback, except on arm64 Linux, which has none.
+# (crates/emu-sdk/src/fork.rs). A new release edits it, adds its macos-arm64 build to FORK_BUILDS
+# (crates/emu-gfxstream/src/lib.rs, whose doc says what to check first; a test fails without it)
+# and refreshes crates/emu-gfxstream/exports.txt. Google's prebuilt is
+# the default on x86_64 Windows and the fallback on Apple silicon and x86_64 Linux; arm64 Linux and arm64 Windows have none.
 #
 # release: the fork's tag; the archives are its release assets.
 # commit, upstream: the fork's commit the tag builds and the google/gfxstream commit under it.
-# asset: `<host> <file> <size> <sha256>`, one per host (macos-arm64, linux-x86_64, linux-arm64).
-#   Each archive holds `lib64/libgfxstream_backend.{dylib,so}`, LICENSE and BUILD-INFO.json.
+# asset: `<host> <file> <size> <sha256>`, one per host (macos-arm64, macos-x86_64, linux-x86_64,
+#   linux-arm64, windows-x86_64, windows-arm64).
+#   Each archive holds `lib64/libgfxstream_backend.{dylib,so,dll}`, LICENSE and BUILD-INFO.json.
 #   The values are the release's own SHA256SUMS, cross-checked against `sha256sum` and the size
 #   of each downloaded asset (`gh release download --repo auto-mobile-oss/gfxstream <release>`).
-release=simee-2026.12.12
-commit=ef85941933d76722e43717cfe6f8aec1735615af
-upstream=d5932aa77913e6cfddaf44ca27d6528536e6384a
-asset=macos-arm64 gfxstream-backend-simee-2026.12.12-macos-arm64.tar.gz 2278508 1e634da4fafebb5cd2c9d2053b7a3b2b985cef15d3babb02f9a73d39b3ca8308
-asset=linux-x86_64 gfxstream-backend-simee-2026.12.12-linux-x86_64.tar.gz 3017342 70fa58d4117b6a4e96a9096779d180b120237eaadf96028c2032ce83fd1586b6
-asset=linux-arm64 gfxstream-backend-simee-2026.12.12-linux-arm64.tar.gz 2820479 58b5168d8e36f741dfa92d7f3aa9dde1a49d32a717d2ce18df05df58ce066961
+release=simee-2026.12.31
+commit=11935d771315186b433979df11e984a4cefb15b6
+upstream=f2a035a1d2cbc05f77c235b4ea6654f0c2610ae5
+asset=macos-arm64 gfxstream-backend-simee-2026.12.31-macos-arm64.tar.gz 2286234 81d258bcdb8edc177106dc2125aa5ebe100aa470ff3751036f66fe51d1c87ee8
+asset=macos-x86_64 gfxstream-backend-simee-2026.12.31-macos-x86_64.tar.gz 2514751 e8f25fde6b2d6dcc03202f8e39788deb96491a2fe58dc48a4f3ccbb35aaef96d
+asset=linux-x86_64 gfxstream-backend-simee-2026.12.31-linux-x86_64.tar.gz 2634450 525d9c8a4d9d8cbc851340588e602d7e4b3347b3daff5735f181bca4155763cd
+asset=linux-arm64 gfxstream-backend-simee-2026.12.31-linux-arm64.tar.gz 2546786 fb7c3fd03e923ecf12e64c6a8d3e29fab1275173a98f7f956285d8888a0a9d09
+asset=windows-x86_64 gfxstream-backend-simee-2026.12.31-windows-x86_64.tar.gz 3401500 d9de688478b6aae3dc65c399487b2f9410ffff1f8a17f5b0173f4010e658799b
+asset=windows-arm64 gfxstream-backend-simee-2026.12.31-windows-arm64.tar.gz 2422316 9810a842cc4d7f1a334c0c68f21537c8b277955e5de0dac1a56c016d35e3e8c5

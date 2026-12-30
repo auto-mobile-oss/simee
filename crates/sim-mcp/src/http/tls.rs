@@ -206,7 +206,7 @@ mod real {
             }
             *last = Some(Instant::now());
             let peer = tcp.peer_addr().map_or_else(|_| "a client".to_owned(), |a| a.to_string());
-            eprintln!("simee mcp: TLS handshake with {peer} failed: {error}");
+            sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: TLS handshake with {peer} failed: {error}"));
         }
     }
 
@@ -380,7 +380,10 @@ mod real {
         if let Ok(meta) = std::fs::metadata(key) {
             let mode = std::os::unix::fs::MetadataExt::mode(&meta);
             if mode & 0o077 != 0 {
-                eprintln!("simee mcp: warning: {} can be read by other users (mode {:o}); `chmod 600` it", key.display(), mode & 0o777);
+                sim_core::serve_log::warn(
+                    "sim_mcp",
+                    &format!("simee mcp: warning: {} can be read by other users (mode {:o}); `chmod 600` it", key.display(), mode & 0o777),
+                );
             }
         }
         #[cfg(not(unix))]
@@ -414,9 +417,12 @@ mod real {
                 match parse_cached(&text, names, now) {
                     Some(found) => Some((text, found)),
                     None => {
-                        eprintln!(
-                            "simee mcp: {} is for other names, expired or damaged: making a new certificate (clients pin its new fingerprint)",
-                            path.display()
+                        sim_core::serve_log::info(
+                            "sim_mcp",
+                            &format!(
+                                "simee mcp: {} is for other names, expired or damaged: making a new certificate (clients pin its new fingerprint)",
+                                path.display()
+                            ),
                         );
                         None
                     }

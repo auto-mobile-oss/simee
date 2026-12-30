@@ -1,4 +1,4 @@
-//! `transcode`: the recording transcode queue (`crates/sim-api/src/transcode.rs`): two processes'
+//! `transcode`: the recording transcode queue (`crates/sim-api-record/src/transcode.rs`): two processes'
 //! workers (`Kicker`, `drain_jobs`, the host lock) over one `recordings/` directory, with the
 //! encode replaced by a counting job (the seam is `sim_api`'s `tear` feature).
 //!

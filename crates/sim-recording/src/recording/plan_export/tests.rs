@@ -138,10 +138,11 @@ fn an_empty_input_track_is_an_error_not_an_empty_plan() {
 
 #[test]
 fn letters_and_named_keys_have_sendkeys_names() {
-    assert_eq!(key_name(0x04).as_deref(), Some("a"));
-    assert_eq!(key_name(0x1d).as_deref(), Some("z"));
-    assert_eq!(key_name(0x52).as_deref(), Some("arrow_up"));
-    assert_eq!(key_name(0x1e), None);
+    assert_eq!(sim_core::keys::plan_key(0x04).as_deref(), Some("a"));
+    assert_eq!(sim_core::keys::plan_key(0x1d).as_deref(), Some("z"));
+    assert_eq!(sim_core::keys::plan_key(0x52).as_deref(), Some("arrow_up"));
+    assert_eq!(sim_core::keys::plan_key(0x1e).as_deref(), Some("1"));
+    assert_eq!(sim_core::keys::plan_key(0x65), None);
 }
 
 #[test]
@@ -156,4 +157,44 @@ fn apple_tv_watch_and_vision_recordings_name_their_own_platform() {
     assert_eq!(platform(FormFactor::Watch), "platform: watchos");
     assert_eq!(platform(FormFactor::Vision), "platform: visionos");
     assert_eq!(platform(FormFactor::Phone), "platform: ios");
+}
+
+/// An app's launch and termination are steps (#4189): a replay without the launch starts wherever the device was.
+#[test]
+fn launches_and_terminations_on_the_app_track_are_steps() {
+    let app = |t, kind: &str, args: Value| Event { track: "app".into(), ..ev(t, None, kind, args) };
+    let events = vec![
+        app(0, "launch", json!({"device": "d", "bundle_id": "com.example"})),
+        ev(10, None, "tap", json!({"x": 5, "y": 6})),
+        app(20, "launch", json!({"bundle_id": "com.example", "restart": true})),
+        app(30, "terminate", json!({"bundle_id": "com.example"})),
+        app(40, "install", json!({"path": "/x.apk"})),
+        app(50, "launch", json!({})),
+        ev(60, None, "scroll", json!({"direction": "down"})),
+    ];
+    let plan = build(&events, &opts(false)).unwrap();
+    assert_eq!(plan.steps, 4);
+    assert!(
+        plan.yaml.contains(
+            "  - tool: launchApp\n    appId: \"com.example\"\n    coldBoot: true\n    label: \"Launch com.example\"\n  - tool: tapAt"
+        ),
+        "{}",
+        plan.yaml
+    );
+    assert!(plan.yaml.contains("appId: \"com.example\"\n    coldBoot: true"), "{}", plan.yaml);
+    assert!(plan.yaml.contains("  - tool: terminateApp\n    appId: \"com.example\""), "{}", plan.yaml);
+    assert_eq!(plan.skipped.get("launch:no bundle_id"), Some(&1));
+    assert_eq!(plan.skipped.get("scroll"), Some(&1), "a scroll has no point-based step: counted");
+    assert!(!plan.skipped.contains_key("install"), "other app events aren't the plan's");
+    // A launch alone is a plan.
+    assert_eq!(build(&events[..1], &opts(false)).unwrap().steps, 1);
+}
+
+#[test]
+fn launch_restarts_by_default_so_the_step_cold_boots_unless_restart_is_false() {
+    let app = |t, kind: &str, args: Value| Event { track: "app".into(), ..ev(t, None, kind, args) };
+    let yaml = |args: Value| build(&[app(0, "launch", args)], &opts(false)).unwrap().yaml;
+    assert!(yaml(json!({"bundle_id": "a"})).contains("coldBoot: true"), "absent restart restarts");
+    assert!(yaml(json!({"bundle_id": "a", "restart": true})).contains("coldBoot: true"));
+    assert!(!yaml(json!({"bundle_id": "a", "restart": false})).contains("coldBoot"), "restart:false only fronts");
 }

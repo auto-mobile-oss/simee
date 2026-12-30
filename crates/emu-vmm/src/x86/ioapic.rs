@@ -11,8 +11,11 @@
 //! (`irr`) whether or not its entry is masked, so unmasking an entry whose line is asserted (or
 //! whose edge arrived while masked) delivers it then. Polarity is stored but not applied: a
 //! device's [`IrqLine::set(true)`](IrqLine::set) means asserted, whatever the pin's electrical
-//! sense, as in QEMU.
+//! sense, as in QEMU. What a register write, a line or an EOI does to an input, and when it sends, is
+//! `emu-ioapic`'s, proved in Lean (docs/verification.md).
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use emu_ioapic::{Pin, REMOTE_IRR, Register, Step};
 
 use super::inject::{Delivery, Inject, Interrupt};
 use super::layout::{IOAPIC_GSIS, IOAPIC_ID};
@@ -25,33 +28,35 @@ const IOREGSEL: u64 = 0x00;
 const IOWIN: u64 = 0x10;
 const EOI: u64 = 0x40;
 
-const REG_ID: u8 = 0x00;
-const REG_VER: u8 = 0x01;
-const REG_ARB: u8 = 0x02;
-const REG_REDTBL: u8 = 0x10;
 /// The version register's version field: 0x20 has the EOI register.
 const VERSION: u32 = 0x20;
 
 const PINS: usize = IOAPIC_GSIS as usize;
 
-// Redirection entry bits.
+// Redirection entry bits the entry's message is made of.
 const VECTOR: u64 = 0xff;
 const DEST_LOGICAL: u64 = 1 << 11;
-const DELIVERY_STATUS: u64 = 1 << 12;
-const REMOTE_IRR: u64 = 1 << 14;
-const TRIGGER_LEVEL: u64 = 1 << 15;
-const MASKED: u64 = 1 << 16;
-/// Bits the guest cannot write: delivery status and remote IRR.
-const READ_ONLY: u64 = DELIVERY_STATUS | REMOTE_IRR;
 
 struct State {
     id: u8,
     regsel: u8,
-    /// Each input line's level, as its device last set it.
-    lines: u32,
-    /// Pending inputs: a level line's level, or an edge not yet delivered.
-    irr: u32,
-    redtbl: [u64; PINS],
+    pins: [Pin; PINS],
+    sends: [Sends; PINS],
+}
+
+/// What an input needs to know when a CPU's no to its interrupt arrives, which others may have overtaken.
+#[derive(Clone, Copy, Default)]
+struct Sends {
+    count: u64,
+    /// The guest wrote the entry or the device set the line since the last send.
+    changed: bool,
+}
+
+/// An interrupt on its way to a CPU: the `nth` of input `pin`.
+struct Sent {
+    pin: usize,
+    nth: u64,
+    irq: Interrupt,
 }
 
 /// The IOAPIC. Shared by the MMIO bus and every [`gsi`](Ioapic::gsi) line into it.
@@ -64,90 +69,77 @@ fn locked(m: &Mutex<State>) -> MutexGuard<'_, State> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The interrupt redirection entry `e` sends.
+fn message(e: u64) -> Interrupt {
+    Interrupt {
+        vector: (e & VECTOR) as u8,
+        dest: (e >> 56) as u8,
+        logical: e & DEST_LOGICAL != 0,
+        delivery: Delivery::from_bits((e >> 8) as u8),
+        level: emu_ioapic::is_level(e),
+    }
+}
+
 impl State {
-    /// Delivers what is pending and deliverable: an unmasked input with its line raised, and
-    /// for a level entry no remote IRR outstanding. Edge inputs are consumed; level entries
-    /// set remote IRR until the EOI.
-    fn service(&mut self, out: &mut Vec<Interrupt>) {
-        for pin in 0..PINS {
-            let bit = 1u32 << pin;
-            if self.irr & bit == 0 {
-                continue;
-            }
-            let e = self.redtbl[pin];
-            if e & MASKED != 0 {
-                continue;
-            }
-            let level = e & TRIGGER_LEVEL != 0;
-            if level {
-                if e & REMOTE_IRR != 0 {
-                    continue;
-                }
-                self.redtbl[pin] |= REMOTE_IRR;
-            } else {
-                self.irr &= !bit;
-            }
-            out.push(Interrupt {
-                vector: (e & VECTOR) as u8,
-                dest: (e >> 56) as u8,
-                logical: e & DEST_LOGICAL != 0,
-                delivery: Delivery::from_bits((e >> 8) as u8),
-                level,
-            });
-        }
+    /// The register `IOREGSEL` selects.
+    fn selected(&self) -> Register {
+        emu_ioapic::register(self.regsel, PINS as u8)
     }
 
     fn read_reg(&self) -> u32 {
-        match self.regsel {
-            REG_ID | REG_ARB => u32::from(self.id & 0xf) << 24,
-            REG_VER => VERSION | ((PINS as u32 - 1) << 16),
-            r if r >= REG_REDTBL && usize::from(r - REG_REDTBL) < 2 * PINS => {
-                let e = self.redtbl[usize::from(r - REG_REDTBL) / 2];
-                if (r - REG_REDTBL).is_multiple_of(2) { e as u32 } else { (e >> 32) as u32 }
-            }
-            _ => 0,
+        match self.selected() {
+            Register::Id | Register::Arbitration => u32::from(self.id & 0xf) << 24,
+            Register::Version => VERSION | ((PINS as u32 - 1) << 16),
+            Register::Entry { pin, high } => emu_ioapic::half(self.pins[usize::from(pin)].entry, high),
+            Register::Reserved => 0,
         }
     }
 
-    fn write_reg(&mut self, v: u32) {
-        match self.regsel {
-            REG_ID => self.id = ((v >> 24) & 0xf) as u8,
-            r if r >= REG_REDTBL && usize::from(r - REG_REDTBL) < 2 * PINS => {
-                let pin = usize::from(r - REG_REDTBL) / 2;
-                let old = self.redtbl[pin];
-                let new = if (r - REG_REDTBL).is_multiple_of(2) {
-                    (old & !0xffff_ffff) | u64::from(v)
-                } else {
-                    (old & 0xffff_ffff) | (u64::from(v) << 32)
-                };
-                let mut e = (new & !READ_ONLY) | (old & READ_ONLY);
-                let bit = 1u32 << pin;
-                if e & TRIGGER_LEVEL == 0 {
-                    // An entry switched to edge has no EOI to wait for.
-                    e &= !REMOTE_IRR;
-                } else {
-                    // A level entry is pending exactly while its line is raised.
-                    self.irr = (self.irr & !bit) | (self.lines & bit);
-                }
-                self.redtbl[pin] = e;
-            }
-            _ => {}
+    /// Keeps input `pin` as `step` left it; the interrupt it sends, if it does.
+    fn take(&mut self, pin: usize, step: Step) -> Option<Sent> {
+        self.pins[pin] = step.pin;
+        if !step.sends {
+            return None;
         }
+        let nth = self.sends[pin].count + 1;
+        self.sends[pin] = Sends { count: nth, changed: false };
+        Some(Sent { pin, nth, irq: message(step.pin.entry) })
     }
 
-    fn eoi(&mut self, vector: u8) {
-        for e in &mut self.redtbl {
-            if *e & VECTOR == u64::from(vector) && *e & REMOTE_IRR != 0 {
-                *e &= !REMOTE_IRR;
-            }
+    /// [`State::take`] for a step of the guest's or the device's.
+    fn change(&mut self, pin: usize, step: Step) -> Option<Sent> {
+        self.sends[pin].changed = true;
+        self.take(pin, step)
+    }
+
+    /// No CPU took the level interrupt `sent`, so no EOI will come and its input stops waiting for one. A change that came
+    /// meanwhile found it waiting, and may send now.
+    fn refused(&mut self, sent: &Sent) -> Option<Sent> {
+        let Sends { count, changed } = self.sends[sent.pin];
+        if count != sent.nth {
+            // Remote IRR is a later interrupt's.
+            return None;
         }
+        self.pins[sent.pin].entry &= !REMOTE_IRR;
+        if !changed {
+            return None;
+        }
+        self.take(sent.pin, emu_ioapic::service(self.pins[sent.pin]))
+    }
+
+    /// The EOI of `vector`, on every input; what they send again.
+    fn eoi(&mut self, vector: u8) -> Vec<Sent> {
+        (0..PINS).filter_map(|pin| self.take(pin, emu_ioapic::eoi(self.pins[pin], vector))).collect()
     }
 }
 
 impl Ioapic {
     /// An IOAPIC with every entry masked (its reset state), delivering through `out`.
     pub fn new(out: Arc<dyn Inject>) -> Ioapic {
-        Ioapic { state: Mutex::new(State { id: IOAPIC_ID, regsel: 0, lines: 0, irr: 0, redtbl: [MASKED; PINS] }), out }
+        Ioapic {
+            state: Mutex::new(State { id: IOAPIC_ID, regsel: 0, pins: [emu_ioapic::reset(); PINS], sends: [Sends::default(); PINS] }),
+            out,
+        }
     }
 
     /// A device's line into input `n`: the x86 counterpart of the GIC's `spi(intid)`.
@@ -161,22 +153,11 @@ impl Ioapic {
     /// Sets input `pin`'s level: a raised edge input delivers once, a raised level input
     /// delivers and then again after each EOI while it stays raised.
     pub fn set_irq(&self, pin: usize, level: bool) {
-        let mut out = Vec::new();
-        {
+        let out = {
             let mut s = locked(&self.state);
-            let bit = 1u32 << pin;
-            let was = s.lines & bit != 0;
-            s.lines = if level { s.lines | bit } else { s.lines & !bit };
-            if s.redtbl[pin] & TRIGGER_LEVEL != 0 {
-                s.irr = if level { s.irr | bit } else { s.irr & !bit };
-            } else if level && !was {
-                // A rising edge; an edge input's pending bit stays until delivered.
-                s.irr |= bit;
-            } else {
-                return;
-            }
-            s.service(&mut out);
-        }
+            let step = emu_ioapic::set_line(s.pins[pin], level);
+            s.change(pin, step)
+        };
         self.deliver(out);
     }
 
@@ -184,24 +165,28 @@ impl Ioapic {
     /// IRR on the level entries that delivered it, and delivers again any whose line is still
     /// raised.
     pub fn eoi(&self, vector: u8) {
-        let mut out = Vec::new();
-        {
-            let mut s = locked(&self.state);
-            s.eoi(vector);
-            s.service(&mut out);
-        }
+        let out = locked(&self.state).eoi(vector);
         self.deliver(out);
     }
 
     /// Redirection entry `pin`, as the guest reads it (for tests and inspection).
     pub fn entry(&self, pin: usize) -> u64 {
-        locked(&self.state).redtbl[pin]
+        locked(&self.state).pins[pin].entry
     }
 
-    /// Injects outside the lock, so an injector may call back into the IOAPIC.
-    fn deliver(&self, out: Vec<Interrupt>) {
-        for irq in out {
-            self.out.inject(irq);
+    /// Injects outside the lock, so an injector may call back into the IOAPIC and no vCPU waits for another's hypervisor call.
+    ///
+    /// No EOI comes for a level interrupt that no CPU took, so its input doesn't wait for one: remote IRR says that a local
+    /// APIC accepted it (82093AA data sheet, 3.2.4). The input stays pending, and sends again when its device next sets the
+    /// line or the guest writes its entry, or now if that came before the CPU's no did. Each send again takes such a change,
+    /// so a CPU that keeps refusing doesn't keep this going.
+    fn deliver(&self, out: impl IntoIterator<Item = Sent>) {
+        for sent in out {
+            let mut next = Some(sent);
+            while let Some(sent) = next {
+                let taken = self.out.inject(sent.irq);
+                next = if taken || !sent.irq.level { None } else { locked(&self.state).refused(&sent) };
+            }
         }
     }
 }
@@ -219,19 +204,32 @@ impl MmioDevice for Ioapic {
 
     fn write(&self, offset: u64, data: &[u8]) {
         let v = le_value(data) as u32;
-        let mut out = Vec::new();
-        {
-            let mut s = locked(&self.state);
-            match offset {
-                IOREGSEL => s.regsel = v as u8,
-                IOWIN => s.write_reg(v),
-                EOI => s.eoi(v as u8),
-                _ => return,
+        let mut s = locked(&self.state);
+        match offset {
+            IOREGSEL => s.regsel = v as u8,
+            IOWIN => match s.selected() {
+                Register::Id => s.id = ((v >> 24) & 0xf) as u8,
+                Register::Entry { pin, high } => {
+                    let i = usize::from(pin);
+                    let written = emu_ioapic::write_half(s.pins[i], high, v);
+                    if !emu_ioapic::is_masked(written.entry) {
+                        let irq = message(written.entry);
+                        self.out.route(u32::from(pin), irq.level.then_some(irq));
+                    }
+                    // Unmasking can send what is pending.
+                    let out = s.change(i, emu_ioapic::service(written));
+                    drop(s);
+                    self.deliver(out);
+                }
+                Register::Version | Register::Arbitration | Register::Reserved => {}
+            },
+            EOI => {
+                let out = s.eoi(v as u8);
+                drop(s);
+                self.deliver(out);
             }
-            // Unmasking, or an EOI, can deliver what is pending.
-            s.service(&mut out);
+            _ => {}
         }
-        self.deliver(out);
     }
 }
 
@@ -249,8 +247,19 @@ impl IrqLine for Gsi {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{OnceLock, Weak};
+
+    use emu_ioapic::{DELIVERY_STATUS, MASKED, TRIGGER_LEVEL};
+
     use super::super::inject::Recorder;
     use super::*;
+
+    const REG_ID: u8 = 0x00;
+    const REG_VER: u8 = 0x01;
+    const REG_ARB: u8 = 0x02;
+    const REG_REDTBL: u8 = 0x10;
+    const READ_ONLY: u64 = DELIVERY_STATUS | REMOTE_IRR;
 
     fn ioapic() -> (Arc<Ioapic>, Arc<Recorder>) {
         let rec = Arc::new(Recorder::default());
@@ -353,6 +362,174 @@ mod tests {
     }
 
     #[test]
+    fn a_level_interrupt_that_no_cpu_took_is_sent_again_without_an_eoi() {
+        let (io, rec) = ioapic();
+        program(&io, 11, TRIGGER_LEVEL as u32 | 0x41, 0);
+        let line = io.gsi(11);
+        rec.2.store(true, Ordering::Relaxed);
+        line.set(true);
+        assert_eq!(rec.take(), vec![0x41], "sent once, not over and over");
+        assert_eq!(io.entry(11) & REMOTE_IRR, 0, "nobody has it, so nobody ends it");
+        // A CPU's APIC is on now, and the guest writes the entry.
+        rec.2.store(false, Ordering::Relaxed);
+        program(&io, 11, TRIGGER_LEVEL as u32 | 0x41, 0);
+        assert_eq!(rec.take(), vec![0x41]);
+        assert_ne!(io.entry(11) & REMOTE_IRR, 0);
+        line.set(true);
+        assert!(rec.take().is_empty(), "taken, so it waits for the EOI again");
+        // The device sets its line again, with the CPU's APIC on in between; one that is lowered is forgotten.
+        rec.2.store(true, Ordering::Relaxed);
+        io.eoi(0x41);
+        assert_eq!(rec.take(), vec![0x41]);
+        rec.2.store(false, Ordering::Relaxed);
+        line.set(true);
+        assert_eq!(rec.take(), vec![0x41]);
+        rec.2.store(true, Ordering::Relaxed);
+        io.eoi(0x41);
+        rec.take();
+        line.set(false);
+        program(&io, 11, TRIGGER_LEVEL as u32 | 0x41, 0);
+        assert!(rec.take().is_empty());
+    }
+
+    type During = Box<dyn FnOnce(&Gap, &Ioapic) + Send>;
+
+    /// A CPU whose APIC is `on` or not. What `during` has happens after it refused a message and before the IOAPIC hears of it.
+    #[derive(Default)]
+    struct Gap {
+        io: OnceLock<Weak<Ioapic>>,
+        on: AtomicBool,
+        sent: Mutex<Vec<u8>>,
+        during: Mutex<Option<During>>,
+    }
+
+    impl Inject for Gap {
+        fn inject(&self, irq: Interrupt) -> bool {
+            self.sent.lock().expect("sent").push(irq.vector);
+            if self.on.load(Ordering::Relaxed) {
+                return true;
+            }
+            let during = self.during.lock().expect("during").take();
+            if let Some(during) = during {
+                during(self, &self.io.get().and_then(Weak::upgrade).expect("the IOAPIC"));
+            }
+            false
+        }
+    }
+
+    impl Gap {
+        fn turn(&self, on: bool) {
+            self.on.store(on, Ordering::Relaxed);
+        }
+
+        fn take(&self) -> Vec<u8> {
+            std::mem::take(&mut *self.sent.lock().expect("sent"))
+        }
+    }
+
+    const LEVEL_41: u32 = TRIGGER_LEVEL as u32 | 0x41;
+
+    /// Raises level input 11 with the APIC off, and `during` in the gap.
+    fn refused(during: impl FnOnce(&Gap, &Ioapic) + Send + 'static) -> (Arc<Ioapic>, Arc<Gap>) {
+        let gap = Arc::new(Gap::default());
+        let io = Arc::new(Ioapic::new(gap.clone()));
+        gap.io.set(Arc::downgrade(&io)).expect("set once");
+        program(&io, 11, LEVEL_41, 0);
+        *gap.during.lock().expect("during") = Some(Box::new(during));
+        io.set_irq(11, true);
+        (io, gap)
+    }
+
+    /// The last interrupt was taken: its EOI, with the line still up, sends the next one.
+    fn assert_its_eoi_counts(io: &Ioapic, gap: &Gap) {
+        gap.take();
+        assert_ne!(io.entry(11) & REMOTE_IRR, 0, "a CPU has it");
+        io.eoi(0x41);
+        assert_eq!(gap.take(), vec![0x41], "the line is still up");
+    }
+
+    #[test]
+    fn an_entry_written_while_a_send_is_refused_sends_again() {
+        let (io, gap) = refused(|gap, io| {
+            gap.turn(true);
+            program(io, 11, LEVEL_41, 0);
+        });
+        assert_eq!(gap.take(), vec![0x41, 0x41], "refused, then taken");
+        assert_its_eoi_counts(&io, &gap);
+    }
+
+    #[test]
+    fn a_line_set_while_a_send_is_refused_sends_again() {
+        let (io, gap) = refused(|gap, io| {
+            io.set_irq(11, false);
+            gap.turn(true);
+            io.set_irq(11, true);
+        });
+        assert_eq!(gap.take(), vec![0x41, 0x41], "refused, then taken");
+        assert_its_eoi_counts(&io, &gap);
+    }
+
+    #[test]
+    fn a_late_refusal_leaves_the_next_sends_remote_irr() {
+        let (io, gap) = refused(|gap, io| {
+            gap.turn(true);
+            program(io, 11, 0x41, 0);
+            program(io, 11, LEVEL_41, 0);
+        });
+        assert_eq!(gap.take(), vec![0x41; 3], "refused, then an edge and a level one taken");
+        assert_its_eoi_counts(&io, &gap);
+    }
+
+    #[test]
+    fn a_refusal_that_a_later_send_overtook_is_ignored_and_the_later_ones_counts() {
+        let (io, _) = ioapic();
+        program(&io, 11, LEVEL_41, 0);
+        let mut s = locked(&io.state);
+        let level = |s: &mut State, on: bool| {
+            let low = if on { LEVEL_41 } else { 0x41 };
+            let step = emu_ioapic::service(emu_ioapic::write_half(s.pins[11], false, low));
+            s.change(11, step).expect("the line is up")
+        };
+        let step = emu_ioapic::set_line(s.pins[11], true);
+        let first = s.change(11, step).expect("sent");
+        level(&mut s, false);
+        let second = level(&mut s, true);
+        // Both are with a CPU, and the first answers first.
+        assert!(s.refused(&first).is_none());
+        assert_ne!(s.pins[11].entry & REMOTE_IRR, 0);
+        assert!(s.refused(&second).is_none());
+        assert_eq!(s.pins[11].entry & REMOTE_IRR, 0);
+    }
+
+    #[test]
+    fn a_refused_send_is_not_repeated_without_a_reason() {
+        // Nothing for this input: the APIC comes on, and another vector's EOI arrives.
+        let (io, gap) = refused(|gap, io| {
+            gap.turn(true);
+            io.eoi(0x42);
+        });
+        assert_eq!(gap.take(), vec![0x41]);
+        assert_eq!(io.entry(11) & REMOTE_IRR, 0);
+        // Written, but the APIC stays off: one more, refused too.
+        let (io, gap) = refused(|_, io| program(io, 11, LEVEL_41, 0));
+        assert_eq!(gap.take(), vec![0x41, 0x41]);
+        assert_eq!(io.entry(11) & REMOTE_IRR, 0);
+        // The line went down, or the entry was masked: nothing to send.
+        let (_, gap) = refused(|gap, io| {
+            gap.turn(true);
+            io.set_irq(11, false);
+        });
+        assert_eq!(gap.take(), vec![0x41]);
+        let (io, gap) = refused(|gap, io| {
+            gap.turn(true);
+            program(io, 11, MASKED as u32 | LEVEL_41, 0);
+        });
+        assert_eq!(gap.take(), vec![0x41]);
+        program(&io, 11, LEVEL_41, 0);
+        assert_eq!(gap.take(), vec![0x41]);
+    }
+
+    #[test]
     fn a_level_line_holds_remote_irr_until_eoi_and_redelivers_while_raised() {
         let (io, rec) = ioapic();
         program(&io, 11, TRIGGER_LEVEL as u32 | 0x41, 0);
@@ -377,6 +554,22 @@ mod tests {
         io.eoi(0x42);
         assert_ne!(io.entry(11) & REMOTE_IRR, 0);
         assert!(rec.take().is_empty());
+    }
+
+    #[test]
+    fn an_unmasked_level_entry_is_routed_and_masking_keeps_its_route() {
+        let (io, rec) = ioapic();
+        program(&io, 9, MASKED as u32 | TRIGGER_LEVEL as u32 | 0x29, 0);
+        assert!(rec.take_routes().is_empty(), "masked: nothing to expect yet");
+        program(&io, 9, TRIGGER_LEVEL as u32 | 0x29, 0);
+        assert_eq!(rec.take_routes(), vec![(9, Some(0x29))]);
+        // Masked with the interrupt in service: its EOI must still come back.
+        io.gsi(9).set(true);
+        write_reg(&io, REG_REDTBL + 18, MASKED as u32 | TRIGGER_LEVEL as u32 | 0x29);
+        assert!(rec.take_routes().is_empty());
+        // An edge entry has no EOI to report.
+        program(&io, 4, 0x24, 0);
+        assert_eq!(rec.take_routes().last(), Some(&(4, None)));
     }
 
     #[test]

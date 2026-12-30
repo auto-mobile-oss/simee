@@ -1,0 +1,14 @@
+// simee's own capture, beside the fixtures copied from AutoMobile.
+{
+  "provenance": "captured",
+  "summary": "logical displays with an app's private virtual display and one developer overlay",
+  "source": "adb shell dumpsys display (api36-logical-displays.txt) and dumpsys SurfaceFlinger --displays (api36-surfaceflinger-displays.txt)",
+  "capturedOn": [
+    {
+      "device": "Pixel AVD (android-36;google_apis), in Spanish",
+      "os": "Android API 36",
+      "formFactor": "phone",
+    },
+  ],
+  "date": "2026-12-25",
+}

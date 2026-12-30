@@ -12,10 +12,8 @@
 //! (`Frame::surface_texture` imports a `NativeSurface`'s texture, but only for the iOS IOSurface;
 //! the backdrop copy serves every device alike, so it stays the one path.)
 //!
-//! Both of Rune's backends draw it: its native Metal backend (macOS's default) has depth
-//! attachments and MSAA resolves since anomalyco/rune#2563 (simee#193), and wgpu's
-//! (`SIMEE_GPU_BACKEND=wgpu`) always had them. With the view off the window draws exactly as
-//! without it.
+//! Rune's own backends draw it (native Metal on macOS, DX12 on Windows, Vulkan on Linux) through
+//! `rune::wgpu`, Rune's GPU API. With the view off the window draws exactly as without it.
 //!
 //! The user moves the camera (#155, [`View`]): a drag beside the drawn screen orbits, ⇧-drag or a
 //! two-finger trackpad drag pans, a mouse wheel, ⌘-scroll or a pinch zooms. A drag that starts on
@@ -148,7 +146,7 @@ pub fn supported() -> bool {
 
 /// [`detail`] for a window with no detail of its own (a pop-out's panes, #1459): the process's.
 pub fn default_detail(body: &Body) -> Detail {
-    detail_for(asked().detail, SOFTWARE.load(Ordering::Relaxed), body)
+    detail_for(asked().detail, software(), body)
 }
 
 /// What the process asked of every scene it draws: `SIMEE_SCENE_DETAIL` and `SIMEE_SCENE_QUALITY`.
@@ -193,12 +191,40 @@ pub fn set_software(on: bool) {
     SOFTWARE.store(on, Ordering::Relaxed);
 }
 
+/// Whether the process is rendering a take (a frame-exact clip, not real time): it draws at its
+/// scripted detail and quality whatever the adapter costs, so a CPU adapter's step-down is off.
+/// A headless `--scene-script` run is one (`type_ramp::is_take`, the headless `demo render`
+/// path, #3658), and `SIMEE_SCENE_TAKE=1` makes any run one, read once; a unit test is never one.
+fn take() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    static TAKE: LazyLock<bool> =
+        LazyLock::new(|| take_asked(std::env::var("SIMEE_SCENE_TAKE").ok().as_deref(), crate::type_ramp::is_take()));
+    *TAKE
+}
+
+/// [`take`] with its inputs: the variable's value and whether the arguments are a scripted run.
+fn take_asked(var: Option<&str>, scripted: bool) -> bool {
+    scripted || var.is_some_and(|v| matches!(v.trim(), "1" | "true"))
+}
+
+/// Whether the scene steps down for a CPU adapter: it is on one and no take is rendering.
+fn software() -> bool {
+    steps_down(SOFTWARE.load(Ordering::Relaxed), take())
+}
+
+/// [`software`] with its inputs: a take keeps its scripted quality on a CPU adapter.
+fn steps_down(cpu_adapter: bool, take: bool) -> bool {
+    cpu_adapter && !take
+}
+
 /// How finely the scene meshes its bodies: what was asked for (a scene's own, else
 /// `SIMEE_SCENE_DETAIL=low|high`), else [`Detail::Low`] for a body with small parts (a car interior: a hundred
 /// parts) when drawing in software, and [`Detail::High`] otherwise: a GPU draws them at 60 fps, a
 /// CPU does not, but a phone's corners cost a CPU nothing worth the change.
 pub fn detail(s: &State, body: &Body) -> Detail {
-    detail_with(s, asked(), SOFTWARE.load(Ordering::Relaxed), body)
+    detail_with(s, asked(), software(), body)
 }
 
 /// [`detail`] with the process's choices and the renderer's kind as inputs.
@@ -217,7 +243,7 @@ fn detail_for(asked: Option<Detail>, software: bool, body: &Body) -> Detail {
 /// parts even when the High mesh was asked for (`SIMEE_SCENE_DETAIL=high` asks for the mesh, not
 /// for the leather's grain and the cabin's glow at a CPU's frame rate, #1532).
 pub fn quality(s: &State, body: &Body, detail: Detail) -> Option<Quality> {
-    quality_with(s, asked(), detail, SOFTWARE.load(Ordering::Relaxed), body)
+    quality_with(s, asked(), detail, software(), body)
 }
 
 /// [`quality`] with the process's choices and the renderer's kind as inputs.
@@ -227,7 +253,7 @@ fn quality_with(s: &State, process: Asked, detail: Detail, software: bool, body:
 
 /// [`quality`] for a window with no quality of its own (a pop-out's panes): the process's.
 pub fn default_quality(body: &Body, detail: Detail) -> Option<Quality> {
-    quality_for(asked().quality, detail, SOFTWARE.load(Ordering::Relaxed), body)
+    quality_for(asked().quality, detail, software(), body)
 }
 
 /// [`quality`] with its inputs: what was asked for, the mesh's detail and whether the renderer is a CPU.
@@ -1383,7 +1409,7 @@ fn flush_fold(dest: &Dest, angle: f32, call: crate::admission::Call, mailbox: Ar
         if call(&mut session, "fold", &params).is_err()
             && let Err(e) = call(&mut session, "fold", &params)
         {
-            eprintln!("simee: fold {params}: {e}");
+            dlog!("simee: fold {params}: {e}");
         }
     });
 }
@@ -1530,7 +1556,14 @@ mod tests {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         let dir = std::env::temp_dir();
-        let avd = sim_android::Avd { name: "pixel_9".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
+        let avd = sim_android::Avd {
+            name: "pixel_9".into(),
+            dir: dir.clone(),
+            config: Arc::new(config),
+            sysdir: dir,
+            sdk_root: None,
+            features: Default::default(),
+        };
         let off = crate::android_info("pixel_9", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown);
         let on = sim_core::device::DeviceInfo { state: DeviceState::Booted, ..off.clone() };
         let held = sim_android::Device { info: off.clone(), avd: Some(avd), load_error: None, running: None };
@@ -1590,6 +1623,24 @@ mod tests {
         crate::bodies::carplay_3d_low_scene(&mut s);
         assert_eq!(detail_with(&s, high, false, &unit), Detail::Low, "the scene's own detail");
         assert_eq!(quality_with(&s, high, Detail::Low, false, &unit), Some(Quality::Low));
+    }
+
+    /// A take renders at its scripted quality on lavapipe and WARP: no software step-down (#3658).
+    #[test]
+    fn a_scripted_run_or_the_variable_is_a_take() {
+        assert!(take_asked(None, true));
+        assert!(take_asked(Some(" 1 "), false) && take_asked(Some("true"), false));
+        assert!(!take_asked(None, false) && !take_asked(Some("0"), false) && !take_asked(Some(""), false));
+    }
+
+    #[test]
+    fn a_take_never_steps_down_for_a_cpu_adapter() {
+        assert!(steps_down(true, false));
+        assert!(!steps_down(true, true));
+        assert!(!steps_down(false, false));
+        let unit = body::get("CarPlay-800x480").expect("a head unit");
+        assert_eq!(detail_for(None, steps_down(true, true), &unit), Detail::High);
+        assert_eq!(quality_for(None, Detail::High, steps_down(true, true), &unit), None);
     }
 
     /// A CPU adapter draws a body with small parts' materials at low quality even with the High
@@ -2075,6 +2126,18 @@ mod tests {
             }
         }
 
+        /// Waits for the answer to a `fold` that is out, for the next frame to take in. Frames here
+        /// are on the test's clock and answers on the host's: without this, a slow host answers the
+        /// first call after every frame has been drawn, and no other angle goes (#5149).
+        fn answered(rt: &Runtime<State>) {
+            let hinge = &rt.state.scene.hinge;
+            let start = Instant::now();
+            while hinge.throttle.in_flight() && !inbox(&hinge.inbox).replied {
+                assert!(start.elapsed() < Duration::from_secs(5), "the fold call was never answered");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         /// A foldable scene in 3D on the recording API, its angles going to `device`.
         fn foldable(scene: fn(&mut State), device: &str, android: bool) -> Runtime<State> {
             let mut s = crate::init();
@@ -2153,13 +2216,17 @@ mod tests {
                 x -= 4.0;
                 rt.pointer_move(x, y);
                 rt.frame(1.0 / 60.0);
+                answered(&rt);
             }
             let held = target(&rt);
             let mid = wait_calls(device, 3);
             assert!(mid.iter().all(|p| p["continuous"] == true && p["angle"].is_number() && p.get("posture").is_none()), "{mid:?}");
             assert!(mid.len() <= 1 + (31.0 / 60.0 / hinge::SEND_EVERY).ceil() as usize, "throttled: {} calls", mid.len());
             rt.pointer_up(x, y);
-            run(&mut rt, 1.0);
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+                answered(&rt);
+            }
             assert!((target(&rt) - held).abs() < 1e-3, "rests where let go: {} vs {held}", target(&rt));
             let last = calls(device).last().and_then(|p| p["angle"].as_f64()).expect("an angle");
             assert!((last - f64::from(held)).abs() < 1e-3, "the last angle sent is where it rests: {last}");
@@ -2375,8 +2442,8 @@ mod tests {
             rt.frame(1.0 / 60.0);
             wait_calls(device, 1);
             for _ in 0..30 {
+                answered(&rt);
                 rt.frame(1.0 / 60.0);
-                std::thread::sleep(Duration::from_millis(2));
             }
             assert_eq!(wait_calls(device, 2), vec![json!({"device": device, "posture": "closed"}); 2], "the same posture twice");
             assert_eq!(rt.state.status.as_deref(), Some("fold: the display tool is busy"));

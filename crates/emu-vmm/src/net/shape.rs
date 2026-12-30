@@ -69,9 +69,9 @@ impl Loss {
         self.up.drops(frame)
     }
 
-    /// Whether to drop a frame for the guest.
+    /// Whether to drop a frame for the guest: never the link's own DHCP answer.
     pub fn drop_down(&mut self, frame: &[u8]) -> bool {
-        self.down.drops(frame)
+        !super::dhcp::is_answer(frame) && self.down.drops(frame)
     }
 }
 

@@ -165,6 +165,28 @@ Each in-device process is a separate tap source. Enumerate the device's processe
 Watch that property for new clients, and update `kAudioTapPropertyDescription`, which is settable,
 to add them. `CATapDescription.bundleIDs` (macOS 26) cannot tell two devices apart.
 
+**Volume 0 silences an unmuted tap [verified 2026-12-24, iOS 27.2, macOS 26.6.2].** With
+`sim_volume` 0 a playing app's unmuted tap read only zeros and a muted one its full peak (0.020), in
+three alternating runs each; with `sim_volume` 100 both read the peak. So the "before `sim_volume`"
+result above holds for a muted tap.
+
+**Two taps on the same processes run at once [verified 2026-12-24, same host].** One process started a
+second tap and aggregate on a playing app's process while the first ran, muted and unmuted. Every
+create and start call returned 0, both tapped the full peak for the whole overlap, neither had a hole
+over 40 ms, and the second tap's first buffer arrived 30 ms after its start. This is what lets the
+helper keep the old tap until the rebuilt one takes over (#4103). A tap whose apps play nothing gets
+no buffers at all.
+
+**Reading the permission (#4103).** No public call reads System Audio Recording. A developer
+[reports](https://dev.to/nickdelv/2000-buffers-of-nothing-3i8) that a tap without it is created and
+started with no error and delivers zeros, and that starting the tap's aggregate, not creating the
+tap, is what makes macOS ask. `CGPreflightScreenCaptureAccess()` reads the wider
+Screen & System Audio Recording without a prompt. On this host it said yes, the private
+`TCCAccessPreflight("kTCCServiceAudioCapture")` said "not asked", and taps heard audio: the wider
+grant is enough, and the private call alone would have reported a missing permission that isn't
+**[verified]**. simee therefore infers a missing permission from silence while the device plays. A
+Mac without either grant wasn't tested.
+
 TCC: tap creation made tccd checks attributed to the responsible app of the tapping process (here
 `com.anthropic.claude-code`). No prompt appeared and real samples arrived, so that app already had,
 or did not need, the "System Audio Recording" permission **[inferred]**.
@@ -217,7 +239,8 @@ kTCCServiceMicrophone" but still recorded. Apps use `simee privacy grant microph
 
 ### Driverless microphone input, per app
 
-`mic_source {device, source: off|silence|tone|file, bundle_id?, hz?, gain?, path?}` sets what an
+`mic_source {device, source: off|silence|tone|file, bundle_id?, hz?, gain?, path?, loop?, delay_ms?,
+duration_ms?}` sets what an
 app's microphone hears; `launch` inserts simee's in-app shim (`crates/sim-api/native/app_shim.c`)
 into an app that has a source, its own or the device's. No driver, no root, no host change.
 
@@ -250,7 +273,11 @@ into an app that has a source, its own or the device's. No driver, no root, no h
   | file: 660 Hz WAV, 44.1 kHz stereo (app) | voiceChat, voice processing IO | 660 Hz, -9.4 dBFS |
   | tone 1000 Hz, gain 0.25 (device) | PlayAndRecord | 1000 Hz, -15.2 dBFS |
   | silence (app) | PlayAndRecord | RMS 0 (digital silence) |
+  | tone 1000 Hz, `duration_ms` 1000 (app), 4 s recorded | PlayAndRecord | 989 cycles: the tone for 1 s, then silence |
+  | file: 0.5 s 660 Hz WAV, `loop` false, `delay_ms` 300 (app), 4 s recorded | PlayAndRecord | 330 cycles: the file once |
   | off | PlayAndRecord | room noise again |
+
+  The two rows with timings are from 2026-12-23, on an iPhone 17 whose input was pinned to a loopback device.
 
   A switch from tone to silence 2 s into a 4 s recording left 39% of the recording's energy, the
   tone's first 1.6 s: the running app followed the change live.

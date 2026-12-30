@@ -23,11 +23,10 @@ a `--features tooling` build in `desktop/target/release` survives it. The mark i
 activity indicator: it turns beside a running job and on the empty stage while a device boots, and
 each device in the list shows its state with it.
 
-The window, the 3D device view included, draws with Rune's native Metal backend.
-`SIMEE_GPU_BACKEND=wgpu` switches it to wgpu's Metal backend, and `metal` chooses the default. The
-window looks and behaves the same on both, but wgpu costs a little more:
-[benchmarks.md](benchmarks.md#desktop-runes-native-metal-backend-against-wgpu) and the
-[3D view's costs](#3d-device-view) below. Rune's own `RUNE_GPU_BACKEND` overrides it.
+The window, the 3D device view included, draws with Rune's native Metal backend, the only one on
+macOS: Rune retired wgpu, which `SIMEE_GPU_BACKEND=wgpu` used to choose and which now only logs
+that it is gone. What it cost against Metal is in
+[benchmarks.md](benchmarks.md#desktop-runes-native-metal-backend-against-wgpu).
 
 ## Install the desktop
 
@@ -41,13 +40,9 @@ after you agree, into simee's state directory ([cli.md](cli.md#desktop)).
 
 ⌘3, or the stage toolbar's cube, switches the screen to a 3D view: the device's body (`sim_body::body`: phones, tablets,
 foldables, watches, TVs, car head units and XR headsets and glasses) in perspective, with its live
-screen on the screen face. It is drawn with a depth buffer and 4x MSAA. `SIMEE_VIEW=3d` starts the window with it on. It draws on both
-backends: Rune's native Metal backend, the default, has had depth attachments and MSAA resolves
-since anomalyco/rune#2563 (#193), and wgpu's (`SIMEE_GPU_BACKEND=wgpu`) remains an option.
-Headless renders of every scene with a body in the 3/4, front, side, back and face-on views, and
-flat, are byte-identical on the two backends. Under live Rust editing (the `hot` feature) there is no
-compositor, so ⌘3 says it is unavailable there. With the 3D view off, the window is exactly the flat one:
-screenshots are byte-identical to the build without it on both backends.
+screen on the screen face. It is drawn with a depth buffer and 4x MSAA. `SIMEE_VIEW=3d` starts the
+window with it on. Under live Rust editing (the `hot` feature) there is no compositor, so ⌘3 says it is unavailable there. With the 3D view off, the window is exactly the flat one:
+screenshots are byte-identical to the build without it.
 
 The [demos page](https://simee.dev/demos/) shows every body in the 3D view, open, half-open
 and folded for the foldables; `scripts/media/demos.sh` renders those figures from headless scenes.
@@ -257,7 +252,7 @@ the screen 12° up; the app's own presets are unchanged.
   The low mesh draws its materials at low quality (no leather grain, rim light, spill or clear coat),
   and so does a body with small parts on a CPU adapter even when `SIMEE_SCENE_DETAIL=high` asks for
   the High mesh (#1532): the mesh is what was asked for, the effects are not. `SIMEE_SCENE_QUALITY=low|medium|high`
-  forces the materials' quality on any adapter. Both variables are the process's: a headless scene
+  forces the materials' quality on any adapter. A take (a frame-exact clip: any headless `--scene-script` run, or `SIMEE_SCENE_TAKE=1`) never steps down for a CPU adapter: it renders at its scripted detail and quality (#3658). Both variables are the process's: a headless scene
   that sets its own 3D view still draws at them, unless the scene names its own detail
   (`carplay-3d-low`). Whether the adapter is a CPU is read before the first frame builds its mesh,
   so that frame is meshed and shaded like every later one (#1551). Every sculpt of a role is one
@@ -363,10 +358,10 @@ for 3D.
 The live screen on the body is the flat view's own picture, with no CPU copy. The flat screen
 stays laid out under an effect slot that asks Rune for a backdrop copy, and the compositor
 samples the screen's rect of that copy. That costs one GPU texture copy of the window per drawn
-frame. Rune can't yet hand a compositor a `NativeSurface`'s texture (anomalyco/rune#2546,
-#192). The window draws only when something changes, so a still 3D view costs nothing.
+frame. Rune can now hand a compositor a `NativeSurface`'s texture
+(`Frame::surface_texture`, anomalyco/rune#2546); the scene doesn't use it yet (#192). The window draws only when something changes, so a still 3D view costs nothing.
 
-What the 3D view costs on each backend, against the flat view (M3 Max, macOS 26.6.2, Rune
+What the 3D view cost on each backend while Rune still had wgpu's, against the flat view (M3 Max, macOS 26.6.2, Rune
 `e08594c`, 2026-11-27; headless, `--frames 300 --out <dir>`, median of 3 runs of each in a
 rotating order, a build with `--features tooling,rune/frame-profile`, 1-minute load average 7 to
 11). CPU is Rune's per-frame CPU; GPU is the process's `accumulatedGPUTime` per frame and includes
@@ -519,12 +514,14 @@ stderr says why), and a change of the Mac's input source is followed the next ti
 connected. `SIMEE_FOLLOW_HOST_KEYBOARD=0` keeps each device's own layout. The window's code is
 `desktop/src/keyboard_follow.rs`; which call is owed when is `sim_core::keyboard_layout::HostFollow`.
 
+A control that fails says so on the status line as `<control> failed: <reason>` (`home failed: …`, `rotate failed: …`, `fold failed: …`; a shutdown, `shut down failed: <device>: <reason>`), in the main window and in pop-outs. When the same control works again its own line goes; another control's line, or any other status, stays (`controls::settle`, #251). Rotate on an iPhone Duo and Android's console jobs (rotate, fold, XR) run off the window's thread and post their failure when it comes; their success doesn't clear an older line yet.
+
 The toolbar follows the form factor:
 
 | Device | Controls |
 | --- | --- |
 | iPhone / iPad | Home, Lock, Rotate, Appearance |
-| Apple Watch | Crown press, Side button, Crown up / down |
+| Apple Watch | Crown press, Side button, Crown up / down (10 ticks each, enough to move a list that snaps by one row) |
 | Apple TV | Menu, TV, arrows and Select (the Siri Remote), Appearance |
 | Apple Vision Pro | Home, Look around, Look left / Recenter / Look right, Appearance |
 | Android phone | Back, Home, Recents, Power, Rotate, Android Auto |
@@ -939,8 +936,27 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Preferences | ⌘⌥6 | an app's stores and keys, edited in place (strings, numbers, switches), live | user defaults and app-group suites | empty: the API's Android backend is #179 |
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
 | Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA (**CA in Settings** opens the Settings window's Network page, where the CA itself is), the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
-| Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
+| Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; `mem_artifacts` lists the dumps and reports kept for the device | the same on both platforms |
 | Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front independently | back and front independently |
+
+A device the stock emulator runs has no screen here, but its Logs, Processes, Network, Accessibility and other adb-backed panes load as for any running device. Camera, Performance and Storyboard need simee's own emulator: they say so and offer Restart with simee, as the stage does.
+
+The Accessibility pane has the device's screen reader over its tree (#673), on both platforms: a switch for TalkBack or
+VoiceOver, **Previous** and **Next**, which are the reader's own gestures (`screen_reader_nav`), **Activate**, which is TalkBack's double
+tap on Android and the accessibility activate action on iOS (the double tap there only when the app refuses it), and what the
+reader says of the element it is on, composed from the element's label, value, state and role. The buttons are dimmed while the
+reader is off. A move that finds the end of the screen, and a focus that can't be read, say so there.
+
+After a move the element is outlined on the device's picture (#6047), flat or in the 3D view, with a wide orange border; the
+tree's own outline of the hovered or selected node is a thinner blue one, and on one element both show. The box appears once the
+pane's feed of the screen (`watch`) has the element at the place the move answered, so it can come up to about half a second and
+one read later. It goes when the reader is turned off in the pane, a move fails or lands on an element with no box, the device or
+the pane changes, the picture turns or folds, or the feed shows another screen: anything in the tree but the status bar that
+changed, 3 s or more after the move; until then the change may be the move's own, and the box stays with its element. A screen
+that keeps changing (a timer) therefore loses it after 3 s. What it can't notice: a change that isn't in the accessibility tree,
+VoiceOver's focus moved by hand (only Android's feed says where the focus is), and the reader turned off outside the pane until
+the pane reads it again (Reload). With the feed failed, or for an element on a display other than the device's first, nothing is
+outlined.
 
 A pane whose data a platform can't supply yet still shows, with an empty state that says what's
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what
@@ -1027,7 +1043,11 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
 
 The Logs pane shows the device's log in whichever window has the device: the main window's sidebar,
 or the device's own pop-out. On iOS it is the unified log, loaded by its Last 30s and Last 2m
-buttons. On Android it is the guest's console (its critical lines) and logcat (info and up), kept
+buttons, then followed while the pane shows (#4020): every 2 seconds a `logs` read of the device's kept
+stream (`stream` on, the last 15 s) adds the lines the pane doesn't have, and Last 2m is more history,
+not a reload. The Processes pane and iOS's Memory pane read the process list again every 2.5 seconds
+while they show, keeping the rows in place (an ended process leaves, a new one goes last); neither
+counts as busy, and a failed read marks the list as stale. A pane that isn't on screen reads nothing. On Android it is the guest's console (its critical lines) and logcat (info and up), kept
 current (`desktop/src/debug.rs`, #656): the window asks the API's `logs` method with `stream` on its
 own API lane, for its own device, and again every 2 seconds while the pane shows, so a pop-out reads
 the log of the device it shows while the main window reads another's, and two Android devices in
@@ -1391,7 +1411,7 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 
 | Variable | Effect |
 | --- | --- |
-| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honor, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
+| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path. While nothing has made the set, the list is empty, names the path and offers New device, which makes it. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honor, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
 | `SIMEE_ANDROID_SERIALS=a,b` | Lists only the AVDs running on those adb serials (`emulator-5700,emulator-5702`), and keeps listing each one after the first scan that sees it on one: through a shutdown, a restart on another port (Restart, `SIMEE_EMU_PORTS`) and the next boot (#659). An AVD it hasn't seen running on a listed serial since the window started isn't listed; set it empty to list no Android device. |
 | `SIMEE_ANDROID_AVDS=a,b` | Lists the AVDs with those names, running or shut down (#659): a lane's window can show its AVD before the first boot. With `SIMEE_ANDROID_SERIALS` too, an AVD is listed when either keeps it. |
 | `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
@@ -1697,7 +1717,8 @@ lane per track, in the design's order (docs/design/record-playback.md section 7)
 band where the player's filmstrip goes), input (taps as dots, swipes as bars), device events, app events (a crash in
 purple, a failed call in red), network flows (bars colored by status as the Network pane colors
 them, overlapping flows in three rows), logs (density on a log scale, an error or fatal line as a
-red tick), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`, each scaled to
+red tick), signposts (iOS, #3305: the intervals and events of a `signposts` collection stopped while it
+recorded, overlapping ones in three rows; no lane without one), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`, each scaled to
 the values on screen), attachments (bars) and markers.
 
 - **The pointer's item** is named in a tooltip: an event's type and arguments, a flow's method, URL
@@ -1768,16 +1789,19 @@ said in the window and not only in a terminal.
   `health_first_run_done` in the settings file is set, so it happens once. A read that finds
   nothing wrong, or none at all, leaves the flag alone. The read happens at startup in the real
   window, never in a headless run.
-- **Empty device list.** The empty states for a missing Android SDK and an Xcode the simulator
-  service can't use (#2385) now open this page (Open Health, Check Xcode); other scan errors still
-  open Tooling.
+- **Empty device list.** The empty state for an Xcode the simulator service can't use (#2385) opens
+  this page (Check Xcode); other scan errors open Tooling. A missing Android SDK offers "Choose
+  SDK folder…": the host's folder dialog, then `tooling_sdk {path}` saves it for every front end
+  and the next scan finds the SDK, with no restart. When `ANDROID_HOME` or `ANDROID_SDK_ROOT` is
+  set, the page says it wins over the saved folder.
 - **Other hosts.** On Linux and Windows the page is the same read-only list of what `doctor`
   reports there: the Android SDK's path, KVM or the Windows Hypervisor Platform (WHPX) with the
   PowerShell command that turns it on, disk space and ports. Apple's checks aren't reported off a
   Mac.
 - **Not yet.** ffmpeg (the `--video-encoder ffmpeg` path) isn't a `doctor` finding, so the page
-  doesn't list it; it needs a finding in `sim_core::doctor` first. There is no setting for the
-  Android SDK's location yet, so a missing SDK's fix is a guide, not a field.
+  doesn't list it; it needs a finding in `sim_core::doctor` first. Settings' Android page has
+  the same "Choose SDK folder…" button as the empty state, with the same answer and the variable
+  note under it.
 
 Scenes: `health` (a Mac with a failure, warnings and each kind of fix), `health-first-run` (the
 same with the checklist) and `health-windows` (a Windows host under the Windows look). The bottom
@@ -1789,19 +1813,52 @@ Failures is the fifth page of the left pane's bottom group, so the group now fol
 under the "Host pages" disclosure. It lists the crashes, ANRs and native crashes of every watched
 device, grouped by cause across devices (`failure_group`): a row a group with its count, kind,
 title, devices and first and last seen. Pressing a row selects the group (again to unselect) and
-shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and
-Open report, which calls `crash_reports` for the group's app on the device on the stage.
+shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and the
+newest failure's report text (both platforms' groups hold it, so there is no second call). The first
+listing selects the newest group.
 
-- **Feed.** `failures_watch` runs on the debug panel's worker for the device on the stage when the
-  page opens and on reload, from the cursor the last answer left for that device. A failure the
-  pane already has is kept once. No wait is used, so a crash that happens while the page is open
-  appears on the next reload; there is no live follow yet.
-- **Not yet.** Open report asks for the reports and says "Open report: done"; showing the entry
-  isn't built. iOS devices have no `failures_watch`, so the page lists Android failures only.
+- **Open.** The page takes the `failures_watch` cursor first (no cursor: the call starts a
+  feed), then lists `crash_reports` (`Entry::from_report` reads each report's first line back), on
+  the slow lane in that order, so a crash filed between the two is counted once. An iOS device's
+  list is file paths, which the worker reads
+  (`failures_pane::read_reports`, newest 20, 2 MiB each) and `IosCrash::parse` reads.
+- **Follow.** While the page shows, `Debug::due_host` polls one read at a time, quiet (never in
+  `busy`): `failures_watch {cursor, wait_ms: 0}` every 5 s. A device without `failures_watch` (an older
+  simee's iOS) shows its list, and the page says that new failures don't appear by themselves. A failure backs the wait off (doubling, 4 times) and
+  the page says why in place of "No failures yet"; hiding the page or switching device lets go of
+  the feed (`failures_pane::Follow`) and drops answers still out.
+- **Count.** The "Host pages" row (while folded) and the Failures entry show how many groups the
+  page lists. The feed runs only while the page shows, so the count fills once the page has been
+  opened; it isn't polled with the page closed.
+- **iOS cost.** `crash_reports` remembers per report file (UDID, path, size, modified time)
+  whether it names the device, so a repeat listing reads only new or changed files; a listing drops
+  the device's answers for files that are gone, and the cache keeps 64 devices (`sim-debug`'s
+  `storage.rs`).
+- **Not yet.** The forced-crash check on both platforms and the cost of the Android poll (seven
+  `dumpsys` calls each) haven't been measured (they need a Mac and an emulator).
 
 Scenes: `pane-failures` (and its light, Android and Android-light variants) lists two groups,
 `pane-failures-selected` has the first group picked and `pane-failures-empty` shows the empty text.
 The answers are inline (`failures_pane::fixture`), so the headless tests need no device.
+
+## Navigation page (#3439, #3343)
+
+Navigation is the sixth page of the left pane's bottom group (a host page, like Failures). It
+draws the app's screen graph from `sim_core::nav_graph`: a box per screen in the graph's layered
+layout, a line per transition, the current screen outlined in the accent color and the selected
+one in the text color. Pressing a box selects the screen (again to unselect); selection is by
+screen id, so it survives updates. Zoom in, Zoom out, four Pan buttons and Reset view move the
+view, which updates never reset. Below the canvas a status line names the current screen and the
+zoom, and the transitions are listed as text (`home to list  1x`, `item/{id} back to list  1x`).
+
+- **Feed.** None yet: the page shows the demo graph in scenes and the empty text otherwise. Live
+  data from `sdk_events` and the Playground check stay in #2496. The model already saves a graph
+  per app under the state dir and reads it back (`NavPane::save`, `NavPane::load`).
+
+Scenes: `pane-navigation` (and its light, Android and Android-light variants) shows a graph of
+four screens, `pane-navigation-selected` has the list screen picked and `pane-navigation-empty`
+shows the empty text. The demo events are the golden `event-navigation.json` line with other
+destinations. The accessibility audit covers every scene.
 
 ## Events, Logs and Network while a recording plays (#1056)
 
@@ -1922,3 +1979,56 @@ unchanged. The pop-outs open at quit reopen at launch (`popout_windows`). The wi
 `open_window`, which headless runs don't do: the `popped` scene shows the main window with its
 device out, and the pop-out's own view is checked in the tests.
 
+
+## DevTools host (#3862, part of #3842)
+
+A debug-build host that inspects simee's own window, docked beside it. It holds a registry of
+panels (each a type with a view and a JSON `snapshot`): a Console over simee's own log, the State
+of the window, the Actions it dispatched and its Elements. It is behind the `devtools` Cargo feature, which release builds leave off:
+
+```bash
+cd desktop && cargo run --features devtools      # ⌘⌥J (Ctrl+Shift+J on Windows) opens it
+scripts/check-devtools-absent.sh --build         # builds the release desktop and proves it has none of the host
+```
+
+- **The log.** The window's own lines go through `dlog!` (an `eprintln!` that also records the line),
+  into a bounded ring (5,000 events) that fills from launch, so the Console shows what happened
+  before it opened. No `tracing` dependency yet: the ring is `sim_core::devtools`, and a `tracing`
+  layer can feed it later.
+- **Redaction at capture.** Credential-shaped fields are replaced, and secrets in messages and
+  field values are masked (`redact`'s rules plus `ghp_`/`sk-`/`xox`/AWS/JWT shapes and long mixed
+  runs) before the ring stores an event, so no view, snapshot or export can show one.
+- **The Console.** Level chips, a target filter, a find box (text or regex, case option), pause and
+  clear, and a command line over a closed language (`help`, `clear`, `reset`, `level`, `show`,
+  `hide`, `target`, `find`, `regex`, `case`, `pause`, `resume`, `export`). Nothing is evaluated.
+- **State (#3849).** A read-only, foldable tree of the window's state: selection, panes, the device
+  on stage, the queue and the settings, redacted by key and by shape before it shows or publishes.
+- **Actions (#3849).** A ring of the last 500 `Action`s `poll` ran, each with when it ran, how long
+  it took and whether it changed anything the State tree shows (a digest of the tree before and
+  after; measured only while the host is open, `–` otherwise). The ring keeps a name and a redacted
+  summary from launch, host open or not. **Pause** holds queued actions, **Step** runs the oldest
+  held one and no more, **Resume** runs the rest in order; closing the host resumes. At most 500 are
+  held; a queue that refills while paused drops the newest past that and counts them. The host's own buttons are not `Action`s, so they never enter the ring. Not in the panel
+  yet: the API calls each action caused (#3849's Effects), which needs the API seam to name its caller.
+- **Elements (#3850).** The presented frame's element tree (Rune's `Tx::read_elements`, the tree `--tree`
+  prints): key, role, label, text and bounds, searchable and foldable; the host's own elements and the
+  dock wrapper are left out. **Inspect** puts one transparent layer over the app: it outlines the
+  element under the pointer (named, with its size) and a press selects it and turns inspect off.
+  The selected element shows its rect, padding with border, margin, visible clip, scroll offset and
+  layer (opacity, layer opacity, scale), and its computed styles: fill, border and text colors, font
+  and radius, each with the theme token that holds it (`theme.card`, `accent.blue`, `type_::BODY`,
+  `radius::MD`; `(no token)` where the value isn't the theme's). **Key**, **Path** and **Subtree** copy
+  the element's key, its chain of keys from the root, or its subtree as nested JSON. The panel counts
+  unkeyed controls and duplicate keys. Labels and text are redacted and cut to 120 characters, a
+  frame to 1,500 elements. The tree is read only while the panel shows. Not yet: the source
+  `path:line` of an element (Rune doesn't expose a build site), and editing a style.
+- **Free while closed.** Closed, the host draws nothing, polls nothing and wakes nothing.
+- **Persistence.** Dock side, size and the selected panel are the settings' `devtools`.
+- **The API.** The `devtools` method returns a panel's snapshot (`console`: filtered with
+  `min_level`, `target`, `find`, `regex`, `case`, `limit`; `actions`: the ring and the gate, cut by
+  `find` (the action's name or summary) and `limit`; `state`: the tree; `elements`: the tree, cut by `find` and `limit`, with the lint and the
+  selected element; `styles`: the selected element's box and styles with their tokens). The window publishes its snapshots to
+  `<state dir>/devtools/host.json`; with no host running (every release build) the method says so.
+
+Not yet: a detached window, the palette's commands and a chord scoped to focus inside the host,
+and panels beyond these four (#3843, #3851).

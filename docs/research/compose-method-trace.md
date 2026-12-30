@@ -86,3 +86,14 @@ Nothing is kept: a record of the capture belongs with trace capture (#668), whic
   non-streaming format: the reader says which version it refused.
 - An R8-minified profileable build lists obfuscated names; retracing with `sim_core::r8` is not wired.
 - A kept record of the window (the perf store) and a Performance pane view.
+
+## Wall-clock unit (#744, #4201)
+
+ART's streaming trace header names no unit for the wall clock. Some API 36 traces (the stock
+emulator writes the same) carry milliseconds where the format says microseconds, while the CPU
+clock stays in microseconds: a 2 s window spans about 2,000 wall units and shows `cpu_ms` above
+`total_ms`. `sim_trace::art_trace::wall_unit_us` picks the unit that makes the span fit the traced
+window (without one, the unit that keeps wall time at or above CPU time), and `method_trace`
+reports `duration_ms`, `total_ms` and `self_ms` after that scaling. Its fixture test is modeled on
+the sizes in those issues; a captured trace is still to be added from a Mac. `framework` is
+`compose` when a composable was called, `view` when only the view system was, else `unknown`.

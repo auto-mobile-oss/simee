@@ -42,7 +42,11 @@
                         .prototypeIdentifier(node.partIdentifier("close"))
                     panel
                         .frame(width: frame.width, height: frame.height, alignment: .topLeading)
-                        .background(ComponentColors(palette: palette).surfaceHigh)
+                        .background(
+                            model.spec?.theme?.drawsPlatformInputs == true && model.spec?.theme?.colors == nil
+                                ? Color(UIColor.systemBackground) : ComponentColors(palette: palette).surfaceHigh
+                        )
+                        .compositingGroup() // one shadow for the panel, none for the text on it
                         .shadow(color: .black.opacity(0.2), radius: 8)
                         .opacity(motion == .fade ? progress : 1)
                         .offset(

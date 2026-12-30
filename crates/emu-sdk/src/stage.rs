@@ -121,6 +121,19 @@ pub struct HistoryEntry {
     pub who: String,
 }
 
+/// Appends `entry` to the history file at `path` (made with its directory when missing): what
+/// [`crate::Sdk::history`] holds, also written for an Apple runtime `xcodebuild` installed (#6021).
+pub fn append_history(path: &Path, entry: &HistoryEntry) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut line = serde_json::to_vec(entry)?;
+    line.push(b'\n');
+    // One write of one line: appends from concurrent processes don't interleave.
+    std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(&line)
+}
+
 /// The result of an apply or a rollback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Applied {
@@ -281,7 +294,10 @@ impl Moves {
         let mut all = true;
         for (from, to) in self.0.into_iter().rev() {
             if let Err(e) = std::fs::rename(&to, &from) {
-                eprintln!("warning: could not move {} back to {} ({e}); move it by hand", to.display(), from.display());
+                sim_core::serve_log::warn(
+                    "emu_sdk",
+                    &format!("warning: could not move {} back to {} ({e}); move it by hand", to.display(), from.display()),
+                );
                 all = false;
             }
         }
@@ -531,7 +547,10 @@ impl Sdk {
         } else {
             let _ = std::fs::write(scratch.0.join(KEPT), "an undo failed: move what is here back by hand, then delete this directory\n");
             let kept = scratch.keep();
-            eprintln!("warning: {} holds what could not be moved back; it is kept until you move it by hand", kept.display());
+            sim_core::serve_log::warn(
+                "emu_sdk",
+                &format!("warning: {} holds what could not be moved back; it is kept until you move it by hand", kept.display()),
+            );
         }
         e
     }
@@ -751,23 +770,16 @@ impl Sdk {
     /// Appends `entry` to [`Sdk::history`]. Best effort: a switch that happened isn't undone
     /// because its record couldn't be written, but it says so.
     pub(crate) fn record(&self, entry: &HistoryEntry) {
-        use std::io::Write;
         let path = &self.history;
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let mut line = serde_json::to_vec(entry)?;
-            line.push(b'\n');
-            // One write of one line: appends from concurrent processes don't interleave.
-            std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(&line)
-        };
-        if let Err(e) = write() {
-            eprintln!(
-                "warning: could not record the {} of {} in {} ({e})",
-                if entry.action == Action::Apply { "apply" } else { "rollback" },
-                entry.package,
-                path.display()
+        if let Err(e) = append_history(path, entry) {
+            sim_core::serve_log::warn(
+                "emu_sdk",
+                &format!(
+                    "warning: could not record the {} of {} in {} ({e})",
+                    if entry.action == Action::Apply { "apply" } else { "rollback" },
+                    entry.package,
+                    path.display()
+                ),
             );
         }
     }

@@ -31,6 +31,27 @@ pub fn socket(avd_dir: &Path) -> PathBuf {
     display_link::endpoint(avd_dir)
 }
 
+/// What to add to a failed connect. Under a deep AVD home emu serves the socket at a short path
+/// ([`display_link::endpoint`]), so the hint names the AVD's own `display.sock` as well. Otherwise
+/// the path's length when it is over a socket's limit, else whether the device runs with a display.
+fn hint(avd_dir: &Path, path: &Path) -> String {
+    // The canonical path, which `display_link::endpoint` decides on: on macOS `/tmp` is `/private/tmp`.
+    let canonical = std::fs::canonicalize(avd_dir).unwrap_or_else(|_| avd_dir.to_path_buf());
+    let own = emu_avd::state_dir(&canonical).join("display.sock");
+    if cfg!(unix) && path != own {
+        let why = if display_link::length_note(&own).is_empty() { "on a drive without Unix sockets" } else { "too long for a Unix socket" };
+        return format!(
+            " (is the device running with a display? Its socket is {}, {why}: emu serves it at {})",
+            own.display(),
+            path.display()
+        );
+    }
+    match display_link::length_note(path) {
+        note if note.is_empty() => " (is the device running with a display?)".to_owned(),
+        note => note,
+    }
+}
+
 /// One connection to a display socket.
 pub struct Display {
     stream: Stream,
@@ -39,7 +60,7 @@ pub struct Display {
 impl Display {
     pub fn connect(avd_dir: &Path) -> Result<Display, String> {
         let path = socket(avd_dir);
-        let stream = Stream::connect(&path).map_err(|e| format!("{}: {e} (is the device running with a display?)", path.display()))?;
+        let stream = Stream::connect(&path).map_err(|e| format!("{}: {e}{}", path.display(), hint(avd_dir, &path)))?;
         Ok(Display { stream })
     }
 
@@ -506,6 +527,29 @@ mod tests {
     fn a_missing_socket_says_so() {
         let err = Display::connect(Path::new("/nonexistent-avd")).err().expect("no socket");
         assert!(err.contains(&*socket(Path::new("/nonexistent-avd")).to_string_lossy()) && err.contains("is the device running"), "{err}");
+    }
+
+    /// Under a deep AVD home (a farm's or CI's work directory) emu serves the socket at a short path:
+    /// a missing one still names the AVD's own `display.sock`, the file a user would look for.
+    #[cfg(unix)]
+    #[test]
+    fn a_deep_avd_homes_missing_socket_names_the_avds_own() {
+        let deep = PathBuf::from(format!("/tmp/{}-{}/avd/x.avd", "deep-directory-name".repeat(8), std::process::id()));
+        let own = deep.join("simee").join("display.sock");
+        assert!(!display_link::fits(&own), "{own:?} must be too long for the short path");
+        let err = Display::connect(&deep).err().expect("no socket");
+        assert!(err.contains(&*own.to_string_lossy()) && err.contains("is the device running"), "{err}");
+    }
+
+    /// An AVD home reached through a link, as everything under `/tmp` is on macOS: only the spelling differs.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_avd_homes_missing_socket_blames_neither_the_drive_nor_the_length() {
+        let root = sim_core::scratch::Scratch::short("sim-android-link");
+        std::fs::create_dir_all(root.join("real/x.avd/simee")).expect("avd");
+        std::os::unix::fs::symlink(root.join("real"), root.join("l")).expect("link");
+        let err = Display::connect(&root.join("l/x.avd")).err().expect("no socket");
+        assert!(err.ends_with(" (is the device running with a display?)"), "{err}");
     }
 
     #[test]

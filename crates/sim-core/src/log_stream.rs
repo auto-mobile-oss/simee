@@ -6,6 +6,9 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
 /// The `last` windows a stream can answer: `<n>s`, `<n>m`, `<n>h` or `<n>d`.
 pub fn window(last: &str) -> Option<Duration> {
     let unit = match last.chars().last()? {
@@ -110,6 +113,9 @@ pub struct Ring {
     dropped: Option<i64>,
     /// The least `arrival - stamp` of any line.
     skew: Option<i64>,
+    /// How many lines after the header have arrived: the next line's number. The kept lines are
+    /// the newest `lines.len()` of them, in arrival order.
+    arrived: u64,
 }
 
 impl Ring {
@@ -123,6 +129,7 @@ impl Ring {
             header: false,
             dropped: None,
             skew: None,
+            arrived: 0,
         }
     }
 
@@ -153,6 +160,7 @@ impl Ring {
         };
         self.bytes += entry_cost(line);
         self.lines.push_back(Entry { stamp: at, text: line.into() });
+        self.arrived += 1;
         while self.bytes > self.capacity {
             let Some(first) = self.lines.pop_front() else { break };
             self.forget(&first);
@@ -213,6 +221,27 @@ impl Ring {
         Some(self.preamble.iter().cloned().chain(lines.into_iter().map(|e| e.text.to_string())).collect())
     }
 
+    /// The number the next line to arrive gets: where a follower that has read everything stands.
+    pub fn arrived(&self) -> u64 {
+        self.arrived
+    }
+
+    /// The kept lines from number `from` on, in the order they arrived, at most `max` (#4020).
+    /// Unlike a window, this is by arrival, so a line delivered late is never skipped. `None` for a
+    /// number the stream hasn't reached. `missed` says lines from `from` were dropped before they
+    /// were read (the budget, or the stream ended).
+    pub fn read(&self, from: u64, max: usize) -> Option<Read> {
+        if from > self.arrived {
+            return None;
+        }
+        let first = self.arrived - self.lines.len() as u64;
+        let start = from.max(first);
+        let skip = usize::try_from(start - first).ok()?;
+        let lines: Vec<String> = self.lines.iter().skip(skip).take(max).map(|e| e.text.to_string()).collect();
+        let next = start + lines.len() as u64;
+        Some(Read { lines, next, missed: from < first, more: next < self.arrived })
+    }
+
     /// The budget used.
     pub fn bytes(&self) -> usize {
         self.bytes
@@ -235,6 +264,40 @@ impl Ring {
     pub fn clear(&mut self) {
         self.lines = VecDeque::new();
         self.bytes = 0;
+    }
+}
+
+/// What [`Ring::read`] answers: lines after a number, and the number to read from next.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Read {
+    pub lines: Vec<String>,
+    pub next: u64,
+    pub missed: bool,
+    pub more: bool,
+}
+
+const CURSOR_PREFIX: &str = "i1|";
+
+/// Where a follower of a kept stream stands (`logs_watch`, #4020): which stream, and the number
+/// of the next line to read. A stream's lines are numbered as they arrive, not by time, since
+/// the ring sorts windows by time and a late line would land behind a time cursor. The stream id
+/// tells a cursor from an earlier stream (or boot, or process) apart from one of this stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub stream: u64,
+    pub next: u64,
+}
+
+impl Cursor {
+    pub fn parse(text: &str) -> Result<Cursor, String> {
+        let bad = || format!("`cursor` {text:?} isn't one an iOS `logs_watch` answered; call without a cursor to start");
+        let raw = String::from_utf8(URL_SAFE_NO_PAD.decode(text).map_err(|_| bad())?).map_err(|_| bad())?;
+        let (stream, next) = raw.strip_prefix(CURSOR_PREFIX).and_then(|r| r.split_once('|')).ok_or_else(bad)?;
+        Ok(Cursor { stream: stream.parse().map_err(|_| bad())?, next: next.parse().map_err(|_| bad())? })
+    }
+
+    pub fn encode(&self) -> String {
+        URL_SAFE_NO_PAD.encode(format!("{CURSOR_PREFIX}{}|{}", self.stream, self.next))
     }
 }
 
@@ -522,6 +585,64 @@ mod tests {
         );
         assert!(held > 100_000, "{held}");
         assert!(real <= BUDGET * 115 / 100, "{real} bytes for a {BUDGET}-byte budget");
+    }
+
+    #[test]
+    fn a_cursor_round_trips_and_refuses_what_isnt_one() {
+        let c = Cursor { stream: 1_795_728_904_001, next: 42 };
+        assert_eq!(Cursor::parse(&c.encode()), Ok(c));
+        for other in
+            ["", "x", "bDF8MTIzfDQ", &URL_SAFE_NO_PAD.encode("i1|7"), &URL_SAFE_NO_PAD.encode("i1|a|1"), &URL_SAFE_NO_PAD.encode("i1|1|-1")]
+        {
+            assert!(Cursor::parse(other).is_err(), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn lines_are_followed_by_arrival_not_by_time() {
+        let mut ring = started(1 << 20);
+        assert_eq!(ring.read(0, 10), Some(Read { lines: vec![], next: 0, missed: false, more: false }), "the header isn't a line");
+        ring.push(T + 1_000, &line(T + 1_000, "a"));
+        ring.push(T + 3_000, &line(T + 3_000, "c"));
+        let first = ring.read(0, 10).expect("read");
+        assert_eq!(first.lines, [line(T + 1_000, "a"), line(T + 3_000, "c")]);
+        assert_eq!(first.next, 2);
+        // `b` was logged before `c` but arrives after it: a time cursor at `c` would skip it.
+        ring.push(T + 3_500, &line(T + 2_000, "b"));
+        let more = ring.read(first.next, 10).expect("read");
+        assert_eq!(more, Read { lines: vec![line(T + 2_000, "b")], next: 3, missed: false, more: false });
+        assert_eq!(ring.read(3, 10), Some(Read { lines: vec![], next: 3, missed: false, more: false }));
+        assert_eq!(ring.read(4, 10), None, "ahead of the stream");
+        assert_eq!(ring.arrived(), 3);
+    }
+
+    #[test]
+    fn a_read_stops_at_max_and_says_more() {
+        let mut ring = started(1 << 20);
+        for i in 0..5 {
+            ring.push(T + i, &line(T + i, &i.to_string()));
+        }
+        let page = ring.read(1, 2).expect("read");
+        assert_eq!((page.lines.len(), page.next, page.more, page.missed), (2, 3, true, false));
+        let rest = ring.read(page.next, 2).expect("read");
+        assert_eq!((rest.lines.len(), rest.next, rest.more), (2, 5, false));
+    }
+
+    #[test]
+    fn lines_dropped_before_they_were_read_are_said() {
+        let cost = entry_cost(&line(T, "0"));
+        let mut ring = started(cost * 2);
+        for i in 0..5 {
+            ring.push(T + i, &line(T + i, &i.to_string()));
+        }
+        assert_eq!(ring.len(), 2);
+        let got = ring.read(1, 10).expect("read");
+        assert!(got.missed, "lines 1 and 2 are gone");
+        assert_eq!((got.lines.len(), got.next), (2, 5));
+        assert!(!ring.read(3, 10).expect("read").missed, "line 3 is still kept");
+        ring.clear();
+        assert_eq!(ring.read(5, 10), Some(Read { lines: vec![], next: 5, missed: false, more: false }));
+        assert!(ring.read(2, 10).expect("read").missed, "an ended stream keeps nothing");
     }
 
     #[test]

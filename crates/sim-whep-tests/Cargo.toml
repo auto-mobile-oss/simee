@@ -13,25 +13,28 @@ publish = false
 doctest = false
 
 [features]
-# Linux: the H.264 encoder (OpenH264, built from C++) and the DTLS backend (RustCrypto, built
-# with aws-lc's C), both off by default in the crates behind them so the workspace still lints
-# the Linux target from macOS. Without it a Linux build has nothing to publish with and the
-# tests print SKIP. macOS has VideoToolbox and CryptoKit and needs no feature.
-openh264 = ["sim-encode/openh264", "sim-rtc/rust-crypto"]
+# Linux: the H.264 encoder (OpenH264, built from C++), off by default in the crate behind it so the
+# workspace still lints the Linux target from macOS. Without it a Linux build has nothing to publish
+# with and the tests print SKIP. macOS has VideoToolbox and needs no feature.
+openh264 = ["sim-encode/openh264"]
 
 [dependencies]
 # Chromium's screenshots (DevTools sends them as Base64).
 base64.workspace = true
+# The synthetic device whose screen is published (`synthetic_display`).
+sim-android = { workspace = true, features = ["synthetic-display"] }
 sim-api.workspace = true
-sim-core.workspace = true
 sim-encode.workspace = true
 # The device view's stream (`mcp_view`): its HTTP transport and page.
 sim-mcp.workspace = true
 sim-rtc.workspace = true
-emu-avd.workspace = true
 serde_json.workspace = true
 rustix.workspace = true
 tungstenite.workspace = true
+
+[dev-dependencies]
+# The web page a prototype exports to (`tests/prototype_page.rs`).
+sim-prototype.workspace = true
 
 [lints]
 workspace = true

@@ -22,6 +22,12 @@ use emu_proto::adb_wire::ShellOutput;
 /// `Mode::pin`'s mode: 0 is none.
 static PINNED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    /// `Mode::pin_thread`'s mode for this thread.
+    static THREAD_PIN: std::cell::Cell<Option<Mode>> = const { std::cell::Cell::new(None) };
+}
+
 /// Which transport `SIMEE_ADB` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -49,6 +55,10 @@ impl Mode {
 
     /// The mode in use: `SIMEE_ADB`, unless the test fixtures pinned one (`Mode::pin`).
     pub fn current() -> Mode {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(mode) = THREAD_PIN.with(std::cell::Cell::get) {
+            return mode;
+        }
         match PINNED.load(std::sync::atomic::Ordering::Relaxed) {
             1 => Mode::Auto,
             2 => Mode::Native,
@@ -67,6 +77,13 @@ impl Mode {
             Mode::Binary => 3,
         };
         PINNED.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Pins this thread's mode over [`Mode::pin`]'s, for a test that needs a mode other tests in
+    /// the same process pin differently (Bazel runs a crate's tests as threads of one process).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pin_thread(mode: Mode) {
+        THREAD_PIN.with(|pin| pin.set(Some(mode)));
     }
 
     /// The native transport for a device on adb port `adb_port`, if this mode uses one there:
@@ -126,6 +143,13 @@ pub trait AdbOps {
     fn pull(&self, remote: &str, local: &Path, limit: Duration) -> Result<Ran, OpError>;
     /// `adb install -r <apk>`.
     fn install(&self, apk: &Path, limit: Duration) -> Result<Ran, OpError>;
+    /// `cmd package <args>` with `local`'s bytes on its input, as `adb install` streams an APK
+    /// (#4387): the command's output, or `None` where this transport or device can't stream, and
+    /// the caller pushes the file instead. The arguments need no shell quoting.
+    fn package_stream(&self, args: &[String], local: &Path, limit: Duration) -> Result<Option<Ran>, OpError> {
+        let _ = (args, local, limit);
+        Ok(None)
+    }
 }
 
 /// The `adb` binary bound to a device.

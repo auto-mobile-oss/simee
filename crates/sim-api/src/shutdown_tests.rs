@@ -27,7 +27,7 @@ fn server_child() {
     let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else { return };
     let wedged = std::env::var_os("SIMEE_SHUTDOWN_WEDGED").is_some();
     drop(crate::methods::tests::held_android_session(&dir));
-    let stream = crate::stream::tests::start_global_fake_stream(&dir.join("deletes"), wedged);
+    let stream = sim_api_stream::testing::start_global_fake_stream(&dir.join("deletes"), wedged);
     assert_eq!(stream, "stream-1");
     let root = dir.clone();
     let make = move || crate::methods::tests::held_android_session(&root);
@@ -39,7 +39,10 @@ fn server_child() {
         println!("in-flight");
     });
     let socket = dir.join("api.sock");
-    let code = crate::serve_until_signal(&socket, std::sync::Arc::new(make), Duration::from_secs(30), || println!("ready"));
+    let code = crate::serve_until_signal(&socket, std::sync::Arc::new(make), Duration::from_secs(30), || {
+        println!("ready");
+        Ok(())
+    });
     std::process::exit(code.expect("serve"));
 }
 

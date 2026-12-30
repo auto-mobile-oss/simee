@@ -10,6 +10,9 @@ pub const POSIX_DOMAIN: &str = "NSPOSIXErrorDomain";
 /// `ENOENT`.
 pub const ENOENT: isize = 2;
 
+/// The longest value the service answers whole, in bytes (measured on Xcode 27.2).
+pub const SERVICE_CUT: usize = 127;
+
 /// What one `getenv:error:` call came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Read {
@@ -40,18 +43,53 @@ pub fn shaper_inserted(value: &str) -> bool {
 /// `network_state`'s `injected`: from `direct` (the service's read, `None` when the host's
 /// service lacks the call) and only then from `spawn` (the in-device `launchctl getenv`). A direct
 /// read that failed is not retried by spawning: it would answer the same device slower, and a
-/// failure reads as not injected, as a failed spawn does.
-pub fn injected(direct: impl FnOnce() -> Option<Read>, spawn: impl FnOnce() -> bool) -> bool {
+/// failure reads as not injected, as a failed spawn does. The service cuts a long value short, so
+/// one that may be cut before the shaper's entry is settled by `profile`: the variable that names
+/// the shaper's profile, set and unset with the entry.
+pub fn injected(direct: impl FnOnce() -> Option<Read>, profile: impl FnOnce() -> Option<Read>, spawn: impl FnOnce() -> bool) -> bool {
     match direct() {
+        Some(Read::Value(v)) if v.len() >= SERVICE_CUT && !shaper_inserted(&v) => matches!(profile(), Some(Read::Value(_))),
         Some(Read::Value(v)) => shaper_inserted(&v),
         Some(Read::Unset | Read::Failed(_)) => false,
         None => spawn(),
     }
 }
 
+/// What `network_shape` and `network_clear` say about the shaper's injection once they ran, from
+/// the device as it is: launchd's environment and the SpringBoard's (#4192).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Injection {
+    /// The shaper is in launchd's `DYLD_INSERT_LIBRARIES` (what `network_state` reports).
+    pub injected: bool,
+    /// The device was booted with the shaper (a `boot` injection).
+    pub boot_injected: bool,
+    /// The call asked for the injection gone, a boot injection stays until the device reboots.
+    pub reboot_required: bool,
+}
+
+/// The injection as read, given whether the call asked for it removed (`inject: false`, or a
+/// clear): a boot injection can't be removed live, so it asks for a reboot.
+pub fn injection(launchd_injected: bool, boot_injected: bool, removal_asked: bool) -> Injection {
+    Injection { injected: launchd_injected, boot_injected, reboot_required: removal_asked && boot_injected }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_injection_is_what_the_device_has_and_a_boot_one_needs_a_reboot_to_go() {
+        let none = injection(false, false, true);
+        assert_eq!((none.injected, none.boot_injected, none.reboot_required), (false, false, false));
+        // inject:false after a boot injection: `injected` is launchd's, as `network_state` says it
+        // (a boot injection puts the shaper there too); `boot_injected` and the reboot say the rest.
+        let kept = injection(false, true, true);
+        assert_eq!((kept.injected, kept.boot_injected, kept.reboot_required), (false, true, true));
+        assert_eq!(injection(true, true, false).injected, injection(true, false, false).injected);
+        // A launchd injection was asked for and is there; a boot one asked for stays no reboot.
+        assert!(!injection(true, false, true).reboot_required);
+        assert!(!injection(true, true, false).reboot_required);
+    }
 
     #[test]
     fn a_value_wins() {
@@ -81,15 +119,19 @@ mod tests {
     #[test]
     fn direct_answers_skip_the_spawn() {
         let never = || -> bool { panic!("spawned") };
-        assert!(injected(|| Some(Read::Value("x/netshape.dylib".into())), never));
-        assert!(!injected(|| Some(Read::Value("cam.dylib".into())), never));
-        assert!(!injected(|| Some(Read::Unset), never));
-        assert!(!injected(|| Some(Read::Failed("e".into())), never));
+        assert!(injected(|| Some(Read::Value("x/netshape.dylib".into())), || None, never));
+        assert!(!injected(|| Some(Read::Value("cam.dylib".into())), || None, never));
+        assert!(!injected(|| Some(Read::Unset), || None, never));
+        // A value the service cut before the shaper's entry: its profile's variable says.
+        let cut = || Some(Read::Value("x".repeat(SERVICE_CUT)));
+        assert!(injected(cut, || Some(Read::Value("p.conf".into())), never));
+        assert!(!injected(cut, || Some(Read::Unset), never));
+        assert!(!injected(|| Some(Read::Failed("e".into())), || None, never));
     }
 
     #[test]
     fn missing_selector_falls_back_to_the_spawn() {
-        assert!(injected(|| None, || true));
-        assert!(!injected(|| None, || false));
+        assert!(injected(|| None, || None, || true));
+        assert!(!injected(|| None, || None, || false));
     }
 }

@@ -136,8 +136,7 @@ mod tests {
 
     #[test]
     fn package_says_who_installed_it() {
-        let root = std::env::temp_dir().join(format!("emu-sdk-local-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = sim_core::scratch::Scratch::new("emu-sdk-local");
         let (simee, studio, neither) = (root.join("a"), root.join("b"), root.join("c"));
         for d in [&simee, &studio, &neither] {
             std::fs::create_dir_all(d).expect("dir");
@@ -159,6 +158,5 @@ mod tests {
         assert_eq!(package(&simee).and_then(|l| l.channel), Some("beta".into()));
         write_marker(&simee, "beta", "37.0.2").expect("marker");
         assert_eq!(package(&simee).and_then(|l| l.channel), None, "a marker for another revision is stale");
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

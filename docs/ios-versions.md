@@ -1,6 +1,11 @@
 # Supported iOS and tvOS versions
 
-What works on each installed simulator runtime, run feature by feature against a fresh device of
+**iOS 27.2 is the only iOS version simee is tested on now** (owner decision, 2026-12-26). The results
+below for iOS 18.0 through 27.1 were true on the dates given with them and are not run again, so a later
+change may have broken one of those versions without anyone noticing. simee doesn't refuse an older
+runtime for that; where it does refuse one, the method says so.
+
+What worked on each simulator runtime, run feature by feature against a fresh device of
 each. Measured 2026-11-26 on an Apple silicon Mac (M3 Max, macOS 26.6.2) with Xcode 26.6
 (17F113, CoreSimulator 1174.21). The host was heavily loaded by other work that day, so no timings
 are given here; see [benchmarks.md](benchmarks.md) for those.
@@ -51,7 +56,7 @@ the token, and a plan that changed (another Xcode, a new step) needs a new one. 
 part of the reviewed one, because steps were done since, runs what is left. The MCP server asks the
 user before every `tooling_setup`, so an agent can't accept a license on its own.
 
-**What stays yours.** A step that needs root runs as `sudo -n`: when sudo wants a password the run
+**What stays yours.** For a user who can use sudo, a step that needs root runs as `sudo -n`: when sudo wants a password the run
 stops and names the command to type in your terminal, then `simee tooling setup` again finishes the
 plan. `xcodes` signs in to Apple with your Apple ID: simee never reads, stores or types it or your
 password. When xcodes has no session the run stops and asks you to run `xcodes signin` in your own
@@ -62,8 +67,144 @@ step (a failed one with its exit status and reason) and each accepted license (n
 Xcode, time) is logged to `<state dir>/tooling/setup/log.jsonl`, which only you can read (0600, in
 a 0700 directory).
 
+**Runtimes from a shared cache.** `simee tooling stage --platform ios` can take a runtime from a cache the hosts share
+before it asks Apple: a directory, an https mirror, or a bucket on AWS or a compatible store
+(`--cache s3://bucket/prefix`, #6014), which it reads with the host's own credentials. simee doesn't write to a bucket yet (#6104),
+and the hash it checks is the cache's own, so give hosts a read-only role: [farm.md](farm.md#a-shared-runtime-cache).
+
+**A user without sudo.** A service user that is neither root nor in the `admin` group can't take the
+license, first-launch and `--select` steps, and simee doesn't try `sudo` for one (#6016). The run
+does what needs no root, then ends with `status: needs_admin` and the path of
+`<state dir>/tooling/setup/xcode-prepare.sh`. That file is the service user's, so an administrator
+copies it to where only root can change it, reads the copy and runs the copy:
+
+```bash
+sudo /usr/bin/install -o root -g wheel -m 0600 <path> /private/var/root/simee-xcode-prepare.sh
+sudo /bin/cat -v /private/var/root/simee-xcode-prepare.sh
+sudo /bin/sh /private/var/root/simee-xcode-prepare.sh --accept-license
+```
+
+Once that has run, the same call goes on to the runtimes without sudo; an image that comes prepared
+never needs it. `simee tooling xcode prepare --print` (`tooling_xcode {prepare: "plan"}`) prints the
+script at any time; `--xcode 26.4` for another installed release, `--select` for `xcode-select` too.
+The script:
+
+- takes, as root, only an Xcode in `/Applications` and on its volume. For one elsewhere simee
+  makes no script and says so (`script` is null).
+- runs nothing of an Xcode that someone other than root or the administrator running it could change:
+  every file of the app, and each folder above it, belongs to one of the two (the second only when in
+  the `admin` group) and is writable by no other user or group (`wheel` and `admin` may write). The app
+  has no access lists and no link that leads out of it. An Xcode from the App Store, or one that
+  administrator put there, passes. For any other an administrator installs a fresh copy from Apple in
+  `/Applications` and makes a new script.
+- names the agreement and its version (`licenseID`) and accepts it only with `--accept-license`;
+  without the flag, or when the Xcode's `licenseID` isn't the one it names (or couldn't be read), it accepts nothing.
+- does only what `xcodebuild -license check` and `-checkFirstLaunchStatus` say is missing, so it can run
+  again, in an image build or from configuration management. With nothing left it needs no root.
+
+`simee doctor` (`xcode.installed`) and `tooling_check` (`xcodes`) say for each installed Xcode
+`license_accepted`, `first_launch_done` and `needs_root`, `null` where it couldn't be asked. A sudo rule
+written for a user outside `admin` can't be read without root: with one, run `simee tooling setup
+--try-sudo` (`try_sudo: true`).
+
 xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
 speedup.
+
+## A project's Xcode
+
+A project says which Xcode it builds with in `.xcode-version` (the file `xcodes` reads: one release, such as
+`27.2` or `16.0 Beta 3`) or in `.simee/tooling.toml`:
+
+```toml
+xcode = "27.2"
+xcode_xip_sha256 = "<64 hex digits>" # optional: the SHA-256 of that release's .xip
+```
+
+simee reads the digest and checks only that it is 64 hex digits: no command compares it with a `.xip` yet.
+
+simee takes the first of these that works: `DEVELOPER_DIR`, the project's file, simee's own pin
+(`simee tooling xcode <path>`), the `xcode-select` selection, the newest installed Xcode. `simee tooling xcode`
+says which one decided and names the file. Without a project file nothing is different.
+
+- **Which file.** The nearest one at or above the working directory, up to and including the repository's
+  root (the directory with `.git`) or the home folder. In one directory `.xcode-version` decides; a
+  `.simee/tooling.toml` that names another release gets a warning.
+- **A release that isn't installed.** The newest installed Xcode of the same major stands in when it is newer
+  (`26.6` for `26.5`), with a warning; a beta does so only when no final release can. An older one or another major never does: the file is passed over,
+  the reason says so, and simee goes on with the next in the order.
+- **Several apps of that release.** The one simee's pin names, then `xcode-select`'s, then the smaller path. An
+  app with "beta" in its name comes last, or first when the file asks for a beta; which beta isn't checked.
+  A beta for a final release, or the reverse, gives a warning.
+- **A file that doesn't read or parse**, or is larger than 64 KB, selects nothing and gives a warning. Only
+  `simee tooling xcode remove` fails over it, since it may pin the Xcode to remove.
+- **Warnings** go to stderr, or to the server's log, once per process for each message.
+- **`build_app`** uses the file of the project it builds, wherever it is called from.
+- **Through a server.** The working directory is that of the process that does the work. `simee tooling xcode` always
+  runs in the caller. A command that a `simee serve` runs, `simee mcp` and the desktop use their own directory: a
+  server started by `SIMEE_AUTOSTART` runs in `/`, so it has no project. `simee doctor` and `simee tooling inventory`
+  then report the server's Xcode, the one its device commands use. To use the project's, run the command with
+  `--in-process`, or set `DEVELOPER_DIR` for both.
+
+`scripts/xcode-env.sh` picks the same way for simee's own scripts. It reads only the `xcode` line of
+`.simee/tooling.toml`, so it doesn't notice a mistake elsewhere in that file.
+
+## List, install and remove Xcodes
+
+`simee tooling xcode list` (`tooling_xcode` with `action: list`, #3662) shows the Xcodes installed in
+`/Applications` and `~/Applications`, each as `removable` or with what blocks it, and the releases
+Apple has published. Apple publishes no machine-readable list, so the releases come from
+[xcodereleases.com](https://xcodereleases.com/data.json), the feed `xcodes` reads. The answer names
+that source and where it came from (`origin`: cache, network or stale cache). The feed is cached for
+a day under the state dir; `--refresh` fetches again, the response is capped at 8 MiB, and a failed
+fetch leaves the installed list with `available_error` (an older cached copy answers when there is
+one). Final releases are shown unless `--prerelease`.
+
+`simee tooling xcode remove <16.2 | app path>` (`action: remove`) moves the app to `~/.Trash`, never
+deleting it. It refuses, naming every reason at once:
+
+| Reason | Where it comes from |
+| --- | --- |
+| The Xcode in use, here and outside this project | `DEVELOPER_DIR`, a project's file, simee's pin, `xcode-select` or the newest installed: the reason `tooling_xcode` reports |
+| simee's own pin | `<state dir>/xcode-pin` |
+| A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version. A file that can't be read or doesn't parse holds every Xcode until it is fixed |
+| A booted device | any booted device in the default device set while the running CoreSimulatorService executes from that Xcode, or while it can't be told which Xcode that is |
+
+`--dry-run` checks and moves nothing.
+
+`simee tooling xcode install 27.2 --xip <file | folder>` (`action: install`) installs a final release
+from a `.xip` you downloaded from [developer.apple.com](https://developer.apple.com/download/all/), with
+no Homebrew, `xcodes` or Apple ID on the host. In a folder it takes the one named for the release
+(`Xcode_27.2.xip`, `Xcode_27.2_Apple_silicon.xip`), on Apple silicon the Apple silicon one first. simee
+downloads nothing here, and `tooling setup`'s Xcode steps are unchanged.
+
+1. It copies the `.xip` into a private folder on the destination's volume (`.simee-xcode-install-<uid>`)
+   and reads only that copy.
+2. `--xip-sha256 <hex>`: another digest is refused. It is recommended: Apple's signature says the file is
+   Apple's, not that it is the file you chose. Without it the answer has `pinned: false` and the digest to pin.
+3. `pkgutil --check-signature` must say Apple's own signature. A Developer ID one is refused.
+4. The archive is expanded, the app must be the release and build it says, no beta, and must pass
+   `codesign` as Apple's Xcode.
+5. One rename puts it at `Xcode-27.2.0.app` in `--dir` (default `SIMEE_XCODE_DIR`, else `/Applications`).
+
+A check that fails ends the install. It never replaces an app: one that is in the way is refused, and an
+installed release answers `already_installed`. A failed or canceled install (Ctrl-C) removes its folder; after a
+crash the next install into the same folder does. A folder that can't be removed is named (`leftover`).
+A release candidate calls itself by the final version, so it is refused only when the releases this host knows
+(`xcode list --refresh`) have its build; `release_checked: false` says they don't. `--pin` also saves it as simee's pin, which decides wherever no project file names a release.
+
+| `--backend` | Reader |
+| --- | --- |
+| `native` | simee's own, in this process. It checks the archive's checksums and the free space first |
+| `stock` | `/usr/bin/xip --expand`. It asks for free space of 3 times the `.xip`, an estimate. `xip` works in `~/Library/Group Containers/group.com.apple.xip.PKSignedContainer`; a canceled one leaves files there, and the answer says so |
+| `auto` (default) | `native`, and `stock` only for a format `native` doesn't read (`fallback_reason`), never after a failed check |
+
+The native reader writes files without file system compression, so the app takes its full size: an
+installed Xcode 27.2 holds 8.9 GB of files.
+
+No license is accepted and nothing runs as root. The answer says what is left (`license_accepted`,
+`first_launch_done`, `needs_root`, `next`), and an administrator does it with the script of `simee tooling
+xcode prepare --print`. That script takes only an Xcode in `/Applications`: a user who can't write
+there can install into `--dir ~/Applications`, but the license and first launch still need an administrator.
 
 ## iPhone
 
@@ -97,6 +238,7 @@ speedup.
 | `drag_and_drop` of a home-screen icon¹⁰ | not run | not run | pass¹⁰ | not run | not run | pass with `icon_drags: true`; no touch moves one without it¹⁰ | not run |
 | `act` node actions (accessibility actions, hit-tested presses)⁷ | unsupported⁷ | unsupported⁷ | pass⁷ | not run | not run | pass⁷ | not run |
 | `watch` events: announcements, VoiceOver off⁹ | not run | not run | not run | not run | not run | pass⁹ | not run |
+| `ui_updates`: update counts, `skips`, causes, file and line¹¹ | not run | not run | not run | not run | not run | pass¹¹ | not run |
 
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
@@ -140,10 +282,8 @@ speedup.
    `multi-touch tap --fingers 5` showed `n=3`, `n=4` and `n=5`, each finger at its own place, on
    both runtimes. On 27.2 a 3-finger pan moved Apple Maps with the fingers, and on a 26.5 iPad Pro
    11-inch (M5) a 4-finger swipe up from mid-screen in Settings opened the App Switcher (iPadOS's
-   own multitasking gesture). Three to five fingers are the builder's two-finger message with a
-   finger event added for each (`indigo::add_fingers`): that message is already a hand event and
-   one finger event a contact, and the guest makes one digitizer collection of them however many
-   there are. `IndigoHIDMessageForTrackpadEventFromHIDEventRef` given an `IOHIDEvent` hand with N
+   own multitasking gesture). A touch message is a hand event and one finger event a contact, and
+   the guest makes one digitizer collection of them however many there are. `IndigoHIDMessageForTrackpadEventFromHIDEventRef` given an `IOHIDEvent` hand with N
    finger children did the same, but needs IOKit's private constructors, so it is not used.
    `IndigoHIDMessageForPointerEventFromHIDEventRef` can't carry contacts: it returns NULL for
    anything but a pointer event (type 0x11) and copies only pointer and button children (its
@@ -170,10 +310,10 @@ speedup.
    timings and what was checked are in [farm.md](farm.md#what-a-slim-clone-still-holds-in-memory-2735).
 
 9. `watch`'s `events` on iOS (#3048, docs/observe.md "UI events"): checked on iOS 27.2 (24B8117,
-   iPhone 17, 2026-12-10) with `docs/research/announcements/`, which posts
-   `UIAccessibility.post(notification: .announcement, ...)` every 2 s with VoiceOver off: every
-   announcement made while `simee watch --events` ran arrived with its text and the app's bundle id,
-   a median 3.4 ms after the post. Not run on the other runtimes.
+   iPhone 17, 2026-12-25) with `docs/research/announcements/`, which posts
+   `UIAccessibility.post(notification: .announcement, ...)` every 2 s or every 0.1 s with VoiceOver
+   off: all 197 announcements made while `simee watch --events` ran arrived with their text and the
+   app's bundle id, at most 16 ms after the post. Not run on the other runtimes.
 10. Home-screen icon drags (#1841, #2811; measurements in docs/research/icon-lift.md), iPhone 17.
     iOS 26.5: `drag_and_drop`'s defaults move an icon; a first move between about 740 and 1,770 ms
     after the press doesn't. iOS 27.2: SpringBoard pauses every icon view and `canStartDrags`
@@ -184,6 +324,10 @@ speedup.
     restarts SpringBoard and a second drag 1.8 s. `icon_drags: false` removes it and restarts
     SpringBoard, and a device's shutdown ends it. On 26.5 the shim installed
     and removed left SpringBoard stable and icons still moved. Not run on the iPhone Duo runtime.
+11. `ui_updates` (#3283; measurements in docs/research/swiftui-updates.md) reads AttributeGraph's private
+    trace, so each runtime needs its own check. iOS 27.2 (iPhone 17, 2026-12-25): the counts match
+    the sample app's own count of its bodies, `skips` the inputs it leaves alone, and `file` and
+    `line` its source. The counts, file and line were also right on tvOS 26.5, watchOS 27.2 and visionOS 27.2.
 
 ## Safe areas and the sensor housing (#1511)
 
@@ -341,10 +485,19 @@ What simee does now (`sim_core::dtuhidd`, and `sim-coresim`'s `dtuhid.rs` since 
   Duo's inner screen, Apple Pay, the Action button) is refused with that error rather than sent
   the legacy way, where the switch drops it while the call reports success
   (`sim_core::dtuhidd::route` is the table).
-- Watch, TV, CarPlay and Vision input never goes through `dtuhidd` (unmeasured there): with the
-  flag set their touches, keys (the Siri Remote's arrows are keys), the crown, watch gestures and
-  the remote's touch surface are refused as before #2741, and only their buttons are sent the
-  legacy way (the buttons service survives the switch while no `dtuhidd` client connects).
+- Apple Watch and Apple TV input goes through `dtuhidd` too (#2741, measured 2026-12-12 with the
+  flag set by `notifyutil` in the device, Xcode 27.2's CoreSimulator, a new Apple Watch Series 11
+  on watchOS 27.2 (24S118) and Apple TV 4K on tvOS 27.0 (24J360)). On the watch the crown's press
+  (home) opened the app grid, a tap opened Settings and a swipe scrolled it, all through
+  `dtuhidd`, with `backboardd` keeping its pid. The crown's turn and the watch gestures have no
+  `dtuhidd` message and are refused. On the TV the Siri Remote's arrows are keyboard keys and go
+  through `dtuhidd` (two downs moved the focus in Settings); its other buttons (select, menu,
+  home, play/pause, volume) keep the remote's own service, which the switch leaves connected:
+  select and menu worked before and after the first `dtuhidd` input. The remote's touch surface
+  is refused.
+- CarPlay and Vision input never goes through `dtuhidd` (unmeasured there): with the flag set
+  their touches and keys are refused, and only their buttons are sent the legacy way (the
+  buttons service survives the switch while no `dtuhidd` client connects).
 - `repair_input` (`simee repair-input <device>`) clears and posts the flag, starts waiting for
   SpringBoard's `finishedstartup`, restarts `backboardd`, waits for the notification and then
   3 s more (a tap 1 s after the notification was still lost). That takes about 10 s and sends the
@@ -475,6 +628,8 @@ hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
 | screenshot, frame callbacks | pass | pass |
 | buttons (home, arrows, select, menu, play/pause), `remote-swipe`, type, key | pass | pass |
 | launch, terminate, apps, location, memory warning, processes | pass | pass |
+| `observe`, `watch`, `focus_navigate` | pass | not run |
+| `ui_updates` (counts, file and line) | pass | not run |
 | network shaping: proxy and injected | pass | pass |
 | audio: state, capture start/stop | pass | pass |
 | appearance | unsupported⁴ | unsupported⁴ |

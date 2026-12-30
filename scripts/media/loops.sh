@@ -47,11 +47,11 @@ print(json.dumps({"name": "sweep", "steps": [
     {"flip": False, "duration_ms": half},
     {"wait_ms": round(secs * 1000) - 400 - 2 * half}]}))
 PY
-  SIMEE_MEDIA=1 SIMEE_VIEW=3d "$desktop_bin" --scene "$scene" --scene-script "$work/scene.json" --scale 2 --fps "$fps" \
-    --duration "$(python3 -c "print($secs + $lead)")" --video "$work/raw.mp4" >/dev/null 2>"$work/err" || {
+  if ! SIMEE_MEDIA=1 SIMEE_VIEW=3d "$desktop_bin" --scene "$scene" --scene-script "$work/scene.json" --scale 2 --fps "$fps" \
+    --duration "$(python3 -c "print($secs + $lead)")" --video "$work/raw.mp4" >/dev/null 2>"$work/err"; then
     cat "$work/err" >&2
     exit 1
-  }
+  fi
   ffmpeg -v error -y -ss "$lead" -i "$work/raw.mp4" -t "$secs" -vf "crop=$stage_crop,scale=660:780:flags=lanczos" \
     -c:v libx264 -crf 8 -preset slow -pix_fmt yuv420p -r "$fps" "$dest"
 }

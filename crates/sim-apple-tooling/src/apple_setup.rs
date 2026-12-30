@@ -27,6 +27,8 @@ use sim_core::platform::AppleOs;
 use sim_core::shell::quote;
 use sim_core::support::Version;
 
+use crate::xcode_prepare::needs_root;
+
 /// Homebrew's official installer, from the default branch (`HEAD`) of github.com/Homebrew/install:
 /// what Homebrew's own instructions run. The plan downloads it to a file first (`curl -fsSL -o`, so
 /// a failed download stops the run) and then runs that file.
@@ -37,6 +39,11 @@ pub const XCODE_LICENSE: &str = "Xcode and Apple SDKs Agreement";
 
 /// Where `xcodes` puts an Xcode unless told otherwise; simee names it explicitly.
 pub const XCODE_DIR: &str = "/Applications";
+
+/// Where simee installs an Xcode: `$SIMEE_XCODE_DIR` (#5612), else [`XCODE_DIR`].
+pub fn xcode_dir() -> String {
+    sim_core::dirs::xcode_dir().map_or_else(|| XCODE_DIR.to_owned(), |d| d.display().to_string())
+}
 
 /// The platforms `xcodebuild -downloadPlatform` takes, as `runtimes` names them.
 pub const RUNTIMES: &[(&str, AppleOs)] =
@@ -75,6 +82,11 @@ impl XcodeState {
     pub fn developer_dir(&self) -> String {
         format!("{}/Contents/Developer", self.app)
     }
+
+    /// Whether a privileged step is left; `None`: not known.
+    pub fn needs_root(&self) -> Option<bool> {
+        needs_root(self.license_accepted, self.first_launch_done)
+    }
 }
 
 /// What the host has.
@@ -95,6 +107,8 @@ pub struct Probe {
     /// Where the plan saves Homebrew's installer before running it: a file in simee's private state
     /// directory (the caller sets it; empty, and a plan that needs Homebrew is blocked).
     pub installer: String,
+    /// Whether this user can use sudo (`xcode_prepare::can_sudo`); `None`: not known, so a step tries.
+    pub can_sudo: Option<bool>,
 }
 
 impl Probe {
@@ -139,7 +153,27 @@ impl Request {
 
 /// `xcode`: a release number (`26.4`, `26.4.1`); betas aren't planned.
 pub fn parse_xcode(text: &str) -> Result<Version, String> {
-    Version::parse(text).ok_or_else(|| format!("`xcode` is a release number such as 26.4, not '{text}' (betas aren't set up here)"))
+    let v =
+        Version::parse(text).ok_or_else(|| format!("`xcode` is a release number such as 26.4, not '{text}' (betas aren't set up here)"))?;
+    check_xcode_major(v, host_year())?;
+    Ok(v)
+}
+
+/// Xcode's major version is the year since 1999 (Xcode 26 shipped in 2025, 27 in 2026), so a
+/// major past this year's can't be a release: refused without a lookup, where `xcodes` would plan
+/// the download, the license and a `sudo` for a version that doesn't exist.
+fn check_xcode_major(v: Version, year: u64) -> Result<(), String> {
+    let newest = year.saturating_sub(1999);
+    if u64::from(v.major) > newest {
+        return Err(format!("`xcode` {} isn't a release: the newest Xcode major in {year} is {newest}", version_text(v)));
+    }
+    Ok(())
+}
+
+/// The calendar year of the host's clock (365.2425 days a year; exact to the day is not needed).
+fn host_year() -> u64 {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    1970 + secs / 31_556_952
 }
 
 /// `runtimes`: `iOS`, `watchOS`, `tvOS`, `visionOS` (any case).
@@ -161,9 +195,9 @@ fn version_text(v: Version) -> String {
     if v.patch == 0 { format!("{}.{}", v.major, v.minor) } else { format!("{}.{}.{}", v.major, v.minor, v.patch) }
 }
 
-/// The app `xcodes install` makes in [`XCODE_DIR`]: `Xcode-26.4.0.app`.
+/// The app `xcodes install` makes in [`xcode_dir`]: `Xcode-26.4.0.app`.
 pub fn xcodes_app(v: Version) -> String {
-    format!("{XCODE_DIR}/Xcode-{}.{}.{}.app", v.major, v.minor, v.patch)
+    format!("{}/Xcode-{}.{}.{}.app", xcode_dir().trim_end_matches('/'), v.major, v.minor, v.patch)
 }
 
 /// One command of the plan.
@@ -178,7 +212,8 @@ pub struct Step {
     /// Variables set for it.
     pub env: Vec<(String, String)>,
     /// It runs as root: simee tries `sudo -n` (no prompt), and when sudo wants a password the user
-    /// runs [`Step::command`] in their terminal.
+    /// runs [`Step::command`] in their terminal. For a user who can't use sudo it isn't tried: an
+    /// administrator runs `xcode_prepare`'s script.
     pub sudo: bool,
     /// When it fails, the user runs it in their own terminal (Homebrew's installer needs an
     /// administrator's password).
@@ -357,7 +392,7 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
                 "install".into(),
                 version_text(v),
                 "--directory".into(),
-                XCODE_DIR.into(),
+                xcode_dir(),
                 "--aria2".into(),
                 probe.bin(&probe.aria2, "aria2c"),
                 "--experimental-unxip".into(),
@@ -444,6 +479,12 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
                 accepts: None,
             });
         }
+    }
+    if probe.can_sudo == Some(false) && out.steps.iter().any(|s| s.sudo) {
+        out.notes.push(
+            "this user can't use sudo (not root, not in the admin group), so a run stops at the first step that needs it with `needs_admin` and a script an administrator runs once; `simee tooling xcode prepare --print` prints it now. If a sudo rule lets this user run these steps, run with `try_sudo` (`--try-sudo`)"
+                .into(),
+        );
     }
     out.target = Some(target);
     out

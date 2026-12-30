@@ -23,11 +23,14 @@ pub mod describe;
 pub mod ease;
 pub mod envmap;
 pub mod frame;
+pub mod layout;
 pub mod motion;
 pub mod pick;
+pub mod pointer;
 pub mod post;
 pub mod raster;
 pub mod record;
+pub mod rig;
 pub mod studio;
 pub mod timeline;
 
@@ -38,6 +41,7 @@ use serde_json::{Value, json};
 
 pub use camera::Focus;
 pub use ease::Ease;
+pub use layout::Layout;
 pub use studio::{Studio, StudioEdit};
 
 /// How far the camera may tilt above or below the body, degrees.
@@ -271,6 +275,13 @@ pub struct Edit {
     pub hinge: Option<f32>,
     /// A change of the studio light (#2157).
     pub studio: StudioEdit,
+    /// The devices in the scene, by id, in order; none keeps the list ([`layout`]).
+    pub members: Option<Vec<String>>,
+    /// How they stand; none keeps it. Setting `positions` without one switches to
+    /// [`Layout::Free`].
+    pub layout: Option<Layout>,
+    /// Where members stand, mm on the floor plane ([`layout::arrange`]), by device id.
+    pub positions: BTreeMap<String, [f32; 2]>,
     /// How long followers take to get there; none for their own default.
     pub duration_ms: Option<u32>,
     /// How they get there; none for their own choice.
@@ -300,6 +311,13 @@ pub struct Scene {
     /// The angle each foldable's hinge is drawn at, degrees, by device id; a device not here is
     /// drawn where its placement rests.
     pub hinges: BTreeMap<String, f32>,
+    /// The devices in the scene, in order (none: the scene is the one device a window draws).
+    pub members: Vec<String>,
+    /// How the members stand.
+    pub layout: Layout,
+    /// Where `free` puts a member, mm on the floor plane; one with none is where a row puts it.
+    /// Moves at once: a change of layout is not eased.
+    pub positions: BTreeMap<String, [f32; 2]>,
     /// The revision each device's turn or hinge was last set at: what a full table drops by.
     set_at: BTreeMap<String, u64>,
     /// How long the last change should take to show, milliseconds.
@@ -383,6 +401,24 @@ impl Scene {
         if e.duration_ms.is_some_and(|d| d > MAX_DURATION_MS) {
             return Err(format!("duration_ms is at most {MAX_DURATION_MS}"));
         }
+        if let Some(ms) = &e.members {
+            if ms.len() > layout::MAX_DEVICES {
+                return Err(format!("a scene holds at most {} devices, not {}", layout::MAX_DEVICES, ms.len()));
+            }
+            for (i, m) in ms.iter().enumerate() {
+                if m.trim().is_empty() || m.len() > MAX_ID_LEN || m.chars().any(char::is_control) {
+                    return Err(format!("a device id is 1 to {MAX_ID_LEN} characters, with no control characters"));
+                }
+                if ms[..i].contains(m) {
+                    return Err(format!("`devices` lists {m} twice"));
+                }
+            }
+        }
+        for [x, z] in e.positions.values() {
+            if ![x, z].iter().all(|v| v.is_finite() && v.abs() <= layout::POSITION_LIMIT_MM) {
+                return Err(format!("a position is finite, within {} mm of the origin", layout::POSITION_LIMIT_MM));
+            }
+        }
         let mut next = if e.reset { Scene { revision: self.revision, ..Scene::default() } } else { self.clone() };
         let mut pose = e.view.map_or(next.camera, |v| next.camera.view(v));
         pose.yaw = e.yaw.unwrap_or(pose.yaw);
@@ -395,6 +431,15 @@ impl Scene {
         pose.f_number = e.f_number.map_or(pose.f_number, |n| (n > 0.0).then_some(n));
         next.camera = pose.clamped();
         next.studio = next.studio.with(&e.studio);
+        if let Some(ms) = &e.members {
+            next.members.clone_from(ms);
+            next.positions.retain(|d, _| ms.contains(d));
+        }
+        if let Some(d) = e.positions.keys().find(|d| !next.members.contains(d)) {
+            return Err(format!("{d} isn't in the scene: list it in `devices` to place it"));
+        }
+        next.positions.extend(e.positions.iter().map(|(d, p)| (d.clone(), *p)));
+        next.layout = e.layout.unwrap_or(if e.positions.is_empty() { next.layout } else { Layout::Free });
         if let Some(device) = e.device.as_deref().filter(|_| e.for_device()) {
             let mut turn = next.turn(device);
             turn.flipped = e.flip.unwrap_or(turn.flipped);
@@ -420,7 +465,14 @@ impl Scene {
                 next.set_at.insert(device.to_owned(), self.revision + 1);
             }
         }
-        if next.camera != self.camera || next.studio != self.studio || next.turns != self.turns || next.hinges != self.hinges {
+        if next.camera != self.camera
+            || next.studio != self.studio
+            || next.turns != self.turns
+            || next.hinges != self.hinges
+            || next.members != self.members
+            || next.layout != self.layout
+            || next.positions != self.positions
+        {
             next.duration_ms = e.duration_ms;
             next.ease = e.ease;
             next.from =
@@ -489,8 +541,11 @@ impl Scene {
                 (d.clone(), v)
             })
             .collect();
+        let positions: serde_json::Map<String, Value> =
+            self.positions.iter().map(|(d, [x, z])| (d.clone(), json!({"x_mm": x, "z_mm": z}))).collect();
         json!({"revision": self.revision, "camera": self.camera.to_json(), "studio": self.studio.to_json(), "devices": turns, "duration_ms": self.duration_ms,
-               "ease": self.ease.map(Ease::name), "views": View::ALL.map(View::name)})
+               "ease": self.ease.map(Ease::name), "views": View::ALL.map(View::name), "members": self.members, "layout": self.layout.name(),
+               "positions": positions, "layouts": Layout::ALL.map(Layout::name)})
     }
 }
 
@@ -540,6 +595,61 @@ mod tests {
         assert_eq!(s.revision, 1, "nothing changed");
         s.apply(&Edit { reset: true, ..edit() }).expect("reset");
         assert_eq!(s.studio, Studio::default());
+    }
+
+    fn ids(v: &[&str]) -> Option<Vec<String>> {
+        Some(v.iter().map(|d| (*d).to_owned()).collect())
+    }
+
+    #[test]
+    fn the_scene_keeps_an_explicit_device_list_and_a_layout() {
+        let mut s = Scene::default();
+        assert_eq!((s.members.is_empty(), s.layout), (true, Layout::Row));
+        s.apply(&Edit { members: ids(&["A", "B"]), layout: Some(Layout::Fan), ..edit() }).expect("apply");
+        assert_eq!((s.members.clone(), s.layout, s.revision), (vec!["A".to_owned(), "B".to_owned()], Layout::Fan, 1));
+        let j = s.to_json();
+        assert_eq!((j["members"].clone(), j["layout"].clone()), (serde_json::json!(["A", "B"]), serde_json::json!("fan")));
+        s.apply(&Edit { members: ids(&["A", "B"]), layout: Some(Layout::Fan), ..edit() }).expect("same again");
+        assert_eq!(s.revision, 1, "nothing changed");
+        s.apply(&Edit { reset: true, ..edit() }).expect("reset");
+        assert_eq!((s.members.is_empty(), s.layout), (true, Layout::Row));
+    }
+
+    #[test]
+    fn a_position_switches_to_free_and_is_dropped_with_its_device() {
+        let mut s = Scene::default();
+        s.apply(&Edit { members: ids(&["A", "B"]), layout: Some(Layout::Grid), ..edit() }).expect("apply");
+        let at = BTreeMap::from([("A".to_owned(), [10.0, -20.0])]);
+        s.apply(&Edit { positions: at.clone(), ..edit() }).expect("place");
+        assert_eq!((s.layout, s.positions.clone()), (Layout::Free, at.clone()));
+        assert_eq!(s.to_json()["positions"]["A"], serde_json::json!({"x_mm": 10.0, "z_mm": -20.0}));
+        s.apply(&Edit { layout: Some(Layout::Row), ..edit() }).expect("row again");
+        assert_eq!((s.layout, s.positions.clone()), (Layout::Row, at), "the positions are kept for a later free");
+        s.apply(&Edit { members: ids(&["B"]), ..edit() }).expect("A leaves");
+        assert!(s.positions.is_empty());
+    }
+
+    #[test]
+    fn a_bad_device_list_or_position_is_refused_and_changes_nothing() {
+        let mut s = Scene::default();
+        s.apply(&Edit { members: ids(&["A"]), ..edit() }).expect("apply");
+        let before = s.clone();
+        let far = BTreeMap::from([("A".to_owned(), [layout::POSITION_LIMIT_MM * 2.0, 0.0])]);
+        let nan = BTreeMap::from([("A".to_owned(), [f32::NAN, 0.0])]);
+        let stranger = BTreeMap::from([("Z".to_owned(), [0.0, 0.0])]);
+        let too_many: Vec<String> = (0..=layout::MAX_DEVICES).map(|i| format!("d{i}")).collect();
+        for (e, want) in [
+            (Edit { members: ids(&["A", "A"]), ..edit() }, "twice"),
+            (Edit { members: ids(&[" "]), ..edit() }, "characters"),
+            (Edit { members: Some(too_many), ..edit() }, "at most"),
+            (Edit { positions: far, ..edit() }, "within"),
+            (Edit { positions: nan, ..edit() }, "finite"),
+            (Edit { positions: stranger, ..edit() }, "isn't in the scene"),
+        ] {
+            let err = s.apply(&e).expect_err("refused");
+            assert!(err.contains(want), "{err}");
+            assert_eq!(s, before, "{err}");
+        }
     }
 
     #[test]

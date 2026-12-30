@@ -1,0 +1,17 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-emu-x86dec",
+    crate_name = "emu_x86dec",
+    crate_features = ["source"],
+    optimized = True,
+    integration = {
+        "agree": "tests/agree.rs",
+    },
+    integration_data = [
+        "//:simee_emu_x86dec_integration_files",
+    ],
+)

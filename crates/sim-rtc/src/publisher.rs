@@ -133,17 +133,25 @@ pub enum Sent {
 }
 
 /// Whether this build has a DTLS backend: Apple targets always (but in the macOS cross-lint from a
-/// host with no Apple SDK, `simee_no_apple_sdk`), Linux with the `rust-crypto` feature.
+/// host with no Apple SDK, `simee_no_apple_sdk`), Linux and Windows too (but in the cross-lints with no C compiler, `simee_no_cross_c`).
 pub fn crypto_available() -> bool {
     crypto_provider().is_some()
 }
 
-#[cfg(any(all(target_vendor = "apple", not(simee_no_apple_sdk)), feature = "rust-crypto"))]
+#[cfg(any(
+    all(target_vendor = "apple", not(simee_no_apple_sdk)),
+    all(not(target_vendor = "apple"), not(simee_no_cross_c)),
+    feature = "rust-crypto"
+))]
 fn crypto_provider() -> Option<Arc<str0m::config::CryptoProvider>> {
     Some(Arc::new(str0m::crypto::from_feature_flags()))
 }
 
-#[cfg(not(any(all(target_vendor = "apple", not(simee_no_apple_sdk)), feature = "rust-crypto")))]
+#[cfg(not(any(
+    all(target_vendor = "apple", not(simee_no_apple_sdk)),
+    all(not(target_vendor = "apple"), not(simee_no_cross_c)),
+    feature = "rust-crypto"
+)))]
 fn crypto_provider() -> Option<Arc<str0m::config::CryptoProvider>> {
     None
 }
@@ -158,6 +166,8 @@ pub struct Publisher {
     whip: WhipClient,
     session: WhipSession,
     negotiated: ProfileLevelId,
+    /// The last SPS seen, when its level is above the negotiated one.
+    above_level: Option<ProfileLevelId>,
     mtu: usize,
     sets: ParameterSets,
     sent_keyframe: bool,
@@ -223,8 +233,11 @@ impl Publisher {
             return Err(Error::InvalidInput(format!("MTU {} is too small", config.mtu)));
         }
         let whip = WhipClient::new(&config.endpoint, config.whip.clone())?;
-        let crypto = crypto_provider()
-            .ok_or_else(|| Error::Unsupported("no DTLS backend in this build: enable simee-rtc's `rust-crypto` feature on Linux".into()))?;
+        let crypto = crypto_provider().ok_or_else(|| {
+            Error::Unsupported(
+                "no DTLS backend in this build: it was compiled with `--cfg simee_no_cross_c` or `simee_no_apple_sdk`".into(),
+            )
+        })?;
 
         let ip = local_ip(whip.endpoint(), config.local_ip)?;
         let socket = UdpSocket::bind(SocketAddr::new(ip, 0))?;
@@ -293,6 +306,7 @@ impl Publisher {
             whip,
             session,
             negotiated,
+            above_level: None,
             mtu: config.mtu,
             sets: ParameterSets::default(),
             sent_keyframe: false,
@@ -338,9 +352,10 @@ impl Publisher {
         }
         let nals = h264::nal_units(access_unit);
         for stream in nals.iter().filter_map(|n| ProfileLevelId::from_sps(n)) {
-            if !self.negotiated.accepts(stream) {
+            if !self.negotiated.carries(stream) {
                 return Err(Error::ProfileMismatch { negotiated: self.negotiated, stream });
             }
+            self.above_level = (!self.negotiated.accepts(stream)).then_some(stream);
         }
         self.sets.observe(&nals);
         let keyframe = h264::is_keyframe(&nals);
@@ -363,6 +378,12 @@ impl Publisher {
     /// The `profile-level-id` the server answered.
     pub fn negotiated_profile(&self) -> ProfileLevelId {
         self.negotiated
+    }
+
+    /// The stream's own `profile-level-id` while its level is above the one the server answered: it
+    /// is sent, and a viewer that can't decode the larger picture shows nothing (#5491).
+    pub fn above_negotiated_level(&self) -> Option<ProfileLevelId> {
+        self.above_level
     }
 
     /// The session's WHIP resource (DELETE target).
@@ -418,7 +439,8 @@ impl std::fmt::Debug for Publisher {
 }
 
 /// The host candidate's address: configured, loopback for a loopback endpoint, else the source
-/// address the system routes to the endpoint from (a connected UDP socket sends nothing).
+/// address the system routes to the endpoint from (a connected UDP socket sends nothing), by the
+/// first of the host's addresses it has a route to (a name with an IPv6 address on an IPv4 network).
 fn local_ip(endpoint: &Url, configured: Option<IpAddr>) -> Result<IpAddr> {
     if let Some(ip) = configured {
         return Ok(ip);
@@ -426,10 +448,17 @@ fn local_ip(endpoint: &Url, configured: Option<IpAddr>) -> Result<IpAddr> {
     if let Some(ip) = endpoint.loopback_ip() {
         return Ok(ip);
     }
-    let target = (endpoint.host(), endpoint.port())
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| Error::InvalidInput(format!("{endpoint}: the host resolves to no address")))?;
+    let mut failed = Error::InvalidInput(format!("{endpoint}: the host resolves to no address"));
+    for target in (endpoint.host(), endpoint.port()).to_socket_addrs()? {
+        match routed_from(target) {
+            Ok(ip) => return Ok(ip),
+            Err(e) => failed = e.into(),
+        }
+    }
+    Err(failed)
+}
+
+fn routed_from(target: SocketAddr) -> std::io::Result<IpAddr> {
     let any = match target {
         SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
@@ -731,8 +760,11 @@ mod tests {
     fn refuses_before_any_traffic() {
         let insecure = PublisherConfig::new("http://192.0.2.1:8889/x/whip");
         assert!(matches!(Publisher::connect(insecure, |_| {}), Err(Error::Insecure(_))));
-        let tls = PublisherConfig::new("https://127.0.0.1:8889/x/whip");
-        assert!(matches!(Publisher::connect(tls, |_| {}), Err(Error::Unsupported(_))));
+        #[cfg(not(feature = "tls"))]
+        {
+            let tls = PublisherConfig::new("https://127.0.0.1:8889/x/whip");
+            assert!(matches!(Publisher::connect(tls, |_| {}), Err(Error::Unsupported(_))));
+        }
         let mtu = PublisherConfig { mtu: 2, ..PublisherConfig::new("http://127.0.0.1:9/x") };
         assert!(matches!(Publisher::connect(mtu, |_| {}), Err(Error::InvalidInput(_))));
     }

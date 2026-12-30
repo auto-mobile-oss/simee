@@ -78,6 +78,8 @@ const NO_CONTAINER: &str = "no such container";
 pub const MAX_READ: usize = 128 << 20;
 /// What is kept of a stream that only says what went wrong.
 const ERR_CAP: usize = 64 << 10;
+/// How old (minutes) another call's `.simee-write-*` dir must be before a write sweeps it away.
+const STALE_MINUTES: u32 = 5;
 
 /// What a file call may do beyond reaching the files. The default: nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,6 +167,38 @@ impl Location {
     }
 }
 
+/// The place `write` writes: in a container that can be written, and not the container itself.
+/// Pure: nothing runs, so a caller can refuse a path before it reaches a device.
+pub fn writable_file(path: &str) -> Result<Location, String> {
+    let loc = locate(path)?;
+    loc.writable()?;
+    if loc.is_root() {
+        return Err(format!("{} is the container itself, a directory", loc.given));
+    }
+    Ok(loc)
+}
+
+/// The place `rm` removes: in a container that can be written, and not the container itself.
+pub fn removable(path: &str) -> Result<Location, String> {
+    let loc = locate(path)?;
+    loc.writable()?;
+    if loc.is_root() {
+        return Err(format!("refusing to remove the whole container: {} (clear_container empties it)", loc.given));
+    }
+    Ok(loc)
+}
+
+/// The place `clear_container` empties: in a container that can be written, and with `pm_clear`
+/// an app's whole data dir.
+pub fn clearable(path: &str, pm_clear: bool) -> Result<Location, String> {
+    let loc = locate(path)?;
+    loc.writable()?;
+    if pm_clear && !(loc.kind == Kind::Data && loc.is_root()) {
+        return Err(format!("{}: `pm_clear` clears an app's whole data dir; give the container (data/user/<n>/<package>)", loc.given));
+    }
+    Ok(loc)
+}
+
 /// `path` as a place in one app's container, or why it isn't one. Pure: nothing runs.
 pub fn locate(path: &str) -> Result<Location, String> {
     let mut parts = Vec::new();
@@ -250,8 +284,9 @@ pub struct AppContainers {
     pub data: Option<String>,
     /// Its APK's dir.
     pub bundle: Option<String>,
-    pub data_bytes: u64,
-    pub bundle_bytes: u64,
+    /// Bytes, when asked for (`sizes`) and reachable: `None` is unknown, not an empty dir.
+    pub data_bytes: Option<u64>,
+    pub bundle_bytes: Option<u64>,
 }
 
 /// The start of every script: fails unless the container is there and `check`'s deepest existing
@@ -449,8 +484,15 @@ impl Adb {
     }
 
     /// `adb exec-in <command>` with `bytes` as its input. adb doesn't carry the command's exit
-    /// status, or its output, back: this fails only when adb itself does.
+    /// status, or its output, back: this fails only when adb itself does. Simee's own client goes
+    /// first, as in [`Adb::exec_out`].
     fn exec_in(&self, command: &str, bytes: &[u8]) -> Result<(), String> {
+        if let Some(native) = &self.native {
+            match native.exec_in(command, bytes, self.deadlines.install) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                done => return done.map_err(crate::adb::OpError::message),
+            }
+        }
         let what = format!("adb -s {} exec-in", self.serial);
         let mut adb = Command::new(self.binary()?);
         adb.args(["-s", &self.serial, "exec-in", command]);
@@ -472,7 +514,7 @@ impl Adb {
     }
 
     /// Every third-party app's data dir (user 0's) and APK dir, sorted by package; with `sizes`,
-    /// each one's bytes where it can be reached (0 where it can't: a release app without root).
+    /// each one's bytes where it can be reached (`None` where it can't: a release app without root).
     pub fn containers(&self, sizes: bool, allow: Allow) -> Result<Vec<AppContainers>, String> {
         let out = self.shell("pm list packages -3 -f", self.deadlines.query)?;
         let mut apps: Vec<AppContainers> = out
@@ -496,15 +538,38 @@ impl Adb {
                 self.du_at(&access, &loc).ok()
             };
             for app in &mut apps {
-                app.data_bytes = size(&app.data).unwrap_or(0);
-                app.bundle_bytes = size(&app.bundle).unwrap_or(0);
+                app.data_bytes = size(&app.data);
+                app.bundle_bytes = size(&app.bundle);
             }
         }
         Ok(apps)
     }
 
-    /// The entries of a directory.
+    /// The data dirs this host can read now, `data/user/0/<package>` for each, as locations with
+    /// the access that reaches them: what `ls` and `du` with no path work over (a release app
+    /// without root is left out, as `containers` leaves its size unknown).
+    fn reachable_data_dirs(&self, allow: Allow) -> Result<Vec<(Location, Access)>, String> {
+        let mut root = None;
+        let mut dirs = Vec::new();
+        for app in self.containers(false, allow)? {
+            let Some(loc) = app.data.as_deref().and_then(|d| locate(d).ok()) else { continue };
+            if let Ok(access) = self.access_with(&loc, &mut root, allow) {
+                dirs.push((loc, access));
+            }
+        }
+        Ok(dirs)
+    }
+
+    /// The entries of a directory; with an empty `path`, the app data dirs that can be read
+    /// (named as `containers` names them, each with its size).
     pub fn ls(&self, path: &str, allow: Allow) -> Result<Vec<Entry>, String> {
+        if path.is_empty() {
+            let dirs = self.reachable_data_dirs(allow)?;
+            return Ok(dirs
+                .iter()
+                .map(|(loc, access)| Entry { name: loc.given.clone(), dir: true, bytes: self.du_at(access, loc).unwrap_or(0) })
+                .collect());
+        }
         let loc = locate(path)?;
         let access = self.access(&loc, allow)?;
         let p = shell_quote(&loc.path);
@@ -550,11 +615,7 @@ impl Adb {
     /// module docs for its owner, mode and context, and why each step is safe as root in a
     /// directory the app owns).
     pub fn write_file(&self, path: &str, bytes: &[u8], allow: Allow) -> Result<(), String> {
-        let loc = locate(path)?;
-        loc.writable()?;
-        if loc.is_root() {
-            return Err(format!("{} is the container itself, a directory", loc.given));
-        }
+        let loc = writable_file(path)?;
         let access = self.access(&loc, allow)?;
         let restore = access.is_root() && loc.kind == Kind::Data;
         let (p, root, name) = (shell_quote(&loc.path), shell_quote(&loc.root), shell_quote(&format!("./{}", loc.name())));
@@ -610,7 +671,9 @@ impl Adb {
                 format!("cd -P \"$h\" 2>/dev/null && [ \"$(pwd -P)\" = \"$h\" ] && {} && rm -rf {tmp}; ", mine(&tmp)),
             )
         } else {
-            (String::new(), String::new())
+            // Through run-as the dir is the app's own: a failure before the trap removes it if it
+            // is still at its name.
+            (String::new(), format!("cd -P \"$h\" 2>/dev/null && [ \"$(pwd -P)\" = \"$h\" ] && rm -rf {tmp}; "))
         };
         // Into the temp dir, refusing one that isn't the dir made there (moved aside, a symlink or
         // another dir in its place, the app's own as root); from inside, `..` is the target's dir,
@@ -619,26 +682,51 @@ impl Adb {
             "{{ cd -P {tmp} 2>/dev/null && [ \"$(pwd -P)\" = \"$h/{sub}\" ]{owned}; }} || \
              {{ {lost}echo 'the temp dir simee made is gone or was replaced (or the upload failed before it was made)' >&2; exit 1; }}"
         );
-        let clean = format!("rm -f {tmp} ./.err ./.probe ./.probed; rmdir ../{sub}");
+        let clean = format!("rm -f {tmp} ./.err ./.done ./.probe ./.probed; rmdir ../{sub}");
+        // `exec-in` returns once adb has sent the bytes, not once the device's shell has run: the
+        // upload's last step makes `.done`, and what follows it waits (10 s at most; `inside`
+        // then says what is wrong) for the dir and that file, but not for a dir that is already
+        // a link or isn't the caller's.
+        let wait = format!(
+            "i=0; while [ ! -e {tmp}/.done ] && [ $i -lt 100 ] && {{ [ ! -e {tmp} ] || {{ [ ! -L {tmp} ] && [ -O {tmp} ]; }}; }}; do sleep 0.1; i=$((i+1)); done"
+        );
         // The dir 0700, the file in it made with O_EXCL (`set -C`); `.err` keeps what `cat` said,
         // since adb carries neither its status nor its output back. adbd (API 36) gives `exec-in`'s
         // command a pty: once the host closes it, the shell gets SIGHUP and `cat` reads EIO after
         // the last byte, so its status says nothing and the finish's byte count and digest are the check. HUP
         // is ignored so the shell lives to write `.err`, and `cat` (which inherits it) drains
         // what is buffered.
+        // Temp dirs of earlier calls that were never removed (the shell was killed before its
+        // trap ran, or the device went away), at least `STALE_MINUTES` old so a call still running
+        // in this directory is left alone; as root only those root made, as for the current one.
+        let sweep = {
+            let stale = mine("\"$d\"");
+            let check = if access.is_root() { format!(" && {stale}") } else { String::new() };
+            format!(
+                "for d in ./.simee-write-[0-9a-f]*; do case \"${{d#./.simee-write-}}\" in *[!0-9a-f]*) continue;; esac; [ \"$d\" != {tmp} ] && [ -d \"$d\" ] && [ ! -L \"$d\" ] \
+                 && [ -n \"$(find \"$d\" -maxdepth 0 -mmin +{STALE_MINUTES} 2>/dev/null)\" ]{check} && rm -rf \"$d\"; done 2>/dev/null; :"
+            )
+        };
+        // HUP is ignored from the first command: a pty the host closes right after the last byte
+        // must not end the shell before it has made, filled and checked its temp dir.
         let upload = format!(
-            "{here}; umask 077; mkdir {tmp} || exit 1; {inside}; set -C; trap '' HUP; {{ umask {:03o}; cat > {tmp}; }} 2> ./.err",
+            "trap '' HUP; {here}; {sweep}; umask 077; mkdir {tmp} || exit 1; {inside}; set -C; {{ umask {:03o}; cat > {tmp}; }} 2> ./.err; : > ./.done",
             !mode & 0o777
         );
+        // Whatever the upload or the finish says, the temp dir is removed before the call returns.
+        let cleanup = |access: &Access, waits: bool| {
+            let wait = if waits { wait.as_str() } else { ":" };
+            let _ = self.script(access, &loc, &format!("{here}; {wait}; {inside}; {clean}"));
+        };
         if let Err(e) = self.exec_in(&access.wrap(&upload), bytes) {
-            let _ = self.script(&access, &loc, &format!("{here}; {inside}; {clean}"));
+            cleanup(&access, true);
             return Err(e);
         }
         let len = bytes.len();
         // From here every failure removes the temp dir, and the target changes only by the last
         // step's rename.
         let mut finish = format!(
-            "{here}; {inside}; trap '{clean} 2>/dev/null' EXIT; \
+            "{here}; {wait}; {inside}; trap '{clean} 2>/dev/null' EXIT; \
              e=$(tr '\\n' ' ' < ./.err 2>/dev/null); \
              {{ [ -f {tmp} ] && [ ! -L {tmp} ] && [ -O {tmp} ]; }} || \
              {{ echo \"the temp file simee made is gone or was replaced${{e:+ (the upload said: $e)}}\" >&2; exit 1; }}; \
@@ -659,17 +747,18 @@ impl Adb {
             "; [ -d {up} ] && {{ echo 'Is a directory' >&2; exit 1; }}; : > ./.probe; \
              if mv -T ./.probe ./.probed 2>/dev/null; then mv -fT {tmp} {up}; else mv -f {tmp} {up}; fi || exit 1"
         ));
-        self.script(&access, &loc, &finish).map(|_| ())
+        let done = self.script(&access, &loc, &finish).map(|_| ());
+        if done.is_err() {
+            // The finish waited already, and removed the dir itself where it got that far.
+            cleanup(&access, false);
+        }
+        done
     }
 
     /// Removes a file, a symlink (not what it points at) or a directory tree; never the
     /// container itself.
     pub fn remove(&self, path: &str, allow: Allow) -> Result<(), String> {
-        let loc = locate(path)?;
-        loc.writable()?;
-        if loc.is_root() {
-            return Err(format!("refusing to remove the whole container: {} (clear_container empties it)", loc.given));
-        }
+        let loc = removable(path)?;
         let access = self.access(&loc, allow)?;
         let (dir, name) = (shell_quote(loc.parent()), shell_quote(&format!("./{}", loc.name())));
         let body = format!("{}; {}; {}; rm -rf {name}", guard(&loc, loc.parent()), enter(&dir), exists(&name));
@@ -677,8 +766,12 @@ impl Adb {
     }
 
     /// The bytes of a file, or of the files in a tree (symlinks not followed); 0 for nothing
-    /// there, as iOS's.
+    /// there, as iOS's. With an empty `path`, the sum over the app data dirs that can be read.
     pub fn du(&self, path: &str, allow: Allow) -> Result<u64, String> {
+        if path.is_empty() {
+            let dirs = self.reachable_data_dirs(allow)?;
+            return Ok(dirs.iter().filter_map(|(loc, access)| self.du_at(access, loc).ok()).sum());
+        }
         let loc = locate(path)?;
         let access = self.access(&loc, allow)?;
         self.du_at(&access, &loc)
@@ -700,17 +793,10 @@ impl Adb {
     /// `pm clear --user <n>` instead, which also stops the app, wipes its external dir and
     /// resets its runtime permissions; it reaches a release app with no root.
     pub fn clear_container(&self, path: &str, allow: Allow) -> Result<(), String> {
-        let loc = locate(path)?;
-        loc.writable()?;
+        let loc = clearable(path, allow.pm_clear)?;
         let whole = loc.kind == Kind::Data && loc.is_root();
         let pm_clear = format!("pm clear --user {} {}", loc.user(), loc.package);
         if allow.pm_clear {
-            if !whole {
-                return Err(format!(
-                    "{}: `pm_clear` clears an app's whole data dir; give the container (data/user/<n>/<package>)",
-                    loc.given
-                ));
-            }
             let out = self.shell(&pm_clear, self.deadlines.install)?;
             return if out.lines().any(|l| l.trim() == "Success") { Ok(()) } else { Err(format!("{pm_clear}: {}", last_line(&out))) };
         }
@@ -976,6 +1062,21 @@ fn owner_of(line: &str) -> (Option<String>, Option<String>) {
         return (None, None);
     }
     (Some(format!("{uid}:{gid}")), number(mode).then(|| mode.to_owned()))
+}
+
+/// Appended to an `exec-out` command whose output has no length known beforehand: `exec-out` ends
+/// with exit code 0 also when adb loses the device halfway (#5894), so only this line, last in the
+/// output, says that all of it came. [`whole_output`] checks and removes it.
+pub(crate) const END_MARK: &str = "; echo; echo simee-end";
+
+/// The output of a command that ended in [`END_MARK`], without the mark; an error when it is missing.
+pub(crate) fn whole_output(mut stdout: Vec<u8>, what: &str) -> Result<Vec<u8>, String> {
+    const PRINTED: &[u8] = b"\nsimee-end\n";
+    if !stdout.ends_with(PRINTED) {
+        return Err(format!("`{what}` ended early, after {} bytes: adb lost its connection to the device. Try again", stdout.len()));
+    }
+    stdout.truncate(stdout.len() - PRINTED.len());
+    Ok(stdout)
 }
 
 #[cfg(all(test, unix))]
@@ -1402,8 +1503,8 @@ mod tests {
         assert_eq!(f.fake.calls(), ["shell pm list packages -3 -f"]);
         // Sizes: what each can be reached for (the release app's data can't be, here).
         let sized = f.adb.containers(true, ADB_ROOT).expect("sizes");
-        assert_eq!((sized[0].data_bytes, sized[0].bundle_bytes), (15, 7));
-        assert_eq!((sized[1].data_bytes, sized[1].bundle_bytes), (0, 11));
+        assert_eq!((sized[0].data_bytes, sized[0].bundle_bytes), (Some(15), Some(7)));
+        assert_eq!((sized[1].data_bytes, sized[1].bundle_bytes), (None, Some(11)), "unreachable is unknown, not 0 (#4202)");
         let roots = f.fake.calls().iter().filter(|c| *c == "root").count();
         assert_eq!(roots, 1, "root is asked for once per call, not once per app: {:?}", f.fake.calls());
     }
@@ -1474,7 +1575,7 @@ mod tests {
             .filter(|c| c.starts_with("exec-in "))
             .map(|c| {
                 assert!(c.contains("set -C"), "made with O_EXCL: {c}");
-                let name = c.split(".simee-write-").nth(1).expect("temp name");
+                let name = c.split("mkdir ./.simee-write-").nth(1).expect("temp name");
                 name.chars().take_while(char::is_ascii_hexdigit).collect()
             })
             .collect();
@@ -1511,7 +1612,7 @@ mod tests {
             assert!(err.contains("`root: true`") && err.contains("restarts adbd"), "{err}");
         }
         let sized = f.adb.containers(true, NONE).expect("containers");
-        assert_eq!(sized[1].data_bytes, 0, "the release app's data can't be sized without consent");
+        assert_eq!(sized[1].data_bytes, None, "the release app's data can't be sized without consent");
         assert!(!f.fake.rooted() && !f.fake.calls().contains(&"root".to_owned()), "{:?}", f.fake.calls());
     }
 
@@ -1740,6 +1841,43 @@ mod tests {
         // `printf '' | cksum` and `printf 123456789 | cksum`.
         assert_eq!(posix_cksum(b""), 4_294_967_295);
         assert_eq!(posix_cksum(b"123456789"), 930_766_865);
+    }
+
+    // A temp dir an earlier call never removed (its shell was killed) is swept by the next write
+    // in that directory once it is old; a fresh one, which may be a call still running, stays, and
+    // so does a name that isn't simee's (`.simee-write-` and hex).
+    #[test]
+    fn a_write_sweeps_stale_temp_dirs_but_not_fresh_ones() {
+        let f = fixture("sweep", Root::None);
+        let dir = f.fake.on_device(NOTES).parent().expect("dir").to_path_buf();
+        for name in [".simee-write-0a1d", ".simee-write-f2e5", ".simee-write-other"] {
+            std::fs::create_dir(dir.join(name)).expect("dir");
+            std::fs::write(dir.join(name).join("payload"), b"left").expect("payload");
+        }
+        for name in [".simee-write-0a1d", ".simee-write-other"] {
+            let old = std::process::Command::new("touch").args(["-t", "200001010000"]).arg(dir.join(name)).status().expect("touch");
+            assert!(old.success());
+        }
+        f.adb.write_file(NOTES, b"changed", NONE).expect("write");
+        assert_eq!(std::fs::read(f.fake.on_device(NOTES)).expect("file"), b"changed");
+        let left: Vec<String> = names(&dir).into_iter().filter(|n| n.starts_with(".simee-")).collect();
+        assert_eq!(left, [".simee-write-f2e5", ".simee-write-other"], "{left:?}");
+    }
+
+    // `adb exec-in` returns once adb has sent the bytes; a slow device shell (run-as with the app
+    // running) makes the temp dir after that. The finish waits for the upload instead of finding
+    // the dir "gone".
+    #[test]
+    fn a_write_waits_for_an_upload_that_lands_after_exec_in_returns() {
+        for (tag, root, path) in [("lateroot", Root::Adbd, RELEASE), ("laterunas", Root::None, NOTES)] {
+            let f = fixture(tag, root);
+            f.fake.late_exec_in();
+            f.fake.pty_stdin();
+            f.adb.write_file(path, b"changed", NONE).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            assert_eq!(std::fs::read(f.fake.on_device(path)).expect("file"), b"changed", "{tag}");
+            let left = names(f.fake.on_device(path).parent().expect("dir"));
+            assert!(left.iter().all(|n| !n.starts_with(".simee-")), "{tag}: no temp dir is left: {left:?}");
+        }
     }
 
     // Finding 5: `adb exec-in` carries no exit status back, so an upload that fails on the

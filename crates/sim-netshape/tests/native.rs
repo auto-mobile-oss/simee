@@ -10,12 +10,20 @@ use std::process::{Command, Output};
 
 use simee_netshape::{Profile, Rule};
 
+/// This test's scratch directory. Cargo makes it when it builds the test, so one restored from a
+/// cache without it (#4350) has none: made here.
+fn tmp() -> &'static Path {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    dir
+}
+
 /// Builds `native/netshape_test.c` as `name` in this test's scratch directory.
 fn build(name: &str) -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/netshape_test.c");
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let out = tmp().join(name);
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-    let built = Command::new(&cc).args(["-std=gnu11", "-O2", "-Wall", "-Wextra", "-pthread", "-o"]).arg(&out).arg(&src).output();
+    let built = Command::new(&cc).args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-pthread", "-o"]).arg(&out).arg(&src).output();
     let built = built.unwrap_or_else(|e| panic!("{cc}: {e}"));
     assert!(built.status.success(), "{cc} {}: {}", src.display(), String::from_utf8_lossy(&built.stderr));
     out
@@ -25,19 +33,26 @@ fn text(out: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
+/// `-O1` compiles in 0.6 s against 1.0 s for `-O2` and the run (4 s, mostly pacing sleeps and waits for the profile to be noticed) is the same.
+/// Both checks run the one binary, so a test run compiles the C program once (nextest gives each test
+/// its own process, which would compile it once per test). Each check names itself on failure.
 #[test]
-fn shaper_core_passes_its_tests() {
-    let bin = build("netshape_core");
-    let out = Command::new(&bin).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")).output().expect("run netshape_test");
-    assert!(out.status.success(), "{}", text(&out));
+fn shaper_core_passes_its_tests_and_agrees_with_the_proxy() {
+    let bin = build("netshape_test");
+    core_passes_its_tests(&bin);
+    agrees_with_the_proxy_on_each_hosts_profile(&bin);
+}
+
+fn core_passes_its_tests(bin: &Path) {
+    let out = Command::new(bin).env("TMPDIR", tmp()).output().expect("run netshape_test");
+    assert!(out.status.success(), "shaper_core_passes_its_tests: {}", text(&out));
     // The C test skips its IPv6 cases where the host has no IPv6; say so in this test's output.
     for line in text(&out).lines().filter(|l| l.starts_with("SKIPPED:")) {
         println!("{line}");
     }
 }
 
-#[test]
-fn shaper_and_proxy_agree_on_each_hosts_profile() {
+fn agrees_with_the_proxy_on_each_hosts_profile(bin: &Path) {
     let rule = |pattern: &str| Rule { pattern: pattern.into(), ..Rule::default() };
     let profile = Profile {
         latency_ms: 80,
@@ -53,7 +68,7 @@ fn shaper_and_proxy_agree_on_each_hosts_profile() {
         ],
         ..Profile::default()
     };
-    let conf = Path::new(env!("CARGO_TARGET_TMPDIR")).join("agree.conf");
+    let conf = tmp().join("agree.conf");
     std::fs::write(&conf, profile.to_conf()).expect("write profile");
     let hosts = [
         "10.1.2.3",
@@ -69,17 +84,24 @@ fn shaper_and_proxy_agree_on_each_hosts_profile() {
         "172.32.0.1",
         "other.test",
     ];
-    let out = Command::new(build("netshape_agree")).arg("effective").arg(&conf).args(hosts).output().expect("run netshape_test");
-    assert!(out.status.success(), "{}", text(&out));
+    let out = Command::new(bin).arg("effective").arg(&conf).args(hosts).output().expect("run netshape_test");
+    assert!(out.status.success(), "shaper_and_proxy_agree_on_each_hosts_profile: {}", text(&out));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), hosts.len(), "{stdout}");
+    assert_eq!(lines.len(), hosts.len(), "shaper_and_proxy_agree_on_each_hosts_profile: {stdout}");
     for (line, host) in lines.iter().zip(hosts) {
         let p = profile.for_host(host);
         let bps = |kbps: u32| u64::from(kbps) * 1000 / 8;
         let want = format!("{host} {} {} {} {} {}", u8::from(p.offline), p.latency_ms, bps(p.down_kbps), bps(p.up_kbps), p.loss_pct);
-        assert_eq!(*line, want);
+        assert_eq!(*line, want, "shaper_and_proxy_agree_on_each_hosts_profile");
     }
+}
+
+/// simee posts the notification the shaper waits for its process to have registered for.
+#[test]
+fn the_network_change_notification_is_the_one_the_shaper_knows() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("native/netshape.c")).expect("netshape.c is readable");
+    assert!(src.contains(&format!("#define NWI_KEY \"{}\"", simee_netshape::NETWORK_CHANGED)));
 }
 
 /// A hook must not touch the thread-local `g_depth` before the constructor has run. Clang computes a

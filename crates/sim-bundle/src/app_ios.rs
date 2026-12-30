@@ -146,17 +146,14 @@ pub fn export(svc: &dyn Service, host: &dyn Host, udid: &str, id: &str, include:
     let mut all = Walk::default();
     let mut parts = Vec::new();
     let mut skipped = Vec::new();
-    let mut version = (None, None);
+    // The version is the app's, whichever parts are exported (#4202): read from the installed bundle
+    // even when the bundle itself stays out.
+    let version = found.bundle.as_deref().and_then(app_in).map_or((None, None), |app| host.version(&app));
     if include.binary {
         match &found.bundle {
             Some(b) => {
                 let (w, at) = walk_container(&d.data_dir, b)?;
                 parts.push(part_of(PartKind::Binary, &at, None, &w));
-                if let Some(app) =
-                    fs::read_dir(b).ok().and_then(|r| r.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "app")))
-                {
-                    version = host.version(&app);
-                }
                 merge(&mut all, w);
             }
             None => skipped.push(

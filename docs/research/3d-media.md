@@ -100,6 +100,11 @@ the desktop's compositor, and nothing of it is compiled into `simee-website`. So
 measured "live 3D" row; what is measured is the cost the site already pays to be a Rune app, and
 a live 3D scene would add to it.
 
+`sim-body` (bodies, meshes, scene, hinges, finishes) builds for `wasm32-unknown-unknown`, and
+`scripts/check.sh` and `cargo xtask check` check it there with `sim-core` (#3655), so the pure half of
+the scene stays liftable. The compositor (`desktop/src/scene/gpu.rs`) still depends on the desktop's
+`State` and `sim_api`; moving its state-free core into a wasm-buildable crate is the next step.
+
 Estimates (not measurements):
 
 - Over a 10 Mbit/s link the existing wasm is about 2.9 s to download and a loop about 0.12 s;

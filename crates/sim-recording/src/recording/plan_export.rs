@@ -10,8 +10,10 @@
 //! | `tap` | `tapAt {x, y}`; held 500 ms or more, `action: longPress` with `durationMs` |
 //! | `swipe` | `swipeAt {from, to, durationMs}`, the duration from `duration_ms`, else the event's span, 1 to 3000 |
 //! | `type` | `sendKeys` with one `type` command |
-//! | `key` | `sendKeys` with one `key` command, for the keys it names (letters, Enter, Tab, Escape, Backspace, Delete, arrows) |
+//! | `key` | `sendKeys` with one `key` command, for the keys it names (letters, digits, Space, Enter, Tab, Escape, Backspace, Delete, arrows) |
 //! | `button` | `pressButton` |
+//! | `launch` (app track) | `launchApp {appId}`; `coldBoot: true` unless the call had `restart: false` (`launch` restarts by default) |
+//! | `terminate` (app track) | `terminateApp {appId}` |
 //!
 //! - **Coordinates.** AutoMobile's `tapAt` takes native units: Android pixels as recorded, iOS
 //!   points, so an iOS recording's pixels are divided by the screen's scale.
@@ -24,9 +26,10 @@
 //!   the content, and a comment says so. A plan with a placeholder doesn't run as is: its
 //!   parameter is unset.
 //! - **Order.** Steps keep the events' order: sorted by start, ties as recorded.
-//! - **Left out.** Events that failed (`ok: false`), on another display, not on the `input` track or
-//!   of a kind without a step (raw `touch` samples, edge swipes) are counted in
-//!   [`Plan::skipped`], not written.
+//! - **Left out.** Events that failed (`ok: false`), on another display, on another track than
+//!   `input` (or `app`'s launches and terminations), or of a kind without a step (raw `touch`
+//!   samples, edge swipes, scrolls and pinches, which AutoMobile's tools take by element, not by
+//!   point) are counted in [`Plan::skipped`], not written.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -86,7 +89,7 @@ pub fn build(events: &[Event], opts: &Options) -> Result<Plan, String> {
     let mut steps = Vec::new();
     let mut withheld = 0;
     let mut placeholders = Vec::new();
-    let mut ordered: Vec<&Event> = events.iter().filter(|e| e.track == "input").collect();
+    let mut ordered: Vec<&Event> = events.iter().filter(|e| e.track == "input" || is_app_step(e)).collect();
     ordered.sort_by_key(|e| e.t);
     for e in ordered {
         match step(e, opts, withheld + 1) {
@@ -101,7 +104,9 @@ pub fn build(events: &[Event], opts: &Options) -> Result<Plan, String> {
         }
     }
     if steps.is_empty() {
-        let mut msg = String::from("the recording has no taps, swipes, typed text, keys or buttons on its input track to make a plan of");
+        let mut msg = String::from(
+            "the recording has no taps, swipes, typed text, keys, buttons or app launches on its input and app tracks to make a plan of",
+        );
         if !skipped.is_empty() {
             let left: Vec<String> = skipped.iter().map(|(k, n)| format!("{k} x{n}")).collect();
             let _ = write!(msg, " (left out: {})", left.join(", "));
@@ -226,7 +231,9 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
                 (format!("${{KEY_{n}}}"), Some(format!("key withheld: set KEY_{n} to the key pressed before running")))
             } else {
                 let Some(usage) = a.get("usage").and_then(Value::as_u64) else { return Err("key:no usage".into()) };
-                let Some(name) = key_name(usage) else { return Err("key:no sendKeys name".into()) };
+                let Some(name) = u32::try_from(usage).ok().and_then(sim_core::keys::plan_key) else {
+                    return Err("key:no sendKeys name".into());
+                };
                 (name, None)
             };
             let command = format!("{{action: key, key: {}}}", quote(&key));
@@ -243,28 +250,27 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
             }
             Ok(step("pressButton", fields, format!("Press {name}"), None))
         }
+        "launch" | "terminate" => {
+            // The bundle id is the app, not content: a plan without it launches nothing.
+            let Some(app) = a.get("bundle_id").and_then(Value::as_str).filter(|b| !b.is_empty()) else {
+                return Err(format!("{}:no bundle_id", e.kind));
+            };
+            if e.kind == "terminate" {
+                return Ok(step("terminateApp", vec![("appId", quote(app))], format!("Terminate {app}"), None));
+            }
+            let mut fields = vec![("appId", quote(app))];
+            if a.get("restart").and_then(Value::as_bool) != Some(false) {
+                fields.push(("coldBoot", "true".into()));
+            }
+            Ok(step("launchApp", fields, format!("Launch {app}"), None))
+        }
         other => Err(other.to_owned()),
     }
 }
 
-/// `sendKeys`' name for a HID keyboard usage (page 0x07), for the keys it takes.
-fn key_name(usage: u64) -> Option<String> {
-    Some(
-        match usage {
-            0x04..=0x1d => return char::from_u32(u32::try_from(usage).ok()? - 0x04 + u32::from(b'a')).map(String::from),
-            0x28 => "enter",
-            0x29 => "escape",
-            0x2a => "backspace",
-            0x2b => "tab",
-            0x4c => "delete",
-            0x4f => "arrow_right",
-            0x50 => "arrow_left",
-            0x51 => "arrow_down",
-            0x52 => "arrow_up",
-            _ => return None,
-        }
-        .to_owned(),
-    )
+/// An app-track event the plan has a step for.
+fn is_app_step(e: &Event) -> bool {
+    e.track == "app" && matches!(e.kind.as_str(), "launch" | "terminate")
 }
 
 /// `pressButton`'s name for one of simee's buttons.

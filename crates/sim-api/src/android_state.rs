@@ -8,12 +8,12 @@
 //! (`ime`, `settings`) sets it without a subtype id the IME computes, so the method says so in
 //! its help rather than pretending.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sim_android::state::{DemoStatusBar, Radio};
 use sim_android::{Android, Device};
-use sim_core::debug;
+use sim_core::{debug, input_check};
 
-use crate::params::{need_bool, str_param};
+use crate::params::{need_bool, opt_bool, str_param};
 
 /// iOS methods Android has no host-side counterpart for, and why: the dispatcher adds the reason
 /// to its "isn't available on Android devices" error.
@@ -36,7 +36,14 @@ pub(crate) fn is_method(method: &str) -> bool {
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     let done = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
-        "erase" => android.erase(d).map(|_| Value::Null),
+        "erase" => android.erase(d).map(|_| {
+            crate::android_screen_lock::forget(d);
+            Value::Null
+        }),
+        // Demo mode says that it is on, not what it shows (#4751).
+        "status_bar" if crate::refuse_early::status_bar_read(p)? => {
+            d.adb(android)?.demo_mode().map(|on| json!({"overridden": on, "overrides": Value::Null}))
+        }
         "status_bar" => {
             let bar = demo_status_bar(p)?;
             done(d.adb(android)?.demo_status_bar(&bar))
@@ -45,11 +52,13 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         "increase_contrast" => {
             let on = need_bool(p, "on")?;
             let api = d.avd.as_ref().and_then(|a| a.api_level());
-            done(d.adb(android)?.set_increase_contrast(on, api))
+            d.adb(android)?.set_increase_contrast(on, api)?;
+            Ok(json!({"on": on, "backend_used": "stock"}))
         }
         "hardware_keyboard" => {
             let on = need_bool(p, "on")?;
-            done(d.adb(android)?.set_hardware_keyboard(on))
+            d.adb(android)?.set_hardware_keyboard(on)?;
+            Ok(json!({"on": on, "backend_used": "stock"}))
         }
         _ => {
             let package = str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()?;
@@ -69,11 +78,13 @@ fn wifi_level(bars: u64) -> u8 {
 fn demo_status_bar(p: &Value) -> Result<DemoStatusBar, String> {
     let pick = |key: &str, table: &[&str]| -> Result<Option<u64>, String> {
         match str_param(p, key) {
-            Some(name) => debug::index_of(table, name).map(Some).ok_or_else(|| format!("unknown {key} `{name}`")),
+            Some(name) => debug::index_of(table, debug::status_bar_name(name)).map(Some).ok_or_else(|| format!("unknown {key} `{name}`")),
             None => Ok(None),
         }
     };
-    let bars = |key: &str| p.get(key).and_then(Value::as_u64).unwrap_or(3);
+    let wifi_bars = input_check::bounded(p, "wifi_bars", 3, 3)?;
+    let cellular_bars = input_check::bounded(p, "cellular_bars", 4, 3)?;
+    let battery_level = input_check::bounded(p, "battery_level", 100, 100)?;
     if str_param(p, "operator").is_some_and(|o| !o.is_empty()) {
         return Err("`status_bar` takes `operator` for iOS devices only (Android's demo-mode status bar shows no carrier name)".into());
     }
@@ -91,8 +102,8 @@ fn demo_status_bar(p: &Value) -> Result<DemoStatusBar, String> {
         _ => Radio::Down,
     };
     let wifi_mode = pick("wifi_mode", debug::RADIO_MODES)?;
-    let mut wifi = wifi_mode.map(|m| radio(m, wifi_level(bars("wifi_bars"))));
-    let mobile = pick("cellular_mode", debug::RADIO_MODES)?.map(|m| radio(m, bars("cellular_bars").min(4) as u8));
+    let mut wifi = wifi_mode.map(|m| radio(m, wifi_level(wifi_bars)));
+    let mobile = pick("cellular_mode", debug::RADIO_MODES)?.map(|m| radio(m, cellular_bars as u8));
     // debug::DATA_NETWORKS, in order: what demo mode's `datatype` shows for each.
     let datatype = match pick("data_network", debug::DATA_NETWORKS)? {
         None => None,
@@ -104,9 +115,8 @@ fn demo_status_bar(p: &Value) -> Result<DemoStatusBar, String> {
         Some(n) => Some(["none", "", "3g", "4g", "lte", "lte+", "lte+", "5g", "5g+", "5g+", "5g+"][n as usize]),
     };
     // debug::BATTERY_STATES: charging, charged, discharging.
-    let battery = pick("battery_state", debug::BATTERY_STATES)?
-        .map(|state| (p.get("battery_level").and_then(Value::as_u64).unwrap_or(100).min(100) as u8, state != 2));
-    Ok(DemoStatusBar { clock, wifi, mobile, datatype, battery })
+    let battery = pick("battery_state", debug::BATTERY_STATES)?.map(|state| (battery_level as u8, state != 2));
+    Ok(DemoStatusBar { clock, wifi, mobile, datatype, battery, hide_notifications: opt_bool(p, "hide_notifications")? })
 }
 
 #[cfg(all(test, unix))]
@@ -187,8 +197,12 @@ mod tests {
                 mobile: Some(Radio::Up(4)),
                 datatype: Some("lte+"),
                 battery: Some((42, false)),
+                hide_notifications: None,
             })
         );
+        let quiet = demo_status_bar(&json!({"hide_notifications": true})).expect("quiet");
+        assert_eq!(quiet.commands().last().map(|c| c.ends_with(" notifications -e visible false")), Some(true));
+        assert!(demo_status_bar(&json!({"hide_notifications": "yes"})).is_err());
         // iOS's defaults: 3 bars (Wi-Fi's full 3 is Android's 4), battery 100.
         let defaults = demo_status_bar(&json!({"wifi_mode": "active", "cellular_mode": "searching", "battery_state": "charged"}));
         assert_eq!(
@@ -216,10 +230,14 @@ mod tests {
         // Wi-Fi as the data network shows Wi-Fi, unless wifi_mode says otherwise.
         let wifi = demo_status_bar(&json!({"data_network": "wifi"})).expect("wifi");
         assert_eq!((wifi.wifi, wifi.datatype), (Some(Radio::Up(4)), None));
+        assert!(demo_status_bar(&json!({"wifi_mode": "notSupported"})).is_ok(), "simctl's spelling");
         let hidden = demo_status_bar(&json!({"data_network": "wifi", "wifi_mode": "not-supported"})).expect("hidden");
         assert_eq!(hidden.wifi, Some(Radio::Hidden));
-        // Bars past iOS's range are its maximum.
-        assert_eq!(demo_status_bar(&json!({"wifi_mode": "active", "wifi_bars": 9})).map(|b| b.wifi), Ok(Some(Radio::Up(4))));
+        // Bars and a level past iOS's range are refused, not clamped (#4191).
+        let e = demo_status_bar(&json!({"wifi_mode": "active", "wifi_bars": 9})).expect_err("bars");
+        assert!(e.contains("`wifi_bars` must be a whole number from 0 to 3"), "{e}");
+        let e = demo_status_bar(&json!({"battery_state": "charged", "battery_level": 150})).expect_err("level");
+        assert!(e.contains("`battery_level` must be a whole number from 0 to 100"), "{e}");
         // Bars without their mode are ignored, as on iOS.
         assert_eq!(demo_status_bar(&json!({"wifi_bars": 1, "cellular_bars": 1})), Ok(DemoStatusBar::default()));
     }
@@ -242,8 +260,13 @@ mod tests {
         let bar = json!({"time": "09:41", "battery_state": "charged", "battery_level": 100});
         assert_eq!(run(&mut s, "status_bar", bar), Ok(Value::Null));
         assert_eq!(run(&mut s, "clear_status_bar", json!({})), Ok(Value::Null));
-        assert_eq!(run(&mut s, "increase_contrast", json!({"on": true})), Ok(Value::Null));
-        assert_eq!(run(&mut s, "hardware_keyboard", json!({"on": false})), Ok(Value::Null));
+        // Each answer is what the method's published output schema accepts.
+        for (method, on) in [("increase_contrast", true), ("hardware_keyboard", false)] {
+            let answer = run(&mut s, method, json!({"on": on}));
+            assert_eq!(answer, Ok(json!({"on": on, "backend_used": "stock"})), "{method}");
+            let schema = crate::output_schema(method).expect("schema");
+            assert!(crate::outputs::conforms(&schema, &answer.expect("answer")), "{method}: {schema}");
+        }
         assert_eq!(run(&mut s, "memory_warning", json!({})), Ok(Value::Null));
         assert_eq!(run(&mut s, "memory_warning", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
         let demo = "am broadcast -a com.android.systemui.demo -e command";
@@ -262,6 +285,22 @@ mod tests {
                 "am send-trim-memory com.example.app RUNNING_CRITICAL".into(),
             ]
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4751: a read answers whether demo mode is on, sets nothing, and goes with no value.
+    #[test]
+    fn a_status_bar_read_says_whether_demo_mode_is_on() {
+        let (mut s, root, adb, _emulator) = session("barread", true);
+        for on in [true, false] {
+            adb.demo_mode(on);
+            let answer = run(&mut s, "status_bar", json!({"read": true})).expect("read");
+            assert_eq!(answer, json!({"overridden": on, "overrides": null}));
+            assert!(crate::outputs::conforms(&crate::output_schema("status_bar").expect("schema"), &answer));
+        }
+        assert!(shells(&adb).iter().all(|c| c.starts_with("dumpsys ")), "{:?}", shells(&adb));
+        let both = run(&mut s, "status_bar", json!({"read": true, "time": "09:41"})).expect_err("both");
+        assert!(both.contains("leave out `time`"), "{both}");
         std::fs::remove_dir_all(root).ok();
     }
 

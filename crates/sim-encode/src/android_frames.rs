@@ -150,12 +150,15 @@ impl SurfaceLink {
         match receive(inbox, seq, &self.link) {
             Some(held) if fits(&held.surface, header) => Some(held),
             Some(held) => {
-                eprintln!(
-                    "simee: a {:?} {:?} surface for a {}x{} frame; taking frames as pixels",
-                    held.surface.size(),
-                    String::from_utf8_lossy(&held.surface.pixel_format()),
-                    header.width,
-                    header.height
+                sim_core::serve_log::warn(
+                    "sim_encode",
+                    &format!(
+                        "simee: a {:?} {:?} surface for a {}x{} frame; taking frames as pixels",
+                        held.surface.size(),
+                        String::from_utf8_lossy(&held.surface.pixel_format()),
+                        header.width,
+                        header.height
+                    ),
                 );
                 drop(held);
                 self.stop();

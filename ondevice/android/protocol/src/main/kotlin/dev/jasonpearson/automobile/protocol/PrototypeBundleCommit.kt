@@ -18,6 +18,10 @@ interface PrototypeBundleCommitFileSystem {
 
   fun writeExclusiveNoFollow(path: Path, bytes: ByteArray)
 
+  /** The same write for content that may be large; an adapter that can stream it overrides this. */
+  fun writeExclusiveNoFollow(path: Path, content: PrototypeContent) =
+    writeExclusiveNoFollow(path, content.bytes())
+
   fun rename(from: Path, to: Path)
 
   fun remove(path: Path)
@@ -49,7 +53,12 @@ object PrototypeBundleCommit {
       fs.assertAbsent(destination)
       val files =
         PrototypeBundleExport.canonicalFiles(
-          PrototypeBundleExportInput(bundle.spec, bundle.assets::get, bundle.fonts::get),
+          PrototypeBundleExportInput(
+            bundle.spec,
+            bundle.assets::get,
+            bundle.fonts::get,
+            bundle.media::get,
+          ),
           bundle.requires,
         )
       val fresh = fs.makeStagingDirectory(parent, 448)
@@ -63,12 +72,12 @@ object PrototypeBundleCommit {
       }
       stage = fresh
       fs.assertRealDirectory(fresh)
-      for (directory in listOf("assets", "fonts")) {
+      for (directory in listOfNotNull("assets", "fonts", "media".takeIf { bundle.media.any() })) {
         val path = fresh.resolve(directory)
         fs.mkdir(path, 448)
         fs.assertRealDirectory(path)
       }
-      for ((path, bytes) in files) fs.writeExclusiveNoFollow(fresh.resolve(path), bytes)
+      for ((path, content) in files) fs.writeExclusiveNoFollow(fresh.resolve(path), content)
       fs.assertRealDirectory(parent)
       fs.assertRealDirectory(fresh)
       fs.assertAbsent(destination)

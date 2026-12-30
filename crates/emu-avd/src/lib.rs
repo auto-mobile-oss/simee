@@ -4,6 +4,7 @@
 //! `<name>.avd/config.ini`, the system image directory) so existing AVDs boot unchanged.
 
 pub mod adbkey;
+pub mod app_key;
 pub mod balloon_driver;
 mod bootconfig;
 pub mod bundle;
@@ -16,15 +17,25 @@ pub mod clone;
 pub mod debug_boot;
 pub mod display_link;
 pub mod golden;
+pub mod golden_clone;
 pub mod gpu;
 mod ini;
+pub mod init_wait;
+pub mod log_port;
 pub mod private;
+pub mod ramdisk_props;
+pub mod relocate;
 pub mod sdk_device;
+pub mod slow_guest;
 pub mod stock_scan;
+pub mod suspend;
 pub mod system_ca;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod unmodified;
 pub mod vendor_fix;
+pub mod volume;
+pub mod watch_adb;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,6 +45,7 @@ pub use bootconfig::BootConfig;
 pub use ini::parse_ini;
 use sim_core::exe::{self, Os};
 use sim_core::form_factor::{ANDROID_GLASSES_SCREEN, Density, FormFactor, Profile, Shape, android_profile};
+use sim_core::sdk_setting::{self, SdkSetting};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -89,14 +101,33 @@ pub fn default_sdk(var: &dyn Fn(&str) -> Option<PathBuf>, home: &Path, os: Os) -
 /// Which setting chose the SDK root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SdkSource {
+    /// simee's own `SIMEE_ANDROID_SDK_DIR` (#5612), over the platform's variables.
+    Simee,
     AndroidHome,
     AndroidSdkRoot,
     /// An [`Env`] built with an explicit root, not read from the variables.
     Given,
+    /// The folder saved in simee's own config ([`sim_core::sdk_setting`]), used when neither
+    /// variable is set.
+    Setting,
     /// The platform's standard location ([`default_sdk`]), installed.
     Default,
     /// Nothing set and no SDK at the standard location.
     None,
+}
+
+impl SdkSource {
+    /// What chose the root, as `doctor` and `tooling_sdk` name it.
+    pub fn label(self) -> &'static str {
+        match self {
+            SdkSource::Simee => sim_core::dirs::SDK_ENV,
+            SdkSource::AndroidHome => "ANDROID_HOME",
+            SdkSource::AndroidSdkRoot => "ANDROID_SDK_ROOT",
+            SdkSource::Given => "an explicit root",
+            SdkSource::Setting => "simee's SDK location setting",
+            SdkSource::Default | SdkSource::None => "the standard location",
+        }
+    }
 }
 
 /// The SDK root and why: the variable (or default) that chose it, and warnings about the
@@ -114,13 +145,31 @@ pub struct SdkChoice {
 impl SdkChoice {
     /// The choice for the process's environment.
     pub fn from_env() -> SdkChoice {
-        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let home = home_dir(&var, Os::HOST).or_else(std::env::home_dir).unwrap_or_else(|| PathBuf::from("."));
-        SdkChoice::resolve(&var, &home, Os::HOST, &|p: &Path| p.is_dir())
+        SdkChoice::from_env_with(&sdk_setting::read_current())
     }
 
-    /// The choice over the variables `var` reads, with `is_dir` saying what exists.
-    pub fn resolve(var: &dyn Fn(&str) -> Option<PathBuf>, home: &Path, os: Os, is_dir: &dyn Fn(&Path) -> bool) -> SdkChoice {
+    /// [`SdkChoice::from_env`] with the saved SDK location `setting` given, not read from the
+    /// process's state directory.
+    pub fn from_env_with(setting: &SdkSetting) -> SdkChoice {
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let home = home_dir(&var, Os::HOST).or_else(std::env::home_dir).unwrap_or_else(|| PathBuf::from("."));
+        SdkChoice::resolve(&var, &home, Os::HOST, &|p: &Path| p.is_dir(), setting)
+    }
+
+    /// The choice over the variables `var` reads, with `is_dir` saying what exists. `setting` is
+    /// the saved SDK location, weighed after both variables and before the standard location; it
+    /// is an argument so tests never read the user's file.
+    pub fn resolve(
+        var: &dyn Fn(&str) -> Option<PathBuf>,
+        home: &Path,
+        os: Os,
+        is_dir: &dyn Fn(&Path) -> bool,
+        setting: &SdkSetting,
+    ) -> SdkChoice {
+        if let Some(p) = named(var, sim_core::dirs::SDK_ENV) {
+            let missing = (!is_dir(&p)).then(|| format!("{} is {}, which isn't a directory", sim_core::dirs::SDK_ENV, p.display()));
+            return SdkChoice { root: Some(p), source: SdkSource::Simee, warnings: missing.into_iter().collect() };
+        }
         let set: Vec<(&'static str, SdkSource, PathBuf)> =
             [("ANDROID_HOME", SdkSource::AndroidHome), ("ANDROID_SDK_ROOT", SdkSource::AndroidSdkRoot)]
                 .into_iter()
@@ -145,6 +194,14 @@ impl SdkChoice {
             }
             return SdkChoice { root: Some(p.clone()), source: *src, warnings };
         }
+        match setting {
+            SdkSetting::Unset => {}
+            SdkSetting::Unreadable(why) => warnings.push(format!("the SDK location setting couldn't be read: {why}")),
+            SdkSetting::Folder(p) if is_dir(p) => return SdkChoice { root: Some(p.clone()), source: SdkSource::Setting, warnings },
+            SdkSetting::Folder(p) => {
+                warnings.push(format!("the SDK location setting is {}, which isn't a directory; using the standard location", p.display()))
+            }
+        }
         let p = default_sdk(var, home, os);
         if is_dir(&p) {
             SdkChoice { root: Some(p), source: SdkSource::Default, warnings }
@@ -157,13 +214,32 @@ impl SdkChoice {
     /// nothing did.
     pub fn describe(&self) -> String {
         match (&self.root, self.source) {
+            (Some(r), SdkSource::Simee) => format!("SDK root {} (from {})", r.display(), sim_core::dirs::SDK_ENV),
             (Some(r), SdkSource::AndroidHome) => format!("SDK root {} (from ANDROID_HOME)", r.display()),
             (Some(r), SdkSource::AndroidSdkRoot) => format!("SDK root {} (from ANDROID_SDK_ROOT)", r.display()),
             (Some(r), SdkSource::Given) => format!("SDK root {} (given)", r.display()),
+            (Some(r), SdkSource::Setting) => format!("SDK root {} (from simee's SDK location setting)", r.display()),
             (Some(r), _) => format!("SDK root {} (the default location)", r.display()),
-            (None, _) => "no SDK root (ANDROID_HOME and ANDROID_SDK_ROOT are unset and the default location isn't installed)".to_owned(),
+            (None, _) => "no SDK root (ANDROID_HOME and ANDROID_SDK_ROOT are unset, no SDK location is saved and the default location isn't installed)".to_owned(),
         }
     }
+}
+
+/// The variables that place the AVDs, the one that wins first.
+const AVD_HOMES: [&str; 4] = [sim_core::dirs::AVD_ENV, "ANDROID_AVD_HOME", "ANDROID_EMULATOR_HOME", "ANDROID_USER_HOME"];
+
+/// The AVD home variable `key` of [`AVD_HOMES`] names, if it is set.
+fn avd_home_by(var: &dyn Fn(&str) -> Option<PathBuf>, key: &str) -> Option<PathBuf> {
+    match key {
+        sim_core::dirs::AVD_ENV => named(var, key),
+        "ANDROID_AVD_HOME" => var(key),
+        _ => var(key).map(|p| p.join("avd")),
+    }
+}
+
+/// One of simee's own directory variables, made absolute against the working directory.
+fn named(var: &dyn Fn(&str) -> Option<PathBuf>, key: &str) -> Option<PathBuf> {
+    var(key).map(|p| std::path::absolute(&p).unwrap_or(p))
 }
 
 /// The message for an AVD whose system image `config.ini` names but the SDK doesn't have:
@@ -193,25 +269,42 @@ fn missing_image_message(name: &str, wanted: &[&str], choice: &SdkChoice, elsewh
 }
 
 impl Env {
-    /// `ANDROID_HOME` / `ANDROID_SDK_ROOT` (then the platform default) for the SDK ([`SdkChoice`]);
-    /// `ANDROID_AVD_HOME`, then `ANDROID_EMULATOR_HOME/avd`, then `ANDROID_USER_HOME/avd`,
+    /// `SIMEE_ANDROID_SDK_DIR`, `ANDROID_HOME` / `ANDROID_SDK_ROOT` (then the platform default) for the SDK ([`SdkChoice`]);
+    /// `SIMEE_AVD_DIR`, then `ANDROID_AVD_HOME`, then `ANDROID_EMULATOR_HOME/avd`, then `ANDROID_USER_HOME/avd`,
     /// then `~/.android/avd` for AVDs. The home is [`home_dir`]'s, else the account's home as
     /// the OS reports it; only a host that has neither falls back to the current directory.
     pub fn from_env() -> Env {
         let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        Env::resolve(&var, Os::HOST, std::env::home_dir(), &|p: &Path| p.is_dir())
+        Env::resolve(&var, Os::HOST, std::env::home_dir(), &|p: &Path| p.is_dir(), &sdk_setting::read_current())
     }
 
     /// [`Env::from_env`] over the variables `var` reads, for `os`'s rules: `fallback_home` is the
     /// home when the variables name none, `is_dir` says whether the default SDK is installed.
-    pub fn resolve(var: &dyn Fn(&str) -> Option<PathBuf>, os: Os, fallback_home: Option<PathBuf>, is_dir: &dyn Fn(&Path) -> bool) -> Env {
+    pub fn resolve(
+        var: &dyn Fn(&str) -> Option<PathBuf>,
+        os: Os,
+        fallback_home: Option<PathBuf>,
+        is_dir: &dyn Fn(&Path) -> bool,
+        setting: &SdkSetting,
+    ) -> Env {
         let home = home_dir(var, os).or(fallback_home).unwrap_or_else(|| PathBuf::from("."));
-        let sdk_root = SdkChoice::resolve(var, &home, os, is_dir).root;
-        let avd_home = var("ANDROID_AVD_HOME")
-            .or_else(|| var("ANDROID_EMULATOR_HOME").map(|p| p.join("avd")))
-            .or_else(|| var("ANDROID_USER_HOME").map(|p| p.join("avd")))
-            .unwrap_or_else(|| home.join(".android").join("avd"));
+        let sdk_root = SdkChoice::resolve(var, &home, os, is_dir, setting).root;
+        let avd_home = AVD_HOMES.iter().find_map(|k| avd_home_by(var, k)).unwrap_or_else(|| home.join(".android").join("avd"));
         Env { sdk_root, avd_home }
+    }
+
+    /// The variable that chose this process's AVD home; `None` when it is the default.
+    pub fn avd_home_set_by() -> Option<&'static str> {
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        AVD_HOMES.into_iter().find(|k| var(k).is_some())
+    }
+
+    /// Where the AVDs would be had nobody named a directory for them (`SIMEE_AVD_DIR` and
+    /// `ANDROID_AVD_HOME` unset): where the ones made before are.
+    pub fn usual_avd_home() -> PathBuf {
+        let named = [sim_core::dirs::AVD_ENV, "ANDROID_AVD_HOME"];
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty() && !named.contains(&k)).map(PathBuf::from);
+        Env::resolve(&var, Os::HOST, std::env::home_dir(), &|_| false, &SdkSetting::Unset).avd_home
     }
 
     /// Where the SDK is, or where it would be installed: the resolved root, else the platform
@@ -304,7 +397,13 @@ impl Env {
     }
 
     pub fn load(&self, name: &str) -> Result<Avd> {
-        self.load_in(name, self.content_dir(name)?)
+        let dir = self.content_dir(name)?;
+        if !dir.is_dir()
+            && let Some(m) = sim_core::mounts::missing(&dir)
+        {
+            return Err(Error::Config(m.error(&format!("AVD `{name}`"))));
+        }
+        self.load_in(name, dir)
     }
 
     /// [`Env::load`] for an AVD whose directory the caller resolved ([`Env::content_dir`]).
@@ -368,9 +467,9 @@ fn valid_avd_name(name: &str) -> bool {
 }
 
 /// Console port claims: simee holds `<dir>/<port>.lock` locked for its process's life, taken
-/// before it probes or binds the port (`$HOME/Library/Caches/simee/ports`).
+/// before it probes or binds the port (`$SIMEE_RUN_DIR/ports`, else `$HOME/Library/Caches/simee/ports`).
 pub fn port_lock_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/simee/ports"))
+    sim_core::dirs::locks_dir().map(|d| d.join("ports"))
 }
 
 /// Whether some process holds console port `port`'s claim in `dir`. The probe takes the lock
@@ -457,23 +556,7 @@ pub const PORT_TAKEN: &str = "is taken by another simee instance";
 /// Tests shorten it: a phantom holder in them lets go after 100 ms.
 const SETTLE: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(300) } else { std::time::Duration::from_secs(2) };
 
-/// A held lock file that lets go with `unlock()` before it closes. A `flock` belongs to the open
-/// file description, so a child another thread forked and hasn't yet `exec`ed holds a copy of it:
-/// closing our descriptor alone leaves the lock held until that `exec`.
-pub struct Unlocking(pub std::fs::File);
-
-impl std::ops::Deref for Unlocking {
-    type Target = std::fs::File;
-    fn deref(&self) -> &std::fs::File {
-        &self.0
-    }
-}
-
-impl Drop for Unlocking {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
+pub use sim_core::hostfs::Unlocking;
 
 /// Takes `lock`, waiting out a phantom holder for a moment. A child another thread of this process
 /// forked and hasn't yet `exec`ed holds a copy of every open descriptor, and the lock lives with
@@ -514,8 +597,9 @@ fn held_settled(lock: &std::fs::File, wait: std::time::Duration) -> bool {
 }
 
 /// Lock files the stock emulator keeps in an AVD directory while it runs it: `multiinstance.lock`
-/// (a file lock) and `hardware-qemu.ini.lock` (holds its PID). Also simee's own.
-fn held_lock(dir: &Path, wait: std::time::Duration) -> Option<PathBuf> {
+/// (a file lock) and `hardware-qemu.ini.lock` (holds its PID). Also simee's own. `args` gives a
+/// process's command line.
+fn held_lock(dir: &Path, wait: std::time::Duration, args: &dyn Fn(i32) -> Option<String>) -> Option<PathBuf> {
     let candidates = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -532,17 +616,24 @@ fn held_lock(dir: &Path, wait: std::time::Duration) -> Option<PathBuf> {
         // Held by us now if the lock was free: Windows' locks are mandatory, so reading the file
         // below by another handle fails until it is let go (unix's are advisory).
         let _ = f.unlock();
-        // A PID lock (stock's filelock: the PID, then NUL) whose process is alive. A stale one
-        // from a crash names a dead PID (or, rarely, a reused one: refusing then is safe).
+        // A PID lock (stock's filelock: the PID, then NUL) whose process is alive. A stale one from
+        // a crash names a dead PID or, after a reboot or with the disk moved to another host
+        // (#5617), any program's: only one known not to be an emulator is passed over.
         let pid = std::fs::read(&path).ok().and_then(|b| {
             let digits: String = b.iter().take_while(|c| c.is_ascii_digit()).map(|&c| c as char).collect();
             digits.parse::<i32>().ok()
         });
-        if pid.is_some_and(pid_alive) {
+        if pid.is_some_and(|pid| pid_alive(pid) && args(pid).is_none_or(|a| may_be_emulator(&a))) {
             return Some(path);
         }
     }
     None
+}
+
+/// Whether the command line `args` can be an emulator's, simee's or stock's, whichever AVD it runs.
+fn may_be_emulator(args: &str) -> bool {
+    let args = args.to_ascii_lowercase();
+    ["qemu", "emulator", "emu "].iter().any(|w| args.contains(w)) || args.ends_with("emu")
 }
 
 /// Why an AVD counts as running, from [`running_blocker`].
@@ -616,7 +707,7 @@ fn blocker(
     if let Some(r) = advertised {
         return Some(Busy::Advertised(r));
     }
-    held_lock(dir, settle).map(Busy::Locked)
+    held_lock(dir, settle, args).map(Busy::Locked)
 }
 
 /// Whether the advertisement `r` still names its emulator: simee's `emu` removes its own on exit,
@@ -642,6 +733,8 @@ pub struct Avd {
     /// The SDK the image came from (holds the gfxstream renderer in `emulator/lib64` or
     /// `simee/renderer/<revision>/lib64`).
     pub sdk_root: Option<PathBuf>,
+    /// Image features a launch turned on or off ([`Avd::with_features`]).
+    pub features: Arc<BTreeMap<String, bool>>,
 }
 
 /// Whether `sysdir` holds a system image `Avd::new` accepts.
@@ -661,7 +754,7 @@ impl Avd {
             .ok_or_else(|| {
                 Error::MissingImage(format!("{name}: no system image found (image.sysdir.N in config.ini, SDK root {sdk_root:?})"))
             })?;
-        Ok(Avd { name: name.to_string(), dir, config, sysdir, sdk_root: sdk_root.map(Path::to_path_buf) })
+        Ok(Avd { name: name.to_string(), dir, config, sysdir, sdk_root: sdk_root.map(Path::to_path_buf), features: Arc::default() })
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -673,7 +766,7 @@ impl Avd {
     }
 
     /// Whether the guest is x86_64: `abi.type` or `hw.cpu.arch` in `config.ini`, else the system
-    /// image's directory (`.../x86_64`). x86_64 guests run only in software mode (#55), on stock's
+    /// image's directory (`.../x86_64`). x86_64 guests run only on x86_64 Linux (#55), on stock's
     /// x86 board; everything else is arm64.
     pub fn is_x86_64(&self) -> bool {
         match self.get("abi.type").or_else(|| self.get("hw.cpu.arch")) {
@@ -692,9 +785,13 @@ impl Avd {
     /// configured with 512 MB and the OOM killer takes `system_server` and adbd without it.
     /// Guest RAM is committed lazily, so the padding costs host memory only if it's used.
     pub fn ram_bytes(&self) -> u64 {
-        let mb = self.get("hw.ramSize").and_then(parse_size_mb).unwrap_or(2048);
-        let mb = if mb < 1024 { mb + 512 } else { mb };
-        mb * 1024 * 1024
+        let bytes = self.configured_ram_bytes();
+        if bytes < 1 << 30 { bytes + (512 << 20) } else { bytes }
+    }
+
+    /// `hw.ramSize` as it is, with nothing added: what `-lowram` boots with.
+    pub fn configured_ram_bytes(&self) -> u64 {
+        self.get("hw.ramSize").and_then(parse_size_mb).unwrap_or(2048) * 1024 * 1024
     }
 
     /// `disk.dataPartition.size`, a disk size: `6G`, `2048M`, or plain bytes (`6442450944`, as
@@ -715,10 +812,10 @@ impl Avd {
     }
 
     /// The display's refresh rate in Hz (`hw.lcd.vsync`, as stock reads it), 60 when unset or
-    /// outside 1..=240. The guest's composer paces vsync by it. Under software mode's TCG, every
+    /// outside 1..=240. The guest's composer paces vsync by it. On an emulated CPU, every
     /// vsync callback is translated work: 30 Hz settled 0.12 cores lower than 60 (docs/benchmarks.md).
     pub fn vsync_hz(&self) -> u32 {
-        self.get("hw.lcd.vsync").and_then(|v| v.parse().ok()).filter(|hz| (1..=240).contains(hz)).unwrap_or(60)
+        self.get("hw.lcd.vsync").and_then(|v| v.parse().ok()).filter(|hz| VSYNC_HZ.contains(hz)).unwrap_or(60)
     }
 
     /// Whether the AVD is a phone (a screen simee may shrink; [`check_profile`]).
@@ -795,6 +892,12 @@ impl Avd {
         flag.then(|| Some((num("hw.touchpad0.width")?, num("hw.touchpad0.height")?))).flatten()
     }
 
+    /// Whether the AVD asks for a stylus device (`hw.stylus=yes`): the pen's own virtio-input
+    /// device, with the eraser and barrel button keys the touch screen leaves off (#4182).
+    pub fn stylus(&self) -> bool {
+        self.get("hw.stylus").is_some_and(|v| matches!(v.trim(), "yes" | "true"))
+    }
+
     /// Whether the screen takes touch: everything but `hw.screen=no-touch` (the SDK's TVs).
     pub fn touch_screen(&self) -> bool {
         self.get("hw.screen").map(str::trim) != Some("no-touch")
@@ -823,9 +926,14 @@ impl Avd {
     }
 
     /// Whether the `uwb` port is a plain named port rather than a console, decided as stock
-    /// does: from `vendor-build.prop` ([`uwb_serial_port`]).
+    /// does: from `vendor-build.prop` ([`uwb_serial_port`]). An image that ships none (the API
+    /// 37.2 watch, #5676) is asked itself: its init script says which device the UWB service opens.
     pub fn uwb_serial_port(&self) -> bool {
-        uwb_serial_port(&self.vendor_build_props())
+        if self.sysdir.join("vendor-build.prop").is_file() {
+            return uwb_serial_port(&self.vendor_build_props());
+        }
+        self.image_feature("Uwb") == Some(true)
+            && vendor_fix::vendor_text(&self.system_image(), RANCHU_RC).is_some_and(|rc| uwb_service_opens_uwb0(&rc))
     }
 
     /// Whether the image is Android Automotive, decided as stock does: from `build.prop`. An
@@ -835,9 +943,25 @@ impl Avd {
         if props.is_empty() { self.image_tags().contains("automotive") } else { is_car_build(&props) }
     }
 
+    /// This AVD with image features turned on or off for one launch (`-feature`): what
+    /// [`Avd::image_feature`] says of each; the last of a name wins.
+    pub fn with_features(mut self, features: impl IntoIterator<Item = (String, bool)>) -> Avd {
+        Arc::make_mut(&mut self.features).extend(features);
+        self
+    }
+
+    /// Whether this launch turned the feature `name` on or off itself; None leaves it to the image.
+    pub fn feature_override(&self, name: &str) -> Option<bool> {
+        self.features.get(name).copied()
+    }
+
     /// Whether the image's `advancedFeatures.ini` turns `name` on (`VirtioSndCard = on`); a
     /// feature it doesn't list is off, as stock reads it. None when the image has no such file.
+    /// A launch's own answer ([`Avd::with_features`]) wins over the image's.
     pub fn image_feature(&self, name: &str) -> Option<bool> {
+        if let Some(on) = self.feature_override(name) {
+            return Some(on);
+        }
         let text = std::fs::read_to_string(self.sysdir.join("advancedFeatures.ini")).ok()?;
         Some(text.lines().any(|l| l.split_once('=').is_some_and(|(k, v)| k.trim() == name && v.trim().eq_ignore_ascii_case("on"))))
     }
@@ -855,10 +979,11 @@ impl Avd {
         tags.to_ascii_lowercase()
     }
 
-    /// API level from the system image's `source.properties`, if present.
+    /// API level from the system image's `source.properties`, if present: the major one, 36 for a
+    /// minor release's `36.1` ([`major_api`]), as the image's own `ro.build.version.sdk` says it.
     pub fn api_level(&self) -> Option<u32> {
         let props = std::fs::read_to_string(self.sysdir.join("source.properties")).ok()?;
-        parse_ini(&props).get("AndroidVersion.ApiLevel")?.parse().ok()
+        major_api(parse_ini(&props).get("AndroidVersion.ApiLevel")?)
     }
 
     /// Extra kernel command line the image ships (`kernel_cmdline.txt`).
@@ -882,6 +1007,12 @@ impl Avd {
     }
 }
 
+/// The major API level of what Google names a release by: 36 for `36`, `36.1` and `36-ext17`; None
+/// for a preview's codename (`CANARY`).
+pub fn major_api(name: &str) -> Option<u32> {
+    name.split(['.', '-']).next()?.parse().ok()
+}
+
 /// The `config.ini` key recording that the user chose the screen size ([`Avd::lcd_chosen`]).
 pub const LCD_CHOSEN_KEY: &str = "simee.lcd.chosen";
 
@@ -890,6 +1021,9 @@ pub const PROFILES: [&str; 1] = ["software-lite"];
 
 /// The software-lite profile's screen: 540x960 at 240 dpi, 56% of the default 720x1280's pixels.
 pub const SOFTWARE_LITE_LCD: (u32, u32, u32) = (540, 960, 240);
+
+/// The refresh rates (`hw.lcd.vsync`, `-vsync-rate`) a display takes, in Hz.
+pub const VSYNC_HZ: std::ops::RangeInclusive<u32> = 1..=240;
 
 /// The software-lite profile's refresh rate, `hw.lcd.vsync`.
 pub const SOFTWARE_LITE_VSYNC_HZ: u32 = 30;
@@ -1132,8 +1266,6 @@ impl Env {
         let arch = if abi == "arm64-v8a" { "arm64" } else { abi };
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
-        let pointer_body = format!("avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget={target}\n", dir.display(), spec.name);
-        std::fs::write(&pointer, pointer_body).map_err(|e| io(&pointer, e))?;
         let (w, h, dpi) = spec.lcd;
         let yes_no = |b: bool| if b { "yes" } else { "no" };
         let config = format!(
@@ -1154,11 +1286,15 @@ impl Env {
         let base: String =
             config.lines().filter(|l| !spec.extra.iter().any(|(k, _)| l.split('=').next() == Some(k))).map(|l| format!("{l}\n")).collect();
         let cfg = dir.join("config.ini");
-        std::fs::write(&cfg, base + &lines(&spec.extra)).map_err(|e| io(&cfg, e))?;
+        write_synced(&cfg, &(base + &lines(&spec.extra)))?;
         if !spec.boot_props.is_empty() {
-            let boot = dir.join("boot.prop");
-            std::fs::write(&boot, lines(&spec.boot_props)).map_err(|e| io(&boot, e))?;
+            write_synced(&dir.join("boot.prop"), &lines(&spec.boot_props))?;
         }
+        relocate::sync_dir(&dir);
+        // The pointer last: a device that is listed after a power cut has its config (#3273).
+        let pointer_body = format!("avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget={target}\n", dir.display(), spec.name);
+        write_synced(&pointer, &pointer_body)?;
+        relocate::sync_dir(&self.avd_home);
         Ok(dir)
     }
 
@@ -1180,8 +1316,7 @@ impl Env {
     pub fn clone_avd(&self, golden: &str, name: &str) -> Result<PathBuf> {
         let src = self.load(golden)?;
         let src_disks = state_dir(&src.dir);
-        let userdata = src_disks.join("userdata.img");
-        if !userdata.is_file() {
+        if !golden_clone::has_user_data(&src_disks) {
             return Err(Error::Config(format!("{golden} has no simee user data yet (boot it once with emu, then stop it)")));
         }
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
@@ -1191,6 +1326,7 @@ impl Env {
         if !try_lock_settled(&lock) {
             return Err(Error::Config(format!("{golden} is running; stop it before cloning it")));
         }
+        self.finish_clone(&src)?;
         let sysdir = src.get("image.sysdir.1").unwrap_or_default().to_owned();
         self.create_avd(&NewAvd::new(name, &sysdir))?;
         let dir = self.avd_home.join(format!("{name}.avd"));
@@ -1206,26 +1342,22 @@ impl Env {
                     _ => format!("{l}\n"),
                 })
                 .collect();
-            let cfg = dir.join("config.ini");
-            std::fs::write(&cfg, config).map_err(|e| io(&cfg, e))?;
+            write_synced(&dir.join("config.ini"), &config)?;
             let boot = src.dir.join("boot.prop");
             if boot.is_file() {
                 clone::clone_file(&boot, &dir.join("boot.prop"))?;
             }
             let disks = state_dir(&dir);
             private::private_dir(&disks).map_err(|e| io(&disks, e))?;
-            for f in CLONED_DISKS {
+            // Each lands whole or not at all (#431), the user data last: with it in place the others are (#3273).
+            for f in CLONED_DISKS.into_iter().rev() {
                 let from = src_disks.join(f);
                 if from.is_file() {
-                    let to = disks.join(f);
-                    // The key is what a guest boots with: it lands whole or not at all (#431).
-                    if f == "encryptionkey.img" {
-                        clone::clone_file_atomic(&from, &to)?;
-                    } else {
-                        clone::clone_file(&from, &to)?;
-                    }
+                    clone::clone_file_atomic(&from, &disks.join(f))?;
                 }
             }
+            relocate::sync_dir(&disks);
+            relocate::sync_dir(&dir);
             Ok(())
         })();
         drop(lock);
@@ -1283,7 +1415,7 @@ impl Env {
         static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = path.with_extension(format!("ini.{}.{n}.tmp", std::process::id()));
-        let written = std::fs::write(&tmp, out).map_err(|e| Error::Io(tmp.clone(), e)).and_then(|()| {
+        let written = write_synced(&tmp, &out).and_then(|()| {
             // The new file keeps the config's mode.
             if let Ok(meta) = std::fs::metadata(&path) {
                 let _ = std::fs::set_permissions(&tmp, meta.permissions());
@@ -1353,12 +1485,41 @@ pub fn sdk_socket(avd_dir: &Path) -> PathBuf {
 /// consistent.
 pub const CLONED_DISKS: [&str; 3] = ["userdata.img", "cache.img", "encryptionkey.img"];
 
+/// Writes `text` to `path` and waits until the drive has it, so a power cut right after a device is made
+/// doesn't leave it with an empty config (#3273).
+fn write_synced(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    std::fs::File::create(path)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .map_err(|e| Error::Io(path.to_path_buf(), e))
+}
+
 /// Where running emulators advertise themselves (`pid_<pid>.ini`), as the SDK tools look for them:
 /// `~/Library/Caches/TemporaryItems/avd/running`. Stock emulator 37.2.13 writes there too, when its
 /// gRPC service runs (#927), and keeps writing there with `ANDROID_EMULATOR_DISCOVERY_DIR` set (its
 /// console's `avd discoverypath` agrees), so that variable moves nothing here either.
 pub fn running_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/TemporaryItems/avd/running"))
+}
+
+/// Where the stock emulator advertises itself on Linux, which is where other tools look there
+/// (measured on 37.3.10, #5050): `avd/running` in `$XDG_RUNTIME_DIR`, or in `/run/user/<uid>` when
+/// that is unset or empty. A host with neither (a container) gets `/tmp/android-<user>`, where
+/// AutoMobile looks then. emu writes there as well as to [`running_dir`]: that one doesn't depend
+/// on a login session's variables, so simee finds an emu that a service or another session started.
+#[cfg(target_os = "linux")]
+pub fn linux_discovery_dir(var: &dyn Fn(&str) -> Option<PathBuf>, run_user: &Path) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|v| !v.as_os_str().is_empty());
+    let root = set("XDG_RUNTIME_DIR")
+        .or_else(|| run_user.is_dir().then(|| run_user.to_path_buf()))
+        .or_else(|| Some(Path::new("/tmp").join(format!("android-{}", set("USER")?.display()))))?;
+    Some(root.join("avd").join("running"))
+}
+
+/// This user's `/run/user/<uid>`, which a login session makes.
+#[cfg(target_os = "linux")]
+pub fn run_user_dir() -> PathBuf {
+    Path::new("/run/user").join(rustix::process::getuid().as_raw().to_string())
 }
 
 /// A running emulator, from its advertisement.
@@ -1375,7 +1536,32 @@ pub struct Running {
     pub simee: bool,
 }
 
+/// Where emu process `pid` says that it is writing its disks out: beside its advertisement, whose
+/// readers look at `pid_*.ini` only.
+fn writing_mark(dir: &Path, pid: i32) -> PathBuf {
+    dir.join(format!("pid_{pid}.writing"))
+}
+
+/// Says that this emu, whose machine has stopped, is taking it down and writing its disks out, or that it is done (#5616). Best
+/// effort: without the mark a client waits its usual time.
+pub fn mark_writing_out(writing: bool) {
+    if let (Some(dir), Ok(pid)) = (running_dir(), i32::try_from(std::process::id())) {
+        set_writing_out(&dir, pid, writing);
+    }
+}
+
+fn set_writing_out(dir: &Path, pid: i32, writing: bool) {
+    let mark = writing_mark(dir, pid);
+    let _ = if writing { std::fs::write(mark, "") } else { std::fs::remove_file(mark) };
+}
+
 impl Running {
+    /// Whether it has stopped and has its disks to write out, or is writing them, which a slow drive may take
+    /// minutes for.
+    pub fn writing_out(&self) -> bool {
+        self.simee && self.alive() && running_dir().is_some_and(|dir| writing_mark(&dir, self.pid).exists())
+    }
+
     /// Which emulator runs it: `simee` or `stock`.
     pub fn emulator(&self) -> &'static str {
         if self.simee { "simee" } else { "stock" }
@@ -1401,10 +1587,55 @@ impl Running {
         })
     }
 
+    /// [`parse`](Self::parse), and whether the process that wrote it still runs: its PID exists and,
+    /// when the advertisement says which process that was, is still that one.
+    pub fn parse_live(file_name: &str, text: &str) -> Option<(Running, bool)> {
+        Self::parse_live_with(file_name, text, &process_identity)
+    }
+
+    fn parse_live_with(file_name: &str, text: &str, identity: &dyn Fn(i32) -> Option<String>) -> Option<(Running, bool)> {
+        let r = Self::parse(file_name, text)?;
+        // An older emu's says nothing, and neither does a host that can't tell.
+        let same = match (parse_ini(text).get(PROCESS_KEY), identity(r.pid)) {
+            (Some(wrote), Some(now)) => *wrote == now,
+            _ => true,
+        };
+        let live = same && r.alive();
+        Some((r, live))
+    }
+
     /// Whether its process still exists.
     pub fn alive(&self) -> bool {
         pid_alive(self.pid)
     }
+}
+
+/// The key of simee's advertisement that says which process its PID meant ([`process_identity`]).
+pub const PROCESS_KEY: &str = "process.start";
+
+/// What tells process `pid` from a later one with the same PID, also after a reboot, in another
+/// container or on another host: the kernel's boot ID and the process's start in clock ticks since
+/// that boot. `None` where the host doesn't say (only Linux does), or the process has gone.
+pub fn process_identity(pid: i32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let boot = BOOT.get_or_init(|| Some(std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?.trim().to_owned()));
+        let start = start_ticks(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+        Some(format!("{}:{start}", boot.as_deref()?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Field 22 of `/proc/<pid>/stat`, the start time. The name before it is in parentheses and may
+/// hold spaces and parentheses, so fields are counted from the last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn start_ticks(stat: &str) -> Option<u64> {
+    stat.get(stat.rfind(')')? + 1..)?.split_ascii_whitespace().nth(22 - 3)?.parse().ok()
 }
 
 /// Whether process `pid` exists (`kill(pid, 0)`; a process of another user counts).
@@ -1604,8 +1835,8 @@ pub fn running_instances_in(dir: &Path) -> Vec<Running> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| Running::parse(e.file_name().to_str()?, &std::fs::read_to_string(e.path()).ok()?))
-        .filter(Running::alive)
+        .filter_map(|e| Running::parse_live(e.file_name().to_str()?, &std::fs::read_to_string(e.path()).ok()?))
+        .filter_map(|(r, live)| live.then_some(r))
         .collect()
 }
 
@@ -1668,6 +1899,18 @@ pub fn uwb_serial_port(vendor_props: &BTreeMap<String, String>) -> bool {
     vendor_props.get("ro.vendor.uwb.dev").is_some_and(|d| d == "/dev/uwb0")
 }
 
+/// The emulator's own init script, in the vendor partition.
+const RANCHU_RC: &str = "/etc/init/hw/init.ranchu.rc";
+
+/// Whether an init script starts the UWB service on `/dev/uwb0`:
+/// `service vendor.uwb_hal /vendor/bin/hw/android.hardware.uwb-service /dev/uwb0`.
+fn uwb_service_opens_uwb0(rc: &str) -> bool {
+    rc.lines().any(|l| {
+        let mut words = l.split_whitespace();
+        words.next() == Some("service") && words.next() == Some("vendor.uwb_hal") && words.any(|w| w == "/dev/uwb0")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1676,6 +1919,18 @@ mod tests {
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
         let pairs: Vec<(String, PathBuf)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), PathBuf::from(v))).collect();
         move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn an_emu_that_writes_its_disks_out_says_so_beside_its_advertisement() {
+        let dir = std::env::temp_dir().join(format!("emu-avd-writing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        set_writing_out(&dir, 7, true);
+        assert!(writing_mark(&dir, 7).exists());
+        assert!(Running::parse("pid_7.writing", "").is_none(), "not an advertisement");
+        set_writing_out(&dir, 7, false);
+        assert!(!writing_mark(&dir, 7).exists());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
@@ -1735,13 +1990,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
             drop(phantom);
         });
-        assert_eq!(held_lock(&dir, SETTLE), None, "free once the phantom is gone");
+        // Longer than `SETTLE`: a loaded machine may start or wake the releaser late.
+        assert_eq!(held_lock(&dir, std::time::Duration::from_secs(10), &|_| None), None, "free once the phantom is gone");
         releaser.join().expect("join");
         // A lock that is held stays a refusal after the wait.
         let holder = std::fs::File::create(&path).expect("open");
         holder.lock().expect("hold");
-        assert_eq!(held_lock(&dir, std::time::Duration::ZERO), Some(path.clone()), "a listing doesn't wait");
-        assert_eq!(held_lock(&dir, SETTLE), Some(path));
+        assert_eq!(held_lock(&dir, std::time::Duration::ZERO, &|_| None), Some(path.clone()), "a listing doesn't wait");
+        assert_eq!(held_lock(&dir, SETTLE, &|_| None), Some(path));
         drop(holder);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1843,10 +2099,24 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_tools_look_in_the_runtime_dir_then_in_tmp() {
+        let run_user = std::env::temp_dir();
+        let dir = |pairs: &[(&str, &str)], run_user: &Path| linux_discovery_dir(&vars(pairs), run_user);
+        let in_session = [("XDG_RUNTIME_DIR", "/run/user/1000"), ("USER", "u")];
+        assert_eq!(dir(&in_session, &run_user), Some(PathBuf::from("/run/user/1000/avd/running")));
+        assert_eq!(dir(&[("USER", "u")], &run_user), Some(run_user.join("avd/running")), "unset");
+        assert_eq!(dir(&[("XDG_RUNTIME_DIR", ""), ("USER", "u")], &run_user), Some(run_user.join("avd/running")), "empty is unset");
+        let none = Path::new("/nonexistent");
+        assert_eq!(dir(&[("USER", "u")], none), Some(PathBuf::from("/tmp/android-u/avd/running")));
+        assert_eq!(dir(&[], none), None);
+    }
+
+    #[test]
     fn windows_finds_the_sdk_and_avds_where_android_studio_puts_them() {
         let installed = |p: &Path| p == Path::new(r"C:\Users\u\AppData\Local").join("Android").join("Sdk");
         let v = vars(&[("USERPROFILE", r"C:\Users\u"), ("LOCALAPPDATA", r"C:\Users\u\AppData\Local")]);
-        let env = Env::resolve(&v, Os::Windows, None, &installed);
+        let env = Env::resolve(&v, Os::Windows, None, &installed, &SdkSetting::Unset);
         assert_eq!(env.sdk_root, Some(Path::new(r"C:\Users\u\AppData\Local").join("Android").join("Sdk")));
         assert_eq!(env.avd_home, Path::new(r"C:\Users\u").join(".android").join("avd"));
 
@@ -1855,11 +2125,28 @@ mod tests {
         let want = Path::new(r"C:\Users\u").join("AppData").join("Local").join("Android").join("Sdk");
         assert_eq!(default_sdk(&v, Path::new(r"C:\Users\u"), Os::Windows), want);
         // Not installed: no SDK, and HOME (unset here) is not what Windows reads.
-        assert_eq!(Env::resolve(&v, Os::Windows, None, &|_| false).sdk_root, None);
+        assert_eq!(Env::resolve(&v, Os::Windows, None, &|_| false, &SdkSetting::Unset).sdk_root, None);
         let git_bash = vars(&[("HOME", "/c/Users/u")]);
         assert_eq!(home_dir(&git_bash, Os::Windows), Some(PathBuf::from("/c/Users/u")), "HOME when USERPROFILE is unset");
         assert_eq!(home_dir(&vars(&[("USERPROFILE", "p"), ("HOME", "h")]), Os::Windows), Some(PathBuf::from("p")));
         assert_eq!(home_dir(&vars(&[("USERPROFILE", "p")]), Os::Unix), None, "unix reads HOME only");
+    }
+
+    /// #5612: simee's own variables win over the platform's.
+    #[cfg(unix)]
+    #[test]
+    fn simees_variables_place_the_avds_and_the_sdk() {
+        let platform = [("ANDROID_AVD_HOME", "/a"), ("ANDROID_HOME", "/s"), ("ANDROID_SDK_ROOT", "/s"), ("HOME", "/h")];
+        let ours = [("SIMEE_AVD_DIR", "/ours/avd"), ("SIMEE_ANDROID_SDK_DIR", "/ours/sdk")];
+        let all: Vec<_> = platform.into_iter().chain(ours).collect();
+        let env = Env::resolve(&vars(&all), Os::Unix, None, &|_| true, &SdkSetting::Unset);
+        assert_eq!((env.avd_home, env.sdk_root), ("/ours/avd".into(), Some("/ours/sdk".into())));
+        // One that isn't there yet is where the SDK will be installed, not a reason to use another.
+        let c = choice(&all, &["/s"]);
+        assert_eq!((c.root, c.source), (Some("/ours/sdk".into()), SdkSource::Simee));
+        assert!(c.warnings[0].contains("SIMEE_ANDROID_SDK_DIR is /ours/sdk"), "{:?}", c.warnings);
+        let env = Env::resolve(&vars(&platform), Os::Unix, None, &|_| true, &SdkSetting::Unset);
+        assert_eq!(env.avd_home, PathBuf::from("/a"));
     }
 
     #[test]
@@ -1867,17 +2154,72 @@ mod tests {
         let base = [("USERPROFILE", r"C:\Users\u")];
         let with = |extra: &[(&str, &str)]| {
             let all: Vec<(&str, &str)> = base.iter().chain(extra).copied().collect();
-            Env::resolve(&vars(&all), Os::Windows, None, &|_| false).avd_home
+            Env::resolve(&vars(&all), Os::Windows, None, &|_| false, &SdkSetting::Unset).avd_home
         };
         assert_eq!(with(&[("ANDROID_USER_HOME", r"D:\android")]), Path::new(r"D:\android").join("avd"));
         assert_eq!(with(&[("ANDROID_USER_HOME", r"D:\android"), ("ANDROID_EMULATOR_HOME", r"E:\emu")]), Path::new(r"E:\emu").join("avd"));
         assert_eq!(with(&[("ANDROID_EMULATOR_HOME", r"E:\emu"), ("ANDROID_AVD_HOME", r"F:\avds")]), PathBuf::from(r"F:\avds"));
-        let env = Env::resolve(&vars(&[("ANDROID_SDK_ROOT", r"S:\sdk"), ("ANDROID_HOME", r"T:\sdk")]), Os::Windows, None, &|_| true);
+        let env = Env::resolve(
+            &vars(&[("ANDROID_SDK_ROOT", r"S:\sdk"), ("ANDROID_HOME", r"T:\sdk")]),
+            Os::Windows,
+            None,
+            &|_| true,
+            &SdkSetting::Unset,
+        );
         assert_eq!(env.sdk_root, Some(PathBuf::from(r"T:\sdk")), "ANDROID_HOME (stock's preference), then ANDROID_SDK_ROOT");
     }
 
     fn choice(vars_: &[(&str, &str)], exist: &'static [&str]) -> SdkChoice {
-        SdkChoice::resolve(&vars(vars_), Path::new("/home/u"), Os::Unix, &|p| exist.iter().any(|e| Path::new(e) == p))
+        SdkChoice::resolve(&vars(vars_), Path::new("/home/u"), Os::Unix, &|p| exist.iter().any(|e| Path::new(e) == p), &SdkSetting::Unset)
+    }
+
+    fn with_setting(vars_: &[(&str, &str)], exist: &'static [&str], setting: &SdkSetting) -> SdkChoice {
+        SdkChoice::resolve(&vars(vars_), Path::new("/home/u"), Os::Unix, &|p| exist.iter().any(|e| Path::new(e) == p), setting)
+    }
+
+    #[test]
+    fn the_setting_comes_after_both_variables_and_before_the_standard_location() {
+        let std_sdk = Path::new("/home/u").join(DEFAULT_SDK).display().to_string();
+        let std_sdk: &'static str = Box::leak(std_sdk.into_boxed_str());
+        let set = SdkSetting::Folder(PathBuf::from("/saved"));
+        let exist: &'static [&str] = Box::leak(vec!["/saved", "/home-var", "/root-var", std_sdk].into_boxed_slice());
+        let c = with_setting(&[("ANDROID_HOME", "/home-var"), ("ANDROID_SDK_ROOT", "/root-var")], exist, &set);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/home-var")), SdkSource::AndroidHome));
+        let c = with_setting(&[("ANDROID_SDK_ROOT", "/root-var")], exist, &set);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/root-var")), SdkSource::AndroidSdkRoot));
+        let c = with_setting(&[], exist, &set);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/saved")), SdkSource::Setting));
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert!(c.describe().contains("/saved") && c.describe().contains("setting"), "{}", c.describe());
+        let c = with_setting(&[], exist, &SdkSetting::Unset);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new(std_sdk)), SdkSource::Default));
+        // A variable still wins when it names a missing directory (the stock tools' rule; its warning says so).
+        let c = with_setting(&[("ANDROID_HOME", "/gone")], exist, &set);
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/gone")), SdkSource::AndroidHome));
+        assert!(c.warnings.iter().any(|w| w.contains("ANDROID_HOME is /gone")), "{:?}", c.warnings);
+    }
+
+    #[test]
+    fn a_saved_folder_that_is_gone_warns_and_falls_to_the_standard_location() {
+        let std_sdk = Path::new("/home/u").join(DEFAULT_SDK).display().to_string();
+        let std_sdk: &'static str = Box::leak(std_sdk.into_boxed_str());
+        let exist: &'static [&str] = Box::leak(vec![std_sdk].into_boxed_slice());
+        let c = with_setting(&[], exist, &SdkSetting::Folder(PathBuf::from("/saved")));
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new(std_sdk)), SdkSource::Default));
+        assert!(c.warnings.iter().any(|w| w.contains("/saved") && w.contains("isn't a directory")), "{:?}", c.warnings);
+        let c = with_setting(&[], &[], &SdkSetting::Folder(PathBuf::from("/saved")));
+        assert_eq!((c.root, c.source), (None, SdkSource::None));
+        assert_eq!(c.warnings.len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_setting_is_a_warning_not_a_failure() {
+        let c = with_setting(&[("ANDROID_HOME", "/sdk")], &["/sdk"], &SdkSetting::Unreadable("android-sdk.json: not valid JSON".into()));
+        assert_eq!((c.root.as_deref(), c.source), (Some(Path::new("/sdk")), SdkSource::AndroidHome));
+        assert!(c.warnings.is_empty(), "a variable chose: the setting wasn't consulted {:?}", c.warnings);
+        let c = with_setting(&[], &[], &SdkSetting::Unreadable("android-sdk.json: not valid JSON".into()));
+        assert_eq!(c.source, SdkSource::None);
+        assert!(c.warnings.iter().any(|w| w.contains("couldn't be read") && w.contains("not valid JSON")), "{:?}", c.warnings);
     }
 
     #[test]
@@ -1948,11 +2290,17 @@ mod tests {
 
     #[test]
     fn no_home_variable_falls_back_to_the_accounts_home_not_the_working_directory() {
-        let env = Env::resolve(&vars(&[]), Os::Windows, Some(PathBuf::from(r"C:\Users\u")), &|_| false);
+        let env = Env::resolve(&vars(&[]), Os::Windows, Some(PathBuf::from(r"C:\Users\u")), &|_| false, &SdkSetting::Unset);
         assert_eq!(env.avd_home, Path::new(r"C:\Users\u").join(".android").join("avd"));
-        let env = Env::resolve(&vars(&[]), Os::Unix, Some(PathBuf::from("/home/u")), &|_| false);
+        let env = Env::resolve(&vars(&[]), Os::Unix, Some(PathBuf::from("/home/u")), &|_| false, &SdkSetting::Unset);
         assert_eq!(env.avd_home, Path::new("/home/u/.android/avd"));
-        let mac_or_linux = Env::resolve(&vars(&[("HOME", "/home/u")]), Os::Unix, None, &|p| p == Path::new("/home/u").join(DEFAULT_SDK));
+        let mac_or_linux = Env::resolve(
+            &vars(&[("HOME", "/home/u")]),
+            Os::Unix,
+            None,
+            &|p| p == Path::new("/home/u").join(DEFAULT_SDK),
+            &SdkSetting::Unset,
+        );
         assert_eq!(mac_or_linux.sdk_root, Some(Path::new("/home/u").join(DEFAULT_SDK)));
     }
 
@@ -2213,6 +2561,16 @@ mod tests {
     }
 
     #[test]
+    fn an_init_script_says_which_device_the_uwb_service_opens() {
+        // The API 37.2 watch's init.ranchu.rc.
+        let rc = "on property:vendor.qemu.vport.uwb=*\n    symlink ${vendor.qemu.vport.uwb} /dev/uwb0\n    start vendor.uwb_hal\n\nservice vendor.uwb_hal /vendor/bin/hw/android.hardware.uwb-service /dev/uwb0\n    class hal\n";
+        assert!(uwb_service_opens_uwb0(rc));
+        assert!(!uwb_service_opens_uwb0(&rc.replace("uwb-service /dev/uwb0", "uwb-service /dev/hvc2")), "the link alone doesn't count");
+        assert!(!uwb_service_opens_uwb0(&rc.replace("service vendor.uwb_hal", "# service vendor.uwb_hal")));
+        assert!(!uwb_service_opens_uwb0(""));
+    }
+
+    #[test]
     fn car_images_are_found_from_build_prop() {
         let props = |text: &str| parse_ini(text);
         assert!(is_car_build(&props("ro.product.name=sdk_car_arm64\n")));
@@ -2336,6 +2694,11 @@ mod tests {
         Arc::make_mut(&mut small.config).insert("hw.ramSize".into(), "512".into());
         assert_eq!(small.ram_bytes(), 1 << 30, "stock pads small devices by 512 MB");
         assert_eq!(avd.api_level(), Some(36));
+        for (level, major) in [("36.1", Some(36)), ("37.0", Some(37)), ("37.2", Some(37)), ("CANARY", None), ("", None)] {
+            std::fs::write(sys.join("source.properties"), format!("AndroidVersion.ApiLevel={level}\n")).expect("write");
+            assert_eq!(avd.api_level(), major, "{level}");
+        }
+        std::fs::write(sys.join("source.properties"), "AndroidVersion.ApiLevel=36\n").expect("write");
         assert!(!avd.is_x86_64());
         assert_eq!(avd.vsync_hz(), 60, "stock's default refresh rate");
         let mut slow = avd.clone();
@@ -2424,12 +2787,17 @@ mod tests {
         let glasses = NewAvd::for_profile("glasses", "system-images/android-36/ai-glasses/arm64-v8a", &xr.image_profile("ai-glasses"));
         assert_eq!((glasses.lcd, glasses.ram_mb), ((450, 450, 160), 2048));
         assert_eq!(made.touchpad(), None);
+        assert!(!made.stylus(), "no stylus device unless hw.stylus asks for one");
         let glasses_sys = sdk.join("system-images/android-36/ai-glasses/arm64-v8a");
         std::fs::create_dir_all(&glasses_sys).expect("mkdir");
         std::fs::write(glasses_sys.join("system.img"), b"s").expect("write");
         env.create_avd(&glasses).expect("create glasses");
         assert_eq!(env.load("glasses").expect("load glasses").touchpad(), Some((1542, 297)), "the temple touchpad");
         assert_eq!(made.image_feature("VirtioDualModeMouse"), None, "no advancedFeatures.ini");
+        let launched = made.clone().with_features([("VirtioDualModeMouse".to_owned(), true), ("GuestAngle".to_owned(), false)]);
+        assert_eq!((launched.image_feature("VirtioDualModeMouse"), launched.image_feature("GuestAngle")), (Some(true), Some(false)));
+        assert_eq!((launched.feature_override("GuestAngle"), made.feature_override("GuestAngle")), (Some(false), None));
+        assert_eq!(launched.image_feature("VirtioSndCard"), None, "left to the image");
         std::fs::write(xr_sys.join("advancedFeatures.ini"), "GuestAngle = on\nVirtioDualModeMouse = on\nXrModeUI=off\n").expect("write");
         assert_eq!(
             ["VirtioDualModeMouse", "XrModeUI", "VirtioMouse"].map(|f| made.image_feature(f)),
@@ -2651,7 +3019,8 @@ mod tests {
         assert!(env.delete_avd_in("stock", Some(&running)).expect_err("held").to_string().contains("multiinstance.lock"));
         drop(held);
         std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", std::process::id())).expect("pid lock");
-        assert!(env.delete_avd_in("stock", Some(&running)).expect_err("live pid").to_string().contains("hardware-qemu.ini.lock"));
+        let live = env.delete_avd_with("stock", Some(&running), &|_| Some("qemu-system-aarch64 @stock".into()));
+        assert!(live.expect_err("live pid").to_string().contains("hardware-qemu.ini.lock"));
         std::fs::write(dir.join("hardware-qemu.ini.lock"), b"999999999\0").expect("stale pid lock");
         // An advertised instance of it (stock writes the same running file) refuses too.
         std::fs::write(running.join(format!("pid_{}.ini", std::process::id())), "port.serial=5600\navd.name=stock\n").expect("ad");
@@ -2713,6 +3082,50 @@ mod tests {
         std::fs::write(&ad, format!("{stock}emulator=simee\n")).expect("ad");
         assert!(blocked(&|_| None));
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// #5617: a volume from another host, or a reboot after a power cut, brings PID files whose
+    /// numbers belong to something else now.
+    #[test]
+    fn a_pid_lock_counts_unless_its_process_is_known_to_be_no_emulator() {
+        let dir = std::env::temp_dir().join(format!("emu-avd-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let lock = dir.join("hardware-qemu.ini.lock");
+        std::fs::write(&lock, format!("{}\0", std::process::id())).expect("lock");
+        let held = |args: Option<&str>| held_lock(&dir, SETTLE, &|_| args.map(str::to_owned)).is_some();
+        assert!(!held(Some("/usr/lib/systemd/systemd-logind")), "another program has the PID");
+        for emulator in ["/sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64 @phone", "/sdk/emulator/emulator -avd phone", "emu -avd phone"]
+        {
+            assert!(held(Some(emulator)), "{emulator}");
+        }
+        assert!(held(None), "a process the host says nothing about");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_advertisement_counts_only_while_its_own_process_runs() {
+        let me = std::process::id();
+        let name = format!("pid_{me}.ini");
+        let live = |says: &str, now: Option<&str>| {
+            let text = format!("port.serial=5554\navd.name=phone\nemulator=simee\n{says}");
+            Running::parse_live_with(&name, &text, &|_| now.map(str::to_owned)).expect("parses").1
+        };
+        assert!(live("process.start=boot-a:100\n", Some("boot-a:100")));
+        assert!(!live("process.start=boot-a:100\n", Some("boot-b:100")), "another boot or host");
+        assert!(!live("process.start=boot-a:100\n", Some("boot-a:900")), "the PID was used again");
+        assert!(live("", Some("boot-a:900")), "an older emu didn't say");
+        assert!(live("process.start=boot-a:100\n", None), "this host can't tell");
+        let ours = process_identity(i32::try_from(me).expect("pid"));
+        assert_eq!(ours.is_some(), cfg!(target_os = "linux"));
+        assert_eq!(ours, process_identity(i32::try_from(me).expect("pid")), "it stays the same");
+    }
+
+    #[test]
+    fn a_process_start_is_read_past_a_name_with_spaces_and_parentheses() {
+        let stat = "42 (a (b) c) S 1 42 42 0 -1 4194304 1 0 0 0 5 6 0 0 20 0 1 0 987654 1000 2 18446744073709551615";
+        assert_eq!(start_ticks(stat), Some(987_654));
+        assert_eq!(start_ticks("42 (cut"), None);
     }
 
     #[test]
@@ -2809,6 +3222,8 @@ mod tests {
         let props: Vec<String> = watch.qemu_props().iter().map(|(k, v)| format!("{k}={v}")).collect();
         assert_eq!(props, ["ro.emulator.circular=true", "qemu.sf.lcd_density=320", "qemu.hw.mainkeys=1"]);
         assert_eq!(watch.sensor_mask(), phone_mask | (1 << 14) | (1 << 16));
+        std::fs::write(watch.sysdir.join("source.properties"), "AndroidVersion.ApiLevel=37.0\n").expect("write");
+        assert_eq!(watch.sensor_mask(), phone_mask | (1 << 14) | (1 << 16), "a minor release (#5199)");
         assert_eq!(watch.get("hw.device.name"), Some("wearos_large_round"));
 
         // TV (the SDK's tv_1080p): no touch screen, light and GPS only, mains power.

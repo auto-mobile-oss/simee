@@ -1,0 +1,26 @@
+{
+  "spec": {
+    "id": "context-menu",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "state": {},
+    "root": {
+      "type": "contextMenu",
+      "testTag": "photo",
+      "child": {
+        "type": "card",
+        "children": [
+          {
+            "type": "text",
+            "text": "Lake at dawn"
+          }
+        ]
+      },
+      "items": []
+    }
+  },
+  "expectedPath": "root.items"
+}

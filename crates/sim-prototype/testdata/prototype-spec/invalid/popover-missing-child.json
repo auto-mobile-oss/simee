@@ -1,0 +1,43 @@
+{
+  "spec": {
+    "id": "context-menu",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "state": {
+      "open": false
+    },
+    "root": {
+      "type": "column",
+      "children": [
+        {
+          "type": "box",
+          "children": [
+            {
+              "type": "button",
+              "label": "Details",
+              "onTap": [
+                {
+                  "type": "setState",
+                  "key": "open",
+                  "value": true
+                }
+              ]
+            },
+            {
+              "type": "popover",
+              "testTag": "details",
+              "openWhen": {
+                "key": "open",
+                "equals": true
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expectedPath": "root.children[0].children[1].child"
+}

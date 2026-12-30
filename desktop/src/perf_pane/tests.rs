@@ -48,6 +48,38 @@ fn the_line_judges_a_never_check_as_fail_on_error_would() {
     assert!(l.help.contains("cpu.pct mean <= 80 warning: no samples of cpu.pct"), "the reason is in the tooltip: {}", l.help);
 }
 
+/// #5024: a screen where nothing moves isn't a failed frame rate, and the line says why.
+#[test]
+fn a_still_screen_is_said_not_failed() {
+    let rest = json!({"rule": "frames.fps p50 >= 55 error", "metric": "frames.fps", "verdict": "not_evaluated",
+        "reason": format!("{STILL_REASON} in 60 of 60 `frames.fps` samples: too little moved to judge a frame rate")});
+    let v = Ok(json!({"results": [rest, outcome("frames.long per_min <= 3 warning", "pass", 0.0, 3.0),
+        {"rule": "cpu.pct mean <= 80 warning", "verdict": "not_evaluated", "reason": "nothing recorded it"}]}));
+    let l = line(&v);
+    assert_eq!(l.verdict, Verdict::Pass);
+    assert_eq!(l.text, "Pass · 1 of 3 rules · still screen, frame rate not judged · 1 not evaluated");
+    assert_eq!(unreadable(&v, "frames.fps", true), None, "its chart is not unreadable");
+}
+
+#[test]
+fn a_still_minute_has_no_breach_bands_and_a_janky_one_does() {
+    let bands = |still: f64| {
+        let pts = |v: f64| {
+            (0..=120)
+                .map(|i| json!({"t": NOW - 120_000 + i * 1000, "min": v, "max": v, "mean": v, "p95": v, "count": 1}))
+                .collect::<Vec<_>>()
+        };
+        let series = json!({"device": "fixture", "from": NOW - 120_000, "to": NOW, "records": [], "series": [
+            {"metric": "frames.fps", "unit": "frames/s", "points": pts(10.0)},
+            {"metric": "frames.still", "unit": "", "points": pts(still)},
+        ]});
+        let snap = build(Platform::Ios, Range::DEFAULT, &Answers::new(check_ok(), Ok(series)));
+        assert_eq!(snap.charts.len(), 3, "the still series is not a chart");
+        snap.charts[0].bands.len()
+    };
+    assert_eq!((bands(1.0), bands(0.0)), (0, 1));
+}
+
 #[test]
 fn a_rule_the_platform_cant_judge_is_never_a_silent_pass() {
     let none = json!({"results": [
@@ -266,7 +298,7 @@ fn a_check_asks_never_to_record_and_reads_the_budgets_metrics() {
                 Ok(json!({"results": []}))
             }
             "perf_series" => {
-                assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct"]));
+                assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct", "frames.still"]));
                 assert_eq!(
                     (p["last_s"].as_i64(), p["step_s"].as_i64()),
                     (Some(SPAN_S + WINDOW_S), Some(1)),
@@ -400,7 +432,7 @@ fn the_range_changes_what_perf_series_is_asked() {
         match method {
             "perf_check" => Ok(json!({"results": []})),
             "perf_series" => {
-                assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct"]));
+                assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct", "frames.still"]));
                 ASKED.with(|a| a.borrow_mut().push((p["last_s"].as_i64().unwrap_or(-1), p["step_s"].as_i64().unwrap_or(-1))));
                 Ok(fixture(NOW, 0, 0))
             }
@@ -568,5 +600,160 @@ mod window {
         s.visible = true;
         crate::sidebar::select(&mut s, PaneId::Logs, crate::panes::Cause::Key);
         assert!(want(&s).is_none(), "another pane asks for nothing");
+    }
+}
+
+mod sampling {
+    use super::*;
+    use std::sync::Mutex;
+
+    static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Logs `start x` now and `stop x` when the handle drops.
+    struct Guard(String);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            LOG.lock().expect("log").push(format!("stop {}", self.0));
+        }
+    }
+
+    fn start(device: &str) -> Box<dyn std::any::Any + Send> {
+        LOG.lock().expect("log").push(format!("start {device}"));
+        Box::new(Guard(device.to_owned()))
+    }
+
+    fn mine(prefix: &str) -> Vec<String> {
+        LOG.lock().expect("log").iter().filter(|l| l.ends_with(prefix)).cloned().collect()
+    }
+
+    fn live() -> Perf {
+        let mut perf = Perf::with_call(fake).with_start(start);
+        perf.connect(Arc::new(|| {}));
+        perf
+    }
+
+    fn want(device: &str) -> Want<'_> {
+        Want { device, platform: Platform::Android, form_factor: None, budget: None }
+    }
+
+    #[test]
+    fn showing_the_pane_samples_one_device_once() {
+        let mut perf = live();
+        for t in [0.0, 1.0, 2.0] {
+            perf.tick(t, Some(want("sa-one")));
+        }
+        assert_eq!(mine("sa-one"), ["start sa-one"]);
+        assert_eq!((perf.sampling(), perf.sampled), (Some("sa-one"), 1));
+    }
+
+    #[test]
+    fn hiding_the_pane_stops_it_after_the_linger_and_a_quick_return_keeps_it() {
+        let mut perf = live();
+        perf.tick(0.0, Some(want("sa-two")));
+        let (_, wake) = perf.tick(1.0, None);
+        assert_eq!(wake, Some(LINGER), "a wake for when it stops");
+        perf.tick(1.0 + LINGER - 0.1, Some(want("sa-two")));
+        perf.tick(2.0 + LINGER, None);
+        assert_eq!(mine("sa-two"), ["start sa-two"], "back in time: not restarted, not stopped");
+        perf.tick(2.0 + LINGER * 2.0, None);
+        assert_eq!(mine("sa-two"), ["start sa-two", "stop sa-two"]);
+        assert_eq!(perf.sampling(), None);
+    }
+
+    #[test]
+    fn another_device_moves_the_sampler_and_stops_the_old_one_first() {
+        let mut perf = live();
+        perf.tick(0.0, Some(want("sa-three")));
+        perf.tick(1.0, Some(want("sa-four")));
+        assert_eq!(mine("sa-three"), ["start sa-three", "stop sa-three"]);
+        assert_eq!(mine("sa-four"), ["start sa-four"]);
+        assert_eq!(perf.sampling(), Some("sa-four"));
+    }
+
+    #[test]
+    fn a_headless_window_never_samples() {
+        let mut perf = Perf::with_call(fake).with_start(start);
+        perf.tick(0.0, Some(want("sa-five")));
+        assert!(mine("sa-five").is_empty() && perf.sampling().is_none());
+    }
+
+    #[test]
+    fn nothing_sampled_yet_says_collecting() {
+        let answers = Answers::new(
+            Ok(json!({"results": [{"rule": "frames.fps", "verdict": "not_evaluated", "reason": "no samples"}]})),
+            Ok(json!({"series": [], "to": 1_000_000})),
+        );
+        let snap = Snapshot::build("d", "b".into(), &rules(), Platform::Android, Range::DEFAULT, &answers, 1_000_000);
+        assert_eq!((snap.line.verdict, snap.line.text.as_str()), (Verdict::NotEvaluated, "Collecting…"));
+    }
+
+    fn few(rule: &str, metric: &str, samples: u64) -> Value {
+        json!({"rule": rule, "metric": metric, "verdict": "not_evaluated", "samples": samples,
+            "reason": format!("too few samples: {samples} of `{metric}` in the window, under 10 (`min_samples`)")})
+    }
+
+    #[test]
+    fn too_few_samples_say_collecting_with_the_count_not_not_evaluated() {
+        let l = line(&Ok(
+            json!({"results": [few("frames.fps p50 >= 55 error", "frames.fps", 4), few("cpu.pct mean <= 80 warning", "cpu.pct", 3)]}),
+        ));
+        assert_eq!(l.verdict, Verdict::NotEvaluated);
+        assert_eq!(l.text, "Collecting… 4 of 10 samples before the budget is judged");
+        // A rule that can't be judged for another reason still leads with it.
+        let other = json!({"rule": "frames.fps p50 >= 55 error", "verdict": "not_evaluated", "reason": "an Android-only metric"});
+        assert!(line(&Ok(json!({"results": [few("a", "cpu.pct", 4), other]}))).text.starts_with("Not evaluated"));
+        // Enough samples judge it.
+        let judged = line(&Ok(json!({"results": [outcome("frames.fps p50 >= 55 error", "pass", 60.0, 55.0)]})));
+        assert_eq!(judged.verdict, Verdict::Pass);
+    }
+
+    fn series_with(metric: &str, n: i64) -> Value {
+        let pts: Vec<Value> =
+            (0..n).map(|i| json!({"t": NOW - i * 1000, "min": 1.0, "max": 1.0, "mean": 1.0, "p95": 1.0, "count": 1})).collect();
+        json!({"to": NOW, "records": [], "series": [{"metric": metric, "unit": "%", "points": pts}]})
+    }
+
+    fn build(check: Value, series: Value) -> Snapshot {
+        Snapshot::build("d", "b".into(), &rules(), Platform::Ios, Range::DEFAULT, &Answers::new(Ok(check), Ok(series)), NOW)
+    }
+
+    fn missing(metric: &str, reason: &str) -> Value {
+        json!({"rule": format!("{metric} mean <= 1"), "metric": metric, "verdict": "not_evaluated", "reason": reason})
+    }
+
+    #[test]
+    fn a_chart_with_no_readable_source_says_so_alone() {
+        // Frames are sampled (long has points), but fps never shows up.
+        let nothing = "no `frames.fps` samples in the window: nothing recorded it";
+        let check = json!({"results": [missing("frames.fps", nothing), outcome("frames.long per_min <= 3 warning", "pass", 1.0, 3.0)]});
+        let snap = build(check.clone(), series_with("frames.long", 20));
+        let by = |m: &str| snap.charts.iter().find(|c| c.metric == m).expect("chart").unreadable.clone();
+        assert_eq!(by("frames.fps").as_deref(), Some("this device reports no samples of it"));
+        assert_eq!(by("frames.long"), None, "the chart with a series is drawn as ever");
+        // Nothing sampled anywhere is only not recorded yet: no chart claims it can't be read.
+        let yet = build(check, json!({"series": [], "to": NOW}));
+        assert!(yet.charts.iter().all(|c| c.unreadable.is_none()), "{:?}", yet.charts);
+    }
+
+    /// The pane's sampler records frames only: once they arrive, CPU is unrecorded, not unreadable,
+    /// and the line counts the frame samples instead of leading with CPU's reason.
+    #[test]
+    fn a_metric_the_pane_does_not_sample_is_not_unreadable_and_the_line_counts() {
+        let cpu = "no `cpu.pct` samples in the window: nothing recorded it";
+        let check = json!({"results": [few("frames.fps p50 >= 55 error", "frames.fps", 4), missing("cpu.pct", cpu)]});
+        let mut series = series_with("frames.fps", 4);
+        series["series"].as_array_mut().expect("series").push(json!({"metric": "cpu.pct", "points": []}));
+        let snap = build(check, series);
+        assert!(snap.charts.iter().all(|c| c.unreadable.is_none()), "{:?}", snap.charts);
+        assert_eq!(snap.line.text, "Collecting… 4 of 10 samples before the budget is judged");
+    }
+
+    #[test]
+    fn a_platform_gap_is_named_before_any_sample() {
+        let why = "`frames.fps`: an Android-only metric: iOS devices don't record it";
+        let snap = build(json!({"results": [missing("frames.fps", why)]}), json!({"series": [], "to": NOW}));
+        let c = snap.charts.iter().find(|c| c.metric == "frames.fps").expect("chart");
+        assert_eq!(c.unreadable.as_deref(), Some("an Android-only metric: iOS devices don't record it"));
     }
 }

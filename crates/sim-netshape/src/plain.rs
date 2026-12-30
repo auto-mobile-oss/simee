@@ -334,7 +334,7 @@ pub(crate) fn serve(s: &Shared, client: TcpStream, started: Instant) {
 /// Answers the client with `reply` and closes the connection.
 fn refuse(client: &TcpStream, reply: &[u8]) {
     let _ = (&*client).write_all(reply);
-    let _ = client.shutdown(Shutdown::Both);
+    crate::proxy::end(client);
 }
 
 /// One upstream on a client connection.
@@ -362,7 +362,7 @@ impl Segment<'_> {
             if !profile.offline {
                 std::thread::sleep(Duration::from_secs(10));
             }
-            let _ = self.client.shutdown(Shutdown::Both);
+            crate::proxy::end(self.client);
             flow.millis = started.elapsed().as_millis() as u64;
             s.record(flow);
             return None;
@@ -375,10 +375,11 @@ impl Segment<'_> {
                 let _ = (&*self.client).write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 flow.millis = started.elapsed().as_millis() as u64;
                 s.record(flow);
-                let _ = self.client.shutdown(Shutdown::Both);
+                crate::proxy::end(self.client);
                 return None;
             }
         };
+        let _relay = s.open_relay(&self.host, self.client, &upstream);
         let (limit, generation) = s.capture_limit();
         // Inspection on: each request is its own flow, until it goes off. Mock rules and
         // breakpoints (#708, #709) act on a request only while inspection watches it.
@@ -611,8 +612,8 @@ impl Relay<'_> {
         self.state().writing = false;
         self.changed.notify_all();
         if refused {
-            let _ = self.client.shutdown(Shutdown::Both);
-            let _ = self.upstream.shutdown(Shutdown::Both);
+            crate::proxy::end(self.client);
+            crate::proxy::end(self.upstream);
         }
         ok && !refused
     }
@@ -669,8 +670,8 @@ impl Relay<'_> {
             st = self.changed.wait_timeout(st, left).unwrap_or_else(|p| p.into_inner()).0;
         }
         drop(st);
-        let _ = self.upstream.shutdown(Shutdown::Both);
-        let _ = self.client.shutdown(Shutdown::Both);
+        crate::proxy::end(self.upstream);
+        crate::proxy::end(self.client);
         Up::Ended
     }
 
@@ -703,7 +704,7 @@ impl Relay<'_> {
             Answers::All => {
                 self.state().ending = true;
                 let _ = self.client.shutdown(Shutdown::Write);
-                let _ = self.upstream.shutdown(Shutdown::Both);
+                crate::proxy::end(self.upstream);
             }
             // The upgraded protocol goes on until the upstream closes.
             Answers::Upgraded => {}
@@ -803,7 +804,7 @@ impl Relay<'_> {
                 return (self.fail(), total);
             }
             self.state().ending = true;
-            let _ = self.upstream.shutdown(Shutdown::Both);
+            crate::proxy::end(self.upstream);
             return (Up::Next(next), total);
         }
     }
@@ -851,8 +852,8 @@ impl Relay<'_> {
             st.gone = true;
             if !go {
                 st.client_closed = true;
-                let _ = self.client.shutdown(Shutdown::Both);
-                let _ = self.upstream.shutdown(Shutdown::Both);
+                crate::proxy::end(self.client);
+                crate::proxy::end(self.upstream);
             } else if st.answers.waiting() > 0 || st.answers.stopped() || st.asked_close {
                 // A response cut short, one that ends with the connection, or a client that
                 // asked to close: it sees the close.

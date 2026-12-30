@@ -1,9 +1,11 @@
 //! `reset` (#2464): a device returned to its baseline between sessions, in place, on Android and
-//! iOS. `action: capture` records what the device holds (its apps; on Android also the settings
-//! provider's system, secure and global tables) in `<simee state>/baselines/<platform>/<id>.json`;
-//! `action: apply` (the default) reads it again and carries out `sim_core::device_baseline`'s plan:
+//! iOS. `action: capture` records what the device holds (its apps; on Android the settings
+//! provider's system, secure and global tables; on iOS the appearance, text size, contrast, status bar,
+//! accessibility and language rows of `ios/rows.rs`) in `<simee state>/baselines/<platform>/<id>.json`;
+//! `action: apply` (never the default: no `action` reads `status`, #4207) reads it again and carries out `sim_core::device_baseline`'s plan:
 //! apps installed since are uninstalled, the baseline apps' data cleared, changed settings rows
-//! put back and added ones deleted. The AutoMobile driver and the apps `keep` names are left alone
+//! put back and added ones deleted, and on Android the files added to shared storage removed with
+//! their media store rows (#5585, `sim_core::shared_files`). The AutoMobile driver and the apps `keep` names are left alone
 //! with their settings rows (#3097; `keep_driver: false` resets the driver too). `status` shows the
 //! plan without running it, `forget` drops the record, and deleting or erasing the device drops it
 //! too ([`forget`]). A step that fails is reported (`failed`) and the rest still run; `clean` says
@@ -16,6 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_core::device_baseline::{self as baseline, Baseline, Keep, Plan, Rows, State};
+use sim_core::error_detail::coded;
+use sim_core::shared_files;
 
 use crate::params::{opt_bool, str_param};
 
@@ -23,7 +27,7 @@ use crate::params::{opt_bool, str_param};
 pub(crate) trait Target {
     /// The apps a baseline holds (Android: third-party packages; iOS: every installed app).
     fn apps(&self) -> Result<BTreeSet<String>, String>;
-    /// The settings namespaces this platform captures (none on iOS).
+    /// The settings namespaces this platform captures.
     fn namespaces(&self) -> &'static [&'static str];
     fn list(&self, namespace: &str) -> Result<Rows, String>;
     fn uninstall(&self, app: &str) -> Result<(), String>;
@@ -31,6 +35,14 @@ pub(crate) trait Target {
     fn clear(&self, app: &str) -> Result<(), String>;
     fn put(&self, namespace: &str, key: &str, value: &str) -> Result<(), String>;
     fn delete(&self, namespace: &str, key: &str) -> Result<(), String>;
+    /// The files in shared storage ([`shared_files`]); `None` on a platform that has none to compare.
+    fn files(&self) -> Result<Option<BTreeSet<String>>, String> {
+        Ok(None)
+    }
+    /// Removes these files and what the media store holds of them; what went wrong.
+    fn remove_files(&self, _files: &[String]) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// `<simee state>/baselines/<platform>`.
@@ -44,12 +56,35 @@ fn record_path(dir: &Path, device: &str) -> Result<PathBuf, String> {
     baseline::file_name(device).map(|f| dir.join(f)).ok_or_else(|| format!("`{device}` can't name a baseline record"))
 }
 
-fn read_state(t: &dyn Target) -> Result<State, String> {
+pub(crate) fn read_state(t: &dyn Target) -> Result<State, String> {
     let mut settings = BTreeMap::new();
     for ns in t.namespaces() {
         settings.insert((*ns).to_owned(), t.list(ns)?);
     }
     Ok(State { apps: t.apps()?, settings })
+}
+
+/// Whether `device` has a baseline on record under the state directory `state`; the device isn't asked.
+pub(crate) fn recorded(state: &Path, platform: &str, device: &str) -> bool {
+    record_path(&state.join("baselines").join(platform), device).is_ok_and(|p| p.is_file())
+}
+
+/// Whether the baseline on record holds no names of the files in shared storage, where it could: a reset then removes none.
+pub(crate) fn lacks_files(state: &Path, platform: &str, device: &str) -> bool {
+    platform == "android" && load(&state.join("baselines").join(platform), device).is_ok_and(|b| b.files.is_none())
+}
+
+/// `t`'s files, given a few seconds to appear: shared storage can be mounted a moment after the device answers.
+fn files_once_mounted(t: &dyn Target) -> Result<Option<BTreeSet<String>>, String> {
+    let mut files = t.files();
+    for _ in 0..4 {
+        if files.is_ok() {
+            break;
+        }
+        std::thread::sleep(if cfg!(test) { Duration::ZERO } else { Duration::from_secs(1) });
+        files = t.files();
+    }
+    files
 }
 
 fn load(dir: &Path, device: &str) -> Result<Baseline, String> {
@@ -58,7 +93,10 @@ fn load(dir: &Path, device: &str) -> Result<Baseline, String> {
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("{device} has no baseline: `reset {{action: \"capture\"}}` records one"));
+            return Err(coded(
+                "no_baseline",
+                format!("{device} has no baseline: `simee reset <device> capture` records one (API: `reset` with action `capture`)"),
+            ));
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
@@ -95,7 +133,7 @@ fn sweep(dir: &Path, age: Duration) {
         }
         let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= age));
         if stale && let Err(e) = std::fs::remove_file(entry.path()) {
-            eprintln!("simee: reset: can't remove the leftover {}: {e}", entry.path().display());
+            sim_core::serve_log::warn("sim_api", &format!("simee: reset: can't remove the leftover {}: {e}", entry.path().display()));
         }
     }
 }
@@ -124,7 +162,7 @@ fn store(dir: &Path, b: &Baseline) -> Result<PathBuf, String> {
 pub(crate) fn forget(device: &str) {
     if let Some(state) = crate::state_dir() {
         for failure in forget_in(&state, device) {
-            eprintln!("simee: {failure}");
+            sim_core::serve_log::warn("sim_api", &format!("simee: {failure}"));
         }
     }
 }
@@ -176,7 +214,8 @@ fn plan_json(plan: &Plan) -> Value {
 
 /// Runs `reset`'s `action` on the device `t` reaches, recorded under `dir` as `device`.
 pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &Value) -> Result<Value, String> {
-    let action = str_param(p, "action").unwrap_or("apply");
+    let named = str_param(p, "action");
+    let action = named.unwrap_or("status");
     let keep = keep_param(p)?;
     if (!keep.apps.is_empty() || p.get("keep_driver").is_some_and(|v| !v.is_null())) && action != "apply" && action != "status" {
         return Err("keep and keep_driver apply to `apply` and `status`".into());
@@ -185,6 +224,11 @@ pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &
     match action {
         "capture" => {
             let now = read_state(t)?;
+            // A device whose shared storage can't be read still has a baseline; its files are then left alone.
+            let (files, files_error) = match files_once_mounted(t) {
+                Ok(files) => (files, None),
+                Err(e) => (None, Some(e)),
+            };
             let captured_unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let b = Baseline {
                 platform: platform.to_owned(),
@@ -192,21 +236,42 @@ pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &
                 captured_unix,
                 apps: now.apps,
                 settings: now.settings,
+                files,
             };
             let path = store(dir, &b)?;
             let rows: usize = b.settings.values().map(BTreeMap::len).sum();
-            Ok(json!({
+            let mut out = json!({
                 "action": "capture", "device": device, "apps": b.apps.len(), "settings_rows": rows,
-                "record": path.display().to_string(), "capture_ms": ms(start),
-            }))
+                "files": b.files.as_ref().map(BTreeSet::len), "record": path.display().to_string(), "capture_ms": ms(start),
+            });
+            if let Some(e) = files_error {
+                out["files_error"] = json!(e);
+            }
+            Ok(out)
         }
         "status" => {
             let b = load(dir, device)?;
             let plan = baseline::plan(&b, &read_state(t)?, &keep);
-            Ok(json!({
+            // Shared storage that can't be read hides neither the apps nor the settings.
+            let (files, files_error) = match added_files(t, &b) {
+                Ok(files) => (files, None),
+                Err(e) => (None, Some(e)),
+            };
+            let mut steps = plan_json(&plan);
+            steps["remove_files"] = json!(files.as_deref().map(on_sdcard));
+            let at_baseline = plan.settings_and_apps_match() && files.is_none_or(|f| f.is_empty()) && files_error.is_none();
+            let mut out = json!({
                 "action": "status", "device": device, "captured_unix": b.captured_unix,
-                "at_baseline": plan.settings_and_apps_match(), "plan": plan_json(&plan), "read_ms": ms(start),
-            }))
+                "at_baseline": at_baseline, "plan": steps, "read_ms": ms(start),
+            });
+            if let Some(e) = files_error {
+                out["files_error"] = json!(e);
+            }
+            if named.is_none() {
+                out["default_action"] = json!(true);
+                out["apply_with"] = json!(format!("simee reset {device} apply"));
+            }
+            Ok(out)
         }
         "forget" => {
             let path = record_path(dir, device)?;
@@ -218,7 +283,43 @@ pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &
             Ok(json!({"action": "forget", "device": device, "forgot": forgot}))
         }
         "apply" => apply(t, device, &load(dir, device)?, &keep, start),
-        other => Err(format!("unknown action `{other}` (capture, apply, status or forget)")),
+        other => Err(format!("unknown action `{other}` (capture, apply, status or forget; no action reads status)")),
+    }
+}
+
+/// The files in shared storage that came since the capture; `None` where the baseline holds no files to compare with.
+fn added_files(t: &dyn Target, b: &Baseline) -> Result<Option<Vec<String>>, String> {
+    let Some(was) = &b.files else { return Ok(None) };
+    Ok(t.files()?.map(|now| shared_files::added(was, &now)))
+}
+
+/// The files as paths on the device.
+fn on_sdcard(files: &[String]) -> Vec<String> {
+    files.iter().map(|f| format!("/sdcard/{f}")).collect()
+}
+
+/// Removes the files that came since the capture: those that went (`None`: none were compared), and each failure.
+/// What is still there is read back, since `rm -f` says nothing of a file it couldn't name.
+fn sweep_files(t: &dyn Target, b: &Baseline) -> (Option<Vec<String>>, Vec<Value>) {
+    let failure = |target: &str, error: &str| json!({"step": "remove_file", "target": target, "error": error});
+    let files = match added_files(t, b) {
+        Ok(Some(files)) if !files.is_empty() => files,
+        Ok(none) => return (none, Vec::new()),
+        Err(e) => return (None, vec![failure("/sdcard", &e)]),
+    };
+    let errors = t.remove_files(&files);
+    let mut failed: Vec<Value> = errors.iter().map(|e| failure("/sdcard", e)).collect();
+    match t.files() {
+        Ok(now) => {
+            let now = now.unwrap_or_default();
+            let (left, gone): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| now.contains(f));
+            failed.extend(on_sdcard(&left).iter().map(|f| failure(f, "still there after `rm`")));
+            (Some(on_sdcard(&gone)), failed)
+        }
+        Err(e) => {
+            failed.push(failure("/sdcard", &e));
+            (None, failed)
+        }
     }
 }
 
@@ -227,17 +328,17 @@ fn apply(t: &dyn Target, device: &str, b: &Baseline, keep: &Keep, start: Instant
     let read_ms = ms(start);
     let mut failed = Vec::new();
     let mut step = |what: &str, target: String, r: Result<(), String>| {
+        let ok = r.is_ok();
         if let Err(error) = r {
             failed.push(json!({"step": what, "target": target, "error": error}));
         }
+        ok
     };
     let apps = Instant::now();
-    for app in &plan.uninstall {
-        step("uninstall", app.clone(), t.uninstall(app));
-    }
-    for app in &plan.clear {
-        step("clear", app.clone(), t.clear(app));
-    }
+    let mut uninstalled = plan.uninstall.clone();
+    uninstalled.retain(|app| step("uninstall", app.clone(), t.uninstall(app)));
+    let mut cleared = plan.clear.clone();
+    cleared.retain(|app| step("clear", app.clone(), t.clear(app)));
     let apps_ms = ms(apps);
     let settings = Instant::now();
     for r in &plan.put {
@@ -247,13 +348,18 @@ fn apply(t: &dyn Target, device: &str, b: &Baseline, keep: &Keep, start: Instant
         step("delete", format!("{}/{}", r.namespace, r.key), t.delete(&r.namespace, &r.key));
     }
     let settings_ms = ms(settings);
+    // After the apps, which could still write files until they were stopped.
+    let files = Instant::now();
+    let (files_removed, files_failed) = sweep_files(t, b);
+    failed.extend(files_failed);
+    let files_ms = ms(files);
     let clean = failed.is_empty() && plan.missing.is_empty();
     Ok(json!({
         "action": "apply", "device": device, "clean": clean,
-        "uninstalled": plan.uninstall, "cleared": plan.clear, "missing": plan.missing,
+        "uninstalled": uninstalled, "cleared": cleared, "files_removed": files_removed, "missing": plan.missing,
         "settings_put": plan.put.len(), "settings_deleted": plan.delete.len(), "ignored": plan.ignored,
         "kept": plan.kept_apps, "kept_rows": plan.kept_rows, "failed": failed,
-        "read_ms": read_ms, "apps_ms": apps_ms, "settings_ms": settings_ms, "reset_ms": ms(start),
+        "read_ms": read_ms, "apps_ms": apps_ms, "settings_ms": settings_ms, "files_ms": files_ms, "reset_ms": ms(start),
     }))
 }
 
@@ -295,11 +401,52 @@ impl<P: crate::android_settings_provider::Provider> Target for AndroidTarget<'_,
     }
 
     fn put(&self, namespace: &str, key: &str, value: &str) -> Result<(), String> {
+        self.apply(namespace, key, Some(value))?;
         self.settings.put(&request(namespace)?, key, value)
     }
 
     fn delete(&self, namespace: &str, key: &str) -> Result<(), String> {
+        self.apply(namespace, key, None)?;
         self.settings.delete(&request(namespace)?, key).map(|_| ())
+    }
+
+    fn files(&self) -> Result<Option<BTreeSet<String>>, String> {
+        let (ok, out) = self.adb.shell_output(&shared_files::list_command(), PM_LIMIT)?;
+        shared_files::parse_list(ok, &out).map(Some)
+    }
+
+    fn remove_files(&self, files: &[String]) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (remove, forget) in shared_files::remove_commands(files) {
+            for command in [remove, forget] {
+                match self.adb.shell_output(&command, PM_LIMIT) {
+                    // `content` exits 0 for some failures and prints nothing when it worked.
+                    Ok((ok, out)) if !ok || out.contains("Error") || out.contains("Exception") => errors.push(out.trim().to_owned()),
+                    Ok(_) => {}
+                    Err(e) => errors.push(e),
+                }
+            }
+        }
+        errors
+    }
+}
+
+impl<P: crate::android_settings_provider::Provider> AndroidTarget<'_, P> {
+    /// Tells the service that keeps its own copy of the row ([`baseline::android_apply`]); the row
+    /// itself is still written after, so it reads exactly as the baseline did.
+    fn apply(&self, namespace: &str, key: &str, value: Option<&str>) -> Result<(), String> {
+        let Some(command) = baseline::android_apply(namespace, key, value) else { return Ok(()) };
+        if key == "airplane_mode_on" {
+            // Its command came with API 30: the adb client knows the older way.
+            return self.adb.set_airplane_mode(value == Some("1")).map(drop);
+        }
+        let (ok, out) = self.adb.shell_output(&command, PM_LIMIT)?;
+        // `cmd` and `svc` exit 0 for a subcommand the guest lacks.
+        match sim_core::fault::refusal(&out) {
+            Some(why) => Err(format!("`{command}`: {why}")),
+            None if !ok => Err(format!("`{command}`: {}", out.trim())),
+            None => Ok(()),
+        }
     }
 }
 
@@ -341,6 +488,13 @@ pub(crate) fn ios_user_apps(data: &Path) -> BTreeSet<String> {
     dirs.flatten().filter_map(|e| crate::db::container_id(&e.path())).collect()
 }
 
+/// `apps` without `all` on iOS (#4207): only the user's apps (those `ios_user_apps` found), the
+/// runtime's system apps left out.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn user_apps_only(apps: Vec<String>, user: &BTreeSet<String>) -> Vec<String> {
+    apps.into_iter().filter(|a| user.contains(a)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -354,6 +508,10 @@ mod tests {
         settings: RefCell<BTreeMap<String, Rows>>,
         calls: RefCell<Vec<String>>,
         refuse_put: Option<&'static str>,
+        /// Shared storage: `None` can't be read.
+        files: RefCell<Option<BTreeSet<String>>>,
+        /// A file `rm` leaves behind.
+        stuck: Option<&'static str>,
     }
 
     impl Target for Fake {
@@ -367,6 +525,9 @@ mod tests {
             Ok(self.settings.borrow().get(ns).cloned().unwrap_or_default())
         }
         fn uninstall(&self, app: &str) -> Result<(), String> {
+            if app == "com.stuck" {
+                return Err("DELETE_FAILED_INTERNAL_ERROR".into());
+            }
             self.calls.borrow_mut().push(format!("uninstall {app}"));
             self.apps.borrow_mut().remove(app);
             Ok(())
@@ -387,6 +548,16 @@ mod tests {
             self.calls.borrow_mut().push(format!("delete {ns}/{key}"));
             self.settings.borrow_mut().entry(ns.to_owned()).or_default().remove(key);
             Ok(())
+        }
+        fn files(&self) -> Result<Option<BTreeSet<String>>, String> {
+            self.files.borrow().clone().map(Some).ok_or_else(|| "no /sdcard".into())
+        }
+        fn remove_files(&self, files: &[String]) -> Vec<String> {
+            for f in files.iter().filter(|f| Some(f.as_str()) != self.stuck) {
+                self.calls.borrow_mut().push(format!("rm {f}"));
+                self.files.borrow_mut().as_mut().expect("files").remove(f);
+            }
+            Vec::new()
         }
     }
 
@@ -410,11 +581,58 @@ mod tests {
         let status = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
         assert_eq!(status["at_baseline"], false, "{status}");
         assert!(f.calls.borrow().is_empty(), "status changes nothing");
-        let out = run(&f, "android", "phone", &dir, &json!({"keep": ["com.driver"]})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply", "keep": ["com.driver"]})).expect("apply");
         assert_eq!(out["clean"], true, "{out}");
         assert_eq!(*f.calls.borrow(), ["uninstall com.session", "clear com.base", "put system/font_scale=1.0", "delete global/added"]);
         let again = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
         assert_eq!(again["at_baseline"], true, "{again}");
+    }
+
+    /// Dark mode is the UI mode service's: a reset that only wrote its row back left it on (#2464).
+    #[cfg(unix)]
+    #[test]
+    fn android_dark_mode_goes_back_through_its_service() {
+        let root = sim_core::scratch::Scratch::short("reset-night");
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone-night", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let fake = sim_android::testing::fake_adb(&android);
+        let _emulator = sim_android::testing::fake_emulator(&android, "phone-night");
+        let adb = android.device("phone-night").expect("device").adb(&android).expect("adb");
+        let t = AndroidTarget { adb: &adb, settings: crate::android_settings_provider::Stock(&adb) };
+        t.put("secure", "ui_night_mode", "2").expect("dark");
+        t.apply("secure", "ui_night_mode", None).expect("unset");
+        t.put("global", "airplane_mode_on", "0").expect("airplane");
+        t.put("system", "font_scale", "1.3").expect("a plain row");
+        let ran: Vec<String> = fake.calls().into_iter().filter(|c| c.contains("shell cmd ")).collect();
+        assert_eq!(ran, ["shell cmd uimode night yes", "shell cmd uimode night no", "shell cmd connectivity airplane-mode disable"]);
+        let written = fake.calls().iter().filter(|c| c.contains("settings put")).count();
+        assert_eq!(written, 3, "each row is written too: {:?}", fake.calls());
+    }
+
+    #[test]
+    fn user_apps_only_drops_system_apps_and_keeps_order() {
+        let user: BTreeSet<String> = ["com.b.app", "com.a.app"].map(String::from).into();
+        let all = ["com.a.app", "com.apple.Maps", "com.b.app"].map(String::from).to_vec();
+        assert_eq!(user_apps_only(all, &user), ["com.a.app", "com.b.app"]);
+        assert!(user_apps_only(vec!["com.apple.Maps".into()], &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn no_action_reads_status_and_changes_nothing() {
+        let dir = sim_core::scratch::Scratch::short("reset-default");
+        let f = device();
+        run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        f.apps.borrow_mut().insert("com.session".into());
+        let out = run(&f, "android", "phone", &dir, &json!({})).expect("default");
+        assert_eq!((&out["action"], &out["at_baseline"]), (&json!("status"), &json!(false)), "{out}");
+        assert_eq!(out["apply_with"], "simee reset phone apply", "{out}");
+        assert!(f.calls.borrow().is_empty(), "the default changes nothing: {:?}", f.calls.borrow());
+        assert!(f.apps.borrow().contains("com.session"));
     }
 
     #[test]
@@ -423,9 +641,66 @@ mod tests {
         let f = device();
         run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
         f.settings.borrow_mut().entry("system".into()).or_default().insert("system_locales".into(), Some("en-US".into()));
-        let out = run(&f, "android", "phone", &dir, &json!({})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
         assert_eq!((&out["clean"], &out["ignored"]), (&json!(true), &json!(["system/system_locales"])), "{out}");
         assert!(f.calls.borrow().iter().all(|c| !c.contains("system_locales")), "{:?}", f.calls.borrow());
+    }
+
+    /// #5585: what a session put in shared storage goes, what was there at the capture stays.
+    #[test]
+    fn files_added_since_the_capture_are_removed_and_listed() {
+        let dir = sim_core::scratch::Scratch::short("reset-files");
+        let mut f = device();
+        *f.files.borrow_mut() = Some(["DCIM/mine.jpg".to_owned()].into());
+        let cap = run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        assert_eq!(cap["files"], 1, "{cap}");
+        f.files.borrow_mut().as_mut().expect("files").extend(["DCIM/simee/a.jpg".to_owned(), "Download/b.pdf".to_owned()]);
+        let status = run(&f, "android", "phone", &dir, &json!({})).expect("status");
+        assert_eq!(
+            (&status["at_baseline"], &status["plan"]["remove_files"][1]),
+            (&json!(false), &json!("/sdcard/Download/b.pdf")),
+            "{status}"
+        );
+        assert!(f.calls.borrow().is_empty(), "status removes nothing");
+        f.stuck = Some("Download/b.pdf");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
+        assert_eq!((&out["clean"], &out["files_removed"]), (&json!(false), &json!(["/sdcard/DCIM/simee/a.jpg"])), "{out}");
+        assert_eq!(out["failed"][0]["target"], "/sdcard/Download/b.pdf", "{out}");
+        f.stuck = None;
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
+        assert_eq!((&out["clean"], &out["files_removed"]), (&json!(true), &json!(["/sdcard/Download/b.pdf"])), "{out}");
+        assert_eq!(f.files.borrow().clone().expect("files"), ["DCIM/mine.jpg".to_owned()].into());
+        assert_eq!(run(&f, "android", "phone", &dir, &json!({})).expect("status")["at_baseline"], true);
+    }
+
+    /// Files are never removed against a baseline that doesn't say which were there.
+    #[test]
+    fn a_baseline_without_files_removes_none() {
+        let dir = sim_core::scratch::Scratch::short("reset-no-files");
+        let f = device();
+        let cap = run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        assert_eq!((&cap["files"], &cap["files_error"]), (&Value::Null, &json!("no /sdcard")), "{cap}");
+        *f.files.borrow_mut() = Some(["DCIM/a.jpg".to_owned()].into());
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
+        assert_eq!((&out["clean"], &out["files_removed"]), (&json!(true), &Value::Null), "{out}");
+        assert!(f.calls.borrow().iter().all(|c| !c.starts_with("rm ")), "{:?}", f.calls.borrow());
+        // And a listing that fails after a good capture is a failed step, not an empty one.
+        run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        *f.files.borrow_mut() = None;
+        let status = run(&f, "android", "phone", &dir, &json!({})).expect("status");
+        assert_eq!((&status["at_baseline"], &status["files_error"]), (&json!(false), &json!("no /sdcard")), "{status}");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
+        assert_eq!((&out["clean"], &out["failed"][0]["step"]), (&json!(false), &json!("remove_file")), "{out}");
+    }
+
+    #[test]
+    fn an_app_that_stays_is_not_listed_as_uninstalled() {
+        let dir = sim_core::scratch::Scratch::short("reset-stuck");
+        let f = device();
+        run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        f.apps.borrow_mut().extend(["com.new".to_owned(), "com.stuck".to_owned()]);
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
+        assert_eq!((&out["uninstalled"], &out["failed"][0]["target"]), (&json!(["com.new"]), &json!("com.stuck")), "{out}");
     }
 
     #[test]
@@ -436,7 +711,7 @@ mod tests {
         f.refuse_put = Some("font_scale");
         f.settings.borrow_mut().get_mut("system").expect("system").insert("font_scale".into(), Some("2".into()));
         f.apps.borrow_mut().remove("com.base");
-        let out = run(&f, "android", "phone", &dir, &json!({})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
         assert_eq!(out["clean"], false, "{out}");
         assert_eq!(out["missing"], json!(["com.base"]));
         assert_eq!(out["failed"][0]["target"], "system/font_scale", "{out}");
@@ -504,7 +779,7 @@ mod tests {
         f.apps.borrow_mut().insert(driver.into());
         let service = format!("{driver}/{driver}.CtrlProxy");
         f.settings.borrow_mut().entry("secure".into()).or_default().insert("enabled_accessibility_services".into(), Some(service.clone()));
-        let out = run(&f, "android", "phone", &dir, &json!({})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
         assert_eq!((&out["clean"], &out["kept"]), (&json!(true), &json!([driver])), "{out}");
         assert_eq!(out["kept_rows"], json!(["secure/enabled_accessibility_services"]), "{out}");
         assert_eq!(*f.calls.borrow(), ["clear com.base", "clear com.driver"]);
@@ -512,7 +787,7 @@ mod tests {
         let status = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
         assert_eq!(status["at_baseline"], true, "{status}");
         // keep_driver: false resets it like any other app.
-        let out = run(&f, "android", "phone", &dir, &json!({"keep_driver": false})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply", "keep_driver": false})).expect("apply");
         assert_eq!(out["uninstalled"], json!([driver]), "{out}");
         assert!(f.calls.borrow().iter().any(|c| c == "delete secure/enabled_accessibility_services"), "{:?}", f.calls.borrow());
         let e = run(&f, "android", "phone", &dir, &json!({"keep_driver": "no"})).expect_err("bool");

@@ -63,6 +63,9 @@ const HOSTMEM_TAG: u64 = 0x5349_4d45_0000_0000;
 pub enum Submit {
     /// Not the old protocol: the renderer gets it as it is.
     Pass,
+    /// The new protocol's `GFXSTREAM_CONTEXT_CREATE {resource}`: the renderer gets it as it is, if
+    /// the device finds `resource` can be a ring of the context's.
+    Create { resource: u32 },
     /// Taken care of: the renderer gets nothing.
     Done,
     /// Write `words` (little-endian) at the start of resource `resource`'s guest backing, the
@@ -103,12 +106,13 @@ impl LegacyAsg {
     /// whether resource `id` is a blob this context created: the new protocol's create names
     /// one; the old one names the subdevice type, before the guest has made any blob.
     pub fn submit(&mut self, ctx: u32, cmd: &[u8], ctx_blob: impl Fn(u32) -> bool) -> Submit {
-        // The new protocol's create and ping are 8 bytes; the old pings 44 and 48.
+        // The new protocol's create and ping are 8 bytes; the old pings 44 and 48. A create goes
+        // by its opcode at any length, as in the renderer.
         match (word(cmd, 0), cmd.len()) {
-            (OP_CREATE, 8) => {
+            (OP_CREATE, _) => {
                 let arg = word(cmd, 1);
                 if arg != SUBDEVICE_VIRTIO_GPU_GRAPHICS || ctx_blob(arg) {
-                    return Submit::Pass;
+                    return Submit::Create { resource: arg };
                 }
                 self.contexts.insert(ctx, Context::default());
                 Submit::Done
@@ -240,8 +244,10 @@ mod tests {
     fn the_new_protocol_passes_through() {
         let mut asg = LegacyAsg::default();
         // GFXSTREAM_CONTEXT_CREATE of the context's own blob, even one numbered 10.
-        assert_eq!(asg.submit(1, &cmd(&[OP_CREATE, 10]), |id| id == 10), Submit::Pass);
-        assert_eq!(asg.submit(1, &cmd(&[OP_CREATE, 4]), |_| false), Submit::Pass);
+        assert_eq!(asg.submit(1, &cmd(&[OP_CREATE, 10]), |id| id == 10), Submit::Create { resource: 10 });
+        assert_eq!(asg.submit(1, &cmd(&[OP_CREATE, 4]), |_| false), Submit::Create { resource: 4 });
+        assert_eq!(asg.submit(1, &cmd(&[OP_CREATE, 4, 0, 0]), |_| false), Submit::Create { resource: 4 }, "a longer one");
+        assert_eq!(asg.submit(1, &cmd(&[OP_CREATE]), |_| false), Submit::Create { resource: 0 }, "names no resource");
         assert_eq!(asg.submit(1, &cmd(&[OP_PING, 10]), |_| true), Submit::Pass, "GFXSTREAM_CONTEXT_PING");
         assert!(asg.is_empty());
         // Other commands (renderControl, export syncs) and the old pings of a context that never

@@ -114,7 +114,10 @@
         func setCategory(_ identifier: String, actions: [PrototypeNotificationAction]) async {
             guard let center else { return }
             var categories = await center.notificationCategories()
-            guard !Task.isCancelled, !categories.contains(where: { $0.identifier == identifier }) else { return }
+            let registered = categories.first { $0.identifier == identifier }
+            guard !Task.isCancelled, registered?.options.contains(.customDismissAction) != true else { return }
+            // One an older agent registered without the dismiss option.
+            if let registered { categories.remove(registered) }
             let buttons: [UNNotificationAction] = actions.map { action in
                 let options: UNNotificationActionOptions = action.opensApp ? [.foreground] : []
                 if let placeholder = action.replyPlaceholder {
@@ -126,7 +129,7 @@
                 return UNNotificationAction(identifier: action.id, title: action.label, options: options)
             }
             categories.insert(UNNotificationCategory(
-                identifier: identifier, actions: buttons, intentIdentifiers: [], options: []
+                identifier: identifier, actions: buttons, intentIdentifiers: [], options: .customDismissAction
             ))
             center.setNotificationCategories(categories)
         }
@@ -137,13 +140,26 @@
             async -> UNNotificationPresentationOptions
         {
             let content = notification.request.content
-            guard content.userInfo["recordId"] is String else { return [] }
+            let info = content.userInfo
+            guard let recordId = info["recordId"] as? String else { return [] }
+            let prototypeId = info["prototypeId"] as? String
+            let notificationId = info["notificationId"] as? String
+            let scheduled = info["fireAt"] != nil
             let badge = content.badge?.intValue
             let quiet = content.sound == nil
             let passive = content.interruptionLevel == .passive
             let date = notification.date
             await MainActor.run {
                 if let badge { Self.recordBadge(badge, date: date) }
+                // iOS tells the app a request fired only while the app is in the foreground.
+                if scheduled, let prototypeId, let notificationId,
+                   let record = records.first(where: { $0.identifier == recordId })
+                {
+                    onResponse?(PrototypeNotificationResponse(
+                        prototypeId: prototypeId, notificationId: notificationId,
+                        actionId: nil, reply: nil, data: record.data, occurrence: .scheduledFired
+                    ))
+                }
                 onChange?()
             }
             if quiet { return [.list, .badge] }
@@ -151,26 +167,34 @@
         }
 
         nonisolated func userNotificationCenter(
-            _: UNUserNotificationCenter, didReceive response: UNNotificationResponse
-        )
-            async
-        {
+            _: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+            withCompletionHandler completionHandler: @escaping () -> Void
+        ) {
+            // UIKit raises an exception when this is called off the main thread, as the async form of this method
+            // does (simee#4052): a tap on a notification of an app in the background ended the app.
+            nonisolated(unsafe) let done = completionHandler
             let info = response.notification.request.content.userInfo
             guard let recordId = info["recordId"] as? String,
                   let prototypeId = info["prototypeId"] as? String,
-                  let notificationId = info["notificationId"] as? String,
-                  response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
-            let action = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+                  let notificationId = info["notificationId"] as? String
+            else {
+                Task { @MainActor in done() }
+                return
+            }
+            let dismissed = response.actionIdentifier == UNNotificationDismissActionIdentifier
+            let action = dismissed || response.actionIdentifier == UNNotificationDefaultActionIdentifier
                 ? nil : response.actionIdentifier
             let reply = (response as? UNTextInputNotificationResponse)?.userText
             let badge = response.notification.request.content.badge?.intValue
             let date = response.notification.date
-            await MainActor.run {
+            Task { @MainActor in
+                defer { done() }
                 if let badge { Self.recordBadge(badge, date: date) }
                 guard let record = records.first(where: { $0.identifier == recordId }) else { return }
                 onResponse?(PrototypeNotificationResponse(
                     prototypeId: prototypeId, notificationId: notificationId,
-                    actionId: action, reply: reply, data: record.data
+                    actionId: action, reply: reply, data: record.data,
+                    occurrence: dismissed ? .dismissed : .response
                 ))
                 onChange?()
             }

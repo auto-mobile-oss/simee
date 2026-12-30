@@ -113,6 +113,9 @@ struct PrototypeSpec: Decodable {
     let locationBlock: JSONValue?
     let sensorsBlock: JSONValue?
     let notificationsBlock: JSONValue?
+    /// The fake identity provider's accounts and session length (#4094).
+    let authBlock: JSONValue?
+    let commerceBlock: JSONValue?
     let requiresNotifications: Bool
     let platformHandlers: [String: JSONValue]
     let declaredPlatform: Set<String>
@@ -153,6 +156,8 @@ struct PrototypeSpec: Decodable {
         locationBlock = try container.decodeIfPresent(JSONValue.self, forKey: .location)
         sensorsBlock = try container.decodeIfPresent(JSONValue.self, forKey: .sensors)
         notificationsBlock = try container.decodeIfPresent(JSONValue.self, forKey: .notifications)
+        authBlock = try container.decodeIfPresent(JSONValue.self, forKey: .auth)
+        commerceBlock = try container.decodeIfPresent(JSONValue.self, forKey: .commerce)
         links = try container.decodeIfPresent([JSONValue].self, forKey: .links) ?? []
         requiredCapabilities = try PrototypePlatformValidator.capabilities(
             container.decodeIfPresent(JSONValue.self, forKey: .requires)
@@ -161,8 +166,8 @@ struct PrototypeSpec: Decodable {
         motion = try container.decodeIfPresent(String.self, forKey: .motion)
         // The host validator owns the strict shape; a malformed block means "no storage" here.
         storage = (try? container.decodeIfPresent(PrototypeStorageBlock.self, forKey: .storage))
-        let raw = try container.decode(JSONValue.self, forKey: .root)
-        authoredRoot = raw
+        authoredRoot = try container.decode(JSONValue.self, forKey: .root)
+        let raw = PrototypeBottomAccessory.placed(authoredRoot).root
         platformHandlers = try container.decodeIfPresent(JSONValue.self, forKey: .platform)?.objectFields?["on"]?
             .objectFields ?? [:]
         strings = container.contains(.strings) ? try container.decode(JSONValue.self, forKey: .strings) : nil
@@ -186,8 +191,8 @@ struct PrototypeSpec: Decodable {
             requires: requires,
             handlers: container.decodeIfPresent(JSONValue.self, forKey: .platform),
             channels: channels,
-            auth: container.decodeIfPresent(JSONValue.self, forKey: .auth),
-            commerce: container.decodeIfPresent(JSONValue.self, forKey: .commerce),
+            auth: authBlock,
+            commerce: commerceBlock,
             storage: container.decodeIfPresent(JSONValue.self, forKey: .storage),
             location: container.decodeIfPresent(JSONValue.self, forKey: .location),
             sensors: container.decodeIfPresent(JSONValue.self, forKey: .sensors),
@@ -232,6 +237,7 @@ struct PrototypeSpec: Decodable {
     )
         throws -> PrototypeNode
     {
+        let raw = PrototypeBottomAccessory.placed(raw).root
         try PrototypeStrings.validate(
             spec: ["root": raw].merging(strings.map { ["strings": $0] } ?? [:]) { $1 },
             nodes: stringNodes(raw)
@@ -308,6 +314,8 @@ struct PrototypeSpec: Decodable {
         locationBlock = spec.locationBlock
         sensorsBlock = spec.sensorsBlock
         notificationsBlock = spec.notificationsBlock
+        authBlock = spec.authBlock
+        commerceBlock = spec.commerceBlock
         requiresNotifications = spec.requiresNotifications
         platformHandlers = spec.platformHandlers
         platformState = spec.platformState
@@ -499,7 +507,7 @@ enum PrototypeModeValue: Decodable, Equatable, Sendable, ExpressibleByStringLite
         switch self {
         case let .single(value): value
         case let .modes(light, darkValue): dark ? darkValue : light
-        // Resolved by the media runtime; until then the slot is empty and draws the placeholder.
+        // `PrototypeMediaItems.resolve` found no item there: the slot is empty and draws the placeholder.
         case .data: ""
         }
     }
@@ -993,7 +1001,12 @@ final class PrototypeNode: Decodable {
     let onDismiss: [PrototypeAction]?
     let edge: String?
     /// Menu entries decoded from the same `items` JSON key, preserving navigation items.
+    /// A split button's `split.menu` too.
     let menuItems: [PrototypeMenuItem]?
+    /// A floating button's `menu.items`.
+    let fabItems: [PrototypeAppBarAction]?
+    /// A `loadingIndicator` on a circle of the container color.
+    let contained: Bool?
     let pager: String?
     let onScroll: String?
     let scroll: String?
@@ -1093,6 +1106,8 @@ final class PrototypeNode: Decodable {
     let showUserLocation: Bool?
     let onMarkerTap: [JSONValue]?
     let onCameraIdle: [String: JSONValue]?
+    /// A `videoPlayer`'s fields (#4078).
+    let video: PrototypeVideoNode?
     /// Gesture-only nodes have the same touch target and accessibility semantics as tap nodes.
     var isInteractive: Bool {
         onTap != nil || onLongPress != nil || onDoubleTap != nil
@@ -1108,7 +1123,7 @@ final class PrototypeNode: Decodable {
         case effect, name, label, variant, stateKey, placeholder, axis, items, pager
         case anchorTo, caret, spotlight, onDismiss, edge
         case onScroll, scroll
-        case scrollable, openWhen, detents, scrim, dragHandle, options, icon, size
+        case scrollable, openWhen, detents, scrim, dragHandle, options, icon, size, split, menu, contained
         case orientation, min, max, step, title, navigationIcon, actions, confirm
         case dismiss, action, durationMs, hourKey, minuteKey, is24Hour, headline, supporting
         case leadingIcon, trailing, swipeActions
@@ -1209,13 +1224,18 @@ final class PrototypeNode: Decodable {
         repeatKey = try container.decodeIfPresent(String.self, forKey: .repeatKey)
         repeatIdentity = try container.decodeIfPresent(String.self, forKey: .repeatIdentity)
         axis = try container.decodeIfPresent(String.self, forKey: .axis)
-        if decodedType == "menu" {
+        if ["menu", "contextMenu"].contains(decodedType) {
             items = nil
             menuItems = try container.decode([PrototypeMenuItem].self, forKey: .items)
         } else {
             items = type == "adaptive" ? nil : try container.decodeIfPresent([NavItem].self, forKey: .items)
-            menuItems = nil
+            menuItems = decodedType == "button"
+                ? try container.decodeIfPresent(PrototypeButtonSplit.self, forKey: .split)?.menu : nil
         }
+        fabItems = decodedType == "fab"
+            ? try container.decodeIfPresent(PrototypeFabMenu.self, forKey: .menu)?.items : nil
+        contained = decodedType == "loadingIndicator"
+            ? try container.decodeIfPresent(Bool.self, forKey: .contained) : nil
         pager = try container.decodeIfPresent(String.self, forKey: .pager)
         onScroll = try container.decodeIfPresent(String.self, forKey: .onScroll)
         scroll = try container.decodeIfPresent(String.self, forKey: .scroll)
@@ -1312,6 +1332,7 @@ final class PrototypeNode: Decodable {
         showUserLocation = try container.decodeIfPresent(Bool.self, forKey: .showUserLocation)
         onMarkerTap = try container.decodeIfPresent([JSONValue].self, forKey: .onMarkerTap)
         onCameraIdle = try container.decodeIfPresent([String: JSONValue].self, forKey: .onCameraIdle)
+        video = decodedType == "videoPlayer" ? try PrototypeVideoNode(from: decoder) : nil
     }
 
     /// Android's `resolvePrototypeStyle`: every `styleWhen` entry whose condition holds is merged over
@@ -1360,6 +1381,7 @@ final class PrototypeNode: Decodable {
     func collectAssets(into ids: inout Set<String>) {
         // A {light, dark} pair references both ids, whichever mode is drawn.
         ids.formUnion(asset?.values ?? [])
+        if let poster = video?.poster { ids.insert(poster) }
         for fallback in [imagePlaceholder, imageError] {
             if let asset = fallback?.objectFields?["asset"]?.stringValue { ids.insert(asset) }
         }

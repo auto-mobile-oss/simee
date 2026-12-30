@@ -34,6 +34,12 @@ internal class FakePrototypeAssetFiles : PrototypeAssetFiles {
   }
 }
 
+/** What a dismissal does to this store alone. */
+internal fun PrototypeAssetStore.release(): PrototypeAssetRelease {
+  val ticket = retire()
+  return PrototypeAssetRelease { inUse -> dropRetired(ticket, inUse) }
+}
+
 /** Holds work until [runAll], standing in for the IO executor the store defers file deletes to. */
 internal class QueuedExecutor : Executor {
   private val tasks = ArrayDeque<Runnable>()

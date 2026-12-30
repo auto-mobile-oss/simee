@@ -1,0 +1,15 @@
+# cargo-deny's config for scripts/ci/audit.sh: the RustSec advisory check over every tracked
+# Cargo.lock (root, desktop/, website/, tear/), #3944. Advisories only: no license or duplicate-
+# version checks. docs/development.md "Advisory audit".
+
+[advisories]
+# Check unmaintained crates in the whole tree. cargo-deny's default looks only at workspace members'
+# direct dependencies, which would hide every transitive one below.
+unmaintained = "all"
+# Each ignore carries a reason and what pulls the crate in. Drop an entry when the crate leaves the
+# lockfiles (cargo-deny only warns about an ignore nothing matches).
+ignore = [
+  # Unmaintained, with no known vulnerability. From re_rav1d, the AV1 decoder behind sim-camera's
+  # optional `av1` feature; every release of it (0.1.3 is the newest) needs paste.
+  { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, no known vulnerability; via re_rav1d (sim-camera's av1), with no release that drops it" },
+]

@@ -1709,7 +1709,10 @@ mod tests {
             rt.update(|s, _| {
                 s.resources.reorder(0.0);
             });
-            rt.frame(1.0 / 60.0);
+            // The list's virtual rows build their overscan over the frames after the first.
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
             let before = order(&rt);
             let pos = |o: &[String], id: &str| o.iter().position(|k| k == id).expect("listed");
             assert!(pos(&before, "pixel_9") < pos(&before, "A1"), "pixel_9 is the busier: {before:?}");

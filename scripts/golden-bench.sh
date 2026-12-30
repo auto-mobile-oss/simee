@@ -12,7 +12,7 @@
 # <sysdir> is relative to the SDK, e.g. system-images/android-36/default/x86_64. Environment:
 #   EMU          the emu binary (default: this checkout's target/release/emu)
 #   EMU_ARGS     more `-create-avd` flags (default: -memory 1536 -cores 4)
-#   ANDROID_HOME, ANDROID_AVD_HOME, EMU_QEMU as for emu; adb is $ANDROID_HOME/platform-tools/adb
+#   ANDROID_HOME, ANDROID_AVD_HOME as for emu (and, with v0.6.0's emu, EMU_X86_BOARD and EMU_QEMU); adb is $ANDROID_HOME/platform-tools/adb
 #   BOOT_TIMEOUT seconds to wait for boot and for the launcher (default 1500)
 #
 # A median of three: run it three times with new names, e.g. for N in 1 2 3.
@@ -52,7 +52,7 @@ while awk -v t="$(since "$t1")" -v m="$timeout_s" 'BEGIN {exit !(t < m)}'; do
     break
   }
   [ -n "$port" ] || port=$(sed -n 's/^emu: .* on emulator-\([0-9]*\) .*/\1/p' "$out/boot.log" | head -1)
-  if [ -z "$boot_s" ] && grep -q '^emu: boot completed' "$out/boot.log"; then boot_s=$(since "$t1"); fi
+  if [ -z "$boot_s" ] && grep -q 'emu: boot completed in' "$out/boot.log"; then boot_s=$(since "$t1"); fi
   if [ -n "$boot_s" ] && [ -n "$port" ]; then
     if grep -qi launcher < <("$adb" -s "emulator-$port" shell dumpsys activity activities 2>/dev/null | grep -i ResumedActivity); then
       launcher_s=$(since "$t1")

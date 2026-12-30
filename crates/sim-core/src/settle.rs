@@ -37,6 +37,8 @@ pub struct Cpu {
 pub struct Tree {
     /// Accumulated CPU by pid.
     pub cpu: HashMap<i32, Cpu>,
+    /// Each process's name by pid, where it could be read.
+    pub names: HashMap<i32, String>,
     /// Whether SpringBoard (the home screen and the process that answers touches) is running.
     pub springboard: bool,
 }
@@ -62,6 +64,10 @@ pub trait Procs {
     fn list(&mut self) -> Vec<Entry>;
     /// `pid`'s accumulated CPU; `None` when it has exited.
     fn cpu(&mut self, pid: i32) -> Option<Cpu>;
+    /// `pid`'s name, for saying which process kept a device busy; `None` when it can't be read.
+    fn name(&mut self, _pid: i32) -> Option<String> {
+        None
+    }
 }
 
 /// The tree under `root` (a device's `launchd_sim`), from one table and the CPU of the tree's
@@ -76,6 +82,7 @@ pub fn tree(procs: &mut impl Procs, root: i32) -> Option<Tree> {
     }
     let mut tree = Tree::default();
     tree.cpu.insert(root, procs.cpu(root)?);
+    tree.names.extend(procs.name(root).map(|n| (root, n)));
     let mut todo = vec![root];
     while let Some(pid) = todo.pop() {
         for kid in children.get(&pid).into_iter().flatten() {
@@ -84,6 +91,7 @@ pub fn tree(procs: &mut impl Procs, root: i32) -> Option<Tree> {
             }
             let Some(cpu) = procs.cpu(kid.pid) else { continue };
             tree.cpu.insert(kid.pid, cpu);
+            tree.names.extend(procs.name(kid.pid).map(|n| (kid.pid, n)));
             tree.springboard |= kid.springboard;
             todo.push(kid.pid);
         }
@@ -115,6 +123,20 @@ impl Default for Rule {
     }
 }
 
+/// The CPU threshold of an Android guest in software mode (an emulated CPU), percent of one core. The guest's
+/// own CPU time is what the rule reads, and a guest whose CPU the host emulates takes several
+/// times longer for the same work, so a booted, idle guest reads far above the 10 % that an
+/// accelerated one idles under (#4389: 44 % of a core with the guest idle for 600 s).
+pub const SOFTWARE_CPU_PCT: f64 = 60.0;
+
+impl Rule {
+    /// This rule for a guest in software mode: [`SOFTWARE_CPU_PCT`] replaces the threshold unless
+    /// the caller set one (`explicit_cpu`) or it is already higher.
+    pub fn for_software(self, explicit_cpu: bool) -> Rule {
+        if explicit_cpu { self } else { Rule { cpu_pct: self.cpu_pct.max(SOFTWARE_CPU_PCT), ..self } }
+    }
+}
+
 /// A tree's CPU over a window, percent of one core: all of it, and the background part.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Load {
@@ -138,13 +160,32 @@ impl Load {
     }
 }
 
+/// One process's share of a settle window, percent of one core, by what the rule judges.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Busy {
+    pub pid: i32,
+    /// `None` when no sample could read it.
+    pub name: Option<String>,
+    pub cpu_pct: f64,
+}
+
+/// The time between two samples and the CPU the tree used in it: all of it, and by process.
+#[derive(Debug)]
+struct Interval {
+    dt: f64,
+    used: Cpu,
+    by: Vec<(i32, Cpu)>,
+}
+
 /// Watches one device's samples and says when it has settled.
 #[derive(Debug)]
 pub struct Settler {
     rule: Rule,
     last: Option<(f64, Tree)>,
-    /// (seconds, CPU used) per interval between samples, newest last, spanning at most the window.
-    intervals: VecDeque<(f64, Cpu)>,
+    /// The intervals between samples, newest last, spanning at most the window.
+    intervals: VecDeque<Interval>,
+    /// The names of the processes seen, those that have exited since included.
+    names: HashMap<i32, String>,
     /// CPU the tree used over the whole wait (see [`Settler::used`]).
     used: Cpu,
     /// Count the first sample's accumulated CPU as used: every process in it started with this
@@ -156,7 +197,15 @@ pub struct Settler {
 
 impl Settler {
     pub fn new(rule: Rule) -> Settler {
-        Settler { rule, last: None, intervals: VecDeque::new(), used: Cpu::default(), since_boot: false, trace: None }
+        Settler {
+            rule,
+            last: None,
+            intervals: VecDeque::new(),
+            names: HashMap::new(),
+            used: Cpu::default(),
+            since_boot: false,
+            trace: None,
+        }
     }
 
     /// A settler for a device this boot just started: [`Settler::used`] then counts the CPU
@@ -180,6 +229,11 @@ impl Settler {
     /// boot still running) keeps pushing, and the first true once it may is the settle.
     pub fn push(&mut self, t: f64, tree: Tree) -> bool {
         let springboard = tree.springboard;
+        for (pid, name) in &tree.names {
+            if self.names.get(pid) != Some(name) {
+                self.names.insert(*pid, name.clone());
+            }
+        }
         let mut interval = Cpu::default();
         if let Some((t0, prev)) = self.last.take() {
             let dt = t - t0;
@@ -187,14 +241,22 @@ impl Settler {
                 // A process seen in both samples adds what it used since; a new one, all it has
                 // used (it started in the interval, or was missed by the last walk).
                 let mut used = Cpu::default();
+                let mut by = Vec::new();
                 for (pid, now) in &tree.cpu {
                     let before = prev.cpu.get(pid).copied().unwrap_or_default();
-                    used.total_s += (now.total_s - before.total_s).max(0.0);
-                    used.background_s += (now.background_s - before.background_s).max(0.0);
+                    let its = Cpu {
+                        total_s: (now.total_s - before.total_s).max(0.0),
+                        background_s: (now.background_s - before.background_s).max(0.0),
+                    };
+                    used.total_s += its.total_s;
+                    used.background_s += its.background_s;
+                    if its.total_s > 0.0 {
+                        by.push((*pid, its));
+                    }
                 }
                 self.used.total_s += used.total_s;
                 self.used.background_s += used.background_s;
-                self.intervals.push_back((dt, used));
+                self.intervals.push_back(Interval { dt, used, by });
                 interval = used;
             }
         } else if self.since_boot {
@@ -208,14 +270,14 @@ impl Settler {
         }
         self.last = Some((t, tree));
         let window = self.rule.window.as_secs_f64();
-        while self.intervals.len() > 1 && self.span() - self.intervals.front().map_or(0.0, |i| i.0) >= window {
+        while self.intervals.len() > 1 && self.span() - self.intervals.front().map_or(0.0, |i| i.dt) >= window {
             self.intervals.pop_front();
         }
         springboard && self.full() && self.load().is_some_and(|l| l.quiet(&self.rule))
     }
 
     fn span(&self) -> f64 {
-        self.intervals.iter().map(|i| i.0).sum()
+        self.intervals.iter().map(|i| i.dt).sum()
     }
 
     /// Whether the samples cover a whole window yet.
@@ -227,10 +289,28 @@ impl Settler {
     pub fn load(&self) -> Option<Load> {
         let span = self.span();
         (span > 0.0).then(|| {
-            let total: f64 = self.intervals.iter().map(|i| i.1.total_s).sum();
-            let background: f64 = self.intervals.iter().map(|i| i.1.background_s.min(i.1.total_s)).sum();
+            let total: f64 = self.intervals.iter().map(|i| i.used.total_s).sum();
+            let background: f64 = self.intervals.iter().map(|i| i.used.background_s.min(i.used.total_s)).sum();
             Load { total_pct: 100.0 * total / span, background_pct: 100.0 * background / span }
         })
+    }
+
+    /// The `n` processes that used the most of the CPU the rule judges over the window so far,
+    /// busiest first; those that used none are left out.
+    pub fn busiest(&self, n: usize) -> Vec<Busy> {
+        let span = self.span();
+        if span <= 0.0 {
+            return Vec::new();
+        }
+        let mut by: HashMap<i32, f64> = HashMap::new();
+        for (pid, used) in self.intervals.iter().flat_map(|i| &i.by) {
+            let judged = if self.rule.foreground { (used.total_s - used.background_s).max(0.0) } else { used.total_s };
+            *by.entry(*pid).or_default() += judged;
+        }
+        let mut busy: Vec<(i32, f64)> = by.into_iter().filter(|(_, s)| *s > 0.0).collect();
+        busy.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        busy.truncate(n);
+        busy.into_iter().map(|(pid, s)| Busy { pid, name: self.names.get(&pid).cloned(), cpu_pct: 100.0 * s / span }).collect()
     }
 
     /// The tree's CPU use over the window so far, percent of one core (all of it).
@@ -284,7 +364,7 @@ pub fn replay(trace: &[Mark], rule: Rule, open: f64) -> Replay {
     for m in trace {
         acc.total_s += m.used.total_s;
         acc.background_s += m.used.background_s;
-        let quiet = s.push(m.t, Tree { cpu: [(1, acc)].into(), springboard: m.springboard });
+        let quiet = s.push(m.t, Tree { cpu: [(1, acc)].into(), springboard: m.springboard, ..Tree::default() });
         match out.settled_s {
             None if quiet && m.t >= open => out.settled_s = Some(m.t),
             Some(_) if out.unsettled_s.is_none() && s.full() && !s.load().is_some_and(|l| l.quiet(&rule)) => {
@@ -345,6 +425,9 @@ mod tests {
             self.cpu_reads += 1;
             self.procs.get(&pid).map(|p| p.1)
         }
+        fn name(&mut self, pid: i32) -> Option<String> {
+            self.procs.get(&pid).map(|p| p.2.to_string())
+        }
     }
 
     /// The host: launchd, a device's launchd_sim (100) with SpringBoard (110) and its child, a
@@ -358,6 +441,17 @@ mod tests {
             .with(300, 1, 1.0, "launchd_sim")
             .with(310, 300, 9.0, "SpringBoard")
             .with(200, 1, 9.0, "Unrelated")
+    }
+
+    #[test]
+    fn software_mode_raises_the_default_threshold_only() {
+        let r = Rule::default();
+        assert_eq!(r.for_software(false).cpu_pct, SOFTWARE_CPU_PCT);
+        assert_eq!(r.for_software(true), r, "an explicit threshold stands");
+        assert_eq!(Rule { cpu_pct: 90.0, ..r }.for_software(false).cpu_pct, 90.0);
+        // The 44 % an idle guest read in #4389 is busy by the default and quiet by the software one.
+        let load = Load { total_pct: 44.0, background_pct: 0.0 };
+        assert!(!load.quiet(&r) && load.quiet(&r.for_software(false)));
     }
 
     #[test]
@@ -565,6 +659,40 @@ mod tests {
             assert!(!s.push(f64::from(t), quiet.clone()));
         }
         assert!(s.push(5.0, sample(1.0)), "SpringBoard up and quiet");
+    }
+
+    #[test]
+    fn the_busiest_processes_are_named_by_the_cpu_the_rule_judges() {
+        // Over 10 s: diagnosticd 4 s, apsd 2 s, a background indexer 6 s (0.5 s of it not
+        // background), and a helper that used 1 s and exited.
+        let at = |t: f64| {
+            let mut h =
+                host(0.0).with(120, 100, 0.4 * t, "diagnosticd").with(121, 100, 0.2 * t, "apsd").with(122, 100, 0.6 * t, "mds_stores");
+            if let Some(p) = h.procs.get_mut(&122) {
+                p.1.background_s = 0.55 * t;
+            }
+            if t < 5.0 { h.with(123, 100, 0.25 * t, "helper") } else { h }
+        };
+        let run = |rule| {
+            let mut s = Settler::new(rule);
+            for t in 0..=10 {
+                s.push(f64::from(t), tree(&mut at(f64::from(t)), 100).expect("tree"));
+            }
+            s
+        };
+        let rows = |s: &Settler, n| -> Vec<(i32, String, f64)> {
+            s.busiest(n).into_iter().map(|b| (b.pid, b.name.unwrap_or_default(), b.cpu_pct.round())).collect()
+        };
+        let s = run(Rule::default());
+        assert_eq!(
+            rows(&s, 3),
+            [(120, "diagnosticd".into(), 40.0), (121, "apsd".into(), 20.0), (123, "helper".into(), 10.0)],
+            "foreground only, the exited helper still named"
+        );
+        assert_eq!(rows(&s, 9).len(), 4, "the idle ones are left out");
+        let all = run(Rule { foreground: false, ..Rule::default() });
+        assert_eq!(rows(&all, 1), [(122, "mds_stores".into(), 60.0)]);
+        assert!(Settler::new(Rule::default()).busiest(3).is_empty(), "no samples");
     }
 
     /// A tree whose one daemon (pid 120) has used `fg` s of CPU at normal QoS and `bg` s at

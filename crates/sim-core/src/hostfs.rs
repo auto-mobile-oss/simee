@@ -70,6 +70,82 @@ pub fn read_to_string_rewritten(path: &std::path::Path) -> std::io::Result<Strin
     retry_denied(attempts, || std::fs::read_to_string(path))
 }
 
+/// A held lock file that lets go with `unlock()` before it closes. A `flock` belongs to the open
+/// file description, so a child another thread forked and hasn't yet `exec`ed holds a copy of it:
+/// closing our descriptor alone leaves the lock held until that `exec`, and a lock taken again
+/// right after sees "busy" though its owner is gone (#4637). An explicit unlock releases it for
+/// every copy, on every path out of the scope, a panic included. On Windows (`LockFileEx`) the
+/// same call applies. Use it for a lock taken and released within the process, not for one meant
+/// to be inherited by a child or held for the life of the process.
+#[derive(Debug)]
+pub struct Unlocking(pub std::fs::File);
+
+impl std::ops::Deref for Unlocking {
+    type Target = std::fs::File;
+    fn deref(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl Drop for Unlocking {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Makes `link` a symbolic link to `target` (`symlink(2)`). Windows answers `Unsupported`: its
+/// links are typed (file or directory) and need a privilege, and nothing there calls this yet
+/// (an iOS clone's links are retargeted on macOS only).
+pub fn symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+    #[cfg(not(unix))]
+    return Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!("making the symbolic link {} to {} needs a unix host", link.display(), target.display()),
+    ));
+}
+
+/// Gives `path` (a file or directory, not followed through a link) its owner's write permission
+/// when it lacks it, and returns the permissions to put back afterwards (`None`: it was writable
+/// already). Unix adds `u+w` only; Windows clears the read-only attribute.
+pub fn make_owner_writable(path: &std::path::Path) -> std::io::Result<Option<std::fs::Permissions>> {
+    let before = std::fs::symlink_metadata(path)?.permissions();
+    #[cfg(unix)]
+    let writable = (before.mode() & 0o200 == 0).then(|| std::fs::Permissions::from_mode(before.mode() | 0o200));
+    #[cfg(not(unix))]
+    let writable = before.readonly().then(|| {
+        let mut p = before.clone();
+        // Only the read-only attribute: Windows has no group or other write bits to widen.
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        p
+    });
+    match writable {
+        Some(p) => std::fs::set_permissions(path, p).map(|()| Some(before)),
+        None => Ok(None),
+    }
+}
+
+/// A path's raw bytes: exact on unix; Windows (UTF-16 paths) gives them as UTF-8, lossily.
+pub fn os_bytes(s: &std::ffi::OsStr) -> std::borrow::Cow<'_, [u8]> {
+    #[cfg(unix)]
+    return std::borrow::Cow::Borrowed(std::os::unix::ffi::OsStrExt::as_bytes(s));
+    #[cfg(not(unix))]
+    return match s.to_string_lossy() {
+        std::borrow::Cow::Borrowed(b) => std::borrow::Cow::Borrowed(b.as_bytes()),
+        std::borrow::Cow::Owned(o) => std::borrow::Cow::Owned(o.into_bytes()),
+    };
+}
+
+/// The path [`os_bytes`] read: exact on unix; Windows reads the bytes as UTF-8, lossily.
+pub fn os_from_bytes(bytes: Vec<u8>) -> std::ffi::OsString {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(bytes);
+    #[cfg(not(unix))]
+    return String::from_utf8_lossy(&bytes).into_owned().into();
+}
+
 /// Bytes the filesystem allocated to the file (`st_blocks`), so a sparse file counts its data
 /// only. Windows reports the length: std has no allocated size there.
 pub fn allocated_bytes(meta: &Metadata) -> u64 {
@@ -228,6 +304,22 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+
+    #[test]
+    fn unlocking_releases_the_lock_for_a_copy_of_the_descriptor_that_stays_open() {
+        let path = std::env::temp_dir().join(format!("simee-unlocking-{}.lock", std::process::id()));
+        let open = || std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).expect("open");
+        let held = Unlocking(open());
+        held.try_lock().expect("taken");
+        // What a forked child holds until it execs: another descriptor of the same open file.
+        let copy = held.try_clone().expect("dup");
+        let other = open();
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "held while the guard lives");
+        drop(held);
+        assert!(other.try_lock().is_ok(), "freed by the guard, not by the copy's close");
+        drop(copy);
+        std::fs::remove_file(&path).ok();
+    }
 
     #[test]
     fn a_denied_read_is_retried_until_it_succeeds_or_runs_out() {

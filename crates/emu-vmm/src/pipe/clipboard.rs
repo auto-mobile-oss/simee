@@ -111,15 +111,13 @@ struct ClipboardPipe {
 impl PipeHandler for ClipboardPipe {
     fn guest_data(&mut self, data: &[u8], _to_guest: &mut Vec<u8>) -> bool {
         self.buf.extend_from_slice(data);
-        while self.buf.len() >= 4 {
-            let len = u32::from_le_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as usize;
-            if len > MAX {
-                return false;
-            }
-            if self.buf.len() < 4 + len {
-                break;
-            }
-            let text: Vec<u8> = self.buf.drain(..4 + len).skip(4).collect();
+        while let [a, b, c, d, ..] = self.buf[..] {
+            let end = match emu_pipeframe::length_prefixed(self.buf.len() as u64, u32::from_le_bytes([a, b, c, d]), MAX as u32) {
+                emu_pipeframe::Frame::Refused => return false,
+                emu_pipeframe::Frame::Partial => break,
+                emu_pipeframe::Frame::Complete { end } => end as usize,
+            };
+            let text: Vec<u8> = self.buf.drain(..end).skip(4).collect();
             *self.clipboard.text.lock().unwrap_or_else(|e| e.into_inner()) = text;
         }
         true

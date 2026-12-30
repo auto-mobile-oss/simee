@@ -65,6 +65,8 @@ pub fn timeout_ms(text: &str) -> u64 {
 pub enum Delivery {
     #[default]
     Type,
+    /// Key events sent by the input method, for printable ASCII: editors that react to keystrokes.
+    KeyEvents,
     /// Empty the field (the text must be empty).
     ClearField,
 }
@@ -72,8 +74,10 @@ pub enum Delivery {
 /// `request_commit_text` with the host's deadline for `text`.
 pub fn commit_text(text: &str, delivery: Delivery) -> Result<Request, ProtocolError> {
     let mut f = json!({ "text": text, "timeoutMs": timeout_ms(text) });
-    if delivery == Delivery::ClearField {
-        f["delivery"] = "clearField".into();
+    match delivery {
+        Delivery::Type => {}
+        Delivery::KeyEvents => f["delivery"] = "keyEvents".into(),
+        Delivery::ClearField => f["delivery"] = "clearField".into(),
     }
     Request::new("request_commit_text", f)
 }

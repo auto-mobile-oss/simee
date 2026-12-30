@@ -65,7 +65,7 @@ Everything after the first `:` belongs to the source, so `qr:https://example.com
 `device:<A>` makes device A's screen another device's camera feed, so B's app can scan a QR code
 or a document that A shows (pairing and login flows, two-device tests). `crates/sim-camera/src/device.rs`.
 
-- **Who captures:** always the simee server (`crates/sim-api/src/camera_device.rs`), never emu.
+- **Who captures:** always the simee server (`crates/sim-api-camera/src/device.rs`), never emu.
   `simee-camera` has the id, the crop and the source; the readers that link the Android and iOS
   stacks are in `simee-api`, so `emu` (which links `simee-camera` for its camera HAL) links
   neither, also when `cargo build -p simee -p simee-emu` builds both in one invocation (features
@@ -246,14 +246,13 @@ file, its movie fragments; `src/movie.rs` decodes the frames:
   needs a C++ compiler, the [streaming.md](streaming.md#linux-openh264) notes on `nasm` and
   patents apply). Without the feature an H.264 file is refused at open with the flag to build
   with, and the catalog (`camera_sources`) lists `video` as not supported on Linux, with a
-  description saying what to build and that Motion JPEG and uncompressed movies still play:
-  release builds leave the feature off, so a shipped binary doesn't offer `video:` for the
-  files people have (turning it on is a license and size decision). HEVC (`hvc1`, `hev1`; Main
+  description saying what to build and that Motion JPEG and uncompressed movies still play.
+  Release builds of `simee` have it, VP9 and AV1, but not HEVC; those of `emu` on Linux have H.264 only. HEVC (`hvc1`, `hev1`; Main
   and Main 10), VP9 (`vp09`; profiles 0 to 3) and AV1 (`av01`) play with the `hevc`, `vp9` and
   `av1` features, each a pure-Rust decoder with no C and no system library, forwarded like
   `openh264` (`cargo build -p simee --features openh264,hevc,vp9,av1`): `rust_h265`, `rusty_vp9`
   and `re_rav1d` (Rerun's fork of the rav1d port of dav1d, the one with a safe Rust API; built
-  without its assembly, so no `nasm`). Off by default like `openh264`: each adds to the binary,
+  without its assembly, so no `nasm`). Off by default in a build of your own, like `openh264`: each adds to the binary,
   and HEVC carries patent terms of its own. Without its feature a file of that codec is refused
   at open, naming the feature. Pictures deeper than 8 bits are cut to their top 8, and 4:2:2 and
   4:4:4 chroma is sampled down to 4:2:0; monochrome AV1 is refused as it is decoded. ProRes, VP8,
@@ -343,7 +342,7 @@ the MCP server's `camera` toolset (docs/mcp.md):
 
 | Method | CLI | What it does |
 |---|---|---|
-| `camera_sources {kind?}` | `simee camera sources [--kind host\|virtual\|synthetic]` | The host's cameras (each with its `virtual` flag) and the synthetic kinds, each with the `source` id to link, and the camera permission's status and fix. Reads the TCC status; never prompts. |
+| `camera_sources {kind?}` | `simee camera sources [--kind host\|virtual\|synthetic]` | The host's cameras (each with its `virtual` flag) and the synthetic kinds, each with the `source` id to link, and the camera permission's status and fix. Reads the TCC status; never prompts. `ready` says per platform whether a camera can be linked from this process: on iOS, whether the capture shim is built and insertable (`error` names what is missing). |
 | `camera_link {device, facing, source}` | `simee camera link <device> [--back\|--front\|--both] <source>` | Links a camera (`facing`: back, front or both) to a source. |
 | `camera_unlink {device, facing?}` | `simee camera unlink <device> [--back\|--front]` | Removes the link (default both); the camera goes back to the AVD's own (`hw.camera.*` in config.ini: none, the test card, or a source id there). |
 | `camera_links {device?}` | `simee camera links [<device>]` | Every link, one row per camera, with its state. |
@@ -628,7 +627,8 @@ From the images' vendor partitions (`strings` on `vendor.img`) and boots under e
 | 31–33 | the same | the same | as API 30 with `ro.boot.qemu.*` for `ro.kernel.qemu.*`, and `vendor.qemu.sf.fake_camera` |
 | 34–36 (and 37) | AIDL `android.hardware.camera.provider.ranchu` | `offset=` only, RGB32 buffers (it converts to YUV and JPEG itself) | `ro.boot.qemu.camera_hq_edge_processing`, `ro.boot.qemu.legacy_fake_camera`, `vendor.qemu.sf.fake_camera` |
 
-None of the properties is needed for the qemud cameras: emu sets none, the provider waits a
+None of the properties is needed for the qemud cameras. emu sets only `camera_hq_edge_processing=0`,
+as stock does unless it runs with `-camera-hq-edge`. The provider waits a
 moment for `vendor.qemu.sf.fake_camera` and goes on, and `qemu.sf.fake_camera` unset means none
 of the HAL's own fake cameras, so every camera is one of simee's.
 
@@ -652,7 +652,7 @@ decode and seek accuracy are unchecked. The feed to a device waits for #250's tr
 Left of #335, each in an issue of its own:
 
 - `video:` on Linux plays H.264, HEVC, VP9 and AV1 only in a build with their features (release
-  builds leave them off), Motion JPEG and uncompressed movies always, in MP4, M4V and MOV,
+  builds of `simee` have all but HEVC), Motion JPEG and uncompressed movies always, in MP4, M4V and MOV,
   fragmented or not, decoded in software; other codecs (ProRes, VP8), WebM, Matroska and AVI,
   and edit lists that splice or change the rate are refused by name ([above](#capture-details),
   #682). macOS doesn't apply a mirrored track's flip. A `video:` link hasn't been run on a device yet (a guest's

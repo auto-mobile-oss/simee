@@ -216,6 +216,11 @@ fn contains_bytes(b64: &str, needle: &str) -> bool {
 /// An observe frame: some node on screen shows `text` (its label, value or native text) and/or
 /// `content_desc` (its label or native description), each equal as a whole. Both given: one node
 /// has to show both.
+///
+/// Deliberately not AutoMobile's resolver (#4459): this is a judge, not a lookup. A task file
+/// states the exact string a finished screen shows, and matching by contains or ignoring case would
+/// pass a screen that shows something else ("Wi-Fi settings" for "Wi-Fi"). It also checks the frame
+/// as a whole, so it sees nodes off screen, which a person can't.
 pub fn eval_observe(c: &ObserveCheck, frame: &Value) -> Verdict {
     let mut nodes = Vec::new();
     for w in frame["windows"].as_array().into_iter().flatten() {

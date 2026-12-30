@@ -206,6 +206,12 @@ fn ios_node(node: &Node, scale: f64) -> Value {
     if node.role == Role::TextField {
         set("value", json!(node.value.clone().unwrap_or_default()));
     }
+    if let Some(hint) = &node.hint {
+        set("hint-text", json!(hint));
+    }
+    if has_flag(node, "password") {
+        set("password", json!("true"));
+    }
     if let Some(id) = &node.identifier {
         set("resource-id", json!(id));
     }
@@ -319,6 +325,20 @@ fn ios_fixture_maps_to_automobile_fields() {
         }
     }
     strings_ok(&ios_node(root, scale));
+}
+
+#[test]
+fn ios_hint_and_password_project_as_automobile_fields() {
+    let (_, f) = ios_frame(IOS);
+    let root = f.windows[0].root.as_ref().expect("root");
+    let mut field = ios_find(root, "Search", Role::TextField).clone();
+    let plain = ios_node(&field, 3.0);
+    assert!(plain.get("hint-text").is_none() && plain.get("password").is_none());
+    // What `ios_ax` gives a secure field with a placeholder: hint set, `password` in native.flags.
+    field.hint = Some("Password".into());
+    field.native.insert("flags".into(), json!(["password"]));
+    let secure = ios_node(&field, 3.0);
+    assert_eq!((&secure["hint-text"], &secure["password"]), (&json!("Password"), &json!("true")));
 }
 
 #[test]

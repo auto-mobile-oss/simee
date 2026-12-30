@@ -105,6 +105,22 @@ on `android.googlesource.com` (its `main` was at a different commit the same day
 fetch by hash). Git object names are content hashes, so the checkout is the pinned content either
 way.
 
+## Released targets
+
+The fork's release `simee-2026.12.31` (fork commit `11935d771315186b433979df11e984a4cefb15b6`, on
+upstream `f2a035a1d2cbc05f77c235b4ea6654f0c2610ae5`) has six archives, each pinned in
+`crates/emu-sdk/renderer-pin.txt` by size and SHA-256:
+
+| Host | Archive library | Notes |
+|---|---|---|
+| linux-x86_64, linux-arm64 | `lib64/libgfxstream_backend.so` | |
+| macos-arm64, macos-x86_64 | `lib64/libgfxstream_backend.dylib` | |
+| windows-x86_64, windows-arm64 | `lib64/libgfxstream_backend.dll` | MinGW (MSYS2 g++ 16.2); Itanium-mangled exports, no leading underscore |
+
+Google ships no prebuilt for arm64 Linux or arm64 Windows, so there the fork is the default and
+the overlay holds the backend alone. It is the default on x86_64 Linux too, for its lavapipe (#4160),
+and on Apple silicon Macs (#2102); elsewhere Google's prebuilt stays the default.
+
 ## Recipe
 
 Build host: Linux, x86_64 or arm64 (`ubuntu-24.04-arm` for CI), `git`, `curl`, `python3`, a C++17
@@ -206,7 +222,8 @@ In the order the issue's scope needs them. Each is a follow-up, not part of this
    newer on `GuestAngle`) don't. The Bazel build produces ANGLE; building it is the bulk of #2102.
 5. **Provisioning**: `emu-sdk` installs `out/lib64` into `<sdk>/simee/renderer/<rev>/lib64` with a
    pinned size and SHA-256 from the CI artifact and names the renderer it installed; `BOOTS`
-   in `apps/emu/src/provision.rs` enables `hv_kvm` once a guest boots to the launcher.
+   in `apps/emu/src/provision.rs` includes `hv_kvm` since the KVM machine attaches the renderer
+   (#2239); a guest booting to the launcher there is still unverified.
 6. **Notices**: collect third-party notices for what is compiled in and ship a `NOTICE`.
 7. **Patches** (#2102's list: thread QoS at creation, a blocking ring wait): a new revision or a
    patch series applied after the fetch, with its hash in `pins.env`.

@@ -10,6 +10,7 @@ use std::process::{Command, Output};
 
 // Tests run in parallel threads against one device. These take `front_app()` because they launch an
 // app, press home or keys, or read what is in front, so they would race on the one screen:
+// `a_host_screenshot_shows_the_app_that_was_opened`,
 // `foreground_names_the_resumed_activity`, `launch_starts_a_named_activity_with_extras_and_waits_for_it`,
 // `input_commands_succeed`, `wait_idle_returns_on_a_still_screen_and_waits_out_a_fling`,
 // `intents_and_app_links_reach_the_guest`, `tasks_list_two_apps_back_stacks_and_window_modes` and
@@ -35,6 +36,18 @@ fn ok(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+mod replies;
+
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android real_replies --no-capture` lists what answered.
+#[test]
+fn real_replies_fit_the_output_schemas() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    ok(&["launch", &avd, "com.android.settings"]);
+    let must = ["identity", "devices", "info", "observe", "foreground", "apps", "processes", "app_state", "farm_status", "host"];
+    replies::fit_their_schemas(&avd, "com.android.settings", &must);
+}
+
 #[test]
 fn device_is_listed_as_a_booted_android_device() {
     let Some(avd) = avd() else { return };
@@ -57,6 +70,69 @@ fn screenshot_matches_the_avd_screen() {
     let devices: serde_json::Value = serde_json::from_str(&ok(&["list", "--json", "--platform", "android"])).expect("json");
     assert!(devices.as_array().is_some_and(|a| a.iter().any(|d| d["udid"] == avd.as_str())));
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// #5153: a raw screenshot comes off the display socket and a PNG from emu's `screenshot` command;
+/// a still screen gives the same pixels both ways (tried again when it changed in between).
+#[test]
+fn a_raw_screenshot_has_the_pixels_of_the_png() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let dir = std::env::temp_dir().join(format!("simee-e2e-android-raw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("tmp");
+    let (png, raw) = (dir.join("screen.png"), dir.join("screen.rgba"));
+    let same = (0..5).any(|_| {
+        ok(&["screenshot", &avd, png.to_str().expect("utf8")]);
+        ok(&["screenshot", &avd, raw.to_str().expect("utf8"), "--format", "raw"]);
+        let png = sim_core::frame::decode_png(&std::fs::read(&png).expect("png")).expect("decodes");
+        png.rgba == std::fs::read(&raw).expect("raw")
+    });
+    std::fs::remove_dir_all(dir).ok();
+    assert!(same, "the two paths never gave the same pixels");
+}
+
+/// #4714: what emu shows follows the app in front. With a renderer that doesn't say which buffer it
+/// posted last, the host's screenshot stays on an old frame while Android's own shows the new app.
+#[test]
+fn a_host_screenshot_shows_the_app_that_was_opened() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let dir = std::env::temp_dir().join(format!("simee-e2e-android-host-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("tmp");
+    let shot = |backend: &str| {
+        let path = dir.join(format!("{backend}.png"));
+        ok(&["screenshot", &avd, path.to_str().expect("utf8"), "--backend", backend]);
+        sim_core::frame::decode_png(&std::fs::read(&path).expect("png")).expect("decodes")
+    };
+    // The share of pixels that differ by more than 8 in some color.
+    let differ = |a: &sim_core::frame::Frame, b: &sim_core::frame::Frame| {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        let far = |(x, y): &(&[u8; 4], &[u8; 4])| x[..3].iter().zip(&y[..3]).any(|(x, y)| x.abs_diff(*y) > 8);
+        let (a, b) = (a.rgba.as_chunks::<4>().0, b.rgba.as_chunks::<4>().0);
+        a.iter().zip(b).filter(far).count() as f64 / a.len() as f64
+    };
+    // Tried again while the screen moves; a clock or a status icon may change in between.
+    let settled = |what: &str| {
+        let mut last = 1.0;
+        for _ in 0..20 {
+            let (host, guest) = (shot("native"), shot("stock"));
+            last = differ(&host, &guest);
+            if last <= 0.01 {
+                return host;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        panic!("{what}: {:.1}% of the host's screenshot differs from Android's", last * 100.0);
+    };
+    ok(&["button", &avd, "home"]);
+    let home = settled("home");
+    ok(&["launch", &avd, "com.android.settings"]);
+    let settings = settled("Settings");
+    ok(&["button", &avd, "home"]);
+    settled("home again");
+    std::fs::remove_dir_all(&dir).ok();
+    let changed = differ(&home, &settings);
+    assert!(changed > 0.1, "Settings opened, and only {:.1}% of the screen changed", changed * 100.0);
 }
 
 /// `foreground` (#2447): Settings launched is in front, its process and task named, the screen on
@@ -276,7 +352,7 @@ fn jobs_and_alarms_list_what_the_guest_scheduled() {
 fn connectivity_sets_and_reads_back_by_either_backend() {
     let Some(avd) = avd() else { return };
     let run = |args: &[&str]| -> serde_json::Value {
-        let mut a = vec!["connectivity", avd.as_str()];
+        let mut a = vec!["connectivity", avd.as_str(), "--json"];
         a.extend_from_slice(args);
         serde_json::from_str(&ok(&a)).expect("json")
     };
@@ -304,7 +380,9 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
         // `network_state` answers the shape `profile` (outputs.rs); airplane mode is its `offline`.
         assert_eq!(state["profile"]["offline"], true, "airplane mode reads as offline: {state}");
         let off = run(&["--airplane", "false", "--wifi", "true", "--backend", backend]);
-        assert_eq!((off["airplane"].clone(), off["wifi"].clone()), (false.into(), true.into()), "{off}");
+        // simee's emulator has no Wi-Fi radio by default: the call says so, and Wi-Fi stays off.
+        let radio = !off["warning"].as_str().is_some_and(|w| w.contains("no Wi-Fi radio"));
+        assert_eq!((off["airplane"].clone(), off["wifi"].clone()), (false.into(), radio.into()), "{off}");
     }
 }
 
@@ -315,7 +393,7 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
 fn display_profile_sets_and_reads_back_over_stock() {
     let Some(avd) = avd() else { return };
     let run = |args: &[&str]| -> serde_json::Value {
-        let mut a = vec!["display-profile", avd.as_str(), "--backend", "stock"];
+        let mut a = vec!["display-profile", avd.as_str(), "--backend", "stock", "--json"];
         a.extend_from_slice(args);
         serde_json::from_str(&ok(&a)).expect("json")
     };
@@ -674,6 +752,13 @@ fn users_getprop_and_root_exec_by_either_backend() {
         assert!(all["count"].as_u64().is_some_and(|n| n > 100), "{backend}: {}", all["count"]);
     }
     assert_eq!(ok(&["getprop", &avd, "ro.build.version.sdk", "--value"]).trim(), sdk.trim());
+    // A Play Store image has no root: refused with the reason, never run as the shell user.
+    if ok(&["getprop", &avd, "ro.build.type", "--value"]).trim() == "user" {
+        let refused = sim(&["exec", &avd, "--root", "id", "-u"]);
+        let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(!refused.status.success() && refused.stdout.is_empty() && why.contains("ro.build.type=user"), "{why}");
+        return;
+    }
     assert_eq!(ok(&["exec", &avd, "--root", "id", "-u"]).trim(), "0");
 }
 
@@ -687,7 +772,7 @@ fn logs_stream_reads_the_guests_logcat() {
     let mut read = || {
         let params = serde_json::json!({"device": avd, "stream": true, "last": "1d", "lines": 50});
         let lines = sim_api::call_method(&mut session, "logs", &params).expect("logs");
-        lines.as_array().expect("a list of lines").iter().map(|l| l.as_str().expect("a line").to_owned()).collect::<Vec<_>>()
+        lines["lines"].as_array().expect("a list of lines").iter().map(|l| l.as_str().expect("a line").to_owned()).collect::<Vec<_>>()
     };
     let first = read();
     assert!(!first.is_empty() && first.len() <= 50, "{first:?}");
@@ -763,7 +848,8 @@ fn logs_buffers_since_and_clear_by_either_backend() {
     let auto = call(serde_json::json!({"device": avd, "buffer": "crash"})).expect("auto");
     assert_eq!(auto["backend_used"], "native", "auto prefers native from API 30: {auto}");
     let plain = call(serde_json::json!({"device": avd, "lines": 5})).expect("plain");
-    assert!(plain.is_array(), "a call without backend, buffer, since or clear keeps its list: {plain}");
+    // One shape for every call (#4206).
+    assert!(plain["cleared"] == false && (1..=5).contains(&lines(&plain).len()), "a plain read is the last lines: {plain}");
 }
 
 /// `observe` and `watch` through simee's UiAutomation server (#2104), no APK installed, in the
@@ -806,7 +892,11 @@ fn observe_and_watch_read_every_window() {
         snap.device_uptime_ms,
         snap.epoch
     );
-    assert!(!snap.displays.is_empty() && snap.displays.iter().all(|d| d.scale > 0.0 && d.rotation < 4), "{:?}", snap.displays);
+    assert!(
+        !snap.displays.is_empty() && snap.displays.iter().all(|d| d.scale > 0.0 && d.rotation.is_none_or(|r| r < 4)),
+        "{:?}",
+        snap.displays
+    );
     // The Java server's hash of each window, recomputed here from the JSON it sent.
     for w in raw["windows"].as_array().expect("windows") {
         let sent = w["hash"].as_str().expect("a hash");
@@ -1252,7 +1342,7 @@ fn screen_lock_pin_locks_enrolls_a_finger_and_clears() {
             }
         }
     }
-    let set = json(&["screen-lock", &avd, "--pin", PIN]);
+    let set = json(&["screen-lock", &avd, "--pin", PIN, "--json"]);
     assert_eq!(set["lock"], "pin", "{set}");
     assert!(!set.to_string().contains(PIN), "the result holds the PIN: {set}");
     let mut guard = Clear(&avd, true);
@@ -1292,7 +1382,7 @@ fn screen_lock_pin_locks_enrolls_a_finger_and_clears() {
     } else {
         assert!(err.contains("no fingerprint sensor"), "enroll failed: {err}");
     }
-    let cleared = json(&["screen-lock", &avd, "--none", "--old", PIN]);
+    let cleared = json(&["screen-lock", &avd, "--none", "--old", PIN, "--json"]);
     assert_eq!(cleared["lock"], "none", "{cleared}");
     guard.1 = false;
     let f = json(&["foreground", &avd, "--json"]);
@@ -1607,7 +1697,10 @@ fn park_freezes_the_guest_and_unpark_steps_its_clock_back() {
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, params: serde_json::Value| {
         let mut p = params;
-        p["device"] = serde_json::json!(avd);
+        // `devices` lists them all and takes no `device`.
+        if method != "devices" {
+            p["device"] = serde_json::json!(avd);
+        }
         sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
     };
     let skew = |c: &serde_json::Value| c["skew_s"].as_i64().unwrap_or_else(|| panic!("skew_s: {c}"));
@@ -1679,4 +1772,528 @@ fn gym_check_gives_one_verdict_for_one_state_20_times() {
     assert_eq!((status(0), status(1), status(2), status(3), status(4)), ("pass", "pass", "fail", "fail", "pass"), "{first:?}");
     assert!(matches!(status(5), "pass" | "fail" | "error"), "{first:?}");
     assert_eq!(disagreements, 0, "the same state gave different verdicts in {disagreements} of 20 runs: {first:?}");
+}
+
+/// Whether any process on `avd` still sees one of simee's CA mounts (source `simee-ca`): the
+/// system store's tmpfs or an APEX bind of it, in any mount namespace.
+fn simee_ca_mounted(avd: &str) -> String {
+    let script = "for C in /proc/[0-9]*; do grep -l '^simee-ca ' $C/mounts 2>/dev/null; done; echo end";
+    let out = ok(&["exec", avd, "--root", "sh", "-c", script]);
+    out.lines().filter(|l| *l != "end").collect::<Vec<_>>().join(" ")
+}
+
+/// `network_clear` with inspection on (#3188): five rounds of inspection on, an app started, then
+/// `network_clear`, which turns inspection off, while apps keep coming to the front beside it (a
+/// new one is a zygote child, which copies the APEX bind if zygote still has it). Each clear succeeds the
+/// first time, and leaves no simee CA mount in any process.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all network_clear_turns_inspection_off`
+#[test]
+#[ignore = "needs a running google_apis AVD; sets the guest's proxy and CA stores while it runs"]
+fn network_clear_turns_inspection_off_every_time() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    // A failure after inspection went on would leave the guest's global proxy pointed at a host
+    // proxy that dies with this process, and the CA trusted: turn inspection off, clear the
+    // proxy and distrust the CA, as `network_clear` does. A no-op once a round already cleared.
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let mut session = sim_api::Session::default();
+            for method in ["network_inspect", "network_clear"] {
+                let p = if method == "network_inspect" {
+                    serde_json::json!({"device": self.0, "on": false})
+                } else {
+                    serde_json::json!({"device": self.0})
+                };
+                let _ = sim_api::call_method(&mut session, method, &p);
+            }
+        }
+    }
+    let _restore = Restore(&avd);
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    for round in 1..=5 {
+        call("network_inspect", serde_json::json!({"device": avd, "on": true})).unwrap_or_else(|e| panic!("round {round}: on: {e}"));
+        call("launch", serde_json::json!({"device": avd, "bundle_id": "com.android.settings"}))
+            .unwrap_or_else(|e| panic!("round {round}: launch: {e}"));
+        // Apps come to the front while the clear walks the processes; one not running yet is a
+        // zygote child forked with the bind, the race #3188 suspected. None is force-stopped: an
+        // app's GPU process exiting can crash emu's renderer (gfxstream's process cleanup, found
+        // by this test), which is not what this one checks.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let churn = {
+            let (avd, stop) = (avd.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let apps = ["com.android.settings", "com.android.contacts", "com.google.android.deskclock", "com.android.dialer"];
+                let mut n = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let app = apps[n % apps.len()];
+                    sim(&["exec", &avd, "monkey", "-p", app, "-c", "android.intent.category.LAUNCHER", "1"]);
+                    n += 1;
+                }
+                n
+            })
+        };
+        let started = std::time::Instant::now();
+        let cleared = call("network_clear", serde_json::json!({"device": avd}));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let starts = churn.join().expect("churn");
+        eprintln!("round {round}: network_clear in {:?} with {starts} app launches beside it", started.elapsed());
+        cleared.unwrap_or_else(|e| panic!("round {round}: network_clear: {e}"));
+        let left = simee_ca_mounted(&avd);
+        assert!(left.is_empty(), "round {round}: simee's CA is still mounted in {left}");
+        let proxy = call("network_inspect", serde_json::json!({"device": avd, "on": false}));
+        assert!(proxy.is_ok(), "round {round}: inspection is off already, and off again succeeds: {proxy:?}");
+    }
+    ok(&["button", &avd, "home"]);
+}
+
+/// `a11y_tree` while `observe` holds UiAutomation (#3188, #2114): a dump can't connect, so the
+/// tree is read through simee's UI server (`source: uiautomation`), with AutoMobile's rules
+/// (every window AutoMobile keeps, at least the dump's one); after `observe_stop` the dump reads
+/// the screen again, and both reads have the same root package. Twice, so the two take turns.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all a11y_tree_reads_through_observe`
+#[test]
+#[ignore = "needs a running AVD; holds UiAutomation while it runs"]
+fn a11y_tree_reads_through_observe_and_by_dump_once_it_stops() {
+    let Some(avd) = avd() else { return };
+    // A failure while observe holds the connection would leave the server running for the tests
+    // after this one: stop it, as the last step below does. A no-op once it stopped.
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let _ = sim_api::call_method(&mut sim_api::Session::default(), "observe_stop", &serde_json::json!({"device": self.0}));
+        }
+    }
+    let _restore = Restore(&avd);
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    let tree = serde_json::json!({"device": avd, "max_nodes": 500});
+    for round in 1..=2 {
+        call("observe", serde_json::json!({"device": avd, "backend": "native"})).unwrap_or_else(|e| panic!("round {round}: observe: {e}"));
+        let held = call("a11y_tree", tree.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree while observing: {e}"));
+        assert!(
+            held["source"] == "uiautomation" && held["nodes"].as_u64() > Some(0),
+            "round {round}: read through simee's UI server: {held}"
+        );
+        call("observe_stop", serde_json::json!({"device": avd})).unwrap_or_else(|e| panic!("round {round}: observe_stop: {e}"));
+        let mut stock = tree.clone();
+        stock["backend"] = serde_json::json!("stock");
+        let read = call("a11y_tree", stock.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree after observe_stop: {e}"));
+        assert!(read["source"] == "uiautomator" && read["nodes"].as_u64() > Some(0), "round {round}: the dump reads the screen: {read}");
+        let windows = |t: &serde_json::Value| t["tree"]["children"].as_array().map_or(0, Vec::len);
+        assert_eq!(held["tree"]["native"]["package"], read["tree"]["native"]["package"], "round {round}: the same app as a dump");
+        assert!(windows(&held) >= windows(&read), "round {round}: AutoMobile's windows include the dump's: {held}");
+        // One read through the reader with none running leaves none behind: the dump after it works.
+        let once = call("a11y_tree", tree.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree with no reader running: {e}"));
+        assert!(once["source"] == "uiautomation" && once["backend_used"] == "native", "round {round}: {once}");
+        assert_eq!(once["tree"]["native"]["package"], held["tree"]["native"]["package"], "round {round}: the same app");
+        assert_eq!(windows(&once), windows(&held), "round {round}: the windows observe's reader gives");
+        let left = call("observe_stop", serde_json::json!({"device": avd})).unwrap_or_else(|e| panic!("round {round}: observe_stop: {e}"));
+        assert_eq!(left["stopped"], false, "round {round}: nothing was left running: {left}");
+        let after = call("a11y_tree", stock).unwrap_or_else(|e| panic!("round {round}: a dump after the native read: {e}"));
+        assert!(after["source"] == "uiautomator" && after["backend_used"] == "stock", "round {round}: {after}");
+    }
+}
+
+/// `backend: native` (#5160) doesn't take UiAutomation from a test that has it: with `uiautomator
+/// events` connected the read fails and says who holds it, `uiautomator` keeps running, and the
+/// read works once it has gone.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all a_native_a11y_read_leaves`
+#[test]
+#[ignore = "needs a running AVD; holds UiAutomation while it runs"]
+fn a_native_a11y_read_leaves_a_connected_test_alone() {
+    use std::io::BufRead;
+    let Some(avd) = avd() else { return };
+    let android = sim_android::Android::from_env();
+    let adb = android.device(&avd).and_then(|d| d.adb_stock(&android)).expect("adb");
+    let shell = |cmd: &str| {
+        let out = Command::new(&adb.adb).args(["-s", &adb.serial, "shell", cmd]).output().expect("adb shell");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    call("observe_stop", serde_json::json!({"device": avd})).expect("no reader left running");
+    let mut holder = Command::new(&adb.adb)
+        .args(["-s", &adb.serial, "shell", "echo $$; exec uiautomator events"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("uiautomator events");
+    let mut pid = String::new();
+    std::io::BufReader::new(holder.stdout.take().expect("stdout")).read_line(&mut pid).expect("its pid");
+    let pid: u32 = pid.trim().parse().expect("a pid");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let native = serde_json::json!({"device": avd, "backend": "native", "max_nodes": 50});
+    let held = call("a11y_tree", native.clone());
+    // The default reads fall back to a dump, which must leave the holder alone too.
+    let auto = call("a11y_tree", serde_json::json!({"device": avd, "max_nodes": 50}));
+    let alive = shell(&format!("[ -d /proc/{pid} ] && echo yes"));
+    shell(&format!("kill {pid}"));
+    let _ = holder.wait();
+    let why = held.expect_err("uiautomator has the connection");
+    assert!(why.contains("uiautomator"), "it names the holder: {why}");
+    let why = auto.expect_err("neither read can connect");
+    assert!(why.contains("native failed") && why.contains("then stock failed"), "{why}");
+    assert_eq!(alive, "yes", "uiautomator still runs: {why}");
+    let read = call("a11y_tree", native).expect("once it has gone");
+    assert_eq!(read["source"], "uiautomation", "{read}");
+}
+
+/// emu keeps running while apps stop and start (#3188's emu that stopped mid-run): ten rounds of
+/// `kill {bundle_id}` (am force-stop) on Settings, then `launch` by each backend, the calls that
+/// came last before it stopped, each waiting until Settings is in front (so it has drawn, and
+/// its exit frees GPU memory). After every step the guest still answers. On the renderer of
+/// #3878, an app's GPU process exiting can crash emu (gfxstream's guest-process cleanup in
+/// MoltenVK's `vkFreeMemory`); this is the device check for it.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all emu_keeps_running`
+#[test]
+#[ignore = "needs a running AVD; can stop emu on a renderer without #3878's fix"]
+fn emu_keeps_running_while_apps_are_force_stopped_and_launched() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    // Leaves the launcher in front for the tests after this one, as the others that launch do.
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            sim(&["button", self.0, "home"]);
+        }
+    }
+    let _restore = Restore(&avd);
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    let app = "com.android.settings";
+    for round in 1..=10 {
+        for backend in ["native", "stock"] {
+            let step = |what: &str| format!("round {round}, {backend}: {what}");
+            call("kill", serde_json::json!({"device": avd, "bundle_id": app})).unwrap_or_else(|e| panic!("{}: {e}", step("kill")));
+            let launched =
+                call("launch", serde_json::json!({"device": avd, "bundle_id": app, "backend": backend, "wait_foreground": true}))
+                    .unwrap_or_else(|e| panic!("{}: {e}", step("launch")));
+            assert_eq!(launched["backend_used"], backend, "{}: {launched}", step("launch"));
+            let alive = call("getprop", serde_json::json!({"device": avd, "keys": ["sys.boot_completed"]}))
+                .unwrap_or_else(|e| panic!("{}: the guest stopped answering (see <avd>/simee/emu.log): {e}", step("getprop")));
+            assert!(alive.to_string().contains('1'), "{}: {alive}", step("getprop"));
+        }
+    }
+}
+
+/// CtrlProxy on the device (#2456, #2457): `ctrlproxy` installs, enables, reads and removes the
+/// APK the same way through both backends, and simee's own client reads the screen and acts
+/// through the service it enabled.
+///
+/// `SIMEE_E2E_CTRLPROXY_APK=<control-proxy-debug.apk>` is `scripts/ondevice-build.sh android`'s:
+/// `SIMEE_E2E_AVD=<avd> SIMEE_E2E_CTRLPROXY_APK=<apk> cargo nextest run -p simee --test e2e_android --run-ignored all ctrlproxy_installs`
+#[test]
+#[ignore = "needs a running AVD and the CtrlProxy APK; removes CtrlProxy from the device"]
+fn ctrlproxy_installs_answers_and_goes_through_both_backends() {
+    use sim_android::ctrlproxy::{Client, Timeouts};
+    use sim_core::ctrlproxy::Request;
+    use std::time::{Duration, Instant};
+    let Some(avd) = avd() else { return };
+    let apk = std::env::var("SIMEE_E2E_CTRLPROXY_APK").expect("SIMEE_E2E_CTRLPROXY_APK names the APK");
+    let mut session = sim_api::Session::default();
+    let mut call = |backend: &str, action: &str| {
+        let p = serde_json::json!({"device": avd, "backend": backend, "action": action, "apk": (action == "install").then_some(&apk)});
+        sim_api::call_method(&mut session, "ctrlproxy", &p).unwrap_or_else(|e| panic!("{backend} {action}: {e}"))
+    };
+    // Bound and answering takes the service a moment after `enable`.
+    let answering = |call: &mut dyn FnMut(&str, &str) -> serde_json::Value, backend: &str| {
+        let begun = Instant::now();
+        loop {
+            let status = call(backend, "status");
+            if status["answering"] == true || begun.elapsed() > Duration::from_secs(20) {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    };
+    let mut seen = Vec::new();
+    for backend in ["native", "stock"] {
+        call(backend, "install");
+        assert_eq!(call(backend, "enable")["changed"], true, "{backend}");
+        assert_eq!(call(backend, "enable")["changed"], false, "{backend}: twice changes nothing");
+        let status = answering(&mut call, backend);
+        assert_eq!(status["backend_used"], backend);
+        seen.push(["state", "installed", "version_name", "enabled", "bound", "answering", "services"].map(|k| status[k].clone()));
+        if backend == "stock" {
+            let android = sim_android::Android::from_env();
+            let adb = android.device(&avd).and_then(|d| d.adb_stock(&android)).expect("adb");
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).expect("a free port").port();
+            let mut client = Client::connect_forwarded(&adb, port, None, Timeouts::default()).expect("connects");
+            let mut ask =
+                |kind: &str, fields| client.call(Request::new(kind, fields).expect("valid")).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let tree = ask("request_hierarchy", serde_json::json!({}));
+            assert!(tree.body.values().any(|v| v.to_string().contains("com.")), "a screen: {tree:?}");
+            ask("request_global_action", serde_json::json!({"action": "home"}));
+            drop(client);
+            let removed = Command::new("adb").args(["-s", &adb.serial, "forward", "--remove", &format!("tcp:{port}")]).status();
+            assert!(removed.is_ok_and(|s| s.success()), "the forward is removed");
+        }
+        assert_eq!(call(backend, "remove")["uninstalled"], true, "{backend}");
+        assert_eq!(call(backend, "status")["installed"], false, "{backend}");
+    }
+    assert_eq!(seen[0], seen[1], "both backends read the same status");
+    assert_eq!(seen[0][5], true, "the service answers: {seen:?}");
+}
+
+/// `type` with `clear` replaces what a field holds while simee's reader runs (#4865): below Android 14
+/// the old text used to stay.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all type_with_clear`
+#[test]
+#[ignore = "needs a running AVD (API 30 for what it guards); holds UiAutomation while it runs"]
+fn type_with_clear_replaces_the_text_while_the_reader_runs() {
+    use serde_json::json;
+    let Some(avd) = avd() else { return };
+    let field = settings_search_field(&avd);
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    call("type", json!({"device": avd, "text": "old words"})).expect("type");
+    call("observe", json!({"device": avd})).expect("the reader runs");
+    let typed = call("type", json!({"device": avd, "text": "abc", "clear": true})).expect("type over it");
+    assert_eq!(field_value(&avd, &field), "abc", "{typed}");
+    call("button", json!({"device": avd, "button": "home"})).expect("home");
+}
+
+/// An app opens at once after `locale` changes the language (#4866), and one that is open keeps running: the
+/// guest agent changes it as Settings does, with no framework restart (#5160).
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all launch_works_right_after`
+#[test]
+#[ignore = "changes the device's language twice; needs a running AVD"]
+fn launch_works_right_after_a_language_change() {
+    use serde_json::json;
+    let Some(avd) = avd() else { return };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    let android = sim_android::Android::from_env();
+    let adb = android.device(&avd).and_then(|d| d.adb(&android)).expect("adb");
+    let pid = || {
+        let out = Command::new(&adb.adb).args(["-s", &adb.serial, "shell", "pidof com.android.settings"]).output().expect("adb shell");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // Read as the list of languages, set as one.
+    let before = call("locale", json!({"device": avd, "setting": "language"})).expect("read")["value"][0].clone();
+    // `backend: stock` restarts the framework as simee did before, and both come to the same languages.
+    let mut german = Vec::new();
+    for (value, backend) in [(json!("de-DE"), "auto"), (before.clone(), "auto"), (json!("de-DE"), "stock"), (before, "auto")] {
+        call("launch", json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+        let running = pid();
+        assert!(!running.trim().is_empty(), "Settings runs");
+        let set =
+            call("locale", json!({"device": avd, "setting": "language", "value": value, "backend": backend})).expect("set the language");
+        assert_eq!(set["restarted"], backend == "stock", "{set}");
+        assert_eq!(pid() == running, backend != "stock", "Settings keeps running unless the framework restarts: {set}");
+        if value == "de-DE" {
+            german.push(set["value"].clone());
+        }
+        let opened = call("launch", json!({"device": avd, "bundle_id": "com.android.settings"}));
+        assert!(opened.is_ok(), "launch right after {set}: {opened:?}");
+    }
+    assert_eq!(german, [json!(["de-DE"]), json!(["de-DE"])], "native and stock agree");
+    call("terminate", json!({"device": avd, "bundle_id": "com.android.settings"})).ok();
+}
+
+const PLAYGROUND: &str = "dev.jasonpearson.automobile.playground";
+
+/// Runs `run` with a caller of API methods, the Playground's Notifications screen in front with nothing posted, and its
+/// notifications allowed; puts the permission back and takes back what was posted. Skipped where the Playground isn't installed.
+fn with_playground_notifications(run: impl FnOnce(&mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value)) {
+    use serde_json::{Value, json};
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    if !ok(&["apps", &avd]).contains(PLAYGROUND) {
+        eprintln!("skipped: the Playground isn't installed (scripts/ondevice-build.sh android)");
+        return;
+    }
+    struct Restore(String, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let mut session = sim_api::Session::default();
+            let mut call = |method: &str, mut p: Value| {
+                p["device"] = json!(self.0);
+                sim_api::call_method(&mut session, method, &p)
+            };
+            let clear = json!({"elementId": format!("{PLAYGROUND}:id/notifications_clear")});
+            call("open_url", json!({"url": "automobile://notifications", "bundle_id": PLAYGROUND})).ok();
+            call("tap", json!({"selector": clear, "search_ms": 5000})).ok();
+            call("notification", json!({"action": "dismiss", "title": "simee e2e", "text": "another app's", "timeout_ms": 0})).ok();
+            call("terminate", json!({"bundle_id": PLAYGROUND})).ok();
+            if !self.1 {
+                call("notification_policy", json!({"bundle_id": PLAYGROUND, "enabled": false})).ok();
+            }
+            call("button", json!({"button": "home"})).ok();
+        }
+    }
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: Value| {
+        p["device"] = json!(avd);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    // Null below API 33, where an app may post from the start.
+    let allowed = call("notification_policy", json!({"bundle_id": PLAYGROUND}))["notifications_enabled"] != json!(false);
+    let _restore = Restore(avd.clone(), allowed);
+    if !allowed {
+        call("notification_policy", json!({"bundle_id": PLAYGROUND, "enabled": true}));
+    }
+    call("open_url", json!({"url": "automobile://notifications", "bundle_id": PLAYGROUND}));
+    playground_press(&mut call, "clear");
+    playground_shows(&mut call, "Posted: none");
+    run(&mut call);
+}
+
+/// Taps the button of the Playground's Notifications screen whose id ends in `button`, once the screen has stopped moving: a
+/// tap during the app's opening animation lands on another button.
+fn playground_press(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, button: &str) {
+    let selector = serde_json::json!({"elementId": format!("{PLAYGROUND}:id/notifications_{button}")});
+    let still = call("wait_for", serde_json::json!({"selector": selector, "quiet_ms": 300, "timeout_ms": 10_000}));
+    assert_eq!(still["matched"], true, "{button}: {still}");
+    call("tap", serde_json::json!({"selector": selector}));
+}
+
+fn playground_shows(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, text: &str) {
+    let seen = call("wait_for", serde_json::json!({"for": "text_equals", "text": text, "timeout_ms": 10_000}));
+    assert_eq!(seen["matched"], true, "{text}: {seen}");
+}
+
+/// The Playground's notifications once there are `count` (a moment after a post, a tap or a reply), group headers aside.
+fn playground_lists(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, count: usize) -> Vec<serde_json::Value> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let all = call("notifications", serde_json::json!({"bundle_id": PLAYGROUND}));
+        let mut list = all["notifications"].as_array().expect("a list").clone();
+        list.retain(|n| n["group_summary"] != true);
+        if list.len() == count {
+            return list;
+        }
+        assert!(std::time::Instant::now() < until, "expected {count}: {all}");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// A one-to-one conversation (`MessagingStyle`, a long-lived shortcut, a Reply action), by `backend`: listed by its sender and
+/// message, answered with the text the app then shows, opened by a tap, and dismissed.
+fn a_conversation_is_driven(call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value, backend: &str) {
+    use serde_json::json;
+    playground_press(call, "post_message");
+    let n = &playground_lists(call, 1)[0];
+    assert_eq!((&n["title"], &n["text"], &n["conversation_title"]), (&json!("Ada"), &json!("Lunch at noon?"), &json!(null)), "{n}");
+    assert_eq!((&n["actions"], &n["clearable"]), (&json!(["Reply"]), &json!(true)), "{n}");
+    let ada = |action: &str| json!({"action": action, "bundle_id": PLAYGROUND, "title": "Ada", "backend": backend});
+    let mut reply = ada("reply");
+    reply["reply"] = json!("At noon");
+    let sent = call("notification", reply);
+    assert_eq!((&sent["button"], &sent["warning"]), (&json!("Reply"), &json!(null)), "{sent}");
+    playground_shows(call, "Reply: At noon");
+    // The app posted it again with the answer in it: still Ada's message.
+    let n = &playground_lists(call, 1)[0];
+    assert_eq!((&n["title"], &n["text"]), (&json!("Ada"), &json!("Lunch at noon?")), "{n}");
+    call("notification", ada("tap"));
+    playground_shows(call, "Opened: message");
+    playground_lists(call, 0);
+    playground_press(call, "post_message");
+    let gone = call("notification", ada("dismiss"));
+    assert_eq!(gone["notification"]["text"], "Lunch at noon?", "{gone}");
+    playground_lists(call, 0);
+}
+
+/// `notifications`, `notification` and `notification_post` (#2471) on what the Playground posts: a plain notification, a
+/// conversation, one with a title of its own (whose row doesn't read as the list does), and one with a bubble. `clear_all` for
+/// one app leaves another's. Not checked here: that the conversations are in the shade's Conversations section and that the
+/// bubble floats, which a person looks at (ondevice/android/FIXTURES.md).
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all playground_notifications_are`
+#[test]
+#[ignore = "needs a running AVD with the Playground installed; holds UiAutomation while it runs"]
+fn playground_notifications_are_found_opened_answered_and_cleared() {
+    use serde_json::json;
+    with_playground_notifications(|call| {
+        call("notification_post", json!({"tag": "simee_e2e", "title": "simee e2e", "text": "another app's"}));
+        let mine = |action: &str, title: &str| json!({"action": action, "bundle_id": PLAYGROUND, "title": title});
+        playground_press(call, "post_plain");
+        let n = &playground_lists(call, 1)[0];
+        assert_eq!((&n["title"], &n["text"], &n["actions"]), (&json!("Build finished"), &json!("All checks passed"), &json!([])), "{n}");
+        let found = call("notification", mine("find", "build finished"));
+        assert_eq!(found["notification"]["key"], n["key"], "{found}");
+        call("notification", mine("tap", "Build finished"));
+        playground_shows(call, "Opened: plain");
+        playground_lists(call, 0);
+
+        a_conversation_is_driven(call, "auto");
+
+        playground_press(call, "post_group");
+        let n = &playground_lists(call, 1)[0];
+        assert_eq!(
+            (&n["title"], &n["text"], &n["conversation_title"]),
+            (&json!("Lunch club: Grace"), &json!("Booked a table"), &json!("Lunch club")),
+            "{n}"
+        );
+        call("notification", mine("dismiss", "Lunch club: Grace"));
+        playground_lists(call, 0);
+
+        for button in ["post_plain", "post_message", "post_group"] {
+            playground_press(call, button);
+        }
+        playground_lists(call, 3);
+        let cleared = call("notification", json!({"action": "clear_all", "bundle_id": PLAYGROUND}));
+        assert_eq!((cleared["cleared"].as_array().map(Vec::len), &cleared["kept"]), (Some(3), &json!(0)), "{cleared}");
+        playground_lists(call, 0);
+        call("notification", json!({"action": "find", "bundle_id": "com.android.shell", "title": "simee e2e"}));
+
+        playground_press(call, "post_bubble");
+        let n = &playground_lists(call, 1)[0];
+        assert_eq!((&n["title"], &n["text"]), (&json!("Grace"), &json!("Pop this open")), "{n}");
+    });
+}
+
+/// The conversation of the test above through adb alone: `cmd statusbar`, `uiautomator dump` and `input`.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all a_playground_conversation`
+#[test]
+#[ignore = "needs a running AVD with the Playground installed; stops simee's UI reader"]
+fn a_playground_conversation_is_answered_through_stock() {
+    with_playground_notifications(|call| a_conversation_is_driven(call, "stock"));
+}
+
+/// `screen_reader_nav` (#5993) by each path, from the same element of Settings: the focus, read natively after each, lands on the
+/// same one. The stock answer doesn't claim it. Turns TalkBack on and off, so it is run by name.
+#[test]
+#[ignore = "turns TalkBack on; run it by name"]
+fn talkback_moves_the_same_way_by_both_paths() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let nav = |action: &str, backend: &str| -> serde_json::Value {
+        serde_json::from_str(&ok(&["screen-reader", action, &avd, "--backend", backend])).expect("json")
+    };
+    let focus = || -> serde_json::Value {
+        // TalkBack moves a moment after the stock gesture.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let frame: serde_json::Value = serde_json::from_str(&ok(&["observe", &avd, "--json"])).expect("json");
+        frame["a11y_focus"].clone()
+    };
+    let off = sim(&["screen-reader", "next", &avd, "--backend", "stock"]);
+    assert!(!off.status.success(), "with TalkBack off nothing is sent");
+    ok(&["launch", &avd, "com.android.settings"]);
+    ok(&["screen-reader", "on", &avd]);
+    let mut landed = Vec::new();
+    for backend in ["native", "stock"] {
+        nav("first", "native");
+        let start = focus();
+        let next = nav("next", backend);
+        assert_eq!((&next["backend_used"], &next["gesture"]), (&backend.into(), &"swipe_right".into()), "{next}");
+        if backend == "stock" {
+            assert!(next["moved"].is_null() && next["focused"].is_null() && next["focus_error"].is_string(), "{next}");
+        }
+        let there = focus();
+        assert_ne!(start, there, "{backend} moved the focus");
+        nav("prev", backend);
+        assert_eq!(focus(), start, "{backend} moved it back");
+        landed.push(there);
+    }
+    ok(&["screen-reader", "off", &avd]);
+    assert_eq!(landed[0], landed[1], "both paths go to the same element");
 }

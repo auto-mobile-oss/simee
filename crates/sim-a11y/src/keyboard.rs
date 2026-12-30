@@ -114,6 +114,35 @@ pub fn of_frame(frame: &Value) -> Keyboard {
     state(&View { platform, keyboard, focused })
 }
 
+/// The top edge of a shown keyboard in an observe frame, in the frame's pixels: where a touch
+/// stops landing on content and starts landing on keys (#4198). iOS: the keyboard element's top,
+/// raised to its input assistant bar's (the predictions, `SystemInputAssistantView`) when that sits
+/// above it, since the keyboard window itself covers the whole screen. Android: the IME window's
+/// top. `None` with no keyboard shown.
+pub fn top(frame: &Value) -> Option<i64> {
+    let k = of_frame(frame);
+    let id = k.window.filter(|_| k.shown)?;
+    let windows = frame.get("windows").and_then(Value::as_array)?;
+    let window = windows.iter().find(|w| w.get("id").and_then(Value::as_i64) == Some(id))?;
+    if frame.get("platform").and_then(Value::as_str) != Some("ios") {
+        return Some(edges(window.get("bounds")).1);
+    }
+    let mut nodes = Vec::new();
+    collect(window.get("root")?, &mut nodes);
+    let board =
+        nodes.iter().find(|n| automation_type(n) == Some(KEYBOARD)).or_else(|| nodes.iter().find(|n| automation_type(n) == Some(KEY)))?;
+    let board_top = edges(board.get("bounds")).1;
+    let assistant = nodes
+        .iter()
+        .filter(|n| text(n, "identifier") == Some("SystemInputAssistantView") && has_area(n.get("bounds")))
+        .map(|n| edges(n.get("bounds")))
+        // Directly above the keyboard (touching or overlapping it), not a bar elsewhere.
+        .filter(|&(_, t, _, b)| t < board_top && b >= board_top)
+        .map(|(_, t, _, _)| t)
+        .min();
+    Some(assistant.unwrap_or(board_top))
+}
+
 fn collect<'a>(n: &'a Value, out: &mut Vec<&'a Map<String, Value>>) {
     let Some(m) = n.as_object() else { return };
     out.push(m);
@@ -238,9 +267,25 @@ const ANDROID_ACTIONS: [(&str, &str); 8] = [
     ("done", "done"),
 ];
 
-/// The IME's action key: Gboard's `key_pos_ime_action`. Its kind from the English label.
+/// The IME's action key: Gboard's `key_pos_ime_action`.
+fn android_action_key<'a>(nodes: &[&'a Map<String, Value>]) -> Option<&'a Map<String, Value>> {
+    nodes.iter().copied().find(|n| text(n, "identifier").is_some_and(|id| id.ends_with(":id/key_pos_ime_action")))
+}
+
+/// The node an Android frame's shown keyboard gives as its action key, as `(window, key)` for `act`:
+/// clicking it does what a person's press does, so the app gets the field's own action id (#4739).
+/// `None` when the IME doesn't expose its keys.
+pub fn android_action_node(frame: &Value) -> Option<(i64, String)> {
+    let window = frame.get("windows")?.as_array()?.iter().find(|w| w.get("kind").and_then(Value::as_str) == Some("keyboard"))?;
+    let mut nodes = Vec::new();
+    collect(window.get("root")?, &mut nodes);
+    let key = android_action_key(&nodes)?;
+    Some((window.get("id")?.as_i64()?, text(key, "key")?.to_owned()))
+}
+
+/// The action key's kind, from its English label, and the label.
 fn android_return_key(nodes: &[&Map<String, Value>]) -> Option<(Option<String>, Option<String>)> {
-    let key = nodes.iter().find(|n| text(n, "identifier").is_some_and(|id| id.ends_with(":id/key_pos_ime_action")))?;
+    let key = android_action_key(nodes)?;
     let label = text(key, "label");
     let kind =
         label.and_then(|l| ANDROID_ACTIONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(l))).map(|(_, kind)| (*kind).to_owned());

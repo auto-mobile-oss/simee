@@ -239,6 +239,38 @@ pub(crate) fn call_uses(spec: &Value) -> Vec<CallUse<'_>> {
         .collect()
 }
 
+/// Whether the contract marks a `<module>.<call>` as `sensitive` (R1).
+pub(crate) fn is_sensitive_call(call: Option<&str>) -> bool {
+    let def = call.and_then(|name| name.split_once('.')).and_then(|(module, op)| module_def(module)?.get("calls")?.get(op));
+    def.and_then(|d| d.get("sensitive")).and_then(Value::as_bool) == Some(true)
+}
+
+/// The library module rule (R1, `PrototypeLibraryModuleRule` and the host's
+/// `sensitiveModuleLibraryError`): the first platform call or `platform.on` handler, in scan
+/// order, whose contract definition is marked `sensitive`.
+pub(crate) fn sensitive_module_error(spec: &Value) -> Failure {
+    for (path, use_) in platform_uses(spec) {
+        match use_ {
+            Use::Call(call) => {
+                let name = call.action.get("call").and_then(Value::as_str);
+                if is_sensitive_call(name) {
+                    return Some(fail(
+                        call.path,
+                        format!("Sensitive platform call {} is unavailable in a library", name.unwrap_or_default()),
+                    ));
+                }
+            }
+            Use::Handler { event }
+                if event_module(event).is_some_and(|(_, def)| def.get("sensitive").and_then(Value::as_bool) == Some(true)) =>
+            {
+                return Some(fail(path, format!("Sensitive platform event {event} is unavailable in a library")));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn event_user_initiated(event: &str) -> bool {
     event_module(event).is_some_and(|(_, def)| def.get("userInitiated").and_then(Value::as_bool) == Some(true))
 }

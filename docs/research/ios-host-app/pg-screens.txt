@@ -1,0 +1,26 @@
+demos|demos|
+files|files|
+settings|settings|
+sdkstatus|demos|SDK Status
+errors|demos|Error Tracking
+biometrics|demos|Biometrics
+network|demos|Network Tracking
+storekit|demos|StoreKit
+scrollperf|demos|Scroll Performance
+animations|demos|Animations
+heavy|demos|Heavy Computation
+forms|demos|Forms & Input
+alerts|demos|Alerts & Sheets
+tapat|demos|Tap At Targets
+a11y|demos|Accessibility,
+rotors|demos|Custom Rotors
+semswift|demos|Semantic Links (SwiftUI)
+semcross|demos|Semantic Links (Cross-Owner)
+paste|demos|Paste Targets
+sheet|demos|open_status_sheet
+share|demos|open_share_sheet
+semuikit|demos|Semantic Links (UIKit)
+devevents|demos|open_device_events|wait 6
+restore|demos|open_state_restoration|wait 6
+nested|demos|Nested Selection
+hierarchy|demos|Hierarchy Debug

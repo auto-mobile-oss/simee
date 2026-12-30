@@ -13,15 +13,27 @@ fn filters(p: Value) -> Result<Filters, String> {
 }
 
 #[test]
+fn a_clear_before_android_12_says_what_it_can_leave() {
+    let q = |p: Value| query(&p).expect("query");
+    let clear = q(json!({"clear": true, "buffer": "main"}));
+    for api in [29, 30] {
+        assert!(clear_warning(&clear, api).is_some_and(|w| w.contains("last 3 seconds") && w.contains("`since`")), "{api}");
+    }
+    assert_eq!(clear_warning(&clear, 31), None);
+    assert_eq!(clear_warning(&q(json!({"buffer": "main"})), 30), None);
+}
+
+#[test]
 fn no_filter_is_the_unfiltered_answer_and_each_filter_is_read() {
     let none = filters(json!({})).expect("none");
-    assert_eq!(none, Filters { app: None, tag: None, min_level: 'I' });
+    assert_eq!(none, Filters { app: None, tags: vec![], min_level: 'I' });
     assert!(!none.any());
     // Info, said outright, keeps what the unfiltered answer keeps.
     assert!(!filters(json!({"min_level": "info"})).expect("info").any());
     let all = filters(json!({"bundle_id": "com.example.app", "tag": "MyApp", "min_level": "warn"})).expect("all");
-    assert_eq!(all, Filters { app: Some("com.example.app".into()), tag: Some("MyApp".into()), min_level: 'W' });
+    assert_eq!(all, Filters { app: Some("com.example.app".into()), tags: vec!["MyApp".into()], min_level: 'W' });
     assert_eq!(all.spec(), ["MyApp:W", "*:S"]);
+    assert_eq!(filters(json!({"tag": "MyApp, OkHttp"})).expect("two").spec(), ["MyApp:I", "OkHttp:I", "*:S"]);
     assert_eq!(filters(json!({"min_level": "D"})).expect("letter").spec(), ["*:D"]);
     for (name, letter) in [("verbose", 'V'), ("Debug", 'D'), ("e", 'E'), ("FATAL", 'F'), ("assert", 'F'), ("warning", 'W')] {
         assert_eq!(filters(json!({"min_level": name})).expect(name).min_level, letter, "{name}");
@@ -30,9 +42,9 @@ fn no_filter_is_the_unfiltered_answer_and_each_filter_is_read() {
 
 #[test]
 fn a_filter_logcat_couldnt_read_is_refused() {
-    for tag in ["", "a:b", "a b", "a,b", "*"] {
+    for tag in ["", "a:b", "a b", "a,", "*"] {
         let e = filters(json!({"tag": tag})).expect_err(tag);
-        assert!(e.starts_with("tag must be one logcat tag"), "{tag}: {e}");
+        assert!(e.starts_with("tag must be logcat tags"), "{tag}: {e}");
     }
     assert!(filters(json!({"min_level": "loud"})).expect_err("level").starts_with("min_level must be"));
     assert!(filters(json!({"bundle_id": "not a package; rm"})).is_err());
@@ -161,6 +173,11 @@ impl GuestRig {
             ),
         );
         GuestRig { root }
+    }
+
+    /// The directory the fake guest keeps its files in.
+    pub(crate) fn root_dir(&self) -> &std::path::Path {
+        self.root.path()
     }
 
     pub(crate) fn adb(&self, serial: &str) -> sim_android::apps::Adb {
@@ -407,7 +424,9 @@ mod adb {
         let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
 
         assert_eq!(read(&mut streams, &rig, A, 1), ["11-29 10:00:00.000   1   1 I a-boot: first"], "the backlog, before any line is added");
-        assert_eq!(read(&mut streams, &rig, B, 2).len(), 2);
+        // The first call returns at the first line the reader has put in the ring; the second can
+        // still be on its way on a loaded host.
+        wait_for("b's two backlog lines", || read(&mut streams, &rig, B, 2).len() == 2);
         let (pa, pb) = (rig.fake.logcat_pid(A).expect("a's adb"), rig.fake.logcat_pid(B).expect("b's adb"));
         assert_ne!(pa, pb, "one adb logcat per device");
 
@@ -530,12 +549,14 @@ mod adb {
     fn a_silent_stream_is_answered_by_the_caller_on_every_call_and_kept() {
         let rig = AdbRig::new("logs-silent");
         let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
+        streams.first_line = Duration::from_millis(50);
         let source = AdbSource(rig.adb(A));
         // Two reads, as a window that polls makes: neither is an empty answer that blanks its view.
         for call in 1..=3 {
             let e = streams.lines(A, 1, DAY, 10, &source).expect_err("nothing printed yet");
             assert!(e.contains("nothing yet"), "call {call}: {e}");
         }
+        wait_for("adb started", || rig.fake.logcat_pid(A).is_some());
         let pid = rig.fake.logcat_pid(A).expect("started");
         assert!(alive(pid), "the stream stays for the next call");
         rig.fake.logcat(A, &["11-29 10:00:00.000   1   1 I tag: late"]);
@@ -560,7 +581,7 @@ mod adb {
         while alive(pid) {
             assert!(start.elapsed() < Duration::from_secs(5), "the silent adb logcat is stopped");
             clock.advance(Duration::from_millis(50));
-            let _ = answer(&tail, false, A, DAY, 10, &clock.reader());
+            let _ = answer(&tail, false, FIRST_LINE, A, DAY, 10, &clock.reader());
             sleep(Duration::from_millis(20));
         }
         let started = || rig.fake.calls().iter().filter(|c| c.starts_with("logcat ")).count();

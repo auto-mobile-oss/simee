@@ -518,7 +518,7 @@ impl MockH2 {
         let req = Request { method: &method, host: &host, target: &target, headers: &regular };
         let head = method.eq_ignore_ascii_case("HEAD");
         let bp = self.bps.find(Stage::Response, &req).map(|b| RespBp::new(&b, &host, &method, &target, &regular));
-        let found = forced.or_else(|| rules.find(&req).cloned());
+        let found = forced.or_else(|| rules.take(&req));
         let Some(rule) = found else {
             if bp.is_some() {
                 self.streams.insert(stream, Stream { head, bp, ..Stream::default() });

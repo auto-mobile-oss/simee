@@ -1,0 +1,17 @@
+Found by: x86soft translate::tests::a_device_waits_for_who_is_in_a_block_that_another_write_took_away
+
+--- a/crates/emu-x86soft/src/smc.rs
++++ b/crates/emu-x86soft/src/smc.rs
+@@ -31,10 +31,8 @@
+     /// A device stored there, and nobody has told the guest yet. The length may be the guest's.
+     pub fn ram_written(&self, at: u64, len: u64) {
+         let stored = |at, len| {
+-            // Not waited for by its `Removed`, but by the cache's count, which has these blocks too. So it also waits when it found none:
+-            // another store may have taken them away just now, and still wait for a vCPU that is in one.
+-            let _ = self.store(at, len, || ());
+-            self.translator.cache.settle(&self.inner.grace, None, &|c| self.poke(c));
++            let removed = self.store(at, len, || ());
++            self.settle(&removed, None);
+         };
+         // Nearly every one is a few bytes of RAM without code: two looks at the page's marks, and no lock or list.
+         if self.inner.memory.all_ram(at, len) {

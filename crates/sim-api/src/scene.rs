@@ -5,8 +5,10 @@
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
-use sim_body::scene::{Ease, Edit, Scene, View};
+use sim_body::scene::{Ease, Edit, Layout, Scene, View};
 
 use crate::params::{opt_bool, str_param};
 
@@ -90,28 +92,42 @@ pub fn publish_if(revision: u64, e: &Edit) -> Result<Scene, Refused> {
     publish_at(Some(revision), e)
 }
 
+/// What a `scene_set` changes about the scene's devices, resolved by the dispatcher against the
+/// backends' real devices (`scene_layout`): the list as UDIDs and where members stand.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placing {
+    pub members: Option<Vec<String>>,
+    pub positions: BTreeMap<String, [f32; 2]>,
+}
+
 /// `device`: the UDID the call's `device` resolved to (the dispatcher resolves it against the
 /// backends' real devices; a name or `booted` is never stored).
 pub fn call(method: &str, p: &Value, device: Option<String>) -> Result<Value, String> {
+    call_placing(method, p, device, Placing::default())
+}
+
+pub(crate) fn call_placing(method: &str, p: &Value, device: Option<String>, placing: Placing) -> Result<Value, String> {
     match method {
         "scene_get" => Ok(snapshot().to_json()),
         "scene_set" => {
             let mut e = edit(p)?;
             e.device = device;
+            e.members = placing.members;
+            e.positions = placing.positions;
             publish(&e).map(|s| s.to_json())
         }
         other => Err(format!("unknown scene method `{other}`")),
     }
 }
 
-/// Whether `p` changes a device of its own (`flip`, `spin` or `hinge`): the call then names one,
-/// to resolve.
+/// Whether `p` changes a device of its own (`flip`, `spin`, `hinge` or a position): the call then
+/// names one, to resolve.
 pub(crate) fn turns_device(p: &Value) -> bool {
-    ["flip", "spin", "hinge"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+    ["flip", "spin", "hinge", "x_mm", "z_mm"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
 }
 
 /// A finite number parameter: absent or null is `None`.
-fn num(p: &Value, key: &str) -> Result<Option<f32>, String> {
+pub(crate) fn num(p: &Value, key: &str) -> Result<Option<f32>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_f64().filter(|n| n.is_finite()).map(|n| Some(n as f32)).ok_or_else(|| format!("`{key}` must be a number, not {v}")),
@@ -126,7 +142,16 @@ fn whole(p: &Value, key: &str) -> Result<Option<i64>, String> {
     }
 }
 
+/// A number parameter within `lo..=hi`: refused past it, as the studio's are, never clamped silently.
+fn num_in(p: &Value, key: &str, (lo, hi): (f32, f32)) -> Result<Option<f32>, String> {
+    match num(p, key)? {
+        Some(n) if !(lo..=hi).contains(&n) => Err(format!("`{key}` is a number from {lo} to {hi}, not {n}")),
+        n => Ok(n),
+    }
+}
+
 pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
+    use sim_body::scene::camera::{LENS_MAX_MM, LENS_MIN_MM, ZOOM_LIMIT};
     let view = match str_param(p, "view") {
         None => None,
         Some(v) => Some(View::parse(v).ok_or_else(|| {
@@ -143,14 +168,17 @@ pub(crate) fn edit(p: &Value) -> Result<Edit, String> {
         view,
         yaw: num(p, "yaw")?,
         pitch: num(p, "pitch")?,
-        zoom: num(p, "zoom")?,
+        zoom: num_in(p, "zoom", (-ZOOM_LIMIT, ZOOM_LIMIT))?,
         pan_x: num(p, "pan_x")?,
         pan_y: num(p, "pan_y")?,
         one_to_one: num(p, "one_to_one")?,
-        lens_mm: num(p, "lens_mm")?,
+        lens_mm: num_in(p, "lens_mm", (LENS_MIN_MM, LENS_MAX_MM))?,
         focus: sim_body::scene::parse_focus(str_param(p, "focus"), num(p, "focus_mm")?.map(f64::from))?,
         f_number: num(p, "f_number")?,
         device: None,
+        members: None,
+        layout: str_param(p, "layout").map(Layout::parse_or_explain).transpose()?,
+        positions: BTreeMap::new(),
         flip: opt_bool(p, "flip")?,
         spin: whole(p, "spin")?,
         hinge: num(p, "hinge")?,
@@ -210,6 +238,17 @@ mod tests {
         assert_eq!(set["camera"]["yaw"], 105.0);
         assert_eq!(set["camera"]["zoom"], 1.0);
         assert_eq!(set["devices"]["A"], json!({"flip": true, "spin": 3}));
+    }
+
+    #[test]
+    fn a_camera_value_past_its_limit_is_refused_not_clamped() {
+        let _g = fresh();
+        for (p, key) in [(json!({"zoom": 5}), "zoom"), (json!({"lens_mm": 5000}), "lens_mm")] {
+            let e = run("scene_set", &p).expect_err("past the limit");
+            assert!(e.contains(key) && e.contains("from"), "{e}");
+        }
+        let ok = run("scene_set", &json!({"zoom": 2, "lens_mm": 400})).expect("the limits themselves are fine");
+        assert_eq!(ok["camera"]["zoom"], 2.0);
     }
 
     #[test]

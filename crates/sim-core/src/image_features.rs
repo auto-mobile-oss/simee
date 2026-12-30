@@ -19,6 +19,19 @@ pub fn renderer_features(image_has: impl Fn(&str) -> bool) -> Vec<&'static str> 
     FROM_IMAGE.iter().filter(|(image, _)| image_has(image)).map(|&(_, renderer)| renderer).collect()
 }
 
+/// Renderer features that change what the guest's own library must send, with the image feature
+/// that says it does. gfxstream turns them on by itself and stock turns them off for an image that
+/// doesn't list them. With `VulkanQueueSubmitWithCommands` the host expects a sequence number
+/// before each Vulkan call; API 30's encoder doesn't know it and sends none, so its first Vulkan
+/// call was never answered and Chrome's GPU process hung on it, a black page (#3275).
+pub const ONLY_IF_LISTED: [&str; 1] = ["VulkanQueueSubmitWithCommands"];
+
+/// The renderer features of [`ONLY_IF_LISTED`] to turn off: those `image_lacks` says the image's
+/// list leaves out. An image with no list at all lacks nothing: it keeps the renderer's defaults.
+pub fn renderer_features_off(image_lacks: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    ONLY_IF_LISTED.into_iter().filter(|name| image_lacks(name)).collect()
+}
+
 /// The image tag whose images keep the YUV cache off: on google-xr 34 with it on, playing a
 /// video makes SurfaceFlinger's RenderEngine abort ("Failed to create a valid texture ...
 /// format:842094169", YV12) and SystemUI restarts, while with it off the software decoder
@@ -52,6 +65,12 @@ mod tests {
         assert!(of(&["GLDirectMem"]).is_empty());
         // Names are matched exactly, as the ini spells them.
         assert!(of(&["yuvcache", "YuvCache"]).is_empty());
+    }
+
+    #[test]
+    fn a_guest_that_sends_no_sequence_numbers_is_not_asked_for_them() {
+        assert_eq!(renderer_features_off(|_| true), ["VulkanQueueSubmitWithCommands"]);
+        assert!(renderer_features_off(|name| name != "VulkanQueueSubmitWithCommands").is_empty());
     }
 
     #[test]

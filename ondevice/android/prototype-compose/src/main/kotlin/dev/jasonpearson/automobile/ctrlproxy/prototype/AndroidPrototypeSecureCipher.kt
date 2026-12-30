@@ -57,7 +57,8 @@ internal class AndroidKeystoreEntries : PrototypeKeystoreEntries {
 /**
  * Self-heals an entry that a restore or corruption left unrecoverable: its ciphertext can never be
  * read again, so the alias is deleted (and recreated when a write needs it) instead of failing
- * every save until the user resets.
+ * every save until the user resets. The keystore service can also fail one read of a good key the
+ * same way, so an entry is deleted only when a second read fails too.
  */
 internal class AndroidPrototypeSecureKeyProvider(
   private val entries: PrototypeKeystoreEntries = AndroidKeystoreEntries(),
@@ -68,7 +69,7 @@ internal class AndroidPrototypeSecureKeyProvider(
   override fun key(alias: String, create: Boolean): SecretKey? {
     val existing =
       try {
-        entries.get(alias)
+        read(alias)
       } catch (ignored: UnrecoverableKeyException) {
         // The entry is unusable and the provider message may name it; never forward the cause.
         warn.warn("Secure storage key was unrecoverable; stored secure values were discarded", null)
@@ -78,6 +79,13 @@ internal class AndroidPrototypeSecureKeyProvider(
     if (existing != null) return existing
     return if (create) entries.generate(alias) else null
   }
+
+  private fun read(alias: String): SecretKey? =
+    try {
+      entries.get(alias)
+    } catch (ignored: UnrecoverableKeyException) {
+      entries.get(alias)
+    }
 
   override fun delete(alias: String) = entries.delete(alias)
 }

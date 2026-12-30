@@ -17,7 +17,7 @@
 
 /// The iOS backend's profile names (`sim-api`'s `ios::PROFILES`, which a test keeps equal), so the
 /// Android backend can say a name it doesn't have is iOS-only.
-pub const IOS_PROFILES: &[&str] = &["slim", "automobile"];
+pub const IOS_PROFILES: &[&str] = &["slim", "slim-wallpaper", "automobile"];
 
 /// One launchd job a profile turns off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +152,16 @@ pub const fn check(jobs: &[Job], kept: &[Kept]) -> Result<(), Rejected> {
     Ok(())
 }
 
+/// Whether the executable at `path` is a wallpaper's poster extension (`EmojiPosterExtension`,
+/// `UnityPoster`, `PhotosPosterProvider`, ...), one of those PosterBoard starts to draw its gallery
+/// and leaves running (15 or 16 on an iPhone with iOS 27.2). PosterBoard itself, `postersyncd` and
+/// an installed app's own extension aren't.
+pub fn is_poster_extension(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let (Some(program), Some(bundle)) = (parts.next(), parts.next()) else { return false };
+    program.contains("Poster") && bundle.ends_with(".appex") && path.contains("/RuntimeRoot/")
+}
+
 /// The labels of `jobs`, in order: the list a profile disables. `N` is `jobs.len()`.
 pub const fn labels<const N: usize>(jobs: &[Job]) -> [&'static str; N] {
     assert!(jobs.len() == N, "N is the table's length");
@@ -168,6 +178,7 @@ const _: () = assert!(
     check(SLIM, KEPT).is_ok() && check(SLIM, SLIM_KEPT).is_ok(),
     "the slim table fails its check: cargo test -p simee-core launchd_profiles says why"
 );
+const _: () = assert!(same(SLIM[0].label, "com.apple.PosterBoard"), "SLIM_WALLPAPER is SLIM without its first job, PosterBoard");
 const _: () =
     assert!(check(AUTOMOBILE, KEPT).is_ok(), "the automobile table fails its check: cargo test -p simee-core launchd_profiles says why");
 
@@ -206,6 +217,12 @@ const LATE12: &str = "with the 11 others added with it: a clone settled in 20.1 
 const CUT3: &str = "with the other two: a settled slim clone 632.7 MB and 81 processes against 664.8 MB and 85 (median of 3 against 3, \
                     30 s after settling); mediaremoted 9.1, mobiletimerd 8.8 and biomed 7.7 MB, and AppIntentsLiveEntityService (5.8) \
                     no longer starts (smoke numbers, iOS 27.2, loaded host, #2735)";
+/// What the three at the table's end saved together (docs/farm.md).
+const ACCOUNT6: &str = "with the other two: a slim iPhone 17 Pro 705 MB and 69 processes against 746 MB and 73 on iOS 26.5, 561 MB and 75 \
+                        against 587 MB and 79 on 27.2 (median of 3 against 3, 30 s after settling; smoke numbers, loaded host, #2735)";
+/// What the three account daemons at the table's end saved together (docs/farm.md).
+const ACCOUNT3: &str = "with the other two: a slim iPhone 17 Pro 747 MB and 73 processes against 785 MB and 77 on iOS 26.5, 581 MB and 78 \
+                        against 591 MB and 80 on 27.2 (median of 3 against 3, 30 s after settling; smoke numbers, loaded host, #2735)";
 
 /// The `slim` profile: daemons that burn CPU or memory on an idle booted device and that no
 /// AutoMobile tool or simee method needs (measured on iOS 27.2 and 18.6, iPhone 17; docs/farm.md).
@@ -397,6 +414,46 @@ pub const SLIM: &[Job] = &[
         CUT3,
         "Biome streams, which no app API reads; Siri and suggestions are off already",
     ),
+    measured(
+        "com.apple.intelligencetasksd",
+        "Apple Intelligence's background maintenance tasks (sets, stream pruning, Spotlight verification): on iOS 27.2 every \
+         task it is handed traps at launch in `XPCPeerRequirement.hasEntitlement`, and launchd respawns it 10 s apart while the \
+         task stays due, slim or not (#3195)",
+        "its crash loop: 3-6 crashes a minute for the first 2-3 minutes after a boot on a device whose daily tasks are due, then \
+         one every few minutes, each a respawn and a host crash report (iOS 27.2, #3195, docs/farm.md)",
+        "Apple Intelligence's maintenance tasks, which crash on iOS 27.2 without it; AutoMobile's catalog-cpu profile cuts it too",
+    ),
+    measured(
+        "com.apple.askpermissiond",
+        "Ask to Buy requests, with no Family Sharing group on a test device",
+        ACCOUNT3,
+        "Ask to Buy requests",
+    ),
+    measured("com.apple.ind", "iCloud's sign-in and storage notices, with no Apple Account on a test device", ACCOUNT3, "iCloud notices"),
+    measured(
+        "com.apple.cdpd",
+        "iCloud's data protection (the iCloud Keychain circle), with no Apple Account on a test device",
+        ACCOUNT3,
+        "iCloud Keychain and end-to-end encrypted iCloud data; the device's own keychain stays (securityd is kept)",
+    ),
+    measured(
+        "com.apple.appleaccountd",
+        "the Apple Account's services (sign-in state, recovery contacts, inheritance), with no Apple Account on a test device",
+        ACCOUNT6,
+        "signing in to an Apple Account in Settings; iCloud sync is off already (cloudd)",
+    ),
+    measured(
+        "com.apple.featureaccessd",
+        "iCloud subscription features, with no Apple Account on a test device",
+        ACCOUNT6,
+        "iCloud+ features",
+    ),
+    measured(
+        "com.apple.ManagedSettingsAgent",
+        "Screen Time's and parental controls' restrictions, beside the Screen Time agents `slim` turns off already",
+        ACCOUNT6,
+        "the ManagedSettings framework: an app's shields and restrictions don't apply",
+    ),
 ];
 
 /// The `automobile` profile: what AutoMobile turns off by default in every iOS simulator it creates,
@@ -484,6 +541,10 @@ pub const KEPT: &[Kept] = &[
         needed_by: "settling: without it SpringBoard and mobiletimerd retry its mach service in a tight loop on every later boot \
                     (~350 % of a core) and the device never settles (iOS 27.2, docs/farm.md)",
     },
+    Kept {
+        label: "com.apple.dmd",
+        needed_by: "the boot: without it datamigrator often never ends on iOS 26.5, and the boot never finishes (docs/farm.md, #2735)",
+    },
     Kept { label: "com.apple.donotdisturbd", needed_by: "notification delivery and Focus" },
     Kept {
         label: "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent",
@@ -494,6 +555,14 @@ pub const KEPT: &[Kept] = &[
     Kept { label: "com.apple.mobileassetd", needed_by: "keyboard and font assets" },
     Kept { label: "com.apple.identityservicesd", needed_by: "kept on purpose with the app-flow daemons (docs/farm.md)" },
 ];
+
+/// The `slim-wallpaper` profile: [`SLIM`] with PosterBoard left on, so the home and lock screens
+/// have their wallpaper (#2736). `sim-api` stops the poster extensions once the device settles
+/// ([`is_poster_extension`]); docs/farm.md has what that costs.
+pub const SLIM_WALLPAPER: &[Job] = match SLIM.split_first() {
+    Some((_, rest)) => rest,
+    None => SLIM,
+};
 
 #[cfg(test)]
 mod tests {
@@ -506,7 +575,7 @@ mod tests {
     #[test]
     fn the_slim_table_passes_its_own_check() {
         assert_eq!(check(SLIM, KEPT), Ok(()));
-        assert_eq!(SLIM.len(), 86);
+        assert_eq!(SLIM.len(), 93);
         // Every entry says what it does and what goes without it; a measured saving is optional
         // (scripts/bench/ios-slim.sh measures one job at a time).
         assert!(SLIM.iter().all(|j| !j.why.is_empty() && !j.breaks.is_empty()));
@@ -560,8 +629,8 @@ mod tests {
         // clone, it booted, settled, passed the AutoMobile harness and read Settings and Maps.
         let tail = ["com.apple.mediaremoted", "com.apple.mobiletimerd", "com.apple.biomed"];
         let labels: [&str; SLIM.len()] = labels(SLIM);
-        assert_eq!(labels[83..], tail);
-        assert!(SLIM[83..].iter().all(|j| !j.saves.is_empty() && !j.breaks.is_empty()));
+        assert_eq!(labels[83..86], tail);
+        assert!(SLIM[83..86].iter().all(|j| !j.saves.is_empty() && !j.breaks.is_empty()));
         assert!(tail.iter().all(|t| KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != *t)));
         // The column's keeps among the untried: app flows (MapKit, background tasks,
         // ManagedConfiguration) and the home screen's icons stay on.
@@ -577,10 +646,81 @@ mod tests {
     }
 
     #[test]
+    fn the_three_account_jobs_are_off_and_dmd_which_the_boot_needs_is_not() {
+        // #2735 on iOS 26.5: each of the four was off alone for 3 boots. With dmd off 2 never finished
+        // (datamigrator stayed up); with any of the others off all did.
+        let labels: [&str; SLIM.len()] = labels(SLIM);
+        assert_eq!(labels[87..90], ["com.apple.askpermissiond", "com.apple.ind", "com.apple.cdpd"]);
+        assert!(KEPT.iter().any(|k| k.label == "com.apple.dmd"));
+    }
+
+    #[test]
+    fn the_account_and_restriction_jobs_are_the_tables_tail() {
+        // #2735 on iOS 26.5: each off alone, 3 of 3 boots finished. appprotectiond's and managedassetsd's
+        // did too, and they stay on: app launches may ask the first, and what needs the second isn't known.
+        let labels: [&str; SLIM.len()] = labels(SLIM);
+        assert_eq!(labels[90..], ["com.apple.appleaccountd", "com.apple.featureaccessd", "com.apple.ManagedSettingsAgent"]);
+        for kept in ["com.apple.appprotectiond", "com.apple.managedassetsd"] {
+            assert!(SLIM.iter().all(|j| j.label != kept), "{kept}");
+        }
+    }
+
+    #[test]
+    fn intelligencetasksd_is_off_so_its_ios_27_2_crash_loop_never_starts() {
+        // #3195: on iOS 27.2 intelligencetasksd traps (`XPCPeerRequirement.hasEntitlement`) on
+        // every background task it is handed, on a default clone as on a slim one, and launchd
+        // respawns it 10 s apart while the task stays due.
+        let job = &SLIM[86];
+        assert_eq!(job.label, "com.apple.intelligencetasksd");
+        assert!(!job.saves.is_empty() && !job.breaks.is_empty());
+        assert!(KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != job.label));
+        // The scheduler that hands it the task stays on (background tasks are an app flow), and
+        // so do the Apple Intelligence jobs `slim` already cut, beside it.
+        assert!(SLIM.iter().all(|j| j.label != "com.apple.dasd"));
+        for off in ["com.apple.generativeexperiencesd", "com.apple.modelcatalogd", "com.apple.biomed"] {
+            assert!(SLIM.iter().any(|j| j.label == off), "{off}");
+        }
+        // AutoMobile's minimal profile doesn't carry it.
+        assert!(AUTOMOBILE.iter().all(|j| j.label != job.label));
+    }
+
+    #[test]
     fn the_labels_are_the_tables_in_order() {
         let labels: [&str; SLIM.len()] = labels(SLIM);
         assert!(labels.iter().zip(SLIM).all(|(l, j)| *l == j.label));
         assert_eq!((labels[0], labels[78]), ("com.apple.PosterBoard", "com.apple.ScreenTimeSettingsAgent"));
+    }
+
+    #[test]
+    fn slim_wallpaper_is_slim_with_posterboard_on() {
+        let with: [&str; SLIM.len()] = labels(SLIM);
+        let without: [&str; SLIM_WALLPAPER.len()] = labels(SLIM_WALLPAPER);
+        assert_eq!(with[1..], without);
+        assert!(!without.contains(&"com.apple.PosterBoard"));
+        assert_eq!(check(SLIM_WALLPAPER, KEPT), Ok(()));
+    }
+
+    #[test]
+    fn only_the_runtimes_poster_extensions_are_poster_extensions() {
+        // Paths as iOS 27.2 ran them.
+        let root = "/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot";
+        for yes in [
+            "/Applications/EmojiPoster.app/Extensions/EmojiPosterExtension.appex/EmojiPosterExtension",
+            "/Applications/UnityPosterApp.app/Extensions/Unity2025Poster.appex/Unity2025Poster",
+            "/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex/PhotosPosterProvider",
+            "/System/Library/PrivateFrameworks/AmbientUI.framework/PlugIns/InfographPoster.appex/InfographPoster",
+        ] {
+            assert!(is_poster_extension(&format!("{root}{yes}")), "{yes}");
+        }
+        for no in [
+            "/Applications/PosterBoard.app/PosterBoard",
+            "/System/Library/Frameworks/Contacts.framework/Support/postersyncd",
+            "/System/Library/CoreServices/SpringBoard.app/SpringBoard",
+        ] {
+            assert!(!is_poster_extension(&format!("{root}{no}")), "{no}");
+        }
+        assert!(!is_poster_extension("/data/Containers/Bundle/Application/1/My.app/PlugIns/MyPoster.appex/MyPoster"), "an app's own");
+        assert!(!is_poster_extension("Poster") && !is_poster_extension(""));
     }
 
     #[test]

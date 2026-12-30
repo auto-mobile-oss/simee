@@ -22,6 +22,9 @@ enum PrototypeBundleCapabilities {
         if PrototypeMediaQueue.queued(spec) { need("platform_media_queue") }
         let derived = spec["derive"]?.objectFields ?? [:]
         if derived.values.contains(where: { $0.objectFields?["collection"] != nil }) { need("derive") }
+        if derived.values.contains(where: {
+            PrototypeCollection.readsFirst($0.objectFields?["reduce"]?.objectFields)
+        }) { need("derive_first") }
         if derived.values
             .contains(where: { $0.objectFields?["collection"] == nil || $0.objectFields?["format"] != nil })
         {
@@ -76,6 +79,10 @@ enum PrototypeBundleCapabilities {
             if node["sharedKey"] != nil { need("shared_element") }
             if PrototypeMotionV3.required(node) { names.insert(PrototypeMotionV3.capability) }
             if PrototypeM3Expressive.required(node) { names.insert(PrototypeM3Expressive.capability) }
+            if PrototypeMediaModule.asksForFullscreen(node) { names.insert(PrototypeMediaModule.fullscreenCapability) }
+            if PrototypeMediaModule.asksForPictureInPicture(node) {
+                names.insert(PrototypeMediaModule.pictureInPictureCapability)
+            }
             if PrototypeMediaItems.usedBy(node) { names.insert(PrototypeMediaItems.capability) }
             if node["shared"] != nil { names.insert("prototype_shared_element_v2") }
             let type = node["type"]?.stringValue ?? ""
@@ -89,6 +96,8 @@ enum PrototypeBundleCapabilities {
                 "carousel": "carousel",
                 "searchBar": "search_bar",
                 "menu": "menus",
+                "contextMenu": "context_menu",
+                "popover": "context_menu",
                 "tooltip": "tooltip",
                 "drawer": "drawer",
                 "adaptive": "adaptive",

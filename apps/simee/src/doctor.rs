@@ -4,11 +4,36 @@
 
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
 
 fn s(v: &Value) -> String {
     v.as_str().map_or_else(|| if v.is_null() { "unknown".to_owned() } else { v.to_string() }, str::to_owned)
+}
+
+/// How `doctor --check` ends when the host isn't ready, and when it couldn't be checked (a panic is 101).
+const NOT_READY: i32 = 1;
+pub const NOT_CHECKED: i32 = 2;
+
+/// The method's parameters: a `platform` only when one was named.
+pub fn params(platform: Option<&str>) -> Value {
+    platform.map_or_else(|| json!({}), |p| json!({"platform": p}))
+}
+
+/// What the report judged, for a sentence: ` for ios`, or nothing when it was both platforms.
+fn judged(r: &Value) -> String {
+    r["summary"]["platform"].as_str().filter(|p| *p != "all").map(|p| format!(" for {p}")).unwrap_or_default()
+}
+
+/// `doctor --check`'s verdict on the report `r`: fine when the host is ready, else an exit with
+/// [`NOT_READY`]. An error of any other kind means the check didn't run, a report with no verdict included.
+pub fn check(r: &Value) -> Result<()> {
+    if r["summary"]["ready"].as_bool().context("doctor's report has no verdict (`summary.ready`)")? {
+        return Ok(());
+    }
+    let failed = r["findings"].as_array().into_iter().flatten().filter(|f| f["status"] == "fail").map(|f| s(&f["id"]));
+    let message = format!("simee: this host isn't ready{}: {}", judged(r), failed.collect::<Vec<_>>().join(", "));
+    Err(crate::perf_cli::CheckExit { code: NOT_READY, message }.into())
 }
 
 /// A fix as one line: the command, the method call, or the doc.
@@ -145,6 +170,15 @@ pub fn text(r: &Value) -> String {
             }
         }
     }
+    // Each Xcode a privileged step is left for (#6016).
+    for x in r["xcode"]["installed"].as_array().into_iter().flatten().filter(|x| x["needs_root"] == json!(true)) {
+        let left: Vec<&str> = [("license_accepted", "license not accepted"), ("first_launch_done", "first launch not done")]
+            .into_iter()
+            .filter(|(k, _)| x[*k] == json!(false))
+            .map(|(_, what)| what)
+            .collect();
+        out.push_str(&format!("             {} needs root once ({}): `simee tooling xcode prepare`\n", s(&x["app"]), left.join(", ")));
+    }
     out.push_str(&hypervisor(r));
     if let Some(health) = r["health"].as_object() {
         out.push_str(&format!(
@@ -155,6 +189,24 @@ pub fn text(r: &Value) -> String {
             s(&health["reason"])
         ));
     }
+    // Only what someone set: the defaults are in docs/api.md.
+    for d in r["directories"].as_array().into_iter().flatten().filter(|d| d["set_by"] != json!("default")) {
+        out.push_str(&format!("{:<13}{} ({})\n", format!("{}:", s(&d["name"])), s(&d["path"]), s(&d["set_by"])));
+    }
+    // simee's own names for the platform's: what another shell needs to see the same devices.
+    let of = |key: &str| {
+        r["directories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|d| d["set_by"] == json!(key))
+            .map(|d| sim_core::shell::quote(&s(&d["path"])))
+    };
+    let avd = of("SIMEE_AVD_DIR").map(|p| format!(" ANDROID_AVD_HOME={p}")).unwrap_or_default();
+    let sdk = of("SIMEE_ANDROID_SDK_DIR").map(|p| format!(" ANDROID_HOME={p} ANDROID_SDK_ROOT={p}")).unwrap_or_default();
+    if !avd.is_empty() || !sdk.is_empty() {
+        out.push_str(&format!("other tools: export{avd}{sdk}\n"));
+    }
     out.push_str("features:\n");
     for f in r["features"].as_array().into_iter().flatten() {
         let on = if f["on"] == json!(true) { "on " } else { "off" };
@@ -162,11 +214,12 @@ pub fn text(r: &Value) -> String {
     }
     let sum = &r["summary"];
     out.push_str(&format!(
-        "findings:    {} ok, {} info, {} warn, {} fail\n",
+        "findings:    {} ok, {} info, {} warn, {} fail{}\n",
         sum["ok"].as_u64().unwrap_or(0),
         sum["info"].as_u64().unwrap_or(0),
         sum["warn"].as_u64().unwrap_or(0),
-        sum["fail"].as_u64().unwrap_or(0)
+        sum["fail"].as_u64().unwrap_or(0),
+        judged(r)
     ));
     for f in r["findings"].as_array().into_iter().flatten() {
         let status = s(&f["status"]);
@@ -202,8 +255,52 @@ mod tests {
                  "fix": {"kind": "method", "method": "tooling_install", "params": {"api": 36}}},
                 {"area": "android", "id": "x", "status": "warn", "finding": "see docs", "fix": {"kind": "doc", "doc": "docs/android.md#quick-start"}}
             ],
-            "summary": {"ok": 1, "info": 0, "warn": 1, "fail": 2},
+            "summary": {"ok": 1, "info": 0, "warn": 1, "fail": 2, "ready": false},
         })
+    }
+
+    #[test]
+    fn check_tells_ready_from_not_ready_from_not_checked() {
+        let code = |r: &Value| check(r).map_err(|e| e.downcast::<crate::perf_cli::CheckExit>().map(|c| (c.code, c.message)).ok());
+        let mut r = report("linux");
+        assert_eq!(code(&r), Err(Some((1, "simee: this host isn't ready: android, images".into()))));
+        r["summary"]["ready"] = json!(true);
+        assert_eq!(code(&r), Ok(()));
+        // No verdict in it: `main` ends these with NOT_CHECKED.
+        assert_eq!(code(&json!({"summary": {}})), Err(None));
+    }
+
+    /// #6024: the method's own rules on a Mac with Xcode ready and nothing of Android's.
+    #[test]
+    fn check_for_ios_passes_a_host_whose_only_failures_are_androids() {
+        use sim_core::doctor::{self as core, Android, Apple, Facts};
+        use sim_core::support::{Chip, Host, HostOs, Version};
+        let facts = Facts {
+            host: Host {
+                os: Some(HostOs::MacOs),
+                chip: Some(Chip::AppleSilicon),
+                macos: Some(Version::new(26, 0, 0)),
+                xcode: Some(Version::new(26, 6, 0)),
+                hv_support: Some(true),
+                ..Host::default()
+            },
+            arch: "aarch64".into(),
+            android: Android::default(),
+            apple: Some(Apple { license_accepted: Some(true), first_launch_done: Some(true), ..Apple::default() }),
+            ..Facts::default()
+        };
+        let all = core::findings(&facts);
+        let both = json!({"findings": all, "summary": core::summary(&all, None)});
+        assert!(check(&both).is_err());
+        let ios = core::scoped(all, sim_core::platform::Platform::Ios);
+        let ios = json!({"findings": ios, "summary": core::summary(&ios, Some(sim_core::platform::Platform::Ios))});
+        check(&ios).expect("ready for iOS");
+        assert!(text(&ios).contains(" 0 fail for ios\n"), "{}", text(&ios));
+        // --fix has nothing of Android's to run, and says so without asking.
+        let mut err = Vec::new();
+        let ran = run_fixes(&ios, true, &mut |_| panic!("asked"), &mut |m, _| panic!("{m} ran"), &mut err).expect("run_fixes");
+        assert!(!ran && String::from_utf8_lossy(&err).contains("nothing to fix"));
+        assert_eq!((params(Some("ios")), params(None)), (json!({"platform": "ios"}), json!({})));
     }
 
     fn report_with_fixes() -> Value {
@@ -286,7 +383,13 @@ mod tests {
         r["macos"] = json!({"version": "26.0", "build": "25A1"});
         r["xcode"] = json!({"version": null, "developer_dir": null, "reason": "no Xcode with SimulatorKit found"});
         r["hypervisor"] = json!({"hv_support": true, "emu": "/bin/emu", "emu_entitled": false});
+        r["xcode"]["installed"] = json!([
+            {"app": "/A/Xcode-26.6.0.app", "license_accepted": false, "first_launch_done": false, "needs_root": true},
+            {"app": "/A/Xcode-27.2.0.app", "license_accepted": true, "first_launch_done": true, "needs_root": false},
+        ]);
         let t = text(&r);
+        assert!(t.contains("/A/Xcode-26.6.0.app needs root once (license not accepted, first launch not done)"), "{t}");
+        assert!(!t.contains("Xcode-27.2.0.app"), "{t}");
         assert!(
             t.starts_with("host:        macOS (x86_64)\nchip:        Apple M3 (Mac15,3), Apple silicon\nmacOS:       26.0 (25A1)\n"),
             "{t}"

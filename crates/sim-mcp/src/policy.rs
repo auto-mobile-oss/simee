@@ -56,15 +56,48 @@ pub struct ClientPolicy {
     /// Tools that need confirmation beyond the built-in ones ([`crate::safety::CONFIRM`]).
     pub confirm_also: BTreeSet<String>,
     pub admission: AdmissionMode,
+    /// Tools this client is refused whatever its toolsets say. Set only for a session-scoped
+    /// token ([`crate::scope`]); a policy file has no key for it.
+    pub tools_disabled: BTreeSet<String>,
+    /// The device a call that names none goes to (a session-scoped token's session device).
+    pub default_device: Option<String>,
+    /// The lease owner its calls on that device carry (the session's), when they name none.
+    pub owner: Option<String>,
+    /// Destructive tools that run without a confirmation, on `default_device` alone. Set only for a session-scoped
+    /// token whose session was opened with them over the socket ([`crate::scope`]); a policy file has no key for it.
+    pub preauthorized: Option<Grant>,
+}
+
+/// What a session's opener agreed to ahead of time (#5506).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub session: String,
+    pub tools: BTreeSet<String>,
 }
 
 impl Default for ClientPolicy {
     fn default() -> ClientPolicy {
-        ClientPolicy { read_only: false, toolsets: None, devices: None, confirm_also: BTreeSet::new(), admission: AdmissionMode::Refuse }
+        ClientPolicy {
+            read_only: false,
+            toolsets: None,
+            devices: None,
+            confirm_also: BTreeSet::new(),
+            admission: AdmissionMode::Refuse,
+            tools_disabled: BTreeSet::new(),
+            default_device: None,
+            owner: None,
+            preauthorized: None,
+        }
     }
 }
 
 impl ClientPolicy {
+    /// Whether the client may touch only some devices. A list with `*` in it (how a client is let out
+    /// of the default's list) covers them all.
+    pub fn limited(&self) -> bool {
+        self.devices.as_ref().is_some_and(|d| !d.iter().any(|p| p == "*"))
+    }
+
     /// Whether a device with this id and name is one the client may touch. `created` holds the
     /// ids of the devices it made.
     pub fn allows_device(&self, udid: &str, name: &str, created: &BTreeSet<String>) -> bool {
@@ -81,6 +114,22 @@ impl ClientPolicy {
         match &self.devices {
             None => true,
             Some(patterns) => patterns.iter().any(|p| p == CREATED || glob(p, name)),
+        }
+    }
+
+    /// Takes away what `other` may not do. Which devices either may touch isn't compared.
+    pub(crate) fn limit_to(&mut self, other: &ClientPolicy) {
+        self.read_only |= other.read_only;
+        self.confirm_also.extend(other.confirm_also.iter().cloned());
+        self.tools_disabled.extend(other.tools_disabled.iter().cloned());
+        if other.admission == AdmissionMode::Refuse {
+            self.admission = AdmissionMode::Refuse;
+        }
+        if let Some(theirs) = &other.toolsets {
+            self.toolsets = Some(match self.toolsets.take() {
+                Some(own) => own.intersect(theirs),
+                None => theirs.clone(),
+            });
         }
     }
 

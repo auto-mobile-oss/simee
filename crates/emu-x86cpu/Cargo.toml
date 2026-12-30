@@ -1,0 +1,22 @@
+[package]
+name = "simee-emu-x86cpu"
+description = "An x86-64 vCPU as data: registers, modes, control register rules, exceptions and the CPUID answers a guest reads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["x86", "cpuid", "emulator"]
+categories = ["emulators", "no-std"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+emu-x86walk.workspace = true
+
+[lints]
+workspace = true

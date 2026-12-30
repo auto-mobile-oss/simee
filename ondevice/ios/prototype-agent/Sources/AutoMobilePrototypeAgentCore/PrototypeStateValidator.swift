@@ -93,6 +93,7 @@ enum PrototypeStateValidator {
         actions += node.dismiss?.onTap ?? []
         actions += node.action?.onTap ?? []
         actions += (node.menuItems ?? []).flatMap { $0.entry?.onTap ?? [] }
+        actions += (node.fabItems ?? []).flatMap { $0.onTap ?? [] }
         for entry in node.childEntries(path: node.nodePath) {
             collect(entry.node, nodes: &nodes, actions: &actions)
         }
@@ -299,6 +300,7 @@ enum PrototypeStateValidator {
             "dialog": "Dialog",
             "snackbar": "Snackbar",
             "menu": "Menu",
+            "popover": "Popover",
             "tooltip": "Tooltip",
             "drawer": "Drawer",
         ]

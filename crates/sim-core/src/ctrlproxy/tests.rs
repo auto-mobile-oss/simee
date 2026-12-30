@@ -37,7 +37,7 @@ fn type_names_are_the_kotlin_serial_names() {
     let kotlin = fixture("kotlin-types.json");
     assert_eq!(spec_names(REQUESTS), names(&kotlin["requests"]));
     assert_eq!(spec_names(RESPONSES), names(&kotlin["responses"]));
-    assert_eq!((REQUESTS.len(), RESPONSES.len()), (81, 64));
+    assert_eq!((REQUESTS.len(), RESPONSES.len()), (85, 64));
 }
 
 #[test]

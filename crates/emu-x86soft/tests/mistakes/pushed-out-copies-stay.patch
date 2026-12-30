@@ -1,0 +1,13 @@
+Found by: reclaim no_store_is_lost_when_memory_is_reclaimed
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -584,7 +584,7 @@ impl Area {
+             }
+         }
+         let slot = self.second.victim(set);
+-        self.drop_second(slot);
++        self.second.remove(slot);
+         let mut flags = flags_of(entry);
+         if writable {
+             flags |= flag::WRITABLE;

@@ -5,6 +5,7 @@
 pub mod avcc_stream;
 pub mod fmp4;
 pub mod fmp4_read;
+pub mod mp4;
 pub mod playback;
 pub mod recording;
 pub mod timeline;

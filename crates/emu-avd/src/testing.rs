@@ -61,6 +61,37 @@ pub fn lp(parts: &[(&str, &[(u64, u64)])]) -> Vec<u8> {
     m
 }
 
+/// A GPT disk whose super holds `system` (empty) and an ext4 `vendor` with the file `path` (absolute) holding `data`.
+/// Returns the image's path.
+pub fn vendor_image(dir: &Path, path: &str, data: &[u8]) -> PathBuf {
+    let fs_path = dir.join("vendor.fs");
+    let fs = File::options().read(true).write(true).create(true).truncate(true).open(&fs_path).expect("fs");
+    emu_ext4::format(&fs, emu_ext4::MIN_SIZE, "vendor", [2; 16]).expect("format");
+    let mut ed = emu_ext4::edit::Editor::open(&fs, 0, emu_ext4::MIN_SIZE).expect("editor");
+    let (parents, name) = path.rsplit_once('/').expect("an absolute path");
+    let mut parent = String::new();
+    for dir in parents.split('/').filter(|d| !d.is_empty()) {
+        ed.add_dir(if parent.is_empty() { "/" } else { &parent }, dir).expect("dir");
+        parent = format!("{parent}/{dir}");
+    }
+    ed.add_file(if parent.is_empty() { "/" } else { &parent }, name, data).expect("file");
+    for (off, b) in ed.writes() {
+        fs.write_all_at(&b, off).expect("apply");
+    }
+    let fs_bytes = std::fs::read(&fs_path).expect("fs bytes");
+    let (super_lba, vendor_sector) = (2048u64, 4096u64);
+    let sectors = super_lba + vendor_sector + fs_bytes.len() as u64 / 512;
+    let mut disk = gpt(sectors, &[("vbmeta", 34, 8), ("super", super_lba, sectors - super_lba)]);
+    let meta = lp(&[("system", &[(2048, 8)]), ("vendor", &[(vendor_sector, fs_bytes.len() as u64 / 512)])]);
+    let s = (super_lba * 512) as usize;
+    disk[s..s + meta.len()].copy_from_slice(&meta);
+    let at = s + (vendor_sector * 512) as usize;
+    disk[at..at + fs_bytes.len()].copy_from_slice(&fs_bytes);
+    let img = dir.join("system.img");
+    std::fs::write(&img, &disk).expect("disk");
+    img
+}
+
 /// An SDK-shaped system image: a GPT disk with a vbmeta header (flags 0) and a super partition
 /// whose `system` is an ext4 filesystem laid out system-as-root, with the store holding one
 /// image CA and, when `init`, an init directory. Returns its path and the filesystem's offset.
@@ -163,6 +194,59 @@ pub fn system_img_dlkm(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
     img
 }
 
+/// A system image in `dir` (`system.img`) whose super holds an ext4 `vendor` with `vendor` as its
+/// `/build.prop`, and an EROFS `product` with `product` as its `/etc/build.prop` (#5297).
+pub fn system_img_props(dir: &Path, vendor: &str, product: &str) -> PathBuf {
+    use emu_ext4::erofs::fixture::{Node, image};
+    let ext4 = dir.join("vendor.fs");
+    let fs = File::options().read(true).write(true).create(true).truncate(true).open(&ext4).expect("fs");
+    emu_ext4::format(&fs, emu_ext4::MIN_SIZE, "vendor", [2; 16]).expect("format");
+    let mut ed = emu_ext4::edit::Editor::open(&fs, 0, emu_ext4::MIN_SIZE).expect("editor");
+    ed.add_file("/", "build.prop", vendor.as_bytes()).expect("props");
+    for (off, b) in ed.writes() {
+        fs.write_all_at(&b, off).expect("apply");
+    }
+    let vendor = std::fs::read(&ext4).expect("fs bytes");
+    std::fs::remove_file(&ext4).expect("scratch");
+    let ctx = "u:object_r:system_file:s0";
+    let etc = Node::Dir(ctx, vec![("build.prop".into(), Node::File(ctx, product.as_bytes().to_vec()))]);
+    let (product, _) = image(Node::Dir(ctx, vec![("etc".into(), etc)]), 1 << 20);
+    let (super_lba, at) = (2048u64, 2048u64);
+    let (v, p) = (vendor.len() as u64 / 512, product.len() as u64 / 512);
+    let mut disk = gpt(super_lba + at + v + p, &[("vbmeta", 34, 8), ("super", super_lba, at + v + p)]);
+    let s = (super_lba * 512) as usize;
+    let meta = lp(&[("vendor", &[(at, v)]), ("product", &[(at + v, p)])]);
+    disk[s..s + meta.len()].copy_from_slice(&meta);
+    let at = s + (at * 512) as usize;
+    disk[at..at + vendor.len()].copy_from_slice(&vendor);
+    disk[at + vendor.len()..at + vendor.len() + product.len()].copy_from_slice(&product);
+    let img = dir.join("system.img");
+    std::fs::write(&img, &disk).expect("disk");
+    img
+}
+
+/// [`vendor_image`] with an EROFS `vendor` of 1 MiB, as Play Store images have it, the file `compressed` or not.
+pub fn vendor_image_erofs(dir: &Path, path: &str, data: &[u8], compressed: bool) -> PathBuf {
+    use emu_ext4::erofs::fixture::{Node, Opts, image_with};
+    let ctx = "u:object_r:vendor_configs_file:s0";
+    let mut node = Node::File(ctx, data.to_vec());
+    for name in path.split('/').rev().filter(|n| !n.is_empty()) {
+        node = Node::Dir(ctx, vec![(name.to_owned(), node)]);
+    }
+    let (fs, _) = image_with(node, 1 << 20, Opts { compressed, ..Opts::default() });
+    let (super_lba, at) = (2048u64, 2048u64);
+    let sectors = super_lba + at + fs.len() as u64 / 512;
+    let mut disk = gpt(sectors, &[("vbmeta", 34, 8), ("super", super_lba, sectors - super_lba)]);
+    let meta = lp(&[("vendor", &[(at, fs.len() as u64 / 512)])]);
+    let s = (super_lba * 512) as usize;
+    disk[s..s + meta.len()].copy_from_slice(&meta);
+    let o = s + (at * 512) as usize;
+    disk[o..o + fs.len()].copy_from_slice(&fs);
+    let img = dir.join("system.img");
+    std::fs::write(&img, &disk).expect("disk");
+    img
+}
+
 /// A ramdisk as the SDK ships one (the legacy LZ4 frame) whose first stage loads `load`'s modules
 /// with `dep`'s dependencies.
 pub fn ramdisk(load: &str, dep: &str) -> Vec<u8> {
@@ -172,4 +256,26 @@ pub fn ramdisk(load: &str, dep: &str) -> Vec<u8> {
         ("lib/modules/modules.dep", dep.as_bytes()),
         ("lib/modules/virtio_mmio.ko", b"mmio"),
     ]))
+}
+
+/// A call of the made-up [`waiting_init`]'s wait at `at`, followed by `jump`.
+pub(crate) fn wait_call(init: &mut [u8], at: usize, jump: &[u8]) {
+    use crate::init_wait::{TEST, WAIT};
+    const TARGET: i32 = 0x900;
+    let code = [&WAIT[..], &(TARGET - (at as i32 + 12)).to_le_bytes(), &TEST, jump].concat();
+    init[at..at + code.len()].copy_from_slice(&code);
+}
+
+/// An x86_64 `/init` with the two waits of 1 s [`crate::init_wait`] looks for, and as in API 36's one of the same length that isn't
+/// followed by a test of its answer.
+pub fn waiting_init() -> Vec<u8> {
+    use crate::init_wait::{MESSAGE, WAIT};
+    let mut init = vec![0x90; 0xa00];
+    init[..4].copy_from_slice(b"\x7fELF");
+    init[18..20].copy_from_slice(&[62, 0]);
+    init[0x80..0x80 + MESSAGE.len()].copy_from_slice(MESSAGE);
+    init[0x100..0x105].copy_from_slice(&WAIT[..5]);
+    wait_call(&mut init, 0x200, &[0x0f, 0x85]);
+    wait_call(&mut init, 0x589, &[0x74, 0x1a]);
+    init
 }

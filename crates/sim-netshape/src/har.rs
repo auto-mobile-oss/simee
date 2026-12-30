@@ -265,7 +265,7 @@ pub fn comment(s: &Summary) -> String {
     }
     if s.tunnels_skipped > 0 {
         parts.push(format!(
-            "{} tunnel{} without a decoded request {} left out (turn on network_inspect to decrypt them)",
+            "{} tunnel{} without a decoded request {} left out (network_inspect {{on: true}} decrypts them, except hosts that pin their certificate or pass through)",
             s.tunnels_skipped,
             plural(s.tunnels_skipped as u64),
             if s.tunnels_skipped == 1 { "is" } else { "are" }
@@ -652,8 +652,8 @@ mod tests {
         assert_eq!(
             har.log.comment,
             "12 older flows had already left the log (it keeps the newest 500); 3 flows' bodies had been freed to keep the log \
-             under 64 MiB; 1 flow's headers had been freed too; 1 tunnel without a decoded request is left out (turn on \
-             network_inspect to decrypt them)."
+             under 64 MiB; 1 flow's headers had been freed too; 1 tunnel without a decoded request is left out (network_inspect {on: true} \
+             decrypts them, except hosts that pin their certificate or pass through)."
         );
         // Nothing dropped, everything asked for: no comment.
         let clean = build(&[request()], &LogStats::default(), "dev", "0", Options { bodies: true, reveal: true });

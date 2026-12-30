@@ -12,7 +12,7 @@
 #     (openh264), libxkbcommon/wayland/X11 (Rune's windowing), Vulkan loader + Mesa lavapipe (wgpu
 #     renders headless on the CPU: no GPU in the container), fontconfig/freetype, ALSA, udev
 #   - then warms the cargo caches for the root workspace, desktop/ and website/
-#   - for 10 GB, 3.8 GiB VMs (#1769): zip, unzip, ffmpeg, jq 1.7 or later, cargo-xwin with the Windows
+#   - for 10 GB, 3.8 GiB VMs (#1769): zip, unzip, ffmpeg, jq 1.7 or later, the Windows
 #     std target, the wasm target and Chrome for Testing (scripts/chrome-fetch.sh), then a warm
 #     build of the root workspace under scripts/low-disk.sh's settings (desktop/ and website/ only get
 #     `cargo fetch`: their builds don't fit a 10 GB disk next to it) and a self-check that lists every required tool.
@@ -40,7 +40,10 @@ export DEBIAN_FRONTEND=noninteractive
 # Exact tool versions CI pins (ci.yml's taiki-e/install-action lines), so local results match CI.
 SHELLCHECK_V=0.12.0
 SHFMT_V=3.14.1
-TYPOS_V=1.52.2
+TYPOS_V=1.53.0
+# The same two CI installs (ci.yml's `tool:` lines; repo-rules.toml's nextest and llvm-cov rules keep them equal).
+NEXTEST_V=0.9.152
+LLVM_COV_V=0.9.2
 ACTIONLINT_V=1.7.12
 # SHA-256 of the release tarballs (amd64 is ci.yml's `Install actionlint` value).
 ACTIONLINT_SHA_AMD64=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
@@ -117,8 +120,8 @@ binstall() {
   fi
   cargo install --locked "$1" >/dev/null 2>&1
 }
-binstall cargo-nextest || warn "cargo-nextest install failed"
-binstall cargo-llvm-cov || warn "cargo-llvm-cov install failed"
+binstall "cargo-nextest@$NEXTEST_V" || warn "cargo-nextest install failed"
+binstall "cargo-llvm-cov@$LLVM_COV_V" || warn "cargo-llvm-cov install failed"
 binstall "typos-cli@$TYPOS_V" || warn "typos install failed"
 
 step "linker: mold"
@@ -140,7 +143,6 @@ if command -v mold >/dev/null 2>&1; then
 else
   warn "mold not installed: cargo links with rust-lld"
 fi
-binstall cargo-xwin || warn "cargo-xwin install failed (check.sh skips the Windows clippy)"
 binstall lychee || warn "lychee install failed (lint.sh will skip it)"
 
 step "script and workflow linters (lint.sh)"
@@ -257,7 +259,7 @@ CHROME_BIN="$(scripts/chrome-fetch.sh 2>/tmp/chrome-fetch.log)" || warn "chrome-
 
 step "self-check: tools scripts/check.sh needs"
 missing=0
-for t in rustc cargo cargo-nextest cargo-xwin typos shellcheck shfmt actionlint yamllint nasm jq zip unzip ffmpeg clang; do
+for t in rustc cargo cargo-nextest typos shellcheck shfmt actionlint yamllint nasm jq zip unzip ffmpeg clang; do
   if command -v "$t" >/dev/null 2>&1; then
     printf '  %-14s %s\n' "$t" "$({ "$t" --version 2>/dev/null || "$t" -version 2>/dev/null; } | head -1)"
   else

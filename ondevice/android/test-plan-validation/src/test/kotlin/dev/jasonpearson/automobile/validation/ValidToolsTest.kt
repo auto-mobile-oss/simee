@@ -12,7 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 class ValidToolsTest {
   private fun registryToolNames(): Set<String> {
-    val text = Files.readString(findToolDefinitions())
+    val text = findToolDefinitions().toFile().readText()
     return Json.parseToJsonElement(text)
       .jsonArray
       .map { it.jsonObject.getValue("name").jsonPrimitive.content }

@@ -2,7 +2,8 @@
 //! stamping a frame's capture instant as it is announced.
 //!
 //! - [`IosSource`]: the framebuffer `IOSurface`'s frame callback; the picture is the surface
-//!   itself, wrapped as a `CVPixelBuffer` (no copy; VideoToolbox converts BGRA on the GPU).
+//!   itself, wrapped as a `CVPixelBuffer` (no copy; VideoToolbox converts BGRA on the GPU), or, on
+//!   a turned device, a copy VideoToolbox turned upright.
 //! - [`AndroidSource`]: emu's display socket and frame ring ([`FrameReader`]: a reader thread
 //!   keeps the newest frame), and the picture is that frame copied once into an IOSurface-backed
 //!   pool buffer. Under `emu -gpu metal` a frame comes as the IOSurface emu's GPU copied it into,
@@ -11,15 +12,20 @@
 
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use sim_core::duo::{Facing, Screen, TURN_RECHECK};
+use sim_core::form_factor::FormFactor;
+use sim_core::hid::Orientation;
+use sim_core::rotation::{Rotation, ios_fallback_interface, ios_upright};
 use sim_core::stream::Input;
-use sim_coresim::videotoolbox::{PixelBuffer, PixelBufferPool, PixelFormat};
-use sim_coresim::{Display, FrameWatch};
+use sim_coresim::videotoolbox::{PixelBuffer, PixelBufferPool, PixelFormat, PixelRotator};
+use sim_coresim::{Device, Display, FrameWatch, ScreenWatch};
 
 use crate::android_frames::{FrameReader, HeldSurface};
-use crate::seed_watch::{Gone, Probe, SeedWatcher, no_callback};
+use crate::seed_watch::{Gone, LitSeed, Probe, SeedWatcher, no_callback};
 use crate::stream::Source;
 use crate::{Error, Result};
 
@@ -55,10 +61,33 @@ impl Signal {
     }
 }
 
-/// What [`SeedWatcher`] reads off an iOS display: its callback signal and surface seed.
+/// What [`SeedWatcher`] reads off an iOS device's screen: its callback signal and surface seed.
 struct IosProbe {
     display: Display,
+    /// An iPhone Duo's inner screen, and which of the two is lit.
+    inner: Option<(Display, LitSeed)>,
     signal: Arc<Signal>,
+    /// Counts the screens' property changes: the interface turned, so there is a new picture though
+    /// no pixel may have changed.
+    turns: Arc<AtomicU32>,
+}
+
+impl IosProbe {
+    fn turns(&self) -> u32 {
+        self.turns.load(Ordering::Acquire)
+    }
+
+    /// The screen shown, and which it is.
+    fn shown(&self) -> (&Display, Screen) {
+        match &self.inner {
+            Some((inner, lit)) if lit.shown() == Screen::Inner => (inner, Screen::Inner),
+            _ => (&self.display, Screen::Outer),
+        }
+    }
+
+    fn screen(&self, screen: Screen) -> &Display {
+        self.inner.as_ref().filter(|_| screen == Screen::Inner).map_or(&self.display, |(inner, _)| inner)
+    }
 }
 
 impl Probe for IosProbe {
@@ -67,7 +96,14 @@ impl Probe for IosProbe {
     }
 
     fn seed(&mut self) -> Option<u32> {
-        self.display.surface_handle().map(|s| s.seed())
+        let turns = self.turns();
+        let seed = |d: &Display| d.surface_handle().map(|s| s.seed());
+        let outer = &self.display;
+        let seed = match &mut self.inner {
+            Some((inner, lit)) => lit.look(seed(outer), seed(inner), || (outer.lit(), inner.lit())),
+            None => seed(outer),
+        };
+        seed.map(|s| s.wrapping_add(turns))
     }
 
     fn wait_signal(&mut self, deadline: Instant) -> Option<Instant> {
@@ -79,10 +115,55 @@ impl Probe for IosProbe {
     }
 }
 
-/// An iOS device's main display. Keep it on the thread that made the device's `Context`.
+/// The count of turns seen, the screen shown and its frames' size: while they stay, so does the turn.
+type TurnKey = (u32, Screen, (u32, u32));
+
+/// Which way an iOS device's interface faces, as `screenshot` turns by it.
+struct Upright {
+    device: Device,
+    device_type_id: String,
+    form_factor: Option<FormFactor>,
+    /// Told of each turn, one watch a screen. Empty where the runtime can't tell: the turn is then
+    /// read at every picture.
+    watches: Vec<ScreenWatch>,
+    /// The last turn read, and what it was read for.
+    read: Option<(TurnKey, Rotation)>,
+    /// The interface orientation last read, for a screen that stops saying.
+    interface: Option<Orientation>,
+}
+
+impl Upright {
+    /// How far the frames of `display`, `raw` pixels as stored, turn clockwise to show upright.
+    /// `at` is the count of turns seen and the screen shown.
+    fn turn(&mut self, display: &Display, raw: (u32, u32), (turns, screen): (u32, Screen)) -> Rotation {
+        let key = (turns, screen, raw);
+        if let Some((_, turn)) = self.read.filter(|(at, _)| *at == key && !self.watches.is_empty()) {
+            return turn;
+        }
+        let ui = display.ui_orientation();
+        let (device, form_factor, last) = (&self.device, self.form_factor, self.interface);
+        let turn = ios_upright(&self.device_type_id, form_factor, raw, ui, || {
+            ios_fallback_interface(form_factor, device.orientation().ok().flatten(), last, None)
+        });
+        self.interface = ui.or(last);
+        self.read = Some((key, turn));
+        turn
+    }
+}
+
+/// An iOS device's screen, upright: its main display or, on an iPhone Duo, whichever of its two is
+/// lit, turned the way its interface faces, as `screenshot` turns it. Keep it on the thread that
+/// made the device's `Context`.
 pub struct IosSource {
     watcher: SeedWatcher<IosProbe>,
-    _watch: Option<FrameWatch>,
+    _watches: Vec<FrameWatch>,
+    upright: Upright,
+    /// Made at the first turned picture; most devices stay in portrait.
+    rotator: Option<PixelRotator>,
+    /// The last turned picture.
+    turned: Option<PixelBuffer>,
+    /// What an iPhone Duo shows through folds and turns.
+    facing: Facing,
     /// The surface the current pixel buffer wraps, by address (a rotation brings a new one).
     surface: Option<(usize, sim_coresim::Surface, PixelBuffer)>,
     /// A surface has been seen; one that is gone after that means the device went away.
@@ -95,30 +176,77 @@ fn device_gone(seen_surface: bool, has_surface: bool) -> bool {
 }
 
 impl IosSource {
-    /// Follows `display`'s frame callback, and its surface seed where the callback doesn't fire
-    /// (or can't be registered). The surface already on screen counts as the first frame.
-    pub fn new(display: Display) -> Result<IosSource> {
+    /// Follows `device`'s screen by its frame callback, and by its surface seed where the callback
+    /// doesn't fire (or can't be registered). The surface already on screen counts as the first
+    /// frame. On an iPhone Duo the pictures come from the lit screen and follow folds (#3055). The
+    /// screens differ in size, so a swap changes the pictures' size, as a turn does.
+    pub fn new(device: Device) -> Result<IosSource> {
+        let (display, inner) = device.builtin_displays().map_err(|e| Error::Source(e.to_string()))?;
         let signal = Arc::new(Signal::default());
-        let s = signal.clone();
-        let watch = if no_callback() {
-            eprintln!("simee: SIMEE_ENCODE_NO_CALLBACK is set; no frame callback, following the surface seed");
-            None
+        let watch_all = || {
+            std::iter::once(&display)
+                .chain(&inner)
+                .map(|d| {
+                    let s = signal.clone();
+                    d.watch_frames(move || s.post(Instant::now()))
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()
+        };
+        let watches = if no_callback() {
+            sim_core::serve_log::info(
+                "sim_encode",
+                "simee: SIMEE_ENCODE_NO_CALLBACK is set; no frame callback, following the surface seed",
+            );
+            Vec::new()
         } else {
-            match display.watch_frames(move || s.post(Instant::now())) {
-                Ok(w) => Some(w),
+            match watch_all() {
+                Ok(w) => w,
                 Err(e) => {
-                    eprintln!("simee: no frame callback ({e}); following the surface seed");
-                    None
+                    sim_core::serve_log::info("sim_encode", &format!("simee: no frame callback ({e}); following the surface seed"));
+                    Vec::new()
                 }
             }
         };
-        let seen_surface = display.surface().is_some();
-        let watcher = SeedWatcher::new(IosProbe { display, signal }, watch.is_some(), seen_surface);
-        Ok(IosSource { watcher, _watch: watch, surface: None, seen_surface })
+        let seen_surface = display.surface().is_some() || inner.as_ref().is_some_and(|d| d.surface().is_some());
+        let turns = Arc::new(AtomicU32::new(0));
+        let turn_watches = std::iter::once(&display)
+            .chain(&inner)
+            .map(|d| {
+                let (turns, signal) = (turns.clone(), signal.clone());
+                d.watch_screen_with(move || {
+                    turns.fetch_add(1, Ordering::AcqRel);
+                    signal.post(Instant::now());
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap_or_default();
+        let info = device.info();
+        let upright = Upright {
+            device,
+            device_type_id: info.device_type_id,
+            form_factor: info.form_factor,
+            watches: turn_watches,
+            read: None,
+            interface: None,
+        };
+        let inner = inner.map(|d| (d, LitSeed::default()));
+        let watcher = SeedWatcher::new(IosProbe { display, inner, signal, turns }, !watches.is_empty(), seen_surface);
+        Ok(IosSource {
+            watcher,
+            _watches: watches,
+            upright,
+            rotator: None,
+            turned: None,
+            facing: Facing::default(),
+            surface: None,
+            seen_surface,
+        })
     }
 
-    fn display(&self) -> &Display {
-        &self.watcher.probe().display
+    /// Whether any of the device's screens has a surface.
+    fn has_surface(&self) -> bool {
+        let probe = self.watcher.probe();
+        std::iter::once(&probe.display).chain(probe.inner.as_ref().map(|(d, _)| d)).any(|d| d.surface_handle().is_some())
     }
 }
 
@@ -126,12 +254,29 @@ impl Source for IosSource {
     type Picture = PixelBuffer;
 
     fn wait(&mut self, deadline: Instant) -> Result<Option<Instant>> {
-        self.watcher.wait(deadline).map_err(|Gone| Error::Source("the display has no surface any more (the device went away)".into()))
+        // A turn or a swap held back is looked at again soon, though no new frame may come.
+        let holding = self.facing.holding();
+        let until = if holding { deadline.min(Instant::now() + TURN_RECHECK) } else { deadline };
+        let gone = |Gone| Error::Source("the display has no surface any more (the device went away)".into());
+        let frame = self.watcher.wait(until).map_err(gone)?;
+        Ok(frame.or_else(|| holding.then(Instant::now)))
     }
 
     fn picture(&mut self) -> Result<Option<&PixelBuffer>> {
-        let Some(surface) = self.display().surface_handle() else {
-            return if device_gone(self.seen_surface, false) {
+        let probe = self.watcher.probe();
+        let (display, screen) = probe.shown();
+        let mut shown = (display.surface_handle(), None);
+        if let (Some(surface), Some(_)) = (&shown.0, &probe.inner) {
+            let read = self.upright.turn(display, surface.size(), (probe.turns(), screen));
+            let (keep, turn) = self.facing.look(screen, read, Instant::now());
+            let kept = if keep == screen { None } else { probe.screen(keep).surface_handle() };
+            shown = match kept {
+                Some(old) => (Some(old), Some(turn)),
+                None => (shown.0, Some(if keep == screen { turn } else { read })),
+            };
+        }
+        let (Some(surface), held) = shown else {
+            return if device_gone(self.seen_surface, self.has_surface()) {
                 Err(Error::Source("the display has no surface any more (the device went away)".into()))
             } else {
                 Ok(None)
@@ -143,7 +288,17 @@ impl Source for IosSource {
             let buffer = PixelBuffer::wrap_surface(&surface).map_err(|e| Error::Source(e.to_string()))?;
             self.surface = Some((addr, surface, buffer));
         }
-        Ok(self.surface.as_ref().map(|(_, _, b)| b))
+        let Some((_, _, stored)) = &self.surface else { return Ok(None) };
+        let probe = self.watcher.probe();
+        let (display, screen) = probe.shown();
+        let turn = held.unwrap_or_else(|| self.upright.turn(display, stored.size(), (probe.turns(), screen)));
+        if turn == Rotation::Deg0 {
+            self.turned = None;
+            return Ok(Some(stored));
+        }
+        let rotator = self.rotator.get_or_insert_with(PixelRotator::default);
+        self.turned = Some(rotator.turned(stored, turn).map_err(|e| Error::Source(e.to_string()))?);
+        Ok(self.turned.as_ref())
     }
 }
 
@@ -214,7 +369,10 @@ impl Source for AndroidSource {
                     Err(e) => {
                         // One that can't be wrapped goes back (dropped), and the stream goes on
                         // with pixels from the next frame; the last picture stands until then.
-                        eprintln!("simee: an emulator surface can't be encoded ({e}); taking frames as pixels");
+                        sim_core::serve_log::info(
+                            "sim_encode",
+                            &format!("simee: an emulator surface can't be encoded ({e}); taking frames as pixels"),
+                        );
                         self.reader.stop_surfaces();
                         return Ok(self.current.as_ref());
                     }

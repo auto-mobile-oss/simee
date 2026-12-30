@@ -10,7 +10,7 @@
 //! Each process traces the stages it sees and keys them by the frame's number (the
 //! `FrameHeader::frame` the emulator counts and the stream carries), so no wire change is
 //! needed: `emu` records [`Stage::Post`] to [`Stage::Sent`], the desktop [`Stage::Recv`] to
-//! [`Stage::Shown`], and [`analyze`] joins their files by frame number. The clock is injected
+//! [`Stage::Presented`], and [`analyze`] joins their files by frame number. The clock is injected
 //! (`sim_hostclock::mono_ns`, comparable across processes on macOS and Linux) so this crate
 //! stays free of FFI.
 //!
@@ -18,7 +18,7 @@
 //! one object per frame with its number and each stage it reached, by [`Stage::name`].
 //! [`analyze`] reads them back (`cargo run -p simee-core --example frame_trace -- <files>`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering, fence};
 
@@ -53,12 +53,17 @@ pub enum Stage {
     Ready,
     /// The pixels were handed to the toolkit.
     Handed,
-    /// The window's view was built with the frame (the nearest the desktop can see to the draw).
+    /// The window's view was built with the frame (a view build, not a draw: a frame can be
+    /// drawn without a build, and a build can draw nothing).
     Shown,
+    /// A window frame that drew it reached the display (the toolkit's presented report, Metal's
+    /// presented handler on macOS): the frame was on screen. Stamped once, at the first
+    /// presentation; see [`Presenter`].
+    Presented,
 }
 
 /// Number of stages.
-pub const STAGES: usize = 11;
+pub const STAGES: usize = 12;
 
 const ALL: [Stage; STAGES] = [
     Stage::Post,
@@ -72,6 +77,7 @@ const ALL: [Stage; STAGES] = [
     Stage::Ready,
     Stage::Handed,
     Stage::Shown,
+    Stage::Presented,
 ];
 
 impl Stage {
@@ -89,6 +95,7 @@ impl Stage {
             Stage::Ready => "ready",
             Stage::Handed => "handed",
             Stage::Shown => "shown",
+            Stage::Presented => "presented",
         }
     }
 
@@ -325,9 +332,79 @@ impl Default for Lanes {
 static CLIENT_LANES: Lanes = Lanes::new();
 
 /// A lane for one display client of this process (see [`Lanes`]): a client that stamps
-/// [`Stage::Recv`] to [`Stage::Shown`] takes one, once, and stamps them with [`mark_lane`].
+/// [`Stage::Recv`] to [`Stage::Presented`] takes one, once, and stamps them with [`mark_lane`].
 pub fn client_lane() -> u16 {
     CLIENT_LANES.next()
+}
+
+/// Window frames a [`Presenter`] holds between their draw and their presentation report: as many
+/// as the toolkit keeps waiting for a report (64), so a late report never finds its frame evicted.
+pub const PENDING: usize = 64;
+
+/// Says which device frame each window frame put on the display, for [`Stage::Presented`].
+///
+/// The toolkit reports each of a window's frames on its UI thread: [`Presenter::encoded`] with the
+/// frame's sequence number once it was drawn and submitted, [`Presenter::drew`] with the device
+/// frame the window held as it drew, and, a refresh or two later and in submission order,
+/// [`Presenter::presented`] with whether the frame reached the display or the system discarded
+/// it. A device frame several window frames drew (the window redrew for something else) is
+/// presented once, at the first of them that reached the display; one that only discarded window
+/// frames drew, or that a newer device frame replaced before any draw, never is: the window never
+/// showed it. Pure: the desktop feeds it from Rune's frame hooks and stamps what it returns.
+#[derive(Debug, Default)]
+pub struct Presenter {
+    /// The last window frame encoded, until a draw claims it.
+    encoded: Option<u64>,
+    /// `(window frame, lane, device frame)` drawn and not yet reported, oldest first.
+    pending: VecDeque<(u64, u16, u64)>,
+    /// The newest device frame presented on each lane.
+    last: BTreeMap<u16, u64>,
+    presented: u64,
+}
+
+impl Presenter {
+    /// Window frame `seq` was drawn and submitted.
+    pub fn encoded(&mut self, seq: u64) {
+        self.encoded = Some(seq);
+    }
+
+    /// The window frame last [`encoded`](Presenter::encoded) drew device frame `frame` of `lane`
+    /// (0: none yet). A draw with no encoded frame before it is ignored.
+    pub fn drew(&mut self, lane: u16, frame: u64) {
+        let Some(seq) = self.encoded.take() else { return };
+        if frame == 0 {
+            return;
+        }
+        if self.pending.len() == PENDING {
+            self.pending.pop_front();
+        }
+        self.pending.push_back((seq, lane, frame));
+    }
+
+    /// Window frame `seq` reached the display (`on_screen`) or was discarded. Returns the device
+    /// frame to stamp [`Stage::Presented`]: one this window frame drew that no earlier
+    /// presentation showed. Frames drawn before `seq` and never reported are let go.
+    pub fn presented(&mut self, seq: u64, on_screen: bool) -> Option<(u16, u64)> {
+        while self.pending.front().is_some_and(|&(s, ..)| s < seq) {
+            self.pending.pop_front();
+        }
+        let &(s, lane, frame) = self.pending.front()?;
+        if s != seq {
+            return None;
+        }
+        self.pending.pop_front();
+        if !on_screen || self.last.get(&lane).is_some_and(|&last| last >= frame) {
+            return None;
+        }
+        self.last.insert(lane, frame);
+        self.presented += 1;
+        Some((lane, frame))
+    }
+
+    /// Device frames presented so far, over every lane.
+    pub fn count(&self) -> u64 {
+        self.presented
+    }
 }
 
 /// The environment variable that turns the trace on: the path prefix of its files.
@@ -494,6 +571,11 @@ pub struct Report {
     pub end_to_end: Option<Dist>,
     /// The device each named client lane was, over all the traces.
     pub lanes: BTreeMap<u16, String>,
+    /// How many frames reached each stage, in stage order, for the stages any frame reached:
+    /// `sent` against `handed` against `presented` says where frames went missing. A frame
+    /// left out of the intervals still counts here; a stage two lanes stamped for one frame is
+    /// cleared before counting, so it counts for neither.
+    pub reached: Vec<(Stage, usize)>,
 }
 
 /// Refuses traces that are not one run: two files of the same process (an `emu` from an earlier
@@ -582,7 +664,9 @@ pub fn analyze(traces: &[Trace]) -> Report {
         })
         .collect();
     let lanes = traces.iter().flat_map(|t| t.names.iter().map(|(l, n)| (*l, n.clone()))).collect();
-    Report { frames, intervals, cumulative, end_to_end: Dist::of(e2e), lanes }
+    let reached =
+        ALL.iter().enumerate().map(|(i, s)| (*s, joined.values().filter(|at| at[i] != 0).count())).filter(|(_, n)| *n != 0).collect();
+    Report { frames, intervals, cumulative, end_to_end: Dist::of(e2e), lanes, reached }
 }
 
 impl Report {
@@ -596,6 +680,10 @@ impl Report {
         }
         if !self.lanes.is_empty() {
             o.push('\n');
+        }
+        if !self.reached.is_empty() {
+            let counts: Vec<String> = self.reached.iter().map(|(s, n)| format!("{} {n}", s.name())).collect();
+            let _ = writeln!(o, "frames reaching each stage: {}\n", counts.join(", "));
         }
         let _ = writeln!(
             o,
@@ -810,6 +898,80 @@ mod tests {
         assert_eq!(r.cumulative.iter().find(|c| c.stage == Stage::Sent).expect("sent").missed, 0);
         let text = r.to_text();
         assert!(text.contains("sent -> recv") && text.contains("end to end") && text.contains("since post, at"), "{text}");
+    }
+
+    #[test]
+    fn a_device_frame_is_presented_once_by_the_first_window_frame_on_screen() {
+        let mut p = Presenter::default();
+        // Window frames 0 to 4: device frame 7 drawn twice (a redraw for something else), 8
+        // drawn by a frame the system discarded and then by one it showed, 9 by a discarded one only.
+        for (seq, frame) in [(0, 7), (1, 7), (2, 8), (3, 8), (4, 9)] {
+            p.encoded(seq);
+            p.drew(1, frame);
+        }
+        assert_eq!(p.presented(0, true), Some((1, 7)));
+        assert_eq!(p.presented(1, true), None, "7 was already on screen");
+        assert_eq!(p.presented(2, false), None, "discarded");
+        assert_eq!(p.presented(3, true), Some((1, 8)));
+        assert_eq!(p.presented(4, false), None, "9 never reached the display");
+        assert_eq!(p.count(), 2);
+    }
+
+    #[test]
+    fn a_window_frame_reported_late_or_never_stamps_nothing_it_did_not_draw() {
+        let mut p = Presenter::default();
+        // A draw with no encoded frame (a hidden window's) and a frame with no device frame yet.
+        p.drew(1, 5);
+        p.encoded(0);
+        p.drew(1, 0);
+        assert_eq!(p.presented(0, true), None);
+        // Frame 1's report never comes (the system kept no time for it): frame 2's still lands.
+        for (seq, frame) in [(1, 5), (2, 6)] {
+            p.encoded(seq);
+            p.drew(1, frame);
+        }
+        assert_eq!(p.presented(2, true), Some((1, 6)));
+        assert_eq!(p.presented(1, true), None, "let go once a later frame was reported");
+        // An older device frame drawn after a newer one was shown is no new frame on screen.
+        p.encoded(3);
+        p.drew(1, 5);
+        assert_eq!(p.presented(3, true), None);
+        // Lanes count apart: another device's frame 6 is its own.
+        p.encoded(4);
+        p.drew(2, 6);
+        assert_eq!(p.presented(4, true), Some((2, 6)));
+        // Unreported draws never pile up past PENDING.
+        for seq in 5..5 + 3 * PENDING as u64 {
+            p.encoded(seq);
+            p.drew(1, seq);
+        }
+        assert_eq!(p.pending.len(), PENDING);
+        assert_eq!(p.count(), 2);
+    }
+
+    #[test]
+    fn the_report_counts_the_frames_reaching_each_stage() {
+        // emu sent 10 frames, the desktop was handed 9 and presented 7 of them.
+        let emu =
+            Trace { process: "emu".into(), records: (1..=10).map(|f| rec(f, &[(Stage::Sent, f * 10)])).collect(), ..Trace::default() };
+        let desktop = Trace {
+            process: "desktop".into(),
+            records: (1..=9)
+                .map(|f| {
+                    let mut stages = vec![(Stage::Handed, f * 10 + 2)];
+                    if f > 2 {
+                        stages.push((Stage::Presented, f * 10 + 9));
+                    }
+                    rec(f, &stages)
+                })
+                .collect(),
+            ..Trace::default()
+        };
+        let r = analyze(&[emu, desktop]);
+        assert_eq!(r.reached, vec![(Stage::Sent, 10), (Stage::Handed, 9), (Stage::Presented, 7)]);
+        assert!(r.to_text().contains("frames reaching each stage: sent 10, handed 9, presented 7"), "{}", r.to_text());
+        assert_eq!(Stage::from_name("presented"), Some(Stage::Presented));
+        assert!(analyze(&[]).reached.is_empty());
     }
 
     #[test]

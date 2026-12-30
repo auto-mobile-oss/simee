@@ -39,6 +39,30 @@ pub fn mono_ns() -> u64 {
     u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
+/// How long the calling thread has run, in nanoseconds; 0 on Windows.
+///
+/// macOS has it from libc too: rustix's `clock_gettime` there would be this crate's only use of rustix.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn thread_cpu_ns() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a live, writable `timespec` for the call, and `CLOCK_THREAD_CPUTIME_ID` is a valid clock id on
+    // every macOS this builds for (10.12 and later), so the call cannot fail.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn thread_cpu_ns() -> u64 {
+    let ts = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(not(unix))]
+pub fn thread_cpu_ns() -> u64 {
+    0
+}
+
 /// The host's mach timebase as `(numer, denom)`: mach absolute time ticks times `numer / denom`
 /// are nanoseconds of [`mono_ns`]'s clock (125/3 on Apple silicon, 1/1 on Intel Macs). Logs that
 /// stamp events in mach ticks (`log stream`'s `machTimestamp`) are joined to that clock with it.
@@ -120,6 +144,15 @@ mod tests {
             assert!(now >= last);
             last = now;
         }
+    }
+
+    #[test]
+    fn a_thread_that_sleeps_does_not_run() {
+        let (wall, cpu) = (mono_ns(), thread_cpu_ns());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let (wall, cpu) = (mono_ns() - wall, thread_cpu_ns() - cpu);
+        assert!(cpu < wall, "ran {cpu} ns of {wall}");
+        assert!(thread_cpu_ns() > 0 || cfg!(not(unix)));
     }
 
     #[test]

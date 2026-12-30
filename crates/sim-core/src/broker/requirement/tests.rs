@@ -75,6 +75,7 @@ fn catalog() -> Catalog {
             image(36, "16", Precision::Major, "system-images;android-36;google_apis;arm64-v8a"),
         ],
         host_abis: vec!["arm64-v8a".into()],
+        ios_push: true,
     }
 }
 
@@ -381,6 +382,35 @@ fn android_ties_prefer_runnable_abis_then_plain_google_apis() {
     assert_eq!(resolve(&n, &d, &c).unwrap().abi.as_deref(), Some("x86_64"));
 }
 
+#[test]
+fn real_push_picks_a_play_services_image_and_is_its_own_pool() {
+    let mut c = catalog();
+    let mut bare = image(36, "16", Precision::Major, "system-images;android-36;default;arm64-v8a");
+    bare.flavor = "default".into();
+    c.system_images = vec![bare];
+    let plain = norm(json!({"platform": "android", "os": {"major": 16}})).unwrap();
+    let push = norm(json!({"platform": "android", "os": {"major": 16}, "capabilities": ["real_push", "real_push"]})).unwrap();
+    assert_eq!(push.capabilities, [Capability::RealPush]);
+    assert!(!plain.canonical_json().contains("capabilities"), "a requirement without them keeps its digest");
+    assert_ne!(plain.digest(), push.digest());
+    assert_eq!(resolve(&plain, &defaults(), &c).unwrap().flavor.as_deref(), Some("default"));
+    let e = resolve(&push, &defaults(), &c).unwrap_err();
+    assert_eq!((e.code, e.field.as_deref()), (Code::MissingRuntime, Some("capabilities")), "{e}");
+    let play = "system-images;android-36;google_apis_playstore;arm64-v8a";
+    c.system_images.push(SystemImage { flavor: "google_apis_playstore".into(), ..image(36, "16", Precision::Major, play) });
+    assert_eq!(resolve(&push, &defaults(), &c).unwrap().runtime, play);
+    let ios = norm(json!({"platform": "ios", "capabilities": ["real_push"]})).unwrap();
+    assert!(resolve(&ios, &defaults(), &c).is_ok());
+    c.ios_push = false;
+    assert_eq!(code(resolve(&ios, &defaults(), &c)), Code::MissingRuntime, "an Intel Mac");
+    assert_eq!(code(Requirement::from_json(&json!({"platform": "ios", "capabilities": ["telepathy"]}))), Code::InvalidRequirement);
+    // A device has it only when it is known to.
+    let device = DeviceProfile { form_factor: Some(F::Phone), api_level: Some(36), ..DeviceProfile::new(Platform::Android) };
+    let any = Normalized { os: OsSpec::ApiLevel(36), ..push };
+    assert_eq!(any.matches(&device), Match::Mismatch(Mismatch::Capability));
+    assert_eq!(any.matches(&DeviceProfile { capabilities: vec![Capability::RealPush], ..device }), Match::Match);
+}
+
 // Matching.
 
 fn ios_device(hardware: Option<&str>, ff: Option<F>, version: Option<&str>) -> DeviceProfile {
@@ -543,9 +573,63 @@ fn automobile_parsing_matches_its_tests() {
 }
 
 #[test]
+fn a_model_type_is_a_family() {
+    let of = |model: serde_json::Value| {
+        v1(
+            json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "model-type", "modelType": model}, "os": {"kind": "omitted"}}),
+        )
+    };
+    for (family, variant, want) in [
+        ("iphone", "standard", "iPhone"),
+        ("iphone", "pro", "iPhone Pro"),
+        ("iphone", "pro-max", "iPhone Pro Max"),
+        ("iphone", "air", "iPhone Air"),
+        ("ipad", "standard", "iPad"),
+        ("ipad", "mini", "iPad mini"),
+        ("ipad", "air", "iPad Air"),
+        ("ipad", "pro", "iPad Pro"),
+        ("duo", "duo", "iPhone Duo"),
+    ] {
+        assert_eq!(of(json!({"family": family, "variant": variant})).unwrap().hardware, Some(Hardware::Family(want.into())));
+    }
+    let sized = of(json!({"family": "ipad", "variant": "pro", "sizeInches": "12.9"})).unwrap();
+    assert_eq!(sized.hardware, Some(Hardware::Family("iPad Pro 12.9-inch".into())));
+    for bad in [
+        json!({"family": "ipad", "variant": "max"}),
+        json!({"family": "ipad"}),
+        json!(null),
+        json!({"family": "iphone", "variant": "pro", "size": 6}),
+    ] {
+        assert_eq!(code(of(bad.clone())), Code::InvalidRequirement, "{bad}");
+    }
+}
+
+#[test]
+fn a_family_is_normalized_matched_and_resolved_to_its_newest() {
+    let n = norm(json!({"platform": "ios", "hardware": {"family": "iphone pro"}, "os": {"major": 27}})).unwrap();
+    assert_eq!((&n.hardware, n.form_factor), (&Hardware::Family("iPhone Pro".into()), F::Phone));
+    assert_eq!(n.matches(&ios_device(Some(PRO), Some(F::Phone), Some("27.1"))), Match::Match);
+    assert_eq!(n.matches(&ios_device(Some(PRO_MAX), Some(F::Phone), Some("27.1"))), Match::Mismatch(Mismatch::Hardware));
+    assert_eq!(n.matches(&ios_device(None, Some(F::Phone), Some("27.1"))), Match::Mismatch(Mismatch::UnknownHardwareMetadata));
+    let none = norm(json!({"platform": "ios", "hardware": {"family": "iPhone Mega"}}));
+    assert_eq!(code(none), Code::UnsupportedHardware);
+}
+
+#[test]
+fn an_api_level_is_androids_and_matched_on_the_image() {
+    let n = norm(json!({"platform": "android", "os": {"api_level_min": 34}})).unwrap();
+    assert_eq!(serde_json::to_value(&n.os).unwrap(), json!({"api_level_min": 34}));
+    let phone = |api| DeviceProfile { form_factor: Some(F::Phone), api_level: api, ..DeviceProfile::new(Platform::Android) };
+    assert_eq!(n.matches(&phone(Some(35))), Match::Match);
+    assert_eq!(n.matches(&phone(Some(33))), Match::Mismatch(Mismatch::Os));
+    assert_eq!(n.matches(&phone(None)), Match::Mismatch(Mismatch::UnknownOsMetadata));
+    let on_ios = Requirement::from_json(&json!({"platform": "ios", "os": {"api_level": 34}}));
+    assert_eq!(on_ios.unwrap_err().code, Code::InvalidRequirement);
+    assert_eq!(code(norm(json!({"platform": "android", "os": {"api_level": 0}}))), Code::InvalidRequirement);
+}
+
+#[test]
 fn what_simee_cannot_spell_is_refused_not_dropped() {
-    let model_type = json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "model-type", "modelType": {"family": "iphone", "variant": "pro"}}, "os": {"kind": "omitted"}});
-    assert_eq!(code(v1(model_type)), Code::UnsupportedHardware);
     let watch = json!({"schemaVersion": 1, "platform": "watchos", "spec": {"runtime": "r", "deviceType": "d"}});
     assert_eq!(code(v1(watch)), Code::UnsupportedHardware);
     let oem = json!({"schemaVersion": 1, "platform": "android", "hardware": {"kind": "omitted"}, "os": {"kind": "omitted"}, "deviceProfile": {"manufacturerProfile": "samsung"}});
@@ -606,18 +690,17 @@ fn parsing_test_original_spelling_is_kept_until_normalization() {
 }
 
 #[test]
-fn parsing_test_model_types_have_no_simee_spelling() {
-    // AutoMobile accepts each of these; simee names the device type (exact) or an archetype.
-    for model_type in [
-        json!({"family": "iphone", "variant": "pro"}),
-        json!({"family": "iphone", "variant": "pro-max"}),
-        json!({"family": "iphone", "variant": "air"}),
-        json!({"family": "ipad", "variant": "air", "sizeInches": "11"}),
-        json!({"family": "ipad", "variant": "air", "sizeInches": "13"}),
-        json!({"family": "duo", "variant": "duo"}),
+fn parsing_test_model_types_are_families() {
+    for (model_type, want) in [
+        (json!({"family": "iphone", "variant": "pro"}), "iPhone Pro"),
+        (json!({"family": "iphone", "variant": "pro-max"}), "iPhone Pro Max"),
+        (json!({"family": "iphone", "variant": "air"}), "iPhone Air"),
+        (json!({"family": "ipad", "variant": "air", "sizeInches": "11"}), "iPad Air 11-inch"),
+        (json!({"family": "ipad", "variant": "air", "sizeInches": "13"}), "iPad Air 13-inch"),
+        (json!({"family": "duo", "variant": "duo"}), "iPhone Duo"),
     ] {
-        let e = v1(json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "model-type", "modelType": model_type}, "os": {"kind": "omitted"}})).unwrap_err();
-        assert_eq!(e.code, Code::UnsupportedHardware, "{model_type}");
+        let r = v1(json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "model-type", "modelType": model_type}, "os": {"kind": "omitted"}})).unwrap();
+        assert_eq!(r.hardware, Some(Hardware::Family(want.into())));
     }
 }
 
@@ -643,4 +726,16 @@ fn parsing_test_device_profile_is_refused_not_dropped() {
     let mut ios = with(json!({"manufacturerProfile": "pixel-baseline"}));
     ios["platform"] = json!("ios");
     assert!(v1(ios).unwrap_err().message.contains("deviceProfile"));
+}
+
+mod ported;
+
+#[test]
+fn a_request_without_a_platform_says_what_to_add() {
+    let e = Requirement::from_json(&json!({})).unwrap_err();
+    assert_eq!(e.code, Code::InvalidRequirement);
+    assert!(e.message.starts_with("requirements needs a `platform` (android or ios)") && !e.message.contains("missing field"), "{e:?}");
+    // A neighbor: another malformed field keeps the parser's text.
+    let e = Requirement::from_json(&json!({"platform": "ios", "bogus": 1})).unwrap_err();
+    assert!(e.message.starts_with("requirement: unknown field `bogus`"), "{e:?}");
 }

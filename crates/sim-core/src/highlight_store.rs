@@ -91,6 +91,18 @@ impl Store {
 
     /// Writes a private file by renaming a temporary one over it; no shapes removes it.
     pub fn write(&self, device: &str, active: &Active) -> Result<(), String> {
+        self.write_with_ttl(device, active, None)
+    }
+
+    /// The `ttl_ms` the shapes were set with, kept in the file so a read says it; `None` when the
+    /// device shows nothing or its file predates it.
+    pub fn ttl_ms(&self, device: &str) -> Option<u64> {
+        let v: Value = serde_json::from_slice(&std::fs::read(self.file(device).ok()?).ok()?).ok()?;
+        v["ttl_ms"].as_u64()
+    }
+
+    /// [`Store::write`], also keeping the `ttl_ms` the shapes were set with.
+    pub fn write_with_ttl(&self, device: &str, active: &Active, ttl_ms: Option<u64>) -> Result<(), String> {
         let path = self.file(device)?;
         if active.shapes.is_empty() {
             return match std::fs::remove_file(&path) {
@@ -101,7 +113,7 @@ impl Store {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         static WRITES: AtomicU64 = AtomicU64::new(0);
         let tmp = self.dir.join(format!(".{device}.{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
-        let json = serde_json::to_vec_pretty(&json!({"shapes": active.shapes, "expires_at_ms": active.expires_at_ms}))
+        let json = serde_json::to_vec_pretty(&json!({"shapes": active.shapes, "expires_at_ms": active.expires_at_ms, "ttl_ms": ttl_ms}))
             .map_err(|e| e.to_string())?;
         let mut f = OpenOptions::new()
             .write(true)

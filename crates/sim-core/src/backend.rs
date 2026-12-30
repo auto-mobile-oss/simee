@@ -25,8 +25,6 @@ pub enum Requested {
 impl Requested {
     /// The parameter's choices, as the method table and its schema write them.
     pub const CHOICES: &'static str = "auto|native|stock";
-    /// The parameter's description in every schema that has it.
-    pub const NOTE: &'static str = "auto prefers native";
 
     /// `backend`'s value; absent is [`Requested::Auto`].
     pub fn parse(value: Option<&str>) -> Result<Requested, String> {

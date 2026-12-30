@@ -74,16 +74,6 @@ pub struct Item {
     pub pinned: bool,
 }
 
-/// The line under a pane's name: what it is for, or, while it has no data on this platform, why
-/// it's empty (the pane's own empty state, with its issue).
-fn pane_detail(pane: PaneId, platform: Option<Platform>) -> String {
-    // With no device, the platform is unknown: a pane empty on both would still say so.
-    match crate::data::placeholder(pane, platform.unwrap_or(Platform::Ios)) {
-        Some(p) => format!("Empty for now: {} (#{})", p.why, p.issue),
-        None => registry::about(pane).to_owned(),
-    }
-}
-
 /// Every row the palette could list now, in the order an empty query shows them.
 pub fn candidates(s: &State) -> Vec<Item> {
     let ctx = Context::of_state(s);
@@ -101,7 +91,7 @@ pub fn candidates(s: &State) -> Vec<Item> {
                 label: pane.name().to_owned(),
                 detail: match ctx.pane_not_for(pane) {
                     Some(why) => format!("Not for this device: {why}"),
-                    None => pane_detail(pane, ctx.platform),
+                    None => registry::about(pane).to_owned(),
                 },
                 hint: format!("Pane · {}", pane.shortcuts()),
                 icon: pane.icon(),
@@ -686,8 +676,7 @@ mod tests {
         assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Logs);
     }
 
-    /// A pane with no data yet says why in its row, from the pane's own empty state, and one with
-    /// data says what it is for (#662).
+    /// A pane says what it is for in its row (#662).
     #[test]
     fn a_pane_says_why_it_has_nothing_yet() {
         let detail = |s: &State, pane: PaneId| {
@@ -696,7 +685,7 @@ mod tests {
         let mut android = crate::init();
         crate::bodies::android_scene(&mut android);
         assert_eq!(detail(&android, PaneId::Preferences), registry::about(PaneId::Preferences), "Android's prefs are live (#180)");
-        assert!(detail(&android, PaneId::Memory).contains("(#415)"));
+        assert_eq!(detail(&android, PaneId::Memory), registry::about(PaneId::Memory), "Android has the memory tools");
         assert_eq!(detail(&android, PaneId::Database), registry::about(PaneId::Database), "the db methods exist (#1852)");
         assert_eq!(detail(&android, PaneId::Certificates), registry::about(PaneId::Certificates), "the certificates API exists (#685)");
         assert_eq!(detail(&android, PaneId::Logs), registry::about(PaneId::Logs));
@@ -705,10 +694,6 @@ mod tests {
         assert_eq!(detail(&ios, PaneId::Preferences), registry::about(PaneId::Preferences), "iOS has them");
         assert_eq!(detail(&ios, PaneId::Memory), registry::about(PaneId::Memory));
         assert_eq!(detail(&ios, PaneId::Database), registry::about(PaneId::Database), "on both platforms");
-        // No device: the platform is unknown; a pane with data on both says what it is for.
-        assert_eq!(pane_detail(PaneId::Database, None), registry::about(PaneId::Database));
-        assert_eq!(pane_detail(PaneId::Certificates, None), registry::about(PaneId::Certificates));
-        assert_eq!(pane_detail(PaneId::Logs, None), registry::about(PaneId::Logs));
     }
 
     /// Picking a section while another pane is showing selects the Tools pane, then shows the

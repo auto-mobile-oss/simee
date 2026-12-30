@@ -1,9 +1,9 @@
 //! Android's userspace in a container on the host's kernel (#210), for Linux hosts that have
-//! binder: the third of emu's backends after KVM and before QEMU's TCG software mode.
+//! binder: the third of emu's backends after KVM and before software mode (simee's own CPU).
 //!
 //! - [`probe`]: what the host kernel offers (binderfs, memfd, cgroups v2, user namespaces,
 //!   overlayfs), each missing piece with the fix, over an injectable `/proc` and `/sys` view.
-//! - [`select`]: which backend runs a guest, in the owner's order (KVM, container, TCG) with
+//! - [`select`]: which backend runs a guest, in the owner's order (KVM, container, software mode) with
 //!   `-backend` to override. [`choose`] is the one function `apps/emu` calls.
 //! - [`image`]: the official Redroid image, pinned by SHA-256, downloaded only on request.
 //! - [`launch`]: the namespaces, mounts and `/init` arguments as data, and the runner.

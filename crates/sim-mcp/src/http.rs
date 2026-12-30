@@ -40,7 +40,10 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
+use crate::keeper::Keeper;
 use crate::rpc::{self, INVALID_REQUEST, Incoming, LEGACY, META_SUBSCRIPTION, MODERN, PARSE_ERROR};
+use crate::safety::Safety;
+use crate::scope::{self, Scope, Scopes, Scoping};
 use crate::server::{Server, Timing};
 use crate::tasks::Sink;
 use crate::tools::Toolsets;
@@ -53,8 +56,10 @@ mod tls;
 use conn::Conn;
 pub use oauth::{METADATA_PREFIX, OAuth};
 
-/// The one path the transport serves.
+/// The path the transport serves MCP at.
 pub const ENDPOINT: &str = "/mcp";
+/// Where a load balancer asks whether this host can take work: no token, no session.
+pub const READY: &str = "/readyz";
 /// Where `simee mcp --http` listens when given no address.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8377";
 /// The token file's name in simee's state directory.
@@ -130,10 +135,17 @@ impl Default for Limits {
 /// How to serve.
 #[derive(Clone)]
 pub struct Config {
+    /// The address to bind: the first port tried.
     pub addr: SocketAddr,
+    /// The last port tried: a port busy ([`io::ErrorKind::AddrInUse`]) moves on to the next one up
+    /// to here. [`Config::new`] makes it `addr`'s port, so one port is one try.
+    pub last_port: u16,
     /// Bearer tokens, one per line (default: [`default_token_file`], created if missing). Every
     /// request must carry one unless [`Config::no_auth`].
     pub token_file: Option<PathBuf>,
+    /// Where `session_open`'s scoped tokens' files go (default: `mcp-sessions` in the state
+    /// directory; `None` there too means no scoped tokens).
+    pub scope_dir: Option<PathBuf>,
     /// Serve without authentication: refused unless the bind is loopback. Any local user or
     /// process (and anything a reverse proxy on this host forwards) can then drive the devices.
     pub no_auth: bool,
@@ -160,7 +172,7 @@ pub struct Config {
 pub(crate) struct Clock(Arc<AtomicU64>);
 
 impl Clock {
-    fn now(&self) -> Instant {
+    pub(crate) fn now(&self) -> Instant {
         Instant::now() + Duration::from_millis(self.0.load(Ordering::SeqCst))
     }
 
@@ -174,7 +186,9 @@ impl Config {
     pub fn new(addr: SocketAddr) -> Config {
         Config {
             addr,
+            last_port: addr.port(),
             token_file: None,
+            scope_dir: None,
             no_auth: false,
             insecure_remote: false,
             tls: None,
@@ -185,6 +199,56 @@ impl Config {
             clock: Clock::default(),
         }
     }
+}
+
+/// The most ports a bind range may name.
+pub const MAX_PORT_RANGE: u16 = 64;
+
+/// Parses `simee mcp --http`'s address: `HOST:PORT`, or `HOST:FIRST-LAST` (at most
+/// [`MAX_PORT_RANGE`] ports, `FIRST <= LAST`). The address has the first port, and the second
+/// value is the last. A host name resolves to its first address.
+pub fn parse_bind(spec: &str) -> Result<(SocketAddr, u16), String> {
+    use std::net::ToSocketAddrs as _;
+    let (host, ports) = spec.rsplit_once(':').ok_or_else(|| format!("--http {spec}: expected HOST:PORT or HOST:FIRST-LAST"))?;
+    let (first, last) = match ports.split_once('-') {
+        None => (ports, ports),
+        Some(pair) => pair,
+    };
+    let port = |text: &str| text.parse::<u16>().map_err(|_| format!("--http {spec}: {text:?} is not a port (0-65535)"));
+    let (first, last) = (port(first)?, port(last)?);
+    if ports.contains('-') {
+        if first > last {
+            return Err(format!("--http {spec}: the range {first}-{last} runs backward (FIRST must not exceed LAST)"));
+        }
+        if first == 0 {
+            return Err(format!("--http {spec}: a range starts at a real port, not 0"));
+        }
+        if last - first >= MAX_PORT_RANGE {
+            return Err(format!("--http {spec}: the range {first}-{last} has more than {MAX_PORT_RANGE} ports"));
+        }
+    }
+    let addr = format!("{host}:{first}")
+        .to_socket_addrs()
+        .map_err(|e| format!("--http {spec}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("--http {spec}: no address"))?;
+    Ok((addr, last))
+}
+
+/// Binds the first free port from `config.addr`'s up to `config.last_port`. Only a busy port moves
+/// on; any other error is the answer.
+fn bind_first_free(config: &Config) -> io::Result<TcpListener> {
+    let first = config.addr.port();
+    for port in first..=config.last_port {
+        match TcpListener::bind(SocketAddr::new(config.addr.ip(), port)) {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && port < config.last_port => {}
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && first != port => {
+                return Err(io::Error::new(e.kind(), format!("every port in {}:{first}-{} is in use", config.addr.ip(), config.last_port)));
+            }
+            other => return other,
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the port range {first}-{} is empty", config.last_port)))
 }
 
 /// Where a TLS server gets its certificate.
@@ -217,27 +281,52 @@ pub fn default_token_file() -> io::Result<PathBuf> {
 
 /// Serves until the process ends.
 pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
+    serve_with(backend, config, |_| Ok(()))
+}
+
+/// [`serve`], calling `listening` once the server listens and has said where: the PID file and
+/// the orphan watchdog start there (`daemon.rs`). Its error ends the server.
+pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnOnce(&Running) -> io::Result<()>) -> io::Result<()> {
     let running = start(backend, config)?;
-    match running.tls_fingerprint() {
-        Some(fingerprint) => {
-            eprintln!("simee mcp: Streamable HTTP over TLS 1.3 on https://{}{ENDPOINT}", running.addr());
-            if let Some(cert) = running.tls_certificate() {
-                eprintln!("simee mcp: certificate {} (give clients this file, or pin the fingerprint below)", cert.display());
-            }
-            eprintln!("simee mcp: certificate SHA-256 fingerprint {fingerprint}");
-        }
-        None => eprintln!("simee mcp: Streamable HTTP on http://{}{ENDPOINT}", running.addr()),
-    }
-    match running.token_file() {
-        Some(path) => eprintln!("simee mcp: bearer tokens from {} (send `Authorization: Bearer <token>`)", path.display()),
-        None if running.oauth_metadata_url().is_some() => {}
-        None => eprintln!("simee mcp: no authentication (--no-auth): any local user or process can drive the devices"),
-    }
-    if let Some(url) = running.oauth_metadata_url() {
-        eprintln!("simee mcp: OAuth access tokens accepted; protected resource metadata at {url}");
-    }
+    announce(&running);
+    listening(&running)?;
     running.wait();
     Ok(())
+}
+
+/// Says where `running` listens and what it takes for a credential, on the server's log.
+pub fn announce(running: &Running) {
+    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {}", running.url()));
+    match running.tls_fingerprint() {
+        Some(fingerprint) => {
+            sim_core::serve_log::info(
+                "sim_mcp",
+                &format!("simee mcp: Streamable HTTP over TLS 1.3 on https://{}{ENDPOINT}", running.addr()),
+            );
+            if let Some(cert) = running.tls_certificate() {
+                sim_core::serve_log::info(
+                    "sim_mcp",
+                    &format!("simee mcp: certificate {} (give clients this file, or pin the fingerprint below)", cert.display()),
+                );
+            }
+            sim_core::serve_log::info("sim_mcp", &format!("simee mcp: certificate SHA-256 fingerprint {fingerprint}"));
+        }
+        None => sim_core::serve_log::info("sim_mcp", &format!("simee mcp: Streamable HTTP on http://{}{ENDPOINT}", running.addr())),
+    }
+    match running.token_file() {
+        Some(path) => sim_core::serve_log::info(
+            "sim_mcp",
+            &format!("simee mcp: bearer tokens from {} (send `Authorization: Bearer <token>`)", path.display()),
+        ),
+        None if running.oauth_metadata_url().is_some() => {}
+        None => sim_core::serve_log::info(
+            "sim_mcp",
+            "simee mcp: no authentication (--no-auth): any local user or process can drive the devices",
+        ),
+    }
+    if let Some(url) = running.oauth_metadata_url() {
+        sim_core::serve_log::info("sim_mcp", &format!("simee mcp: OAuth access tokens accepted; protected resource metadata at {url}"));
+    }
 }
 
 /// Binds and starts serving on a thread of its own.
@@ -245,11 +334,25 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     let tokens = prepare_auth(&config, default_token_file)?;
     let oauth = config.oauth.as_ref().map(oauth::Validator::new).transpose()?;
     let tls = config.tls.as_ref().map(|tls| tls::Server::new(tls, config.addr.ip())).transpose()?;
-    let listener = TcpListener::bind(config.addr)?;
+    let listener = bind_first_free(&config)?;
     let addr = listener.local_addr()?;
     let router = Arc::new(Router::default());
     let viewer = Viewer::new(stream_origin(addr, tls.is_some()));
-    let viewer = Arc::new(if tokens.is_some() || oauth.is_some() { viewer.authenticated() } else { viewer });
+    let authenticated = tokens.is_some() || oauth.is_some();
+    let viewer = Arc::new(if authenticated { viewer.authenticated() } else { viewer });
+    // `session_open`'s `mcp` mints a scoped token and `session_close` revokes it, in front of the real backend.
+    let scopes = Arc::new(Scopes::default());
+    let front = Arc::new(Scoping {
+        keeper: Keeper::new(backend.clone(), config.timing.session),
+        inner: backend,
+        scopes: scopes.clone(),
+        serves: config.toolsets.clone(),
+        base: Safety::shared(),
+        url: format!("{}{ENDPOINT}", stream_origin(addr, tls.is_some())),
+        dir: config.scope_dir.clone().or_else(|| state_dir().map(|d| d.join(scope::DIR))),
+        authenticated,
+    });
+    let backend: Arc<dyn Backend> = front.clone();
     let stateless = Server::with_timing(backend.clone(), sink(router.clone(), None), config.timing, config.toolsets.clone())
         .with_viewer(viewer.clone());
     let shared = Arc::new(Shared {
@@ -258,6 +361,7 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
         loopback: addr.ip().is_loopback(),
         config,
         tokens,
+        scopes,
         oauth,
         tls,
         router,
@@ -269,13 +373,14 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     });
     let accepting = shared.clone();
     let accept = std::thread::Builder::new().name("simee-mcp-http".into()).spawn(move || accept_loop(&accepting, &listener))?;
-    Ok(Running { addr, shared, accept: Some(accept) })
+    Ok(Running { addr, shared, front, accept: Some(accept) })
 }
 
 /// A server that is listening. Dropping it stops accepting connections (open ones finish).
 pub struct Running {
     addr: SocketAddr,
     shared: Arc<Shared>,
+    front: Arc<Scoping>,
     accept: Option<JoinHandle<()>>,
 }
 
@@ -285,6 +390,18 @@ impl Running {
         self.addr
     }
 
+    /// What a socket server in this process opens and closes sessions through, so that
+    /// `session_open {mcp}` there gets a token for this endpoint ([`sim_api::set_mcp_front`]).
+    pub fn front(&self) -> Arc<dyn sim_api::McpFront> {
+        self.front.clone()
+    }
+
+    /// The endpoint at that address, such as `http://127.0.0.1:8379/mcp`: `https` with TLS.
+    pub fn url(&self) -> String {
+        let scheme = if self.shared.tls.is_some() { "https" } else { "http" };
+        format!("{scheme}://{}{ENDPOINT}", self.addr)
+    }
+
     /// Blocks while the server accepts connections.
     pub fn wait(mut self) {
         if let Some(accept) = self.accept.take() {
@@ -292,9 +409,16 @@ impl Running {
         }
     }
 
-    /// How many sessions are open.
+    /// How many sessions are open and unexpired: one a client abandoned without a DELETE stops
+    /// counting once it has been idle for [`Limits::session_idle`], though it is pruned later.
     pub fn sessions(&self) -> usize {
-        lock(&self.shared.sessions).len()
+        self.shared.live_sessions()
+    }
+
+    /// [`Running::sessions`] for a thread of its own: it keeps counting while the server serves.
+    pub fn session_counter(&self) -> impl Fn() -> usize + Send + 'static {
+        let shared = self.shared.clone();
+        move || shared.live_sessions()
     }
 
     /// The SHA-256 fingerprint of the certificate clients see, as `AB:CD:…` (`None` without TLS).
@@ -333,7 +457,7 @@ impl Drop for Running {
             let _ = TcpStream::connect_timeout(&wake, Duration::from_millis(500));
         };
         if !stop_accepting(accept, wake, STOP_LIMIT) {
-            eprintln!("simee mcp: the accept loop did not stop within {STOP_LIMIT:?}; leaving it");
+            sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: the accept loop did not stop within {STOP_LIMIT:?}; leaving it"));
         }
     }
 }
@@ -426,7 +550,7 @@ fn euid() -> u32 {
 
 /// Makes the token file's directory if it is missing (0700), and refuses one that another user
 /// owns or that others can write: they could plant a token file of their own, or a link.
-fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     if !dir.exists() {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -484,7 +608,10 @@ pub fn ensure_token_file(path: &Path) -> io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(path)?;
     file.write_all(format!("{}\n", random_hex(32)?).as_bytes())?;
-    eprintln!("simee mcp: wrote a new bearer token to {} (give it to clients as `Authorization: Bearer <token>`)", path.display());
+    sim_core::serve_log::info(
+        "sim_mcp",
+        &format!("simee mcp: wrote a new bearer token to {} (give it to clients as `Authorization: Bearer <token>`)", path.display()),
+    );
     Ok(())
 }
 
@@ -605,7 +732,7 @@ impl Tokens {
             Err(e) => {
                 let error = e.to_string();
                 if state.error.as_ref() != Some(&error) {
-                    eprintln!("simee mcp: {error}; refusing every request until it is fixed");
+                    sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: {error}; refusing every request until it is fixed"));
                     state.error = Some(error);
                 }
                 Vec::new()
@@ -625,12 +752,12 @@ impl Tokens {
     }
 }
 
-fn bearer(header: &str) -> Option<&str> {
+pub(crate) fn bearer(header: &str) -> Option<&str> {
     let (scheme, token) = header.trim().split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim()).filter(|t| !t.is_empty())
 }
 
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -814,7 +941,9 @@ impl NoteRx {
 fn supersedes(message: &Value) -> Option<String> {
     match message["method"].as_str()? {
         "notifications/resources/updated" => Some(format!("updated {}", message["params"]["uri"].as_str()?)),
-        method @ ("notifications/resources/list_changed" | "notifications/progress") => Some(method.to_owned()),
+        method @ ("notifications/resources/list_changed" | "notifications/tools/list_changed" | "notifications/progress") => {
+            Some(method.to_owned())
+        }
         "notifications/tasks" => Some(format!("task {}", message["params"]["taskId"].as_str()?)),
         _ => None,
     }
@@ -940,6 +1069,8 @@ struct Session {
     cancels: Mutex<HashMap<String, String>>,
     /// The token that opened it (`None` without authentication): only that token can use it.
     owner: Option<String>,
+    /// The scope of the scoped token that opened it: the session ends with the token.
+    scope: Option<Arc<Scope>>,
 }
 
 impl Session {
@@ -949,6 +1080,9 @@ impl Session {
 
     /// No request running, and none for `idle`.
     fn expired(&self, idle: Duration) -> bool {
+        if self.scope.as_ref().is_some_and(|s| s.ended()) {
+            return true;
+        }
         self.requests.load(Ordering::SeqCst) == 0 && self.clock.now().saturating_duration_since(*lock(&self.last_used)) >= idle
     }
 
@@ -992,6 +1126,8 @@ struct Shared {
     /// Whether the bind is loopback, so `Host` must be too.
     loopback: bool,
     tokens: Option<Tokens>,
+    /// The tokens `session_open` minted for one device each ([`crate::scope`]).
+    scopes: Arc<Scopes>,
     /// OAuth access tokens, when configured.
     oauth: Option<oauth::Validator>,
     /// The TLS configuration, when the server speaks TLS.
@@ -1007,14 +1143,40 @@ struct Shared {
 }
 
 impl Shared {
-    /// Who an `Authorization` header names, if it is a token of the file or a valid access token.
-    fn authenticate(&self, authorization: Option<&str>) -> Result<String, oauth::Refusal> {
+    /// Who an `Authorization` header names, if it is a token of the file or a valid access token,
+    /// or a live scoped token (then with its scope, which is all it may do).
+    fn authenticate(&self, authorization: Option<&str>) -> Result<(String, Option<Arc<Scope>>), oauth::Refusal> {
+        if let Some(scope) = self.scopes.check(authorization) {
+            return Ok((scope.token().to_owned(), Some(scope)));
+        }
+        if let Some(why) = self.scopes.why_ended(authorization) {
+            return Err(oauth::Refusal::Ended(why));
+        }
         let by_token = self.tokens.as_ref().and_then(|t| t.check(authorization));
         match (by_token, &self.oauth) {
-            (Some(token), _) => Ok(token),
-            (None, Some(oauth)) => oauth.check(authorization).map(|grant| grant.principal),
+            (Some(token), _) => Ok((token, None)),
+            (None, Some(oauth)) => oauth.check(authorization).map(|grant| (grant.principal, None)),
             (None, None) => Err(oauth::Refusal::Missing),
         }
+    }
+
+    /// The server for a scoped token's requests that name no session.
+    fn scoped_stateless(&self, scope: &Arc<Scope>) -> Server {
+        Server::with_safety(
+            self.backend.clone(),
+            sink(self.router.clone(), None),
+            self.config.timing,
+            self.config.toolsets.clone(),
+            scope.safety().clone(),
+        )
+        .with_viewer(self.viewer.clone())
+    }
+
+    /// The sessions that haven't expired (expired ones are only dropped when looked up or when
+    /// another opens).
+    fn live_sessions(&self) -> usize {
+        let idle = self.config.limits.session_idle;
+        lock(&self.sessions).values().filter(|s| !s.expired(idle)).count()
     }
 
     /// The session `id` names, if it is open, unexpired and `principal`'s (another token's session
@@ -1046,7 +1208,7 @@ impl Shared {
     /// A new session for `principal`, if there is room: expired sessions are closed, then, if the
     /// table is still full, `principal`'s own least recently used one with no request running.
     /// Another token's sessions are never closed to make room.
-    fn open_session(&self, principal: Option<&str>) -> io::Result<Option<(String, Arc<Session>)>> {
+    fn open_session(&self, principal: Option<&str>, scope: Option<&Arc<Scope>>) -> io::Result<Option<(String, Arc<Session>)>> {
         let id = random_hex(16)?;
         let limits = &self.config.limits;
         let mut sessions = lock(&self.sessions);
@@ -1069,11 +1231,12 @@ impl Shared {
             }
         }
         let standalone: Arc<Standalone> = Arc::default();
-        let server = Server::with_timing(
+        let server = Server::with_safety(
             self.backend.clone(),
             sink(self.router.clone(), Some(standalone.clone())),
             self.config.timing,
             self.config.toolsets.clone(),
+            scope.map_or_else(Safety::shared, |s| s.safety().clone()),
         )
         .with_viewer(self.viewer.clone());
         let session = Arc::new(Session {
@@ -1084,6 +1247,7 @@ impl Shared {
             requests: AtomicUsize::new(0),
             cancels: Mutex::default(),
             owner: principal.map(str::to_owned),
+            scope: scope.cloned(),
         });
         sessions.insert(id.clone(), session.clone());
         Ok(Some((id, session)))
@@ -1150,7 +1314,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener) {
             Ok(stream) => stream,
             Err(e) => {
                 // Out of descriptors, say: don't spin.
-                eprintln!("simee mcp: accept: {e}");
+                sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: accept: {e}"));
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
@@ -1174,7 +1338,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener) {
             drop(slot);
         });
         if let Err(e) = spawned {
-            eprintln!("simee mcp: cannot start a connection thread: {e}");
+            sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: cannot start a connection thread: {e}"));
         }
     }
 }
@@ -1486,8 +1650,12 @@ impl<'a> Sse<'a> {
     }
 }
 
+/// How often a waiting response looks whether its client is still there, so a call it canceled by
+/// going stops within a settle sample or two (#6042); an open one is written to only every `ping`.
+const PEER_LOOK: Duration = Duration::from_millis(500);
+
 /// What the client's side of a connection looks like while its response is pending.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Peer {
     Open,
     /// It sent FIN: done sending, maybe still reading (a half-close), maybe gone. Only a write
@@ -1532,7 +1700,7 @@ fn connection(shared: &Arc<Shared>, slot: &mut Slot, stream: TcpStream, accepted
                 break;
             }
         };
-        let keep = Exchange { shared, slot, reader: &mut reader, head: &head, principal: None }.serve() && head.keep_alive();
+        let keep = Exchange { shared, slot, reader: &mut reader, head: &head, principal: None, scope: None }.serve() && head.keep_alive();
         if !keep || shared.stopping.load(Ordering::SeqCst) {
             break;
         }
@@ -1549,6 +1717,8 @@ struct Exchange<'a> {
     head: &'a Head,
     /// The token the request carried (`None` without authentication).
     principal: Option<String>,
+    /// The scope, when the token is a scoped one: the server it gets is its own.
+    scope: Option<Arc<Scope>>,
 }
 
 /// How a request says its body is framed.
@@ -1614,7 +1784,7 @@ impl Exchange<'_> {
             return self.video();
         }
         let metadata = self.shared.oauth.as_ref().filter(|o| head.path == o.metadata_path());
-        if head.path != ENDPOINT && metadata.is_none() {
+        if head.path != ENDPOINT && head.path != READY && metadata.is_none() {
             return self.fail(404, INVALID_REQUEST, &format!("the MCP endpoint is {ENDPOINT}"), &[]);
         }
         if self.shared.loopback && head.header("host").is_some_and(|h| !loopback_host(host_of(h))) {
@@ -1622,6 +1792,9 @@ impl Exchange<'_> {
         }
         if head.header("origin").is_some_and(|o| !origin_allowed(o)) {
             return self.fail(403, INVALID_REQUEST, "requests from this origin are refused (only loopback origins are served)", &[]);
+        }
+        if head.path == READY {
+            return self.ready();
         }
         if let Some(oauth) = metadata {
             // Protected resource metadata (RFC 9728): public, so a client can find where to sign in.
@@ -1633,20 +1806,27 @@ impl Exchange<'_> {
         if self.shared.tokens.is_some() || self.shared.oauth.is_some() {
             let authorization = head.header("authorization");
             match self.shared.authenticate(authorization) {
-                Ok(principal) => {
+                Ok((principal, scope)) => {
                     self.principal = Some(principal);
+                    self.scope = scope;
                     self.slot.release_peer();
                 }
                 Err(refusal) => {
-                    let challenge = match &self.shared.oauth {
-                        Some(oauth) => refusal.challenge(oauth.metadata_url()),
-                        None => "Bearer realm=\"simee\"".to_owned(),
-                    };
+                    let challenge = refusal.challenge(self.shared.oauth.as_ref().map(oauth::Validator::metadata_url));
+                    let headers = [("WWW-Authenticate", challenge)];
+                    if let oauth::Refusal::Ended(why) = &refusal {
+                        // The client can tell its session's end from a wrong token (#5465).
+                        let detail = sim_core::error_detail::classify(why).to_json(None);
+                        let error = json!({"code": INVALID_REQUEST, "message": why, "data": {"error_detail": detail}});
+                        let body = json!({"jsonrpc": "2.0", "id": null, "error": error}).to_string();
+                        let _ = write_response(self.stream(), refusal.status(), &headers, body.as_bytes(), true);
+                        return false;
+                    }
                     let message = match &self.shared.oauth {
                         Some(_) => refusal.message(),
                         None => "a valid bearer token is required".to_owned(),
                     };
-                    return self.fail(refusal.status(), INVALID_REQUEST, &message, &[("WWW-Authenticate", challenge)]);
+                    return self.fail(refusal.status(), INVALID_REQUEST, &message, &headers);
                 }
             }
         }
@@ -1656,6 +1836,23 @@ impl Exchange<'_> {
             "DELETE" => self.delete(),
             _ => self.fail(405, INVALID_REQUEST, "the MCP endpoint takes POST, GET and DELETE", &[("Allow", "GET, POST, DELETE".into())]),
         }
+    }
+
+    /// `GET /readyz` (#4280): the `ready` method's answer, 200 when the host can take work and 503 when
+    /// it can't, for a load balancer that has no token. It names pools and goldens, no path; an
+    /// error, which might, is only said to be one.
+    fn ready(self) -> bool {
+        if self.head.method != "GET" {
+            return self.fail(405, INVALID_REQUEST, "the readiness check takes GET", &[("Allow", "GET".into())]);
+        }
+        let unready = |why: &str| json!({"ready": false, "reasons": [why]});
+        let answer = if sim_api::shutdown::shutting_down() {
+            unready("the server is shutting down")
+        } else {
+            self.shared.backend.call("ready", &json!({})).unwrap_or_else(|_| unready("the host's state can't be read"))
+        };
+        let status = if answer["ready"] == true { 200 } else { 503 };
+        write_response(self.stream(), status, &[("Cache-Control", "no-store".into())], answer.to_string().as_bytes(), false).is_ok()
     }
 
     /// `GET /stream.avcc?t=<ticket>`: a device's live video for the device view (`crate::viewer`).
@@ -1830,7 +2027,7 @@ impl Exchange<'_> {
                     return self.fail(404, INVALID_REQUEST, "no such session (it ended or expired): open a new one with initialize", &[]);
                 }
             },
-            None if is_request && method == "initialize" => match self.shared.open_session(principal) {
+            None if is_request && method == "initialize" => match self.shared.open_session(principal, self.scope.as_ref()) {
                 Ok(Some((id, session))) => {
                     created = Some(id);
                     Some(session)
@@ -1848,7 +2045,12 @@ impl Exchange<'_> {
                 return self.fail(400, INVALID_REQUEST, &message, &[]);
             }
         };
-        let server = session.as_ref().map_or(&self.shared.stateless, |s| &s.server).clone();
+        let server = match (&session, &self.scope) {
+            (Some(s), _) => s.server.clone(),
+            // A scoped token is never served by the stateless server, which has the server's own rules.
+            (None, Some(scope)) => scope.stateless(|| self.shared.scoped_stateless(scope)).clone(),
+            (None, None) => self.shared.stateless.clone(),
+        };
         match incoming {
             Incoming::Notification { method, mut params } => {
                 if method == "notifications/cancelled" {
@@ -1877,7 +2079,8 @@ impl Exchange<'_> {
                 if let Some(s) = &session {
                     lock(&s.cancels).insert(client_key.clone(), key.clone());
                 }
-                server.handle_line(&json!({"jsonrpc": "2.0", "id": key, "method": method, "params": params}).to_string());
+                let line = json!({"jsonrpc": "2.0", "id": key, "method": method, "params": params}).to_string();
+                server.handle_line_from(&line, principal);
                 let headers: Vec<(&str, String)> = created.into_iter().map(|id| ("Mcp-Session-Id", id)).collect();
                 let keep = self.answer(&rx, &server, &key, &headers, running, modern);
                 self.shared.router.forget(&key);
@@ -1909,8 +2112,10 @@ impl Exchange<'_> {
             server.handle_line(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": key}}).to_string())
         };
         let mut sse: Option<Sse<'_>> = None;
+        let every = self.shared.config.limits.ping;
+        let mut pinged = Instant::now();
         loop {
-            match rx.recv_timeout(self.shared.config.limits.ping) {
+            match rx.recv_timeout(every.min(PEER_LOOK)) {
                 Ok(Out::Response(line)) => {
                     drop(running);
                     if let Some(credential) = self.head.header("authorization") {
@@ -1943,8 +2148,9 @@ impl Exchange<'_> {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    let peer = stream.peer_state();
                     if sse.is_none() {
-                        match stream.peer_state() {
+                        match peer {
                             Peer::Open => continue,
                             Peer::Broken => {
                                 cancel();
@@ -1960,9 +2166,14 @@ impl Exchange<'_> {
                             },
                         }
                     }
-                    if sse.as_ref().is_some_and(|s| s.ping().is_err()) {
-                        cancel();
-                        return false;
+                    // A client that is done sending may have gone: a write tells, at every look.
+                    let due = peer != Peer::Open || pinged.elapsed() >= every;
+                    if due && let Some(sse) = &sse {
+                        pinged = Instant::now();
+                        if sse.ping().is_err() {
+                            cancel();
+                            return false;
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {

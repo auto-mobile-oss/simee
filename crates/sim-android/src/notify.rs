@@ -121,8 +121,13 @@ fn broadcast_result(what: &str, out: &str) -> Result<(), String> {
     if out.lines().any(|l| l.trim_start().starts_with("Broadcast completed")) {
         return Ok(());
     }
-    let reason = out.lines().map(str::trim).find(|l| l.to_ascii_lowercase().contains("exception") || l.starts_with("Error"));
-    Err(failure(what, reason.unwrap_or(out)))
+    let reason = sim_core::shell_error::cause(out);
+    let hint = if reason.as_deref().is_some_and(|r| r.contains("not allowed to send broadcast")) {
+        " (a protected broadcast: only the system can send it, not the shell)"
+    } else {
+        ""
+    };
+    Err(format!("{}{hint}", failure(what, reason.as_deref().unwrap_or(out))))
 }
 
 impl Adb {
@@ -154,6 +159,30 @@ impl Adb {
         broadcast_result("push", &out)
     }
 
+    /// An error unless `package` (a checked name) is installed for some user: `am broadcast -p` says
+    /// `Broadcast completed` for one that isn't, as it does when nobody listens (#5133).
+    pub fn can_receive(&self, package: &str) -> Result<(), String> {
+        let found = self.shell(&format!("pm list packages {package}"), self.deadlines.query)?;
+        if found.lines().any(|l| l.trim().strip_prefix("package:") == Some(package)) {
+            return Ok(());
+        }
+        Err(format!("{package} isn't installed, so nothing can receive the broadcast (`apps` lists what is)"))
+    }
+
+    /// An error unless the receiver `component` (`package/class`) is declared and enabled for `user`
+    /// (`None`: the current one). `am broadcast -n` says `Broadcast completed` either way.
+    pub fn receiver_exists(&self, component: &str, user: Option<&sim_core::intent::User>) -> Result<(), String> {
+        let (package, class) = component.split_once('/').ok_or_else(|| format!("`{component}` isn't a component (`package/class`)"))?;
+        let user = user.filter(|u| **u != sim_core::intent::User::All).map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
+        let line = format!("cmd package query-receivers --brief --components {user}-n {}", shell_quote(component));
+        let found = self.shell(&line, self.deadlines.query)?;
+        if launcher_component(&found, package).is_some() {
+            return Ok(());
+        }
+        self.can_receive(package_name(package)?)?;
+        Err(format!("{package} has no enabled receiver `{class}`, so nothing can receive the broadcast"))
+    }
+
     /// `am broadcast -a <action>`, to `package`'s receivers or every registered one, as the shell
     /// user: a protected system broadcast is refused, and since Android 8 a receiver declared in
     /// a manifest only hears an implicit broadcast that names its package.
@@ -166,7 +195,8 @@ impl Adb {
         }
         let mut target = format!("-a {}", shell_quote(action));
         if let Some(package) = package {
-            target.push_str(&format!(" -p {}", package_name(package)?));
+            self.can_receive(package_name(package)?)?;
+            target.push_str(&format!(" -p {package}"));
         }
         let (_, out) = self.run(&["shell", &broadcast_args(&target, extras)], self.deadlines.query)?;
         broadcast_result("broadcast", &out)
@@ -248,7 +278,13 @@ mod tests {
                       \njava.lang.SecurityException: Permission Denial\n";
         assert_eq!(
             broadcast_result("b", denied),
-            Err("b failed: Security exception: Permission Denial: not allowed to send broadcast android.intent.action.BOOT_COMPLETED from pid=1, uid=2000".into())
+            Err("b failed: Security exception: Permission Denial: not allowed to send broadcast android.intent.action.BOOT_COMPLETED from pid=1, uid=2000 (a protected broadcast: only the system can send it, not the shell)".into())
+        );
+        let real = "Exception occurred while executing 'broadcast':\njava.lang.SecurityException: Permission Denial: not allowed to send broadcast android.intent.action.BOOT_COMPLETED from pid=1, uid=2000\n\tat android.os.Binder.execTransact(Binder.java:1365)\n";
+        let e = broadcast_result("broadcast", real).expect_err("protected");
+        assert!(
+            e.starts_with("broadcast failed: java.lang.SecurityException: Permission Denial") && e.contains("protected broadcast"),
+            "{e}"
         );
         assert_eq!(broadcast_result("b", ""), Err("b failed: no output".into()));
     }
@@ -336,11 +372,26 @@ mod tests {
             assert_eq!(
                 f.calls.calls(),
                 [
+                    "shell pm list packages com.example.app",
                     "shell am broadcast -a 'com.example.REFRESH' -p com.example.app --ei 'count' 3",
                     "shell am broadcast -a 'com.example.REFRESH'",
                     "shell am broadcast -a 'android.intent.action.BOOT_COMPLETED'",
                 ]
             );
+        }
+
+        /// #5133: `am broadcast` answers success for a package that isn't there.
+        #[test]
+        fn a_broadcast_nobody_can_receive_is_an_error_and_isnt_sent() {
+            let f = fixture("nobody");
+            let err = f.adb.broadcast("com.example.REFRESH", Some("com.example.ap"), &[]).expect_err("a mistyped package");
+            assert!(err.starts_with("com.example.ap isn't installed"), "{err}");
+            assert_eq!(f.adb.receiver_exists("com.example.app/.Ping", None), Ok(()));
+            let err = f.adb.receiver_exists("com.example.app/.Pong", Some(&sim_core::intent::User::Id(10))).expect_err("no receiver");
+            assert!(err.starts_with("com.example.app has no enabled receiver `.Pong`"), "{err}");
+            let err = f.adb.receiver_exists("com.example.ap/.Ping", None).expect_err("no package");
+            assert!(err.starts_with("com.example.ap isn't installed"), "{err}");
+            assert!(f.calls.calls().iter().all(|c| !c.contains("am broadcast")), "{:?}", f.calls.calls());
         }
 
         #[test]

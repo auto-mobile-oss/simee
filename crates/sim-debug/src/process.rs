@@ -119,6 +119,12 @@ impl ProcArgs {
     pub fn inserts(&self, dylib: &str) -> bool {
         self.var("DYLD_INSERT_LIBRARIES").is_some_and(|v| v.split(':').any(|l| l == dylib))
     }
+
+    /// Whether the process was started with `dylib` inserted and `SIMEE_NETSHAPE` naming `profile`:
+    /// a device boot-injected by an older build reads another profile file, so it isn't this one.
+    pub fn boots_with(&self, dylib: &str, profile: &str) -> bool {
+        self.inserts(dylib) && self.var("SIMEE_NETSHAPE") == Some(profile)
+    }
 }
 
 /// Parses `ps -Ao pid=,ppid=,pcpu=,rss=,etime=,comm=` output (what [`tree`] is checked against).
@@ -258,6 +264,12 @@ mod tests {
         assert_eq!(a.var("HOM"), None);
         assert!(a.inserts("/b.dylib") && a.inserts("/a.dylib"));
         assert!(!a.inserts("/a.dyli") && !a.inserts("/c.dylib"));
+        assert!(!a.boots_with("/a.dylib", "/p.conf"), "no profile in the environment");
+        let mut b = a.clone();
+        b.env.push("SIMEE_NETSHAPE=/state/u.conf".into());
+        assert!(b.boots_with("/a.dylib", "/state/u.conf"));
+        assert!(!b.boots_with("/a.dylib", "/cache/u.conf"), "an older build's profile path");
+        assert!(!b.boots_with("/c.dylib", "/state/u.conf"));
         assert_eq!(ProcArgs::parse(b"\x01\0"), None);
         let none = ProcArgs::parse(&0i32.to_ne_bytes()).expect("empty");
         assert_eq!(none, ProcArgs::default());

@@ -25,16 +25,14 @@ struct MiscPipe {
 impl PipeHandler for MiscPipe {
     fn guest_data(&mut self, data: &[u8], to_guest: &mut Vec<u8>) -> bool {
         self.buf.extend_from_slice(data);
-        while self.buf.len() >= 4 {
-            let len = i32::from_le_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]);
-            let Ok(len) = usize::try_from(len) else { return false };
-            if len > 4096 {
-                return false;
-            }
-            if self.buf.len() < 4 + len {
-                break;
-            }
-            let msg: Vec<u8> = self.buf.drain(..4 + len).skip(4).collect();
+        while let [a, b, c, d, ..] = self.buf[..] {
+            // The prefix is an i32: a negative one reads as a u32 over the limit, and is refused.
+            let end = match emu_pipeframe::length_prefixed(self.buf.len() as u64, u32::from_le_bytes([a, b, c, d]), 4096) {
+                emu_pipeframe::Frame::Refused => return false,
+                emu_pipeframe::Frame::Partial => break,
+                emu_pipeframe::Frame::Complete { end } => end as usize,
+            };
+            let msg: Vec<u8> = self.buf.drain(..end).skip(4).collect();
             let text = String::from_utf8_lossy(&msg).trim_end_matches('\0').to_string();
             if let Some(cb) = &self.on_event {
                 cb(&text);

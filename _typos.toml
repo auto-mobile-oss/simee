@@ -4,22 +4,33 @@
 [files]
 extend-exclude = [
   "Cargo.lock",
+  # ProtoViewer's third-party notices: other projects' words.
+  "ondevice/android/protoviewer/notices.json",
+  "ondevice/android/protoviewer/license-config/licenses/LicenseRef-*.json",
   "*.png",
   # Captured from real devices and SDK repositories: process names and XML as the tools print them.
   "crates/sim-debug/fixtures/",
   "crates/sim-api/tests/fixtures/",
   "crates/emu-sdk/testdata/",
+  # x86 instruction names (Setp) with their counts.
+  "docs/research/x86-coverage/",
+  # AutoMobile's API 37 pen captures (#3793): raw hex values such as abd.
+  "crates/sim-core/testdata/getevent-pen/",
   # AutoMobile's Wear OS captures (#3712): view ids are hashes.
   "crates/sim-core/testdata/wear-tray/",
   # AttributeGraph traces (binary) and xctrace exports, as the tools wrote them.
   "*.ag-trace",
   "crates/sim-trace/testdata/xctrace-*.xml",
+  # A simulator's notification settings (#2470): archives in base64.
+  "crates/sim-core/testdata/ios-notification-settings/",
   # smaps excerpts of API 34 and 35 emulators (#698): hex addresses (`72dbe00000`) as the kernel prints them.
   "crates/sim-trace/testdata/androidmem/smaps-*.txt",
   # The Compose inspector agent's reports of real apps: R8's obfuscated names as the app has them.
   "crates/sim-core/testdata/compose-inspector-*.txt",
   # dumpsys captured from API 29 to 36 emulators (#2447): framework field names as they print them.
   "crates/sim-core/testdata/foreground/",
+  # dumpsys activity services captures (#3579): hashes and base64 paths as the framework prints them.
+  "crates/sim-core/testdata/car-projection/*.txt",
   # dumpsys captured from API 30 to 37 emulators (#3638): framework key names as they print them.
   # The README beside them is still checked.
   "crates/sim-core/testdata/media_session/dumpsys-media-session-*.txt",
@@ -44,6 +55,11 @@ extend-exclude = [
   # name misspelled keys on purpose): both projects must run the same bytes.
   "crates/sim-prototype/contract/",
   "crates/sim-prototype/testdata/prototype-spec/",
+  # The script AutoMobile builds for its prototype web page, minified (#2533).
+  "crates/sim-prototype/src/web_page/page.js",
+  # The doc comments the prototype model generator writes into the imported Android and iOS sources
+  # below, in upstream's spelling (#4056).
+  "xtask/src/prototype_models/selection.rs",
   # gfxstream's headers, vendored as they ship.
   "docs/reference/gfxstream/",
   # AutoMobile's Android sources and what they read, imported as they are (#2454): the wire and
@@ -61,7 +77,14 @@ extend-exclude = [
   # AutoMobile's iOS prototype agent, imported the same way (#2528).
   "ondevice/ios/prototype-agent/Sources/",
   "ondevice/ios/prototype-agent/Shaders/",
+  # AutoMobile's iOS fixture apps and the in-app SDK they link, imported the same way (#2488).
+  "ondevice/ios/auto-mobile-sdk/Sources/",
+  "ondevice/ios/highlight-core/Sources/",
+  "ondevice/ios/Playground/Sources/",
+  "ondevice/ios/CameraPosterInjection/Injection/",
   "ondevice/test/",
+  # The starter specs: byte copies of the reference concepts under ondevice/test/ (#4062), a test keeps them equal.
+  "crates/sim-mcp/src/prototype_starters/",
   "ondevice/schemas/",
   "ondevice/samples/",
   "ondevice/benchmark/",
@@ -89,13 +112,44 @@ extend-ignore-re = [
 ]
 
 [default.extend-identifiers]
+# Android's own field, as `Bundle.toString` prints it (#5637).
+mParcelledData = "mParcelledData"
+# rules_kotlin's kt_kotlinc_options attribute for Kotlin's -opt-in (bazel/android/kotlin/BUILD.bazel).
+x_optin = "x_optin"
 # AccessKit's API name (`NodeRef::labelled_by`), British spelling upstream.
 labelled_by = "labelled_by"
-# The Gradle maven-publish plugin's property names (ondevice/android/gradle.properties).
-POM_LICENCE_NAME = "POM_LICENCE_NAME"
-POM_LICENCE_URL = "POM_LICENCE_URL"
+# The NFS server's command (scripts/check-volumes.sh).
+exportfs = "exportfs"
+# A field of AboutLibraries' notices (bazel/android/notices.py).
+organisationUrl = "organisationUrl"
+# KVM's flag, misspelled in the kernel's own header (crates/emu-kvm/src/x86.rs).
+KVM_CPUID_FLAG_SIGNIFCANT_INDEX = "KVM_CPUID_FLAG_SIGNIFCANT_INDEX"
+# x87 instructions in hex (crates/emu-x86diff): FUCOMI, and FSTP before FNCLEX.
+dbe9 = "dbe9"
+dd10dbe2 = "dd10dbe2"
 
 [default.extend-words]
+# ELF's relocation tables with addends, `.rela.dyn`; and names of hypotheses in the Lean proofs, `h` and what it is about.
+rela = "rela"
+haa = "haa"
+hav = "hav"
+hge = "hge"
+# simee's own x86-64 CPU (crates/emu-x86*): DAA and AAS, the decimal adjustments; ENTERD and SETP, as iced-x86 names
+# the forms; the interrupt stack table (IST) of a 64-bit TSS; MXCSR's underflow flag UE; `kvm_fpu`'s x87 registers, FPR;
+# `CMOVcc` cut in two.
+daa = "daa"
+aas = "aas"
+enterd = "enterd"
+setp = "setp"
+ist = "ist"
+ue = "ue"
+fpr = "fpr"
+cmo = "cmo"
+# C's `struct servent` and glob_t's `gl_pathc`, in crates/emu-elfload/abi's lists of the types bionic and glibc name.
+servent = "servent"
+pathc = "pathc"
+# mek (tinkworks/mek), the CI service whose checks mek/pull-request.js describes.
+mek = "mek"
 # AARE, the Android Auto reverse-engineering project (prototux/AARE), cited in docs/research/car-head-unit-arm64.md.
 AARE = "AARE"
 # iOS's Spotlight index daemon, `com.apple.searchd` (the slim profile, crates/sim-trace/src/launchd_profiles.rs).
@@ -153,3 +207,5 @@ rror = "rror"
 hom = "hom"
 # A prefix of "Allow" that the system-alert tests type on purpose: a near miss that must not pick the button.
 allo = "allo"
+# Chrome's `--disable-fre` flag (first-run experience).
+fre = "fre"

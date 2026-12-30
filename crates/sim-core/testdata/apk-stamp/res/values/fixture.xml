@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- What the shell's resources take from AndroidX (core-splashscreen) and prototype-compose, cut to what links. -->
+<resources>
+  <attr name="windowSplashScreenBackground" format="color"/>
+  <attr name="windowSplashScreenAnimatedIcon" format="reference"/>
+  <attr name="postSplashScreenTheme" format="reference"/>
+  <style name="Theme.SplashScreen" parent="android:style/Theme.DeviceDefault.NoActionBar">
+    <item name="windowSplashScreenBackground">?android:attr/colorBackground</item>
+  </style>
+</resources>

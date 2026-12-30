@@ -10,17 +10,46 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["ios", "xcode", "simulator", "tooling"]
 categories = ["development-tools::testing", "simulation"]
-include = ["/Cargo.toml", "/LICENSE", "/src"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
 
 [lib]
 doctest = false
 
+[features]
+# `fake_http`, a local HTTP server for other crates' tests of the runtime download.
+testing = []
+
 [dependencies]
+# `xcode_pkg` and `xip`: the xar table of contents is zlib.
+flate2.workspace = true
+# `runtime_fetch::sigv4`: signed requests to an S3 cache.
+hmac.workspace = true
+# `xip`: the pbzx chunks are xz streams. Only its tests encode, but a feature named on a dev-dependency alone
+# builds the crate twice (docs/build.md "Feature unification").
+lzma-rust2 = { workspace = true, features = ["encoder"] }
+# `xcode_pkg`: PackageInfo.
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# `xip`: the archive's checksums.
+sha1.workspace = true
 # `apple_setup`: a plan's consent token.
 sha2.workspace = true
 sim-core.workspace = true
+# `project_pins`: a project's `.simee/tooling.toml`.
+toml_edit.workspace = true
+
+# `xip`: O_NOFOLLOW when writing through a hard link.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+# `runtime_fetch::aws_credentials`: ending the AWS CLI's process group. `xcode_install`: a clone, and a rename
+# that replaces nothing.
+rustix.workspace = true
+
+[dev-dependencies]
+crc32fast.workspace = true
+# `script::write_script`: a fake `curl`.
+sim-core = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

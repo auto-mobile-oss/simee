@@ -55,12 +55,13 @@ struct PrototypeHostAccessibility: Equatable, Sendable {
     }
 
     /// The flags for `session` while the prototype window is shown (`windowShown`) or hidden.
-    init(session: PrototypeSession, windowShown: Bool) {
+    /// The runtime's own sheet covers the page as a dialog does (`ownSheetOpen`, #4094).
+    init(session: PrototypeSession, windowShown: Bool, ownSheetOpen: Bool = false) {
         guard windowShown, session.isShown, let spec = session.spec else {
             self = .hidden
             return
         }
-        let dialogOpen = spec.root.blocksPage(
+        let dialogOpen = ownSheetOpen || spec.root.blocksPage(
             state: session.state,
             pages: session.pages,
             stacks: session.stacks,

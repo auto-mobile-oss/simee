@@ -4,8 +4,8 @@
 
 use re_rav1d::{Decoder, Error as Dav1dError, Picture, PixelLayout, PlanarImageComponent, Settings};
 
+use crate::decoder::{Planes, Samples, VideoDecoder, Yuv, guarded};
 use crate::error::{Error, Result};
-use crate::movie::{Planes, Samples, VideoDecoder, Yuv, guarded};
 
 /// `re_rav1d` as a [`VideoDecoder`].
 pub(crate) struct Av1 {

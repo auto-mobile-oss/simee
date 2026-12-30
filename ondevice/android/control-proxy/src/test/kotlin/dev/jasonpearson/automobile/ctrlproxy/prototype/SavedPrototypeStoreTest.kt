@@ -1,5 +1,8 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import dev.jasonpearson.automobile.protocol.PrototypeContent
+import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
+import dev.jasonpearson.automobile.protocol.PrototypeMediaLimits
 import dev.jasonpearson.automobile.protocol.PrototypeRuntimeBudget
 import java.io.File
 import java.io.IOException
@@ -57,18 +60,96 @@ class SavedPrototypeStoreTest {
     val items = (0 until 2001).joinToString(",") { """{"id":$it}""" }
     val rows =
       """{"id":"panel","window":{"placement":{"type":"fullscreen"}},"root":{"type":"text","text":"Rows"},"data":{"rows":[$items]}}"""
-    val base = store().save(request().copy(specJson = rows))
+    val small = SavedPrototypeDirectoryStore(root, budget = PrototypeRuntimeBudget.BASE)
+    val base = small.save(request().copy(specJson = rows))
     assertEquals(
       SavedPrototypeRejection.INVALID_SPEC,
       (base as SavedPrototypeSaveResult.Rejected).reason,
     )
-    val large = SavedPrototypeDirectoryStore(root, budget = PrototypeRuntimeBudget.LARGE)
-    saved(large, request().copy(specJson = rows))
+    saved(store(), request().copy(specJson = rows))
+    assertEquals(rows, loaded(store()).specJson)
+    assertTrue(small.load("panel") is SavedPrototypeLoadResult.Corrupt)
+  }
+
+  private val mp4 = byteArrayOf(0, 0, 0, 0x18) + "ftypisom".toByteArray() + ByteArray(40) { 7 }
+  private val vtt = "WEBVTT\n".toByteArray()
+
+  /** A video with captions, padded past the 1 MiB a spec was once held to. */
+  private val videoSpec =
+    """{"id":"panel","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["media"]},"root":{"type":"videoPlayer","id":"player","source":{"asset":"clip"},"captions":[{"id":"en","language":"en","label":"English","source":{"asset":"words"}}]}}""" +
+      " ".repeat(1024 * 1024)
+
+  private fun media(type: String, bytes: ByteArray) =
+    PrototypeMediaAsset(type, PrototypeContent.of(bytes))
+
+  private fun videoRequest(clip: ByteArray = mp4) =
+    request()
+      .copy(
+        specJson = videoSpec,
+        media = mapOf("clip" to media("video/mp4", clip), "words" to media("text/vtt", vtt)),
+      )
+
+  @Test
+  fun `media and a spec over 1 MiB round trip as a version 2 manifest`() {
+    val slug = saved(store(), videoRequest()).slug
+    val loaded = loaded(store())
+    assertEquals(videoSpec, loaded.specJson)
+    assertEquals(setOf("clip", "words"), loaded.media.keys)
+    val clip = loaded.media.getValue("clip")
+    assertEquals("video/mp4", clip.mediaType)
+    assertArrayEquals(mp4, clip.content.bytes())
+    assertEquals("media", clip.content.file!!.parentFile!!.name)
     assertEquals(
-      rows,
-      loaded(SavedPrototypeDirectoryStore(root, budget = PrototypeRuntimeBudget.LARGE)).specJson,
+      JsonPrimitive(2),
+      Json.parseToJsonElement(manifest(slug).readText()).jsonObject["formatVersion"],
     )
-    assertTrue(store().load("panel") is SavedPrototypeLoadResult.Corrupt)
+    assertEquals(listOf("panel"), store().list().map { it.id })
+  }
+
+  @Test
+  fun `replacing a prototype with one without media goes back to version 1`() {
+    val store = store()
+    val slug = saved(store, videoRequest()).slug
+    assertTrue(saved(store).replaced)
+    val text = manifest(slug).readText()
+    assertFalse("media" in Json.parseToJsonElement(text).jsonObject)
+    assertTrue(loaded(store).media.isEmpty())
+    assertFalse(File(root, "$slug/media").exists())
+  }
+
+  @Test
+  fun `a changed media file is corrupt`() {
+    val store = store()
+    saved(store, videoRequest())
+    val file = loaded(store).media.getValue("clip").content.file!!
+    file.writeBytes(mp4.copyOf().also { it[20] = 9 })
+    assertTrue(store.load("panel") is SavedPrototypeLoadResult.Corrupt)
+  }
+
+  @Test
+  fun `media refusals leave the existing entry`() {
+    val clip = mapOf("clip" to media("video/mp4", mp4))
+    refused(videoRequest().copy(media = clip), SavedPrototypeRejection.MISSING_ASSET)
+    refused(videoRequest(vtt), SavedPrototypeRejection.UNSUPPORTED_MIME_TYPE)
+    refused(videoRequest(ByteArray(0)), SavedPrototypeRejection.EMPTY_ASSET)
+    fun limits(media: PrototypeMediaLimits) = SavedPrototypeLimits(media = media)
+    refused(
+      videoRequest(),
+      SavedPrototypeRejection.COUNT_LIMIT,
+      limits(PrototypeMediaLimits(maxCount = 1)),
+    )
+    refused(
+      videoRequest(),
+      SavedPrototypeRejection.TOTAL_LIMIT,
+      limits(PrototypeMediaLimits(maxTotalBytes = mp4.size.toLong())),
+    )
+  }
+
+  @Test
+  fun `a version 2 manifest without media is corrupt`() {
+    val store = store()
+    changeManifest(saved(store).slug, "formatVersion", JsonPrimitive(2))
+    assertTrue(store.load("panel") is SavedPrototypeLoadResult.Corrupt)
   }
 
   @Test
@@ -353,7 +434,7 @@ class SavedPrototypeStoreTest {
     assertTrue(manifest(slug).isFile)
   }
 
-  @Test fun `newer format is preserved and unsupported`() = unsupported(2)
+  @Test fun `newer format is preserved and unsupported`() = unsupported(3)
 
   @Test fun `older format is preserved and unsupported`() = unsupported(0)
 
@@ -570,16 +651,16 @@ class SavedPrototypeStoreTest {
   fun `future manifest with additional key is unsupported before strict decode`() {
     val store = store()
     val slug = saved(store).slug
-    changeManifest(slug, "formatVersion", JsonPrimitive(2))
+    changeManifest(slug, "formatVersion", JsonPrimitive(3))
     changeManifest(slug, "future", JsonPrimitive(true))
-    assertEquals(SavedPrototypeLoadResult.UnsupportedFormat(2), store.load("panel"))
+    assertEquals(SavedPrototypeLoadResult.UnsupportedFormat(3), store.load("panel"))
   }
 
   @Test
   fun `save refuses future manifest and writes nothing`() {
     val store = store()
     val slug = saved(store).slug
-    changeManifest(slug, "formatVersion", JsonPrimitive(2))
+    changeManifest(slug, "formatVersion", JsonPrimitive(3))
     changeManifest(slug, "future", JsonPrimitive(true))
     val before = snapshot()
     val result = store.save(request().copy(label = "New")) as SavedPrototypeSaveResult.Rejected

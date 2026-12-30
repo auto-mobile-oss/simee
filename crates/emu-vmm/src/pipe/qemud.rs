@@ -11,16 +11,19 @@ pub fn frame(out: &mut Vec<u8>, payload: &[u8]) {
 pub fn take_frames(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
     let mut msgs = Vec::new();
     let mut at = 0;
-    while buf.len() - at >= 4 {
-        let Some(len) = std::str::from_utf8(&buf[at..at + 4]).ok().and_then(|h| usize::from_str_radix(h, 16).ok()) else {
+    while let [a, b, c, d, ..] = buf[at..] {
+        let Some(len) = emu_pipeframe::hex4(a, b, c, d) else {
             buf.clear(); // not qemud framing: drop rather than misparse
             return msgs;
         };
-        if buf.len() - at < 4 + len {
-            break;
+        match emu_pipeframe::length_prefixed((buf.len() - at) as u64, len, emu_pipeframe::QEMUD_MAX) {
+            emu_pipeframe::Frame::Complete { end } => {
+                let end = at + end as usize;
+                msgs.push(buf[at + 4..end].to_vec());
+                at = end;
+            }
+            emu_pipeframe::Frame::Partial | emu_pipeframe::Frame::Refused => break,
         }
-        msgs.push(buf[at + 4..at + 4 + len].to_vec());
-        at += 4 + len;
     }
     buf.drain(..at);
     msgs

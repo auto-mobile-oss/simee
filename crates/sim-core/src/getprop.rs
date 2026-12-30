@@ -52,9 +52,57 @@ pub fn to_json(props: &BTreeMap<String, String>, keys: Option<&[String]>) -> Val
     }
 }
 
+/// The longest value a property that isn't read-only takes (`PROP_VALUE_MAX` less its end byte).
+pub const VALUE_MAX: usize = 91;
+
+/// `setprop`'s name and value (#4779), checked: a name the guest takes, not read-only (`ro.`), not
+/// one that acts instead of holding a value (`ctl.`, `sys.powerctl`), and a value that fits a line.
+pub fn assignment(key: &str, value: &Value) -> Result<(String, String), String> {
+    let named = key.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@'));
+    if !named {
+        return Err(format!("`key` is a property name (like debug.layout), not `{key}`"));
+    }
+    if key.starts_with("ro.") {
+        return Err(format!("`{key}` is read-only: the image sets it once at boot"));
+    }
+    if key.starts_with("ctl.") || key == "sys.powerctl" {
+        return Err(format!("`{key}` acts and holds no value to read back: use `reboot`, `shutdown` or `exec`"));
+    }
+    let text = match value {
+        Value::String(s) => s.clone(),
+        Value::Number(_) | Value::Bool(_) => value.to_string(),
+        Value::Null => return Err("missing parameter `value`: a string, a number or a boolean (\"\" clears the property)".to_owned()),
+        _ => return Err("`value` is a string, a number or a boolean (\"\" clears the property)".to_owned()),
+    };
+    if text.len() > VALUE_MAX || text.chars().any(char::is_control) {
+        return Err(format!("`value` is one line of at most {VALUE_MAX} bytes"));
+    }
+    Ok((key.to_owned(), text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_assignment_is_checked_before_the_guest_sees_it() {
+        assert_eq!(assignment("debug.layout", &json!(true)), Ok(("debug.layout".into(), "true".into())));
+        assert_eq!(assignment("persist.sys.x", &json!("")), Ok(("persist.sys.x".into(), String::new())));
+        for (key, value, why) in [
+            ("ro.build.type", json!("user"), "read-only"),
+            ("ctl.restart", json!("zygote"), "acts"),
+            ("sys.powerctl", json!("reboot"), "acts"),
+            ("-h", json!("1"), "property name"),
+            ("a b", json!("1"), "property name"),
+            ("debug.x", Value::Null, "string, a number"),
+            ("debug.x", json!("a\nb"), "one line"),
+            ("debug.x", json!("x".repeat(92)), "91 bytes"),
+        ] {
+            let e = assignment(key, &value).expect_err(key);
+            assert!(e.contains(why), "{key}: {e}");
+        }
+    }
 
     const DUMP: &str = "[dalvik.vm.heapsize]: [512m]\n[ro.build.type]: [userdebug]\n[ro.build.version.sdk]: [36]\n[persist.sys.empty]: []\n[ro.multi]: [a\nb\nc]\n[ro.has]: [x]: [y]\nnoise line\n";
 

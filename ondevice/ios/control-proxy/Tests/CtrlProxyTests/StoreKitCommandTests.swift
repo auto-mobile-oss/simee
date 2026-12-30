@@ -274,22 +274,42 @@ final class StoreKitCommandTests: XCTestCase {
         let shapes = [("SKInternalErrorDomain", 3), ("SKServiceErrorDomain", 2)]
         for (domain, code) in shapes {
             for (os, expectUnsupported) in [(26, true), (27, true), (18, false)] {
-                let session = FakeStoreKitTestSession()
-                session.failureError = NSError(domain: domain, code: code)
-                let handler = handler(StoreKitSessionStore(supported: true, osMajorVersion: os) { _ in session })
-                try await load(handler)
-                let result = try await run(handler, "buy", fields: ["productId": "coins"])
-                XCTAssertFalse(result.success)
-                XCTAssertEqual(result.error?.hasPrefix("unsupported:"), expectUnsupported, "\(domain) iOS \(os)")
+                let error = try await buyError(domain: domain, code: code, os: os)
+                XCTAssertEqual(error.hasPrefix("unsupported:"), expectUnsupported, "\(domain) iOS \(os)")
                 if expectUnsupported {
-                    XCTAssertTrue(result.error?.contains("\(domain) \(code)") == true, result.error ?? "")
-                    XCTAssertTrue(result.error?.contains("runner host app") == true, result.error ?? "")
-                    XCTAssertTrue(result.error?.contains("Restart the daemon") == true, result.error ?? "")
-                    XCTAssertTrue(result.error?.contains("rebuild the runner") == true, result.error ?? "")
-                    XCTAssertFalse(result.error?.contains("iOS 18 simulator") == true, result.error ?? "")
+                    XCTAssertTrue(error.contains("\(domain) \(code)"), error)
+                    XCTAssertFalse(error.contains("iOS 18 simulator"), error)
                 }
             }
         }
+    }
+
+    func testRunnerRejectionAdvisesRebuildingTheRunner() async throws {
+        let error = try await buyError(domain: "SKInternalErrorDomain", code: 3, os: 26)
+        XCTAssertTrue(error.contains("not installed for development"), error)
+        XCTAssertTrue(error.contains("Rebuild the runner"), error)
+        XCTAssertFalse(error.contains("target app"), error)
+    }
+
+    func testTargetAppRejectionAdvisesInstallingTheRunnersTargetApp() async throws {
+        // SKServiceErrorDomain 2 is the runner's target app missing, whatever the request's
+        // bundleId; installing AutoMobileTest.app fixed it on iOS 27.2 (#4104).
+        let error = try await buyError(domain: "SKServiceErrorDomain", code: 2, os: 27)
+        XCTAssertTrue(error.contains("runner's target app (AutoMobileTest, dev.jasonpearson.automobile.ctrlproxy)"), error)
+        XCTAssertTrue(error.contains("ctrlproxy install"), error)
+        XCTAssertFalse(error.contains("not installed for development"), error)
+        XCTAssertFalse(error.contains("Rebuild the runner"), error)
+        XCTAssertFalse(error.contains("com.example.app"), error)
+    }
+
+    private func buyError(domain: String, code: Int, os: Int) async throws -> String {
+        let session = FakeStoreKitTestSession()
+        session.failureError = NSError(domain: domain, code: code)
+        let handler = handler(StoreKitSessionStore(supported: true, osMajorVersion: os) { _ in session })
+        try await load(handler)
+        let result = try await run(handler, "buy", fields: ["productId": "coins"])
+        XCTAssertFalse(result.success)
+        return try XCTUnwrap(result.error)
     }
 
     func testIosTwentySixOtherStoreKitErrorsStayRaw() async throws {

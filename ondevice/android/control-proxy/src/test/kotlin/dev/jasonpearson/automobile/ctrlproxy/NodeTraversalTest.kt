@@ -3,6 +3,7 @@ package dev.jasonpearson.automobile.ctrlproxy
 import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import dev.jasonpearson.automobile.protocol.NodeSelector
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -94,6 +95,26 @@ class NodeTraversalTest {
     // A blank known key is skipped, but the substring fallback then returns the same blank value.
     assertEquals("  ", extractTestTag(blank))
     assertNull(extractTestTag(node().also { every { it.extras } returns Bundle() }))
+  }
+
+  @Test
+  @org.robolectric.annotation.Config(sdk = [35])
+  fun `a selector finds a node by the tag Compose offers and asks only when it names one`() {
+    val target = node()
+    val extras = Bundle()
+    every { target.extras } returns extras
+    every { target.viewIdResourceName } returns null
+    every { target.availableExtraData } returns listOf(TestTagReader.COMPOSE_KEY)
+    every { target.refreshWithExtraData(TestTagReader.COMPOSE_KEY, any()) } answers
+      {
+        extras.putCharSequence(TestTagReader.COMPOSE_KEY, "login")
+        true
+      }
+    val root = node(children = listOf(target))
+
+    assertNull(findNodeBySelector(root, NodeSelector(resourceId = "app:id/login")))
+    verify(exactly = 0) { target.refreshWithExtraData(any(), any()) }
+    assertSame(target, findNodeBySelector(root, NodeSelector(testTag = "login")))
   }
 
   @Test

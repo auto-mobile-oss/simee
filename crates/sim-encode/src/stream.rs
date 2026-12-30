@@ -88,7 +88,9 @@ impl Controls {
         self.keyframe.load(Ordering::Acquire)
     }
 
-    fn take_keyframe(&self) -> bool {
+    /// Whether an IDR was requested since the last call, clearing the request: what an encode loop
+    /// of its own (a [`hub::Runner`](crate::hub::Runner)) asks before each frame.
+    pub fn take_keyframe(&self) -> bool {
         self.keyframe.swap(false, Ordering::AcqRel)
     }
 

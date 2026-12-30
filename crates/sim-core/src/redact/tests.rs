@@ -73,7 +73,7 @@ fn a_log_rows_msg_is_scrubbed_and_the_rest_kept() {
 #[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
-    assert_eq!(RULES, 6);
+    assert_eq!(RULES, 10);
 }
 
 #[test]
@@ -142,4 +142,191 @@ fn a_biometric_enroll_pin_leaves_as_a_size() {
     assert_eq!((&out["pin"], &out["action"], &out["finger_id"]), (&json!("[redacted] (4 bytes)"), &json!("enroll"), &json!(2)));
     let row = redact_event_row(&json!({"t": 1, "track": "device", "type": "biometric", "args": args}));
     assert!(!row.to_string().contains("4821"), "the biometric row kept the PIN: {row}");
+}
+
+#[test]
+fn home_directories_leave_as_a_mark_whoever_they_belong_to() {
+    let home = Home::new(Some("/Users/zelda/"), Some("zelda"));
+    let cases = [
+        ("/Users/zelda/Library/Developer/set", "~/Library/Developer/set"),
+        ("set=/Users/zelda", "set=~"),
+        ("/home/ci-runner/work/x.apk", "~/work/x.apk"),
+        (r"C:\Users\zelda\AppData\simee", r"~\AppData\simee"),
+        ("file:///Users/other.person/a b", "file://~/a b"),
+        ("/var/folders/zelda/T", "/var/folders/~/T"),
+        // A name that only starts like the user's stays, and so does a word that is one.
+        ("/var/zeldas/x and zelda", "/var/zeldas/x and zelda"),
+        ("/Users/", "/Users/"),
+        ("nothing here", "nothing here"),
+    ];
+    for (text, want) in cases {
+        assert_eq!(mask_home(text, &home), want, "{text}");
+    }
+    // A home outside any root is the host's own: masked whole.
+    let odd = Home::new(Some("/opt/people/zelda"), None);
+    assert_eq!(mask_home("/opt/people/zelda/x /opt/people/zeldas", &odd), "~/x /opt/people/zeldas");
+    // The root and an empty home are no home.
+    assert_eq!(mask_home("/x", &Home::new(Some("/"), Some(""))), "/x");
+}
+
+#[test]
+fn a_rows_strings_and_keys_lose_the_home_but_keep_their_shape() {
+    let home = Home::new(Some("/Users/zelda"), Some("zelda"));
+    let mut v = json!({"set": "/Users/zelda/sets/a", "n": 3, "list": ["/home/zelda/x", "y"], "/Users/zelda/k": true});
+    mask_home_in(&mut v, &home);
+    assert_eq!(v, json!({"set": "~/sets/a", "n": 3, "list": ["~/x", "y"], "~/k": true}));
+    assert!(!v.to_string().contains("zelda"));
+}
+
+#[test]
+fn an_exported_rows_host_home_is_masked() {
+    let Some(dir) = Home::host().dir.clone() else { return };
+    let row = json!({"t": 1, "track": "app", "type": "install", "args": {"device": "d", "path": format!("{dir}/app.apk")}});
+    let out = redact_event_row(&row);
+    assert_eq!(out["args"]["path"], format!("{HOME_MARK}/app.apk"));
+    let log = redact_log_row(&json!({"msg": format!("opened {dir}/x")}));
+    assert_eq!(log["msg"], format!("opened {HOME_MARK}/x"));
+}
+
+#[test]
+fn routes_and_urls_keep_their_home_segment_and_real_home_paths_are_masked() {
+    let home = Home::new(Some("/home/dev"), Some("dev"));
+    for kept in ["https://x.com/home/feed", "myapp://home/settings", "see https://x.com/Users/list"] {
+        assert_eq!(mask_home(kept, &home), kept, "{kept}");
+    }
+    let mut v = json!({"route": "/home/feed", "deep_link": "/home/feed", "url": "myapp://home/settings", "path": "/home/alice/.android", "uri": "file:///Users/bob/page.html"});
+    mask_home_in(&mut v, &home);
+    assert_eq!(
+        v,
+        json!({"route": "/home/feed", "deep_link": "/home/feed", "url": "myapp://home/settings", "path": "~/.android", "uri": "file://~/page.html"}),
+        "a file URL in a URL field is a path, another user's home included"
+    );
+    for (text, want) in [
+        ("/home/alice/.android", "~/.android"),
+        ("/Users/bob/Library/x", "~/Library/x"),
+        ("C:\\Users\\carol\\AppData", "~\\AppData"),
+        ("open /Users/bob/x", "open ~/x"),
+        ("file:///Users/bob/x", "file://~/x"),
+        ("disk:/Users/bob", "disk:~"),
+    ] {
+        assert_eq!(mask_home(text, &home), want, "{text}");
+    }
+    // The host's own home goes even from a route field.
+    let mut v = json!({"url": "file:///home/dev/a"});
+    mask_home_in(&mut v, &home);
+    assert_eq!(v["url"], "file://~/a");
+}
+
+#[test]
+fn text_a_person_typed_or_a_message_carries_never_reaches_the_log() {
+    // A made-up secret in every parameter that carries typed text or a message's content (#4625).
+    let secret = "hunter2-made-up";
+    for (tool, field) in [
+        ("settings", "value"),
+        ("notification_post", "text"),
+        ("notification_post", "title"),
+        ("notification_post", "actions"),
+        ("audio_synthesize", "text"),
+        ("key", "usage"),
+        ("key", "android_keycode"),
+        ("content", "values"),
+        ("content", "extras"),
+        ("intent", "extras"),
+        ("launch", "extras"),
+        ("db_query", "params"),
+        ("db_exec", "params"),
+        ("network_release", "edit"),
+        ("sdk_request", "payload"),
+        ("plan_run", "params"),
+        ("plan_suite", "params"),
+        ("type", "text"),
+    ] {
+        let args = json!({"device": "d", field: {"k": secret}, "other": "kept"});
+        for out in [redact(tool, &args), redact_content(tool, &args)] {
+            assert!(!out.to_string().contains(secret), "{tool}.{field}: the log repeats typed text");
+            assert_eq!(out["other"], "kept", "{tool}: the rest stays");
+        }
+        let text = json!({"device": "d", field: secret});
+        assert!(!redact(tool, &text).to_string().contains(secret), "{tool}.{field}");
+    }
+}
+
+#[test]
+fn redact_content_keeps_the_rest_of_the_arguments_whole() {
+    let long = "x".repeat(MAX_STRING + 10);
+    let out = redact_content("type", &json!({"text": "abc", "note": long, "pw": "password=x"}));
+    assert_eq!(out["text"], "[redacted] (3 bytes)");
+    assert_eq!(
+        (out["note"].as_str().map(str::len), out["pw"].as_str()),
+        (Some(MAX_STRING + 10), Some("password=x")),
+        "no cutting or scrubbing"
+    );
+}
+
+#[test]
+fn an_inline_plan_is_masked_and_a_plan_path_is_kept() {
+    let inline = "name: t\nsteps:\n  - tool: inputText\n    text: hunter2-made-up\n";
+    let out = redact("plan_run", &json!({"device": "d", "plan": inline}));
+    assert!(!out.to_string().contains("hunter2"), "the audit repeats a typed step's text");
+    assert_eq!(redact("plan_run", &json!({"plan": "/plans/login.yaml"}))["plan"], "/plans/login.yaml");
+    assert_eq!(redact("plan_list", &json!({"plan": inline}))["plan"], json!(inline), "other methods are as they were");
+}
+
+/// #5518: a secret in a link's path, as a one-time sign-in link carries it.
+#[test]
+fn a_url_marked_secret_keeps_only_its_host() {
+    let link = "https://acme.example/login/hunter2-made-up?next=home#top";
+    for (tool, field) in [("open_url", "url"), ("intent", "data"), ("content", "uri")] {
+        let marked = json!({"device": "d", field: link, "secret": true});
+        let want = json!({"device": "d", field: "https://acme.example/[redacted]", "secret": REDACTED});
+        assert_eq!(redact(tool, &marked), want, "{tool}");
+        assert_eq!(redact_content(tool, &marked)[field], want[field], "{tool}");
+        assert_eq!(redact(tool, &want), want, "{tool}: redacting twice changes nothing");
+        // A recording's export.
+        assert_eq!(redact_event_row(&json!({"type": tool, "args": marked}))["args"][field], want[field], "{tool}");
+        // Without the flag the link is logged as before.
+        for plain in [json!({"device": "d", field: link}), json!({"device": "d", field: link, "secret": false})] {
+            assert_eq!(redact(tool, &plain)[field], link, "{tool}");
+        }
+    }
+    // A `secret` of the wrong type is refused by the method; the log takes it as marked.
+    assert!(!redact("open_url", &json!({"url": link, "secret": "yes"})).to_string().contains("hunter2"));
+    assert_eq!(redact("open_url", &json!({"url": ["hunter2"], "secret": true}))["url"], REDACTED);
+}
+
+#[test]
+fn host_only_keeps_a_scheme_and_a_host() {
+    for (url, want) in [
+        ("app://host/a/b", "app://host/[redacted]"),
+        ("https://h.example:8443?code=1", "https://h.example:8443/[redacted]"),
+        ("https://h.example#frag", "https://h.example/[redacted]"),
+        ("https://h.example\\evil", "https://h.example/[redacted]"),
+        ("https://h.example/", "https://h.example/"),
+        ("app://host", "app://host"),
+        ("https://me:pw@h.example/x", "https://[redacted]@h.example/[redacted]"),
+        ("app:///only/a/path", "app:///[redacted]"),
+        ("tel:5551234", "tel:[redacted]"),
+        ("no scheme here/https://x", "[redacted]"),
+        ("", "[redacted]"),
+    ] {
+        assert_eq!(host_only(url), want, "{url}");
+    }
+}
+
+#[test]
+fn an_error_about_a_secret_url_loses_the_url_and_its_parts() {
+    let args = json!({"url": "app://host/login/hunter2-made-up?t=abcd1234", "secret": true});
+    let text = "nothing opens app://host/login/hunter2-made-up?t=abcd1234 (path /hunter2-made-up, t abcd1234)";
+    let masked = mask_secret_url("open_url", &args, text);
+    assert_eq!(masked, "nothing opens app://host/[redacted] (path /[redacted], t [redacted])");
+    let plain = json!({"url": "app://host/login/hunter2-made-up?t=abcd1234"});
+    assert_eq!(mask_secret_url("open_url", &plain, text), text, "not marked");
+    assert_eq!(mask_secret_url("tap", &args, text), text, "no URL parameter");
+    assert_eq!(mask_secret_url("open_url", &json!({"url": "tel:5551234", "secret": true}), "no app for 5551234"), "no app for [redacted]");
+}
+
+#[test]
+fn text_a_prototype_run_types_is_masked_and_its_other_steps_stay() {
+    let args = json!({"steps": [{"tap": "add"}, {"type": {"node": "name", "text": "Jo"}}]});
+    assert_eq!(redact("prototype_run", &args), json!({"steps": [{"tap": "add"}, {"type": {"node": "name", "text": REDACTED}}]}));
 }

@@ -117,7 +117,7 @@ impl Surface {
         match self {
             Self::Tile { component } => require("tile", component, tiles),
             Self::Complication { component, .. } => require("complication", component, complications),
-            Self::WatchFace { .. } => Ok(()),
+            Self::WatchFace { .. } | Self::RemoveTile { .. } | Self::RemoveWatchFace | Self::RemoveComplication { .. } => Ok(()),
         }
     }
 }

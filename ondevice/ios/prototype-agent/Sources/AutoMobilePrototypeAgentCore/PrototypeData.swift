@@ -317,6 +317,8 @@ enum PrototypeDataResolver {
             data: data,
             platform: platform, deferData: pass == .deferDataText, shield: shield
         ) } }
+        // A lazy row's pointers resolve once the row has bound them.
+        if pass == .all { PrototypeMediaItems.resolve(&fields, data: data) }
         let lazy = fields["type"] == .string("list")
         if !lazy, let value = fields["repeat"] { fields["repeat"] = resolveRepeat(
             value, repeats: &repeats, retainSource: PrototypeRepeat.containsFieldSource(root)

@@ -4,8 +4,7 @@
 //!
 //! - **Panes**, in a stable order ([`PaneId::ALL`]): Tools, Logs, Network, Storage, Processes,
 //!   Preferences, Database, Certificates and Memory. Each has an icon and a name, and
-//!   is the same on iOS and Android: a pane whose data a platform can't supply yet still shows,
-//!   with an empty state that says why and links the issue for it ([`empty_state`]).
+//!   is the same on iOS and Android.
 //! - **The tab bar** at the sidebar's top has a tab per pane and an indicator that slides to the
 //!   selected one ([`tab_bar`], [`plan`]). With room, every tab shows its icon and name; narrower,
 //!   only the selected tab keeps its name; narrower still, the tabs that don't fit go into a …
@@ -54,7 +53,7 @@ pub enum PaneId {
     Database,
     /// Trusted CAs and simee's inspection CA.
     Certificates,
-    /// The memory tools (iOS `mem_*`, Android #415).
+    /// The memory tools (`mem_*`).
     Memory,
     /// Each camera's linked source, with previews (#324, [`crate::camera_tool`]).
     Camera,
@@ -76,6 +75,10 @@ pub enum PaneId {
     Health,
     /// Crashes, ANRs and native crashes of the watched devices, grouped (#3495, [`crate::failures_pane`]).
     Failures,
+    /// The app's screen graph and the current screen (#3439, [`crate::nav_pane`]).
+    Navigation,
+    /// The device's accessibility tree: search, properties and Pick (#671, [`crate::a11y_pane`]).
+    Accessibility,
 }
 
 impl PaneId {
@@ -85,7 +88,7 @@ impl PaneId {
     }
 
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 18] = [
+    pub const ALL: [PaneId; 20] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -104,6 +107,8 @@ impl PaneId {
         PaneId::Storyboard,
         PaneId::Health,
         PaneId::Failures,
+        PaneId::Navigation,
+        PaneId::Accessibility,
     ];
 
     /// Its registration in [`PANES`].
@@ -191,7 +196,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 18] = [
+pub static PANES: [Pane; 20] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -266,6 +271,22 @@ pub static PANES: [Pane; 18] = [
     },
     Pane { pane: PaneId::Health, id: "health", name: "Health", icon: &icons::WRENCH, body: crate::health::body, popout: None },
     Pane { pane: PaneId::Failures, id: "failures", name: "Failures", icon: &icons::ALERT, body: crate::failures_pane::body, popout: None },
+    Pane {
+        pane: PaneId::Navigation,
+        id: "navigation",
+        name: "Navigation",
+        icon: &icons::SELECT,
+        body: crate::nav_pane::body,
+        popout: None,
+    },
+    Pane {
+        pane: PaneId::Accessibility,
+        id: "accessibility",
+        name: "Accessibility",
+        icon: &icons::SELECT,
+        body: crate::a11y_pane::body,
+        popout: None,
+    },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -694,6 +715,15 @@ pub fn no_device(pane: PaneId, why: &str, t: Theme) -> El {
         .child(text(why.to_owned()).key("pane-no-device-note").font(type_::BODY).color(t.text_secondary).wrap())
 }
 
+/// [`no_device`], with Restart with simee under it when the stock emulator runs the device.
+pub fn no_device_for(s: &State, pane: PaneId, why: &str, t: Theme) -> El {
+    let base = no_device(pane, why, t);
+    match crate::view::restart_offer(s, t).filter(|_| s.stock_runner().is_some()) {
+        Some(offer) => base.child(offer),
+        None => base,
+    }
+}
+
 /// Why the main window's `pane` has nothing to show, or `None` with a running device on the stage.
 pub(crate) fn why_empty(s: &State, pane: PaneId) -> Option<String> {
     let what = pane.name().to_lowercase();
@@ -701,40 +731,31 @@ pub(crate) fn why_empty(s: &State, pane: PaneId) -> Option<String> {
     match s.selected_info() {
         None => Some(format!("Select a running device to see its {what} here")),
         Some(d) if popped => Some(format!("{} is in its own window, which has a sidebar of its own", d.name)),
+        // The stock emulator's device answers over adb: only what needs simee's own emulator waits.
+        Some(d) if !s.showing_screen() && s.stock_runner().is_some() => needs_simee(pane).then(|| {
+            format!("{} needs simee's own emulator, and {} runs in the stock one. Restart it with simee to use {what}", pane.name(), d.name)
+        }),
+        // Simee's own emulator, or a boot from here, is on its way: its screen isn't up yet.
+        Some(d) if !s.showing_screen() && starting(s, &d.udid) => {
+            Some(format!("Starting {}: its {what} show once its screen is up", d.name))
+        }
         Some(d) if !s.showing_screen() => Some(format!("Boot {} to see its {what} here", d.name)),
         Some(_) => None,
     }
 }
 
-fn android(s: &State) -> bool {
-    s.selected_info().is_some_and(|d| d.platform == Platform::Android)
+/// Whether `udid` is booting from here or runs under simee's own emulator without a screen yet.
+fn starting(s: &State, udid: &str) -> bool {
+    s.jobs.booting(udid) || s.scan.android.as_ref().is_some_and(|d| d.info.udid == udid && d.running.as_ref().is_some_and(|r| r.simee))
 }
 
-/// A pane's empty state for what simee can't supply yet on this platform: what's coming, why,
-/// and the issue for it (`issue`, in the tooltip and on screen).
-pub fn empty_state(pane: PaneId, what: &str, why: &str, issue: u32, t: Theme) -> El {
-    let link = format!("https://github.com/auto-mobile-oss/simee/issues/{issue}");
-    col().key(format!("pane-empty-{}", pane.id())).w_full().gap(8.0).child(header(pane, Vec::new(), t)).child(
-        col()
-            .key("pane-empty")
-            .role("note")
-            .label(format!("{what} {why}"))
-            .help(format!("Tracked in #{issue}: {link}"))
-            .w_full()
-            .padding(10.0)
-            .gap(6.0)
-            .radius(radius::MD)
-            .fill(t.control_off)
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(icon(pane.icon(), 18.0).color(t.text_secondary))
-                    .child(text(what.to_owned()).key("pane-empty-title").font(type_::BODY).color(t.text).wrap().grow(1.0).min_w(0.0)),
-            )
-            .child(text(why.to_owned()).key("pane-empty-why").font(type_::LABEL).color(t.text_secondary).wrap())
-            .child(text(format!("Coming in #{issue}")).key("pane-empty-issue").font(type_::MONO_CAPTION).color(tok::accent(0, true))),
-    )
+/// Whether `pane` reads what only simee's own emulator gives: its frames and virtual camera.
+fn needs_simee(pane: PaneId) -> bool {
+    matches!(pane, PaneId::Camera | PaneId::Performance | PaneId::Storyboard)
+}
+
+fn android(s: &State) -> bool {
+    s.selected_info().is_some_and(|d| d.platform == Platform::Android)
 }
 
 /// The reload and busy mark a pane's header carries.
@@ -845,9 +866,6 @@ fn certificates_body(s: &State, t: Theme) -> El {
 }
 
 fn memory_body(s: &State, t: Theme) -> El {
-    if android(s) {
-        return crate::data::memory_android(t);
-    }
     if let Some(why) = why_empty(s, PaneId::Memory) {
         return no_device(PaneId::Memory, &why, t);
     }
@@ -914,6 +932,12 @@ pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     if pane == PaneId::Failures {
         crate::failures_pane::demo(&mut s.debug.failures);
     }
+    if pane == PaneId::Navigation {
+        crate::nav_pane::demo(&mut s.debug.nav);
+    }
+    if pane == PaneId::Accessibility {
+        crate::a11y_pane::demo(s);
+    }
 }
 
 macro_rules! pane_scenes {
@@ -928,7 +952,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 68] = pane_scenes![
+pub static SCENES: [crate::Scene; 76] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -946,6 +970,8 @@ pub static SCENES: [crate::Scene; 68] = pane_scenes![
     Events "events",
     Storyboard "storyboard",
     Failures "failures",
+    Navigation "navigation",
+    Accessibility "accessibility",
 ];
 
 /// `sidebar-narrow`: the sidebar at its narrowest, its tabs overflowing into the … menu.

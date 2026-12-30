@@ -21,7 +21,7 @@ the alert as the app's own, and the app's delegate is called.
 | Route | What the app sees | Faithful? |
 | --- | --- | --- |
 | `cmd notification post [-t title] <tag> <text>` | Nothing. The notification is posted by `com.android.shell` and shown under the Shell app, not the target app ([`NotificationShellCmd`][notif-shell] posts as the calling package). | No: it tests the system tray, not the app. |
-| FCM through Google's servers | A real message. But it needs Play services on the image, a server key, and the app's registration token, which only the app itself can read. | Not host-side. |
+| FCM through Google's servers | A real message. But it needs Play services on the image, a server key, and the app's registration token, which only the app itself can read. | The real path. Sending isn't host-side, but whether the device can receive is, and `push_readiness` reads it: [push.md](../push.md) says how to test it. |
 | `am broadcast -n <pkg>/<FCM receiver> -a com.google.android.c2dm.intent.RECEIVE --es k v ...` as root | The Firebase SDK's `FirebaseInstanceIdReceiver` gets the same broadcast Play services sends for each message. `FirebaseMessagingService.onMessageReceived` runs with the data. A notification message is shown by the SDK as the app's own while the app is in the background. | Yes. |
 
 The broadcast is the faithful route. Play services delivers every FCM message to an app as the
@@ -93,7 +93,8 @@ differences between the two:
   ([runtime-registered receivers][a14-receivers]), and one registered with
   `RECEIVER_NOT_EXPORTED` doesn't hear it either. In both cases `am` still prints
   `Broadcast completed`, so `notify` succeeds with nothing received: simee can't tell the two
-  apart from the host.
+  apart from the host. A package that isn't installed, and a receiver named by an `intent` that
+  doesn't exist, print the same; those simee looks up first and answers as errors (#5133).
 - The shell user may not send protected system broadcasts (`BOOT_COMPLETED`, battery and so on).
   The activity manager refuses them with a `SecurityException`, and that error is returned.
 
@@ -164,8 +165,10 @@ store.
   That is one app's keys, not a device-wide store. Deleting keystore2's database rows from the
   host, as root, would corrupt the daemon's state. It is not an operation the platform offers.
 - **`cmd keystore`.** There is no such shell command: keystore2 registers none. The only command
-  line client is `keystore_cli_v2` ([search][ks-cli]), on userdebug images, and its `delete-all`
-  deletes the caller's own namespace (the shell's or root's), not every app's.
+  line client is `keystore_cli_v2` ([search][ks-cli]), and its `delete-all`
+  deletes the caller's own namespace (the shell's or root's), not every app's. Run as one app's uid it
+  reads and deletes that app's keys: `keystore` (#2517). It is in `/system/bin` of the emulator's Play
+  images too (API 36 `google_apis_playstore`, read from its `system.img`), not only userdebug ones.
 - **`locksettings clear --old <credential>`.** This removes the screen lock, and it needs the
   current credential. Since Android 14, LockSettingsService then calls keystore2's
   `onUserLskfRemoved`, which deletes the user's auth-bound keys

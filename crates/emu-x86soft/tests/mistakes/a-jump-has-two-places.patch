@@ -1,0 +1,14 @@
+Found by: x86run/run an_address_is_in_the_jump_cache_once
+Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -965,7 +965,7 @@ impl Area {
+     /// can go round for ever with an address too many.
+     fn jump_place(&mut self, table: Option<usize>, view: usize, jumps: usize, va: u64) -> usize {
+         let line = self.jump_line(view, jumps, area::jump_offset(va));
+-        if let Some((_, at)) = line.iter().find(|(tag, _)| *tag == va) {
++        if let Some((_, at)) = line.iter().find(|(tag, _)| *tag == va && false) {
+             return *at;
+         }
+         // Most pages have none there, and another cache line isn't read for them.

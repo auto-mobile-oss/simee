@@ -2,12 +2,22 @@
 //!
 //! `simee-api` is one crate of over a hundred modules, and nearly every one reaches back into the
 //! same few: argument parsing ([`params`]), call progress and cancelation ([`progress`]), the
-//! transport ([`transport`]), the signal shutdown ([`shutdown`]) and the method table's own `call`
-//! and `resolve` ([`Methods`]). They live here so that a cluster of methods can leave `simee-api`
+//! transport ([`transport`]), the signal shutdown ([`shutdown`]), a simulator launchd's inserted
+//! libraries ([`launchd_env`]), child processes with a time limit ([`bounded`]) or in a group of their own
+//! ([`procgroup`]), whether a process exists ([`process`]), files only their owner can read
+//! ([`owner_files`]), where the performance store is ([`perf_store`]), the choice between a method's native
+//! and stock paths ([`backend`]) and the method table's own `call` and `resolve` ([`Methods`]). They live here so that a cluster of methods can leave `simee-api`
 //! without a cycle through the table: it names this crate, and the table implements the seam.
 //! `simee-api` re-exports all of it, so its own paths and its callers' are unchanged.
 
+pub mod backend;
+pub mod bounded;
+pub mod launchd_env;
+pub mod owner_files;
 pub mod params;
+pub mod perf_store;
+pub mod process;
+pub mod procgroup;
 pub mod progress;
 pub mod shutdown;
 pub mod transport;
@@ -24,7 +34,16 @@ pub trait Methods {
 
     /// Resolves the `device` parameter to a platform and an exact id.
     fn resolve(&mut self, params: &Value) -> Result<(Platform, String), String>;
+
+    /// Makes the same table for another thread, for work that goes on without the caller; `None`: this
+    /// one's work stays on its own.
+    fn apart(&mut self) -> Option<Apart> {
+        None
+    }
 }
+
+/// Makes a table on the thread it is called on ([`Methods::apart`]).
+pub type Apart = Box<dyn FnOnce() -> Box<dyn Methods> + Send>;
 
 #[cfg(test)]
 mod tests {

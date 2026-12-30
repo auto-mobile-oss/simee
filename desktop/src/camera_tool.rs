@@ -1220,7 +1220,8 @@ pub fn view<S: Host>(m: &Model, device: &DeviceInfo, dark: bool, t: Theme) -> El
 /// what it needs when no device is running.
 pub fn main_body(s: &State, why_empty: Option<String>, t: Theme) -> El {
     let (Some(d), None) = (s.selected_info(), why_empty.as_ref()) else {
-        return no_device(PaneId::Camera, why_empty.as_deref().unwrap_or("Select a running device to link its cameras here"), t);
+        let why = why_empty.as_deref().unwrap_or("Select a running device to link its cameras here");
+        return crate::sidebar::no_device_for(s, PaneId::Camera, why, t);
     };
     col()
         .key("camera-pane")
