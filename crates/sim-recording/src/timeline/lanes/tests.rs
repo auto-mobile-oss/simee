@@ -370,5 +370,11 @@ fn the_device_lane_has_a_bar_for_each_movement_of_the_hinge_and_a_dot_for_each_o
     let folded_at_once = r#"{"t":0,"angle":180.0,"posture":"open"}
 {"t":1000000,"angle":0.0,"posture":"closed"}"#;
     assert_eq!(states(folded_at_once), [row(1, 1, "hinge 180° → 0°, closed")]);
+    let gap = r#"{"t":0,"angle":0.0,"moving":true}
+{"t":1000000,"angle":40.0,"moving":true}
+{"t":2000000,"unknown":true}
+{"t":5000000,"angle":40.0}
+{"t":6000000,"unknown":true}"#;
+    assert_eq!(states(gap), [row(0, 1, "hinge 0° → 40°"), row(2, 5, "device state unknown"), row(6, 6, "device state unknown")]);
     assert_eq!(states(""), []);
 }

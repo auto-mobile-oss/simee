@@ -366,7 +366,7 @@ impl Data {
 
     /// The device-state track, into the device lane: a bar for each movement of the hinge
     /// (`hinge 0° → 180°, open`) and a dot for each other change. The first row says how the
-    /// device was, which isn't a change.
+    /// device was, which isn't a change. Where it couldn't be read is a bar too.
     pub fn push_device_states(&mut self, states: &DeviceStates) {
         let rows = states.rows();
         // The row the hinge's movement began at.
@@ -395,11 +395,17 @@ impl Data {
                     Screen::Unknown => "screen changed".into(),
                 });
             }
-            // A movement is one bar, made where the hinge rests or the track ends.
-            if is.moving && i + 2 < rows.len() {
+            let last = i + 2 == rows.len();
+            if was.unknown || (is.unknown && last) {
+                let start = if was.unknown { ns(before.t) } else { t };
+                self.device.push(Item { t: start, end: t, tone: Tone::Plain, text: "device state unknown".into() });
+            }
+            // A movement is one bar, made where the hinge rests, isn't read any more or the track ends.
+            if is.moving && !last {
                 began = began.or(Some(now));
                 continue;
             }
+            let (t, is) = if is.unknown { (ns(before.t), was) } else { (t, is) };
             let (from, start) = began.take().map_or((was, t), |b| (&b.state, ns(b.t)));
             let posture = is.posture.filter(|_| from.posture.is_some() && from.posture != is.posture).map(Posture::label);
             let text = match (from.angle, is.angle, posture) {

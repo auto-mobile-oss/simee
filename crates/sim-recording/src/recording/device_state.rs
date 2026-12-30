@@ -8,7 +8,8 @@
 //! Each [`Row`] is the full [`State`], so one row answers "how was it at `t`". A field the device
 //! doesn't say is absent, never guessed. Rows are written on a change only. While the hinge moves
 //! (`moving: true`) there are at most ten a second for the angle alone, and [`DeviceStates::at`]
-//! draws the angle between two of them as a straight line; at rest it is held.
+//! draws the angle between two of them as a straight line; at rest it is held. Where the device
+//! couldn't be read there is a row with nothing but `unknown: true`, in force until the next one.
 //!
 //! - [`Coalescer`] makes the rows from a source's readings: late ones put in order, repeats left out.
 //! - [`DeviceStates`] is a track read back. Its [`DeviceStates::parse`] needs no file.
@@ -122,6 +123,9 @@ pub struct State {
     /// The device's own name for its posture (`partiallyOpen+toOpen`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// The device couldn't be read from here to the next row: nothing else is set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
 }
 
 impl State {
@@ -145,6 +149,11 @@ impl Line for Row {
     }
 }
 
+/// `angle` to a tenth of a degree. Adding 0 makes a negative zero a plain one.
+fn tenth(angle: f64) -> f64 {
+    (angle * 10.0).round() / 10.0 + 0.0
+}
+
 /// Makes a track's rows from a source's readings.
 ///
 /// Readings wait [`SETTLE_NS`] and come out in time order. A repeat makes no row, and one whose
@@ -160,27 +169,43 @@ pub struct Coalescer {
     skipped: Option<Row>,
     /// When the next row for the angle alone is due.
     due: i64,
-    late: u64,
+    /// The times of the readings that came too late.
+    late: Vec<i64>,
+    /// The hinge's least and greatest angle, where the device states them.
+    range: Option<(f64, f64)>,
 }
 
 impl Coalescer {
     /// The device was in `state` at `t` on the recording clock. The last reading from before the
     /// recording began (a negative `t`) is the state at 0.
     pub fn push(&mut self, t: i64, mut state: State) {
-        // Adding 0 makes a negative zero a plain one.
-        state.angle = state.angle.filter(|a| a.is_finite()).map(|a| (a * 10.0).round() / 10.0 + 0.0);
-        self.waiting.push((t, Some(state)));
+        let (min, max) = self.range.unwrap_or((0.0, 360.0));
+        state.angle = state.angle.filter(|a| a.is_finite()).map(|a| tenth(a.clamp(min, max)));
+        self.waiting.push((t, (!state.unknown).then_some(state)));
     }
 
-    /// Nothing is known from `t` until the next reading (the source died). A moving hinge is held
-    /// at its last angle: no line is drawn across the gap.
+    /// The device states its hinge goes from `min` to `max` degrees: later angles are kept within
+    /// them (without this, within 0 to 360). A range that isn't one is ignored.
+    pub fn set_range(&mut self, min: f64, max: f64) {
+        if min.is_finite() && max.is_finite() && min <= max {
+            self.range = Some((min, max));
+        }
+    }
+
+    /// Nothing is known from `t` until the next reading (the source died): always a row, so a
+    /// reader doesn't take the last state for the one there.
     pub fn gap(&mut self, t: i64) {
         self.waiting.push((t, None));
     }
 
-    /// Readings left out because they came more than [`SETTLE_NS`] late.
-    pub fn late(&self) -> u64 {
-        self.late
+    /// How many readings of `from..=until` were left out because they came more than [`SETTLE_NS`] late.
+    pub fn late(&self, from: i64, until: i64) -> usize {
+        self.late.iter().filter(|t| (from..=until).contains(*t)).count()
+    }
+
+    /// Forgets the late readings from before `t`, which no recording asks for any more.
+    pub fn forget_late(&mut self, t: i64) {
+        self.late.retain(|l| *l >= t);
     }
 
     /// The rows settled by `now`.
@@ -188,10 +213,12 @@ impl Coalescer {
         self.until(now.saturating_sub(SETTLE_NS))
     }
 
-    /// The rows left when the recording ends, its last reading always among them.
-    pub fn finish(&mut self) -> Vec<Row> {
-        let mut out = self.until(i64::MAX);
+    /// The rows left when the recording ends at `end`, its last reading always among them. Readings
+    /// from after it are dropped.
+    pub fn finish(&mut self, end: i64) -> Vec<Row> {
+        let mut out = self.until(end);
         self.write_last(&mut out);
+        self.waiting.clear();
         out
     }
 
@@ -203,41 +230,45 @@ impl Coalescer {
         let mut out = Vec::new();
         for (i, (t, state)) in ready.iter().enumerate() {
             if self.reached.is_some_and(|r| *t < r) {
-                self.late += 1;
+                self.late.push(*t);
                 continue;
             }
             self.reached = Some(*t);
-            match state {
-                // Of several from before the start, the last is the state there.
-                Some(_) if *t <= 0 && matches!(ready.get(i + 1), Some((..=0, Some(_)))) => {}
-                Some(state) => self.reading(Row { t: (*t).max(0), state: state.clone() }, &mut out),
-                None => {
-                    self.write_last(&mut out);
-                    if let Some(mut held) = self.written.clone().filter(|w| w.state.moving) {
-                        held.state.moving = false;
-                        self.write(held, &mut out);
-                    }
-                }
+            // Of several from before the start, the last is the state there.
+            if *t <= 0 && matches!(ready.get(i + 1), Some((..=0, _))) {
+                continue;
             }
+            if state.is_none() {
+                self.write_last(&mut out);
+            }
+            let state = state.clone().unwrap_or(State { unknown: true, ..State::default() });
+            self.reading(Row { t: (*t).max(0), state }, &mut out);
+        }
+        // The next reading is after `until`, so a skipped one that far back stands alone.
+        let written = self.written.as_ref();
+        if let Some(alone) =
+            self.skipped.take_if(|s| until.saturating_sub(s.t) >= ANGLE_EVERY_NS && written.is_some_and(|w| w.state != s.state))
+        {
+            self.write_paced(alone, &mut out);
         }
         out
     }
 
     fn reading(&mut self, row: Row, out: &mut Vec<Row>) {
+        // The line to this reading starts at the skipped one before it where a stall ended, or where
+        // that isn't right behind it (a source that says only changes).
+        if let Some(before) = self.skipped.take_if(|s| s.state != row.state)
+            && let Some(last) = self.written.as_ref().filter(|w| w.state.moving)
+            && (self.is_due(before.t) || (before.state != last.state && row.t.saturating_sub(before.t) >= ANGLE_EVERY_NS))
+        {
+            self.write_paced(before, out);
+        }
         let Some(last) = &self.written else { return self.write(row, out) };
         if row.state == last.state {
             self.skipped = Some(row);
             return;
         }
         let angle_only = last.state.moving && row.state.same_but_angle(&last.state);
-        // The hinge stalled and goes on: the line to the next angle starts where the stall ended.
-        if let Some(stalled) = self.skipped.take()
-            && last.state.moving
-            && stalled.state == last.state
-            && self.is_due(stalled.t)
-        {
-            self.write_paced(stalled, out);
-        }
         match angle_only {
             true if self.is_due(row.t) => self.write_paced(row, out),
             true => self.skipped = Some(row),
@@ -306,7 +337,7 @@ impl DeviceStates {
 
     /// The device at `t`: the last row at or before it, with the angle on the line to the next row
     /// while the hinge moves. Before the first row it is the first one, whose `t` then is later than
-    /// the one asked for. `None` with no rows.
+    /// the one asked for. A row that is `unknown` says since when. `None` with no rows.
     pub fn at(&self, t: i64) -> Option<Row> {
         let next = self.rows.partition_point(|r| r.t <= t);
         let mut row = self.rows.get(next.saturating_sub(1))?.clone();
@@ -324,7 +355,11 @@ impl DeviceStates {
 
     /// The rows of `from..=until` on a clock that starts at `from`, the first of them the state there.
     pub fn cut(&self, from: i64, until: i64) -> Vec<Row> {
-        let mut out: Vec<Row> = self.at(from).filter(|r| r.t <= from).map(|r| Row { t: 0, ..r }).into_iter().collect();
+        let mut out: Vec<Row> = self.at(from).filter(|r| r.t <= from).into_iter().collect();
+        for first in &mut out {
+            first.t = 0;
+            first.state.angle = first.state.angle.map(tenth);
+        }
         let after = self.rows.iter().filter(|r| r.t > from && r.t <= until);
         out.extend(after.map(|r| Row { t: r.t.saturating_sub(from), state: r.state.clone() }));
         out

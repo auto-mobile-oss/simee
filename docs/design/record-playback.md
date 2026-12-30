@@ -184,8 +184,9 @@ recordings/<device>/<id>/
     lit screen, so it is only closed or open. A field the device doesn't say is absent.
   - A row is written on a change, and at most ten a second when only the angle changes. A row with
     `moving` holds until the hinge rests: a reader draws the angle to the next row as a straight line.
-    A reading is not claimed for the times between. Where the source died, a row without `moving`
-    ends the line, and `gap:device_state` is a warning.
+    A reading is not claimed for the times between.
+  - A row of `{"t":…,"unknown":true}` says the device couldn't be read from there to the next row.
+    The recording then warns `gap:device_state`.
   - The first row may come a moment after `t` 0. A ring's save starts with the state in force.
 - **Seek index** (`*.idx`): fixed 16-byte little-endian entries `(t_ns: i64, byte_offset: u64)`,
   appended every 256 lines or 1 s of recording time, whichever comes first. A reader binary-searches

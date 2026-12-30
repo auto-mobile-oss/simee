@@ -10,6 +10,7 @@
 //! second are [`Coalescer`]'s.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use sim_core::platform::Platform;
@@ -19,6 +20,7 @@ use sim_recording::recording::track::{DiskSink, TrackSink, append_row};
 use sim_recording::recording::{DeviceStateTrack, RecordingStore};
 
 use super::Recorders;
+use super::logs::STOP_WAIT;
 use crate::stream::Target;
 
 /// A running reader of a device's state.
@@ -26,7 +28,8 @@ pub struct Source {
     /// What the angle is read from, or the rest without a hinge: the manifest's
     /// `tracks.device_state.source` (`console`, `pose_log`, `lit`).
     pub name: String,
-    /// Ends the reader and waits for its thread, within about a second.
+    /// Ends the reader and waits for its thread. A recording waits a second for it at most, then goes on
+    /// without it, with a warning.
     pub stop: Box<dyn FnOnce() + Send>,
 }
 
@@ -57,7 +60,6 @@ pub struct Readings {
 #[derive(Default)]
 struct Staged {
     rows: Coalescer,
-    gap: bool,
     /// The recording has ended: what comes now isn't its.
     closed: bool,
 }
@@ -89,21 +91,60 @@ impl Readings {
         let mut staged = lock(&self.staged);
         if !staged.closed {
             staged.rows.gap(self.t(mono_ns));
-            staged.gap = true;
         }
     }
 
-    fn close(&self) -> Vec<Row> {
-        let mut staged = lock(&self.staged);
-        staged.closed = true;
-        staged.rows.finish()
+    /// The device states that its hinge goes from `min` to `max` degrees: angles pushed later are kept
+    /// within them. A source that doesn't say it gets 0 to 360.
+    pub fn hinge_range(&self, min: f64, max: f64) {
+        lock(&self.staged).rows.set_range(min, max);
     }
 
-    fn warnings(&self) -> Vec<String> {
-        let staged = lock(&self.staged);
-        let late = staged.rows.late();
-        let gap = staged.gap.then(|| gap_warning("device_state"));
+    /// The rows left of a recording that ended at `end` on its clock.
+    fn close(&self, end: i64) -> Vec<Row> {
+        let mut staged = lock(&self.staged);
+        staged.closed = true;
+        staged.rows.finish(end)
+    }
+
+    /// What to warn of a recording of `from..=until`, `gap` when its rows have one.
+    fn warnings(&self, gap: bool, from: i64, until: i64) -> Vec<String> {
+        let late = lock(&self.staged).rows.late(from, until);
+        let gap = gap.then(|| gap_warning("device_state"));
         gap.into_iter().chain((late > 0).then(|| format!("late:device_state ({late} readings left out)"))).collect()
+    }
+}
+
+/// What ends a source; dropping it does. It is the platform's code, so it runs on a thread of its
+/// own: one that hangs or panics doesn't take the recording with it.
+#[derive(Default)]
+pub(super) struct Stop(Option<Box<dyn FnOnce() + Send>>);
+
+impl Stop {
+    /// Ends the source, waiting [`STOP_WAIT`] at most; what to warn of. Not under a lock.
+    pub fn run(&mut self) -> Option<String> {
+        let stop = self.0.take()?;
+        let (done, ended) = sync_channel(1);
+        let thread = std::thread::Builder::new().name("simee-record-state-stop".into()).spawn(move || {
+            stop();
+            let _ = done.send(());
+        });
+        if let Err(e) = thread {
+            return Some(format!("error: device state: stopping its reader: {e}"));
+        }
+        match ended.recv_timeout(STOP_WAIT) {
+            Ok(()) => None,
+            Err(RecvTimeoutError::Timeout) => {
+                Some(format!("error: device state: its reader didn't stop within {} ms", STOP_WAIT.as_millis()))
+            }
+            Err(RecvTimeoutError::Disconnected) => Some("error: device state: its reader failed as it stopped".into()),
+        }
+    }
+}
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = self.run();
     }
 }
 
@@ -111,31 +152,19 @@ impl Readings {
 struct Tap {
     readings: Readings,
     name: String,
-    stop: Option<Box<dyn FnOnce() + Send>>,
+    stop: Stop,
 }
 
 impl Tap {
     fn start(sources: &Sources, target: &Target, origin_mono_ns: u64) -> Result<Option<Tap>, String> {
         let readings = Readings::new(origin_mono_ns);
         let source = sources(target, readings.clone())?;
-        Ok(source.map(|s| Tap { readings, name: s.name, stop: Some(s.stop) }))
+        Ok(source.map(|s| Tap { readings, name: s.name, stop: Stop(Some(s.stop)) }))
     }
 
     /// The rows settled by `now_ns` on the recording clock.
     fn settled(&self, now_ns: i64) -> Vec<Row> {
         lock(&self.readings.staged).rows.settled(now_ns)
-    }
-
-    fn stop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            stop();
-        }
-    }
-}
-
-impl Drop for Tap {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -148,6 +177,8 @@ pub(super) struct Track {
     id: String,
     sink: Option<DiskSink>,
     error: Option<String>,
+    /// A row says the device couldn't be read.
+    gap: bool,
 }
 
 impl Track {
@@ -155,6 +186,7 @@ impl Track {
         if rows.is_empty() || self.error.is_some() {
             return;
         }
+        self.gap |= rows.iter().any(|r| r.state.unknown);
         if self.sink.is_none() {
             match DiskSink::open(&self.dir.join(FILE)) {
                 Ok(sink) => self.sink = Some(sink),
@@ -180,16 +212,18 @@ impl Track {
         }
     }
 
-    /// Ends the source and the file: the manifest's entry (none without a row), and what to warn of.
-    pub fn finish(mut self) -> (Option<DeviceStateTrack>, Vec<String>) {
-        self.tap.stop();
-        let rows = self.tap.readings.close();
+    /// Ends the source, and the file of a take that ended at `end_ns` on its clock: the manifest's
+    /// entry (none without a row), and what to warn of.
+    pub fn finish(mut self, end_ns: i64) -> (Option<DeviceStateTrack>, Vec<String>) {
+        let stopped = self.tap.stop.run();
+        let rows = self.tap.readings.close(end_ns);
         self.write(&rows);
         if let Some(sink) = self.sink.as_mut() {
             sink.flush();
             self.error = self.error.take().or_else(|| sink.error().map(|e| e.to_string()));
         }
-        let mut warnings = self.tap.readings.warnings();
+        let mut warnings = self.tap.readings.warnings(self.gap, 0, end_ns);
+        warnings.extend(stopped);
         warnings.extend(self.error.take().map(|e| format!("error: {FILE}: {e}")));
         (self.sink.as_ref().map(|s| self.entry(s.lines())), warnings)
     }
@@ -224,19 +258,26 @@ impl RingStates {
         let from = now_ns.saturating_sub(window_ns);
         let before = self.rows.partition_point(|r| r.t <= from);
         self.rows.drain(..before.saturating_sub(1));
+        lock(&self.tap.readings.staged).rows.forget_late(from);
     }
 
-    /// The ring's worker ended: ends the source. A save still has what it read.
-    pub fn end(&mut self) {
-        self.tap.stop();
-        self.rows.extend(self.tap.readings.close());
+    /// What ends the source, for the caller to run once it has let go of the lock these are under.
+    pub fn take_stop(&mut self) -> Stop {
+        std::mem::take(&mut self.tap.stop)
+    }
+
+    /// The ring ended at `end_ns` on its clock. A save still has what was read.
+    pub fn close(&mut self, end_ns: i64) {
+        self.rows.extend(self.tap.readings.close(end_ns));
     }
 
     /// What a save of `from..=until` on the ring's clock writes, those read this moment included.
     pub fn saved(&self, from: i64, until: i64) -> Saved {
         let mut rows = self.rows.clone();
-        rows.extend(lock(&self.tap.readings.staged).rows.clone().finish());
-        Saved { rows: DeviceStates::new(rows).cut(from, until), source: self.tap.name.clone(), warnings: self.tap.readings.warnings() }
+        rows.extend(lock(&self.tap.readings.staged).rows.clone().finish(until));
+        let rows = DeviceStates::new(rows).cut(from, until);
+        let gap = rows.iter().any(|r| r.state.unknown);
+        Saved { rows, source: self.tap.name.clone(), warnings: self.tap.readings.warnings(gap, from, until) }
     }
 }
 
@@ -272,7 +313,7 @@ impl Recorders {
     pub(super) fn device_state_track(&self, target: &Target, id: &str, dir: &Path, origin_mono_ns: u64) -> Result<Option<Track>, String> {
         let tap = self.device_state_tap(target, origin_mono_ns)?;
         let (store, device) = (self.store.clone(), target.udid.clone());
-        Ok(tap.map(|tap| Track { tap, dir: dir.to_owned(), store, device, id: id.to_owned(), sink: None, error: None }))
+        Ok(tap.map(|tap| Track { tap, dir: dir.to_owned(), store, device, id: id.to_owned(), sink: None, error: None, gap: false }))
     }
 
     /// Starts reading `target`'s state for a ring whose clock began at `origin_mono_ns`.

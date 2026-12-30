@@ -49,7 +49,7 @@ fn made(readings: &[(i64, f64, bool)]) -> Vec<(i64, f64, bool)> {
     for (ms, angle, moving) in readings {
         c.push(ms * MS, state(*angle, *moving));
     }
-    short(&c.finish())
+    short(&c.finish(i64::MAX))
 }
 
 fn short(rows: &[Row]) -> Vec<(i64, f64, bool)> {
@@ -72,7 +72,7 @@ fn a_fixtures_rows_go_through_the_reader_and_the_writer_unchanged() {
             // The same reading again says nothing new.
             c.push(r.t + 1, r.state.clone());
         }
-        assert_eq!(text(&c.finish()), fixture);
+        assert_eq!(text(&c.finish(i64::MAX)), fixture);
     }
 }
 
@@ -138,7 +138,7 @@ fn a_fast_source_makes_ten_rows_a_second_and_the_drawn_angle_stays_on_its_ramp()
             rows.extend(c.settled(t));
         }
     }
-    rows.extend(c.finish());
+    rows.extend(c.finish(i64::MAX));
     assert!((17_000..=18_001).contains(&rows.len()), "{}", rows.len());
     let states = DeviceStates::new(rows);
     for i in 0..5000 {
@@ -163,7 +163,7 @@ fn a_change_of_anything_but_the_angle_makes_a_row_at_once() {
     c.push(MS, on(Display::Inner, true));
     c.push(2 * MS, on(Display::Inner, false));
     c.push(3 * MS, on(Display::Inner, false));
-    assert_eq!(c.finish().iter().map(|r| r.t / MS).collect::<Vec<_>>(), [0, 1, 2]);
+    assert_eq!(c.finish(i64::MAX).iter().map(|r| r.t / MS).collect::<Vec<_>>(), [0, 1, 2]);
 }
 
 #[test]
@@ -181,28 +181,90 @@ fn late_readings_are_put_in_order_and_those_too_late_are_counted() {
     assert_eq!(short(&c.settled(1700 * MS)), [(0, 0.0, false), (1100, 10.0, true)], "1300 ms isn't settled yet");
     c.push(1200 * MS, state(20.0, true));
     c.push(1000 * MS, state(5.0, true));
-    assert_eq!(short(&c.finish()), [(1200, 20.0, true), (1300, 30.0, true)]);
-    assert_eq!(c.late(), 1);
+    assert_eq!(short(&c.finish(i64::MAX)), [(1200, 20.0, true), (1300, 30.0, true)]);
+    assert_eq!((c.late(0, 5000 * MS), c.late(1001 * MS, 5000 * MS)), (1, 0));
+    c.forget_late(1001 * MS);
+    assert_eq!(c.late(0, 5000 * MS), 0);
 }
 
 #[test]
-fn a_gap_holds_the_hinge_where_it_was_last_read() {
+fn a_gap_is_unknown_until_the_next_reading() {
     let mut c = Coalescer::default();
     c.push(0, state(0.0, true));
     c.push(100 * MS, state(40.0, true));
     c.push(150 * MS, state(45.0, true));
     c.gap(200 * MS);
+    c.gap(300 * MS);
     c.push(2000 * MS, state(170.0, true));
     c.push(2100 * MS, state(180.0, false));
-    let rows = c.finish();
-    assert_eq!(short(&rows)[2..], [(150, 45.0, true), (150, 45.0, false), (2000, 170.0, true), (2100, 180.0, false)]);
-    let states = DeviceStates::new(rows);
-    assert_eq!(states.at(1000 * MS).unwrap().state.angle, Some(45.0), "no line across the gap");
-    // A hinge at rest needs no row for it.
+    let rows = c.finish(i64::MAX);
+    assert_eq!(rows.iter().map(|r| r.t / MS).collect::<Vec<_>>(), [0, 100, 150, 200, 2000, 2100]);
+    let states = DeviceStates::parse(text(&rows).as_bytes());
+    assert_eq!(states.at(180 * MS).unwrap().state, state(45.0, true), "the hinge is held up to it");
+    let gone = Row { t: 200 * MS, state: State { unknown: true, ..State::default() } };
+    assert_eq!(states.at(1000 * MS), Some(gone.clone()));
+    assert_eq!(text(&[gone]), "{\"t\":200000000,\"unknown\":true}\n");
+    // At rest too.
+    let mut c = Coalescer::default();
+    c.push(0, state(10.0, false));
+    c.gap(100 * MS);
+    c.push(900 * MS, state(10.0, false));
+    let states = DeviceStates::new(c.finish(i64::MAX));
+    let unknown: Vec<_> = [50, 100, 899, 900].iter().map(|t| states.at(t * MS).unwrap().state.unknown).collect();
+    assert_eq!(unknown, [false, true, true, false]);
+}
+
+#[test]
+fn a_source_that_says_only_changes_loses_none_before_a_pause() {
+    let rows = made(&[(0, 10.0, true), (50, 60.0, true), (2000, 70.0, true)]);
+    assert_eq!(rows, [(0, 10.0, true), (50, 60.0, true), (2000, 70.0, true)]);
+    // Back to the angle written last.
+    let rows = made(&[(0, 10.0, true), (50, 60.0, true), (2000, 10.0, true)]);
+    assert_eq!(rows, [(0, 10.0, true), (50, 60.0, true), (2000, 10.0, true)]);
+    // And to one at rest.
+    let rows = made(&[(0, 10.0, true), (50, 60.0, true), (2000, 70.0, false)]);
+    assert_eq!(rows, [(0, 10.0, true), (50, 60.0, true), (2000, 70.0, false)]);
+    // It doesn't wait for the next reading either.
+    let mut c = Coalescer::default();
+    c.push(0, state(10.0, true));
+    c.push(50 * MS, state(60.0, true));
+    assert_eq!(short(&c.settled(2000 * MS)), [(0, 10.0, true), (50, 60.0, true)]);
+    // A stall's end is kept too, however often the rows are asked for.
+    let mut c = Coalescer::default();
+    c.push(0, state(10.0, true));
+    c.push(1000 * MS, state(10.0, true));
+    assert_eq!(short(&c.settled(2000 * MS)), [(0, 10.0, true)]);
+    c.push(2000 * MS, state(70.0, false));
+    assert_eq!(short(&c.finish(i64::MAX)), [(1000, 10.0, true), (2000, 70.0, false)]);
+    // Still ten a second, whatever the pauses.
+    let mut readings = Vec::new();
+    for i in 0..400 {
+        readings.push((i * 150, (i % 300) as f64, true));
+        readings.push((i * 150 + 40, (i % 300) as f64 + 0.5, true));
+    }
+    let n = made(&readings).len();
+    assert!(n <= 602, "{n} in a minute");
+}
+
+#[test]
+fn an_angle_stays_in_the_hinges_range() {
+    assert_eq!(made(&[(0, -3.0, false), (100, 1000.0, false)]), [(0, 0.0, false), (100, 360.0, false)]);
+    let mut c = Coalescer::default();
+    c.set_range(0.0, 180.0);
+    c.set_range(200.0, f64::NAN);
+    c.set_range(200.0, 100.0);
+    c.push(0, state(181.5, false));
+    assert_eq!(short(&c.finish(i64::MAX)), [(0, 180.0, false)]);
+}
+
+#[test]
+fn readings_from_after_the_end_are_dropped() {
     let mut c = Coalescer::default();
     c.push(0, state(0.0, false));
-    c.gap(100 * MS);
-    assert_eq!(c.finish().len(), 1);
+    c.push(100 * MS, state(10.0, false));
+    c.push(101 * MS, state(20.0, false));
+    assert_eq!(short(&c.finish(100 * MS)), [(0, 0.0, false), (100, 10.0, false)]);
+    assert!(c.finish(i64::MAX).is_empty());
 }
 
 #[test]
@@ -221,16 +283,17 @@ fn angles_are_written_to_a_tenth_of_a_degree() {
     assert_eq!(made(&[(0, f64::from(5.7f32), false)]), [(0, 5.7, false)]);
     let mut c = Coalescer::default();
     c.push(0, state(-0.01, false));
-    assert_eq!(text(&c.finish()), "{\"t\":0,\"angle\":0.0}\n");
+    assert_eq!(text(&c.finish(i64::MAX)), "{\"t\":0,\"angle\":0.0}\n");
     c = Coalescer::default();
     c.push(0, state(f64::NAN, false));
-    assert_eq!(text(&c.finish()), "{\"t\":0}\n");
+    assert_eq!(text(&c.finish(i64::MAX)), "{\"t\":0}\n");
 }
 
 #[test]
 fn a_cut_starts_with_the_state_in_force() {
     let states = DeviceStates::new(vec![row(0, 0.0, false), row(1000, 0.0, true), row(2000, 100.0, false), row(5000, 0.0, false)]);
     assert_eq!(states.cut(1500 * MS, 4000 * MS), [row(0, 50.0, true), row(500, 100.0, false)]);
+    assert_eq!(states.cut(1333 * MS, 1400 * MS), [row(0, 33.3, true)], "written to a tenth, as every row");
     assert_eq!(states.cut(9000 * MS, 9500 * MS), [row(0, 0.0, false)], "a quiet device still says how it is");
     let late = DeviceStates::new(vec![row(700, 5.0, false)]);
     assert_eq!(late.cut(100 * MS, 900 * MS), [row(600, 5.0, false)]);

@@ -113,7 +113,7 @@ pub(super) struct DeviceRing {
     /// after that (an arm or resize racing the worker's end) is stopped at once, never kept.
     logs_closed: AtomicBool,
     /// How the device is held (#6295), while the ring's worker runs.
-    device_state: Mutex<Option<RingStates>>,
+    pub(super) device_state: Mutex<Option<RingStates>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -185,11 +185,13 @@ impl DeviceRing {
     }
 
     fn start_device_state(&self, states: Option<RingStates>) {
-        let mut slot = lock(&self.device_state);
-        // The worker sets this before it looks here: a reader that came after its end isn't kept.
-        if !self.logs_closed.load(Ordering::SeqCst) {
-            *slot = states;
-        }
+        let refused = {
+            let mut slot = lock(&self.device_state);
+            // The worker sets this before it looks here: a reader that came after its end isn't kept.
+            if self.logs_closed.load(Ordering::SeqCst) { states } else { std::mem::replace(&mut *slot, states) }
+        };
+        // Ends its source, so not under the lock.
+        drop(refused);
     }
 
     fn log_note(&self, note: String) {
@@ -351,9 +353,14 @@ impl DeviceRing {
         let mut ready = Some(ready);
         let outcome = self.pump(&sub, &mut ready);
         self.close_logs();
-        // The source ends here; what it read goes with the ring's worker.
+        // Stopped without the lock: a save meanwhile doesn't wait for the source.
+        let end = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
+        let stop = lock(&self.device_state).as_mut().map(RingStates::take_stop);
+        if let Some(note) = stop.and_then(|mut stop| stop.run()) {
+            self.log_note(note);
+        }
         if let Some(states) = lock(&self.device_state).as_mut() {
-            states.end();
+            states.close(end);
         }
         if let Err(e) = &outcome {
             lock(&self.progress).error = Some(e.clone());

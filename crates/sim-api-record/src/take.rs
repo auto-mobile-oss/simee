@@ -545,11 +545,13 @@ impl Take {
             self.warn(e);
             None
         });
-        let mut slot = self.device_state.lock().unwrap_or_else(|p| p.into_inner());
-        // Under the lock `finish` takes it by: a take that ended already gets no reader.
-        if !self.finished.load(Ordering::SeqCst) {
-            *slot = track;
-        }
+        let refused = {
+            let mut slot = self.device_state.lock().unwrap_or_else(|p| p.into_inner());
+            // Under the lock `finish` takes it by: a take that ended already gets no reader.
+            if self.finished.load(Ordering::SeqCst) { track } else { std::mem::replace(&mut *slot, track) }
+        };
+        // Ends its source, so not under the lock.
+        drop(refused);
     }
 
     /// Writes the log lines staged since the last drain, and the warnings they raised.
@@ -772,6 +774,7 @@ impl Take {
 
     /// Seals the open segment, closes the events and completes the manifest.
     fn finish(&self, segmenter: Option<Segmenter>) -> Result<(), String> {
+        let ended = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
         let _ = self.update(|m| m.state = State::Finalizing);
         let mut result = Ok(());
         let mut tail = None;
@@ -826,7 +829,7 @@ impl Take {
                 .collect()
         };
         let device_state = self.device_state.lock().unwrap_or_else(|p| p.into_inner()).take();
-        let (device_state, state_warnings) = device_state.map(|track| track.finish()).unwrap_or_default();
+        let (device_state, state_warnings) = device_state.map(|track| track.finish(ended)).unwrap_or_default();
         for w in state_warnings {
             self.warn(w);
         }

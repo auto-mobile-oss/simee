@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -159,25 +159,113 @@ fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
 }
 
 #[test]
-fn a_take_writes_what_its_source_reads_as_the_fixtures_have_it_and_leaves_no_thread() {
+fn a_track_is_written_as_the_fixtures_have_it() {
+    let rig = Rig::new();
+    let id = rig.start();
+    rig.stop(&id);
+    let script = rig.script();
+    let mut track = rig.rec.device_state_track(&pixel(&Value::Null, false).unwrap(), &id, &rig.dir(&id), 0).unwrap().unwrap();
+    let readings = lock(&script).as_ref().unwrap().readings.clone();
+    for row in DeviceStates::parse(DUO.as_bytes()).rows() {
+        track.tick(row.t);
+        readings.push(row.t as u64, row.state.clone());
+    }
+    // As the take ends the source goes on for a moment.
+    readings.push(6501 * MS, hinge(90.0, false));
+    let (entry, warnings) = track.finish(6500 * MS as i64);
+    assert_eq!(std::fs::read_to_string(rig.dir(&id).join(FILE)).unwrap(), DUO);
+    let entry = entry.unwrap();
+    assert_eq!((entry.file.as_str(), entry.count, entry.source.as_str()), ("device_state.jsonl", 10, "pose_log"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn a_takes_track_is_in_its_manifest_and_it_leaves_no_thread() {
     let rig = Rig::new();
     let script = rig.script();
     let id = rig.start();
     let script = lock(&script).take().unwrap();
-    for row in DeviceStates::parse(DUO.as_bytes()).rows() {
-        script.at(row.t, row.state.clone());
-    }
+    script.at(0, hinge(0.0, false));
+    script.at(1, hinge(90.0, false));
+    // An hour ahead: after the take's end.
+    script.at(3_600_000 * MS as i64, hinge(180.0, false));
     let m = rig.stop(&id);
     assert!(script.ended.load(Ordering::SeqCst), "the stop waited for the source's thread");
-    assert_eq!(std::fs::read_to_string(rig.dir(&id).join(FILE)).unwrap(), DUO);
-    let track = m.tracks.device_state.clone().unwrap();
-    assert_eq!((track.file.as_str(), track.count, track.source.as_str()), ("device_state.jsonl", 10, "pose_log"));
+    assert_eq!(m.tracks.device_state.clone().unwrap().count, 2);
     assert!(m.warnings.is_empty(), "{:?}", m.warnings);
-    let states = read_device_states(&rig.dir(&id), &m.tracks).unwrap().unwrap();
-    assert!((states.at(1_500_000_000).unwrap().state.angle.unwrap() - 45.0).abs() < 0.1);
-    // A reading after the end isn't the recording's.
-    script.readings.push(u64::MAX, hinge(1.0, false));
-    assert_eq!(rig.manifest(&id).tracks.device_state.unwrap().count, 10);
+    assert_eq!(read_device_states(&rig.dir(&id), &m.tracks).unwrap().unwrap().rows().len(), 2);
+    // A source that goes on after the end fills no memory.
+    script.readings.push(script.readings.origin_mono_ns + 3_600_000 * MS, hinge(1.0, false));
+    assert_eq!(lock(&script.readings.staged).rows.finish(i64::MAX), []);
+}
+
+#[test]
+fn a_source_that_hangs_or_panics_as_it_stops_is_a_warning_and_the_take_completes() {
+    let rig = Rig::new();
+    let (hold, holding) = channel::<()>();
+    let held = Arc::new(Mutex::new(None::<Receiver<()>>));
+    let slot = held.clone();
+    rig.sources(move |_, into| {
+        into.push(0, hinge(5.0, false));
+        let held = lock(&slot).take();
+        let stop = Box::new(move || match held {
+            // Until the test ends.
+            Some(held) => drop(held.recv()),
+            None => panic!("the scripted source fails"),
+        });
+        Ok(Some(Source { name: "console".into(), stop }))
+    });
+    let mut holding = Some(holding);
+    for why in ["failed as it stopped", "didn't stop within 1000 ms"] {
+        let id = rig.start();
+        let began = Instant::now();
+        let m = rig.stop(&id);
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+        assert_eq!((m.state, m.tracks.device_state.unwrap().count), (RecordingState::Complete, 1));
+        assert!(m.warnings.len() == 1 && m.warnings[0].contains(why), "{:?}", m.warnings);
+        *lock(&held) = holding.take();
+    }
+    drop(hold);
+}
+
+#[test]
+fn a_rings_states_are_free_while_its_source_stops() {
+    let rig = Rig::new();
+    let ring = Arc::new(Mutex::new(None::<Arc<super::super::ring::DeviceRing>>));
+    let free = Arc::new(AtomicBool::new(false));
+    let (slot, saw) = (ring.clone(), free.clone());
+    rig.sources(move |_, _| {
+        let (slot, saw) = (slot.clone(), saw.clone());
+        let stop = Box::new(move || {
+            let ring = lock(&slot).take().unwrap();
+            saw.store(ring.device_state.try_lock().is_ok(), Ordering::SeqCst);
+        });
+        Ok(Some(Source { name: "console".into(), stop }))
+    });
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 5}));
+    *lock(&ring) = rig.rec.ring_of("pixel");
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 0}));
+    assert!(free.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_rings_save_warns_only_of_its_own_clip() {
+    let rig = Rig::new();
+    let script = rig.script();
+    let mut ring = rig.rec.device_state_ring(&pixel(&Value::Null, false).unwrap(), 0).unwrap().unwrap();
+    let readings = lock(&script).as_ref().unwrap().readings.clone();
+    let s = |s: i64| s * 1000 * MS as i64;
+    readings.push(0, hinge(0.0, false));
+    readings.gap(s(2) as u64);
+    readings.push(s(4) as u64, hinge(0.0, false));
+    ring.tick(s(6), s(60));
+    readings.push(s(3) as u64, hinge(50.0, false));
+    ring.tick(s(7), s(60));
+    let gap = "gap:device_state".to_owned();
+    let late = "late:device_state (1 readings left out)".to_owned();
+    assert_eq!(ring.saved(s(1), s(7)).warnings, [gap.clone(), late]);
+    assert_eq!(ring.saved(0, s(2)).warnings, [gap]);
+    assert_eq!(ring.saved(s(5), s(7)).warnings, [""; 0]);
 }
 
 #[test]
@@ -201,7 +289,7 @@ fn a_running_take_names_the_track_and_one_cut_off_in_a_row_still_opens() {
 }
 
 #[test]
-fn a_source_that_dies_holds_the_hinge_and_is_a_warning() {
+fn a_source_that_dies_leaves_the_state_unknown_and_is_a_warning() {
     let rig = Rig::new();
     let script = rig.script();
     let id = rig.start();
@@ -209,13 +297,14 @@ fn a_source_that_dies_holds_the_hinge_and_is_a_warning() {
         let script = lock(&script);
         let script = script.as_ref().unwrap();
         script.at(0, hinge(0.0, true));
-        script.at(100 * MS as i64, hinge(30.0, true));
-        script.say.send(Step::Dies(150 * MS as i64)).unwrap();
+        script.at(1, hinge(30.0, true));
+        script.say.send(Step::Dies(2)).unwrap();
     }
     let m = rig.stop(&id);
     assert_eq!(m.warnings, ["gap:device_state"]);
     let states = read_device_states(&rig.dir(&id), &m.tracks).unwrap().unwrap();
-    assert!(!states.at(200 * MS as i64).unwrap().state.moving);
+    let after = states.at(200 * MS as i64).unwrap();
+    assert!(after.state.unknown && after.t == 2, "{after:?}");
 }
 
 #[test]
@@ -276,6 +365,6 @@ fn a_ring_keeps_its_window_and_the_row_before_it() {
     ring.tick(1000 * second, 10 * second);
     let saved = ring.saved(995 * second, 1000 * second);
     assert_eq!(saved.rows, [Row { t: 0, state: hinge(99.0, false) }]);
-    ring.end();
+    drop(ring);
     assert!(lock(&script).as_ref().unwrap().ended.load(Ordering::SeqCst));
 }
