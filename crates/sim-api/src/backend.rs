@@ -38,6 +38,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `screen_awake` (#2463). Native: simee's guest agent writes the settings, from API 30. Stock:
     // adb's `svc power stayon` and `settings`. iOS has one path (nothing changes) and refuses `backend`.
     ("screen_awake", Platform::Android, Support::Since(30), Support::All),
+    // `locale` (#5160). Native: simee's guest agent hands the framework the languages, or its own again for
+    // right-to-left (`updatePersistentConfiguration`, what Settings calls), and open apps keep running. Stock: adb's
+    // `settings` and `am restart`, which stops every app. The other settings are adb's commands, by stock only.
+    // iOS has one path and refuses `backend`.
+    ("locale", Platform::Android, Support::Since(30), Support::All),
     // `content` (#2476, #2775). Native: simee's guest agent (the settings agent, an app_process
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.
@@ -661,6 +666,7 @@ mod tests {
                         include_str!("android.rs"),
                         include_str!("android_connectivity.rs"),
                         include_str!("android_display_profile.rs"),
+                        include_str!("android_locale.rs"),
                         include_str!("android_app_ops.rs"),
                         include_str!("android_background.rs"),
                         include_str!("android_media_session.rs"),

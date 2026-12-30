@@ -182,3 +182,16 @@ fn with_no_selector_only_an_element_on_screen_counts() {
         assert_eq!(wait(&mut Fake::showing([screen(vec![at(500)])]), ask)["matched"], json!(true));
     }
 }
+
+#[test]
+fn a_stopwatch_does_not_hold_the_wait_up() {
+    let at = |i: i32, save: i32| screen(vec![node("t", "text", &format!("0:0{i}"), [0, 0, 100 + i, 50], json!({})), button("Save", save)]);
+    let ticks = |save: fn(i32) -> i32| Fake::showing((0..9).map(|i| at(i, save(i))));
+    for ask in [json!({"for": "stable"}), json!({"selector": save(), "quiet_ms": 300})] {
+        let r = wait(&mut ticks(|_| 500), ask.clone());
+        assert_eq!((&r["matched"], &r["polls"], &r["volatile_nodes"]), (&json!(true), &json!(5), &json!(1)), "{r}");
+        let r = wait(&mut ticks(|i| 500 + i), json!({"for": "stable", "timeout_ms": 1000}));
+        assert_eq!((&r["matched"], &r["volatile_nodes"]), (&json!(false), &json!(1)), "the button moves: {r}");
+    }
+    assert!(wait(&mut Fake::showing([at(1, 500)]), json!({"for": "stable"})).get("volatile_nodes").is_none());
+}
