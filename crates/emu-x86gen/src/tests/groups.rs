@@ -127,7 +127,7 @@ fn what_is_in_a_group() {
         }),
         ("a stack access that isn't covered puts another page in the kept entry", 0, 0, |a| {
             a.push(rax)?;
-            a.mov(rcx, qword_ptr(rsp + 0x1000))?;
+            a.mov(rcx, qword_ptr(rsp + 0xff0))?;
             a.pop(rdx)
         }),
         ("a locked one off rsp ends the group", 1, 1, |a| {
