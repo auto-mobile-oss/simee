@@ -458,7 +458,7 @@ fn fonts(image: Option<&Path>, isa: &str, to: Option<&Path>) -> Vec<String> {
         args.extend(["--font-table".to_owned(), folder.join(crate::image::under(isa, crate::image::FONTS)).display().to_string()]);
     }
     #[cfg(not(unix))]
-    let _ = image;
+    let _ = (image, isa);
     if let Some(to) = to {
         args.extend(["--write-font-table".to_owned(), to.display().to_string()]);
     }
