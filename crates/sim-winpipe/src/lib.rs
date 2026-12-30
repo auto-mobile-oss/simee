@@ -764,3 +764,9 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 }
+
+/// Planted: a clippy finding and nothing else, to see both Windows lints go red.
+#[must_use]
+pub fn planted(v: \&Vec<u8>) -> bool {
+    v.len() == 0
+}
