@@ -90,7 +90,7 @@ To boot x86_64 images faster, emu changes two bytes of Android's `/init`, in mem
 
 Software mode, for cloud and CI machines with no `/dev/kvm` and no GPU: emu runs the guest on simee's own
 x86-64 CPU, a translator in its own process, with no QEMU.
-It is new. Three crashes of apps in guests are unexplained
+It is new. Races in Android's own code crash an app more often than on KVM
 ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)), and some work, such as random loads in a
 large area of memory, is slower than in QEMU: [the limits](docs/android.md#limits-of-simees-own-cpu).
 v0.6.0 was the last release that could run the guest in QEMU.
@@ -219,7 +219,7 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 
 - iOS needs an Apple silicon Mac (Intel: [#241](https://github.com/auto-mobile-oss/simee/issues/241)). Android
   runs on Apple silicon (Intel: [#242](https://github.com/auto-mobile-oss/simee/issues/242)), and on x86_64 Linux
-  (x86_64 images). Without KVM it is slow, and its CPU is new, with three unexplained crashes (see above). arm64 Linux with KVM boots the board (a Linux
+  (x86_64 images). Without KVM it is slow, and its CPU is new, and apps crash more often than on KVM (see above). arm64 Linux with KVM boots the board (a Linux
   guest, under KVM inside an emulated machine in CI), but no Android image has been booted on
   arm64 KVM hardware yet. KVM boots attach the renderer on software Vulkan (lavapipe), also
   unverified with a guest

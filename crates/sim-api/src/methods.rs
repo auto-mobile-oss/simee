@@ -1597,7 +1597,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, boot_image, no_boot_image?, compiled, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
-         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
+         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
          The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and on a Mac makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
          iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It always runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (plain HTTP and sockets, to this Mac's own servers too, and it may listen; HTTPS fails, as nothing here checks certificates); `sandbox: false` is refused. It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. \
          The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
@@ -2538,7 +2538,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "locale",
-        "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; iOS: set?",
+        "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; Android: backend?(auto|native|stock); iOS: set?",
         "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas \
          between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an \
          IANA name), forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's) or clock (hour_cycle: 12 or 24; null: the region's own), each \
@@ -2546,8 +2546,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device \
          launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to \
          pick each up. Android over adb: language and locale both set the system locales (`settings put system \
-         system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) \
-         only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
+         system_locales`), put in force by simee's guest agent as Settings does (native: open apps keep running and show their screens again; \
+         `terminate` an app that must start afresh in the new language) or by restarting the framework (backend stock, and auto where the agent can't: `am restart`, every app stops; restarted and restart_ms say so); `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
          puts back the host's zone the emulator gave at boot), `debug.force_rtl` (put in force at once by simee's guest agent, as Developer options does; \
          without the agent by restarting the framework, and `warning` says when neither could be done)",
     ),
@@ -3184,8 +3184,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          default), disappears, can be tapped (clickable) or has the input focus (focused; without selector, anything), shows \
          exactly text (text_equals; without selector, anywhere), the number of matches stops changing (count_stable), or the \
          whole screen does (stable). selector is an object as tap takes it (text, elementId, className, container, ...). quiet_ms: \
-         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0). \
-         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
+         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0); \
+         a text that changes with nearly every read (a stopwatch) is left out once it changed three times, and volatile_nodes says how many. \
+         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?, volatile_nodes?}; after timeout_ms from the first read (5000, at most \
          60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
     // An app's screens and the ways between them, from its accessibility tree (#4035).

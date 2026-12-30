@@ -8,7 +8,9 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::jni::{Env, Object};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use crate::memory::Thunks;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use crate::thunk;
 use crate::window::{self, Shape, Window};
 
@@ -37,13 +39,18 @@ fn libraries() -> Option<&'static [usize; 2]> {
         let open = |name: &CStr| {
             let path = CString::new([folder.to_bytes(), b"/", name.to_bytes()].concat()).ok()?;
             // SAFETY: a path; now, and for itself alone.
-            let library = unsafe { crate::sys::dlopen(path.as_ptr(), 0x2 | 0x4) };
+            let library = unsafe { crate::sys::dlopen(path.as_ptr(), crate::sys::NOW_LOCAL) };
             if library.is_null() {
-                say!("{}: not opened", path.to_string_lossy());
+                // SAFETY: a string that stays until this thread's next call of `dlopen` or `dlsym`, or null.
+                let why = unsafe { crate::sys::dlerror() };
+                // SAFETY: as above, when it is not null.
+                let why = if why.is_null() { None } else { Some(unsafe { CStr::from_ptr(why) }) };
+                say!("{}: not opened: {}", path.to_string_lossy(), why.map_or("no reason given".into(), CStr::to_string_lossy));
             }
             (!library.is_null()).then_some(library as usize)
         };
-        Some([open(c"libGLESv2.dylib")?, open(c"libEGL.dylib")?])
+        let (v2, egl) = if cfg!(target_os = "macos") { (c"libGLESv2.dylib", c"libEGL.dylib") } else { (c"libGLESv2.so", c"libEGL.so") };
+        Some([open(v2)?, open(egl)?])
     })
     .as_ref()
 }
@@ -72,7 +79,13 @@ macro_rules! host {
     }};
 }
 
+// Android's arguments of a function that has more than the registers hold, and those of one byte, differ from Apple's: the
+// Mac's wrappers below. x86-64's System V convention is the same on both sides (each argument past the registers takes
+// eight bytes of the stack, and clang's callers extend a byte to 32 bits, as clang's callees count on), so on Linux what a
+// library calls is ANGLE's own function.
+
 /// Functions with more arguments than there are registers: Android gives each of the others eight bytes, Apple its size.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 macro_rules! unpacked {
     ($($f:ident $name:literal ($($r:ident)*; $($s:ident $t:ty),*);)*) => { $(
         extern "C" fn $f($($r: i64,)* $($s: i64),*) {
@@ -82,6 +95,7 @@ macro_rules! unpacked {
     )* };
     (@ $r:ident) => { i64 };
 }
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 unpacked! {
     blit c"glBlitFramebuffer" (a b c d e f g h; i i32, j i32);
     blit_angle c"glBlitFramebufferANGLE" (a b c d e f g h; i i32, j i32);
@@ -100,6 +114,7 @@ unpacked! {
 
 /// The registers with an argument of one byte. Apple's code counts on its caller to have extended it, and Android's
 /// callers don't.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub fn bytes(name: &[u8]) -> &'static [u32] {
     let starts = |s: &[u8]| name.starts_with(s);
     match name {
@@ -137,11 +152,6 @@ pub fn find(name: &CStr) -> Option<u64> {
         ($($n:literal => $f:expr,)*) => { match bytes_of { $($n => Some($f as *const () as u64),)* _ => None } };
     }
     let own = own! {
-        b"glBlitFramebuffer" => blit, b"glBlitFramebufferANGLE" => blit_angle,
-        b"glCompressedTexSubImage3D" => compressed_part, b"glCompressedTexSubImage3DOES" => compressed_part_oes,
-        b"glCopyImageSubData" => copy_image, b"glCopyImageSubDataEXT" => copy_image_ext, b"glCopyImageSubDataOES" => copy_image_oes,
-        b"glCopyTexSubImage3D" => copy_part, b"glCopyTexSubImage3DOES" => copy_part_oes,
-        b"glTexImage3D" => image, b"glTexImage3DOES" => image_oes, b"glTexSubImage3D" => part, b"glTexSubImage3DOES" => part_oes,
         b"eglGetDisplay" => get_display, b"eglGetPlatformDisplay" => platform_display, b"eglGetPlatformDisplayEXT" => platform_display,
         b"eglGetProcAddress" => proc_address, b"eglGetError" => error, b"eglChooseConfig" => choose_config,
         b"eglGetConfigAttrib" => config_attribute, b"eglCreateWindowSurface" => create_window,
@@ -152,14 +162,30 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"eglSwapInterval" => swap_interval, b"eglPresentationTimeANDROID" => presentation_time,
         b"eglBindTexImage" => bind_image, b"eglReleaseTexImage" => release_image,
     };
+    // The functions whose arguments Apple's convention passes another way than Android's.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let own = own.or(own! {
+        b"glBlitFramebuffer" => blit, b"glBlitFramebufferANGLE" => blit_angle,
+        b"glCompressedTexSubImage3D" => compressed_part, b"glCompressedTexSubImage3DOES" => compressed_part_oes,
+        b"glCopyImageSubData" => copy_image, b"glCopyImageSubDataEXT" => copy_image_ext, b"glCopyImageSubDataOES" => copy_image_oes,
+        b"glCopyTexSubImage3D" => copy_part, b"glCopyTexSubImage3DOES" => copy_part_oes,
+        b"glTexImage3D" => image, b"glTexImage3DOES" => image_oes, b"glTexSubImage3D" => part, b"glTexSubImage3DOES" => part_oes,
+    });
     if own.is_some() {
         return own;
     }
-    let narrow = bytes(bytes_of);
-    if narrow.is_empty() { Some(at) } else { extended(name, narrow, at) }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let narrow = bytes(bytes_of);
+        if !narrow.is_empty() {
+            return extended(name, narrow, at);
+        }
+    }
+    Some(at)
 }
 
 /// `to`, called with the bytes in these registers extended.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn extended(name: &CStr, registers: &[u32], to: u64) -> Option<u64> {
     static MADE: Mutex<Vec<(CString, u64)>> = Mutex::new(Vec::new());
     let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -179,8 +205,23 @@ fn extended(name: &CStr, registers: &[u32], to: u64) -> Option<u64> {
 extern "C" fn get_display(_display: P) -> P {
     // EGL_PLATFORM_ANGLE_TYPE_ANGLE: Vulkan, whose device type is SwiftShader, which is a processor's.
     const SOFTWARE: [c_int; 5] = [0x3203, 0x3450, 0x3209, 0x3487, 0x3038];
-    // SAFETY: a list that ends.
-    unsafe { host!(c"eglGetPlatformDisplayEXT": fn(u32, P, Attributes) -> P)(0x3202, std::ptr::null_mut(), SOFTWARE.as_ptr()) }
+    // With no window system: EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE is EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE
+    // (EGL_ANGLE_vulkan_display). Where ANGLE has X11 behind its default it tries to reach a server, fails when `DISPLAY`
+    // names one that isn't there, and has no configuration of a window's kind; this one has neither need.
+    const HEADLESS: [c_int; 7] = [0x3203, 0x3450, 0x3209, 0x3487, 0x348f, 0x34a5, 0x3038];
+    let get = |attributes: &[c_int]| {
+        // SAFETY: a list that ends.
+        unsafe { host!(c"eglGetPlatformDisplayEXT": fn(u32, P, Attributes) -> P)(0x3202, std::ptr::null_mut(), attributes.as_ptr()) }
+    };
+    if cfg!(target_os = "linux") {
+        let display = get(&HEADLESS);
+        if !display.is_null() {
+            return display;
+        }
+        // An ANGLE that doesn't know the mode says EGL_BAD_ATTRIBUTE, and is asked again without it.
+        egl_error();
+    }
+    get(&SOFTWARE)
 }
 extern "C" fn platform_display(_platform: u32, display: P, _attributes: P) -> P {
     get_display(display)

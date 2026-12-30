@@ -586,7 +586,7 @@ fn hash_bounds(h: &mut impl Hasher, b: Bounds) {
 }
 
 /// What names a node on screen: its label, value, text, description and id; `None` for one with none.
-fn named(node: &Node, h: &mut impl Hasher) -> bool {
+pub(super) fn named(node: &Node, h: &mut impl Hasher) -> bool {
     let parts = [node.label.as_deref(), node.value.as_deref(), native_str(node, "text"), native_str(node, "desc"), super::element_id(node)];
     parts.iter().for_each(|p| p.hash(h));
     parts.iter().any(Option::is_some)

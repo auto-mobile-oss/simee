@@ -5,9 +5,10 @@ for an x86-64 Linux host, with the same design: the loader maps, relocates and c
 the host's own where they mean the same (`abi/names.tsv`, [elfload-abi.md](elfload-abi.md)). What it covers so far is
 the library itself (`File::read`, `map`, `link`, constructors, exported functions) and, since the second stage, the ART side:
 `loads` (`System.loadLibrary`, `emu-libset`'s order), `jni`, `dl` (including `dl_iterate_phdr`, which C++'s unwinder asks), the
-looper, windows, input, assets, bitmaps and the configuration. These are the same code as on a Mac: only the calling
+looper, windows, input, assets, bitmaps, the configuration and, since #5841, OpenGL ES and EGL (`gl`, `java_gl` and `film`, which load
+ANGLE with the host's `dlopen`; [host-app.md](../host-app.md#opengl-es)). These are the same code as on a Mac: only the calling
 convention (`arch/x86_64/calls.rs`, the entries and the code written at run time), the host's calls (`os/linux/`) and the
-names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL is a later stage (#5841).
+names of Android's C library (`os/linux/bionic/`) are written for Linux. The System V convention needs none of the Mac's wrappers for arguments past the registers or of one byte, so `gl` leaves them out.
 
 ## The second stage: the library ART's process loads
 

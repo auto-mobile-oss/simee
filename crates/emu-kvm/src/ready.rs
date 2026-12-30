@@ -10,7 +10,8 @@
 //!
 //! The guest gains by it only where KVM uses accessed bits in the second-level page tables ([`accessed_bits`]).
 //! Without them KVM gives a page filled ahead no access, to see when the guest first uses it (Linux 7.0's
-//! `mark_spte_for_access_track`), and the guest stops at each page all the same.
+//! `mark_spte_for_access_track`), and the guest stops at each page all the same. There, and before Linux 6.11,
+//! only larger pages save stops ([`large_pages_help`]).
 use std::os::fd::AsRawFd as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -37,6 +38,12 @@ const SIZES: std::ops::RangeInclusive<usize> = 1 << 20..=256 << 20;
 /// machines (#5591). Yes where the kernel doesn't say: it is only a matter of speed.
 pub(crate) fn accessed_bits() -> bool {
     std::fs::read_to_string("/sys/module/kvm_intel/parameters/eptad").map_or(true, |on| on.trim() != "N")
+}
+
+/// Whether a guest is better off with 2 MiB pages behind its graphics buffers: this host has KVM, and
+/// [`Vm::make_ready`] does nothing for the guest here. It then stops once for each 2 MiB, not for each 4 KiB (#5900).
+pub fn large_pages_help() -> bool {
+    crate::open().is_ok_and(|k| k.kvm.check_extension_raw(KVM_CAP_PRE_FAULT_MEMORY.into()) <= 0 || !accessed_bits())
 }
 
 /// A VM's spare vCPU.

@@ -137,9 +137,10 @@ glibc: `emu-elfload`, one crate for both, and `docs/research/elfload-x86-64.md` 
   stack guard and the pointer to the block, which mean the same on both sides.
 - **An APK without a library for the host's ABI runs without them, as before.** On Linux an APK with arm64 libraries only
   lists them as `library`; on a Mac it is refused.
-- **On Linux a library has windows, input queues, loopers, the app's assets, bitmaps and the phone's configuration, as on a
-  Mac, but no OpenGL yet** ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)): a library that asks for it
-  ends the run with the function's name. A library that opens the phone's fonts by their paths (`open`, `openat`, `fopen`,
+- **On Linux a library has windows, input queues, loopers, the app's assets, bitmaps, the phone's configuration and, with simee's Android
+  renderer installed, OpenGL ES and EGL, as on a Mac** ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841); [OpenGL](#opengl-es)
+  says how, and what the sandbox does to it). Without the renderer a library that asks for OpenGL ends the run with the function's name.
+  A library that opens the phone's fonts by their paths (`open`, `openat`, `fopen`,
   `stat` and the rest of the file functions, with their 64-bit names) finds the files of the folder `Natives.systemFonts` names, as on a Mac;
   only a name directly below `/system/fonts/` (and the list, `/system/etc/fonts.xml`) is answered that way, any other path is glibc's.
 - **A library is read whole into memory, and its code is looked through for what it reads of the thread pointer** before it
@@ -150,6 +151,39 @@ glibc: `emu-elfload`, one crate for both, and `docs/research/elfload-x86-64.md` 
 - Of Android's own libraries, the C, math, dynamic linking and log ones have functions so far. Graphics, media, zlib and the
   NDK's bitmap, asset and window functions have none yet.
 - An APK without libraries for the host's ABI runs without them. They are listed as `library`.
+
+### OpenGL ES
+
+With simee's Android renderer installed (`emu -provision-renderer`; nothing is fetched for a run, and without it the phone says it has no
+OpenGL), an app's own library, Java's `GLES10` to `GLES32`, `EGL14` and `GLSurfaceView`, and a `SurfaceTexture`'s pictures in the app's own
+OpenGL (`updateTexImage`) work on a Mac and on Linux x86_64 through one set of modules (`emu-elfload`'s `gl`, `java_gl` and `film`).
+`host_app` finds the renderer's `gles_angle` folder the way the emulator does and tells the app's process where it is.
+
+- **It draws on the CPU.** ANGLE's OpenGL ES 3.1 runs on SwiftShader's Vulkan, so there is no GPU and no Vulkan for the app. A window is
+  drawn off screen and copied at each swap.
+- **On Linux it asks ANGLE for its headless Vulkan display** (`EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE` set to
+  `EGL_PLATFORM_VULKAN_DISPLAY_MODE_HEADLESS_ANGLE`, from `EGL_ANGLE_vulkan_display`), so it needs no `DISPLAY`, no Wayland and no
+  `/dev/dri`. ANGLE's default display wants X11: with a `DISPLAY` that names no server it fails to initialize, and without one it has
+  only configurations with an alpha channel and none for a window, where Java's `GLSurfaceView` asks for 8 bits of each color and none of
+  alpha. An ANGLE that doesn't know the mode is asked again with its default.
+- **The calling convention is Android's on both CPUs.** x86-64's System V convention is the same on Android and here: arguments past the
+  registers take eight bytes of the stack each, and clang's callers widen a byte to 32 bits. So on Linux what a library calls is ANGLE's own
+  function, and the Mac's wrappers for the many-argument functions (`glTexImage3D`, `glBlitFramebuffer`, ...) and for byte arguments are
+  not built there. Java's natives read the arguments in registers and on the stack through `emu-elfload`'s `arch`.
+- **ANGLE is the host's own library, loaded with `dlopen` in the app's process** and not by the loader of the app's libraries, so
+  its thread-local variables, its use of glibc and its own `dlopen` of SwiftShader (from the folder, through the ICD file there) are
+  the system's, beside the loader whose thread pointer stays glibc's.
+- **In the sandbox this needs the system's X11 libraries, and a run there has not been tried.** ANGLE's `libGLESv2.so` links
+  `libX11.so.6`, `libXext.so.6` and `libxcb.so.1` (and through them `libXau`, `libXdmcp`, `libbsd` and `libmd`), which the headless mode doesn't
+  use and the dynamic loader needs before anything runs. They are system files outside what the sandbox lets the app read (the renderer's
+  folder is read; the system's libraries are those `ld.so --list` names for the program). A run on a kernel with Landlock should find that
+  `libGLESv2.so` isn't opened (the log says why, and the app then ends with the name of the first EGL function it calls, as without a renderer);
+  it was seen only that way round, with the files readable. Allowing those reads, or another ANGLE without them, is a decision about the sandbox
+  and was not made here ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). The system call filter, tried alone around ANGLE and
+  SwiftShader drawing off screen, refused nothing they asked for. The Vulkan loader inside also looks in `/usr/share/vulkan`, `/etc/vulkan` and
+  `/sys/class/drm`, which the sandbox would refuse and the loader takes as a folder with nothing in it.
+- **Its three tests (`e2e_host_app`) run unconfined on Linux, and only with a renderer.** Without one they say `not run:`, and so do they in the CI job
+  that requires the sandbox (`SIMEE_REQUIRE_SANDBOX`): that job fails a test that says `skipped:`, and in the sandbox they would fail for the reason above.
 
 ## Keys
 
@@ -241,10 +275,11 @@ on the network and a native library that doesn't load here always make a run ine
   that a phone goes by. Back goes to its `OnBackInvokedCallback`s when it is built for Android 16 and runs on it, or when its manifest says so
   (`android:enableOnBackInvokedCallback`), and to `onBackPressed` otherwise.
 - The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader.
-- On a Mac with simee's Android renderer installed (`emu -provision-renderer` does that), an app's native library can draw with OpenGL ES 3.1,
-  as Flutter apps do. The renderer's ANGLE and SwiftShader draw it on the CPU, inside the sandbox, so the app reaches no GPU, and a heavy scene
-  is slower than on a phone. Java's own OpenGL classes (`GLES10` to `GLES32`, `EGL14`, `GLSurfaceView`) use the same one. There is no Vulkan
-  ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). Without the renderer the phone says it has no OpenGL.
+- With simee's Android renderer installed (`emu -provision-renderer` does that), an app's native library can draw with OpenGL ES 3.1 on a Mac
+  and on Linux x86_64, as Flutter apps do ([OpenGL ES](#opengl-es)). The renderer's ANGLE and SwiftShader draw it on the CPU, so the app reaches no
+  GPU, and a heavy scene is slower than on a phone. Java's own OpenGL classes (`GLES10` to `GLES32`, `EGL14`, `GLSurfaceView`) use the same one.
+  There is no Vulkan ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). Without the renderer the phone says it has no OpenGL. On
+  Linux in the sandbox it isn't there yet: [what the sandbox refuses](#opengl-es).
 - All of an app runs in one process. A service that its manifest puts in another (`android:process`) runs in it too. If it can't be made
   there, as a browser's page processes can't, the app goes on as if that process had died, and the service is listed as `outside`.
   A browser can then show its home page, and no web page.
@@ -257,7 +292,7 @@ on the network and a native library that doesn't load here always make a run ine
   nothing there.
 - An app can draw by itself with a `Canvas` in a `SurfaceView` or a `TextureView`, and from its native library (on a Mac or on Linux) in a window
   or surface (`ANativeWindow_lock`, OpenGL ES), as an activity in a library (`NativeActivity`) does. A screenshot shows them all, and an
-  `ImageReader` gets each picture drawn into its surface. On a Mac an app can use a `SurfaceTexture`'s pictures in its own
+  `ImageReader` gets each picture drawn into its surface. Where OpenGL is there an app can use a `SurfaceTexture`'s pictures in its own
   OpenGL (`updateTexImage`), each copied there; the time it gives for one is when it was drawn, also where an app set another
   (`eglPresentationTimeANDROID`). `observe` lists nothing inside such a picture, as on a
   phone.
@@ -294,7 +329,8 @@ Apple silicon (Android 16 runtime) the same day. An empty cell means there is no
 | Sandbox | `sandbox-exec`, on unless `--no-sandbox`; not tested with System Integrity Protection on | Landlock and seccomp, on unless `--no-sandbox`; refused on a kernel before Linux 6.2 | #5573 |
 | `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | not run: the test is compiled for a Mac only | #5814 |
 | A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
-| The APK's native libraries | load (arm64-v8a), with simee's own loader | load (x86_64), with simee's own loader; windows, loopers, assets and bitmaps as on a Mac, no OpenGL. Tried on 2026-12-29 with `--no-sandbox` (that kernel had no Landlock): the 15 tests of `e2e_host_app` pass | #5573 |
+| The APK's native libraries | load (arm64-v8a), with simee's own loader | load (x86_64), with simee's own loader; windows, loopers, assets and bitmaps as on a Mac. Tried on 2026-12-29 with `--no-sandbox` (that kernel had no Landlock): the 15 tests of `e2e_host_app` pass | #5573 |
+| OpenGL ES and EGL for an app: its library, Java's classes with `GLSurfaceView` and a `TextureView`, `SurfaceTexture` pictures (`e2e_host_app`, three tests, with simee's renderer) | pass | pass, the same lines as the Mac's (the Android 16 emulator's), tried on 2026-12-29 with `--no-sandbox` on a kernel with no Landlock; in the sandbox not tried, and the system's X11 libraries that ANGLE links are not readable there ([OpenGL ES](#opengl-es)) | #5841 |
 | Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |
 | Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |
 

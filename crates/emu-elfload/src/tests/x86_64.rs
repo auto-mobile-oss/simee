@@ -2,7 +2,7 @@
 
 use std::arch::naked_asm;
 
-use crate::arch::x86_64::calls::Registers;
+use crate::arch::x86_64::calls::{Registers, on_stack, stacked};
 use crate::arch::x86_64::thunk;
 use crate::arch::{caller_address, native_entry, variadic};
 use crate::sys;
@@ -165,4 +165,53 @@ fn the_piece_that_stands_for_a_missing_function_goes_to_its_handler_with_three_a
     // SAFETY: code that jumps to `handler` with its three arguments; called with none.
     let answer = unsafe { std::mem::transmute::<usize, extern "C" fn() -> u64>(piece)() };
     assert_eq!(answer, 10_203);
+}
+
+/// What a native method of Java's brings past its registers: the whole arguments after the six, the environment and the class
+/// among them, and the floating ones after the eight, each in eight bytes, in the order they come.
+#[test]
+fn what_the_system_v_convention_puts_on_the_stack() {
+    let moved =
+        |s: &str, critical| on_stack(s.as_bytes(), critical).map(|m| m.iter().map(|m| (char::from(m.kind), m.at)).collect::<Vec<_>>());
+    // Four whole arguments, the environment and the class: all six are in registers.
+    assert_eq!(moved("(IJLa/B;ZDF)V", false), Some(vec![]));
+    assert_eq!(moved("(IJLa/B;Z[I)V", false), Some(vec![('[', 0)]));
+    // Whole and floating arguments are counted apart, and share the stack in the order they come.
+    assert_eq!(moved("(IIIIFFFFFFFFIFIJD)V", false), Some(vec![('I', 0), ('F', 1), ('I', 2), ('J', 3), ('D', 4)]));
+    // A critical one gets no environment and no class.
+    assert_eq!((moved("(IIIIII)V", true), moved("(IIIIIII)V", true)), (Some(vec![]), Some(vec![('I', 0)])));
+    assert_eq!((moved("(I", false), moved("I)V", false)), (None, None));
+}
+
+/// An argument on the stack is in the low bytes of its eight, and what is above them is the caller's.
+#[test]
+fn an_argument_on_the_stack_is_read_in_its_size() {
+    let slots: [u64; 6] =
+        [0xdead_beef_0000_0001, 0xdead_beef_ffff_ffff, 0xdead_beef_8000_0000, 0xdead_beef_0000_ffff, 0xdead_beef_ffff_8000, u64::MAX];
+    let stack = slots.as_ptr().cast::<u8>();
+    let at = |kind, at| crate::thunk::Moved { kind, at };
+    // SAFETY: slots of the array, each of eight bytes.
+    let read = |kind, n| unsafe { stacked(stack, &at(kind, n)) };
+    assert_eq!([read(b'Z', 0), read(b'B', 1), read(b'I', 1), read(b'I', 2)], [1, -1, -1, i64::from(i32::MIN)]);
+    assert_eq!([read(b'C', 3), read(b'S', 4), read(b'J', 5)], [0xffff, i64::from(i16::MIN), -1]);
+}
+
+/// Answers what registers 0 and 5 of the six hold, and register 7 of the vector ones, as a native method of Java's is read.
+unsafe extern "C" fn registers_of(r: &mut Registers, _stack: *const u8, _last: u64) {
+    r.answer((r.whole(0) ^ r.whole(5)) as i64);
+    r.answer_real(u64::from(r.real(7)));
+}
+variadic! { registers, registers_of; }
+
+#[test]
+fn a_native_methods_registers_are_read_by_their_number() {
+    // SAFETY: `registers` takes what its handler reads, and these are six whole numbers and eight floats.
+    unsafe {
+        let f: unsafe extern "C" fn(u64, u64, u64, u64, u64, u64, f32, f32, f32, f32, f32, f32, f32, f32) -> f32 =
+            std::mem::transmute(registers as *const ());
+        assert_eq!(f(0b1100, 2, 3, 4, 5, 0b1010, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.5), 7.5);
+        let g: unsafe extern "C" fn(u64, u64, u64, u64, u64, u64, f32, f32, f32, f32, f32, f32, f32, f32) -> u64 =
+            std::mem::transmute(registers as *const ());
+        assert_eq!(g(0b1100, 2, 3, 4, 5, 0b1010, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.5), 0b0110);
+    }
 }

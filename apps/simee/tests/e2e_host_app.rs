@@ -122,11 +122,38 @@ fn broadcasts(to: &Path) -> Option<()> {
             ("lib/arm64-v8a/libfixture.so", library),
             ("lib/arm64-v8a/libdrawing.so", fixture().join("libdrawing.so")),
             ("lib/arm64-v8a/libopengl.so", fixture().join("libopengl.so")),
-            // The NativeActivity's library for the other host, which loads where the arm64 one doesn't.
+            // The NativeActivity's libraries for the other host, which load where the arm64 ones don't.
             ("lib/x86_64/libdrawing.so", fixture().join("libdrawing.x86_64.so")),
+            ("lib/x86_64/libopengl.so", fixture().join("libopengl.x86_64.so")),
         ],
         to,
     )
+}
+
+/// Whether the tests of an app's own OpenGL run here, and the arguments that go with them. A Mac's run in the sandbox, and say
+/// "skipped:" without simee's Android renderer (`emu -provision-renderer`).
+///
+/// On Linux they run unconfined (`--no-sandbox`; the fixture is simee's own), and only where the renderer is: ANGLE's `libGLESv2.so`
+/// links the system's X11 libraries, which the sandbox doesn't let the app read (docs/host-app.md "OpenGL ES", #5841), so
+/// in the sandbox they would fail. The CI job that runs this file (scripts/ci/host-app.sh) sets `SIMEE_REQUIRE_SANDBOX`, may find a
+/// renderer in its runner's SDK, and fails any run that says "skipped:": so there they say "not run:", and the job stays green for
+/// that stated reason. Whoever lets the sandbox read those libraries removes this and the `--no-sandbox`.
+fn opengl_runs() -> Option<&'static [&'static str]> {
+    if cfg!(target_os = "macos") {
+        return Some(&[]);
+    }
+    if std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_some() {
+        eprintln!("not run: ANGLE's libraries aren't readable in the sandbox (#5841), and this run must be confined");
+        return None;
+    }
+    let angle = sdk_root().is_some_and(|sdk| {
+        ["simee/renderer/current/lib64", "emulator/lib64"].iter().any(|d| sdk.join(d).join("gles_angle/libEGL.so").is_file())
+    });
+    if !angle {
+        eprintln!("not run: simee's Android renderer isn't installed (emu -provision-renderer)");
+        return None;
+    }
+    Some(&["--no-sandbox"])
 }
 
 /// An APK of a manifest and files.
@@ -575,10 +602,10 @@ fn back_goes_where_the_manifest_says() {
 }
 
 /// Java's own OpenGL: a `GLSurfaceView`, and `EGL14` with `GLES30` in a `TextureView`'s surface.
-#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs host ART, a system image, simee's Android renderer and the SDK's aapt2 and a platform"]
 fn an_app_draws_with_javas_opengl() {
+    let Some(more) = opengl_runs() else { return };
     let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-java-gl");
     let apk = dir.join("java-gl.apk");
     if broadcasts(&apk).is_none() {
@@ -587,7 +614,8 @@ fn an_app_draws_with_javas_opengl() {
     let shot = dir.join("shot.png");
     let screenshot = format!("screenshot {}", shot.display());
     let activity = "simee.fixture.broadcasts.JavaGl";
-    let (passed, v) = host_app(&[apk.to_str().expect("a path"), "--activity", activity, "--step", "observe", "--step", &screenshot]);
+    let args = [apk.to_str().expect("a path"), "--activity", activity, "--step", "observe", "--step", &screenshot];
+    let (passed, v) = host_app(&[&args[..], more].concat());
     assert!(passed, "{v:#}");
     let texts = v["steps"][1]["texts"].as_array().expect("texts");
     let said = texts.iter().filter_map(Value::as_str).max_by_key(|t| t.len()).expect("a text");
@@ -599,7 +627,6 @@ fn an_app_draws_with_javas_opengl() {
 }
 
 /// What JavaGl.kt says, as on an Android 16 emulator.
-#[cfg(target_os = "macos")]
 const JAVA_GL: &[&str] = &[
     "version: true, by GL10: true",
     "shader: [7, 0, 7], a log: true, source kept: true",
@@ -622,23 +649,23 @@ const JAVA_GL: &[&str] = &[
 
 /// What is drawn into a SurfaceTexture, by a Canvas and by OpenGL, is a texture of the app's own OpenGL: which picture it has
 /// and when, which way up, in one context and then in another, and what is refused.
-#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs host ART, a system image, simee's Android renderer and the SDK's aapt2 and a platform"]
 fn an_app_has_a_surface_textures_pictures_in_its_own_opengl() {
+    let Some(more) = opengl_runs() else { return };
     let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-filming");
     let apk = dir.join("filming.apk");
     if broadcasts(&apk).is_none() {
         return eprintln!("skipped: no aapt2 or platform in the SDK");
     }
-    let (passed, v) = host_app(&[apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Filming", "--step", "observe"]);
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Filming", "--step", "observe"];
+    let (passed, v) = host_app(&[&args[..], more].concat());
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"][0].as_str().expect("a text");
     assert_eq!(texts.lines().collect::<Vec<_>>(), FILMING, "{v:#}");
 }
 
 /// What Filming.kt says, as on an Android 16 emulator.
-#[cfg(target_os = "macos")]
 const FILMING: &[&str] = &[
     "before: 1.000 0.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 0.000 1.000, 0",
     "nothing yet: nothing, bound: true, error: 0",
@@ -663,11 +690,10 @@ const FILMING: &[&str] = &[
 ];
 
 /// A library that draws in its window with OpenGL ES: functions of each kind of call, and the picture the right way up.
-/// An app's native libraries load on a Mac only so far.
-#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs host ART, a system image, simee's Android renderer and the SDK's aapt2 and a platform"]
 fn an_app_draws_with_opengl() {
+    let Some(more) = opengl_runs() else { return };
     let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-opengl");
     let apk = dir.join("opengl.apk");
     if broadcasts(&apk).is_none() {
@@ -675,9 +701,11 @@ fn an_app_draws_with_opengl() {
     }
     let shot = dir.join("shot.png");
     let screenshot = format!("screenshot {}", shot.display());
-    let (passed, v) = host_app(&[apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.OpenGl", "--step", &screenshot]);
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.OpenGl", "--step", &screenshot];
+    let (passed, v) = host_app(&[&args[..], more].concat());
     let told = v.to_string();
-    if !passed && told.contains("called the C function egl") {
+    // Only a Mac can lack the renderer here: `opengl_runs` found it on Linux before the run.
+    if !passed && cfg!(target_os = "macos") && told.contains("called the C function egl") {
         return eprintln!("skipped: simee's Android renderer isn't installed (emu -provision-renderer)");
     }
     assert!(passed, "{v:#}");
@@ -689,7 +717,6 @@ fn an_app_draws_with_opengl() {
 }
 
 /// What opengl.c says, as on an Android 16 emulator.
-#[cfg(target_os = "macos")]
 const OPENGL: &[&str] = &[
     "initialize: 1",
     "config: 1 1",
