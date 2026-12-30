@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), one that binds to services of other processes (Apart.kt), one that sends PendingIntents (Asking.kt), one that says what Back does (Back.kt), one that has a SurfaceTexture in its own OpenGL (Filming.kt), one that asks for a permission of the settings (Granted.kt), one that keeps keys (Keeping.kt), a screen that loads (Loading.kt), one that animates (Moving.kt), one that draws by itself (Drawing.kt) and its native kin (drawing.c), one whose own library does what JNI lets it (Native.kt, jnidemo.cpp), one with a media session (Playing.kt), one that finds a content provider (Sharing.kt) and one that decodes video (Showing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
+<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), one that binds to services of other processes (Apart.kt), one that sends PendingIntents (Asking.kt), one that says what Back does (Back.kt), one that has a SurfaceTexture in its own OpenGL (Filming.kt), one that asks for a permission of the settings (Granted.kt), one that keeps keys (Keeping.kt), a screen that loads (Loading.kt), one that animates (Moving.kt), one that draws by itself (Drawing.kt) and its native kin (drawing.c), one whose own library does what JNI lets it (Native.kt, jnidemo.cpp), one that says what the phone tells of its network (Online.kt), one with a media session (Playing.kt), one that finds a content provider (Sharing.kt) and one that decodes video (Showing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="simee.fixture.broadcasts">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
   <uses-permission android:name="android.permission.BROADCAST_STICKY" />
   <uses-permission android:name="android.permission.CAMERA" />
+  <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
   <application android:label="Broadcasts">
     <uses-library android:name="org.apache.http.legacy" android:required="false" />
@@ -41,6 +43,7 @@
     <activity android:name=".Moving" android:exported="true" />
     <activity android:name=".Native" android:exported="true" />
     <activity android:name=".Numbers" android:exported="true" />
+    <activity android:name=".Online" android:exported="true" />
     <activity android:name=".Playing" android:exported="true" />
     <activity android:name=".Sharing" android:exported="true" />
     <activity android:name=".Forwarding" android:exported="true" />

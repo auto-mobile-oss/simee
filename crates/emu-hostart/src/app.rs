@@ -241,6 +241,8 @@ pub struct Request<'a> {
     pub grant: &'a [String],
     /// Whether the app's animations take their time; else each is at its end at once.
     pub animations: bool,
+    /// Whether the phone is on Wi-Fi, and the app's connections are this host's; else it is in flight mode. Only without a sandbox, which allows none.
+    pub online: bool,
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
@@ -384,6 +386,9 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
     }
     if !req.animations {
         put("no-animations", b"")?;
+    }
+    if req.online {
+        put("online", b"")?;
     }
     let text = |p: &Path| p.display().to_string();
     put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;
