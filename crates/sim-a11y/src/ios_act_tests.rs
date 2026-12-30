@@ -1324,3 +1324,49 @@ fn a_keyboard_covers_nothing_outside_its_box() {
     assert_eq!(at(1812, 1191), Ok((1086, 1263)), "above a keyboard that shows");
     assert_eq!(covered_by(at(1812, 1900)).key.as_deref(), Some("behind"), "under a keyboard that shows");
 }
+
+/// An app's alert with a text field and the keyboard it types on (iOS 27.2): the alert's window, dimming view and all,
+/// was listed over the keys, so each read as covered.
+#[test]
+fn an_apps_keyboard_is_over_its_own_alert_and_under_another_process_s() {
+    let mut o = app(vec![], false);
+    let key = boxed(Role::Button, "g", "app/UIRemoteKeyboardWindow[0]/button[0]", (550, 1970, 110, 130), vec![]);
+    let keys = boxed(Role::Group, "", "app/UIRemoteKeyboardWindow[0]", (0, 1640, 1206, 982), vec![key]);
+    let keyboard = Window { kind: WindowKind::Keyboard, root: keys, ..o.windows[0].clone() };
+    let ok = boxed(Role::Button, "OK", "app/UIWindow[0]/button[0]", (171, 1005, 864, 144), vec![]);
+    let dimming = boxed(Role::Group, "", "app/UIWindow[0]/group[1]", (0, 0, 1206, 2622), vec![ok]);
+    o.windows[0].kind = WindowKind::Alert;
+    o.windows[0].root.children = vec![dimming];
+    o.windows.push(keyboard);
+    let order = |o: &Observation| crate::ios_wire::window_ids(o).into_iter().map(|(i, _)| i).collect::<Vec<_>>();
+    assert_eq!(order(&o), [1, 0], "its own alert's");
+    let ids = crate::ios_wire::window_ids(&o);
+    assert_eq!(press_point(&o, ids[0].1, &o.windows[1].root.children[0], IPHONE_17, 0), Ok((605, 2035)));
+    let ok = &o.windows[0].root.children[0].children[0];
+    assert_eq!(press_point(&o, ids[1].1, ok, IPHONE_17, 0), Ok((603, 1077)));
+    // A system alert over an app that types.
+    o.windows[0].pid += 1;
+    assert_eq!(order(&o), [0, 1], "another process's");
+}
+
+/// An alert's text field (iOS 27.2) lies under the scroll bars of the views it is in, listed after it.
+#[test]
+fn a_scroll_bar_covers_nothing_and_can_be_pressed_itself() {
+    let bar = |class: &str| {
+        let mut bar =
+            boxed(Role::Slider, "Horizontal scroll bar, 1 page", "app/UIWindow[0]/list[0]/slider[0]", (123, 858, 960, 90), vec![]);
+        bar.native.insert("class".into(), json!(class));
+        bar
+    };
+    let field = || boxed(Role::TextField, "", "app/UIWindow[0]/list[0]/text_field[0]", (213, 822, 780, 105), vec![]);
+    let pressed = |class: &str, at: usize| {
+        let o = app(vec![field(), bar(class)], false);
+        let id = crate::ios_wire::window_ids(&o)[0].1;
+        press_point(&o, id, &o.windows[0].root.children[0].children[at], IPHONE_17, 0)
+    };
+    assert_eq!(pressed("_UIScrollViewScrollIndicator", 0), Ok((603, 874)));
+    assert!(pressed("_UIScrollViewScrollIndicator", 1).is_ok());
+    assert_ne!(pressed("UISlider", 0), Ok((603, 874)), "an app's own slider is over it");
+    let root = app(vec![field(), bar("_UIScrollViewScrollIndicator")], false).windows[0].root.clone();
+    assert_eq!(crate::hit(&root, 603, 874).expect("a path").last().expect("a node").role, Role::TextField);
+}

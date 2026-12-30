@@ -241,6 +241,32 @@ fn an_ios_bar_container_over_the_window_is_not_what_is_hit() {
     assert_eq!(hit(&page("android", "_UIFloatingBarContainerView"), 5), Some("over".into()), "Android's order is what is hit");
 }
 
+/// iOS 27.2: the keyboard's window and its container are as large as the screen, and an element behind its
+/// predictions starts above the keyboard. Every pixel of the app above the keys answered the container.
+#[test]
+fn an_ios_keyboards_window_is_hit_only_on_its_keyboard() {
+    let full = [0, 0, 100, 200];
+    let none = json!([]);
+    let page = |platform| {
+        let v = ["visible_to_user"];
+        let mut key = node("key", [10, 150, 10, 10], &v, json!([]));
+        key["label"] = json!("g");
+        let mut host = node("host", [0, 120, 100, 80], &v, json!([node("behind", [0, 40, 100, 160], &v, none.clone()), key]));
+        host["native"]["class"] = json!("UIInputSetHostView");
+        let mut keyboard = window(2, 2, full, node("keys", full, &v, json!([node("container", full, &v, json!([host]))])));
+        keyboard["kind"] = json!("keyboard");
+        let mut ok = node("ok", [0, 50, 100, 20], &v, none.clone());
+        ok["label"] = json!("OK");
+        frame_on(platform, vec![keyboard, window(1, 1, full, node("root", full, &v, json!([ok])))])
+    };
+    let hit = |f: &ObserveFrame, x, y| hit_test(f, 0, x, y).map(|(_, n)| n.key.clone());
+    let ios = page("ios");
+    assert_eq!(hit(&ios, 15, 155), Some("key".into()));
+    assert_eq!(hit(&ios, 50, 60), Some("ok".into()));
+    assert_eq!(hit(&ios, 50, 10), Some("root".into()));
+    assert_eq!(hit(&page("android"), 50, 60), Some("container".into()), "Android's order is what is hit");
+}
+
 #[test]
 fn a_point_off_the_display_is_refused_and_one_on_it_is_not() {
     let mut f = frame(vec![]);
