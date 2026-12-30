@@ -1326,7 +1326,8 @@ mod tests {
         // A screen that grows past what the ring was made for (a resolution change) gets a new one.
         rig.store.set_view(None);
         rig.store.posted(270, 750);
-        assert!(frames.next_frame().expect("grown").0.frame >= 8);
+        // The view's end counts the old frame again, which may come first and goes through the old ring.
+        while frames.next_frame().expect("grown").0.height != 750 {}
         assert_ne!(rig.rings(), first);
         assert_eq!(frames.torn, 0);
     }
