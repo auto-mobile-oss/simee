@@ -33,7 +33,7 @@ use sim_recording::recording::track::{DiskSink, TrackSink, append_row};
 use sim_recording::recording::{Clock as RecordingClock, Device, EventsTrack, Origin, OriginKind, State, Transcode, Video, VideoState};
 
 use super::logs::{self, LogSource, Tap};
-use super::segments::Segmenter;
+use super::segments::{Segmenter, name_pictures};
 use super::{CLOCK_SOURCE, Options, Recorders, take};
 use crate::stream::Target;
 use crate::transcode::Preset;
@@ -883,6 +883,7 @@ impl Recorders {
             };
             video.extra.insert(MARK.into(), json!("stock"));
             m.video = Some(video);
+            name_pictures(&take.dir, m);
             common(m);
             m.keep = take.keep;
             if let Some(why) = &failed {

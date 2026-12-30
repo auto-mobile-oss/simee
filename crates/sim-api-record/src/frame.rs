@@ -13,6 +13,10 @@
 //! else through the host's ffmpeg (VideoToolbox's decoder here reports a picture's size, not its
 //! pixels). With neither, the answer is `unsupported: ...` saying what to provision.
 //!
+//! A foldable's video goes from one screen to the other (`video.pictures`, #6295): `display` asks for the
+//! last frame that screen showed at or before `t_ns`, and the answer names the frame's screen. The bars
+//! the transcode put around a smaller picture are cut off, so both sources answer with the same picture.
+//!
 //! The last [`CACHE_FRAMES`] decoded frames are kept in the process, so stepping through a GOP
 //! decodes it once.
 
@@ -28,7 +32,8 @@ use serde_json::{Value, json};
 use sim_core::ffmpeg;
 use sim_core::frame::{Frame, encode_png};
 use sim_recording::fmp4_read::{self, Init};
-use sim_recording::recording::Video;
+use sim_recording::playback::{glass_at, picture_at, segment_pictures};
+use sim_recording::recording::{Picture, Rect, Video};
 use sim_recording::webm;
 
 use super::read::inside;
@@ -255,6 +260,42 @@ fn webm_frame(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: u
     Ok((frames.swap_remove(at), start + kept[at]))
 }
 
+/// The `display` parameter: `outer` or `inner`.
+fn glass(p: &Value) -> Result<Option<&str>, String> {
+    match p.get("display") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(d)) if d == "outer" || d == "inner" => Ok(Some(d)),
+        Some(other) => Err(format!("`display` is `outer` or `inner`, not {other}")),
+    }
+}
+
+/// The time to ask the video for to get the last frame `display` showed at or before `t_ns`, frames being
+/// at least `step_ns` apart; or why there is none.
+fn glass_time(pictures: &[Picture], display: &str, t_ns: u64, step_ns: u64) -> Result<u64, String> {
+    if let Some(other_from) = glass_at(pictures, display, t_ns) {
+        return Ok(other_from.map_or(t_ns, |end| end.saturating_sub(step_ns)));
+    }
+    let its = |p: &&Picture| p.display.as_deref() == Some(display);
+    Err(match pictures.iter().find(its) {
+        Some(first) => format!("the {display} screen showed nothing yet at {t_ns} ns: its first picture is at {} ns", first.t_ns),
+        None if pictures.iter().any(|p| p.display.is_some()) => format!("the {display} screen never shows in this recording"),
+        None => "the recording doesn't say which screen its video shows: leave out `display`".to_owned(),
+    })
+}
+
+/// The part of `frame` inside `rect`; `None` when that is all of it, or isn't in it.
+fn cut_out(frame: &Frame, rect: &Rect) -> Option<Frame> {
+    let whole = (rect.width, rect.height) == (frame.width, frame.height);
+    let inside = rect.x.checked_add(rect.width)? <= frame.width && rect.y.checked_add(rect.height)? <= frame.height;
+    if whole || !inside || rect.width == 0 || rect.height == 0 {
+        return None;
+    }
+    let (stride, from, len) = (frame.width as usize * 4, rect.x as usize * 4, rect.width as usize * 4);
+    let rows = frame.rgba.chunks_exact(stride).skip(rect.y as usize).take(rect.height as usize);
+    let rgba: Vec<u8> = rows.flat_map(|row| &row[from..from + len]).copied().collect();
+    Some(Frame { width: rect.width, height: rect.height, rgba })
+}
+
 #[derive(Deserialize)]
 struct IndexEntry {
     seq: u32,
@@ -328,12 +369,23 @@ impl Recorders {
         let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
         let video = manifest.video.as_ref().ok_or("the recording has no video")?;
         let webm = video.file.as_deref().and_then(|f| inside(&dir, f).ok()).filter(|f| f.is_file());
-        let (frame, shown, source) = if dir.join("video/index.jsonl").is_file() {
-            let (frame, shown) = self.segment_frame(id, &dir, video, t_ns)?;
-            (frame, shown, "segments")
+        let display = glass(p)?;
+        let (frame, shown, source, picture) = if dir.join("video/index.jsonl").is_file() {
+            // Not the manifest's: a take that still runs has none there, and a transcode's are the WebM's.
+            let pictures = match segment_pictures(&dir, &manifest) {
+                Err(e) if display.is_some() => return Err(e),
+                pictures => pictures.unwrap_or_default(),
+            };
+            let at = display.map_or(Ok(t_ns), |d| glass_time(&pictures, d, t_ns, 1))?;
+            let (frame, shown) = self.segment_frame(id, &dir, video, at)?;
+            (frame, shown, "segments", picture_at(&pictures, shown).cloned())
         } else if let Some(file) = webm {
-            let (frame, shown) = self.webm_frame(id, &file, video, t_ns)?;
-            (frame, shown, "webm")
+            // Its times are whole milliseconds, and so are the steps between its frames.
+            let at = display.map_or(Ok(t_ns), |d| glass_time(&video.pictures, d, t_ns, 1_000_000))?;
+            let (frame, shown) = self.webm_frame(id, &file, video, at)?;
+            let picture = picture_at(&video.pictures, shown);
+            let frame = picture.and_then(|p| p.rect.as_ref()).and_then(|r| cut_out(&frame, r)).map_or(frame, Arc::new);
+            (frame, shown, "webm", picture.cloned())
         } else {
             return Err("the recording's video isn't there yet (no sealed segment and no WebM)".into());
         };
@@ -345,6 +397,9 @@ impl Recorders {
         result["t_ns"] = json!(shown);
         result["requested_t_ns"] = json!(t_ns);
         result["source"] = json!(source);
+        if let Some(display) = picture.and_then(|p| p.display) {
+            result["display"] = json!(display);
+        }
         Ok(result)
     }
 
@@ -504,6 +559,32 @@ mod tests {
         }
         assert_eq!(c.len(), 4, "the cache holds at most {} MiB of pixels", MAX_HELD_BYTES >> 20);
         assert!(c.get("a", 7).is_some() && c.get("a", 3).is_none());
+    }
+
+    #[test]
+    fn a_picture_is_cut_out_of_its_bars_and_a_rect_that_isnt_in_the_frame_is_ignored() {
+        let rgba = (0u8..12).flat_map(|n| [n, 0, 0, 255]).collect();
+        let frame = Frame { width: 4, height: 3, rgba };
+        let rect = |x, y, width, height| Rect { x, y, width, height, ..Rect::default() };
+        let cut = cut_out(&frame, &rect(1, 1, 2, 2)).unwrap();
+        assert_eq!((cut.width, cut.height), (2, 2));
+        assert_eq!(cut.rgba.iter().step_by(4).copied().collect::<Vec<_>>(), [5, 6, 9, 10]);
+        for none in [rect(0, 0, 4, 3), rect(3, 0, 2, 3), rect(0, 2, 4, 2), rect(1, 1, 0, 1), rect(u32::MAX, 0, 2, 1)] {
+            assert_eq!(cut_out(&frame, &none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn a_screen_that_shows_nothing_says_why() {
+        let picture =
+            |t_ns, display: Option<&str>| Picture { t_ns, display: display.map(Into::into), width: 2, height: 2, ..Default::default() };
+        let named = [picture(5, Some("outer")), picture(90, Some("inner"))];
+        assert_eq!(glass_time(&named, "outer", 200, 10), Ok(80), "the last before the other's first");
+        assert_eq!(glass_time(&named, "inner", 200, 10), Ok(200));
+        assert!(glass_time(&named, "inner", 50, 10).unwrap_err().contains("its first picture is at 90 ns"));
+        assert!(glass_time(&named[..1], "inner", 50, 10).unwrap_err().contains("never shows in this recording"));
+        assert!(glass_time(&[picture(0, None)], "inner", 50, 10).unwrap_err().contains("doesn't say which screen"));
+        assert!(glass_time(&[], "inner", 50, 10).unwrap_err().contains("doesn't say which screen"));
     }
 
     #[test]
