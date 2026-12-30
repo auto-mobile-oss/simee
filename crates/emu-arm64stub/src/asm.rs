@@ -221,7 +221,8 @@ simee_stub_handler:
     b.ne 1b
     mrs x6, tpidr_el0
     str x6, [x4]
-    // The FP and SIMD record comes first in the context's reserved space.
+    // The FP and SIMD record comes first in the context's reserved space. An SVE record after it is left as it is:
+    // switching guest threads on a host with SVE needs it too (docs/design/arm64-translator.md "Open").
     add x3, x19, #464
     ldr w6, [x3]
     movz w7, #0x8001

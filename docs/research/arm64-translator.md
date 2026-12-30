@@ -51,12 +51,43 @@ and guest process switches, which cost 0.3 to 12 µs depending on whether the ot
 The guest kernel is translated in either design. So a cold start, a third of it kernel time, depends on the translator as
 much as on the entry costs, and compute-bound app code, 93% in user mode, hardly at all.
 
+## The stub
+
+`crates/emu-arm64stub` ([design](../design/arm64-translator.md#the-stub)), on `ubuntu-24.04-arm` (a Neoverse-N2 this
+time, 4 vCPUs, kernel 7.0, no `/dev/kvm`), run
+[52781919206](https://github.com/auto-mobile-oss/simee/actions/runs/52781919206). Medians of 9 rounds, from one run.
+`examples/stub_costs.rs`; the in-process figures are `costs.rs` in the same job.
+
+| Stopped thread, answered by another process | ns |
+|---|---|
+| Trapped call, both sides spinning | 1,887 |
+| Trapped call, spinning 20,000 loads, then asleep | 1,860 |
+| Trapped call, asleep | 16,153 |
+| Trapped call, asleep, everything on one CPU | 10,726 |
+| Page fault (supervisor, then mapper), spinning | 6,871 |
+| Page fault, spinning, then asleep | 6,916 |
+| Page fault, asleep | 36,284 |
+| Page fault, asleep, one CPU | 33,114 |
+| Trapped call with `PTRACE_SYSEMU` instead | 14,773 |
+| The same, one CPU | 7,421 |
+| In one process, same job: trapped call / fault | 1,323 / 4,522 |
+
+In a container with Docker's default seccomp profile the figures were within 10% (`ptrace` on one CPU: 12%), and every
+test passed: the profile permits `seccomp` filters, `memfd_create`, executing a memory file, `eventfd`, `futex` and,
+on this kernel, `ptrace`.
+
+The stub's costs are what matters for the estimate above: at 1.9 µs a call and 6.9 µs a fault, native user code adds
+about 50% to a cold start's CPU time and 13% to compiling (the same arithmetic, still an estimate), where the
+in-process figures gave 23% and 6%. Spinning costs a host CPU for each side that waits; with more stubs than CPUs, the
+asleep figures apply.
+
 ## Not measured
 
 - The translated kernel's slowdown (there is no translator yet).
 - How often the guest changes mappings (`mmap`, `munmap`, `mprotect` and the kernel's own).
 - A software TLB's cost for stores and independent loads on arm64.
 - Any host with 16 KiB or 64 KiB pages, or 39-bit addresses.
+- A fault filled with more than one page, or handed from the faulting thread to the mapper without the supervisor.
 
 ## Existing work
 
