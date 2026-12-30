@@ -77,6 +77,13 @@ pub(crate) enum Place {
     Bit(Sum, u8, u8),
 }
 
+/// Whether rsp and this distance is likely the page that rsp is in, which the entry kept for the stack has. One further off goes through the table
+/// like any other: it would take the kept entry away from the stack, to be fetched back at the next `push`. ART looks 8 KiB below rsp at the start of
+/// every method that calls, to find the stack's end (#4837).
+fn near_stack(disp: i64) -> bool {
+    (-(PAGE as i64)..PAGE as i64).contains(&disp)
+}
+
 /// A sum of guest registers, by number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sum {
@@ -112,7 +119,7 @@ impl Place {
         let (base, index) = (base.flatten(), index.flatten());
         match (base, index, segment) {
             (None, None, None) => return Some(Place::Fixed { va: m.disp, relative: m.rip_relative }),
-            (Some(RSP), None, None) if !narrow => return Some(Place::Stack(m.disp as i32)),
+            (Some(RSP), None, None) if !narrow && near_stack(m.disp as i64) => return Some(Place::Stack(m.disp as i32)),
             // Relative to RIP and to a segment: the sum doesn't fit a displacement. Compilers don't write it.
             (None, None, Some(_)) if i32::try_from(m.disp as i64).is_err() => return None,
             _ => {}
@@ -215,9 +222,11 @@ fn add_constant(asm: &mut Asm, from: u8, disp: i32) {
 }
 
 impl Sum {
-    /// The base register and the distance from it, if there is nothing else.
+    /// The base register and the distance from it, if there is nothing else. Not for rsp, whose accesses of this kind are too far from it to be in
+    /// a group with those through the kept entry ([`Place::Stack`]), which is what `group.rs` takes a group of rsp to be.
     pub fn simple(self) -> Option<(u8, i32)> {
-        if self.index.is_some() || self.segment.is_some() || self.narrow { None } else { self.base.map(|b| (b, self.disp)) }
+        let other = self.index.is_some() || self.segment.is_some() || self.narrow || self.base == Some(RSP);
+        if other { None } else { self.base.map(|b| (b, self.disp)) }
     }
 
     /// Brings the registers kept in the area to the scratch ones. The segment's base is left out.

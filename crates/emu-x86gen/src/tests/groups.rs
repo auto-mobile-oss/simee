@@ -18,12 +18,21 @@ fn assemble(key: &Key, write: impl Fn(&mut CodeAssembler) -> Result<(), IcedErro
 #[test]
 fn what_is_in_a_group() {
     // How many accesses are covered, and by how many checks.
-    let all: [(&str, u64, u64, Write); 23] = [
+    let all: [(&str, u64, u64, Write); 25] = [
         ("two off one register", 1, 1, |a| {
             a.mov(rax, qword_ptr(rbx))?;
             a.mov(ecx, dword_ptr(rbx + 8))
         }),
         ("one", 0, 0, |a| a.mov(rax, qword_ptr(rbx))),
+        ("far off rsp: each has its own check", 0, 0, |a| {
+            a.mov(rax, qword_ptr(rsp - 0x2000))?;
+            a.mov(rcx, qword_ptr(rsp - 0x1ff8))
+        }),
+        ("a look far below rsp doesn't end the stack's group", 1, 1, |a| {
+            a.push(rax)?;
+            a.test(qword_ptr(rsp - 0x2000), rax)?;
+            a.push(rcx)
+        }),
         ("the register was written", 0, 0, |a| {
             a.mov(rax, qword_ptr(rbx))?;
             a.inc(rbx)?;
