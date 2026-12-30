@@ -215,9 +215,9 @@ fn a_test_that_exits_the_process_or_hangs_is_reported_as_that() {
 fn a_runtime_that_is_not_installed_says_how_to_install_it() {
     let d = dir("missing");
     let mut h = host(&d);
-    h.runtime = provision::RUNTIME;
+    h.runtime = provision::RUNTIME_LINUX;
     let e = call(&h, json!({"tests": [dex(&d)], "backend": "native"})).expect_err("not installed");
-    assert!(e.contains("install: true") && e.contains("MB download") && e.contains("92 MB installed"), "{e}");
+    assert!(e.contains("install: true") && e.contains("MB download") && e.contains("87 MB installed"), "{e}");
 }
 
 #[test]
@@ -357,13 +357,15 @@ fn the_framework_needs_an_image_and_an_api_host_art_can_stand_in_for() {
     let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "backend": "native"})).expect_err("no layoutlib");
     assert!(e.contains("layoutlib's native runtime isn't installed") && e.contains("install: true"), "{e}");
     // With it installed, the next thing missing is an image.
-    let ll = d.join("sdk/simee/host-art/layoutlib-15.0.1/data/linux/lib64");
+    let ll = d.join("sdk/simee/host-art/layoutlib-16.0.1/data/linux/lib64");
     std::fs::create_dir_all(&ll).expect("dirs");
     std::fs::write(ll.join("libandroid_runtime.so"), "so").expect("lib");
     let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "backend": "native"})).expect_err("no image");
-    assert!(e.contains("no API 35 x86_64 system image") && e.contains("emu -provision 35"), "{e}");
-    let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "api": 36, "backend": "native"})).expect_err("API 36");
+    assert!(e.contains("no API 36 x86_64 system image") && e.contains("emu -provision 36"), "{e}");
+    let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "api": 37, "backend": "native"})).expect_err("API 37");
     assert!(e.contains("needs a newer host ART"), "{e}");
+    let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "api": 35, "backend": "native"})).expect_err("API 35");
+    assert!(e.contains("older than the runtime"), "{e}");
     let e = call(&host(&d), json!({"tests": [dex(&d)], "framework": true, "system_image": d.join("none.img"), "backend": "native"}))
         .expect_err("no file");
     assert!(e.contains("none.img"), "{e}");
@@ -385,7 +387,7 @@ fn a_zip_of_class_files_is_refused_before_a_process_starts() {
 fn images_are_found_by_api_with_default_first() {
     let d = dir("images");
     for tag in ["google_apis", "default"] {
-        let p = d.join(format!("sdk/system-images/android-35/{tag}/x86_64/system.img"));
+        let p = d.join(format!("sdk/system-images/android-36/{tag}/x86_64/system.img"));
         std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
         std::fs::write(&p, "img").expect("img");
     }

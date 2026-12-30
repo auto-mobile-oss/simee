@@ -75,14 +75,15 @@ fn with(dir: &Path, image: Option<&Path>, then: &dyn Fn(&Host<'_>)) {
 fn code_is_for_one_boot_image_and_one_app() {
     let dir = Scratch::new("emu-hostart-app-code-find");
     fake_runtime(&dir);
-    let store = store(dir.join("code")).expect("a store");
+    let store = store(dir.join("code"), "x86_64").expect("a store");
     let (first, second) = (dir.join("boot/k-1/boot.art"), dir.join("boot/k-2/boot.art"));
     with(&dir, Some(&first), &|host| {
         let key = key(host, "classes.dex 1 1").expect("a key");
-        let put = |to: &Path| FILES.iter().try_for_each(|f| std::fs::write(to.join(f), b"code").map_err(Error::io(to)));
+        let put =
+            |to: &Path| FILES.iter().try_for_each(|f| std::fs::write(to.join(image::under("x86_64", f)), b"code").map_err(Error::io(to)));
         assert!(matches!(store.make(&key, "", &|| false, &put), Ok(Made::Image(_))));
         let found = find(host, &store, "classes.dex 1 1").expect("found");
-        assert!(FILES.iter().all(|f| found.join(f).is_file()));
+        assert!(FILES.iter().all(|f| found.join(image::under("x86_64", f)).is_file()));
         assert_eq!(find(host, &store, "classes.dex 2 1"), None);
     });
     with(&dir, Some(&second), &|host| assert_eq!(find(host, &store, "classes.dex 1 1"), None));
@@ -116,7 +117,7 @@ cat "$p" > "$o"; echo "$@" > "${o%.odex}.vdex"
     );
     let work = std::fs::canonicalize(&*dir).expect("dir").join("work");
     std::fs::create_dir_all(work.join("app")).expect("dirs");
-    std::fs::create_dir_all(dir.join("out/arm64")).expect("dirs");
+    std::fs::create_dir_all(dir.join("out/x86_64")).expect("dirs");
     let sample = apk(&[("AndroidManifest.xml", b"x"), ("classes.dex", b"dex\n039\0")]);
     std::fs::write(dir.join("same.apk"), &sample).expect("written");
     // A run reads who signed the system's.
@@ -131,8 +132,8 @@ cat "$p" > "$o"; echo "$@" > "${o%.odex}.vdex"
         let classpath = std::fs::read_to_string(work.join("classpath")).expect("written");
         assert!(classpath.trim().ends_with(&format!(":{}", apk.display())), "{classpath}");
         compile(host, &apk, &profile, &dir.join("out"), &work).expect("compiled");
-        assert_eq!(std::fs::read_to_string(dir.join("out/arm64/base.odex")).expect("there"), "used\n");
-        let said = std::fs::read_to_string(dir.join("out/arm64/base.vdex")).expect("there");
+        assert_eq!(std::fs::read_to_string(dir.join("out/x86_64/base.odex")).expect("there"), "used\n");
+        let said = std::fs::read_to_string(dir.join("out/x86_64/base.vdex")).expect("there");
         assert!(said.contains("--dex-location=base.apk") && said.contains("--compiler-filter=speed-profile"), "{said}");
     });
 }

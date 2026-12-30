@@ -2859,7 +2859,8 @@ the second line that an address has in the jump cache (#4837), about the fourth:
 ([run 52571411833](https://github.com/auto-mobile-oss/simee/actions/runs/52571411833), a Xeon 6975P-C, medians of 7 alternated rounds), nor the blocks
 that are copied along with one (#4837), about the first two again: starts of `true` took 0.86 and 0.89 of the time before it, and of `ls` 0.87 and 0.89
 ([run 52657339422](https://github.com/auto-mobile-oss/simee/actions/runs/52657339422), two runners with an EPYC 9V74, 2026-12-29, geometric means of 6 alternated
-rounds on each; no Intel CPU). None of them has been measured against QEMU by these rules.
+rounds on each), and on three with an Intel CPU 0.84, 0.86 and 0.89, and 0.85, 0.85 and 0.85 ([run 52682046744](https://github.com/auto-mobile-oss/simee/actions/runs/52682046744),
+two Xeon 6975P-C and a Xeon Platinum 8370C, 2026-12-30, the same way). None of them has been measured against QEMU by these rules.
 
 ## Not yet measured
 

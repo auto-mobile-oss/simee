@@ -63,7 +63,7 @@ impl Fs<'_> {
     }
 }
 
-/// The most bytes read out of one entry of an APEX or a jar: the largest on an API 35 image is about 150 MB.
+/// The most bytes read out of one entry of an APEX or a jar: the largest on an API 36 image is about 150 MB.
 const MAX_ENTRY: u64 = 1 << 30;
 
 /// Entry `name` of a zip whole, its size not trusted.
@@ -383,16 +383,16 @@ mod tests {
     #[test]
     fn an_image_is_named_for_its_api_and_build() {
         let p = "ro.build.id=BE2A.250530.026.D1\nro.build.version.incremental=13717527\nro.x=1\n";
-        assert_eq!(image_id(p, 35), "35-BE2A.250530.026.D1-13717527");
-        assert_eq!(image_id("", 35), "35-unknown-0");
-        assert_eq!(image_id("ro.build.id=../../x y\n", 35), "35-.._.._x_y-0", "never a path");
+        assert_eq!(image_id(p, 36), "36-BE2A.250530.026.D1-13717527");
+        assert_eq!(image_id("", 36), "36-unknown-0");
+        assert_eq!(image_id("ro.build.id=../../x y\n", 36), "36-.._.._x_y-0", "never a path");
         assert_eq!(prop("a=1\nab=2\n", "a").as_deref(), Some("1"));
     }
 
     #[test]
     fn two_calls_make_one_extraction_and_neither_removes_the_others() {
         let cache = sim_core::scratch::Scratch::new("emu-hostart-kept");
-        let (dir, profile) = (cache.join("35-X-1"), host_art::LINUX_X86_64.api_profile(35).expect("35"));
+        let (dir, profile) = (cache.join("36-X-1"), host_art::LINUX_X86_64.api_profile(36).expect("36"));
         let made = std::sync::atomic::AtomicU32::new(0);
         let make = |tmp: &Path| {
             made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -424,9 +424,9 @@ mod tests {
 
     #[test]
     fn the_stamp_names_what_the_extraction_was_patched_for() {
-        let a = stamp(host_art::LINUX_X86_64.api_profile(35).expect("35"));
-        assert!(a.starts_with("api=35 layoutlib=15.0.1 dex=mapped critical=android.graphics.Bitmap"), "{a}");
-        assert!(a.contains(",android.view.MotionEvent real=android.view.MotionEvent.nativeGetSurfaceRotation"), "{a}");
+        let a = stamp(host_art::LINUX_X86_64.api_profile(36).expect("36"));
+        assert!(a.starts_with("api=36 layoutlib=16.0.1 dex=mapped critical=android.graphics.Bitmap"), "{a}");
+        assert!(a.contains(",android.view.MotionEvent,") && a.ends_with(",android.os.Trace real=\n"), "{a}");
     }
 
     #[test]
@@ -439,7 +439,7 @@ mod tests {
         std::fs::write(fw.join("bootclasspath.txt"), "/apex/com.android.art/javalib/core-oj.jar\n/system/framework/framework.jar\n")
             .expect("list");
         let ll = dir.join("ll");
-        let profile = host_art::LINUX_X86_64.api_profile(35).expect("35");
+        let profile = host_art::LINUX_X86_64.api_profile(36).expect("36");
         let e = assemble(&fw, &ll, profile).expect_err("no layoutlib").to_string();
         assert!(e.contains("data/icu") || e.contains("ICU"), "{e}");
         for (p, text) in [
@@ -467,7 +467,7 @@ mod tests {
         let dir = sim_core::scratch::Scratch::new("emu-hostart-fw-bad");
         let img = dir.join("system.img");
         std::fs::write(&img, vec![0u8; 4096]).expect("img");
-        let e = cache_dir(&dir, &img, 35).expect_err("not an image").to_string();
+        let e = cache_dir(&dir, &img, 36).expect_err("not an image").to_string();
         assert!(e.contains("system.img"), "{e}");
     }
 
@@ -483,15 +483,15 @@ mod tests {
         assert!(copy_apex(b"nope", &dir, "bad.apex").is_err());
     }
 
-    /// Against a real API 35 `system.img` (any CPU: only its jars are read):
+    /// Against a real API 36 `system.img` (any CPU: only its jars are read):
     /// `SIMEE_HOSTART_IMAGE=<system.img> cargo nextest run -p simee-emu-hostart --run-ignored all real_image`.
     #[test]
-    #[ignore = "needs SIMEE_HOSTART_IMAGE, an API 35 system.img"]
+    #[ignore = "needs SIMEE_HOSTART_IMAGE, an API 36 system.img"]
     fn a_real_image_gives_its_whole_boot_classpath() {
         let Ok(image) = std::env::var("SIMEE_HOSTART_IMAGE") else { return eprintln!("skipped: set SIMEE_HOSTART_IMAGE") };
         let dir = sim_core::scratch::Scratch::new("emu-hostart-image");
         extract(Path::new(&image), &dir).expect("extracts");
-        patch_jars(&dir, host_art::LINUX_X86_64.api_profile(35).expect("35")).expect("patches");
+        patch_jars(&dir, host_art::LINUX_X86_64.api_profile(36).expect("36")).expect("patches");
         let jars = image_jars(&dir).expect("every jar is there");
         for (_, jar) in &jars {
             let mut zip = zip::ZipArchive::new(File::open(jar).expect("jar")).expect("zip");

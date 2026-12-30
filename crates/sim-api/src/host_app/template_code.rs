@@ -17,7 +17,7 @@ use super::{Host, Ready, WorkDir, app, cache};
 const SAMPLE: &str = include_str!("sample.json");
 
 fn store(host: &Host) -> Result<Store, String> {
-    app_code::store(cache(host).join("app-code")).map_err(|e| e.to_string())
+    app_code::store(cache(host).join("app-code"), host.support()?.isa).map_err(|e| e.to_string())
 }
 
 /// Has `ready` use its app's compiled code, if there is any for the boot image it starts from.

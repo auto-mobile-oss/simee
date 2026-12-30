@@ -245,7 +245,7 @@ pub struct Request<'a> {
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
     pub live: Option<Live<'a>>,
-    /// The app's own compiled code ([`crate::app_code`]), a directory with `arm64/base.odex` in it.
+    /// The app's own compiled code ([`crate::app_code`]), a directory with `<isa>/base.odex` in it.
     pub code: Option<&'a Path>,
     pub limits: Limits<'a>,
 }
@@ -451,14 +451,14 @@ struct Extra<'a> {
 }
 
 /// Where the runner gets the system's fonts from, the image's folder if there is one, and where it writes them.
-fn fonts(image: Option<&Path>, to: Option<&Path>) -> Vec<String> {
+fn fonts(image: Option<&Path>, isa: &str, to: Option<&Path>) -> Vec<String> {
     let mut args = Vec::new();
     #[cfg(unix)]
     if let Some(folder) = image.and_then(Path::parent) {
-        args.extend(["--font-table".to_owned(), folder.join(crate::image::FONTS).display().to_string()]);
+        args.extend(["--font-table".to_owned(), folder.join(crate::image::under(isa, crate::image::FONTS)).display().to_string()]);
     }
     #[cfg(not(unix))]
-    let _ = image;
+    let _ = (image, isa);
     if let Some(to) = to {
         args.extend(["--write-font-table".to_owned(), to.display().to_string()]);
     }
@@ -469,7 +469,7 @@ fn fonts(image: Option<&Path>, to: Option<&Path>) -> Vec<String> {
 fn start(host: &Host<'_>, work: &Path, args: &[String], with: &Extra<'_>, limits: &Limits<'_>) -> Result<launch::Outcome> {
     let dex = work.join("HostApp.dex");
     std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
-    let mut runner = fonts(host.image, with.more.fonts_to);
+    let mut runner = fonts(host.image, host.runtime.build().isa, with.more.fonts_to);
     runner.extend(["--main".to_owned(), MAIN.to_owned()]);
     runner.extend_from_slice(args);
     let mut classpath = vec![dex];

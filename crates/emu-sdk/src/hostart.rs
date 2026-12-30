@@ -1,12 +1,11 @@
-//! The pinned runtimes behind `host_test` (#4486): R8's prebuilt host ART of Android 15 for Linux
-//! x86_64, simee's own build of Android 16's for Apple silicon Macs (#5102), and layoutlib's host
-//! `libandroid_runtime`, each fetched through the resumable download and checked against its pinned
-//! size and SHA-256 before anything is unpacked, never at build time.
+//! The pinned runtimes behind `host_test` (#4486): simee's own build of Android 16's host ART for Linux x86_64
+//! and for Apple silicon Macs (#5102), and layoutlib's host `libandroid_runtime`, each fetched through the
+//! resumable download and checked against its pinned size and SHA-256 before anything is unpacked, never at
+//! build time.
 //!
-//! Only the runtime part of R8's 979 MB tarball is kept, what [`sim_core::host_art::Build`] names:
-//! about 92 MB under `<sdk>/simee/host-art/<release>/`; the rest
-//! (Cuttlefish's host tools, build jars, a second copy of libcore) is dropped after the unpack and
-//! the tarball deleted. From layoutlib's jar only the native library, ICU data, keyboard layout
+//! The runtime's archive is small (about 29 MB); a run loads nearly all of it, and what [`sim_core::host_art::Build`]
+//! names is kept under `<sdk>/simee/host-art/<release>/`, the rest dropped after the unpack and the archive
+//! deleted. From layoutlib's jar only the native library, ICU data, keyboard layout
 //! and fonts are kept, under `<sdk>/simee/host-art/layoutlib-<version>/`.
 use std::path::{Path, PathBuf};
 
@@ -23,13 +22,12 @@ pub struct Pinned {
     pub sha256: &'static str,
 }
 
-/// R8's host ART 15: `tools/linux/host/art-15.0.0-beta2.tar.gz.sha1` in R8's repository names the
-/// object (the SHA-1 is the object's name in the `r8-deps` bucket). Pinned by size and SHA-256 on
-/// 2026-12-20.
-pub const RUNTIME: Pinned = Pinned {
-    url: "https://storage.googleapis.com/r8-deps/b793914b82da4e1b94ec14750788981063b8c57f",
-    size: 979_241_909,
-    sha256: "ad176d0ffebf19dd2e2d970048e81516848859e4ca319d9bc7de45bce6fe0e0d",
+/// simee's own host ART of Android 16 for Linux x86_64, release `art-16.0.0_r4-4` of auto-mobile-oss/host-art, which
+/// holds `bin/dex2oat`. Pinned by the size and SHA-256 of the archive on 2026-12-30.
+pub const RUNTIME_LINUX: Pinned = Pinned {
+    url: "https://github.com/auto-mobile-oss/host-art/releases/download/art-16.0.0_r4-4/art-16.0.0_r4-4-linux-x86_64.tar.gz",
+    size: 34_253_888,
+    sha256: "9069f231fb43cd041a62c87618b97db0552a5268920c4d76eceaf6371a2797d7",
 };
 
 /// simee's own host ART for Apple silicon Macs, a release of its fork of Android's sources,
@@ -43,15 +41,15 @@ pub const RUNTIME_MACOS: Pinned = Pinned {
 
 /// The archive of `build`.
 pub fn runtime_pin(build: &Build) -> &'static Pinned {
-    if build.release == sim_core::host_art::MACOS_ARM64.release { &RUNTIME_MACOS } else { &RUNTIME }
+    if build.release == sim_core::host_art::MACOS_ARM64.release { &RUNTIME_MACOS } else { &RUNTIME_LINUX }
 }
 
-/// layoutlib's `layoutlib-runtime` 15.0.1 for Linux, matched to Android 15's framework
-/// (`ALR1.240830.016`), from Google's Maven. Pinned by size and SHA-256 on 2026-12-20.
-pub const LAYOUTLIB: Pinned = Pinned {
-    url: "https://dl.google.com/dl/android/maven2/com/android/tools/layoutlib/layoutlib-runtime/15.0.1/layoutlib-runtime-15.0.1-linux.jar",
-    size: 75_385_676,
-    sha256: "74d91878eff2743144f59030a54d523b41a012657e5f78896d72968300339220",
+/// layoutlib's `layoutlib-runtime` 16.0.1 for Linux, matched to Android 16's framework, from Google's Maven.
+/// Pinned by size and SHA-256 on 2026-12-30; Maven's `.sha256` and `.sha1` beside the jar say the same.
+pub const LAYOUTLIB_LINUX: Pinned = Pinned {
+    url: "https://dl.google.com/dl/android/maven2/com/android/tools/layoutlib/layoutlib-runtime/16.0.1/layoutlib-runtime-16.0.1-linux.jar",
+    size: 76_575_755,
+    sha256: "f7d108d5032e6676f6598d65f6083935b0eeebc5ece9bcc1ab5cf43180790add",
 };
 
 /// layoutlib's `layoutlib-runtime` 16.0.1 for Apple silicon, matched to Android 16's framework, from
@@ -64,7 +62,7 @@ pub const LAYOUTLIB_MACOS: Pinned = Pinned {
 
 /// The jar of the layoutlib `profile` takes.
 pub fn layoutlib_pin(profile: &ApiProfile) -> &'static Pinned {
-    if profile.native_lib.contains("/mac-arm/") { &LAYOUTLIB_MACOS } else { &LAYOUTLIB }
+    if profile.native_lib.contains("/mac-arm/") { &LAYOUTLIB_MACOS } else { &LAYOUTLIB_LINUX }
 }
 
 /// The package name installs lock and are recorded under.
@@ -261,14 +259,13 @@ mod tests {
 
     #[test]
     fn the_pins_in_the_tree_are_well_formed() {
-        for p in [RUNTIME, RUNTIME_MACOS, LAYOUTLIB, LAYOUTLIB_MACOS] {
+        for p in [RUNTIME_LINUX, RUNTIME_MACOS, LAYOUTLIB_LINUX, LAYOUTLIB_MACOS] {
             assert!(p.url.starts_with("https://") && p.size > 0);
             assert!(p.sha256.len() == 64 && p.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{}", p.sha256);
         }
-        assert!(RUNTIME.url.ends_with("b793914b82da4e1b94ec14750788981063b8c57f"), "R8's object name is its tarball's SHA-1");
-        assert_eq!(runtime_pin(&LINUX_X86_64), &RUNTIME);
+        assert_eq!(runtime_pin(&LINUX_X86_64), &RUNTIME_LINUX);
         assert_eq!(runtime_pin(&MACOS_ARM64), &RUNTIME_MACOS);
-        for (build, pin) in [(&LINUX_X86_64, &LAYOUTLIB), (&MACOS_ARM64, &LAYOUTLIB_MACOS)] {
+        for (build, pin) in [(&LINUX_X86_64, &LAYOUTLIB_LINUX), (&MACOS_ARM64, &LAYOUTLIB_MACOS)] {
             assert_eq!(layoutlib_pin(build.profile), pin);
             assert!(pin.url.contains(&format!("/{}/", build.profile.layoutlib)), "{}", pin.url);
         }
@@ -277,6 +274,13 @@ mod tests {
             RUNTIME_MACOS.url.ends_with(&format!("/{release}/{release}-macos-aarch64.tar.gz")),
             "the archive of the release a run looks for"
         );
+        let release = LINUX_X86_64.release;
+        assert!(
+            RUNTIME_LINUX.url.ends_with(&format!("/{release}/{release}-linux-x86_64.tar.gz")),
+            "the archive of the release a run looks for: {}",
+            RUNTIME_LINUX.url
+        );
+        assert_ne!(LINUX_X86_64.release, MACOS_ARM64.release, "each host's runtime has its own release");
     }
 
     #[test]
@@ -297,7 +301,10 @@ mod tests {
         let dir = sdk.install_host_art(&pin, &LINUX_X86_64).expect("installs");
         assert_eq!(dir, runtime_dir(sdk.root(), RELEASE));
         assert!(runtime_complete(&dir, &LINUX_X86_64));
-        assert!(!dir.join("framework").exists() && !dir.join("lib64/libvulkan.so").exists(), "what a run doesn't load is left out");
+        assert!(
+            !dir.join("framework/tradefed.jar").exists() && !dir.join("lib64/libvulkan.so").exists(),
+            "what a run doesn't load is left out"
+        );
         assert_eq!(std::fs::read_to_string(dir.join("bin/dalvikvm64")).expect("read"), "file bin/dalvikvm64");
         assert_eq!(sdk.installed_host_art(&LINUX_X86_64), Some(dir.clone()));
         assert!(std::fs::read_dir(sdk.downloads()).map_or(true, |d| d.flatten().next().is_none()), "the archive is deleted");
@@ -319,9 +326,9 @@ mod tests {
     #[test]
     fn an_archive_missing_a_file_a_run_loads_is_refused_whole() {
         let (mut pin, sdk, work) = served("short", false);
-        // Rebuild the archive without libart.so and pin that one.
+        // Rebuild the archive without the libcore jar and pin that one.
         let top = work.join("tree").join(RELEASE);
-        std::fs::remove_file(top.join("lib64/libart.so")).expect("remove");
+        std::fs::remove_file(top.join("framework/core-all.jar")).expect("remove");
         let archive = work.join("short.tar.gz");
         assert!(
             Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(work.join("tree")).arg(RELEASE).status().expect("tar").success()
@@ -359,7 +366,7 @@ mod tests {
         let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
         sdk.quiet = true;
         let dir = sdk.install_layoutlib(&Pinned { url, size, sha256: sha }, LINUX_X86_64.profile).expect("installs");
-        assert_eq!(dir, layoutlib_dir(sdk.root(), "15.0.1"));
+        assert_eq!(dir, layoutlib_dir(sdk.root(), "16.0.1"));
         assert_eq!(std::fs::read(dir.join(NATIVE_LIB)).expect("lib"), b"elf");
         assert!(dir.join("data/icu/icudt75l.dat").is_file() && dir.join("data/keyboards/Generic.kcm").is_file());
         assert!(dir.join("data/fonts/Roboto-Regular.ttf").is_file());

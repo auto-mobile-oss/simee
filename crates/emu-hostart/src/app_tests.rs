@@ -157,7 +157,7 @@ fn an_apks_libraries_are_listed_once_whatever_the_abi() {
 #[cfg(unix)]
 mod on_unix {
     use sim_core::host_app;
-    use sim_core::host_art::{LINUX_X86_64, MACOS_ARM64};
+    use sim_core::host_art::LINUX_X86_64;
     use sim_core::script::write_script;
 
     use super::*;
@@ -218,7 +218,6 @@ echo '{"event":"done"}' >> "$R"
 "#,
         );
         let runtime = Runtime::at(&*dir, &LINUX_X86_64).expect("runtime");
-        assert!(Runtime::at(&*dir, &MACOS_ARM64).is_err());
         let apk = signed_app(&dir);
         let resources = system(&dir);
         let (work, native) = (dir.join("work"), Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") });
@@ -437,7 +436,8 @@ cat > /dev/null
 #[test]
 fn the_fonts_are_the_images_and_only_a_recording_writes_them() {
     let (image, to) = (Path::new("/images/k-1/boot.art"), Path::new("/work/fonts.map"));
-    assert_eq!(fonts(Some(image), None), ["--font-table", "/images/k-1/arm64/fonts.map"]);
-    assert_eq!(fonts(None, Some(to)), ["--write-font-table", "/work/fonts.map"]);
-    assert!(fonts(None, None).is_empty(), "the runner builds them");
+    assert_eq!(fonts(Some(image), "arm64", None), ["--font-table", "/images/k-1/arm64/fonts.map"]);
+    assert_eq!(fonts(Some(image), "x86_64", None), ["--font-table", "/images/k-1/x86_64/fonts.map"]);
+    assert_eq!(fonts(None, "arm64", Some(to)), ["--write-font-table", "/work/fonts.map"]);
+    assert!(fonts(None, "arm64", None).is_empty(), "the runner builds them");
 }

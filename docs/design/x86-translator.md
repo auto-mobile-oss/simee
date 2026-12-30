@@ -610,7 +610,17 @@ entered by the jump cache when that has it.
   | first boot, 1 vCPU | 1.011 (0.984 to 1.040) | 0.995 (0.936 to 1.058) |
 
   Boots don't tell the two apart. With 8 blocks instead of 128, or none from other pages, starts gained 5 to 8% (run 52648281907, one host, 3 rounds).
-  Not measured on an Intel CPU.
+  The same two builds and rounds on three hosts with an Intel CPU (run 52682046744, 2026-12-30):
+
+  | | Xeon 6975P-C | another Xeon 6975P-C | Xeon Platinum 8370C |
+  | --- | --- | --- | --- |
+  | a start of `true` | 0.843 (0.809 to 0.878) | 0.862 (0.841 to 0.882) | 0.894 (0.802 to 0.997) |
+  | a start of `ls` | 0.850 (0.824 to 0.876) | 0.849 (0.818 to 0.880) | 0.850 (0.781 to 0.926) |
+  | first boot, 4 vCPUs | 0.984 (0.967 to 1.001) | 0.990 (0.973 to 1.007) | 0.997 (0.973 to 1.021) |
+  | first boot, 1 vCPU | 0.974 (0.945 to 1.003) | 0.990 (0.962 to 1.019) | 1.027 (0.965 to 1.093) |
+
+  The limits, set before the run for the first two Intel hosts it got, were 0.95 for `true`, 1.01 for boots with 4 vCPUs and 1.02 with 1: both met them.
+  The Xeon Platinum 8370C was a third, and its boots with 1 vCPU were over the limit. Whether that is this CPU or noise, six rounds don't show.
 - **One block for all addresses** starts programs faster than copies do, but boots with 1 vCPU got slower with it on AMD: "Tried, and left out"
   has the figures.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
