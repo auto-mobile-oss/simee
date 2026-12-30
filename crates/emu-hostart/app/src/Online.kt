@@ -2,6 +2,7 @@
 // (Services.kt). The connections are this host's own; the network's names and numbers are a phone's.
 package simee.host
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -19,6 +20,7 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
@@ -173,6 +175,31 @@ object WiFi {
     return request
   }
 
+  /** The PendingIntents waiting to be sent, which releasing one takes back. */
+  private val pending = HashMap<PendingIntent, Runnable>()
+
+  /** Where they are sent from: a phone's is another process, so the app's threads don't hold it up. */
+  private val sender by lazy { Handler(HandlerThread("ConnectivityService").apply { start() }.looper) }
+
+  /** Sends [operation] the network and the request, as soon as the call is over: the one network is there, when it is what was [wanted]. */
+  private fun sendWhenThere(wanted: NetworkCapabilities, operation: PendingIntent, type: Any): NetworkRequest {
+    val request = request(wanted, type)
+    release(operation)
+    if (method(NetworkCapabilities::class.java, "satisfiedByNetworkCapabilities", 1).on(wanted, capabilities()) as Boolean) {
+      val send = Runnable {
+        val news = Intent().putExtra(ConnectivityManager.EXTRA_NETWORK, network).putExtra(ConnectivityManager.EXTRA_NETWORK_REQUEST, request)
+        runCatching { operation.send(android.app.ActivityThread.currentApplication(), 0, news) }
+      }
+      synchronized(pending) { pending[operation] = send }
+      sender.post(send)
+    }
+    return request
+  }
+
+  private fun release(operation: PendingIntent) {
+    synchronized(pending) { pending.remove(operation) }?.let { sender.removeCallbacks(it) }
+  }
+
   private val types: Array<out Any> by lazy { Class.forName("android.net.NetworkRequest\$Type").enumConstants!! }
 
   private fun typed(name: String) = types.first { it.toString() == name }
@@ -211,9 +238,14 @@ object WiFi {
       "releaseNetworkRequest" to { _ -> null },
       "pendingRequestForNetwork" to { a ->
         needs("android.permission.CHANGE_NETWORK_STATE")
-        StoodIn.add(StoodIn.OUTSIDE, "the network: a PendingIntent for when there is one")
-        request(a[0] as NetworkCapabilities, typed("REQUEST"))
+        sendWhenThere(a[0] as NetworkCapabilities, a[1] as PendingIntent, typed("REQUEST"))
       },
+      "pendingListenForNetwork" to { a ->
+        needs("android.permission.ACCESS_NETWORK_STATE")
+        sendWhenThere(a[0] as NetworkCapabilities, a[1] as PendingIntent, typed("LISTEN"))
+        null
+      },
+      "releasePendingNetworkRequest" to { a -> release(a[0] as PendingIntent) },
     )
 
   val wifi: Map<String, Answer> =
