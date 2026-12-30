@@ -523,9 +523,9 @@ impl Cache {
         let Copy { exits, source_len, spots, .. } = copy;
         let (page, source_len) = (Some(page), *source_len);
         let new = New { key, entry, len, outer, page, beyond: None, source_len, exits: &[], points, spots: Some(spots) };
-        books::COPYING.set(true);
+        crate::books::COPYING.set(true);
         let id = self.add(books, new, exits, code, host);
-        books::COPYING.set(false);
+        crate::books::COPYING.set(false);
         if let Some(from) = from.at.found(&self.index) {
             host.copied(id, from.key());
         }
