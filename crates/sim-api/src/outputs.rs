@@ -30,6 +30,8 @@ use crate::METHODS;
 
 /// Shared types, by name.
 const DEFS: &[(&str, &str)] = &[
+    // An element of a recording's screen (`sim_plan::screens::Element`).
+    ("screen_element", "{role: string, id?: string, text?: string, value?: string, checked?: boolean, disabled?: boolean}"),
     // A box in the pixels `tap` takes (`sim_a11y::Bounds`).
     ("bounds", "{x: integer, y: integer, width: integer, height: integer}"),
     // What a session asked for (`sim_core::broker::requirement::Requirement`): `hardware` and `os` have one of their keys.
@@ -1619,10 +1621,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "plan_run",
         r#"{run: string, device: string, plan: string, status: "passed"|"failed"|"canceled"|"interrupted"|"skipped", error?: string, started_ms: integer,
-            ended_ms: integer, duration_ms: integer, pid: integer, steps: [{index: integer, tool: string, label?: string,
+            ended_ms: integer, duration_ms: integer, pid: integer, diverged_step?: integer,
+            screens?: {dir: string, compared?: integer, written?: integer, warnings?: [string]}, steps: [{index: integer, tool: string, label?: string,
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: integer, start_ms: integer, end_ms: integer, duration_ms: integer,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
             expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
+            divergence?: {windows_missing?: [string], windows_unexpected?: [string], missing: [@screen_element], unexpected: [@screen_element],
+                changed: [{expected: @screen_element, found: @screen_element}], expected_screenshot?: string, found_screenshot?: string,
+                screenshot_error?: string},
             device?: string, skip_reason?: string, source?: string, ignored?: [string], section?: {lock: string, device_count: integer,
             wait_ms: integer, hold_ms: integer, steps: [{index: integer, tool: string, status: string, attempts: integer, error?: string,
             skip_reason?: string, ignored?: [string]}]}}]}"#,
@@ -1656,7 +1662,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "record_calls",
         r#"{device: string, recording: boolean, name?: string|null, started_ms?: integer, duration_ms?: integer, calls?: integer, steps?: integer,
-            warnings?: [string], touches?: boolean, already_active?: boolean, plan?: string}"#,
+            warnings?: [string], touches?: boolean, screens?: {dir: string, written: integer}|null, already_active?: boolean, plan?: string}"#,
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
