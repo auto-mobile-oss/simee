@@ -115,7 +115,8 @@ simee_stub_start:
 5:  cmp x23, x22
     b.hs 7f
     // No stack: the new thread uses none until a signal.
-    mov x0, #{THREAD_FLAGS}
+    movz x0, #({THREAD_FLAGS} & 0xffff)
+    movk x0, #({THREAD_FLAGS} >> 16), lsl #16
     mov x1, #0
     mov x2, #0
     mov x3, #0
@@ -153,7 +154,8 @@ simee_stub_start:
     cbnz x0, 99f
     brk #0x51
     b 99f
-7:  mov x0, #{THREAD_FLAGS}
+7:  movz x0, #({THREAD_FLAGS} & 0xffff)
+    movk x0, #({THREAD_FLAGS} >> 16), lsl #16
     mov x1, #0
     mov x2, #0
     mov x3, #0
