@@ -6,6 +6,7 @@ the container backend's host side, safe Rust (Android's userspace in a container
 
 - `apex.rs` (the image's APEX packages unpacked with it, their ext4 read in-process, for the supervisor to bind where Android would mount a loop device)
 - `bin/` (`simee-container-helper.rs`, the launcher's helper (`helper.rs`) as an executable for tests and for packaging next to `emu`)
+- `cgroup.rs` (the container's own control group: a delegated systemd scope, the user's or root's, handed to container root)
 - `helper.rs` (`pivot_root`, `become-root` and parent-death, via rustix's safe wrappers). Tests use fake trees; `SIMEE_E2E_CONTAINER=1` runs the launcher against the host's kernel.
 - `image.rs` (the official Redroid image pinned by SHA-256; a download only on request)
 - `launch.rs` (the namespaces, id maps, mounts and `/init` arguments as data, run through `unshare(1)`; container root is a subordinate id, never the user's uid or root's)

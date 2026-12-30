@@ -7,6 +7,7 @@
 //!   `-backend` to override. [`choose`] is the one function `apps/emu` calls.
 //! - [`image`]: the official Redroid image, pinned by SHA-256, downloaded only on request.
 //! - [`apex`]: the image's APEX packages, unpacked with it because a container can't mount them.
+//! - [`cgroup`]: a control group of the container's own, from systemd.
 //! - [`launch`]: the namespaces, mounts and `/init` arguments as data, and the runner.
 //!
 //! Safe Rust throughout: namespaces and mounts go through `unshare(1)` and `mount(8)`.
@@ -16,6 +17,7 @@
 #![cfg(unix)]
 
 pub mod apex;
+pub mod cgroup;
 pub mod helper;
 pub mod image;
 pub mod launch;

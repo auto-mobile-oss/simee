@@ -319,6 +319,13 @@ fn real_host_the_container_has_its_own_network_and_adb_only_on_loopback() {
     }
     eprintln!("uplink {:?}, guest says: {guest:#?}", p.net.uplink);
 
+    // Its control group is its own scope, and container root's to change.
+    let group = net.group.dir().to_path_buf();
+    let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(group.join("cgroup.procs")).expect("the control group"));
+    assert_eq!(owner, p.idmap.container_root_owner().0, "{}", group.display());
+    let inside = std::fs::read_to_string(group.join("cgroup.procs")).expect("its processes");
+    assert!(inside.lines().any(|l| l == child.id().to_string()), "{} holds {inside:?}", group.display());
+
     // The container's namespace is its own.
     let theirs = std::fs::read_link(format!("/proc/{}/ns/net", child.id())).expect("their netns");
     assert_ne!(theirs, std::fs::read_link("/proc/self/ns/net").expect("our netns"), "the container shares the host's network namespace");
@@ -341,6 +348,14 @@ fn real_host_the_container_has_its_own_network_and_adb_only_on_loopback() {
     child.kill().expect("kill");
     child.wait().expect("wait");
     drop(net);
+    // systemd removes the group on its own time.
+    let gone = (0..100).any(|_| {
+        !group.exists() || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            false
+        }
+    });
+    assert!(gone, "{} outlived the container", group.display());
     assert!(listeners_on(port).is_empty(), "the forward outlived the container: {:?}", listeners_on(port));
 }
 
