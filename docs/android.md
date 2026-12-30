@@ -679,6 +679,9 @@ lavapipe needs no X11 packages: it links glibc and the C++ runtime, and loads th
 a program that draws into an X11 window, which `emu` doesn't. On x86_64, when `ldd` can't resolve something it
 links (a glibc older than 2.35), `emu` names it and runs SwiftShader, which is slower.
 
+A renderer installed before `lavapipe-26.2.8-13` does link them. `emu -provision-renderer` installs the current one, or on Debian and Ubuntu:
+`apt-get install -y libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1`.
+
 lavapipe trades memory for speed. Four API 35 or 36 phones at once on a 4-CPU GitHub runner (one run
 each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 GB on SwiftShader.
 `-gpu swiftshader` goes back.
