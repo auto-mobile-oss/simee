@@ -8,6 +8,7 @@ CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cl
 - `android_test_cli.rs` (`simee android-test`, #5475: the `android_test` method's flags, `host-test`'s report and a line per device; exits non-zero unless every test passed)
 - `autostart.rs` (`SIMEE_AUTOSTART` (#116): starting `simee serve` when a command finds no server, under a lock and one deadline)
 - `build_app_cli.rs` (`simee build-app`, #4784: the `build_app` method's flags; prints the artifact's path alone, a failed build's errors on stderr)
+- `cmd_parts.rs` (`split_subcommands!`: the `Cmd` enum with a clap parser function per command, so a debug build's stack need does not grow with the number of commands; a test parses in a 2 MiB thread)
 - `create_cli.rs` (`simee create --install` and `--boot`, #2374: Android asks once for the missing system image and repeats `create` with `confirm`; an iOS create that lacks a runtime runs `tooling setup` for its OS, then creates again)
 - `desktop_cli.rs` (`simee ui`, `desktop` a hidden alias, #2082: runs the desktop beside simee, in its package's prefix, in Applications on macOS (noting another version) or fetched into the state directory, else downloads the release's build with the host's curl through the tooling policy's download class, checks its SHA-256, unpacks it with tar in a temporary folder and renames it into place, a concurrent fetch's copy winning; launches it detached)
 - `doctor.rs` (`simee doctor`: the `doctor` method's report as text, and `--fix` for the fixes that need no sudo or Apple ID)
