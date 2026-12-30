@@ -2507,7 +2507,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, \
          waits up to timeout_ms (10000; at most 300000) for the prototype's next pushed event (a tap's emit, a change) that matches \
          name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or \
-         {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-3600000: the prototype's clock steps on without waiting; returns fired), \
+         {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-604800000, a week: the prototype's timers, its fake store's subscriptions and its scheduled notifications come that much closer without waiting; returns fired, the timers' runs), \
          event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec) and call with outcome (what the next such platform call \
          answers: {result} or {error: {code, message?}}; for mediaLibrary.pick and camera.capture result is {files: [absolute host paths]}, 1 to 64 and exactly one, .png, .jpg, .webp, .mp4 or .webm, and for audioRecorder.stop exactly one .m4a, .mp3 or .ogg; they are put on the device first as media items: returns items). battery, power, audio and connectivity.changed take the values \
          to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, \
