@@ -62,6 +62,7 @@ emu-x86soft = { package = "simee-emu-x86soft", path = "crates/emu-x86soft", vers
 emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.7.1" }
 emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.7.1" }
 emu-diskmath = { package = "simee-emu-diskmath", path = "crates/emu-diskmath", version = "=0.7.1" }
+emu-gicv3 = { package = "simee-emu-gicv3", path = "crates/emu-gicv3", version = "=0.7.1" }
 emu-ioapic = { package = "simee-emu-ioapic", path = "crates/emu-ioapic", version = "=0.7.1" }
 emu-lapic = { package = "simee-emu-lapic", path = "crates/emu-lapic", version = "=0.7.1" }
 emu-pciaddr = { package = "simee-emu-pciaddr", path = "crates/emu-pciaddr", version = "=0.7.1" }

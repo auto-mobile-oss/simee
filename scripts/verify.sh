@@ -44,6 +44,7 @@ crates=(
   "crates/emu-vsockcredit Simee/Vsockcredit simee.vsockcredit"
   "crates/emu-ioapic Simee/Ioapic simee.ioapic"
   "crates/emu-lapic Simee/Lapic simee.lapic"
+  "crates/emu-gicv3 Simee/Gicv3 simee.gicv3"
   "crates/emu-pciaddr Simee/Pciaddr simee.pciaddr"
   "crates/emu-rammap Simee/Rammap simee.rammap"
   "crates/emu-ticks Simee/Ticks simee.ticks"

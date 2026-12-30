@@ -26,6 +26,7 @@ ROOTS = [
     "simee-emu-container",
     "simee-emu-diskmath",
     "simee-emu-fdt",
+    "simee-emu-gicv3",
     "simee-emu-gpumath",
     "simee-emu-ioapic",
     "simee-emu-lapic",
