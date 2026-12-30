@@ -953,7 +953,8 @@ Every Xcode pairs an SDK with a runtime for iOS, tvOS, watchOS and visionOS, and
 `tooling_stage`, `tooling_inventory`, `tooling_check`, `tooling_setup_plan` and `tooling_setup` read both, and the answer says
 `scoped_to` (the OSes) and `scoped_by` (`os` or `SIMEE_APPLE_OSES`). The other OSes' pairings are left out of the inventory's
 `mismatches` and the check's counts; what is installed stays in the inventory whatever its OS. An `items` entry or a setup
-runtime outside the scope is refused. With neither set, nothing is limited. The other methods, such as `tooling_apply` and
+runtime outside the scope is refused. With neither set, nothing is limited. The desktop's
+Tooling pane says when its SDK mismatches are limited. The other methods, such as `tooling_apply` and
 `tooling_cleanup`, don't read it.
 
 ## A shared runtime cache

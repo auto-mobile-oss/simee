@@ -662,7 +662,18 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             change("tooling_install", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Images(a) => images(a, call, out, ask)?,
-        ToolingCmd::Stage(StageArgs { items, channel, platform, os, yes, accept_android_sdk_license, source, cache, cache_write, json }) => {
+        ToolingCmd::Stage(StageArgs {
+            items,
+            channel,
+            platform,
+            os,
+            yes,
+            accept_android_sdk_license,
+            source,
+            cache,
+            cache_write,
+            json,
+        }) => {
             let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
             if platform == "ios" {
                 params["platform"] = json!("ios");
@@ -2197,6 +2208,7 @@ mod tests {
                 items: vec!["ios:24B8118".into()],
                 channel: None,
                 platform: platform.into(),
+                os: vec![],
                 yes: true,
                 accept_android_sdk_license: false,
                 source: None,

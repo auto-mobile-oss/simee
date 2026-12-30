@@ -81,4 +81,38 @@ mod os_tests {
         let e = refused("tooling_setup_plan", json!({"os": ["ios"], "runtimes": ["tvOS"]}));
         assert!(e.contains("tvOS") && e.contains("(ios)"), "{e}");
     }
+
+    const CHILD: &str = "SIMEE_TEST_APPLE_OSES_CHILD";
+
+    /// The host's setting is the whole process's environment, so a child of this test has it.
+    #[test]
+    fn a_call_reads_the_hosts_setting_and_its_own_os_wins() {
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "tooling_host::os_tests::a_call_reads_the_hosts_setting_and_its_own_os_wins", "--nocapture"])
+                .env(CHILD, "1")
+                .env("SIMEE_APPLE_OSES", "ios")
+                .output()
+                .expect("run the child");
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let refused = |method: &str, p: Value| sim_api_tooling::tooling::call(&mut Session::default(), method, &p).expect_err(method);
+        let e = refused("tooling_stage", json!({"platform": "ios", "items": ["tvos:24K122"]}));
+        assert!(e.contains("tvos:24K122") && e.contains("`SIMEE_APPLE_OSES` (ios)"), "{e}");
+        for method in ["tooling_setup_plan", "tooling_setup"] {
+            let e = refused(method, json!({"runtimes": ["tvOS"]}));
+            assert!(e.contains("`SIMEE_APPLE_OSES` (ios)") && e.contains("--os tvos"), "{method}: {e}");
+        }
+        let e = refused("tooling_stage", json!({"platform": "ios", "os": ["tvos"], "items": ["ios:24B8118"]}));
+        assert!(e.contains("`os` (tvos)") && !e.contains("SIMEE_APPLE_OSES"), "{e}");
+        // An inventory of the host's ffmpeg alone answers everywhere.
+        let ffmpeg = |p: Value| sim_api_tooling::tooling::call(&mut Session::default(), "tooling_inventory", &p).expect("inventory");
+        let host = ffmpeg(json!({"platform": "ios", "kind": "ffmpeg", "sizes": false}));
+        assert_eq!((&host["scoped_to"], &host["scoped_by"]), (&json!(["ios"]), &json!("SIMEE_APPLE_OSES")));
+        assert!(host.get("mismatches").is_none(), "{host}");
+        let own = ffmpeg(json!({"platform": "ios", "kind": "ffmpeg", "sizes": false, "os": ["tvos"]}));
+        assert_eq!((&own["scoped_to"], &own["scoped_by"]), (&json!(["tvos"]), &json!("os")));
+    }
 }

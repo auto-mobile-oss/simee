@@ -349,7 +349,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          after the restart, repeat the call with the same token and what is left runs, the rest `already_done`. `status` is \
          `complete`, `needs_restart`, `needs_license` (a download's license isn't accepted: repeat with `accept_android_sdk_license: true` \
          and the same token; setup never accepts it for you), `declined`, `failed` or `cancelled`; every step is logged to the setup log. Apple's (#1357; \
-         macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is \
+         macOS only): the same options as `tooling_setup_plan` (`os`, else `SIMEE_APPLE_OSES`, refuses `runtimes` outside it, as there) and its `plan_token`, which is \
          the one consent for everything the plan lists, the page it opens and the licenses it accepts included. A token that isn't \
          the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the \
          reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order; one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with \

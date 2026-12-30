@@ -13,8 +13,11 @@
 //! to stage or set up. What is installed stays listed. With no scope nothing here changes an answer.
 
 use serde_json::{Value, json};
+use sim_apple_tooling::apple_setup::runtime_name;
 use sim_apple_tooling::apple_tooling::stage::{OSES, parse_os};
-use sim_core::apple_runtime::os_of_platform;
+use sim_apple_tooling::apple_tooling::{self as at, Available, Known, Xcode};
+use sim_apple_tooling::runtime_catalog::{Arch, Catalog};
+use sim_core::apple_runtime::{Runtime, os_of_platform};
 use sim_core::platform::AppleOs;
 
 use super::apple_change::{self, AppleChangeView, StageOptions};
@@ -94,6 +97,20 @@ pub fn refuse_on_android(method: &str, p: &Value) -> Result<(), String> {
     }
 }
 
+/// Whether a `tooling_stage` of `os` on this host has to name it in `os`, because the host's setting
+/// `env` would refuse it (or can't be read, which refuses every call without one).
+pub fn has_to_be_named(os: AppleOs, env: Option<&str>) -> bool {
+    match scope(&Value::Null, env) {
+        Ok(s) => s.is_some_and(|s| !s.has(os)),
+        Err(_) => true,
+    }
+}
+
+/// The list `v` has at `key`; one it lacks isn't added.
+fn list<'a>(v: &'a mut Value, key: &str) -> Option<&'a mut Vec<Value>> {
+    v.get_mut(key).and_then(Value::as_array_mut)
+}
+
 /// `ios, tvos`.
 fn names(oses: &[AppleOs]) -> String {
     oses.iter().map(|o| o.as_str()).collect::<Vec<_>>().join(", ")
@@ -134,11 +151,11 @@ impl Scope {
     /// An Apple inventory without the other OSes' pairings: `mismatches`, and each Xcode's `sdks`.
     /// The runtimes and devices on disk stay, whatever their OS.
     pub fn inventory(&self, out: &mut Value) {
-        if let Some(rows) = out["mismatches"].as_array_mut() {
+        if let Some(rows) = list(out, "mismatches") {
             rows.retain(|m| self.keeps(&m["platform"]));
         }
-        for item in out["items"].as_array_mut().into_iter().flatten().filter(|i| i["kind"] == "xcode") {
-            if let Some(sdks) = item["sdks"].as_array_mut() {
+        for item in list(out, "items").into_iter().flatten().filter(|i| i["kind"] == "xcode") {
+            if let Some(sdks) = list(item, "sdks") {
                 sdks.retain(|s| sdk_os(s["sdk"].as_str().unwrap_or_default()).is_none_or(|os| self.has(os)));
             }
         }
@@ -147,11 +164,11 @@ impl Scope {
 
     /// An Apple check without the other OSes' pairings and runtimes, counted again.
     pub fn check(&self, out: &mut Value) {
-        if let Some(rows) = out["matches"].as_array_mut() {
+        if let Some(rows) = list(out, "matches") {
             rows.retain(|m| self.keeps(&m["platform"]));
             out["mismatches"] = json!(rows.iter().filter(|m| m["status"] == "missing").count());
         }
-        if let Some(items) = out["items"].as_array_mut() {
+        if let Some(items) = list(out, "items") {
             items.retain(|i| i["kind"] != "sim_runtime" || self.keeps(&i["platform"]));
             out["updates"] = json!(items.iter().filter(|i| i["status"] == "update").count());
         }
@@ -166,14 +183,21 @@ impl Scope {
         }
         let labels = out.iter().map(|o| o.label()).collect::<Vec<_>>().join(", ");
         let what = if named { format!("`runtimes` names {labels}") } else { format!("`runtimes` is {labels} when it isn't given") };
-        Err(self.outside(&what))
+        let mut why = self.outside(&what);
+        if self.by == ENV {
+            // `simee create --install` gets here too, and takes no `os` of its own.
+            let flags: String = runtimes.iter().map(|os| format!(" --runtime {}", runtime_name(*os))).collect();
+            let oses: Vec<&str> = runtimes.iter().map(|os| os.as_str()).collect();
+            why.push_str(&format!(" (`simee tooling setup{flags} --os {}`)", oses.join(",")));
+        }
+        Err(why)
     }
 
     /// A setup answer whose `detected` Xcodes list only the scope's runtimes as ready.
     pub fn setup(&self, out: &mut Value) {
-        let xcodes = out.get_mut("detected").and_then(|d| d["xcodes"].as_array_mut());
+        let xcodes = out.get_mut("detected").and_then(|d| list(d, "xcodes"));
         for x in xcodes.into_iter().flatten() {
-            if let Some(ready) = x["runtimes_ready"].as_array_mut() {
+            if let Some(ready) = list(x, "runtimes_ready") {
                 ready.retain(|r| self.keeps(r));
             }
         }
@@ -196,6 +220,32 @@ pub fn narrow(out: &mut Value, scope: Result<Option<Scope>, String>, how: fn(&Sc
         Ok(Some(s)) => how(&s, half),
         Err(e) => *half = json!({"error": e}),
     }
+}
+
+/// `apple_tooling::check` within `scope`. `catalog` (Apple's, from the network) is read only when a pairing the
+/// scope keeps has a download as its fix: whether that build exists there.
+pub fn check(
+    (xcodes, runtimes): (&[Xcode], &[Runtime]),
+    available: &Available,
+    known: &Known,
+    scope: Option<&Scope>,
+    catalog: &dyn Fn() -> Result<Catalog, String>,
+) -> Value {
+    let judge = |known: &Known| {
+        let mut out = at::check(xcodes, runtimes, available, known);
+        if let Some(s) = scope {
+            s.check(&mut out);
+        }
+        out
+    };
+    let mut out = judge(known);
+    if at::wants_download(&out) {
+        match catalog() {
+            Ok(c) => out = judge(&Known { catalog: Some((&c, Arch::host())), ..*known }),
+            Err(e) => out["published_unknown"] = json!(format!("whether Apple publishes the builds to download isn't known: {e}")),
+        }
+    }
+    out
 }
 
 /// `apple_change::stage` within `scope`: an `items` entry outside it is refused before anything is

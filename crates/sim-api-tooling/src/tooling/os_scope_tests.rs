@@ -86,7 +86,7 @@ fn inventory(kind: Option<&str>) -> Value {
     )
 }
 
-fn check() -> Value {
+fn whole_check() -> Value {
     at::check(&xcodes(), &runtimes(), &Available::Unavailable("offline".into()), &Known::default())
 }
 
@@ -182,7 +182,7 @@ fn without_an_os_every_answer_is_byte_for_byte_what_it_was() {
     assert_eq!(text(&empty.expect("stage")), text(&plain));
     assert!(plain.get("scoped_to").is_none());
 
-    for (whole, how) in [(inventory(None), Scope::inventory as fn(&Scope, &mut Value)), (check(), Scope::check)] {
+    for (whole, how) in [(inventory(None), Scope::inventory as fn(&Scope, &mut Value)), (whole_check(), Scope::check)] {
         let mut out = whole.clone();
         narrow(&mut out, half(&json!({}), Some("ios"), true, None).expect("no scope"), how);
         assert_eq!(out.to_string(), whole.to_string());
@@ -222,7 +222,7 @@ fn a_pairing_whose_os_isnt_known_stays() {
 
 #[test]
 fn a_check_counts_only_the_scopes_pairings_and_updates() {
-    let mut out = check();
+    let mut out = whole_check();
     assert_eq!(platforms(&out["matches"]), ["ios", "tvos", "visionos", "watchos"]);
     // Every Xcode's three other SDKs, and 27.1's iOS one.
     assert_eq!(out["mismatches"], 13);
@@ -358,4 +358,58 @@ fn a_setup_refuses_runtimes_outside_the_scope_and_lists_only_its_own() {
     let mut ran = json!({"executed": true});
     s.setup(&mut ran);
     assert_eq!(ran, json!({"executed": true, "scoped_to": ["ios"], "scoped_by": "os"}));
+}
+
+#[test]
+fn a_check_asks_apples_catalog_only_for_a_pairing_the_scope_keeps() {
+    // 27.1's iOS runtime is installed here, so only the other OSes want a download.
+    let mut installed = runtimes();
+    let mut added = installed[0].clone();
+    (added.version, added.build) = ("27.1".into(), "24A94232".into());
+    installed.push(added);
+    let asked = std::cell::Cell::new(0);
+    let catalog = || {
+        asked.set(asked.get() + 1);
+        Err("no network".to_owned())
+    };
+    let run = |s: Option<&Scope>| {
+        super::check((&xcodes(), &installed), &Available::Unavailable("offline".into()), &Known::default(), s, &catalog)
+    };
+    let ios = run(Some(&only(&["ios"])));
+    assert_eq!((asked.get(), ios.get("published_unknown"), &ios["mismatches"]), (0, None, &json!(0)));
+    let tv = run(Some(&only(&["tvos"])));
+    assert_eq!((asked.get(), &tv["mismatches"], &tv["scoped_to"]), (1, &json!(4), &json!(["tvos"])));
+    assert!(tv["published_unknown"].as_str().is_some_and(|e| e.contains("no network")), "{tv}");
+    assert!(run(None).get("scoped_to").is_none() && asked.get() == 2);
+
+    // What the catalog says goes in, and the second verdict is scoped too.
+    let read = || Ok(Catalog { assets: Vec::new(), refresh_secs: None });
+    let tv =
+        super::check((&xcodes(), &installed), &Available::Unavailable("offline".into()), &Known::default(), Some(&only(&["tvos"])), &read);
+    assert_eq!(platforms(&tv["matches"]), ["tvos"]);
+    assert!(tv["matches"].as_array().expect("rows").iter().all(|m| m["published"] == false), "{tv}");
+}
+
+#[test]
+fn an_answer_without_pairings_gains_no_empty_ones() {
+    let ffmpeg = json!({"platform": "ios", "items": [{"kind": "ffmpeg"}]});
+    let mut out = ffmpeg.clone();
+    only(&["ios"]).inventory(&mut out);
+    assert_eq!(out, json!({"platform": "ios", "items": [{"kind": "ffmpeg"}], "scoped_to": ["ios"], "scoped_by": "os"}));
+    let mut bare = json!({"items": [{"kind": "xcode"}], "detected": {"xcodes": [{"app": "a"}]}});
+    let s = only(&["ios"]);
+    s.inventory(&mut bare);
+    s.setup(&mut bare);
+    assert_eq!((&bare["items"], &bare["detected"]), (&json!([{"kind": "xcode"}]), &json!({"xcodes": [{"app": "a"}]})));
+}
+
+#[test]
+fn a_command_names_the_os_the_hosts_setting_would_refuse() {
+    assert!(!has_to_be_named(AppleOs::TvOs, None) && !has_to_be_named(AppleOs::Ios, Some("ios")));
+    assert!(has_to_be_named(AppleOs::TvOs, Some("ios")) && has_to_be_named(AppleOs::Ios, Some("nonsense")));
+    let host = scope(&json!({}), Some("ios")).expect("scope").expect("one");
+    let e = host.allows_runtimes(&[AppleOs::TvOs], true).expect_err("tvOS");
+    assert!(e.contains("`simee tooling setup --runtime tvOS --os tvos`"), "{e}");
+    let e = host.allows_runtimes(&[AppleOs::Ios, AppleOs::VisionOs], true).expect_err("visionOS");
+    assert!(e.contains("--runtime iOS --runtime visionOS --os ios,visionos`"), "{e}");
 }

@@ -223,6 +223,17 @@ mod tests {
         assert_eq!(calls[1].1["runtimes"], json!(["tvOS"]));
     }
 
+    /// #6185: `create` takes no `--os`, so the refusal's own command is what the person gets.
+    #[test]
+    fn ios_setup_refused_by_the_hosts_oses_says_which_command_to_run() {
+        let (ios, mut replies) = ios_missing();
+        replies.truncate(1);
+        replies.push(Err("outside `SIMEE_APPLE_OSES` (ios) (`simee tooling setup --runtime tvOS --os tvos`)".into()));
+        let (r, calls, asked) = run_create(ios, Extras { install: true, yes: true, accept_license: false }, replies, Some(true));
+        assert!(r.expect_err("refused").to_string().contains("simee tooling setup --runtime tvOS --os tvos"));
+        assert_eq!((calls.len(), asked.len()), (2, 0));
+    }
+
     #[test]
     fn ios_without_a_terminal_refuses_even_with_yes_and_runs_nothing() {
         let (ios, replies) = ios_missing();

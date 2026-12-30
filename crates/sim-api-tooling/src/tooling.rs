@@ -98,7 +98,7 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             let scope = os_scope::half(p, opts.platform, apple, host_oses.as_deref())?;
             if opts.platform == Some("ios") {
                 let mut out = apple::check(opts.offline, scope?.as_ref())?;
-                add_project(&mut out);
+                add_project(&mut out, host_oses.as_deref());
                 return Ok(out);
             }
             let (scan, _) = scan_now(s, Sizes::None);
@@ -106,7 +106,7 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             let mut out = check::run(scan.sdk_root.as_deref(), &items, &opts, crate::state_dir().as_deref())?;
             if opts.platform.is_none() && cfg!(target_os = "macos") {
                 out["apple"] = scope.and_then(|s| apple::check(opts.offline, s.as_ref())).unwrap_or_else(|e| json!({"error": e}));
-                add_project(&mut out["apple"]);
+                add_project(&mut out["apple"], host_oses.as_deref());
             }
             Ok(out)
         }
@@ -229,7 +229,7 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
                 if let Some(s) = &scope {
                     s.setup(&mut out);
                 }
-                add_project(&mut out);
+                add_project(&mut out, host_oses.as_deref());
                 out
             })
         }
@@ -329,14 +329,16 @@ pub(crate) fn project_pins() -> Result<sim_apple_tooling::project_pins::ProjectP
 
 /// The working directory's `.simee/tooling.toml` pins against what is installed: `project` in an
 /// Apple check or setup plan (#3663). Nothing when the project pins nothing; an unreadable file
-/// says so (its pins are unknown, so no drift is claimed).
-pub(crate) fn add_project(out: &mut Value) {
+/// says so (its pins are unknown, so no drift is claimed). A fix names its OS where the host's
+/// setting `host_oses` would refuse it (#6185).
+pub(crate) fn add_project(out: &mut Value, host_oses: Option<&str>) {
     let Some(found) = std::env::current_dir().ok().and_then(|d| sim_apple_tooling::project_pins::read_up(&d)) else { return };
     out["project"] = match &found.pins {
         Err(_) => json!({"file": found.file, "error": found.explain()}),
         Ok(pins) => match apple::inventory(None, Sizes::None) {
             Ok(inv) => {
-                let mut d = pins.drift(inv["items"].as_array().map_or(&[][..], Vec::as_slice));
+                let mut d =
+                    pins.drift(inv["items"].as_array().map_or(&[][..], Vec::as_slice), &|os| os_scope::has_to_be_named(os, host_oses));
                 d["file"] = json!(found.file);
                 d
             }
