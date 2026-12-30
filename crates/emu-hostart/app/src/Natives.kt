@@ -34,6 +34,9 @@ object Natives {
   /** NetworkUtils binds to the one network there is ([WiFi]). */
   @JvmStatic external fun oneNetwork(networkUtils: Class<*>): Boolean
 
+  /** Has [ours] answer NetworkUtils's questions for names. */
+  @JvmStatic external fun resolver(networkUtils: Class<*>, ours: Class<*>): Boolean
+
   /** Who a name is, and what this process and thread used: 0, a stub's answer, is none of Android's. */
   @JvmStatic external fun processFacts(process: Class<*>, clock: Class<*>, debug: Class<*>): Boolean
 
@@ -381,6 +384,15 @@ object Natives {
 
   /** The run has a network: the libraries' connections and names are the host's, when [internet] says the app may, and the phone's certificates are in [certificates]. */
   @JvmStatic external fun network(certificates: String, internet: Boolean)
+
+  /** The run's own `dns`, as the loader reads it (names.rs). */
+  @JvmStatic external fun dns(config: String)
+
+  /** A name's addresses by the run's `dns`, with a space between; empty for none, and null when the host is to be asked. */
+  @JvmStatic external fun dnsAddresses(name: String): String?
+
+  /** A file that will have the DNS message that answers for [name]'s records of [kind], and then its end. */
+  @JvmStatic external fun dnsAsk(name: String, kind: Int): Int
 
   private val unchecked = Class::class.java.getDeclaredMethod("getDeclaredMethodsUnchecked", java.lang.Boolean.TYPE).apply { isAccessible = true }
 

@@ -1593,16 +1593,37 @@ benchmark scripts take another `emu` with `--emu` or `BENCH_EMU`, v0.6.0's too, 
 
 ## Container backend (Linux with binder and no KVM)
 
-In progress ([#210](https://github.com/auto-mobile-oss/simee/issues/210)): Android's userspace in a
-container on the host's kernel, as Redroid does, for hosts that have binder and no usable KVM. The
-research, environment matrix and the cited Redroid numbers are in
-[research/container-backend.md](research/container-backend.md). What `crates/emu-container` has
-so far, and what it doesn't:
+Experimental ([#210](https://github.com/auto-mobile-oss/simee/issues/210)): Android 15's own programs in a
+container on the host's kernel, as Redroid does, with no virtual machine. It is for hosts that have binder and no
+usable KVM, and runs as an unprivileged user.
+
+```sh
+emu -backend container -accel-check                  # what this host lacks for it, each with its fix
+emu -avd phone -backend container -container-pull    # the first time: downloads the image (about 730 MB)
+emu -avd phone -backend container
+```
+
+The AVD is one of API 35 for the host's architecture. The container runs simee's pinned image, an AOSP build of Android 15
+without Google Play services, and not the AVD's system image; the AVD gives the name, the screen and a place for the
+device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is `emulator-<console port>` to adb, which
+needs the host's key, is among the running instances, and has a console that answers `avd`, `ping`, `help` and
+`kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
+of its own. **Not yet:** `-memory` and
+`-cores`, app firewall and data usage rules, `-dry-run`, and choosing it without being asked.
+
+**The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A
+program of simee's in the container (`crates/emu-container/native/SimeeScreen.java`) mirrors the main display and copies
+each frame into a file it shares with emu, so nothing is encoded; it runs its mirror only while a client takes frames. It
+also injects the clients' touches (several fingers too), keys and wheel. It starts when Android has booted, so the
+boot itself isn't shown.
+
+The research, environment matrix and the cited Redroid numbers are in
+[research/container-backend.md](research/container-backend.md). How it works:
 
 - **Selection.** Owner decision 2026-11-27: with no `-backend`, KVM first; the container only on
   a host without usable KVM that has what it needs; then software mode, which that crate calls `tcg`. `-backend
   kvm|container|tcg` forces one, and a forced backend that can't run is an error naming why, never a
-  fallback. The container is considered only for a guest of the host's own architecture.
+  fallback. That is `select.rs`; `emu` has only `-backend container` so far. The container is considered only for a guest of the host's own architecture.
 - **Host probe.** Required: Linux, binder (binderfs in `/proc/filesystems` that, test-mounted in a
   throwaway user namespace, holds `binder`, `hwbinder` and `vndbinder`: a plain `modprobe
   binder_linux` gives an empty one), memfd, the unified cgroup hierarchy, user namespaces (also for
@@ -1707,16 +1728,11 @@ so far, and what it doesn't:
   the host reaches a listener in the guest over the pair, and the listener is gone when the
   container stops. Killing the launcher takes the whole container tree with it, as root and as an
   unprivileged user (it failed before `pivot` set the signal again: `/init` outlived `unshare`).
-- **Not verified:** a boot. No binder host has run this launcher, so whether Redroid's `/init`
-  starts unprivileged in this namespace set (as a subordinate id, with `eth0` configured by the
-  uplink), and how long it takes, are open; so is whether `ro.adb.secure=1` as an init argument
-  overrides the image's `ro.adb.secure=0` and whether adbd reads the seeded key under the image's
-  SELinux labels. pasta and slirp4netns were not run end to end (no `/dev/net/tun` on the VM):
-  their command lines are asserted as data and pasta's accepted the flags and printed the one
-  loopback rule. It is not wired into `emu` yet, so nothing boots through it; there is no display,
-  input or console for it, no cgroup limits, and no `docs/benchmarks.md` row (nothing measured). `SIMEE_E2E_CONTAINER=1 cargo
-  nextest run -p simee-emu-container` runs the namespace tests against the host's kernel;
-  `cargo run -p simee-emu-container --example probe` prints what a host offers.
+- **Booted on hosted runners:** `container-launch.yml`'s `boot` jobs boot it as an unprivileged user on Ubuntu 24.04, x86-64 and
+  arm64, from directories closed to other users, and check adb, the network, the home screen, Settings, the console
+  and that nothing is left after `kill`. No boot time or memory is published: nothing was measured on a quiet host.
+  slirp4netns was not run end to end. `SIMEE_E2E_CONTAINER=1 cargo nextest run -p simee-emu-container` runs the namespace tests
+  against the host's kernel.
 
 ### Does a Hive VM qualify? A probe, 2026-12-10
 

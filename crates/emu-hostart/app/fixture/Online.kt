@@ -3,6 +3,10 @@
 package simee.fixture.broadcasts
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -64,6 +68,29 @@ class Online : Activity() {
   }
 
   @Suppress("DEPRECATION")
+  /** What the PendingIntent [ask] is given is sent with. */
+  private fun sent(ask: (PendingIntent) -> Unit): String {
+    val got = java.util.concurrent.LinkedBlockingQueue<String>()
+    val name = "simee.fixture.NETWORK"
+    val receiver =
+      object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
+        override fun onReceive(context: Context, intent: Intent) {
+          val network = intent.getParcelableExtra<Network>(ConnectivityManager.EXTRA_NETWORK)
+          got += "network ${network != null && network == getSystemService(ConnectivityManager::class.java).activeNetwork}, request ${intent.hasExtra(ConnectivityManager.EXTRA_NETWORK_REQUEST)}"
+        }
+      }
+    registerReceiver(receiver, IntentFilter(name), Context.RECEIVER_NOT_EXPORTED)
+    val operation = PendingIntent.getBroadcast(this, 0, Intent(name).setPackage(packageName), PendingIntent.FLAG_MUTABLE)
+    try {
+      ask(operation)
+      return got.poll(2, java.util.concurrent.TimeUnit.SECONDS) ?: "nothing"
+    } finally {
+      getSystemService(ConnectivityManager::class.java).releaseNetworkRequest(operation)
+      unregisterReceiver(receiver)
+    }
+  }
+
   private fun phone(): List<String> {
     val wifi = applicationContext.getSystemService(WifiManager::class.java)
     val any = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
@@ -87,6 +114,8 @@ class Online : Activity() {
       "callback " + heard { net.registerNetworkCallback(any, it) },
       "requested " + heard { net.requestNetwork(any, it, 500) },
       "cellular " + heard { net.registerNetworkCallback(cellular, it) },
+      "pending " + said { sent { net.requestNetwork(any, it) } },
+      "pending listen " + said { sent { net.registerNetworkCallback(any, it) } },
       "changed " + said { sticky(ConnectivityManager.CONNECTIVITY_ACTION)?.run { "${getIntExtra("networkType", -1)} gone ${getBooleanExtra("noConnectivity", false)}" } },
       "wifi changed " + said { sticky(WifiManager.WIFI_STATE_CHANGED_ACTION)?.getIntExtra(WifiManager.EXTRA_WIFI_STATE, -1) },
     )
@@ -123,6 +152,12 @@ class Online : Activity() {
       "http " + said { hello("http://127.0.0.1:$port") },
       "https " + said { hello("https://localhost:$port") },
       "https of nobody trusted " + said { hello("https://127.0.0.1:$port") },
+      // Names only the run's own `dns` knows: a phone has none of them.
+      "named " + said { InetAddress.getAllByName("api.simee.invalid").joinToString { "${it.hostName} ${it.hostAddress}" } },
+      "tcp by name " + said { asked(Socket("api.simee.invalid", port)) },
+      "resolver " + said { resolved("api.simee.invalid") },
+      "asked " + said { InetAddress.getByName("other.simee.invalid").hostAddress },
+      "resolver asked " + said { resolved("other.simee.invalid") },
       "library " + said { System.loadLibrary("network"); library(port) },
       "trusts " + said {
         val all = java.security.KeyStore.getInstance("AndroidCAStore").apply { load(null) }
@@ -133,6 +168,15 @@ class Online : Activity() {
         "many ${all.size() > 100}, all of them the system's ${all.aliases().toList().all { it.startsWith("system:") }}, the same ${trust.acceptedIssuers.size == all.size()}"
       },
     )
+  }
+
+  private fun resolved(name: String): String {
+    val answer = java.util.concurrent.LinkedBlockingQueue<String>()
+    android.net.DnsResolver.getInstance().query(null, name, android.net.DnsResolver.FLAG_EMPTY, { it.run() }, null, object : android.net.DnsResolver.Callback<List<InetAddress>> {
+      override fun onAnswer(found: List<InetAddress>, rcode: Int) { answer += "rcode $rcode " + found.mapNotNull { it.hostAddress }.sorted().joinToString() }
+      override fun onError(error: android.net.DnsResolver.DnsException) { answer += "error ${error.code}" }
+    })
+    return answer.poll(5, java.util.concurrent.TimeUnit.SECONDS) ?: "no answer"
   }
 
   private fun hello(at: String): String = (java.net.URL("$at/hello").openConnection() as java.net.HttpURLConnection).run { "$responseCode ${inputStream.bufferedReader().readText().trim()}" }

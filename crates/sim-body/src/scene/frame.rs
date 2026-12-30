@@ -46,15 +46,11 @@ fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
 /// folded) and flat otherwise: where the desktop's hinge track rests.
 pub fn place(body: &Body, shown: (u32, u32), turn: Rotation) -> Option<Placement> {
     let panel = if turn.is_sideways() { (shown.1, shown.0) } else { shown };
-    let hinge = |d: Display| match (d, &body.fold) {
-        (Display::Outer, Some(f)) => f.hinge.range.0,
-        _ => HingeAxis::FLAT,
-    };
     let at = |s: &crate::body::Screen, extra: u32| Placement {
         display: s.display,
         face: s.face,
         quarters: (turn.quarters() + extra) % 4,
-        hinge: hinge(s.display),
+        hinge: rest(body, s.display),
     };
     let front_first = || body.screens.iter().filter(|s| s.face == Face::Front).chain(body.screens.iter().filter(|s| s.face == Face::Back));
     // The screen of exactly that size first (two screens can be close in shape: the iPhone Duo's),
@@ -67,6 +63,26 @@ pub fn place(body: &Body, shown: (u32, u32), turn: Rotation) -> Option<Placement
         }
     }
     body.screens.iter().find(|s| s.face == Face::Front).map(|s| at(s, 0))
+}
+
+/// Places a frame of `shown` pixels, upright, on the screen `display` of `body`, whatever the
+/// frame's scale: a recording says which display a picture is of, where [`place`] tells it by the
+/// shape. The body rolls a quarter counter-clockwise, as there, when the frame lies across the
+/// screen. None when `body` has no such screen.
+pub fn place_on(body: &Body, display: Display, shown: (u32, u32)) -> Option<Placement> {
+    let screen = body.screen(display)?;
+    // How far the shapes are apart, the same for twice as wide and half as wide.
+    let apart = |px: (u32, u32)| (aspect(shown).max(1e-6) / aspect(px)).ln().abs();
+    let across = apart((screen.px.1, screen.px.0)) < apart(screen.px);
+    Some(Placement { display, face: screen.face, quarters: if across { 3 } else { 0 }, hinge: rest(body, display) })
+}
+
+/// Where the hinge rests with `display` live: shut for a foldable's outer screen, else flat.
+fn rest(body: &Body, display: Display) -> f32 {
+    match (display, &body.fold) {
+        (Display::Outer, Some(f)) => f.hinge.range.0,
+        _ => HingeAxis::FLAT,
+    }
 }
 
 /// The panel that holds still while the hinge turns: the one without the cover screen, so the

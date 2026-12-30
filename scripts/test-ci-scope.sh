@@ -40,6 +40,7 @@ cases = [
     # The CLI test that checks every `simee ...` command in shipped text reads desktop/src at run
     # time (#3951): a file that names one runs `linux` (#3945's empty_state.rs), one that doesn't doesn't.
     ("docs/android.md", {"linux"}),  # apps/emu's tests read it at run time
+    ("docs/recording-format.md", {"linux"}),  # and hold its tables to the types
     ("ondevice/test/fixtures/prototype-bundle/corpus.json", {"linux", "ondevice"}),  # sim-prototype's tests
     # ondevice/ links to both (#4056).
     ("crates/sim-prototype/contract/prototype-spec-contract.json", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac", "arm64", "linux", "ondevice"}),
