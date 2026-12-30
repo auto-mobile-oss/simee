@@ -156,6 +156,32 @@ class PrototypeNotificationScheduleTest {
   }
 
   @Test
+  fun `after a restart the next start arms them again and posts what is overdue`() {
+    schedule.add(request("due"), emptyMap(), null, 1_000)
+    schedule.add(request("later"), emptyMap(), null, 90_000)
+    // A restarted device has forgotten every alarm; the files are still there.
+    shadowOf(alarms).scheduledAlarms.toList().forEach { alarm ->
+      alarm.operation?.let(alarms::cancel)
+      alarm.onAlarmListener?.let(alarms::cancel)
+    }
+    assertTrue(shadowOf(alarms).scheduledAlarms.isEmpty())
+    PrototypeNotificationSchedule.forgetListeners()
+    now += 5_000
+
+    PrototypeNotificationSchedule(context) { now }.arm("p")
+
+    assertTrue(tags().isEmpty())
+    assertEquals(listOf("due", "later"), schedule.list("p").map { it.request.id })
+    assertEquals(4, shadowOf(alarms).scheduledAlarms.size)
+    // The overdue one's alarm is for now, the other's for when it was due.
+    shadowOf(alarms).scheduledAlarms.filter { it.onAlarmListener != null }
+      .minBy { it.triggerAtMs }
+      .onAlarmListener!!
+      .onAlarm()
+    assertEquals(listOf("proto:p:due"), tags())
+  }
+
+  @Test
   fun `a file that can't be read is left out`() {
     schedule.add(request("a"), emptyMap(), null, 60_000)
     val directory = File(context.noBackupFilesDir, "prototype-notifications")
