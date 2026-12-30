@@ -136,7 +136,7 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     #[cfg(soft)]
     {
         crate::software::refuse_qemu().map_err(anyhow::Error::msg)?;
-        if let Err(why) = crate::software::x86_board(opts.accel, api.parse().ok()) {
+        if let Err(why) = crate::software::x86_board(opts.accel) {
             eprintln!("emu: warning: no guest starts here as things are: {why}");
         }
     }

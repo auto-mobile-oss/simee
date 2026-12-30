@@ -54,6 +54,10 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -renderer DIR     load the gfxstream renderer from DIR (a lib64 with libgfxstream_backend); also
                     SIMEE_RENDERER=DIR. Wins over the SDK's and simee's own; a DIR without the
                     library, or built for another architecture, is an error, not a fallback
+  -project-file FILE  take the settings a project pins for this kind of host ([android.host.CLASS] in
+                    FILE; docs/host-settings.md). Without it, those of the simee.toml or
+                    .simee/android.toml at or above the working directory (EMU_PROJECT_LOOKUP=off: none).
+                    A flag wins over a pin; memory and cores are for phones, tablets and foldables
   -profile NAME     software-lite: a phone whose frames are drawn on the CPU (x86_64 Linux), 540x960
                     at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
                     (docs/android.md, Software mode). With -create-avd it makes such an AVD (an
@@ -275,6 +279,18 @@ pub struct Opts {
     /// `-accel on|off|auto`, `-no-accel`: None is auto. x86_64 Linux only: on a Mac the
     /// hypervisor is the only accelerator.
     pub accel: Option<bool>,
+    /// `-accel` or `-no-accel` was given, `auto` too: a project's pin doesn't count ([`crate::pins`]).
+    pub accel_named: bool,
+    /// `-thp` was given, `auto` too.
+    pub thp_named: bool,
+    /// `-project-file`: where the pins are read from.
+    pub project_file: Option<std::path::PathBuf>,
+    /// The file whose pins this boot has, a full path (`crate::pins`).
+    pub pinned_in: Option<std::path::PathBuf>,
+    /// The renderer source a project pins.
+    pub renderer_source: Option<emu_sdk::fork::Preference>,
+    /// The renderer features a project's pins ask for (`VulkanExternalMemoryMode:DmaBuf`).
+    pub renderer_features: Option<String>,
     pub cores: Option<u32>,
     pub memory_mb: Option<u64>,
     pub port: Option<u16>,
@@ -567,6 +583,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "accel-check" => o.accel_check = true,
             "accel" => {
                 let v = value(flag)?;
+                o.accel_named = true;
                 o.accel = match v.as_str() {
                     "auto" => None,
                     "on" => Some(true),
@@ -578,6 +595,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 }
             }
             "no-accel" => {
+                o.accel_named = true;
                 o.accel = Some(false);
                 if !SOFTWARE_MODE {
                     o.ignored.push("-no-accel".into());
@@ -696,6 +714,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "balloon" => o.balloon = true,
             "ksm" => o.ksm = true,
             "thp" => {
+                o.thp_named = true;
                 o.thp = match value(flag)?.as_str() {
                     "on" => Some(true),
                     "off" => Some(false),
@@ -744,6 +763,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "accept-licenses" => o.accept_licenses = true,
             "no-renderer" => o.no_renderer = true,
             "renderer" => o.renderer = Some(value(flag)?),
+            "project-file" => o.project_file = Some(value(flag)?.into()),
             "no-golden" => o.no_golden = true,
             "require-golden" => o.require_golden = true,
             "list-images" => o.list_images = true,
@@ -1573,6 +1593,14 @@ mod tests {
         }
         assert!(classed > 100, "{classed} flags reached the ignored list");
         assert!(HELP_ALL.lines().count() > 200);
+    }
+
+    #[test]
+    fn the_docs_install_every_library_lavapipe_needs() {
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/android.md")).expect("the docs file");
+        let names: Vec<String> = emu_avd::pick::LAVAPIPE_LIBRARIES.iter().map(|(l, _)| (*l).to_owned()).collect();
+        let all = emu_avd::pick::install_libraries(&names).expect("each has a package");
+        assert!(docs.contains(&all), "docs/android.md \"Rendering modes\" lacks `{all}`");
     }
 
     #[test]

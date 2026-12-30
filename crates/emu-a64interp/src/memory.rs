@@ -7,9 +7,9 @@ use crate::mmu::Kind;
 use crate::{Cx, Done, Env, Ran, integer};
 
 /// Where an access goes, and what the base register becomes.
-struct Target {
-    address: u64,
-    writeback: Option<(Reg, u64)>,
+pub(crate) struct Target {
+    pub(crate) address: u64,
+    pub(crate) writeback: Option<(Reg, u64)>,
 }
 
 impl<E: Env> Cx<'_, E> {
@@ -24,7 +24,7 @@ impl<E: Env> Cx<'_, E> {
         Ok(value)
     }
 
-    fn target(&self, addr: Addr) -> Result<Target, Exception> {
+    pub(crate) fn target(&self, addr: Addr) -> Result<Target, Exception> {
         let plain = |address| Target { address, writeback: None };
         Ok(match addr {
             Addr::Offset { rn, imm } => plain(self.base(rn)?.wrapping_add_signed(imm)),
@@ -106,7 +106,7 @@ pub(crate) fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
                 integer::write(cx.cpu, true, rt2, widen(b, size, signed, sf));
             }
         }
-        // LDRAA and LDRAB are pointer authentication's, refused before here; vectors go to `fp`.
+        // LDRAA and LDRAB are pointer authentication's, refused before here; vectors go to `vector_memory`.
         _ => return Err(Exception::undefined()),
     }
     Ok(Done::Next)

@@ -855,8 +855,14 @@ check would have refused, emu's own memory included. Architecturally the check h
 would cost cycles on every load; a host that runs untrusted guests should use KVM.
 
 SHA, AES and PCLMULQDQ run as they are. MOVBE and BMI would too, but offering them and PCLMULQDQ as well saved nothing in a
-first boot of a newer image and 1.5% in use, so MOVBE and BMI stay out. 32-bit and 16-bit code is interpreted today: the generator takes
-64-bit code only.
+first boot of a newer image and 1.5% in use, so MOVBE and BMI stay out.
+
+**32-bit code is translated where it is a program's** (#6113): compatibility mode, CPL 3, flat CS, SS, DS and ES, alignment checks
+off. A block of it differs from a 64-bit one in that `40` to `4F` are `inc` and `dec`, `A0` to `A3` are `mov`s with the accumulator,
+the stack moves in slots of 4 bytes, and every address is cut to 32 bits, FS's and GS's base included. It has no access groups.
+`arpl`, `pushf`, `popf`, `pop` to memory, a selector's read, a store through CS and `syscall` are the interpreter's there, as is
+all 16-bit code, all 32-bit code of the kernel or with other segments, and a block in the last 64 KiB below 4 GiB. Before this,
+API 30's first boot, most of whose time went to 32-bit programs, took about 650 s on a hosted runner, and about 50 s after.
 
 **Random numbers are the host's and no other.** The interpreter runs the host's instruction once (`emu_x86run::rdrand`, `rdseed`) and gives the
 guest its number and its CF, or 0 and a clear CF when there was none: the guest tries again, as on any CPU. A host without the instruction
