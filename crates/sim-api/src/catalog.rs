@@ -540,6 +540,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
         if !crate::tooling::xcode_sets(params) {
             return Some(Effect::Read);
         }
+        // An install adds an app and replaces none.
+        if params.get("action").and_then(serde_json::Value::as_str) == Some("install") {
+            return Some(Effect::Act);
+        }
         // Pinning and unpinning (no `action`) is simee's own state; a remove keeps the method's Destroy.
         if params.get("action").is_none_or(serde_json::Value::is_null) {
             return Some(Effect::Set);
@@ -1076,6 +1080,7 @@ mod tests {
         assert_eq!(e(json!({"action": "remove", "version": "16.2", "dry_run": true})), Some(Effect::Read));
         assert_eq!(e(json!({"developer_dir": "/x"})), Some(Effect::Set));
         assert_eq!(e(json!({"unpin": true})), Some(Effect::Set));
+        assert_eq!(e(json!({"action": "install", "version": "26.4", "xip": "/x/Xcode_26.4.xip"})), Some(Effect::Act));
         assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Read));
         assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Set));
     }

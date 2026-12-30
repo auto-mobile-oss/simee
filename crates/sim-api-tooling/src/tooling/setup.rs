@@ -650,7 +650,13 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 /// sudo relays SIGINT and SIGTERM to the root command it started, which simee can't signal itself.
 #[cfg(unix)]
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &dyn Fn() -> bool, grace: Duration) -> Exec {
+pub(crate) fn run_command(cmd: std::process::Command, id: &str, cancelled: &dyn Fn() -> bool, grace: Duration) -> Exec {
+    run_command_said(cmd, id, cancelled, grace).0
+}
+
+/// [`run_command`], with the end of what the command printed (both streams, at least the last 4 KB of it).
+#[cfg(unix)]
+pub(crate) fn run_command_said(mut cmd: std::process::Command, id: &str, cancelled: &dyn Fn() -> bool, grace: Duration) -> (Exec, String) {
     use std::io::Read;
     use std::process::Stdio;
     use std::sync::{Arc, Mutex, PoisonError};
@@ -661,7 +667,7 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
     cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return Exec::Failed { status: "not started".into(), tail: e.to_string() },
+        Err(e) => return (Exec::Failed { status: "not started".into(), tail: e.to_string() }, String::new()),
     };
     // Its group is on record until the step ends: a hard exit signals it, a later run sees it.
     let _active = ActiveGroup::start(i32::try_from(child.id()).unwrap_or(0));
@@ -697,7 +703,7 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
             Ok(Some(status)) => break status,
             Ok(None) if cancelled() => {
                 stop_group(&mut child, grace);
-                return Exec::Cancelled;
+                return (Exec::Cancelled, String::new());
             }
             Ok(None) => {
                 std::thread::sleep(Duration::from_millis(100));
@@ -715,7 +721,7 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
             }
             Err(e) => {
                 stop_group(&mut child, grace);
-                return Exec::Failed { status: "lost".into(), tail: e.to_string() };
+                return (Exec::Failed { status: "lost".into(), tail: e.to_string() }, String::new());
             }
         }
     };
@@ -723,7 +729,7 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
         let _ = r.join();
     }
     let tail = tail.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    if status.success() { Exec::Done } else { Exec::Failed { status: status.to_string(), tail } }
+    (if status.success() { Exec::Done } else { Exec::Failed { status: status.to_string(), tail: tail.clone() } }, tail)
 }
 
 /// The process group of the step running now (0 while none): what a hard exit signals, since each

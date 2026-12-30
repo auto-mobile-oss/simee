@@ -9125,6 +9125,37 @@ class ToolingXcodeResult4License(TypedDict):
     text: str
 
 
+class _ToolingXcodeResult5(TypedDict):
+    action: Literal["install"]
+    app: str
+    first_launch_done: Optional[bool]
+    license_accepted: Optional[bool]
+    needs_root: Optional[bool]
+    next: str
+    status: Literal["installed", "already_installed"]
+    version: str
+
+
+class ToolingXcodeResult5(_ToolingXcodeResult5, total=False):
+    backend_used: Literal["native", "stock"]
+    build: str
+    fallback_reason: str
+    leftover: str
+    pin_error: str
+    pinned: bool
+    release_checked: bool
+    sha256: str
+    signature: ToolingXcodeResult5Signature
+    simee_pin: Optional[str]  # None or absent: no value
+    xip: str
+    xip_bytes: int
+
+
+class ToolingXcodeResult5Signature(TypedDict):
+    chain: List[str]
+    status: str
+
+
 class ToolingXcodeResultInUse(TypedDict):
     dir: str
     reason: str

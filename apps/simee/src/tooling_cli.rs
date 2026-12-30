@@ -3,6 +3,7 @@
 //! homes scanned and the total.
 
 use std::io::Write;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
@@ -402,6 +403,30 @@ pub enum XcodeAction {
         #[arg(long)]
         json: bool,
     },
+    /// Install a release from a .xip you downloaded from developer.apple.com: checks its digest (when given),
+    /// Apple's signature and the archive's checksums, expands it and checks the app. It replaces nothing,
+    /// uses no sudo and accepts no license; it says what is left for `simee tooling xcode prepare`.
+    Install {
+        /// The final release (`27.2`).
+        version: String,
+        /// The .xip, or a folder that holds one named for the release.
+        #[arg(long, value_name = "FILE|FOLDER")]
+        xip: PathBuf,
+        /// Refuse a .xip with another SHA-256.
+        #[arg(long, value_name = "HEX")]
+        xip_sha256: Option<String>,
+        /// The folder the app goes in (default: SIMEE_XCODE_DIR, else /Applications).
+        #[arg(long, value_name = "FOLDER")]
+        dir: Option<PathBuf>,
+        /// `native`: simee's own reader; `stock`: `xip --expand`; `auto`: native, and stock for a format it doesn't read.
+        #[arg(long, value_parser = ["auto", "native", "stock"])]
+        backend: Option<String>,
+        /// Also save it as the Xcode simee uses.
+        #[arg(long)]
+        pin: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// What of an Xcode's setup needs root (its license, first launch, `--select`'s xcode-select), for a
     /// host whose user can't use sudo: `--print` prints the script an administrator runs once. It
     /// accepts the license only when run with `--accept-license`; simee runs none of it. The Xcode has to be
@@ -467,6 +492,13 @@ pub struct ListArgs {
     pub json: bool,
 }
 
+impl ToolingCmd {
+    /// Whether it writes an Xcode, which a Ctrl-C must end cleanly.
+    pub fn installs_xcode(&self) -> bool {
+        matches!(self, ToolingCmd::Xcode(XcodeArgs { action: Some(XcodeAction::Install { .. }), .. }))
+    }
+}
+
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     match command {
         ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
@@ -508,6 +540,15 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             let (r, json) = match action {
                 XcodeAction::List { refresh, prerelease, limit, json } => {
                     (call("tooling_xcode", json!({"action": "list", "refresh": refresh, "prerelease": prerelease, "limit": limit}))?, json)
+                }
+                XcodeAction::Install { version, xip, xip_sha256, dir, backend, pin, json } => {
+                    // Absolute here: a server that takes the call has another working directory.
+                    let absolute = |p: PathBuf| std::path::absolute(&p).with_context(|| p.display().to_string());
+                    let params = json!({
+                        "action": "install", "version": version, "xip": absolute(xip)?, "xip_sha256": xip_sha256,
+                        "dir": dir.map(absolute).transpose()?, "backend": backend, "pin": pin,
+                    });
+                    (call("tooling_xcode", params)?, json)
                 }
                 XcodeAction::Prepare { print, xcode, select, json } => {
                     let r = call("tooling_xcode", json!({"prepare": "plan", "version": xcode, "select": select}))?;
@@ -1324,6 +1365,9 @@ fn print_xcode_action(r: &Value, out: &mut dyn Write) -> Result<()> {
     if r["prepare"] == "plan" {
         return print_prepare(r, out);
     }
+    if r["action"] == "install" {
+        return print_install(r, out);
+    }
     if r["removed"].is_boolean() {
         let app = text(&r["app"]);
         match (r["removed"] == true, r["dry_run"] == true) {
@@ -1360,6 +1404,39 @@ fn print_xcode_action(r: &Value, out: &mut dyn Write) -> Result<()> {
         }
         None => writeln!(out, "available: {}", text(&r["available_error"]))?,
     }
+    Ok(())
+}
+
+fn print_install(r: &Value, out: &mut dyn Write) -> Result<()> {
+    let (app, version) = (text(&r["app"]), text(&r["version"]));
+    if r["status"] == "already_installed" {
+        writeln!(out, "Xcode {version} is already installed: {app}")?;
+    } else {
+        writeln!(out, "installed Xcode {version} ({}) in {app}", text(&r["build"]))?;
+        let digest = if r["pinned"] == true { "as given" } else { "not compared: give --xip-sha256 to pin it" };
+        writeln!(out, "sha256  {} ({digest})", text(&r["sha256"]))?;
+        writeln!(out, "reader  {}", text(&r["backend_used"]))?;
+        if let Some(why) = r["fallback_reason"].as_str() {
+            writeln!(out, "        simee's own reader doesn't read it: {why}")?;
+        }
+        if r["release_checked"] == false {
+            let list = "`simee tooling xcode list --refresh`";
+            writeln!(
+                out,
+                "warning: the build isn't in the releases this host knows, so it may be a release candidate: {list} fetches them"
+            )?;
+        }
+        if let Some(dir) = r["leftover"].as_str() {
+            writeln!(out, "warning: {dir} couldn't be removed: delete it, or the next install tries again")?;
+        }
+    }
+    if let Some(dir) = r["simee_pin"].as_str() {
+        writeln!(out, "pinned  {dir}")?;
+    }
+    if let Some(e) = r["pin_error"].as_str() {
+        writeln!(out, "warning: not pinned: {e}")?;
+    }
+    writeln!(out, "left    {}", text(&r["next"]))?;
     Ok(())
 }
 
@@ -2586,6 +2663,39 @@ mod tests {
             assert_eq!(calls[0].1, json!({"action": "remove", key: target, "dry_run": false}));
             assert_eq!(out, "moved /A/Xcode-16.2.app to /h/.Trash/Xcode-16.2.app\n");
         }
+    }
+
+    #[test]
+    fn xcode_install_sends_absolute_paths_and_says_what_is_left() {
+        let cmd = |xip: &str, dir: Option<&str>| {
+            ToolingCmd::Xcode(XcodeArgs {
+                action: Some(XcodeAction::Install {
+                    version: "27.2".into(),
+                    xip: xip.into(),
+                    xip_sha256: None,
+                    dir: dir.map(PathBuf::from),
+                    backend: None,
+                    pin: false,
+                    json: false,
+                }),
+                path: None,
+                unpin: false,
+                json: false,
+            })
+        };
+        let mut reply = json!({"action": "install", "status": "installed", "app": "/A/Xcode-27.2.0.app", "version": "27.2", "build": "27C5",
+            "sha256": "ab12", "pinned": false, "backend_used": "native", "next": "the license needs an administrator"});
+        let (out, calls) = printed(cmd("Xcode_27.2.xip", Some("apps")), reply.clone());
+        let here = std::env::current_dir().expect("directory");
+        assert_eq!((&calls[0].1["xip"], &calls[0].1["dir"]), (&json!(here.join("Xcode_27.2.xip")), &json!(here.join("apps"))));
+        assert_eq!((&calls[0].1["action"], &calls[0].1["version"]), (&json!("install"), &json!("27.2")));
+        for want in ["installed Xcode 27.2 (27C5) in /A/Xcode-27.2.0.app", "ab12 (not compared", "native", "left    the license needs"] {
+            assert!(out.contains(want), "{want}: {out}");
+        }
+        reply["status"] = json!("already_installed");
+        let (out, calls) = printed(cmd("Xcode_27.2.xip", None), reply);
+        assert!(calls[0].1["dir"].is_null());
+        assert!(out.contains("already installed: /A/Xcode-27.2.0.app") && !out.contains("sha256"), "{out}");
     }
 
     #[test]

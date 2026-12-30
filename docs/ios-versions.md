@@ -148,7 +148,7 @@ says which one decided and names the file. Without a project file nothing is dif
 `scripts/xcode-env.sh` picks the same way for simee's own scripts. It reads only the `xcode` line of
 `.simee/tooling.toml`, so it doesn't notice a mistake elsewhere in that file.
 
-## List and remove Xcodes
+## List, install and remove Xcodes
 
 `simee tooling xcode list` (`tooling_xcode` with `action: list`, #3662) shows the Xcodes installed in
 `/Applications` and `~/Applications`, each as `removable` or with what blocks it, and the releases
@@ -169,8 +169,42 @@ deleting it. It refuses, naming every reason at once:
 | A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version. A file that can't be read or doesn't parse holds every Xcode until it is fixed |
 | A booted device | any booted device in the default device set while the running CoreSimulatorService executes from that Xcode, or while it can't be told which Xcode that is |
 
-`--dry-run` checks and moves nothing. Installing an Xcode is not part of these actions; setup's
-Xcode steps are unchanged.
+`--dry-run` checks and moves nothing.
+
+`simee tooling xcode install 27.2 --xip <file | folder>` (`action: install`) installs a final release
+from a `.xip` you downloaded from [developer.apple.com](https://developer.apple.com/download/all/), with
+no Homebrew, `xcodes` or Apple ID on the host. In a folder it takes the one named for the release
+(`Xcode_27.2.xip`, `Xcode_27.2_Apple_silicon.xip`), on Apple silicon the Apple silicon one first. simee
+downloads nothing here, and `tooling setup`'s Xcode steps are unchanged.
+
+1. It copies the `.xip` into a private folder on the destination's volume (`.simee-xcode-install-<uid>`)
+   and reads only that copy.
+2. `--xip-sha256 <hex>`: another digest is refused. It is recommended: Apple's signature says the file is
+   Apple's, not that it is the file you chose. Without it the answer has `pinned: false` and the digest to pin.
+3. `pkgutil --check-signature` must say Apple's own signature. A Developer ID one is refused.
+4. The archive is expanded, the app must be the release and build it says, no beta, and must pass
+   `codesign` as Apple's Xcode.
+5. One rename puts it at `Xcode-27.2.0.app` in `--dir` (default `SIMEE_XCODE_DIR`, else `/Applications`).
+
+A check that fails ends the install. It never replaces an app: one that is in the way is refused, and an
+installed release answers `already_installed`. A failed or canceled install (Ctrl-C) removes its folder; after a
+crash the next install into the same folder does. A folder that can't be removed is named (`leftover`).
+A release candidate calls itself by the final version, so it is refused only when the releases this host knows
+(`xcode list --refresh`) have its build; `release_checked: false` says they don't. `--pin` also saves it as simee's pin, which decides wherever no project file names a release.
+
+| `--backend` | Reader |
+| --- | --- |
+| `native` | simee's own, in this process. It checks the archive's checksums and the free space first |
+| `stock` | `/usr/bin/xip --expand`. It asks for free space of 3 times the `.xip`, an estimate. `xip` works in `~/Library/Group Containers/group.com.apple.xip.PKSignedContainer`; a canceled one leaves files there, and the answer says so |
+| `auto` (default) | `native`, and `stock` only for a format `native` doesn't read (`fallback_reason`), never after a failed check |
+
+The native reader writes files without file system compression, so the app takes its full size: an
+installed Xcode 27.2 holds 8.9 GB of files.
+
+No license is accepted and nothing runs as root. The answer says what is left (`license_accepted`,
+`first_launch_done`, `needs_root`, `next`), and an administrator does it with the script of `simee tooling
+xcode prepare --print`. That script takes only an Xcode in `/Applications`: a user who can't write
+there can install into `--dir ~/Applications`, but the license and first launch still need an administrator.
 
 ## iPhone
 

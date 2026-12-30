@@ -8944,6 +8944,37 @@ type ToolingXcodeResult4License struct {
 	Text      string  `json:"text"`
 }
 
+// ToolingXcodeResult5 is part of a result.
+type ToolingXcodeResult5 struct {
+	Action          ToolingXcodeResult5Action     `json:"action"`
+	App             string                        `json:"app"`
+	BackendUsed     *Backend                      `json:"backend_used,omitzero"`
+	Build           *string                       `json:"build,omitzero"`
+	FallbackReason  *string                       `json:"fallback_reason,omitzero"`
+	FirstLaunchDone *bool                         `json:"first_launch_done"`
+	Leftover        *string                       `json:"leftover,omitzero"`
+	LicenseAccepted *bool                         `json:"license_accepted"`
+	NeedsRoot       *bool                         `json:"needs_root"`
+	Next            string                        `json:"next"`
+	PinError        *string                       `json:"pin_error,omitzero"`
+	Pinned          *bool                         `json:"pinned,omitzero"`
+	ReleaseChecked  *bool                         `json:"release_checked,omitzero"`
+	Sha256          *string                       `json:"sha256,omitzero"`
+	Signature       *ToolingXcodeResult5Signature `json:"signature,omitzero"`
+	// Nil is null or absent: both mean no value.
+	SimeePin *string                   `json:"simee_pin,omitzero"`
+	Status   ToolingXcodeResult5Status `json:"status"`
+	Version  string                    `json:"version"`
+	Xip      *string                   `json:"xip,omitzero"`
+	XipBytes *int64                    `json:"xip_bytes,omitzero"`
+}
+
+// ToolingXcodeResult5Signature is part of a result.
+type ToolingXcodeResult5Signature struct {
+	Chain  []string `json:"chain"`
+	Status string   `json:"status"`
+}
+
 // ToolingXcodeResultInUse is part of a result.
 type ToolingXcodeResultInUse struct {
 	Dir    string `json:"dir"`
