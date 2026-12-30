@@ -167,6 +167,8 @@ struct Plan {
     label: Option<String>,
     icon: Option<String>,
     pin: bool,
+    /// A `show` that starts over even when the prototype is on screen.
+    reset: bool,
     /// The mock backends to define, by id.
     backends: Vec<(String, MockBackendDefinition)>,
     /// The mock backend an action is on, and what is asked of it.
@@ -381,6 +383,7 @@ fn parse(p: &Value) -> Result<Plan, String> {
         ("icon", &[Action::Save]),
         ("pin", &[Action::Save]),
         ("mock_backends", &[Action::Show]),
+        ("reset", &[Action::Show]),
         ("backend_id", &[Action::DefineBackend, Action::ClearBackend, Action::BackendLog, Action::Publish]),
         ("definition", &[Action::DefineBackend]),
         ("since", &[Action::BackendLog]),
@@ -413,6 +416,7 @@ fn parse(p: &Value) -> Result<Plan, String> {
         label: None,
         icon: None,
         pin: false,
+        reset: false,
         backends: Vec::new(),
         mocked: None,
         media: None,
@@ -434,6 +438,7 @@ fn parse(p: &Value) -> Result<Plan, String> {
                 Some(_) => return Err("prototype: `mock_backends` is an object, {backend_id: definition}".into()),
             }
             plan.pin = flag("pin")?;
+            plan.reset = flag("reset")?;
             plan.label = str_param(p, "label").map(str::to_owned);
             if plan.label.as_ref().is_some_and(|l| l.is_empty() || l.encode_utf16().count() > 120) {
                 return Err("prototype: `label` is 1 to 120 characters".into());
@@ -959,7 +964,11 @@ fn show(
     // A new showing starts a new event sequence; events of the old one never reach a wait.
     state.events.buffer(&event_key(device, &id)).start_epoch();
     let uploaded = upload(state, device, &plan.assets, &mut connect)?;
-    let request = Request::new("show_prototype", json!({"spec": spec})).map_err(|e| e.to_string())?;
+    let mut body = json!({"spec": spec});
+    if plan.reset {
+        body["reset"] = json!(true);
+    }
+    let request = Request::new("show_prototype", body).map_err(|e| e.to_string())?;
     let reply = exchange(state, device, &mut connect, request)?;
     let key = store_key(device, &id);
     state.revisions.record_show(&key, &spec, Shown { platform: shown_on(state, device), ..Shown::default() }, now_ms);
