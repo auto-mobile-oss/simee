@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Trial for #210: boots Redroid through simee's container launcher and, as a control, through Docker, on a host with
+# binder. Usage: container-trial.sh ARM OUT, ARM one of simee, docker. Not a benchmark; nothing here is publishable.
+set -uo pipefail
+: "${RUNNER_TEMP:?}"
+arm=$1 out=$2 port=5561 s=127.0.0.1:5561
+mkdir -p "$out"
+sh_() { timeout 30 adb -s "$s" shell "$@" 2>&1; }
+note() { echo "$*" | tee -a "$out/summary.txt"; }
+start=$(date +%s.%N)
+since() { awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}'; }
+case $arm in
+  simee)
+    ./target/release/examples/boot "$RUNNER_TEMP/container" "$port" 900 >"$out/launcher.txt" 2>&1 &
+    pid=$!
+    for _ in $(seq 600); do grep -q '^started' "$out/launcher.txt" && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    cat "$out/launcher.txt" ;;
+  docker)
+    img=redroid/redroid:15.0.0_64only-250627@sha256:b51bde9cef80f7bd7581148192f2b2f4d41f23c6344cfe88eceeb8ddd67490ee
+    docker pull -q "$img"
+    docker run -d --name r --privileged -p 127.0.0.1:$port:5555 "$img" androidboot.redroid_width=720 androidboot.redroid_height=1280 \
+      androidboot.redroid_dpi=320 androidboot.redroid_fps=60 androidboot.redroid_gpu_mode=guest androidboot.use_memfd=true ;;
+  *) echo "ARM is simee or docker"; exit 2 ;;
+esac
+start=$(date +%s.%N)
+adb_at='' boot_at=''
+for _ in $(seq 360); do
+  adb connect "$s" >/dev/null 2>&1
+  if [ "$(timeout 5 adb -s "$s" get-state 2>/dev/null)" = device ]; then
+    [ -n "$adb_at" ] || adb_at=$(since)
+    [ "$(timeout 5 adb -s "$s" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { boot_at=$(since); break; }
+  fi
+  sleep 0.5
+done
+note "$arm: adb after ${adb_at:-never} s, boot completed after ${boot_at:-never} s"
+if [ -n "$adb_at" ]; then
+  sh_ getprop >"$out/props.txt"
+  sh_ logcat -d -b all >"$out/logcat.txt"
+  sh_ ps -A -o USER,PID,PPID,RSS,NAME >"$out/ps.txt"
+  sh_ mount >"$out/mount.txt"
+  sh_ 'ls -la /vendor/lib64/hw /vendor/lib64/egl /system/lib64/*vulkan* /vendor/lib64/*vulkan* /vendor/lib64/*gallium*' >"$out/graphics-files.txt"
+fi
+if [ -n "$boot_at" ]; then
+  sleep 30
+  sh_ dumpsys SurfaceFlinger >"$out/surfaceflinger.txt"
+  grep -m3 -iE 'GLES:|Vulkan|RenderEngine' "$out/surfaceflinger.txt" | tee -a "$out/summary.txt"
+  sh_ cmd gpu vkjson >"$out/vkjson.txt"
+  timeout 60 adb -s "$s" exec-out screencap -p >"$out/home.png"
+  sh_ am start -W -a android.settings.SETTINGS | tee "$out/settings.txt"
+  sleep 5
+  sh_ dumpsys gfxinfo com.android.settings reset >/dev/null
+  for _ in $(seq 10); do sh_ input swipe 360 1000 360 300 300; sh_ input swipe 360 300 360 1000 300; done
+  sh_ dumpsys gfxinfo com.android.settings >"$out/gfxinfo.txt"
+  grep -E 'Total frames|Janky frames:|percentile' "$out/gfxinfo.txt" | head -8 | tee -a "$out/summary.txt"
+  timeout 60 adb -s "$s" exec-out screencap -p >"$out/settings.png"
+  file "$out"/*.png | tee -a "$out/summary.txt"
+  sh_ 'ls /data/tombstones' >"$out/tombstones.txt"
+fi
+[ "$arm" = docker ] && docker logs r >"$out/docker.log" 2>&1
+[ "$arm" = simee ] && { cat "$RUNNER_TEMP/container/boot.log" >"$out/boot.log" 2>/dev/null; tail -40 "$out/boot.log"; kill "$pid" 2>/dev/null; }
+sudo dmesg | tail -200 >"$out/dmesg.txt"
+[ -n "$boot_at" ]
