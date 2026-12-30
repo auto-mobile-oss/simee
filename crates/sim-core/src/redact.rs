@@ -270,11 +270,14 @@ fn mask_content(tool: &str, args: &mut Value) {
                 }
             }
         }
-        // A signed address's query lets anyone who has it download the file (#3662).
-        if tool == "tooling_xcode"
-            && let Some(Value::String(from)) = fields.get_mut("from")
-        {
-            *from = address_shown(from);
+        // A download address is kept without its user and query (#3662).
+        let address = match tool {
+            "tooling_xcode" => Some("from"),
+            "tooling_stage" => Some("cache"),
+            _ => None,
+        };
+        if let Some(Value::String(address)) = address.and_then(|name| fields.get_mut(name)) {
+            *address = address_shown(address);
         }
         for name in content_fields(tool) {
             if let Some(v) = fields.get_mut(*name) {
