@@ -4,7 +4,7 @@
 //
 // While someone watches, it mirrors the main display into a virtual one and copies each frame's RGBA
 // rows into the next of SLOTS slots of <file>, which emu made and bound into the container; nothing is
-// encoded. With nobody watching there is no mirror, so nothing is composed twice.
+// encoded. After the slots, a little-endian long for each says which frame it holds, 0 while it is written. With nobody watching there is no mirror, so nothing is composed twice.
 //
 // Lines on stdin: `watch`, `unwatch`, `touch down|move|up <x> <y> [<x> <y>...]` in pixels of the upright
 // screen, `key <linux keycode>` (pressed and released), `wheel <clicks>`. Its end ends the program.
@@ -32,6 +32,7 @@ import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.HashMap;
@@ -52,6 +53,7 @@ public final class SimeeScreen {
     private VirtualDisplay mirror;
     private int width, height;
     private long frames;
+    private volatile int order;
 
     private SimeeScreen(MappedByteBuffer file, int slotBytes, Handler handler) {
         this.file = file;
@@ -64,7 +66,8 @@ public final class SimeeScreen {
         int slotBytes = Integer.parseInt(args[1]);
         MappedByteBuffer map;
         try (RandomAccessFile f = new RandomAccessFile(args[0], "rw")) {
-            map = f.getChannel().map(FileChannel.MapMode.READ_WRITE, 0, (long) slotBytes * SLOTS);
+            map = f.getChannel().map(FileChannel.MapMode.READ_WRITE, 0, (long) slotBytes * SLOTS + SLOTS * 8);
+            map.order(ByteOrder.LITTLE_ENDIAN);
         }
         HandlerThread thread = new HandlerThread("screen");
         thread.start();
@@ -173,7 +176,8 @@ public final class SimeeScreen {
             Image.Plane plane = image.getPlanes()[0];
             ByteBuffer src = plane.getBuffer();
             int row = width * 4, stride = plane.getRowStride();
-            int slot = (int) (frames % SLOTS);
+            int slot = (int) (++frames % SLOTS);
+            holds(slot, 0);
             ByteBuffer dst = file.duplicate();
             dst.position(slot * slotBytes);
             if (stride == row) {
@@ -185,10 +189,18 @@ public final class SimeeScreen {
                     dst.put(src);
                 }
             }
-            say("frame " + frames++ + " " + slot + " " + width + " " + height);
+            holds(slot, frames);
+            say("frame " + frames + " " + slot + " " + width + " " + height);
         } catch (RuntimeException e) {
             say("note frame: " + cause(e));
         }
+    }
+
+    /** Says what `slot` holds, after all that was written before and before all that is written next. */
+    private void holds(int slot, long frame) {
+        order++;
+        file.putLong(slotBytes * SLOTS + slot * 8, frame);
+        order++;
     }
 
     /** Events the system takes as a user's: injected, as `adb shell input` does, with no process for each. */
@@ -278,6 +290,7 @@ public final class SimeeScreen {
 
         void wheel(float clicks) throws Exception {
             MotionEvent.PointerProperties who = new MotionEvent.PointerProperties();
+            who.id = 0;
             MotionEvent.PointerCoords where = new MotionEvent.PointerCoords();
             where.setAxisValue(MotionEvent.AXIS_SCROLL, clicks);
             long now = SystemClock.uptimeMillis();

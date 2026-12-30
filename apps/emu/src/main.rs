@@ -14,6 +14,8 @@ mod authorize;
 mod console;
 #[cfg(all(unix, boots))]
 mod container;
+#[cfg(all(unix, boots))]
+mod container_screen;
 // Builds and tests everywhere; only a boot serves it.
 #[cfg_attr(not(hv), allow(dead_code))]
 mod display_server;

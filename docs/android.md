@@ -1597,8 +1597,14 @@ without Google Play services, and not the AVD's system image; the AVD gives the 
 device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is `emulator-<console port>` to adb, which
 needs the host's key, is among the running instances, and has a console that answers `avd`, `ping`, `help` and
 `kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
-of its own. **Not yet:** simee's window and `display.sock` (use `adb exec-out screencap` and `adb shell input`), `-memory` and
+of its own. **Not yet:** `-memory` and
 `-cores`, app firewall and data usage rules, `-dry-run`, and choosing it without being asked.
+
+**The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A
+program of simee's in the container (`crates/emu-container/native/SimeeScreen.java`) mirrors the main display and copies
+each frame into a file it shares with emu, so nothing is encoded; it runs its mirror only while a client takes frames. It
+also injects the clients' touches (several fingers too), keys and wheel. It starts when Android has booted, so the
+boot itself isn't shown.
 
 The research, environment matrix and the cited Redroid numbers are in
 [research/container-backend.md](research/container-backend.md). How it works:

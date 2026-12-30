@@ -15,7 +15,8 @@ use anyhow::{Context as _, Result};
 use emu_container::launch::{self, AdbAuth, Display, GpuMode, Helper, IdMap, Spec};
 use emu_container::{ImageRequest, image, probe::FsView, select};
 
-use crate::{args, console, instance};
+use crate::container_screen::Screen;
+use crate::{args, console, display_server, instance};
 
 /// `emu`'s hidden first argument: it is the container's helper then (`emu_container::helper`).
 const HELPER: &str = "__container-helper";
@@ -151,6 +152,7 @@ pub fn boot(
     }
     let (img, _) = image::pinned(ANDROID.0, arch).context("no container image for this host")?;
     let keys = emu_avd::adbkey::android_dir().context("no home directory for adb's key")?;
+    let screen = Screen::create(&state, display(&avd))?;
     let spec = Spec {
         dir: state.join("container"),
         rootfs: paths.rootfs,
@@ -160,6 +162,7 @@ pub fn boot(
         props: vec![],
         adb_port,
         adb_auth: AdbAuth::host_keys(&keys)?,
+        screen: Some(screen.file().to_owned()),
     };
     if opts.wipe_data {
         launch::remove_tree(&idmap, Some(&helper), &spec.dir)?;
@@ -178,6 +181,8 @@ pub fn boot(
     // Removed as it goes out of scope, on every way out of here.
     let _advert =
         console::Advertisement::write(&avd.name, &avd.dir, console_port, adb_port, opts.instance_id.as_deref(), "backend=container\n");
+    let screen = Arc::new(screen);
+    let _display = display_server::start(&avd.dir, screen.frames(), screen.clone(), stop.clone());
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{console_port} (adb port {adb_port}), in a container", avd.name);
     let _ = std::thread::Builder::new().name("adb-announce".into()).spawn(move || {
@@ -196,6 +201,7 @@ pub fn boot(
             while !stop.load(Ordering::SeqCst) {
                 if booted(&adb, &serial) {
                     println!("emu: boot completed in {:.1}s", launched.elapsed().as_secs_f64());
+                    screen.run(&adb, &serial, &stop);
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(500));

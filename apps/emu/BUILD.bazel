@@ -28,6 +28,7 @@ simee_binary(
     ],
     test_data = [
         "//:simee_emu_repo_files",
+        "//crates/emu-container:testdata",
         "//crates/emu-sdk:testdata",
     ],
     test_skip = [
