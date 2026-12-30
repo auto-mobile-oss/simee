@@ -629,14 +629,16 @@ fn a_download_needs_room_before_it_starts_and_while_it_runs() {
     let p = Place::new(b"");
     let srv = Server::start(vec![(OBJECT.into(), xcode_xip()), ("/x/Xcode_27.2.xip".into(), xcode_xip())]);
     // An address says no size: the largest Xcode known is assumed.
-    let need = FILE_BYTES + APP_BYTES + MARGIN;
+    let need = download_need(&p.apps, None) + MARGIN;
     let why = refusal(install(&Fake { free: Some(need - 1), ..Fake::new() }, &on_server(&p, &srv), &[], &[]));
     assert!(why.contains("not enough space") && srv.requests().is_empty(), "{why}");
     // A list does.
     let var = environment(srv.base.clone());
     let size = xcode_xip().len();
     srv.answer(LIST, 200, &[], &listing(&[("Xcode_27.2.xip", size)]));
-    let need = MARGIN + size as u64 * (1 + APP_FACTOR);
+    let need = MARGIN + download_need(&p.apps, Some(size as u64));
+    let factor = if compress::volume_has(&p.apps) { 3 } else { 5 };
+    assert_eq!(need, MARGIN + size as u64 * (1 + factor), "the full size only where files aren't compressed");
     let host = Fake { free: Some(need - 1), fetch: Box::new(Signed(curl(), &var)), ..Fake::new() };
     assert!(refusal(install(&host, &in_bucket(&p, &var), &[], &[])).contains("not enough space"));
     assert_eq!(srv.requests(), [LIST]);

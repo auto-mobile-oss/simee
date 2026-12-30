@@ -421,6 +421,11 @@
             return advanced
         }
 
+        /// After `advanceClock`: the scheduled notifications come closer as well (#4093).
+        func advanceNotifications(milliseconds: Int) async -> String? {
+            await (platformRegistry.modules["notifications"] as? PrototypeNotificationsModule)?.advance(by: milliseconds)
+        }
+
         /// Ends a prototype nobody has touched for the TTL (`reason: ttl`, as on Android).
         @ObservationIgnored private lazy var idleTimer = PrototypeIdleTimer(clock: clock) { [weak self] in
             self?.dismiss(reason: .ttl)

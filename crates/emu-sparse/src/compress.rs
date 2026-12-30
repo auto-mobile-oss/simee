@@ -62,6 +62,12 @@ pub fn pack(data: &[u8]) -> Packed {
     out
 }
 
+/// Whether `path`, or the closest folder above it that exists, is on a volume whose kind has this compression.
+/// Writes nothing; [`supported`] tries it.
+pub fn volume_has(path: &Path) -> bool {
+    path.ancestors().find(|p| p.is_dir()).is_some_and(sys::is_volume)
+}
+
 /// Whether new files in the folder `dir` can be compressed: writes a small one of each kind there, reads it
 /// back and removes it.
 pub fn supported(dir: &Path) -> bool {
@@ -115,7 +121,7 @@ fn seal(file: &File, kind: u32, size: u64, inline: &[u8]) -> io::Result<()> {
     value.extend(size.to_le_bytes());
     value.extend(inline);
     sys::set_attribute(file, sys::DECMPFS, &value)?;
-    sys::set_compressed(file)
+    sys::set_compressed(file, size)
 }
 
 /// Where each block starts in the fork, and where the last one ends. The table itself comes first.
@@ -226,7 +232,7 @@ mod sys {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn set_compressed(_: &File) -> io::Result<()> {
+    pub(super) fn set_compressed(_: &File, _: u64) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

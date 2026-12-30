@@ -103,10 +103,28 @@ pub(crate) fn encode(src: &[u8], dst: &mut [u8]) -> Option<usize> {
     (n != 0).then_some(n)
 }
 
-/// Adds `UF_COMPRESSED` to `file`'s flags: from then on the kernel reads it through its `com.apple.decmpfs`.
+/// Adds `UF_COMPRESSED` to `file`'s flags: from then on the kernel reads it through its `com.apple.decmpfs`,
+/// which says `size` bytes. The call can succeed without the kernel taking the file for a compressed one, so
+/// both are read back.
 #[allow(unsafe_code)]
-pub(crate) fn set_compressed(file: &File) -> io::Result<()> {
+pub(crate) fn set_compressed(file: &File, size: u64) -> io::Result<()> {
     let flags = std::os::macos::fs::MetadataExt::st_flags(&file.metadata()?) | UF_COMPRESSED;
     // SAFETY: `fchflags` takes no pointers; the descriptor is owned by `file`, which outlives the call.
-    if unsafe { libc::fchflags(file.as_raw_fd(), flags) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if unsafe { libc::fchflags(file.as_raw_fd(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let meta = file.metadata()?;
+    if is_compressed(&meta) && meta.len() == size { Ok(()) } else { Err(io::Error::other("the file didn't become a compressed one")) }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_file_without_the_attribute_does_not_pass_for_a_compressed_one() {
+        let path = std::env::temp_dir().join(format!("simee-compress-flag-{}", std::process::id()));
+        let file = std::fs::File::create(&path).expect("create");
+        let got = super::set_compressed(&file, 5000);
+        std::fs::remove_file(&path).expect("remove");
+        got.expect_err("nothing says what its bytes are");
+    }
 }

@@ -41,7 +41,9 @@ const EXPANDED: Duration = Duration::from_secs(24 * 3600);
 
 /// What an Xcode takes: Xcode 27.2's `.xip`, and the app with its files compressed. The list has neither size.
 pub(crate) const FILE_BYTES: u64 = 2_050_000_000;
-pub(crate) const APP_BYTES: u64 = 4_000_000_000;
+const APP_BYTES: u64 = 4_000_000_000;
+/// The app where files can't be compressed.
+const FULL_APP_BYTES: u64 = 9_800_000_000;
 /// What is left free beside them.
 const SPARE: u64 = 1 << 30;
 
@@ -98,9 +100,14 @@ pub fn find(releases: &[Release], version: Version, arm64: bool) -> Result<Downl
     Ok(Download { version, requires: release.requires.clone(), path: (*path).to_owned() })
 }
 
-/// Why downloading `d` would be for nothing here: this Mac's macOS, and the bytes free where the app goes and in
-/// the download folder. What isn't known refuses nothing.
-pub fn fits(d: &Download, macos: Option<Version>, app: Option<u64>, downloads: Option<u64>) -> Result<(), String> {
+/// What an Xcode takes in `dir`, which needn't exist yet, as far as that is known before its `.xip` is here.
+pub fn app_bytes(dir: &Path) -> u64 {
+    if emu_sparse::compress::volume_has(dir) { APP_BYTES } else { FULL_APP_BYTES }
+}
+
+/// Why downloading `d` would be for nothing here: this Mac's macOS, and the bytes free where the app goes, which takes
+/// `app_bytes` there ([`app_bytes`]), and in the download folder. What isn't known refuses nothing.
+pub fn fits(d: &Download, macos: Option<Version>, app: Option<u64>, app_bytes: u64, downloads: Option<u64>) -> Result<(), String> {
     if let Some((needs, has)) = d.requires.as_deref().and_then(Version::parse).zip(macos)
         && has < needs
     {
@@ -108,7 +115,7 @@ pub fn fits(d: &Download, macos: Option<Version>, app: Option<u64>, downloads: O
     }
     let gb = |n: u64| n as f64 / 1e9;
     for (what, free, need) in [
-        ("the volume the app goes to", app, FILE_BYTES + APP_BYTES + SPARE),
+        ("the volume the app goes to", app, FILE_BYTES + app_bytes + SPARE),
         ("the volume of the download folder", downloads, FILE_BYTES + SPARE),
     ] {
         if let Some(free) = free.filter(|f| *f < need) {

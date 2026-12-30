@@ -362,6 +362,26 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ),
     (
         "service",
+        "android.view.accessibility.IAccessibilityManager.addAccessibilityInteractionConnection",
+        "no window id: how the system asks an app for its nodes, and `observe` asks the views themselves",
+    ),
+    (
+        "service",
+        "android.view.accessibility.IAccessibilityManager.removeAccessibilityInteractionConnection",
+        "returns nothing: the window is not asked for its nodes any more, and never was",
+    ),
+    (
+        "service",
+        "android.view.accessibility.IAccessibilityManager.sendAccessibilityEvent",
+        "returns nothing: tells accessibility services what happened on the screen, and simee reads the screen instead",
+    ),
+    (
+        "service",
+        "android.view.accessibility.IAccessibilityManager.setAccessibilityWindowAttributes",
+        "returns nothing: a window's title and languages for accessibility services",
+    ),
+    (
+        "service",
         "com.android.internal.app.IVoiceInteractionManagerService.notifyActivityEventChanged",
         "returns nothing: tells the voice assistant of an activity",
     ),
