@@ -544,6 +544,19 @@ fn simulate_steps_the_clock_delivers_an_event_and_queues_an_outcome() {
 }
 
 #[test]
+fn a_push_to_an_app_names_the_app_and_nothing_else_does() {
+    let push = json!({"type": "message", "notification": {"title": "Ada"}});
+    let ask = |event: &str, data: &Value| json!({"action": "simulate", "id": "home", "bundle_id": "com.example.home", "event": event, "data": data});
+    let plan = parse(&ask("notifications.push", &push)).unwrap();
+    assert_eq!(plan.app_push(), Some(("com.example.home", "home", &push)));
+    let answer = pushed("com.example.home", "home", &json!({"handled": false, "delivery": "notification"}));
+    let want = json!({"id": "home", "bundle_id": "com.example.home", "delivered": "notifications.push", "simulated": true, "handled": false, "delivery": "notification"});
+    assert_eq!(answer, want);
+    assert!(parse(&ask("battery.changed", &json!({"level": 5}))).unwrap_err().contains("goes with `event: notifications.push` only"));
+    assert!(parse(&json!({"action": "status", "bundle_id": "com.example.home"})).unwrap_err().contains("is for `action: simulate`"));
+}
+
+#[test]
 fn a_push_says_whether_a_handler_took_it() {
     let (client, seen) = fake(vec![], |r| Some(vec![result(r, json!({"pushHandled": true, "pushDelivery": "foreground"}))]));
     let mut state = state_with(client);

@@ -130,6 +130,23 @@ fn broadcast_result(what: &str, out: &str) -> Result<(), String> {
     Err(format!("{}{hint}", failure(what, reason.as_deref().unwrap_or(out))))
 }
 
+/// The receiver of a stamped app that takes a simulated push.
+const PROTOTYPE_PUSH_RECEIVER: &str = "dev.jasonpearson.automobile.prototype.appshell.PrototypePushReceiver";
+
+/// The stamped app's answer in what `am broadcast` printed: the broadcast's result data, JSON in base64.
+fn prototype_push_answer(out: &str) -> Result<serde_json::Value, String> {
+    use base64::Engine as _;
+    let data = out.split_once("data=\"").and_then(|(_, rest)| rest.split_once('"')).map(|(data, _)| data);
+    let answer = data
+        .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .ok_or_else(|| format!("the app gave no answer to the push: {}", out.trim()))?;
+    match answer.get("error").and_then(serde_json::Value::as_str) {
+        Some(why) => Err(why.to_owned()),
+        None => Ok(answer),
+    }
+}
+
 impl Adb {
     /// `package`'s FCM receiver (`com.example.app/com.google.firebase.iid.FirebaseInstanceIdReceiver`).
     pub fn fcm_receiver(&self, package: &str) -> Result<String, String> {
@@ -157,6 +174,20 @@ impl Adb {
             ));
         }
         broadcast_result("push", &out)
+    }
+
+    /// Hands the app `prototype_stamp` made of prototype `id` a simulated push (#4093), and returns what it answers:
+    /// `{handled, delivery}`. The app needn't run; its receiver takes the broadcast from the shell only.
+    pub fn prototype_push(&self, package: &str, id: &str, push: &str) -> Result<serde_json::Value, String> {
+        use base64::Engine as _;
+        let component = format!("{}/{PROTOTYPE_PUSH_RECEIVER}", package_name(package)?);
+        self.receiver_exists(&component, None).map_err(|e| format!("{e}: only an app `prototype_stamp` made takes a prototype's push"))?;
+        let push = base64::engine::general_purpose::STANDARD.encode(push);
+        let extras = [("id".to_owned(), Extra::Str(id.to_owned())), ("push".to_owned(), Extra::Str(push))];
+        let target = format!("--include-stopped-packages -n {}", shell_quote(&component));
+        let (_, out) = self.run(&["shell", &broadcast_args(&target, &extras)], self.deadlines.query)?;
+        broadcast_result("push", &out)?;
+        prototype_push_answer(&out)
     }
 
     /// An error unless `package` (a checked name) is installed for some user: `am broadcast -p` says
@@ -402,5 +433,17 @@ mod tests {
             assert_eq!(d.finger_touch(0), Err("a finger id is at least 1".into()));
             assert_eq!(*f.emulator.console.lock().expect("console"), ["finger touch 1", "finger remove"]);
         }
+    }
+
+    #[test]
+    fn a_stamped_app_answers_a_push_in_the_broadcasts_result() {
+        use base64::Engine as _;
+        let said = |json: &str| {
+            let data = base64::engine::general_purpose::STANDARD.encode(json);
+            prototype_push_answer(&format!("Broadcasting: Intent {{ flg=0x400020 }}\nBroadcast completed: result=0, data=\"{data}\"\n"))
+        };
+        assert_eq!(said(r#"{"handled":false,"delivery":"notification"}"#).expect("an answer")["delivery"], "notification");
+        assert_eq!(said(r#"{"error":"Undeclared notification channel"}"#).expect_err("an error"), "Undeclared notification channel");
+        assert!(prototype_push_answer("Broadcast completed: result=0\n").expect_err("an error").contains("no answer"));
     }
 }
