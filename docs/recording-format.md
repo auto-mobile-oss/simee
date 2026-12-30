@@ -34,6 +34,7 @@ events.jsonl               input, calls, changes of the device, markers
 logs/<source>.jsonl        the device's logs
 network/flows.jsonl        network flows
 perf/samples.jsonl         performance samples
+device_state.jsonl         how the device was held
 <track>.idx                beside a track: an index of its times
 attachments/<name>         traces and other captures, files or directories
 ```
@@ -191,10 +192,10 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 | `client[].label` | string, or `null` |  | *Reserved.* A title for it |
 | `client[].name` | string | yes | *Reserved.* The track's name |
 | `client[].redacted_fields` | u64 |  | *Reserved.* How many secret values were left out |
-| `device_state` | object, or `null` |  | *Reserved.* The hinge, posture and screen over time |
-| `device_state.count` | u64 |  | *Reserved.* Its lines |
-| `device_state.file` | string | yes | *Reserved.* Its file |
-| `device_state.source` | string |  | *Reserved.* What the device was read with |
+| `device_state` | object, or `null` |  | The hinge, posture and screen over time |
+| `device_state.count` | u64 |  | Its lines |
+| `device_state.file` | string | yes | Its file |
+| `device_state.source` | string |  | What the device was read with: `console` or `pose_log`; each row's `src` says it field by field |
 | `events` | object, or `null` |  | Calls, input and markers |
 | `events.count` | u64 |  | Its lines |
 | `events.file` | string | yes | Its file |
@@ -268,7 +269,7 @@ When a recording's manifest was lost or cut short, simee makes a new one from th
   `clock.snapshots` is empty.
 - **The video's times may be off against the tracks'.** `video.offset_ns` and `video.tfdt_base_ns` are 0, whatever they
   were. For segments, take the base from the files: the first segment's `tfdt` as nanoseconds, less its `t_ns` in
-  `video/index.jsonl`. In a WebM the first frame's `t` is lost: its frames show early by that much.
+  `video/index.jsonl`, or 0 if that is negative (`tfdt` is cut down to a tick). In a WebM the first frame's `t` is lost: its frames show early by that much.
 - **The device is only an id.** Its platform is `null`, and `video.width` and `video.height` are 0.
 - **An attachment's `kind` is `unknown`**, and its `t0_ns` and `t1_ns` are 0, which isn't when it was made.
 - `logs[].clock` is empty, so the unit of `src_t` isn't known.
@@ -287,8 +288,9 @@ When a recording's manifest was lost or cut short, simee makes a new one from th
 | `failed` | `video/` | `warnings` has `transcode_failed:<why>` |
 
 When the file the state names isn't there, try the other form. Without `video` in the manifest there is no video to play.
-Either nothing was on the screen before the recording ended, or the video couldn't be fetched or cut: then `state` is
-`partial` and `warnings` has the `error:`.
+Either nothing was on the screen before the recording ended, or there was a video that simee didn't get: then `state`
+is `partial`, and `warnings` has `error:<why>` when it couldn't be fetched or cut, or `crashed:<why>` when the recorder was
+killed first.
 
 ### Segments
 
@@ -349,18 +351,18 @@ A track is a text file in UTF-8 with a JSON object on each line and `t` as its f
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `angle` | f64, or `null` |  | *Reserved.* The hinge's angle in degrees: 0 closed, 180 flat |
-| `display` | string, or `null` |  | *Reserved.* The screen that shows: `outer`, `inner` or `both` |
-| `moving` | bool |  | *Reserved.* `true`: the hinge moves from here to the next row |
-| `posture` | string, or `null` |  | *Reserved.* `closed`, `half_open`, `open`, `flipped`, `tent` or `unknown` |
-| `rotation` | u16, or `null` |  | *Reserved.* Degrees clockwise from the natural orientation: 0, 90, 180 or 270 |
-| `screen` | string, or `null` |  | *Reserved.* `on`, `off`, or `locked`: on, at the lock screen |
-| `src` | object |  | *Reserved.* Where the reading came from |
-| `src.angle` | string, or `null` |  | *Reserved.* `console`, `pose_log`, `call`, or `lit`: inferred from the screen that is lit, so closed or open only |
-| `src.display` | string, or `null` |  | *Reserved.* `console` or `lit` |
-| `state` | string, or `null` |  | *Reserved.* The device's own name for its posture |
-| `t` | i64 | yes | *Reserved.* From when, until the next row |
-| `unknown` | bool |  | *Reserved.* `true`: the device couldn't be read from here to the next row; nothing else is set |
+| `angle` | f64, or `null` |  | The hinge's angle in degrees, to a tenth: 0 closed, 180 flat |
+| `display` | string, or `null` |  | The screen that shows: `outer`, `inner` or `both` |
+| `moving` | bool |  | `true`: the hinge moves from here to the next row. The row where it rests hasn't got it |
+| `posture` | string, or `null` |  | `closed`, `half_open`, `open`, `flipped`, `tent`, or `unknown`: one that is none of these |
+| `rotation` | u16, or `null` |  | Degrees clockwise from the natural orientation: 0, 90, 180 or 270 |
+| `screen` | string, or `null` |  | `on`, `off`, or `locked`: on, at the lock screen |
+| `src` | object |  | Where the angle and the display were read |
+| `src.angle` | string, or `null` |  | `console` (the emulator's), `pose_log` (the simulator's log), `call` (simee's own `fold`), or `lit`: inferred from the screen that is lit, so closed or open only |
+| `src.display` | string, or `null` |  | `console` or `lit` |
+| `state` | string, or `null` |  | The device's own name for its posture |
+| `t` | i64 | yes | From when, until the next row |
+| `unknown` | bool |  | `true`: the device couldn't be read from here to the next row. The row has nothing else |
 
 ### `events.jsonl`
 
@@ -454,14 +456,21 @@ with `closed` and the whole socket's bytes and `end`. Keep the closed one.
 `frames.fps` and `frames.long` come about once a second. `cpu.pct` and `mem.footprint` are there only when simee's
 performance sampler ran beside the recording.
 
-### Tracks that nothing writes yet
+### How the device was held
 
-`device_state.jsonl` is how a device is held: its hinge, posture, rotation and screens. Its table above is how
-[#6317](https://github.com/auto-mobile-oss/simee/pull/6317) writes it. Each row is the whole state until the next row. A
-field that isn't there isn't known; `moving` and `unknown` are then `false`. While `moving` is `true`, draw the angle as a
-straight line to the next row. A row with `unknown` is a gap: don't carry the state before it over it.
+`device_state.jsonl` has the hinge, posture, rotation and screens of a device. simee can write and read it, but no device
+gives it readings yet: the Android and iOS sources are in work. The fold recordings of the test corpus have it.
 
-`client/<name>.jsonl`, what the program that drove the device wrote, has no table yet: its lines come with
+- Each row is the whole state until the next row. A field that isn't there isn't known; `moving` and `unknown` are then
+  `false`. The first row may come a moment after `t` 0: what was before it isn't known.
+- While `moving` is `true`, draw the angle as a straight line to the next row. Rows for the angle alone come at most ten a
+  second.
+- A row with `unknown` is a gap: don't carry the state before it over it. `warnings` then has `gap:device_state`.
+- A word you don't know in `display`, `posture` or `screen` is from a newer simee: take it as not known.
+
+### Lines of the program that drove the device
+
+`client/<name>.jsonl` has no table yet, and nothing writes it: its lines come with
 [#6296](https://github.com/auto-mobile-oss/simee/issues/6296).
 
 ### The index files
@@ -508,7 +517,8 @@ described here, with these differences:
 - `audio/` is left out, also with `reveal: true`, though `audio` in the manifest still says `segments`. So a bundle has
   sound only when `audio.state` is `webm`: a recording with `audio_kept:` in its `warnings` loses its sound here.
 - When the recording has both forms of the video, only the WebM is in it.
-- Only the four tracks above are in it. A track in a reserved field is named in `redaction.omitted`; one that simee
-  doesn't know is still in the manifest, without its file.
+- Only `events.jsonl`, `logs/`, `network/flows.jsonl` and `perf/samples.jsonl` are in it. `device_state.jsonl` and
+  `client/` are named in `redaction.omitted`, and not in `tracks`; a track that simee doesn't know is still in the
+  manifest, without its file.
 - A range or a very long track leaves lines out, and `count` is what the bundle holds. That lines were cut, and that the
   video isn't redacted, is in the `warnings` of the export's answer, not in the bundle.

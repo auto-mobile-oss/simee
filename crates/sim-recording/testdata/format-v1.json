@@ -572,29 +572,25 @@
       "type": "object",
       "required": false,
       "nullable": true,
-      "reserved": true,
       "about": "The hinge, posture and screen over time"
     },
     {
       "path": "tracks.device_state.count",
       "type": "u64",
       "required": false,
-      "reserved": true,
       "about": "Its lines"
     },
     {
       "path": "tracks.device_state.file",
       "type": "string",
       "required": true,
-      "reserved": true,
       "about": "Its file"
     },
     {
       "path": "tracks.device_state.source",
       "type": "string",
       "required": false,
-      "reserved": true,
-      "about": "What the device was read with"
+      "about": "What the device was read with: `console` or `pose_log`; each row's `src` says it field by field"
     },
     {
       "path": "tracks.events",
@@ -952,38 +948,33 @@
         "type": "f64",
         "required": false,
         "nullable": true,
-        "reserved": true,
-        "about": "The hinge's angle in degrees: 0 closed, 180 flat"
+        "about": "The hinge's angle in degrees, to a tenth: 0 closed, 180 flat"
       },
       {
         "path": "display",
         "type": "string",
         "required": false,
         "nullable": true,
-        "reserved": true,
         "about": "The screen that shows: `outer`, `inner` or `both`"
       },
       {
         "path": "moving",
         "type": "bool",
         "required": false,
-        "reserved": true,
-        "about": "`true`: the hinge moves from here to the next row"
+        "about": "`true`: the hinge moves from here to the next row. The row where it rests hasn't got it"
       },
       {
         "path": "posture",
         "type": "string",
         "required": false,
         "nullable": true,
-        "reserved": true,
-        "about": "`closed`, `half_open`, `open`, `flipped`, `tent` or `unknown`"
+        "about": "`closed`, `half_open`, `open`, `flipped`, `tent`, or `unknown`: one that is none of these"
       },
       {
         "path": "rotation",
         "type": "u16",
         "required": false,
         "nullable": true,
-        "reserved": true,
         "about": "Degrees clockwise from the natural orientation: 0, 90, 180 or 270"
       },
       {
@@ -991,7 +982,6 @@
         "type": "string",
         "required": false,
         "nullable": true,
-        "reserved": true,
         "about": "`on`, `off`, or `locked`: on, at the lock screen"
       },
       {
@@ -999,23 +989,20 @@
         "type": "object",
         "required": false,
         "drops_unknown": true,
-        "reserved": true,
-        "about": "Where the reading came from"
+        "about": "Where the angle and the display were read"
       },
       {
         "path": "src.angle",
         "type": "string",
         "required": false,
         "nullable": true,
-        "reserved": true,
-        "about": "`console`, `pose_log`, `call`, or `lit`: inferred from the screen that is lit, so closed or open only"
+        "about": "`console` (the emulator's), `pose_log` (the simulator's log), `call` (simee's own `fold`), or `lit`: inferred from the screen that is lit, so closed or open only"
       },
       {
         "path": "src.display",
         "type": "string",
         "required": false,
         "nullable": true,
-        "reserved": true,
         "about": "`console` or `lit`"
       },
       {
@@ -1023,22 +1010,19 @@
         "type": "string",
         "required": false,
         "nullable": true,
-        "reserved": true,
         "about": "The device's own name for its posture"
       },
       {
         "path": "t",
         "type": "i64",
         "required": true,
-        "reserved": true,
         "about": "From when, until the next row"
       },
       {
         "path": "unknown",
         "type": "bool",
         "required": false,
-        "reserved": true,
-        "about": "`true`: the device couldn't be read from here to the next row; nothing else is set"
+        "about": "`true`: the device couldn't be read from here to the next row. The row has nothing else"
       }
     ],
     "events.jsonl": [

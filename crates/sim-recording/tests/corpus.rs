@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use sim_core::duo;
 use sim_core::fold::pixel_fold;
+use simee_recording::recording::device_state::{DeviceStates, Display, Posture, Row, Screen};
 use simee_recording::recording::events::{Event, Flow, LogLine, Sample};
 use simee_recording::recording::track::{TrackReader, index_path, rebuild_index};
 use simee_recording::recording::{Manifest, RecordingStore, State, VideoState, audio, perfetto_export, touch};
@@ -322,6 +323,37 @@ fn the_hinge_closes_opens_and_closes_again() {
                 assert_eq!(s["display"] == "outer", hinge.folded_at(s["angle"].as_f64().unwrap() as f32), "{s}");
             }
         }
+    }
+}
+
+/// The track through simee's own reader: no line is skipped, a row is written back as it was, and between two rows of
+/// a moving hinge the angle is on the line from one to the other.
+#[test]
+fn the_device_states_read_and_answer_for_any_time() {
+    for name in NAMES {
+        let (m, _) = manifest(name);
+        let track = m.tracks.device_state.as_ref().unwrap();
+        let raw = lines(&dir(name).join(&track.file));
+        let states = DeviceStates::read(&dir(name).join(&track.file)).unwrap();
+        let rows = states.rows();
+        assert_eq!((rows.len(), rows.len() as u64), (raw.len(), track.count), "{name}");
+        for (row, raw) in rows.iter().zip(&raw) {
+            assert_eq!(&serde_json::to_value(row).unwrap(), raw, "{name}: a field the reader doesn't know");
+            let s = &row.state;
+            assert!(s.display != Some(Display::Unknown) && s.posture != Some(Posture::Unknown) && s.screen != Some(Screen::Unknown));
+            assert_eq!(states.at(row.t).as_ref(), Some(row), "{name}");
+        }
+        assert_eq!(states.at(0).as_ref(), rows.first(), "{name}: before the first row it is the first");
+        let mut between = 0;
+        for w in rows.windows(2).filter(|w| w[0].state.moving) {
+            let (from, to) = (w[0].state.angle.unwrap(), w[1].state.angle.unwrap());
+            let half: Row = states.at(w[0].t + (w[1].t - w[0].t) / 2).unwrap();
+            assert!((half.state.angle.unwrap() - (from + to) / 2.0).abs() < 0.01, "{name}: {half:?} between {from} and {to}");
+            between += 1;
+        }
+        assert!(between > 2, "{name}: {between}");
+        let end = states.at(m.span.t1_ns as i64).unwrap().state;
+        assert_eq!((end.posture, end.display, end.moving), (Some(Posture::Closed), Some(Display::Outer), false), "{name}");
     }
 }
 

@@ -19,6 +19,7 @@ use sim_core::clock::{GuestClock, GuestKind, MonotonicPair, Snapshot, Timebase, 
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::{AndroidOs, AppleOs, Platform, SubPlatform};
 use simee_recording::recording::attach::PERF_METRICS;
+use simee_recording::recording::device_state;
 use simee_recording::recording::events::{Event, Flow, LogLine, Sample};
 use simee_recording::recording::{
     Attachment, Audio, ClientTrack, Clock, Device, DeviceDisplay, DeviceStateTrack, EventsTrack, Extra, LogTrack, Manifest, NetworkTrack,
@@ -355,6 +356,20 @@ fn format() -> Format {
         headers: BTreeMap::from([("a".into(), "b".into())]),
     };
     let sample = Sample { t: 1, m: "m".into(), v: 1.0 };
+    let held = device_state::Row {
+        t: 1,
+        state: device_state::State {
+            angle: Some(1.0),
+            display: Some(device_state::Display::Outer),
+            moving: true,
+            posture: Some(device_state::Posture::Closed),
+            rotation: Some(90),
+            screen: Some(device_state::Screen::On),
+            src: device_state::Src { angle: Some("lit".into()), display: Some("lit".into()) },
+            state: Some("closed".into()),
+            unknown: true,
+        },
+    };
     let sound = audio::IndexLine { seq: 1, t_ns: 1, samples: 1, rate: 1 };
     let metrics = PERF_METRICS.map(|name| {
         let (_, about) =
@@ -370,6 +385,7 @@ fn format() -> Format {
             ("events.jsonl".into(), probe(line(json!(event)), &read_line::<Event>, about::EVENT)),
             ("logs/<source>.jsonl".into(), probe(line(json!(log)), &read_line::<LogLine>, about::LOG)),
             ("network/flows.jsonl".into(), probe(line(json!(flow)), &read_line::<Flow>, about::FLOW)),
+            ("device_state.jsonl".into(), probe(line(json!(held)), &read_line::<device_state::Row>, about::STATE)),
             ("perf/samples.jsonl".into(), probe(line(json!(sample)), &read_line::<Sample>, about::SAMPLE)),
             ("audio/index.jsonl".into(), probe(line(json!(sound)), &read_line::<audio::IndexLine>, about::SOUND)),
         ]),
@@ -385,7 +401,7 @@ fn format() -> Format {
             path: e.path.into(),
             kind: e.kind.into(),
             required: e.required,
-            nullable: e.nullable,
+            nullable: false,
             values: Vec::new(),
             drops_unknown: e.kind == "object",
             reserved: e.about.starts_with(about::RESERVED),

@@ -117,10 +117,10 @@ pub const MANIFEST: &[(&str, &str)] = &[
     ("tracks.perf", "Performance samples"),
     ("tracks.perf.file", "Its file"),
     ("tracks.perf.metrics", "The metrics in it; empty when they aren't known"),
-    ("tracks.device_state", "(reserved) The hinge, posture and screen over time"),
-    ("tracks.device_state.file", "(reserved) Its file"),
-    ("tracks.device_state.count", "(reserved) Its lines"),
-    ("tracks.device_state.source", "(reserved) What the device was read with"),
+    ("tracks.device_state", "The hinge, posture and screen over time"),
+    ("tracks.device_state.file", "Its file"),
+    ("tracks.device_state.count", "Its lines"),
+    ("tracks.device_state.source", "What the device was read with: `console` or `pose_log`; each row's `src` says it field by field"),
     ("tracks.client", "(reserved) Lines from the program that drove the device, one entry a track"),
     ("tracks.client[].name", "(reserved) The track's name"),
     ("tracks.client[].label", "(reserved) A title for it"),
@@ -174,6 +174,24 @@ pub const FLOW: &[(&str, &str)] = &[
     ("headers", "The request's headers"),
 ];
 
+pub const STATE: &[(&str, &str)] = &[
+    ("t", "From when, until the next row"),
+    ("angle", "The hinge's angle in degrees, to a tenth: 0 closed, 180 flat"),
+    ("display", "The screen that shows: `outer`, `inner` or `both`"),
+    ("moving", "`true`: the hinge moves from here to the next row. The row where it rests hasn't got it"),
+    ("posture", "`closed`, `half_open`, `open`, `flipped`, `tent`, or `unknown`: one that is none of these"),
+    ("rotation", "Degrees clockwise from the natural orientation: 0, 90, 180 or 270"),
+    ("screen", "`on`, `off`, or `locked`: on, at the lock screen"),
+    ("src", "Where the angle and the display were read"),
+    (
+        "src.angle",
+        "`console` (the emulator's), `pose_log` (the simulator's log), `call` (simee's own `fold`), or `lit`: inferred from the screen that is lit, so closed or open only",
+    ),
+    ("src.display", "`console` or `lit`"),
+    ("state", "The device's own name for its posture"),
+    ("unknown", "`true`: the device couldn't be read from here to the next row. The row has nothing else"),
+];
+
 pub const SAMPLE: &[(&str, &str)] = &[("t", "When"), ("m", "The metric"), ("v", "Its value, in the metric's unit")];
 
 pub const METRICS: &[(&str, &str)] = &[
@@ -191,32 +209,26 @@ pub const SOUND: &[(&str, &str)] = &[
 ];
 
 /// A field that no type of this crate has: written by `sim-api-record`, whose `format_tests.rs` holds what it writes to
-/// this, or by a track whose type isn't in the crate yet.
+/// this.
 pub struct Elsewhere {
     /// `manifest.json`, or the lines' file.
     pub file: &'static str,
     pub path: &'static str,
     pub kind: &'static str,
     pub required: bool,
-    pub nullable: bool,
     pub about: &'static str,
 }
 
 const fn elsewhere(file: &'static str, path: &'static str, kind: &'static str, about: &'static str) -> Elsewhere {
-    Elsewhere { file, path, kind, required: false, nullable: false, about }
+    Elsewhere { file, path, kind, required: false, about }
 }
 
 const fn required(e: Elsewhere) -> Elsewhere {
     Elsewhere { required: true, ..e }
 }
 
-const fn nullable(e: Elsewhere) -> Elsewhere {
-    Elsewhere { nullable: true, ..e }
-}
-
 const SEGMENT: &str = "video/index.jsonl";
 const FLOWS: &str = "network/flows.jsonl";
-const STATE: &str = "device_state.jsonl";
 
 pub const ELSEWHERE: &[Elsewhere] = &[
     elsewhere("manifest.json", "video.backend", "string", "`stock` when the platform's own tool made the video; absent otherwise"),
@@ -236,22 +248,4 @@ pub const ELSEWHERE: &[Elsewhere] = &[
     elsewhere(FLOWS, "seq", "u64", "The flow's number; a WebSocket's two lines have the same"),
     elsewhere(FLOWS, "closed", "bool", "`true` in the second line of a WebSocket, written when it closed"),
     elsewhere(FLOWS, "clipped", "bool", "`true` when it began before the recording; `t` is 0 then"),
-    // The types are `State` and `Row` of #6295; when they are here, probe them instead.
-    required(elsewhere(STATE, "t", "i64", "(reserved) From when, until the next row")),
-    nullable(elsewhere(STATE, "angle", "f64", "(reserved) The hinge's angle in degrees: 0 closed, 180 flat")),
-    nullable(elsewhere(STATE, "display", "string", "(reserved) The screen that shows: `outer`, `inner` or `both`")),
-    elsewhere(STATE, "moving", "bool", "(reserved) `true`: the hinge moves from here to the next row"),
-    nullable(elsewhere(STATE, "posture", "string", "(reserved) `closed`, `half_open`, `open`, `flipped`, `tent` or `unknown`")),
-    nullable(elsewhere(STATE, "rotation", "u16", "(reserved) Degrees clockwise from the natural orientation: 0, 90, 180 or 270")),
-    nullable(elsewhere(STATE, "screen", "string", "(reserved) `on`, `off`, or `locked`: on, at the lock screen")),
-    elsewhere(STATE, "src", "object", "(reserved) Where the reading came from"),
-    nullable(elsewhere(
-        STATE,
-        "src.angle",
-        "string",
-        "(reserved) `console`, `pose_log`, `call`, or `lit`: inferred from the screen that is lit, so closed or open only",
-    )),
-    nullable(elsewhere(STATE, "src.display", "string", "(reserved) `console` or `lit`")),
-    nullable(elsewhere(STATE, "state", "string", "(reserved) The device's own name for its posture")),
-    elsewhere(STATE, "unknown", "bool", "(reserved) `true`: the device couldn't be read from here to the next row; nothing else is set"),
 ];
