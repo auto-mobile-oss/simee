@@ -617,6 +617,8 @@ internal object PrototypeBindableFields {
         "image",
         "button",
         "fab" -> contentComponent(node, path)
+        "chip" -> visitor.field(node, "label", path, PrototypeBindableKind.TEXT)
+        "badge" -> visitor.field(node, "text", path, PrototypeBindableKind.TEXT)
         // The url binds placeholders like TypeScript's webView visitor (#16573).
         "webView" -> visitor.field(node, "url", path, PrototypeBindableKind.TEXT)
         else -> null
