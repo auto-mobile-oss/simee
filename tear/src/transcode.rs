@@ -103,7 +103,7 @@ impl Queues {
     ) -> Result<((String, String), Option<File>), Failure> {
         let device = Device { id: format!("dev{n}"), name: format!("dev{n}"), platform: Some(Platform::Android), ..Device::default() };
         let rec = store
-            .create(device, Origin { kind: OriginKind::Manual, reason: None }, Clock::start("CLOCK_MONOTONIC", 1, 1))
+            .create(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, Clock::start("CLOCK_MONOTONIC", 1, 1))
             .map_err(|e| Failure::assert("open", e.to_string()))?;
         let (device, id) = (rec.manifest.device.id.clone(), rec.manifest.id.clone());
         let held = match root {

@@ -210,61 +210,82 @@ pub unsafe extern "C" fn getaddrinfo(node: *const c_char, service: *const c_char
         ask.flags = both.iter().filter(|(android, _)| h.flags & android != 0).fold(0, |all, (_, glibc)| all | glibc);
         (ask.family, ask.kind, ask.protocol) = (h.family, h.kind, h.protocol);
     }
-    let mut list = std::ptr::null_mut();
-    // SAFETY: strings or null, glibc's hints, and a place for its list.
-    let r = unsafe { glibc_getaddrinfo(node, service, &ask, &mut list) };
-    // Android says of a name nobody knows that it has no address (`AI_NUMERICHOST`, 4, looks up none).
-    if r == -2 && !node.is_null() && asked & 4 == 0 {
-        return EAI_NODATA;
-    }
-    if r != 0 {
-        return error(r);
-    }
+    // A name the run's own `dns` answers is asked of glibc address by address, in numbers.
+    // SAFETY: a string that ends, or none, says the caller.
+    let listed = (!node.is_null())
+        .then(|| unsafe { CStr::from_ptr(node) }.to_string_lossy())
+        .and_then(|n| if asked & AI_NUMERICHOST != 0 || network::get() == Network::None { None } else { crate::names::lookup(&n) });
+    let numbers: Vec<Option<CString>> = match listed {
+        None => vec![None],
+        Some(all) => all.iter().map(|a| CString::new(a.to_string()).ok()).filter(Option::is_some).collect(),
+    };
     let mut first: *mut Found = std::ptr::null_mut();
     let mut last: *mut Found = std::ptr::null_mut();
-    let mut at = list;
-    while !at.is_null() {
-        // SAFETY: glibc's node, and its address of the length it says.
-        let one = unsafe { &*at };
-        let address =
-            if one.address.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(one.address, one.size as usize) }.to_vec() };
-        // SAFETY: a string that ends, or none.
-        let name = (!one.name.is_null()).then(|| unsafe { CStr::from_ptr(one.name) }.to_owned());
-        let mut kept = Box::new(Kept {
-            found: Found {
-                flags: asked,
-                family: one.family,
-                kind: one.kind,
-                protocol: one.protocol,
-                size: one.size,
-                name: std::ptr::null_mut(),
-                address: std::ptr::null_mut(),
-                next: std::ptr::null_mut(),
-            },
-            name,
-            address,
-        });
-        if let Some(n) = &kept.name {
-            kept.found.name = n.as_ptr().cast_mut();
+    let mut refused = EAI_NODATA;
+    for number in &numbers {
+        let mut list = std::ptr::null_mut();
+        // SAFETY: strings or null, glibc's hints, and a place for its list.
+        let r = unsafe { glibc_getaddrinfo(number.as_ref().map_or(node, |n| n.as_ptr()), service, &ask, &mut list) };
+        if r != 0 {
+            // An address of the other family than asked for is left out. Android says of a name nobody knows that it has
+            // no address (`AI_NUMERICHOST`, 4, looks up none).
+            let unknown = r == -2 && !node.is_null() && asked & 4 == 0;
+            refused = match number {
+                Some(_) => refused,
+                None if unknown => EAI_NODATA,
+                None => error(r),
+            };
+            continue;
         }
-        if !kept.address.is_empty() {
-            kept.found.address = kept.address.as_mut_ptr();
+        let mut at = list;
+        while !at.is_null() {
+            // SAFETY: glibc's node, and its address of the length it says.
+            let one = unsafe { &*at };
+            let address = if one.address.is_null() {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(one.address, one.size as usize) }.to_vec()
+            };
+            // SAFETY: a string that ends, or none.
+            let name = (!one.name.is_null()).then(|| unsafe { CStr::from_ptr(one.name) }.to_owned());
+            let mut kept = Box::new(Kept {
+                found: Found {
+                    flags: asked,
+                    family: one.family,
+                    kind: one.kind,
+                    protocol: one.protocol,
+                    size: one.size,
+                    name: std::ptr::null_mut(),
+                    address: std::ptr::null_mut(),
+                    next: std::ptr::null_mut(),
+                },
+                name,
+                address,
+            });
+            if let Some(n) = &kept.name {
+                kept.found.name = n.as_ptr().cast_mut();
+            }
+            if !kept.address.is_empty() {
+                kept.found.address = kept.address.as_mut_ptr();
+            }
+            let node = Box::into_raw(kept).cast::<Found>();
+            if first.is_null() {
+                first = node;
+            } else {
+                // SAFETY: the node before, made just above.
+                unsafe { (*last).next = node };
+            }
+            last = node;
+            at = one.next;
         }
-        let node = Box::into_raw(kept).cast::<Found>();
-        if first.is_null() {
-            first = node;
-        } else {
-            // SAFETY: the node before, made just above.
-            unsafe { (*last).next = node };
-        }
-        last = node;
-        at = one.next;
+        // SAFETY: glibc's list, which is copied.
+        unsafe { glibc_freeaddrinfo(list) };
     }
-    // SAFETY: glibc's list, which is copied; and the caller's place for the answer.
-    unsafe {
-        glibc_freeaddrinfo(list);
-        to.write(first);
+    if first.is_null() {
+        return refused;
     }
+    // SAFETY: the caller's place for the answer.
+    unsafe { to.write(first) };
     0
 }
 
@@ -417,6 +438,12 @@ pub unsafe extern "C" fn gethostbyname_r(
     if name.is_null() || entry.is_null() || buffer.is_null() && size != 0 {
         return EINVAL;
     }
+    // SAFETY: a string that ends.
+    let listed =
+        (network::get() != Network::None).then(|| unsafe { CStr::from_ptr(name) }.to_string_lossy()).and_then(|n| crate::names::lookup(&n));
+    // The first IPv4 address of the run's own `dns`, in numbers; an empty name, which has none, when it lists no such one.
+    let number = listed.map(|all| all.iter().find(|a| a.is_ipv4()).and_then(|a| CString::new(a.to_string()).ok()).unwrap_or_default());
+    let name = number.as_ref().map_or(name, |n| n.as_ptr());
     let mut ignored = 0;
     // SAFETY: glibc's function, with the caller's own places; one for the reason, which glibc always writes.
     unsafe { glibc_gethostbyname_r(name, entry, buffer, size, result, if error.is_null() { &raw mut ignored } else { error }) }

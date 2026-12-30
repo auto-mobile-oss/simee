@@ -18,8 +18,8 @@ use sim_core::perf::record::valid_path;
 use sim_core::perf::{private_dir, private_file, replace_file, valid_device};
 
 use super::manifest::{
-    Attachment, Audio, Clock, Device, EventsTrack, LogTrack, Manifest, NetworkTrack, Origin, OriginKind, PerfTrack, State, Video,
-    VideoState,
+    Attachment, Audio, ClientTrack, Clock, Device, DeviceStateTrack, EventsTrack, LogTrack, Manifest, NetworkTrack, Origin, OriginKind,
+    PerfTrack, State, Video, VideoState, is_torn, valid_relative_path,
 };
 
 const MANIFEST: &str = "manifest.json";
@@ -97,7 +97,7 @@ pub struct Recovery {
     pub partial: Vec<String>,
     /// Recordings whose manifest was missing or torn and was rebuilt from the files present.
     pub rebuilt: Vec<String>,
-    /// Recordings left alone, with why (a manifest from a newer simee).
+    /// Recordings left alone, with why (a manifest from a newer simee, or one this simee can't understand).
     pub unreadable: Vec<(String, String)>,
     /// A recorder owner holds the device's `owner.lock`: nothing was touched.
     pub owner_live: bool,
@@ -335,7 +335,9 @@ impl RecordingStore {
 
     /// Repairs `device`'s recordings after a crash: one whose manifest says `recording` or
     /// `finalizing` becomes `partial`, one whose manifest is missing or torn is rebuilt from the
-    /// files present (counts by scan, with `manifest_rebuilt` in `warnings`). It first takes the
+    /// files present (counts by scan, with `manifest_rebuilt` in `warnings`), and one whose
+    /// manifest is whole but not understood is left as it is ([`Recovery::unreadable`]): another
+    /// simee wrote it, and a rebuilt one would lose what it says. It first takes the
     /// device's `owner.lock`, so it leaves a live recorder's recordings alone
     /// ([`Recovery::owner_live`]).
     pub fn recover(&self, device: &str) -> io::Result<Recovery> {
@@ -359,7 +361,10 @@ impl RecordingStore {
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => report.unreadable.push((id, e.to_string())),
-                // Only a manifest that is missing or corrupt is rebuilt; any other read error
+                Err(e) if e.kind() == io::ErrorKind::InvalidData && !is_torn(&fs::read(dir.join(MANIFEST))?) => {
+                    report.unreadable.push((id, e.to_string()));
+                }
+                // Only a manifest that is missing or torn is rebuilt; any other read error
                 // (EMFILE, EIO) says nothing about the manifest and must not replace it.
                 Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => {
                     write_manifest(&dir, &rebuild(&dir, device, &id))?;
@@ -461,6 +466,8 @@ fn read_manifest(dir: &Path) -> io::Result<Manifest> {
 
 /// Writes `manifest.json` atomically. Private to this module: callers hold `manifest.lock`.
 fn write_manifest(dir: &Path, manifest: &Manifest) -> io::Result<()> {
+    // Nothing is written that no reader would open again.
+    manifest.check_paths()?;
     replace_file(&dir.join(MANIFEST), &manifest.to_bytes()?)
 }
 
@@ -492,7 +499,7 @@ fn rebuild(dir: &Path, device: &str, id: &str) -> Manifest {
     let mut clock = Clock::start("unknown", 0, 0);
     clock.snapshots.clear();
     let device = Device { id: device.into(), name: device.into(), ..Device::default() };
-    let origin = Origin { kind: OriginKind::Manual, reason: Some("recovered".into()) };
+    let origin = Origin { kind: OriginKind::Manual, reason: Some("recovered".into()), ..Origin::default() };
     let mut m = Manifest::new(id.into(), device, origin, clock);
     m.state = State::Partial;
     m.keep = true;
@@ -502,7 +509,7 @@ fn rebuild(dir: &Path, device: &str, id: &str) -> Manifest {
 
     let events = json_lines(&dir.join("events.jsonl"));
     if dir.join("events.jsonl").is_file() {
-        m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: events.len() as u64 });
+        m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: events.len() as u64, ..EventsTrack::default() });
     }
     m.markers = events.iter().filter(|e| e["track"] == "marker" && e["type"] == "marker").count() as u64;
     t1 = events.iter().map(end_of).fold(t1, u64::max);
@@ -515,7 +522,7 @@ fn rebuild(dir: &Path, device: &str, id: &str) -> Manifest {
             let Some(source) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
             let rows = json_lines(&p);
             t1 = rows.iter().filter_map(|r| r["t"].as_u64()).fold(t1, u64::max);
-            m.tracks.logs.push(LogTrack { file: format!("logs/{source}.jsonl"), source, count: rows.len() as u64, clock: String::new() });
+            m.tracks.logs.push(LogTrack { file: format!("logs/{source}.jsonl"), source, count: rows.len() as u64, ..LogTrack::default() });
         }
     }
     if dir.join("network/flows.jsonl").is_file() {
@@ -525,8 +532,7 @@ fn rebuild(dir: &Path, device: &str, id: &str) -> Manifest {
             file: "network/flows.jsonl".into(),
             count: rows.len() as u64,
             bodies: dir.join("network/bodies").is_dir(),
-            kind: None,
-            dropped: 0,
+            ..NetworkTrack::default()
         });
     }
     if dir.join("perf/samples.jsonl").is_file() {
@@ -534,7 +540,35 @@ fn rebuild(dir: &Path, device: &str, id: &str) -> Manifest {
             json_lines(&dir.join("perf/samples.jsonl")).iter().filter_map(|r| r["m"].as_str().map(str::to_string)).collect();
         metrics.sort();
         metrics.dedup();
-        m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics });
+        m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics, ..PerfTrack::default() });
+    }
+    // Rows of these two end the recording by their `t` alone: a client's `d` is whatever it said.
+    let last_t = |rows: &[Value]| rows.iter().filter_map(|r| r["t"].as_u64()).max().unwrap_or(0);
+    // Only a file or folder of the recording itself: a link could lead anywhere.
+    let own = |name: &str| fs::symlink_metadata(dir.join(name)).ok().map(|m| m.file_type());
+    if own("device_state.jsonl").is_some_and(|t| t.is_file()) {
+        let rows = json_lines(&dir.join("device_state.jsonl"));
+        t1 = t1.max(last_t(&rows));
+        m.tracks.device_state =
+            Some(DeviceStateTrack { file: "device_state.jsonl".into(), count: rows.len() as u64, ..DeviceStateTrack::default() });
+    }
+    if own("client").is_some_and(|t| t.is_dir())
+        && let Ok(rd) = fs::read_dir(dir.join("client"))
+    {
+        let mut names: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().into_string().ok()?.strip_suffix(".jsonl").map(str::to_owned))
+            // Hidden files are simee's own work files.
+            .filter(|n| !n.is_empty() && !n.starts_with('.') && valid_relative_path(n))
+            .collect();
+        names.sort();
+        for name in names {
+            let file = format!("client/{name}.jsonl");
+            let rows = json_lines(&dir.join(&file));
+            t1 = t1.max(last_t(&rows));
+            m.tracks.client.push(ClientTrack { name, file, count: rows.len() as u64, ..ClientTrack::default() });
+        }
     }
     if dir.join("video").is_dir() {
         t1 = json_lines(&dir.join("video/index.jsonl")).iter().filter_map(|r| r["end_ns"].as_u64()).fold(t1, u64::max);
@@ -614,7 +648,7 @@ mod tests {
     }
 
     fn make(store: &RecordingStore, dev: &str, unix_s: u64, kind: OriginKind) -> Recording {
-        store.create(device(dev), Origin { kind, reason: None }, clock(unix_s)).unwrap()
+        store.create(device(dev), Origin { kind, reason: None, ..Origin::default() }, clock(unix_s)).unwrap()
     }
 
     #[test]
@@ -656,16 +690,19 @@ mod tests {
         let t = Tmp::new("claim");
         let store = t.store();
         let (r, seen) = store
-            .create_with(device("pixel"), Origin { kind: OriginKind::Manual, reason: None }, clock(1), |dir| {
+            .create_with(device("pixel"), Origin { kind: OriginKind::Manual, reason: None, ..Origin::default() }, clock(1), |dir| {
                 Ok((dir.is_dir(), dir.join("manifest.json").exists()))
             })
             .unwrap();
         assert_eq!(seen, (true, false), "the directory is there and the manifest is not");
         assert!(r.dir.join("manifest.json").exists());
         let err = store
-            .create_with(device("pixel"), Origin { kind: OriginKind::Manual, reason: None }, clock(2), |_| -> io::Result<()> {
-                Err(io::Error::other("no lock"))
-            })
+            .create_with(
+                device("pixel"),
+                Origin { kind: OriginKind::Manual, reason: None, ..Origin::default() },
+                clock(2),
+                |_| -> io::Result<()> { Err(io::Error::other("no lock")) },
+            )
             .unwrap_err();
         assert_eq!(err.to_string(), "no lock");
         assert_eq!(store.list(Some("pixel")).unwrap().len(), 1, "only the first");
@@ -1010,6 +1047,133 @@ mod tests {
             assert_eq!(m.device.id, "d");
             assert_eq!(m.device.platform, None);
         }
+    }
+
+    #[test]
+    fn recover_finds_client_and_device_state_tracks() {
+        let tmp = Tmp::new("recover-tracks");
+        let store = tmp.store();
+        let r = make(&store, "d", 1_795_000_000, OriginKind::Manual);
+        fs::write(r.dir.join("device_state.jsonl"), "{\"t\":0,\"angle\":0.0}\n{\"t\":70,\"angle\":90.0}\n{\"t\":80,\"an").unwrap();
+        let client = r.dir.join("client");
+        fs::create_dir_all(client.join("dir.jsonl")).unwrap();
+        fs::write(client.join("steps.jsonl"), "{\"t\":90,\"d\":18446744073709551615,\"kind\":\"span\"}\n").unwrap();
+        fs::write(client.join("agent.jsonl"), "{\"t\":1,\"kind\":\"text\"}\n{\"t\":2,\"kind\":\"text\"}\n{\"t\":3").unwrap();
+        for not_a_track in ["agent.idx", "agent.jsonl.part", ".agent.jsonl"] {
+            fs::write(client.join(not_a_track), "{\"t\":999}\n").unwrap();
+        }
+        // A name no simee gives a track, and that no reader would take, must not stop the rebuild.
+        #[cfg(unix)]
+        fs::write(client.join("a:b.jsonl"), "{\"t\":999}\n").unwrap();
+        fs::remove_file(r.dir.join(MANIFEST)).unwrap();
+        assert_eq!(store.recover("d").unwrap().rebuilt.len(), 1);
+        let m = store.open("d", &r.manifest.id).unwrap().manifest;
+        let state = m.tracks.device_state.unwrap();
+        assert_eq!((state.file.as_str(), state.count), ("device_state.jsonl", 2), "the torn last line isn't counted");
+        let found: Vec<_> = m.tracks.client.iter().map(|t| (t.name.as_str(), t.file.as_str(), t.count)).collect();
+        assert_eq!(found, [("agent", "client/agent.jsonl", 2), ("steps", "client/steps.jsonl", 1)]);
+        assert_eq!(m.span.t1_ns, 90, "the last row's time, not a client's own length");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recover_follows_no_link_out_of_the_recording() {
+        let tmp = Tmp::new("recover-links");
+        let store = tmp.store();
+        let r = make(&store, "d", 1_795_000_000, OriginKind::Manual);
+        let outside = tmp.0.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("a.jsonl"), "{\"t\":9}\n").unwrap();
+        std::os::unix::fs::symlink(&outside, r.dir.join("client")).unwrap();
+        std::os::unix::fs::symlink(outside.join("a.jsonl"), r.dir.join("device_state.jsonl")).unwrap();
+        fs::remove_file(r.dir.join(MANIFEST)).unwrap();
+        assert_eq!(store.recover("d").unwrap().rebuilt.len(), 1);
+        let m = store.open("d", &r.manifest.id).unwrap().manifest;
+        assert!(m.tracks.client.is_empty() && m.tracks.device_state.is_none() && m.span.t1_ns == 0, "{:?}", m.tracks);
+    }
+
+    /// One bad entry must not make a recording that can't be listed, deleted or pruned.
+    #[test]
+    fn a_recording_with_an_unusable_entry_lists_opens_deletes_and_prunes() {
+        let tmp = Tmp::new("bad-entry");
+        let store = tmp.store();
+        let bad = |t: u64| {
+            let r = make(&store, "d", t, OriginKind::RingSave);
+            let path = r.dir.join(MANIFEST);
+            let mut v: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            v["state"] = "complete".into();
+            v["device"]["displays"] = serde_json::json!([{"name": 1}]);
+            v["video"] = serde_json::json!({"state": "webm", "codec": "vp9", "pictures": ["x"]});
+            v["tracks"] = serde_json::json!({"client": [{"name": "a", "file": "../../a"}], "device_state": {"file": "/etc/passwd"}});
+            fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+            (r.manifest.id, path, v)
+        };
+        let (id, path, v) = bad(1_795_000_000);
+        assert_eq!(store.list(None).unwrap().len(), 1);
+        let m = store.open("d", &id).unwrap().manifest;
+        assert_eq!(m.warnings.iter().filter(|w| w.starts_with("unreadable:")).count(), 4, "{:?}", m.warnings);
+        assert!(m.tracks.client.is_empty() && m.tracks.device_state.is_none());
+        store.update("d", &id, |m| m.markers = 3).unwrap();
+        let out: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for at in ["/device/displays", "/video/pictures", "/tracks/client", "/tracks/device_state"] {
+            assert_eq!(out.pointer(at), v.pointer(at), "{at}");
+        }
+        assert_eq!((&out["markers"], &out["warnings"]), (&3.into(), &serde_json::json!([])));
+        assert_eq!(store.recover("d").unwrap(), Recovery::default());
+        store.delete("d", &id).unwrap();
+        assert!(store.list(None).unwrap().is_empty());
+        let (id, ..) = bad(1_795_000_001);
+        assert_eq!(store.prune(0).unwrap().iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
+    }
+
+    /// Whole JSON with a shape this simee doesn't know is a newer simee's: rebuilding it would
+    /// lose what it says.
+    #[test]
+    fn recover_leaves_a_manifest_it_cannot_understand_and_says_so() {
+        let tmp = Tmp::new("recover-unknown");
+        let store = tmp.store();
+        let r = make(&store, "d", 1_795_000_000, OriginKind::Manual);
+        fs::write(r.dir.join("events.jsonl"), "{\"t\":5}\n").unwrap();
+        let path = r.dir.join(MANIFEST);
+        let good: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let with = |at: &str, to: Value| {
+            let mut v = good.clone();
+            v[at] = to;
+            v
+        };
+        let cases = [
+            (with("state", "paused".into()), "paused"),
+            (with("video", serde_json::json!({"state": "av1", "codec": "av1"})), "av1"),
+            (with("schema_version", Value::Null), "schema_version"),
+        ];
+        for (v, why) in cases {
+            let bytes = serde_json::to_vec(&v).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let rec = store.recover("d").unwrap();
+            assert!(rec.rebuilt.is_empty() && rec.partial.is_empty(), "{why}: {rec:?}");
+            assert_eq!(rec.unreadable.len(), 1, "{why}");
+            assert!(rec.unreadable[0].0 == r.manifest.id && rec.unreadable[0].1.contains(why), "{rec:?}");
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{why}: rewritten");
+            // Nor does pruning take it.
+            assert!(store.prune(0).unwrap().is_empty() && r.dir.exists(), "{why}");
+        }
+        // Cut at any point, or empty, it is torn and rebuilt.
+        let whole = serde_json::to_vec(&good).unwrap();
+        for cut in [0, 1, whole.len() / 2, whole.len() - 1] {
+            fs::write(&path, &whole[..cut]).unwrap();
+            assert_eq!(store.recover("d").unwrap().rebuilt.len(), 1, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn a_track_file_outside_the_recording_is_not_written() {
+        let tmp = Tmp::new("outside");
+        let store = tmp.store();
+        let r = make(&store, "d", 1_795_000_000, OriginKind::Manual);
+        let before = fs::read(r.dir.join(MANIFEST)).unwrap();
+        let track = ClientTrack { name: "a".into(), file: "/tmp/a.jsonl".into(), ..ClientTrack::default() };
+        assert!(store.update("d", &r.manifest.id, |m| m.tracks.client.push(track)).is_err());
+        assert_eq!(fs::read(r.dir.join(MANIFEST)).unwrap(), before);
     }
 
     #[test]
