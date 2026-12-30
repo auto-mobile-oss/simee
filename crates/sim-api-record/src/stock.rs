@@ -610,11 +610,11 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
-            extra: Default::default(),
+            ..Default::default()
         };
         let (recording, live) = self
             .store
-            .create_with(device, Origin { kind: OriginKind::Manual, reason: None }, clock, take::hold_live)
+            .create_with(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, clock, take::hold_live)
             .map_err(|e| format!("recording: {e}"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let discard = |why: String| {
@@ -767,7 +767,7 @@ impl Recorders {
         self.store
             .update(&take.device, &take.id, |m| {
                 m.markers += 1;
-                m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: lines });
+                m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: lines, ..Default::default() });
             })
             .map_err(|e| format!("manifest: {e}"))?;
         Ok(t)
@@ -830,7 +830,7 @@ impl Recorders {
         let notes = take.warnings.lock().unwrap_or_else(|p| p.into_inner()).clone();
         // What the take itself found, beside the events and logs: in the manifest however it ended.
         let common = |m: &mut sim_recording::recording::Manifest| {
-            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count, ..Default::default() });
             for track in &log_tracks {
                 m.tracks.logs.retain(|l| l.source != track.source);
                 m.tracks.logs.push(track.clone());
@@ -838,16 +838,16 @@ impl Recorders {
             if !log_tracks.is_empty() {
                 m.clock.snapshots = snapshots.clone();
             }
-            for w in &notes {
-                if !m.warnings.contains(w) {
-                    m.warnings.push(w.clone());
+            for w in notes.iter().map(|w| crate::transcode::masked(w, Some(&take.dir))) {
+                if !m.warnings.contains(&w) {
+                    m.warnings.push(w);
                 }
             }
         };
         let warn = |why: &str| {
             let _ = self.store.update(device, id, |m| {
                 m.state = State::Partial;
-                m.warnings.push(format!("error: {why}"));
+                m.warnings.push(format!("error: {}", crate::transcode::masked(why, Some(&take.dir))));
                 common(m);
             });
         };
@@ -886,7 +886,7 @@ impl Recorders {
             common(m);
             m.keep = take.keep;
             if let Some(why) = &failed {
-                m.warnings.push(format!("error: the chain ended early: {why}"));
+                m.warnings.push(format!("error: the chain ended early: {}", crate::transcode::masked(why, Some(&take.dir))));
             }
             m.state = if failed.is_some() { State::Partial } else { State::Complete };
         });

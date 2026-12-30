@@ -15,6 +15,7 @@
   - `queue.rs` (the host's transcode queue as the directories, `transcode.lock`, the quota and backlog limits and their refusals, #1064)
   - and `feed.rs` (the bounded drop-oldest queue behind `record_feed`);
   - `har.rs` (a recording's flows as HAR 1.2, #1069: wall times through the clock snapshots, `range` clipping; redaction is the caller's);
+  - `host_text.rs` (another program's words as a manifest may hold them, #6294: `mask` takes out host paths, home folders and the user's name, and names a recording's own files from its directory);
   - the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`;
   - every rewrite of an existing manifest goes through `update` under `manifest.lock` (`create` and `recover` write under it too, `delete` and `prune` re-check under it);
   - `track.rs`: track files and their 16-byte seek index, `TrackWriter`/`TrackReader`, cursors, `TrackSink` with `DiskSink` and the ring's `RingSink`, #1036;
