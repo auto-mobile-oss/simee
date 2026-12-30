@@ -1,0 +1,27 @@
+[package]
+name = "simee-emu-a64interp"
+description = "An arm64 interpreter for EL0 and EL1: one instruction on a vCPU's registers, a software MMU, and a trait for what it reaches outside."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["arm64", "aarch64", "emulator", "interpreter"]
+categories = ["emulators", "no-std"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+emu-a64cpu.workspace = true
+emu-a64dec.workspace = true
+emu-a64walk.workspace = true
+
+[dev-dependencies]
+emu-gicv3.workspace = true
+
+[lints]
+workspace = true

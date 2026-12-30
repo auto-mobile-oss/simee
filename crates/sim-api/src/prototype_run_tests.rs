@@ -83,3 +83,82 @@ fn an_invalid_spec_is_refused() {
     let e = api(&mut Session::default(), "prototype_run", &json!({"spec": {"id": 3}})).expect_err("refused");
     assert!(e.contains("invalid spec at"), "{e}");
 }
+
+#[test]
+fn a_point_and_a_screenshot_are_read_before_anything_runs() {
+    for (step, why) in [
+        (json!({"tap": {"x": 1}}), "{x, y}"),
+        (json!({"tap": {"x": -1, "y": 2}}), "{x, y}"),
+        (json!({"tap": 3}), "testTag"),
+        (json!({"screenshot": "shot.png"}), "absolute"),
+        (json!({"screenshot": false}), "absolute"),
+    ] {
+        let e = run(json!([{"tap": "plus"}, step])).expect_err("refused");
+        assert!(e.contains("step 2") && e.contains(why), "{step}: {e}");
+    }
+    let e = api(&mut Session::default(), "prototype_run", &json!({"spec": spec(), "frame": "nokia"})).expect_err("refused");
+    assert!(e.contains("no device frame `nokia`") && e.contains("pixel-9"), "{e}");
+}
+
+/// Width, height and the bytes of a PNG a `screenshot` step wrote.
+fn png(path: &std::path::Path) -> (u32, u32, Vec<u8>) {
+    let bytes = std::fs::read(path).expect("written");
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG");
+    let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+    (side(16), side(20), bytes)
+}
+
+/// The real thing, in the host's own Chromium: skipped where there is none, unless
+/// `SIMEE_REQUIRE_CHROME` says there is one.
+#[test]
+fn a_screenshot_and_a_tap_by_coordinates_in_an_installed_browser() {
+    if let Err(why) = crate::browser::find() {
+        assert!(std::env::var_os("SIMEE_REQUIRE_CHROME").is_none_or(|v| v.is_empty()), "{why}");
+        eprintln!("SKIP: {why}");
+        return;
+    }
+    let spec = json!({
+        "id": "seen",
+        "window": { "placement": { "type": "fullscreen" } },
+        "state": { "count": 0 },
+        "root": { "type": "stack", "id": "nav", "start": "home", "screens": {
+            "home": { "type": "column", "children": [
+                { "type": "button", "testTag": "plus", "label": "Add one", "onTap": [{ "type": "increment", "key": "count" }] },
+                { "type": "button", "label": "More", "onTap": [{ "type": "push", "stack": "nav", "screen": "more" }] },
+                { "type": "text", "text": "Count {count}" }
+            ] },
+            "more": { "type": "column", "children": [
+                { "type": "button", "label": "Back", "onTap": [{ "type": "pop", "stack": "nav" }] }
+            ] }
+        } }
+    });
+    let dir = std::env::temp_dir().join(format!("simee-prototype-shot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let shot = |name: &str| dir.join(name).to_str().expect("UTF-8").to_owned();
+    // The first button is at the top left under the status bar, the second under it.
+    let steps = json!([
+        {"screenshot": shot("start.png")},
+        {"tap": {"x": 30, "y": 72}},
+        {"screenshot": shot("counted.png")},
+        {"tap": {"x": 30, "y": 120}},
+        {"screenshot": shot("more.png")},
+        {"tap": {"x": 30, "y": 72}},
+        {"screenshot": shot("back.png")},
+        {"screenshot": true},
+        {"tap": {"x": 400, "y": 800}},
+    ]);
+    let out = api(&mut Session::default(), "prototype_run", &json!({"spec": spec, "steps": steps})).expect("ran");
+    let steps = out["steps"].as_array().expect("steps");
+    assert!(steps[..8].iter().all(|s| s["ok"] == true), "{out:#}");
+    assert!(steps[8]["error"].as_str().is_some_and(|e| e.contains("nothing under the tap")), "{out:#}");
+    assert_eq!(out["screen"]["state"]["count"], 1);
+    assert_eq!(out["screen"]["stacks"]["nav"], json!(["home"]));
+    assert!(out["browser"].as_str().is_some_and(|b| !b.is_empty()), "{out:#}");
+    let [start, counted, more, back] = ["start.png", "counted.png", "more.png", "back.png"].map(|n| png(&dir.join(n)));
+    assert_eq!((start.0, start.1), (411, 923), "a Pixel 9's screen at one pixel a point");
+    assert_ne!(start.2, counted.2, "the count is drawn");
+    assert_ne!(counted.2, more.2, "the pushed screen is drawn");
+    assert_ne!(more.2, back.2);
+    assert!(steps[7]["screenshot"]["png"].as_str().is_some_and(|p| p.len() > 100), "without a path it comes back");
+    std::fs::remove_dir_all(dir).ok();
+}

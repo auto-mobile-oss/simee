@@ -24,6 +24,7 @@ export ONE_PROCESS_BIN=$bin ONE_PROCESS_OUT=$out
 one='if "$ONE_PROCESS_BIN" --exact "$1" >"$ONE_PROCESS_OUT/$$" 2>&1; then
   grep -F "test $1 " "$ONE_PROCESS_OUT/$$" || echo "test $1 ... ok"
   rm -f "$ONE_PROCESS_OUT/$$"
+  [[ $SECONDS -lt 5 ]] || echo "$SECONDS s $1" >"$ONE_PROCESS_OUT/slow.$$"
 else
   code=$?
   { echo "---- $1: exit code $code"; cat "$ONE_PROCESS_OUT/$$"; }
@@ -31,5 +32,8 @@ else
 fi'
 tr '\n' '\0' <<<"$names" | xargs -0 -n 1 -P "$(getconf _NPROCESSORS_ONLN)" bash -c "$one" _
 status=$?
+# The whole target waits for its slowest test, however many run at once.
+slow=$(cat "$out"/slow.* 2>/dev/null | sort -rn | head -n 10)
+[[ -z $slow ]] || printf 'slowest tests, of those that took 5 s or more:\n%s\n' "$slow"
 echo "$(wc -l <<<"$names" | tr -d ' ') tests, each in its own process: $([[ $status == 0 ]] && echo passed || echo FAILED)"
 [[ $status == 0 ]]

@@ -1,0 +1,23 @@
+[package]
+name = "simee-emu-a64diff"
+description = "Compares the arm64 interpreter's integer instructions with the host's CPU."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[dev-dependencies]
+emu-a64interp.workspace = true
+
+# The one test runs instructions on the host's CPU with `asm!`, so this crate can't forbid `unsafe`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

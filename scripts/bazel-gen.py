@@ -23,6 +23,7 @@ ROOTS = [
     "simee-emu",
     "simee-aap",
     "simee-aapframe",
+    "simee-emu-a64interp",
     "simee-emu-a64walk",
     "simee-emu-container",
     "simee-emu-diskmath",

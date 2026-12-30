@@ -1663,8 +1663,18 @@ so far, and what it doesn't:
   sets `eth0` up through it. `ueventd` is asked for a 64 KB socket buffer in place of 16 MB, which only
   the host's root may have. pasta runs with `--no-netns-quit`: without it, Ubuntu 24.04's stops at
   once, refused the namespace's directory. Root's pasta runs as the container's own user (`--runas`),
-  because the `nobody` it would become may not open the container's namespaces. A rootless container still doesn't finish booting: init's
-  mounts, its loop devices and its BPF programs need host root, and nothing in simee answers them yet.
+  because the `nobody` it would become may not open the container's namespaces.
+- **The calls Android's init makes that a container may not.** Mounting `/proc`, `/sys` and `bpf`, loop
+  devices for the APEXes, loading BPF programs, and raising limits and priorities take host root. A
+  supervisor process answers them through seccomp user notification (`crates/emu-supervisor`, Linux
+  5.11): it is root of the container's user namespace and outside its pid namespace, and `become-root`
+  starts it, for a user's container and for root's. An APEX's loop device mounts as the directory its
+  image was unpacked to under `/simee/apex`, which nothing in simee does yet, so a container still
+  doesn't finish booting. BPF maps and programs live in the supervisor and no program ever runs:
+  Android's per-app firewall rules and data usage do nothing in a container. Raised limits and socket
+  buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Every
+  other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
+  container's root can't, and the user namespace is what holds.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
   the overlay, `/dev`, devpts, `/proc` and its masks, `/sys` read-only throughout, and the pivot:
@@ -3610,15 +3620,23 @@ and compared in the host's and the guest's pictures (`scripts/android-decode-che
 
 They were at `sys.boot_completed` after 13 to 35 seconds. No process crashed but the decoder below.
 
-Without KVM, on simee's own CPU, API 29 doesn't boot and API 30 is very slow. One first boot each on a GitHub runner, 2026-12-29
-([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
+Without KVM, on simee's own CPU, API 29 doesn't finish booting and API 30 is very slow. One first boot each on a GitHub runner,
+2026-12-29 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
 
 | Image | Boot |
 |---|---|
 | API 36 `ai-glasses` | 62 s |
 | API 33 `google_apis` | 94 s |
 | API 30 `default` | 730 s ([#6113](https://github.com/auto-mobile-oss/simee/issues/6113)) |
-| API 29 `google_apis` | none in 1,500 s: its kernel uses an instruction that CPU doesn't offer ([#6112](https://github.com/auto-mobile-oss/simee/issues/6112)) |
+| API 29 `google_apis` | none in 1,500 s: its kernel used PCLMULQDQ, which that CPU didn't offer yet |
+
+**API 29 is refused without KVM** (#6112). With PCLMULQDQ offered its kernel runs, but Android never finishes: it has a 64-bit
+and a 32-bit zygote, and `system_server` dies when the 32-bit one doesn't answer, which restarts both. simee's own CPU
+translates 64-bit code only and interprets the rest. On 2026-12-30, `default` and `google_apis` restarted this way for 1,500 s
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52794330172)). With the 64-bit zygote held back until the 32-bit
+one listened, that took 145 and 172 s and they still didn't boot
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801024108)). `emu` says this at once instead of booting;
+`EMU_X86_CPU=soft` tries anyway.
 
 - **Video on API 31 to 33** needs the renderer's YUV cache, which their images ask for: without it the image's decoder crashes. `emu`
   keeps that cache from guests on ANGLE before API 36 unless it can fix their allocator (#4723). Guests on the encoder have it.

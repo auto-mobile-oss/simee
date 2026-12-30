@@ -60,6 +60,32 @@ class PrototypeRepeatTest {
     }
   }
 
+  @Test
+  fun `an image asset, a chip label and a badge text bind the row`() {
+    val nodes =
+      prototypeChildEntries(
+          list(
+            PrototypeImageNode(asset = PrototypeModeValue.Single("photo_{item.id}")),
+            PrototypeChipNode(label = "Like {item.price}"),
+            PrototypeBadgeNode(text = "#{index} {item.label}"),
+          ),
+          "root",
+        )
+        .map { it.node }
+    assertEquals(
+      listOf("photo_a", "photo_7").map { PrototypeModeValue.Single(it) },
+      nodes.filterIsInstance<PrototypeImageNode>().map { it.asset },
+    )
+    assertEquals(
+      listOf("Like 3", "Like 4.5"),
+      nodes.filterIsInstance<PrototypeChipNode>().map { it.label },
+    )
+    assertEquals(
+      listOf("#0 Alpha", "#1 Beta"),
+      nodes.filterIsInstance<PrototypeBadgeNode>().map { it.text },
+    )
+  }
+
   private val items =
     listOf(
       mapOf(

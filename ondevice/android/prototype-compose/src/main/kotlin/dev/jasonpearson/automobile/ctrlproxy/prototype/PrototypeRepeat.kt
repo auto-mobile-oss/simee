@@ -48,6 +48,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeLoadingIndicatorNode
 import dev.jasonpearson.automobile.protocol.PrototypeMapNode
 import dev.jasonpearson.automobile.protocol.PrototypeMenuEntry
 import dev.jasonpearson.automobile.protocol.PrototypeMenuItem
+import dev.jasonpearson.automobile.protocol.PrototypeModeValue
 import dev.jasonpearson.automobile.protocol.PrototypeMenuNode
 import dev.jasonpearson.automobile.protocol.PrototypeNode
 import dev.jasonpearson.automobile.protocol.PrototypeObjectDataValue
@@ -503,6 +504,10 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
       )
     is PrototypeImageNode ->
       copy(
+        asset =
+          (asset as? PrototypeModeValue.Single)?.let {
+            PrototypeModeValue.Single(instance.interpolate(it.value))
+          } ?: asset,
         url = url?.let(instance::interpolate),
         semantics = semantics,
         onAppear = onAppear,
@@ -680,6 +685,7 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         styleWhen = styleWhen,
         shared = shared,
         visibleWhen = visibleWhen,
+        label = instance.display(label),
         stateKey = stateKey?.let(instance::interpolate),
       )
     is PrototypeRadioGroupNode ->
@@ -839,6 +845,7 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         styleWhen = styleWhen,
         shared = shared,
         visibleWhen = visibleWhen,
+        text = text?.let(instance::display),
       )
     is PrototypeDividerNode ->
       copy(

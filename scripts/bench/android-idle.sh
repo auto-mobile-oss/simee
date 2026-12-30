@@ -2,7 +2,7 @@
 # Android first boots and idle host CPU: emu against the SDK emulator on one new AVD.
 #
 #   scripts/bench/android-idle.sh [--image DIR] [--lcd WxH@DPI] [--arms "emu stock stock-gpu"] [--warm]
-#                                 [--launcher] [--settle S] [--window S] [--port N]
+#                                 [--launcher] [--settle S] [--window S] [--screen-off] [--port N]
 #                                 [--rounds N] [--quick] [--out DIR]
 #
 # One AVD (emu -create-avd, 4 vCPUs, 2 GB) for the whole run, deleted at the end; a second arm of one tool gets its own. Each round boots
@@ -12,6 +12,9 @@
 # every 0.25 s); with --launcher, until the launcher has focus (`dumpsys window`, polled each
 # second); then, unless --window 0, the device sits --settle s (120) and idle host CPU is the
 # emulator's process tree's CPU time over the next --window s (120), as % of one core.
+# --screen-off (#204): then the screen is turned off (KEYCODE_SLEEP; a device that stays awake fails
+# that sample), the device sits --settle s again and the CPU is read over another --window s. On a
+# Mac both windows also give the tree's interrupt wakeups per second (proc_pid_rusage).
 #
 # Arms: emu; stock (the SDK emulator with no -gpu, which on a Mac draws on the CPU); stock-gpu (the
 # SDK emulator with -gpu host); or emu:K=V[,K=V] for emu with environment settings. Default:
@@ -29,6 +32,7 @@ lcd=720x1280@320
 arms=$(android_arms)
 warm=0
 launcher=0
+screen_off=0
 settle=""
 window=""
 port=5720
@@ -52,6 +56,10 @@ while [ $# -gt 0 ]; do
       ;;
     --launcher)
       launcher=1
+      shift
+      ;;
+    --screen-off)
+      screen_off=1
       shift
       ;;
     --settle)
@@ -99,6 +107,39 @@ if [ "$warm" = 1 ]; then
   done
 fi
 
+# idle_window ARM SCREEN: after the settle, the booted tree's CPU over the window, and with
+# --screen-off on a Mac its interrupt wakeups.
+idle_window() {
+  local c0 c1 w0 w u0="" u1
+  sleep "$settle"
+  c0=$(cpu_s "$BOOT_PID")
+  [ "$screen_off" = 0 ] || [ "$(uname -s)" != Darwin ] || u0=$(wakeups "$BOOT_PID")
+  w0=$(now)
+  sleep "$window"
+  c1=$(cpu_s "$BOOT_PID")
+  w=$(since "$w0" 3)
+  bench_sample "$1" "idle host CPU, $2% of a core (${settle} s after ${3}, over ${window} s)" \
+    "$(awk -v a="$c0" -v b="$c1" -v w="$w" 'BEGIN { printf "%.1f", 100 * (b - a) / w }')"
+  [ -n "$u0" ] || return 0
+  u1=$(wakeups "$BOOT_PID")
+  w=$(since "$w0" 3)
+  bench_sample "$1" "interrupt wakeups/s, $2over ${window} s" "$(awk -v a="$u0" -v b="$u1" -v w="$w" 'BEGIN { printf "%.0f", (b - a) / w }')"
+}
+# wakeups PID: the interrupt wakeups of PID's tree since each process started (macOS).
+wakeups() {
+  # shellcheck disable=SC2046
+  python3 -I -c '
+import ctypes, sys
+lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+total = 0
+for pid in sys.argv[1:]:
+    # rusage_info_v0: a 16-byte uuid, then 64-bit counts; interrupt_wkups is the fourth.
+    info = (ctypes.c_uint64 * 32)()
+    if lib.proc_pid_rusage(int(pid), 0, info) == 0:
+        total += info[5]
+print(total)' $(tree_pids "$1")
+}
+
 for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   bench_round_start || break
   order=("${arm_list[@]}")
@@ -118,14 +159,17 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     bench_sample "$a" "$kind: launch until sys.boot_completed, s" "$BOOT_S"
     [ "$launcher" = 1 ] && bench_sample "$a" "$kind: launch until the launcher has focus, s" "$(launcher_s "emulator-$port" "$t0" 120)"
     if [ "$window" != 0 ]; then
-      sleep "$settle"
-      c0=$(cpu_s "$BOOT_PID")
-      w0=$(now)
-      sleep "$window"
-      c1=$(cpu_s "$BOOT_PID")
-      w=$(since "$w0" 3)
-      bench_sample "$a" "idle host CPU, % of a core (${settle} s after boot, over ${window} s)" \
-        "$(awk -v a="$c0" -v b="$c1" -v w="$w" 'BEGIN { printf "%.1f", 100 * (b - a) / w }')"
+      if [ "$screen_off" = 0 ]; then
+        idle_window "$a" "" boot
+      else
+        idle_window "$a" "screen on, " boot
+        boot_adb -s "emulator-$port" shell input keyevent 223 >/dev/null 2>&1
+        if grep -qE 'mWakefulness=(Asleep|Dozing)' < <(boot_adb -s "emulator-$port" shell dumpsys power 2>/dev/null); then
+          idle_window "$a" "screen off, " "screen off"
+        else
+          bench_sample "$a" "idle host CPU, screen off, % of a core (${settle} s after screen off, over ${window} s)" "stayed awake"
+        fi
+      fi
     fi
     android_stop "$BOOT_PID" "$port"
   done
