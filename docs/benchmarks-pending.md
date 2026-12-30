@@ -224,15 +224,9 @@ conflict. Don't put tables, headings or text that depends on order here.
   pass, load 23 to 35) and [research/compose-inspector.md](research/compose-inspector.md) (1.3 to
   3.6 µs per event) were taken on busy hosts and are not publishable rows.
 
-- Agent-sized screenshots (#200, #5152): bytes and end-to-end time of `screenshot` with `scale: 0.5`
-  and `format: "jpeg"` against today's full-size PNG, on a home screen of each platform:
-  `scripts/bench/ios-command.sh` and `scripts/bench/android-command.sh`, 3 or more rounds under the
-  quiet-host protocol (their "half-scale JPEG" and "screenshot" rows; on iOS also the two "after a change" rows, since the
-  server keeps the last picture of an unchanged screen). Android's are
-  [published](benchmarks.md#screenshot-as-a-command-android) since 2026-12-29; iOS's aren't. `max_size: 1024` has no
-  script yet. The goal is a half-scale JPEG at
-  least 5x smaller and faster end to end. For iOS only a unit test on a synthetic 1206x2622 picture exists
-  (`cargo test -p simee-core --lib screenshot`), which is not a device number.
+- Agent-sized screenshots (#200, #5152) with `max_size: 1024`: bytes and end-to-end time against the full-size PNG on a
+  home screen of each platform. No script measures it yet. The half-scale JPEG's rows are published for
+  [Android](benchmarks.md#screenshot-as-a-command-android) and [iOS](benchmarks.md#screenshot-and-tap-as-a-command-ios).
 
 - Build and test times on a Claude Code cloud session (#454): `scripts/bench/cargo-host.sh --rounds 3`
   ran only on a Hive worker (see [Cloud agent hosts](benchmarks.md#cloud-agent-hosts)).
@@ -282,8 +276,6 @@ conflict. Don't put tables, headings or text that depends on order here.
   `ps -o time,rss` over 60 s as `scripts/net-bench.sh idle` does). Only the relay's thread
   wakeups are pinned (a test: zero while idle); no guest has run it.
 - First boot with and without interrupt kicks at a 1-minute load under 8: three more runs per arm (two `none` runs and three `targeted` runs are published), and the `targeted` default below macOS 26 has no measurement on that macOS.
-- `simee screenshot` against `xcrun simctl io screenshot` on a quiet host (the run above had load
-  13-69).
 - iOS boot and settle on a quiet host (the runs above had other load).
 - Time per automation step (tap, then screenshot) through the socket API against `adb` on the SDK
   emulator (`simctl` has no tap).
@@ -475,7 +467,7 @@ conflict. Don't put tables, headings or text that depends on order here.
 - PNG screenshots in strips (#5151): `cargo run --release -p simee-png --example strips -- <screen.png>`, then `scripts/bench/ios-command.sh` and `scripts/bench/android-command.sh` against `main` before it, on a quiet Mac. Only a smoke run on a loaded M3 Max exists (2026-12-25, 1-minute load 23 to 25), medians of 15 on 4 threads against the `png` crate: iPhone home screen 12.07 to 4.63 ms, Android 12.53 to 3.89 ms, iPad 14.65 to 5.41 ms; with 8 devices at once 12.26 to 9.69, 12.36 to 9.37 and 16.04 to 12.29 ms.
 - `slim-wallpaper` against `slim` (#2736): footprint, processes, settle and boot CPU of both and of PosterBoard left alone, iOS 27.2 and 26.5, on a quiet Mac. Only a smoke run exists (2026-12-26, M3 Max, 1-minute load 31 to 118), medians of 3 interleaved rounds on one slim iPhone 17 Pro with iOS 27.2: 671 MB in 81 processes, 26.6 s, 75 CPU-s off; 898 MB in 98, 53.7 s, 214 CPU-s on; 706 MB in 83 with the poster extensions stopped 30 s after settling. On iOS 26.5, one round only (2026-12-29, 1-minute load 12 to 33, each on a new iPhone 17 Pro): 987 MB in 98 processes off; 1,377 MB in 116 on; 1,076 MB in 100 with the extensions stopped, and 1,224 MB in 107 five minutes later, after a lock, a dark/light switch and an app launch.
 
-- The SDK emulator on the Mac's GPU (#5426): boot, peak memory, idle host CPU and frame pacing on an API 36 `google_apis` AVD, emu against the SDK emulator with `-gpu host` and against its default (software graphics), same Mac and night, 3 or more rounds under the quiet-host protocol. The SDK emulator's published Mac rows most likely ran on software graphics ([which rows](benchmarks.md#which-graphics-the-sdk-emulator-used)).
+- The SDK emulator on the Mac's GPU (#5426): boot and peak memory on an API 36 `google_apis` AVD, emu against the SDK emulator with `-gpu host` and against its default (software graphics), same Mac and night, 3 or more rounds under the quiet-host protocol. The published boot rows most likely ran on software graphics ([which rows](benchmarks.md#which-graphics-the-sdk-emulator-used)).
 
 - simee's lavapipe, the default on Linux, against SwiftShader (#4160): `scripts/bench/driver-compare.sh --arms "pinned+swiftshader pinned+lavapipe" --rounds 6` on a quiet x86_64 Linux host with KVM: boot, memory, emu's CPU per frame and frame times in Settings scrolls, API 36 `default`, under the quiet-host protocol. Only runs on GitHub's shared runners exist ([run 52298644707](https://github.com/auto-mobile-oss/simee/actions/runs/52298644707)), and no quiet Linux host is lined up.
 

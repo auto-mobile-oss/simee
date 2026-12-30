@@ -50,17 +50,18 @@ them are due a rerun on a quiet host ([pending](benchmarks-pending.md)): the col
 boot of [software mode on KVM](#android-software-mode-on-kvm-githubs-x86_64-runner), and the first boots, installs and disk writes under
 [shared hosted machines](#shared-hosted-machines). `SIMEE_DISK_CACHE=unsafe` runs a script the old way.
 
-The SDK emulator's rows measured on a Mac up to 2026-12-26 don't record which graphics it used, and most likely compare
+The SDK emulator's rows measured on a Mac before 2026-12-26 don't record which graphics it used, and most likely compare
 its software graphics with emu on the host GPU ([which rows, and why](#which-graphics-the-sdk-emulator-used)).
 
 | Benchmark | simee | Baseline (stock tool, unless it says simee) | Host, date | Reproduce |
 | --- | --- | --- | --- | --- |
-| [Android boot, API 36](#android-emu-against-the-sdk-emulator) | 9.5 s cold, 3.5 s warm, 2.09 GB | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), 22.9 s, 17.1 s, 3.78 GB | M3 Max, 2026-11-24 | `scripts/bench/android-boot.sh --snapshot` |
+| [Android boot, API 36](#android-emu-against-the-sdk-emulator) | 9.5 s cold, 3.5 s warm, 2.09 GB ([likely too low](#android-emu-against-the-sdk-emulator)) | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), 22.9 s, 17.1 s, 3.78 GB | M3 Max, 2026-11-24 | `scripts/bench/android-boot.sh --snapshot` |
 | [Android boot, API 29](#api-29-gles-over-the-goldfish-pipe) | 4.8 s warm | SDK emulator, [graphics not recorded](#which-graphics-the-sdk-emulator-used), 6.4 s | M3 Max, 2026-11-26 | `scripts/bench/android-boot.sh --image …android-29/default…` |
 | [First boots and idle CPU, API 29/30](#api-29-and-30-first-boots-and-idle-host-cpu) | 2.9% / 2.1% of a core idle | SDK emulator, [graphics not recorded](#which-graphics-the-sdk-emulator-used), 5.4% / 3.7% | M3 Max, 2026-11-26 | `scripts/bench/android-idle.sh` |
 | [Idle host CPU, the NAT](#idle-host-cpu) | 5.9% of a core | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode idle` |
 | [NAT throughput](#idle-host-cpu) | 610 MB/s up, 2.1 GB/s down | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode throughput` |
-| [Frame pacing](#frame-pacing) | 0% / 0.25% janky | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), 5.6% / 6.2% | M3 Max, 2026-11-25 | `scripts/bench/android-frames.sh --device tablet\|phone` |
+| [Frame pacing](#frame-pacing) | 0% / 0% janky | SDK emulator with `-gpu host` 5.1% / 5.4%; by default, on software graphics, 91% / 36.8% | M3 Max, 2026-12-30 | `scripts/bench/android-frames.sh --device tablet\|phone` |
+| [Idle host CPU, API 36](#api-36-idle-host-cpu) | 8.3% of a core | SDK emulator with `-gpu host` 18.7%; by default, on software graphics, 19.1% | M3 Max, 2026-12-30 | `scripts/bench/android-idle.sh --image system-images/android-36/google_apis/arm64-v8a` |
 | [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) (emu on its QEMU board, not today's default) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320`, at tag v0.6.0 |
 | [Software mode, CPU model](#android-software-mode-linux-without-kvm) (plain QEMU) | zygote 49.4 s | | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "tcg:…"`, at tag v0.6.0 |
 | [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) (guest in QEMU, not today's default) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"`, at tag v0.6.0 |
@@ -75,7 +76,7 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
 | [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
-| [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
+| [Screenshot and tap as a command, iOS](#screenshot-and-tap-as-a-command-ios) | screenshot 13.9 ms, tap 57.4 ms via `simee serve`; 96.1, 143.0 ms in its own process | `simctl io screenshot` 479.0 ms; no tap | M3 Max, 2026-12-30, simee 0.7.1 | `scripts/bench/ios-command.sh` |
 | [Screenshot as a command, Android](#screenshot-as-a-command-android) | 11.2 ms via `simee serve`, 11.0 ms in its own process | SDK emulator, `adb exec-out screencap` 536.6 ms on software graphics, 537.0 ms with `-gpu host` | M3 Max, 2026-12-29, simee 0.7.1 | `scripts/bench/android-command.sh` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
 | [HTTPS inspection, per request](#https-inspection-per-request) | new host, first byte 0.711 ms; open connection 40.3 us; 64 MiB at 1299 MB/s | direct 0.312 ms, 19.3 us, 4236 MB/s; tunnel (inspection off) 0.423 ms, 33.0 us, 3643 MB/s | M3 Max, 2026-12-07 | `scripts/bench/proxy-tls.sh --rounds 5` |
@@ -130,6 +131,10 @@ scripts/android-bench.sh <label> <avd> emu|stock [-no-snapshot-load]   # one boo
 | Guest CPU, 100k shell loop, warm | 0.22 s | 0.36 s | |
 | Guest CPU, 4× md5, warm | 0.43 s | 0.59 s | |
 
+emu's 2090 MB on a warm boot is likely too low, and a rerun is due (#5426). The script read memory about once a second and not at
+the end of the boot, and emu's grows fastest just before the end. Since simee#6193 it reads it once more when the boot ends. The
+SDK emulator was read the same way; how much its figures miss wasn't checked.
+
 Peak RSS is the largest sum of resident sizes over the process tree during the boot. RSS counts a
 shared page in every process that maps it, so these rows are not memory per device; a figure that
 counts each page once is `footprint`, which the farm table below is due to publish (#2718).
@@ -143,8 +148,10 @@ The SDK emulator's rows measured on a Mac up to 2026-12-26 don't record which
 graphics it used, and most likely compare its software graphics with emu on the host GPU ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
 None of the recorded commands passes `-gpu`. Without it, 37.2.13.0 picks lavapipe and SwANGLE, which draw on the CPU: on
 API 36 with or without a window, and on API 30 without one (its log, one boot each on an M3 Max, 2026-12-26; API 29
-wasn't checked). With `-gpu host` it uses the Mac's GPU. Only
-[the screenshot command](#screenshot-as-a-command-android) has been measured both ways so far (2026-12-29); the graphics made no difference there.
+wasn't checked). With `-gpu host` it uses the Mac's GPU. Measured both
+ways so far, each run's log naming the renderer: [the screenshot command](#screenshot-as-a-command-android) (2026-12-29), where the
+graphics made no difference, and [frame pacing](#frame-pacing) and [API 36's idle CPU](#api-36-idle-host-cpu) (2026-12-30). The boot table
+above and the API 29 and 30 rows still wait for that.
 
 ### API 29 (GLES over the goldfish pipe)
 
@@ -239,6 +246,21 @@ the reference RIL had sent the modem 593 AT commands against stock's 159 and the
 (API 30, run 2). Its first boots took 4.3 s (8.0, 4.3, 3.7) and 18.5 s (25.5, 18.5, 17.9).
 The mechanism is in [android.md](android.md#performance-notes).
 
+### API 36 idle host CPU
+
+A new API 36 `google_apis` arm64 AVD (4 vCPU, 2 GB, 720x1280) each round, booted without a window under each tool in turn;
+120 s after `sys.boot_completed`, the CPU time of the emulator's process tree over the next 120 s. M3 Max (Mac15,9), macOS
+27.3.1, simee d82d2bbe0 with its own renderer, SDK emulator 37.2.13, 2026-12-30, quiet gate passed, AC power, medians of 3
+rounds. Each run's log named the renderer: lavapipe and SwANGLE for the SDK emulator by default, the Mac's GPU for the others.
+
+```bash
+scripts/bench/android-idle.sh --image system-images/android-36/google_apis/arm64-v8a
+```
+
+| Measure | emu | SDK emulator, `-gpu host` | SDK emulator, default (software graphics) |
+| --- | --- | --- | --- |
+| Idle host CPU, of a core | 8.3% (8.3, 8.3, 7.9) | 18.7% (19.5, 18.4, 18.7) | 19.1% (19.3, 18.4, 19.1) |
+
 ### Idle host CPU
 
 The same API 36 AVD, warm-booted under emu built without and with its network device (#29),
@@ -292,35 +314,38 @@ The SDK emulator's slirp was not measured on this host.
 
 How smoothly the guest draws under steady motion: 10 app-drawer swipes up and down on the
 launcher, then the launcher's own frame stats (`dumpsys gfxinfo`). Janky frames missed their
-deadline. One API 36 `google_apis` AVD of each size (4 vCPU, 2 GB) on the M3 Max, 2026-11-25,
-SDK emulator 37.2.13.0, each warm-booted and given 60 s to settle, 3 runs of each alternating;
-host load average 4–7. emu with GL is the same build with `EMU_RENDERER_GL=1`, as emu ran before
-the Vulkan-only renderer. Host CPU is emu's process over the run; the stock emulator's runs in a
-child process the script doesn't track.
+deadline. A fresh API 36 `google_apis` AVD of each size (4 vCPU, 2 GB), warm-booted under each tool in
+turn and given 60 s to settle. M3 Max (Mac15,9), macOS 27.3.1, simee d82d2bbe0 with its own renderer,
+SDK emulator 37.2.13, 2026-12-30, quiet gate passed, AC power. Medians of 3 rounds on the tablet and 5
+on the phone. Host CPU is the emulator's whole process tree over the swipes.
 
-Don't read the SDK emulator's rows as its best: how it was started wasn't recorded, and unless it was given
-`-gpu host` it most likely drew on the CPU ([software graphics](#which-graphics-the-sdk-emulator-used)), while emu drew on the GPU.
+The SDK emulator has two columns: started as by default, when it draws on the CPU (lavapipe and SwANGLE), and
+with `-gpu host`, when it draws on the Mac's GPU as emu does. Each run's log named the renderer.
 
 ```bash
-scripts/bench/android-frames.sh --device tablet          # and --device phone: both tools, warm boots; 3 alternating runs each
-scripts/android-jank.sh emulator-<port> [emulator pid]     # one run on a booted device, one key=value line
+scripts/bench/android-frames.sh --device tablet
+scripts/bench/android-frames.sh --device phone --rounds 5
 ```
 
-The "emu with GL" rows can't be rerun at this commit: emu no longer has `EMU_RENDERER_GL`, so they
-need a build from before the Vulkan-only renderer (2026-11-25) as the emu arm.
-
-| Device | Emulator | Janky frames, median (runs) | Frame time p90 / p99 | Host CPU |
+| Device | Measure | emu | SDK emulator, `-gpu host` | SDK emulator, default (software graphics) |
 | --- | --- | --- | --- | --- |
-| Pixel Tablet, 2560×1600 | emu | 0% (0, 0.56, 0) | 5 / 6 ms | 49% of a core |
-| | emu with GL | 9.5% (9.5, 9.9, 8.7) | 22 / 48 ms | 96% |
-| | SDK emulator, likely software graphics | 5.6% (5.9, 5.5, 5.6) | 18 / 23 ms | |
-| Phone, 1080×2400 | emu | 0.25% (0.25, 0.13, 0.25) | 5 / 5 ms | 33% |
-| | emu with GL | 5.0% (6.1, 5.0, 5.0) | 14 / 31 ms | 63% |
-| | SDK emulator, likely software graphics | 6.2% (8.4, 5.7, 6.2) | 18 / 30 ms | |
+| Pixel Tablet, 2560×1600 | janky frames | 0% | 5.1% | 91% |
+| | frame time p50 / p90 / p99 | 5 / 5 / 8 ms | 16 / 17 / 20 ms | 61 / 101 / 150 ms |
+| | frames drawn | 1347 | 1342 | 625 |
+| | host CPU, of a core | 42% | 58% | 670% |
+| Phone, 1080×2400 | janky frames | 0% | 5.4% | 36.8% |
+| | frame time p50 / p90 / p99 | 5 / 5 / 6 ms | 16 / 18 / 23 ms | 28 / 48 / 73 ms |
+| | frames drawn | 791 | 791 | 647 |
+| | host CPU, of a core | 30% | 42% | 373% |
 
-Both display at 60 Hz. The stock emulator's tablet rendered about 1350 frames over the swipes and
-emu's about 530; emu with the guest on stock's GLES driver (`EMU_GUEST_EGL=emulation`) rendered
-1254, so the count follows the guest's driver. On the phone both render about 790.
+A first phone run the same night, 3 rounds, was over its noise budget and isn't used; the phone's
+figures are a second, whole run with more rounds.
+
+These replace the runs of 2026-11-25, whose record didn't say how the SDK emulator was started. Its janky
+frames then, 5.6% on the tablet and 6.2% on the phone, are close to those of `-gpu host` now and far from
+the default's, with the same version of the SDK emulator. So those runs most likely compared GPU with GPU, and their
+later label, "likely software graphics", was most likely wrong; no log settles it. That day emu
+before the Vulkan-only renderer (`EMU_RENDERER_GL=1`, since removed) had 9.5% janky frames on the tablet and 5.0% on the phone.
 
 #### Frame-path priority role
 
@@ -1021,11 +1046,28 @@ host also held 48 AVDs and 100 simulators):
 | screenshot, base64 in the reply | 107.8 ms | 34.8 ms |
 | tap, then screenshot to a file | 241.2 ms | 88.9 ms |
 
-One screenshot as a command (a process per call), same device and hour, median of 7 interleaved
-(load 13-69): `simee screenshot` forwarded to `simee serve` 36 ms, `simee screenshot` in its own
-process (`SIMEE_IN_PROCESS=1`) 173 ms, `xcrun simctl io <udid> screenshot` 601 ms. Reproduce:
-`scripts/bench/ios-command.sh --rounds 7 --calls 1`, which also times `simee tap` both ways
-([farm.md](farm.md#forwarding-to-simee-serve)'s 321 against 83 ms).
+### Screenshot and tap as a command, iOS
+
+One screenshot or tap as a command (a new process per call, timed from spawn to exit, the picture written to a file) on one
+new iPhone 17 (iOS 27.2, Xcode 27.2), booted headless and given 120 s to settle. M3 Max (Mac15,9), macOS 27.3.1,
+simee 0.7.1 (e8f466be5; the run used its content as 6dfcc8a36, before the squash merge), 2026-12-30, quiet gate passed after
+31 s (1-minute load 7.8 at the start, 4.0 at the end), AC power. Median of 5 rounds of 60 calls after an unrecorded
+round. `simctl` has no tap:
+
+| Command | through `simee serve` | simee in its own process | `xcrun simctl io` |
+| --- | --- | --- | --- |
+| screenshot, PNG | 13.9 ms | 96.1 ms | 479.0 ms |
+| screenshot, PNG, right after the screen changed | 14.1 ms | | |
+| screenshot, half-scale JPEG | 10.4 ms | 93.3 ms | |
+| half-scale JPEG, right after the screen changed | 11.9 ms | | |
+| tap (40 ms of it the finger's [default hold](#ios-input-defaults)) | 57.4 ms | 143.0 ms | |
+| screenshot after 1 s idle (12 calls a round) | 25.1 ms | 129.4 ms | 516.1 ms |
+| tap after 1 s idle (12 calls a round) | 72.0 ms | 175.2 ms | |
+
+The PNG is 3,178 KB from simee and 3,580 KB from `simctl`; the half-scale JPEG is 85 KB. `simee serve` keeps the last
+picture of an unchanged screen, hence the "right after the screen changed" rows. The run before this one (36, 173 and 601 ms,
+2026-11-26) was on an earlier macOS under a load of 13 to 69, so the two don't show how much simee changed. Reproduce:
+`scripts/bench/ios-command.sh`, then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
 
 ### Screenshot as a command, Android
 
