@@ -19,9 +19,9 @@ use std::cmp::Reverse;
 use std::io::Result as IoResult;
 use std::path::{Path, PathBuf};
 
-use sim_core::support::xcode_app;
+use sim_core::support::{Version, xcode_app};
 
-use crate::project_pins;
+use crate::project_pins::{self, ProjectPins};
 use crate::xcode::{Candidate, Choice, Source, is_beta};
 use crate::xcode_version::{self, XcodePin};
 
@@ -33,6 +33,42 @@ pub struct Wanted {
     pub pin: Result<XcodePin, String>,
     /// The `.simee/tooling.toml` beside a `.xcode-version`, when it names another release.
     pub other: Option<(PathBuf, String)>,
+    /// The digest `.simee/tooling.toml` has for that release's `.xip`, and the file; or why it can't be told.
+    pub xip_sha256: Result<Option<(PathBuf, String)>, String>,
+}
+
+impl Wanted {
+    /// The digest the project has for the `.xip` of the final release `version`, and its file. `None`: it has
+    /// none, or asks for another release. `Err`: the release is the project's, or may be, and its digest can't be read.
+    pub fn digest_of(&self, version: Version) -> Result<Option<&(PathBuf, String)>, String> {
+        match &self.pin {
+            Ok(pin) if pin.prerelease.is_some() || pin.version != version => Ok(None),
+            _ => self.xip_sha256.as_ref().map(Option::as_ref).map_err(Clone::clone),
+        }
+    }
+}
+
+/// What the `pins` in `file` say of the digest of `pin`'s `.xip`. One that belongs to another release says nothing.
+fn digest(
+    file: &Path,
+    pins: Option<&Result<ProjectPins, String>>,
+    pin: &Result<XcodePin, String>,
+) -> Result<Option<(PathBuf, String)>, String> {
+    let pins = match pins {
+        None => return Ok(None),
+        Some(Err(e)) => return Err(format!("{}: {e}", file.display())),
+        Some(Ok(pins)) => pins,
+    };
+    let Some(sha) = &pins.xcode_xip_sha256 else { return Ok(None) };
+    match (pin, &pins.xcode) {
+        (Ok(pin), Some(own)) if !same(own, pin) => Ok(None),
+        (Ok(_), _) => Ok(Some((file.to_owned(), sha.clone()))),
+        (Err(e), _) => Err(format!("{} has a digest, and which release the project asks for can't be told: {e}", file.display())),
+    }
+}
+
+fn same(a: &XcodePin, b: &XcodePin) -> bool {
+    (a.version, &a.prerelease) == (b.version, &b.prerelease)
 }
 
 /// The nearest file that asks for an Xcode, from `start` up to `home` or the first directory `is_repo`
@@ -49,21 +85,27 @@ pub fn find(
     };
     for dir in start.ancestors() {
         let toml_file = dir.join(project_pins::DIR_NAME).join(project_pins::FILE_NAME);
-        // `Ok(None)`: a file that says nothing about Xcode.
-        let toml = text(&toml_file).map(|t| t.and_then(|t| project_pins::parse(&t).map(|p| p.xcode).map_err(|e| e.0)));
+        let toml = text(&toml_file).map(|t| t.and_then(|t| project_pins::parse(&t).map_err(|e| e.0)));
         let file = dir.join(xcode_version::FILE_NAME);
         if let Some(t) = text(&file) {
             let pin = t.and_then(|t| xcode_version::parse(&t).map_err(|e| e.to_string()));
-            let other = match (&pin, toml) {
-                (Ok(pin), Some(Ok(Some(o)))) if (o.version, &o.prerelease) != (pin.version, &pin.prerelease) => Some((toml_file, o.raw)),
+            let xip_sha256 = digest(&toml_file, toml.as_ref(), &pin);
+            let named = toml.and_then(Result::ok).and_then(|p| p.xcode);
+            let other = match (&pin, named) {
+                (Ok(pin), Some(o)) if !same(&o, pin) => Some((toml_file, o.raw)),
                 _ => None,
             };
-            return Some(Wanted { file, pin, other });
+            return Some(Wanted { file, pin, other, xip_sha256 });
         }
-        match toml {
-            Some(Ok(Some(pin))) => return Some(Wanted { file: toml_file, pin: Ok(pin), other: None }),
-            Some(Err(e)) => return Some(Wanted { file: toml_file, pin: Err(e), other: None }),
-            Some(Ok(None)) | None => {}
+        // One that says nothing about Xcode doesn't end the walk.
+        let own = match &toml {
+            Some(Ok(pins)) => pins.xcode.clone().map(Ok),
+            Some(Err(e)) => Some(Err(e.clone())),
+            None => None,
+        };
+        if let Some(pin) = own {
+            let xip_sha256 = digest(&toml_file, toml.as_ref(), &pin);
+            return Some(Wanted { file: toml_file, pin, other: None, xip_sha256 });
         }
         if home == Some(dir) || is_repo(dir) {
             return None;

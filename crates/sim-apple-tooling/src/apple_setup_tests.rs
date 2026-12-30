@@ -227,7 +227,10 @@ fn the_token_binds_the_request_and_every_line() {
     let moved = Probe { download: Some(Ok(download(Version::new(26, 4, 1)))), ..bare() };
     let digest = Request { sha256: Some("a".repeat(64)), ..req.clone() };
     let native = Request { backend: Requested::Native, ..req.clone() };
-    for other in [of(&moved, &req), of(&bare(), &digest), of(&bare(), &native)] {
+    let project = Request { project_sha256: Some("b".repeat(64)), ..req.clone() };
+    let get = plan(&bare(), &project).steps[0].get.clone().and_then(|g| g.sha256);
+    assert_eq!(get, project.project_sha256, "the project's digest is the install's");
+    for other in [of(&moved, &req), of(&bare(), &digest), of(&bare(), &native), of(&bare(), &project)] {
         assert_ne!(t, other, "a changed line is a changed plan");
     }
     let command = plan(&bare(), &Request { backend: Requested::Native, ..digest }).steps[0].command();

@@ -105,7 +105,8 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// that stops, hibernates or revokes), `kind: storage_fill` filling `/data` (the device's apps
 /// lose their free space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or
 /// `package_disable`, `package_hide` and `hibernate` (the app is taken out of use), and
-/// `tooling_xcode` with `action: install` and no `xip` (it opens the user's browser, or runs their `xcodes` or `mas`), and
+/// `tooling_xcode` with `action: install` and no `xip` (it downloads from the address in `from`, opens the user's
+/// browser, or runs their `xcodes` or `mas`), and
 /// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt) and
 /// `keychain_items` with `action: delete` (an iOS app's saved passwords and tokens).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
@@ -167,7 +168,7 @@ pub fn confirm_sentence(tool: &str) -> String {
             "when it changes the SDK (`action: install` downloads system images, gigabytes each; `action: remove` with `dry_run: false` deletes the images a reviewed plan names; listing and a dry run only read)"
         }
         "tooling_xcode" => {
-            "with `action: install` and no `xip` (it opens Apple's download page in the user's browser, or with `backend: stock` runs their `xcodes` or `mas`, and installs gigabytes)"
+            "with `action: install` and no `xip` (it downloads from the address in `from`, or opens Apple's download page in the user's browser, or with `backend: stock` runs their `xcodes` or `mas`, and installs gigabytes)"
         }
         "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
         "tooling_cleanup" => "when it isn't a dry run (`dry_run: false` deletes what the reviewed plan names; the default plan only reads)",

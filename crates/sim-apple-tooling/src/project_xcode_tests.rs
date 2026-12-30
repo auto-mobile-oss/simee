@@ -41,6 +41,39 @@ fn in_one_directory_xcode_version_decides_and_a_different_release_is_reported() 
 }
 
 #[test]
+fn the_digest_of_the_xip_goes_with_the_release_the_project_asks_for() {
+    let sha = "a".repeat(64);
+    let line = format!("xcode_xip_sha256 = \"{sha}\"");
+    let toml_file = Path::new("/home/u/p").join(".simee").join("tooling.toml");
+    let both = |version: &str, toml: &str| {
+        look("/home/u/p", &[("/home/u/p/.xcode-version", version), ("/home/u/p/.simee/tooling.toml", toml)], &[]).unwrap()
+    };
+    let (v, old) = (Version::new(27, 2, 0), Version::new(26, 6, 0));
+    let has = |w: &Wanted| w.digest_of(v).unwrap().cloned();
+    let want = Some((toml_file, sha.clone()));
+    // Beside a `.xcode-version`, and with a release of its own.
+    assert_eq!(has(&both("27.2", &line)), want);
+    assert_eq!(has(&both("27.2", &format!("xcode = \"27.2.0\"\n{line}"))), want);
+    let own = format!("xcode = \"27.2\"\n{line}");
+    let own = look("/home/u/p", &[("/home/u/p/.simee/tooling.toml", own.as_str())], &[]).unwrap();
+    assert_eq!(has(&own), want);
+    // Another release is asked for, or installed, or none has a digest.
+    assert_eq!(own.digest_of(old), Ok(None));
+    assert_eq!(has(&both("27.2", &format!("xcode = \"26.6\"\n{line}"))), None);
+    assert_eq!(has(&both("27.2 beta 2", &line)), None);
+    assert_eq!(has(&both("27.2", "xcode = \"27.2\"")), None);
+    // One that can't be read is no answer, unless the release isn't the project's.
+    for (version, toml, why) in
+        [("27.2", "xcode = [", "valid TOML"), ("27.2", "xcode_xip_sha256 = \"12\"", "64"), ("latest", line.as_str(), "not a version")]
+    {
+        let e = both(version, toml).digest_of(v).unwrap_err();
+        assert!(e.contains(why) && e.contains("tooling.toml"), "{e}");
+    }
+    assert_eq!(both("27.2", "xcode = [").digest_of(old), Ok(None));
+    assert_eq!(both("latest", "xcode = \"27.2\"").digest_of(v), Ok(None), "there is no digest to miss");
+}
+
+#[test]
 fn the_walk_ends_at_the_home_folder_and_at_the_repository_root() {
     let above = [("/home/.xcode-version", "26.6"), ("/.xcode-version", "15.4")];
     assert_eq!(look("/home/u/p", &above, &[]), None);
@@ -95,7 +128,7 @@ fn app(app: &str, source: Source, (a, b, c): (u32, u32, u32)) -> Candidate {
 }
 
 fn wants(text: &str) -> Wanted {
-    Wanted { file: PathBuf::from("/p/.xcode-version"), pin: Ok(xcode_version::parse(text).unwrap()), other: None }
+    Wanted { file: PathBuf::from("/p/.xcode-version"), pin: Ok(xcode_version::parse(text).unwrap()), other: None, xip_sha256: Ok(None) }
 }
 
 /// The app `text` selects from `pool`, and the warning.

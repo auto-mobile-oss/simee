@@ -434,7 +434,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("sdk_capabilities", Platform::Ios, Support::All, Support::Missing),
     // `tooling_xcode {action: install}` (#3662), its other calls have one path and refuse `backend`. Native: simee's
     // `.xip` reader. Stock: `xip --expand`. It picks for itself: only a format native doesn't read goes on to stock.
-    // With no `xip`, native waits for the browser's download; stock is an installed `xcodes` or `mas`, only when asked for.
+    // `from` downloads the `.xip` the same way for both readers. With neither it nor `xip`, native waits for the browser's download; stock is an installed `xcodes` or `mas`, only when asked for.
     ("tooling_xcode", Platform::Ios, Support::All, Support::All),
     // How a missing Xcode gets here: that browser step, or an installed `xcodes`.
     ("tooling_setup_plan", Platform::Ios, Support::All, Support::All),

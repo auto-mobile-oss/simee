@@ -196,9 +196,10 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             if method == "tooling_setup" { android_setup::run(&v, &req, token.as_deref()) } else { android_setup::plan(&v, &req) }
         }
         "tooling_setup_plan" | "tooling_setup" => {
-            let o = setup::options(p)?;
+            let mut o = setup::options(p)?;
             let state = state_dir()?;
             let host = xcode::Real { state_dir: &state };
+            setup::pin_to_project(&mut o.request, xcode::project_here().as_ref(), &|| xcode::Host::installed(&host))?;
             let v = setup::SetupView {
                 state: &state,
                 probe: &apple::setup_probe,

@@ -1,19 +1,22 @@
-//! `tooling_xcode {action: install}` (#3662): an Xcode from a `.xip` this host can read. The parameters, Apple's
-//! tools behind `sim_apple_tooling::xcode_install`, which decides and does the rest, and the answer, which says
+//! `tooling_xcode {action: install}` (#3662): an Xcode from a `.xip` this host can read, or from one on a server
+//! or in a bucket (`from`). The parameters, the digest the file must have, Apple's tools behind
+//! `sim_apple_tooling::xcode_install`, which decides and does the rest, and the answer, which says
 //! what of the Xcode's setup is still missing. No license is accepted here and nothing runs as root.
 
 use std::path::PathBuf;
 
 use serde_json::Value;
 use sim_apple_tooling::apple_setup;
+use sim_apple_tooling::project_xcode::Wanted;
 use sim_apple_tooling::xcode_install::{Request, Source, parse_sha256};
 use sim_core::backend::Requested;
+use sim_core::support::Version;
 
 use super::xcode_get::{self, Fetch};
 use crate::params::{opt_bool, str_param};
 
 /// The parameters no other `tooling_xcode` call takes.
-pub(crate) const ONLY: &[&str] = &["xip", "xip_sha256", "dir", "pin", "backend", "timeout_ms"];
+pub(crate) const ONLY: &[&str] = &["xip", "from", "xip_sha256", "dir", "pin", "backend", "timeout_ms"];
 
 /// What an install is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,11 +24,42 @@ pub struct Install {
     pub request: Request,
     /// Save the installed Xcode as simee's own pin.
     pub pin: bool,
-    /// No `xip` was named: `xcode_get` gets it first, and `request.source` is only where it looks.
+    /// Neither `xip` nor `from` was named: `xcode_get` gets the file first, and `request.source` is only where it looks.
     pub fetch: Option<Fetch>,
+    /// The project's file, when `request.sha256` is the one it has ([`pinned`]).
+    pub digest_file: Option<PathBuf>,
 }
 
-/// `version`, `xip`, `xip_sha256`, `dir`, `backend`, `pin` and `timeout_ms`.
+/// The digest the `.xip` of `version` must have, and the project's file when only that says so: `given`, the
+/// call's, else the one the working directory's `project` has for the release. Two that differ are refused.
+pub(crate) fn digest(
+    version: Version,
+    given: Option<String>,
+    project: Option<&Wanted>,
+) -> Result<(Option<String>, Option<PathBuf>), String> {
+    let Some(project) = project else { return Ok((given, None)) };
+    match (given, project.digest_of(version)) {
+        (Some(given), Ok(Some((file, sha)))) if *sha != given => Err(format!(
+            "`xip_sha256` is {given}, and {} has {sha} for Xcode {version}: nothing was downloaded or installed. One of them is wrong",
+            file.display()
+        )),
+        (Some(given), _) => Ok((Some(given), None)),
+        (None, Ok(Some((file, sha)))) => Ok((Some(sha.clone()), Some(file.clone()))),
+        (None, Ok(None)) => Ok((None, None)),
+        (None, Err(why)) => Err(format!(
+            "the project may have a digest for the .xip of Xcode {version}, and it can't be read: {why}. Mend the file, or name the digest with `xip_sha256`"
+        )),
+    }
+}
+
+/// `i` with the digest [`digest`] gives.
+pub(crate) fn pinned(i: &Install, project: Option<&Wanted>) -> Result<Install, String> {
+    let mut i = i.clone();
+    (i.request.sha256, i.digest_file) = digest(i.request.version, i.request.sha256.take(), project)?;
+    Ok(i)
+}
+
+/// `version`, `xip`, `from`, `xip_sha256`, `dir`, `backend`, `pin` and `timeout_ms`.
 pub(crate) fn options(p: &Value) -> Result<Install, String> {
     if str_param(p, "developer_dir").is_some() {
         return Err("`action: install` names the release with `version` and its folder with `dir`, not `developer_dir`".into());
@@ -35,15 +69,19 @@ pub(crate) fn options(p: &Value) -> Result<Install, String> {
     }
     let version = str_param(p, "version").ok_or("`action: install` needs `version`, a final release such as 27.2")?;
     let backend = Requested::parse(str_param(p, "backend"))?;
-    let (source, fetch) = match str_param(p, "xip") {
-        Some(xip) => (Source::parse(xip)?, None),
-        None => {
+    let (source, fetch) = match (str_param(p, "xip"), str_param(p, "from")) {
+        (Some(_), Some(_)) => return Err("`xip` is a .xip on this host and `from` one to download: give one of them".into()),
+        (Some(xip), None) => (Source::parse(xip)?, None),
+        (None, Some(from)) => (Source::parse_from(from, &|key| std::env::var_os(key))?, None),
+        (None, None) => {
             let fetch = xcode_get::fetch(p)?;
             (Source::Local(fetch.folder.clone()), Some(fetch))
         }
     };
     if p.get("timeout_ms").is_some_and(|v| !v.is_null()) && (fetch.is_none() || backend == Requested::Stock) {
-        return Err("`timeout_ms` is how long to wait for your browser's download: it goes with neither `xip` nor `backend: stock`".into());
+        return Err(
+            "`timeout_ms` is how long to wait for your browser's download: it doesn't go with `xip`, `from` or `backend: stock`".into()
+        );
     }
     let dir = PathBuf::from(str_param(p, "dir").map_or_else(apple_setup::xcode_dir, str::to_owned));
     if !dir.is_absolute() {
@@ -59,6 +97,7 @@ pub(crate) fn options(p: &Value) -> Result<Install, String> {
         },
         pin: opt_bool(p, "pin")?.unwrap_or(false),
         fetch,
+        digest_file: None,
     })
 }
 
@@ -80,6 +119,7 @@ mod unix {
     use std::time::Duration;
 
     use serde_json::{Value, json};
+    use sim_apple_tooling::runtime_fetch::{Curl, Fetch};
     use sim_apple_tooling::xcode_install::{Fail, Host, Outcome, REQUIREMENT, run};
     use sim_apple_tooling::xcode_remove::Installed;
     use sim_apple_tooling::{xcode_prepare, xcode_releases};
@@ -92,6 +132,9 @@ mod unix {
     /// How long a tool gets after each signal once the call is canceled.
     const GRACE: Duration = Duration::from_secs(5);
 
+    /// What an answer says of an install that no digest held to one file.
+    pub(crate) const UNPINNED: &str = "no digest was given, so nothing says that this is the very .xip you meant: Apple's signature, the archive's checksums, the release and the app's code signature were checked. To hold later installs to this file, give its `sha256` as `xip_sha256`, or as `xcode_xip_sha256` in the project's .simee/tooling.toml";
+
     /// Apple's tools at their fixed places; a test names fakes.
     pub(crate) struct Tools {
         pub pkgutil: PathBuf,
@@ -99,6 +142,8 @@ mod unix {
         pub xip: PathBuf,
         /// Bytes free on a folder's volume.
         pub free: fn(&Path) -> Option<u64>,
+        /// What downloads a `.xip`.
+        pub curl: Curl,
     }
 
     impl Default for Tools {
@@ -108,6 +153,7 @@ mod unix {
                 codesign: "/usr/bin/codesign".into(),
                 xip: "/usr/bin/xip".into(),
                 free: change::free_bytes,
+                curl: Curl::default(),
             }
         }
     }
@@ -152,6 +198,10 @@ mod unix {
             Some(home.join("Library/Group Containers/group.com.apple.xip.PKSignedContainer/PKSignedContainer-UnarchiveOperations"))
         }
 
+        fn fetch(&self) -> &dyn Fetch {
+            &self.curl
+        }
+
         fn free(&self, dir: &Path) -> Option<u64> {
             (self.free)(dir)
         }
@@ -189,7 +239,7 @@ mod unix {
         installed: &[Installed],
         i: &Install,
     ) -> Result<Value, String> {
-        // The list as it was last fetched, however old: an install fetches nothing.
+        // The list as it was last fetched, however old: an install fetches nothing but the .xip.
         let releases = std::fs::read_to_string(xcode_releases::cache_path(state)).ok().and_then(|t| xcode_releases::parse(&t).ok());
         let version = i.request.version;
         let outcome =
@@ -203,6 +253,12 @@ mod unix {
                     "signature": {"status": d.signature.status, "chain": d.signature.chain},
                     "backend_used": d.backend.as_str(), "release_checked": d.listed,
                 });
+                if i.request.sha256.is_none() {
+                    out["note"] = json!(UNPINNED);
+                }
+                if let Some(file) = &i.digest_file {
+                    out["digest_file"] = json!(file);
+                }
                 if let Some(why) = d.fallback {
                     out["fallback_reason"] = json!(why);
                 }

@@ -1,4 +1,4 @@
-//! `tooling_xcode {action: install}` with no `xip` (#3662): simee gets the file first.
+//! `tooling_xcode {action: install}` with neither `xip` nor `from` (#3662): simee gets the file first.
 //!
 //! - **Native, the default:** the user's own browser. `sim_apple_tooling::xcode_download` opens Apple's page and
 //!   waits for the file in Downloads; then the install of `xcode_install` runs on it as on any `xip`, with every
@@ -42,7 +42,8 @@ pub(crate) fn fetch(p: &Value) -> Result<Fetch, String> {
     Ok(Fetch { folder: downloads(), wait })
 }
 
-/// Whether a call with these parameters gets an Xcode first: it opens the user's browser, or runs their `xcodes` or `mas`.
+/// Whether a call with these parameters gets an Xcode first: it downloads the one `from` names, opens the user's
+/// browser, or runs their `xcodes` or `mas`.
 pub fn fetches(p: &Value) -> bool {
     p.get("action").and_then(Value::as_str) == Some("install") && p.get("xip").is_none_or(Value::is_null)
 }
@@ -52,6 +53,12 @@ pub fn fetches(p: &Value) -> bool {
 pub fn consent(state: Option<&Path>, p: &Value) -> String {
     let version = p.get("version").and_then(Value::as_str).unwrap_or("?");
     let dir = p.get("dir").and_then(Value::as_str).map_or_else(sim_apple_tooling::apple_setup::xcode_dir, str::to_owned);
+    if let Some(from) = p.get("from").and_then(Value::as_str) {
+        // An address may have a secret in its query.
+        let shown = sim_core::dirs::address_shown(from.trim());
+        let bucket = if from.trim().starts_with("s3://") { ", signed with this Mac's AWS credentials," } else { "" };
+        return format!("download Xcode {version} (gigabytes) from {shown}{bucket} and install it in {dir} once it is checked as Apple's");
+    }
     if p.get("backend").and_then(Value::as_str) == Some("stock") {
         return format!(
             "run the `xcodes` on this Mac, or its `mas` when there is no `xcodes`, to download Xcode {version} from Apple (gigabytes) and install it in {dir}"
@@ -236,7 +243,7 @@ mod unix {
         }
     }
 
-    /// What an install with no `xip` reads and runs.
+    /// What an install with neither `xip` nor `from` reads and runs.
     pub(crate) struct Env<'a> {
         pub apple: &'a dyn Host,
         pub first_run: FirstRun<'a>,
@@ -298,7 +305,7 @@ mod unix {
             dir: PathBuf::from(&g.dir),
             backend: g.backend,
         };
-        get(e, &Install { request, pin: false, fetch: None }, fetch, Some(&g.download))
+        get(e, &Install { request, pin: false, fetch: None, digest_file: None }, fetch, Some(&g.download))
     }
 
     /// Gets the release `i` asks for and installs it. `known`: where Apple has it, when that is settled.
@@ -347,6 +354,9 @@ mod unix {
                     format!("simee left your download where it is and doesn't need it any more: you can delete {}", path.display());
                 if !others.is_empty() {
                     note.push_str(&format!(". It is the one simee took of {} whole files of Xcode {}", others.len() + 1, req.version));
+                }
+                if let Some(more) = out["note"].as_str() {
+                    note = format!("{more}. {note}");
                 }
                 out["note"] = json!(note);
                 Ok(out)
@@ -446,10 +456,11 @@ mod unix {
         let req = &i.request;
         let v = req.version;
         if req.sha256.is_some() {
-            return Err(
-                "xcodes and mas pick the file they download: `xip_sha256` goes with `xip`, or with the browser (leave `backend` out)"
-                    .into(),
-            );
+            let whose =
+                i.digest_file.as_ref().map_or_else(|| "`xip_sha256`".to_owned(), |f| format!("the `xcode_xip_sha256` in {}", f.display()));
+            return Err(format!(
+                "xcodes and mas pick the file they download, so {whose} can't be compared with it: a digest goes with `xip`, with `from`, or with the browser (leave `backend` out)"
+            ));
         }
         let (by, argv, app) = if let Some(xcodes) = e.stock.find("xcodes") {
             // It refuses a folder that isn't there.
@@ -483,7 +494,7 @@ mod unix {
             ("mas", argv, app)
         } else {
             return Err(format!(
-                "`backend: stock` with no `xip` takes xcodes or mas, and neither is installed: leave `backend` out to get Xcode {v} through your browser"
+                "`backend: stock` with neither `xip` nor `from` takes xcodes or mas, and neither is installed: leave `backend` out to get Xcode {v} through your browser"
             ));
         };
         match e.stock.run(by, &argv) {

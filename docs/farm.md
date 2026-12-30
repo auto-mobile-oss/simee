@@ -990,6 +990,13 @@ item also has `object`, `s3://bucket/key`. When the bucket has no entry, refuses
 fails the check, `native_skipped` says why (the CLI prints it as `not used:`) and `source: auto` goes on to Apple's catalog and then `xcodebuild`;
 `source: cache` fails with the same reason. A bad entry is never used and stays in the bucket until someone replaces it there.
 
+**An Xcode from the same place.** `simee tooling xcode install 27.2 --from s3://bucket/xcode/` (or an `https` address of the
+`.xip`) downloads Apple's own file from your storage, with the credentials, the region, the endpoint and the retries above, and
+installs it once it is checked as Apple's ([ios-versions.md](ios-versions.md#from-a-server-or-a-bucket)). Put the `.xip` there under Apple's name
+yourself; simee doesn't upload it. The role needs `s3:GetObject`, and `s3:ListBucket` for simee to find the file in
+a folder by its name. Pin its digest in the project's `.simee/tooling.toml` (`xcode_xip_sha256`) or with `--xip-sha256`, so
+every host installs the same file.
+
 ## Queued boots and the ceiling
 
 Both platforms (#207). Admission ([api.md](api.md#admission)) judges each boot by measured

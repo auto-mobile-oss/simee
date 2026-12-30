@@ -121,10 +121,47 @@ fn only_known_error_codes_are_repeated() {
     assert!(said.contains("isn't there, or these credentials may not read it") && said.ends_with("(HTTP 403, AccessDenied)"), "{said}");
 }
 
+/// A listing with these keys and sizes, and the token of the page after it.
+fn listing(objects: &[(&str, &str)], next: Option<&str>) -> String {
+    let objects: String =
+        objects.iter().map(|(k, size)| format!("<Contents><Key>{k}</Key><ETag>e</ETag><Size>{size}</Size></Contents>")).collect();
+    let next = next.map_or_else(
+        || "<IsTruncated>false</IsTruncated>".to_owned(),
+        |t| format!("<IsTruncated>true</IsTruncated><NextContinuationToken>{t}</NextContinuationToken>"),
+    );
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>farm</Name>{objects}{next}</ListBucketResult>"
+    )
+}
+
+#[test]
+fn a_listings_query_has_its_parameters_encoded_and_in_order() {
+    assert_eq!(list_query("x/27+2/", None), "delimiter=%2F&list-type=2&max-keys=1000&prefix=x%2F27%2B2%2F");
+    assert_eq!(list_query("", Some("a/b=")), "continuation-token=a%2Fb%3D&delimiter=%2F&list-type=2&max-keys=1000&prefix=");
+}
+
+#[test]
+fn a_page_has_the_names_directly_under_the_prefix() {
+    let keys = [("x/Xcode_27.2.xip", "7"), ("x/", "0"), ("x/old/Xcode_26.xip", "1"), ("y/Xcode_27.2.xip", "2"), ("x/a&amp;b", "3")];
+    let named = |name: &str, bytes| Listed { name: name.into(), bytes };
+    let got = page(&listing(&keys, Some("t0/ken==")), "x/");
+    assert_eq!(got, Ok(Page { objects: vec![named("Xcode_27.2.xip", 7), named("a&b", 3)], next: Some("t0/ken==".into()) }));
+    assert_eq!(page(&listing(&[], None), "x/"), Ok(Page { objects: Vec::new(), next: None }));
+    for bad in [
+        "",
+        "<html><body>s3cret</body></html>",
+        "<ListBucketResult><Contents><Key>x/a</Key></Contents></ListBucketResult>",
+        "<ListBucketResult><Contents><Key>x/a</Key><Size>-1</Size></Contents></ListBucketResult>",
+        "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
+    ] {
+        assert_eq!(page(bad, "x/"), Err("the store's answer isn't a listing"), "{bad}");
+    }
+}
+
 /// Against the local server, with the system's curl.
 mod over_http {
     use super::super::*;
-    use super::vars;
+    use super::{listing, vars};
     use crate::fake_http::{Seen, Server};
     use crate::runtime_fetch::aws_credentials::Credentials;
     use std::cell::Cell;
@@ -169,7 +206,8 @@ mod over_http {
     /// Whether `seen` is signed by `credentials` at `at`, over the host curl sent.
     fn signed(seen: &Seen, credentials: &Credentials, at: u64) {
         let host = seen.header("host").expect("a host");
-        for line in sigv4::s3_get(credentials, host, &seen.path, "eu-west-1", UNIX_EPOCH + Duration::from_secs(at)) {
+        let (path, query) = seen.path.split_once('?').unwrap_or((&seen.path, ""));
+        for line in sigv4::s3_get(credentials, host, path, query, "eu-west-1", UNIX_EPOCH + Duration::from_secs(at)) {
             let (name, value) = line.split_once(": ").expect("a header");
             assert_eq!(seen.header(name), Some(value), "{name}");
         }
@@ -189,6 +227,52 @@ mod over_http {
         assert_eq!(srv.requests(), [PATH]);
         assert_eq!(seen[0].header("range"), None);
         signed(&seen[0], &Credentials::new("ID", "s3cret", Some("t0ken")).expect("credentials"), START);
+    }
+
+    /// Lists what is under `rt/` with the environment [`FIXED`]; the clock as in [`fetch`].
+    fn list(srv: &Server, scratch: &Path) -> Result<Option<Vec<Listed>>, String> {
+        let ticks = Cell::new(START);
+        let now = || UNIX_EPOCH + Duration::from_secs(ticks.replace(ticks.get() + 1));
+        let source =
+            Source { var: &vars(FIXED), program: std::env::temp_dir().join("simee-no-such-dir/aws"), limit: Duration::from_secs(20) };
+        S3Fetch { curl: &Curl::default(), source, now: &now }.list(&cache(srv), scratch, &never)
+    }
+
+    fn asks(from: Option<&str>) -> String {
+        format!("/farm/?{}", list_query("rt/", from))
+    }
+
+    #[test]
+    fn a_list_is_read_page_by_page_with_a_signature_each() {
+        let srv = Server::start(Vec::new());
+        srv.answer(&asks(None), 200, &[], &listing(&[("rt/a.xip", "5"), ("rt/ios-1/m.json", "1")], Some("t0/ken+=")));
+        srv.answer(&asks(Some("t0/ken+=")), 200, &[], &listing(&[("rt/b.xip", "6")], None));
+        let d = dir("list");
+        let got = list(&srv, &d.join("page")).expect("a list").expect("allowed");
+        assert_eq!(got.iter().map(|l| (l.name.as_str(), l.bytes)).collect::<Vec<_>>(), [("a.xip", 5), ("b.xip", 6)]);
+        assert!(!d.join("page").exists());
+        let (seen, credentials) = (srv.seen(), Credentials::new("ID", "s3cret", Some("t0ken")).expect("credentials"));
+        assert_eq!(srv.requests(), [asks(None), asks(Some("t0/ken+="))]);
+        signed(&seen[0], &credentials, START);
+        signed(&seen[1], &credentials, START + 1);
+    }
+
+    #[test]
+    fn a_list_that_is_denied_is_told_from_one_that_fails() {
+        let d = dir("no-list");
+        let srv = Server::start(Vec::new());
+        srv.answer(&asks(None), 403, &[], &denied("AccessDenied"));
+        assert_eq!(list(&srv, &d.join("page")), Ok(None));
+        for (status, body, says) in [
+            (403, denied("SignatureDoesNotMatch"), "SignatureDoesNotMatch"),
+            (404, denied("NoSuchBucket"), "there is no such bucket"),
+            (200, "<html>s3cret</html>".to_owned(), "isn't a listing"),
+        ] {
+            srv.answer(&asks(None), status, &[], &body);
+            let e = list(&srv, &d.join("page")).expect_err("no list");
+            assert!(e.contains(says) && e.contains("s3://farm/rt/") && !e.contains("s3cret"), "{e}");
+            assert!(!d.join("page").exists());
+        }
     }
 
     #[test]

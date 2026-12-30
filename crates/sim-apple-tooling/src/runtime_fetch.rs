@@ -17,7 +17,8 @@
 //!
 //! Downloads run through `curl` (resumable, the system's TLS), as `emu-sdk`'s do, behind the
 //! [`Fetch`] trait so tests give a fake or point `curl` at a local server. Addresses go to `curl`
-//! on its standard input, and messages show them without the query.
+//! on its standard input, and messages show them without the query. `xcode_install` gets an Xcode's
+//! `.xip` from an address or a bucket through the same code and by the same rules (#3662).
 
 pub mod aws_credentials;
 pub mod s3;
@@ -127,19 +128,8 @@ impl Cache {
         if text.is_empty() {
             return Err("the cache is empty: name a directory, an https URL or s3://bucket/prefix".into());
         }
-        if text.starts_with("s3://") {
-            return s3::parse(text, var);
-        }
-        if text.starts_with("http://") || text.starts_with("https://") {
-            url_allowed(text)?;
-            if text.contains('#') {
-                return Err("a cache URL has no fragment".into());
-            }
-            let (base, query) = match text.split_once('?') {
-                Some((b, q)) => (b, (!q.is_empty()).then(|| q.to_owned())),
-                None => (text, None),
-            };
-            return Ok(Cache::Url { base: base.trim_end_matches('/').to_owned(), query });
+        if let Some(remote) = Cache::remote(text, var) {
+            return remote;
         }
         let dir = PathBuf::from(text);
         if !dir.is_absolute() {
@@ -149,6 +139,25 @@ impl Cache {
             ));
         }
         Ok(Cache::Dir(dir))
+    }
+
+    /// `text` as an https address or a bucket, by the rules both have; `None` when it is neither. An
+    /// Xcode's `.xip` is read from the same places (`xcode_install`).
+    pub(crate) fn remote(text: &str, var: Var<'_>) -> Option<Result<Cache, String>> {
+        if text.starts_with("s3://") {
+            return Some(s3::parse(text, var));
+        }
+        (text.starts_with("http://") || text.starts_with("https://")).then(|| {
+            url_allowed(text)?;
+            if text.contains('#') {
+                return Err(format!("'{}' has a fragment (`#`), which no server is sent: leave it out", address_shown(text)));
+            }
+            let (base, query) = match text.split_once('?') {
+                Some((b, q)) => (b, (!q.is_empty()).then(|| q.to_owned())),
+                None => (text, None),
+            };
+            Ok(Cache::Url { base: base.trim_end_matches('/').to_owned(), query })
+        })
     }
 
     /// What results and logs say: the directory, the URL without its query, or the bucket and prefix.
@@ -343,6 +352,12 @@ pub trait Fetch {
             None => Err(format!("{} isn't read over https", cache.describe())),
         }
     }
+
+    /// What is directly under the bucket's prefix `cache`: `None` when the credentials may not list it. Only a
+    /// bucket has such a list. The answer goes through the file `scratch`, which is gone before and after.
+    fn list(&self, cache: &Cache, _scratch: &Path, _canceled: &dyn Fn() -> bool) -> Result<Option<Vec<s3::Listed>>, String> {
+        Err(format!("{} has no list of its files", cache.describe()))
+    }
 }
 
 /// Downloads a small text document (the catalog, a manifest) to `scratch` and reads it.
@@ -480,12 +495,13 @@ impl Curl {
                 curl.args(["--noproxy", "*"]);
             }
             let proto = if https { "=https" } else { "=http" };
-            curl.args(["--globoff", "--path-as-is", "--proto", proto, "--write-out", "%{http_code}"]);
+            curl.args(["--path-as-is", "--proto", proto, "--write-out", "%{http_code}"]);
         } else {
             // `--proto-redir`: a redirect may only go to https.
             curl.args(["--fail", "--location", "--proto", "=http,https", "--proto-redir", "=https"]);
         }
-        curl.args(["--silent", "--show-error"]);
+        // `--globoff`: an address is one address, whatever brackets and braces are in its query.
+        curl.args(["--silent", "--show-error", "--globoff"]);
         // `--max-filesize` stops a server that announces too much; the watch in `once` stops one that doesn't.
         curl.args(http1.then_some("--http1.1"))
             .args(["--speed-limit", &STALL_BYTES.to_string(), "--speed-time", &self.stall_secs.to_string()])
@@ -603,6 +619,10 @@ impl Fetch for Curl {
             Some(url) => self.get(&url, dest, max, canceled, progress),
             None => s3::S3Fetch::of_host(self).get(cache, rel, dest, max, canceled, progress),
         }
+    }
+
+    fn list(&self, cache: &Cache, scratch: &Path, canceled: &dyn Fn() -> bool) -> Result<Option<Vec<s3::Listed>>, String> {
+        s3::S3Fetch::of_host(self).list(cache, scratch, canceled)
     }
 }
 

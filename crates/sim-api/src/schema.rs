@@ -721,6 +721,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "developer_dir" => Str,
         "version" | "prepare" if method == "tooling_xcode" => Str,
         // Its install (#3662): the .xip or a folder with it, the digest it must have, where the app goes, simee's pin.
+        // `from`, the .xip's address, is typed above.
         "xip" | "dir" if method == "tooling_xcode" => Str,
         "xip_sha256" if method == "tooling_xcode" || method.starts_with("tooling_setup") => Str,
         "pin" if method == "tooling_xcode" => Bool,

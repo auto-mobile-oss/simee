@@ -132,6 +132,9 @@ impl Host for Bench {
     fn stock_expand(&self, _: &Path, _: &Path) -> Result<(), Fail> {
         unreachable!("simee's own reader reads it")
     }
+    fn fetch(&self) -> &dyn sim_apple_tooling::runtime_fetch::Fetch {
+        unreachable!("the browser gets the file")
+    }
     fn free(&self, _: &Path) -> Option<u64> {
         self.free
     }
@@ -201,6 +204,7 @@ fn the_browsers_file_is_installed_and_left_where_it_is() {
     assert_eq!(b.apps(), ["Xcode-26.4.0.app"]);
     assert_eq!(std::fs::read(b.file()).unwrap(), xip());
     assert!(r["note"].as_str().is_some_and(|n| n.contains("you can delete") && n.contains("Xcode_26.4.xip")), "{r}");
+    assert!(r["pinned"] == false && r["note"].as_str().is_some_and(|n| n.starts_with("no digest was given")), "{r}");
     assert!(r["next"].as_str().is_some_and(|n| n.contains("prepare")), "what is left is still said: {r}");
     // Installed now: nothing opens, and Downloads isn't looked at.
     std::fs::remove_file(b.file()).unwrap();
@@ -308,6 +312,29 @@ fn stock_is_xcodes_when_it_is_there_and_auto_never_is() {
     b.tool = Exec::Failed { status: "exit status: 1".into(), tail: "Missing username or a password. Please try again.".into() };
     let r = b.call(json!({"backend": "stock"})).unwrap();
     assert_eq!((&r["status"], &r["command"]), (&json!("needs_sign_in"), &json!("xcodes signin")));
+}
+
+#[test]
+fn a_projects_digest_goes_with_no_stock_tool_and_the_refusal_names_its_file() {
+    let mut b = Bench::new();
+    b.tools = vec!["xcodes"];
+    let p = json!({"action": "install", "version": "26.4", "dir": b.dir.join("Applications"), "backend": "stock"});
+    let mut i = options(&p).unwrap();
+    (i.request.sha256, i.digest_file) = (Some("0".repeat(64)), Some("/p/.simee/tooling.toml".into()));
+    let fetch = i.fetch.clone().unwrap();
+    let e = b.env(|e| get(e, &i, &fetch, None)).unwrap_err();
+    assert!(e.contains("`xcode_xip_sha256` in /p/.simee/tooling.toml"), "{e}");
+    assert!(b.ran.borrow().is_empty());
+}
+
+#[test]
+fn an_address_is_asked_about_without_its_query() {
+    let p = json!({"action": "install", "version": "26.4", "dir": "/A", "from": "https://farm.example/a.xip?sig=s3cret"});
+    assert!(fetches(&p));
+    let says = consent(None, &p);
+    assert!(says.contains("from https://farm.example/a.xip and install it in /A") && !says.contains("s3cret"), "{says}");
+    let bucket = json!({"action": "install", "version": "26.4", "from": "s3://farm/xcode/"});
+    assert!(consent(None, &bucket).contains("this Mac's AWS credentials"));
 }
 
 #[test]

@@ -22,12 +22,12 @@ testing = []
 [dependencies]
 # `xcode_pkg` and `xip`: the xar table of contents is zlib.
 flate2.workspace = true
-# `runtime_fetch::sigv4`: signed requests to an S3 cache.
+# `runtime_fetch::sigv4`: signed requests to an S3 store.
 hmac.workspace = true
 # `xip`: the pbzx chunks are xz streams. Only its tests encode, but a feature named on a dev-dependency alone
 # builds the crate twice (docs/build.md "Feature unification").
 lzma-rust2 = { workspace = true, features = ["encoder"] }
-# `xcode_pkg`: PackageInfo.
+# `xcode_pkg`: PackageInfo. `runtime_fetch::s3`: a bucket's list.
 roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true

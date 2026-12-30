@@ -12,7 +12,7 @@ use sim_apple_tooling::apple_setup::{self, Request};
 use sim_apple_tooling::xcode_host;
 use sim_apple_tooling::xcode_releases::{self, Origin, Release};
 use sim_apple_tooling::xcode_remove::{self, Facts, Installed};
-use sim_apple_tooling::{project_pins, xcode_version};
+use sim_apple_tooling::{project_pins, project_xcode, xcode_version};
 
 use super::xcode_get;
 use super::xcode_install::{self, Install};
@@ -56,7 +56,7 @@ pub(crate) enum Action<'a> {
     List { refresh: bool, prerelease: bool, limit: usize },
     /// Move an installed Xcode to the Trash: named by `version` or by `developer_dir`.
     Remove { version: Option<&'a str>, developer_dir: Option<&'a str>, dry_run: bool },
-    /// Install a release from a `.xip` this host can read, or get it first.
+    /// Install a release from a `.xip` this host can read, or get or download it first.
     Install(Install),
 }
 
@@ -99,6 +99,11 @@ pub(crate) fn action(p: &Value) -> Result<Option<Action<'_>>, String> {
     }
 }
 
+/// The file of the working directory's project that asks for an Xcode.
+pub(super) fn project_here() -> Option<project_xcode::Wanted> {
+    project_xcode::read_up(&std::env::current_dir().ok()?)
+}
+
 /// What the actions ask of the host, so a test answers them with fakes.
 pub(crate) trait Host {
     fn installed(&self) -> Vec<Installed>;
@@ -134,7 +139,7 @@ impl Host for Real<'_> {
 
     fn in_use_file(&self) -> Option<PathBuf> {
         xcode_host::resolve().chosen.ok().filter(|c| c.source == sim_apple_tooling::xcode::Source::Project)?;
-        sim_apple_tooling::project_xcode::read_up(&std::env::current_dir().ok()?).map(|w| w.file)
+        project_here().map(|w| w.file)
     }
 
     fn in_use_elsewhere(&self) -> Option<(String, String)> {
@@ -205,6 +210,7 @@ impl Host for Real<'_> {
     }
 
     fn install(&self, i: &Install) -> Result<Value, String> {
+        let i = &xcode_install::pinned(i, project_here().as_ref())?;
         match &i.fetch {
             Some(fetch) => xcode_get::here(self.state_dir, self.installed(), i, fetch),
             None => xcode_install::here(self.state_dir, &self.installed(), i),

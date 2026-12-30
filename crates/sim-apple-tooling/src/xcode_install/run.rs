@@ -18,8 +18,9 @@ use sim_core::backend::{Path as Via, Requested};
 use sim_core::hostfs::Unlocking;
 use sim_core::support::{Version, xcode_app, xcode_version};
 
-use super::{Done, Fail, Host, Outcome, Request, Source, app_name, pick, signature};
-use crate::runtime_fetch::hash_file_watched;
+use super::{Done, Fail, Host, Outcome, Remote, Request, Source, app_name, pick, signature};
+use crate::runtime_fetch::{MAX_IMAGE_BYTES, hash_file_watched};
+use crate::xcode_download::{APP_BYTES, FILE_BYTES};
 use crate::xcode_releases::Release;
 use crate::xcode_remove::Installed;
 use crate::xip::{self, ExpandOptions, Watch, XipError};
@@ -30,6 +31,12 @@ const MARGIN: u64 = 1 << 30;
 /// What `xip --expand` is taken to need, in sizes of the `.xip`: it doesn't say beforehand. It writes compressed
 /// files: those of Xcode 27.2 take 1.9 times its `.xip`.
 const STOCK_FACTOR: u64 = 3;
+
+/// What an app is taken to need before its `.xip` is here to say, in sizes of it: Xcode 27.2's needs 4.5.
+const APP_FACTOR: u64 = 5;
+
+/// How often a download whose size isn't known says how far it is.
+const TELL_BYTES: u64 = 100_000_000;
 
 /// Installs what `req` asks for. `installed` are the Xcodes this host has; `releases`, the published ones
 /// as far as they are known without asking, tell a beta by its build.
@@ -95,7 +102,7 @@ fn staged(host: &dyn Host, req: &Request, releases: &[Release], staging: &Stagin
     go_on(host)?;
     let (_, sha256) = hashed?;
     if let Some(want) = req.sha256.as_ref().filter(|want| **want != sha256) {
-        return Err(format!("{} has the SHA-256 {sha256}, not the {want} asked for: nothing was expanded", from.display()).into());
+        return Err(format!("{from} has the SHA-256 {sha256}, not the {want} asked for: nothing was expanded").into());
     }
 
     host.step("checking", 0, bytes, "checking Apple's signature");
@@ -108,11 +115,11 @@ fn staged(host: &dyn Host, req: &Request, releases: &[Release], staging: &Stagin
     let app = expanded_app(&into)?;
     let (version, build) = release(&app)?;
     if version != req.version {
-        return Err(format!("{} holds Xcode {version} ({build}), not {}", from.display(), req.version).into());
+        return Err(format!("{from} holds Xcode {version} ({build}), not {}", req.version).into());
     }
     let known: Vec<&Release> = releases.iter().filter(|r| r.version == version && r.build == build).collect();
     if let Some(pre) = known.first().filter(|_| !known.iter().any(|r| r.channel.is_final())) {
-        return Err(format!("{} holds Xcode {} ({build}): simee installs final releases only", from.display(), pre.name()).into());
+        return Err(format!("{from} holds Xcode {} ({build}): simee installs final releases only", pre.name()).into());
     }
 
     let listed = !known.is_empty();
@@ -158,9 +165,10 @@ impl<'a> Meter<'a> {
     }
 }
 
-/// Copies the source's `.xip` to `to`; the file it was and its size.
-fn bring(host: &dyn Host, source: &Source, version: Version, to: &Path) -> Result<(PathBuf, u64), Fail> {
+/// Copies or downloads the source's `.xip` to `to`; what it is called and its size.
+fn bring(host: &dyn Host, source: &Source, version: Version, to: &Path) -> Result<(String, u64), Fail> {
     match source {
+        Source::Remote(remote) => download(host, remote, version, to),
         Source::Local(path) => {
             let meta = fs::metadata(path).map_err(|e| unreadable(path, &e))?;
             let file = if meta.is_dir() {
@@ -171,9 +179,83 @@ fn bring(host: &dyn Host, source: &Source, version: Version, to: &Path) -> Resul
                 path.clone()
             };
             let bytes = copy(host, &file, to)?;
-            Ok((file, bytes))
+            Ok((file.display().to_string(), bytes))
         }
     }
+}
+
+/// Downloads the `.xip` of `remote` to the new file `to`, which nothing but staging holds: a download that ends
+/// early goes with it.
+fn download(host: &dyn Host, remote: &Remote, version: Version, to: &Path) -> Result<(String, u64), Fail> {
+    const PHASE: &str = "downloading";
+    let (fetch, canceled) = (host.fetch(), || host.canceled());
+    // The name, the size where a list gave one, and whether the name is a guess.
+    let (name, size, guessed) = match &remote.object {
+        Some(name) => (name.clone(), None, false),
+        None => {
+            host.step(PHASE, 0, 0, &format!("looking for Xcode {version} in {}", remote.shown()));
+            let listed = fetch.list(&remote.store, &to.with_file_name("listing"), &canceled);
+            go_on(host)?;
+            match listed? {
+                Some(files) => {
+                    let names: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
+                    let name = pick(&names, version, host.arm64()).map_err(|e| format!("{}: {e}", remote.shown()))?;
+                    (name.to_owned(), files.iter().find(|f| f.name == name).map(|f| f.bytes), false)
+                }
+                None => (format!("Xcode_{version}.xip"), None, true),
+            }
+        }
+    };
+    let from = Remote { object: Some(name.clone()), ..remote.clone() }.shown();
+    if let Some(bytes) = size.filter(|b| !(1..=MAX_IMAGE_BYTES).contains(b)) {
+        return Err(format!("{from} is {bytes} bytes: that is no Xcode").into());
+    }
+    let need = size.map_or(FILE_BYTES + APP_BYTES, |bytes| bytes.saturating_mul(1 + APP_FACTOR));
+    room(host, to, need, "the .xip and the app in it, as far as that is known before the download,")?;
+
+    let message = format!("downloading {from}");
+    let meter = size.map(|bytes| Meter::new(host, PHASE, bytes, &message));
+    if meter.is_none() {
+        host.step(PHASE, 0, 0, &message);
+    }
+    let (full, told) = (Cell::new(false), Cell::new(0u64));
+    let progress = |done: u64| {
+        if host.free(to).is_some_and(|free| free < MARGIN) {
+            full.set(true);
+        }
+        match &meter {
+            Some(m) => m.tell(done),
+            // Without a size there is no share of it to tell.
+            None if done >= told.get().saturating_add(TELL_BYTES) => {
+                told.set(done);
+                host.step(PHASE, 0, 0, &format!("{message}: {:.1} GB so far", done as f64 / 1e9));
+            }
+            None => {}
+        }
+    };
+    let stop = || full.get() || host.canceled();
+    let got = fetch.get_from(&remote.store, &name, to, size.unwrap_or(MAX_IMAGE_BYTES), &stop, &progress);
+    if full.get() {
+        return Err(
+            format!("not enough space: the volume had less than {:.1} GB left while {from} was downloaded", MARGIN as f64 / 1e9).into()
+        );
+    }
+    go_on(host)?;
+    got.map_err(|e| {
+        let hint = if guessed {
+            format!(". These credentials may not list {}, so simee asked for the name Apple gives the release: name the .xip itself if it has another", remote.shown())
+        } else {
+            String::new()
+        };
+        format!("{e}{hint}")
+    })?;
+    let read = |e: io::Error| format!("{}: {e}", to.display());
+    fs::set_permissions(to, fs::Permissions::from_mode(0o600)).map_err(read)?;
+    let bytes = fs::metadata(to).map_err(read)?.len();
+    if let Some(want) = size.filter(|want| *want != bytes) {
+        return Err(format!("{from} came as {bytes} bytes, not the {want} the bucket's list says").into());
+    }
+    Ok((from, bytes))
 }
 
 fn unreadable(path: &Path, e: &io::Error) -> String {

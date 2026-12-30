@@ -63,16 +63,17 @@ fn time_text(at: SystemTime) -> String {
     format!("{}Z", seconds.replace(['-', ':'], ""))
 }
 
-/// The headers (`name: value`) that sign a `GET` of `path` (encoded) on the S3 store `host`, which
-/// has its port when that isn't the scheme's own.
-pub(super) fn s3_get(credentials: &Credentials, host: &str, path: &str, region: &str, at: SystemTime) -> Vec<String> {
+/// The headers (`name: value`) that sign a `GET` of `path` and `query` on the S3 store `host`, which
+/// has its port when that isn't the scheme's own. `path` and `query` are encoded already, and the
+/// query's parameters are in the order of their names.
+pub(super) fn s3_get(credentials: &Credentials, host: &str, path: &str, query: &str, region: &str, at: SystemTime) -> Vec<String> {
     let (time, body) = (time_text(at), hash_bytes(b""));
     let mut signed = vec![("host", host), ("x-amz-content-sha256", body.as_str()), ("x-amz-date", time.as_str())];
     if let Some(token) = &credentials.token {
         signed.push(("x-amz-security-token", token.expose()));
     }
     let scope = Scope { time: &time, region, service: "s3" };
-    let authorization = authorization(credentials, &scope, path, "", &signed);
+    let authorization = authorization(credentials, &scope, path, query, &signed);
     // curl sends `Host` itself.
     let mut out: Vec<String> = signed.iter().skip(1).map(|(n, v)| format!("{n}: {v}")).collect();
     out.push(format!("authorization: {authorization}"));
@@ -147,7 +148,7 @@ mod tests {
     #[test]
     fn a_session_token_and_a_port_are_signed() {
         let credentials = Credentials::new("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", Some("TOKEN/EXAMPLE=="));
-        let got = s3_get(&credentials.expect("credentials"), "127.0.0.1:9000", "/farm/ios%2B1/m.json", "eu-west-1", at());
+        let got = s3_get(&credentials.expect("credentials"), "127.0.0.1:9000", "/farm/ios%2B1/m.json", "", "eu-west-1", at());
         assert_eq!(
             got,
             [

@@ -1,7 +1,8 @@
-//! A cache on an S3-compatible store, `s3://bucket/prefix`: which names, endpoints and keys are
-//! accepted, an object's address, and its signed download through [`Curl`].
+//! An S3-compatible store, `s3://bucket/prefix`, as a runtime cache or as where an Xcode's `.xip` is: which
+//! names, endpoints and keys are accepted, an object's address, its signed download through [`Curl`],
+//! and the list of what is under a prefix.
 //!
-//! simee only reads such a cache. The endpoint of a store other than AWS is this host's setting
+//! simee only reads such a store. The endpoint of a store other than AWS is this host's setting
 //! ([`ENDPOINT_ENV`]), never a call's. A redirect isn't followed, each try has its own signature,
 //! a 400 or 403 has the
 //! credentials asked for once more, and a store that ignores a range has the download start over once.
@@ -13,7 +14,7 @@ use std::time::SystemTime;
 use sim_core::curl_retry;
 use sim_core::dirs::address_shown;
 
-use super::aws_credentials::{self, Source, Var};
+use super::aws_credentials::{self, Credentials, Source, Var};
 use super::{Cache, Curl, Request, pause, read_bounded, sigv4, url_allowed};
 
 /// Names the endpoint of an S3-compatible store (`https://store.example`); unset, it is AWS.
@@ -27,7 +28,7 @@ const MAX_KEY: usize = 1024;
 
 /// `s3://bucket/prefix`, with the endpoint and the region the environment names.
 pub(super) fn parse(text: &str, var: Var<'_>) -> Result<Cache, String> {
-    let bad = |why: &str| Err(format!("'{}' isn't an S3 cache simee reads: {why}", address_shown(text)));
+    let bad = |why: &str| Err(format!("'{}' isn't an S3 address simee reads: {why}", address_shown(text)));
     let Some(rest) = text.strip_prefix("s3://") else { return bad("it doesn't start with s3://") };
     let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
     if let Err(why) = bucket_ok(bucket) {
@@ -253,7 +254,97 @@ fn curl_failure(code: Option<i32>) -> String {
     code.map_or_else(|| "curl was stopped".to_owned(), |c| format!("{why} (curl exit {c})"))
 }
 
-/// Downloads from one S3 cache.
+/// An object a listing names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// Its key after the prefix that was listed: one name, no `/`.
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// How many keys one page of a listing may have; S3 sends no more.
+const PAGE_KEYS: usize = 1000;
+
+/// The most pages of a listing that are read.
+const MAX_PAGES: usize = 10;
+
+/// The most one page may be: a thousand keys of [`MAX_KEY`] bytes, and what is said of each.
+const MAX_PAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The query of a listing's page (`ListObjectsV2`), its parameters in the order their signature has them.
+fn list_query(under: &str, from: Option<&str>) -> String {
+    let value = |text: &str| encoded(text).replace('/', "%2F");
+    let from = from.map(|t| format!("continuation-token={}&", value(t))).unwrap_or_default();
+    format!("{from}delimiter=%2F&list-type=2&max-keys={PAGE_KEYS}&prefix={}", value(under))
+}
+
+/// One page of a listing.
+#[derive(Debug, PartialEq, Eq)]
+struct Page {
+    objects: Vec<Listed>,
+    /// What asks for the page after it.
+    next: Option<String>,
+}
+
+/// Reads the answer to [`list_query`]: the objects whose key is `under` and one more name.
+fn page(xml: &str, under: &str) -> Result<Page, &'static str> {
+    const BAD: &str = "the store's answer isn't a listing";
+    // The parser's own message can quote the text.
+    let doc = roxmltree::Document::parse(xml).map_err(|_| BAD)?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "ListBucketResult" {
+        return Err(BAD);
+    }
+    let text = |of: roxmltree::Node<'_, '_>, name: &str| {
+        of.children().find(|n| n.tag_name().name() == name).and_then(|n| n.text()).map(|t| t.trim().to_owned())
+    };
+    let mut objects = Vec::new();
+    for entry in root.children().filter(|n| n.tag_name().name() == "Contents") {
+        let key = text(entry, "Key").ok_or(BAD)?;
+        let Some(name) = key.strip_prefix(under).filter(|n| !n.is_empty() && !n.contains('/')) else { continue };
+        let bytes = text(entry, "Size").and_then(|s| s.parse().ok()).ok_or(BAD)?;
+        objects.push(Listed { name: name.to_owned(), bytes });
+    }
+    let next =
+        if text(root, "IsTruncated").as_deref() == Some("true") { Some(text(root, "NextContinuationToken").ok_or(BAD)?) } else { None };
+    Ok(Page { objects, next })
+}
+
+fn length(file: &Path) -> u64 {
+    std::fs::metadata(file).map_or(0, |m| m.len())
+}
+
+/// What the requests of one call are signed with.
+struct Signer {
+    credentials: Credentials,
+    region: String,
+    /// A store refused the first ones, and new ones were asked for.
+    refreshed: bool,
+}
+
+/// Why there is no answer.
+enum Refused {
+    /// The store's own, and the code it gave when it is one of [`CODES`].
+    Status(u16, Option<&'static str>),
+    Other(String),
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused::Other(why)
+    }
+}
+
+impl Refused {
+    fn said(self, shown: &str) -> String {
+        match self {
+            Refused::Status(status, code) => refusal(shown, status, code),
+            Refused::Other(why) => why,
+        }
+    }
+}
+
+/// Downloads from one S3 store.
 pub struct S3Fetch<'a> {
     pub curl: &'a Curl,
     pub source: Source<'a>,
@@ -277,30 +368,83 @@ impl<'a> S3Fetch<'a> {
         progress: &dyn Fn(u64),
     ) -> Result<(), String> {
         let Cache::S3 { bucket, prefix, endpoint, region } = cache else {
-            return Err(format!("{} isn't an S3 cache", cache.describe()));
+            return Err(format!("{} isn't on an S3 store", cache.describe()));
         };
         let key = if prefix.is_empty() { rel.to_owned() } else { format!("{prefix}/{rel}") };
         let shown = format!("s3://{bucket}/{key}");
         key_ok(&key).map_err(|why| format!("'{shown}' isn't an object simee reads: {why}"))?;
-        let length = || std::fs::metadata(dest).map_or(0, |m| m.len());
         // Complete already: a store refuses a range that starts at the end. The caller checks what is in it.
-        if max > 0 && length() == max {
+        if max > 0 && length(dest) == max {
             progress(max);
             return Ok(());
         }
-        let mut credentials = self.source.credentials(canceled)?;
+        let mut signer = self.signer(region.as_deref(), canceled)?;
+        let object = Object::new(bucket, endpoint.as_deref(), &signer.region, &key);
+        self.answer(&mut signer, &object, "", &shown, dest, max, canceled, progress).map_err(|e| e.said(&shown))
+    }
+
+    /// The objects directly under `cache`'s prefix; `None` when these credentials may not list them. A page of the
+    /// answer goes to `scratch`, which is gone before and after.
+    pub fn list(&self, cache: &Cache, scratch: &Path, canceled: &dyn Fn() -> bool) -> Result<Option<Vec<Listed>>, String> {
+        let Cache::S3 { bucket, prefix, endpoint, region } = cache else {
+            return Err(format!("{} isn't on an S3 store", cache.describe()));
+        };
+        let under = if prefix.is_empty() { String::new() } else { format!("{prefix}/") };
+        let shown = format!("s3://{bucket}/{under}");
+        let mut signer = self.signer(region.as_deref(), canceled)?;
+        let root = Object::new(bucket, endpoint.as_deref(), &signer.region, "");
+        let (mut found, mut from) = (Vec::new(), None);
+        for _ in 0..MAX_PAGES {
+            let _ = std::fs::remove_file(scratch);
+            let query = list_query(&under, from.as_deref());
+            let got = self.answer(&mut signer, &root, &query, &shown, scratch, MAX_PAGE_BYTES, canceled, &|_| {});
+            let text = match got {
+                Ok(()) => read_bounded(scratch, MAX_PAGE_BYTES),
+                Err(Refused::Status(403, None | Some("AccessDenied"))) => return Ok(None),
+                Err(e) => return Err(e.said(&shown)),
+            };
+            let _ = std::fs::remove_file(scratch);
+            let page = page(&text?, &under).map_err(|why| format!("listing {shown}: {why}"))?;
+            found.extend(page.objects);
+            match page.next {
+                Some(next) => from = Some(next),
+                None => return Ok(Some(found)),
+            }
+        }
+        Err(format!("{shown} has more than {} objects, too many to look through: name the object itself", MAX_PAGES * PAGE_KEYS))
+    }
+
+    fn signer(&self, region: Option<&str>, canceled: &dyn Fn() -> bool) -> Result<Signer, String> {
+        let credentials = self.source.credentials(canceled)?;
         let region = match region {
-            Some(r) => r.clone(),
+            Some(r) => r.to_owned(),
             None => self.source.configured_region(canceled)?,
         };
-        let object = Object::new(bucket, endpoint.as_deref(), &region, &key);
-        let (mut retried, mut http1, mut refreshed, mut restarted) = (0, false, false, false);
+        Ok(Signer { credentials, region, refreshed: false })
+    }
+
+    /// Asks for `object` with `query` (encoded) until the whole answer is in `dest`, or no other try would help.
+    #[allow(clippy::too_many_arguments)]
+    fn answer(
+        &self,
+        signer: &mut Signer,
+        object: &Object,
+        query: &str,
+        shown: &str,
+        dest: &Path,
+        max: u64,
+        canceled: &dyn Fn() -> bool,
+        progress: &dyn Fn(u64),
+    ) -> Result<(), Refused> {
+        let length = || length(dest);
+        let url = if query.is_empty() { object.url() } else { format!("{}?{query}", object.url()) };
+        let (mut retried, mut http1, mut restarted) = (0, false, false);
         loop {
             let have = length();
             let request = Request {
-                url: object.url(),
-                shown: shown.clone(),
-                headers: sigv4::s3_get(&credentials, &object.host, &object.path, &region, (self.now)()),
+                url: url.clone(),
+                shown: shown.to_owned(),
+                headers: sigv4::s3_get(&signer.credentials, &object.host, &object.path, query, &signer.region, (self.now)()),
                 direct: true,
             };
             // A refusal's body may be larger than the object; it is only written where there is no part to resume.
@@ -319,26 +463,26 @@ impl<'a> S3Fetch<'a> {
                     if status == 416 {
                         let _ = std::fs::remove_file(dest);
                     }
-                    if matches!(status, 400 | 403) && !refreshed {
-                        refreshed = true;
+                    if matches!(status, 400 | 403) && !signer.refreshed {
+                        signer.refreshed = true;
                         // The same ones again would be refused again.
                         match self.source.credentials(canceled) {
-                            Ok(fresh) if fresh != credentials => {
-                                credentials = fresh;
+                            Ok(fresh) if fresh != signer.credentials => {
+                                signer.credentials = fresh;
                                 continue;
                             }
-                            _ if canceled() => return Err("canceled".into()),
+                            _ if canceled() => return Err("canceled".to_owned().into()),
                             _ => {}
                         }
                     }
-                    curl_retry::retry(Some(22), Some(status), retried).ok_or_else(|| refusal(&shown, status, code))?
+                    curl_retry::retry(Some(22), Some(status), retried).ok_or(Refused::Status(status, code))?
                 }
                 Some(_) if tried.exit.success() => {
                     if length() > max {
                         let _ = std::fs::remove_file(dest);
-                        return Err(format!("{shown} sent more than the {max} bytes allowed"));
+                        return Err(format!("{shown} sent more than the {max} bytes allowed").into());
                     }
-                    return if dest.is_file() { Ok(()) } else { Err(format!("fetching {shown}: curl saved nothing")) };
+                    return if dest.is_file() { Ok(()) } else { Err(format!("fetching {shown}: curl saved nothing").into()) };
                 }
                 // The store answered a range with the whole object: curl's 33.
                 Some(_) if tried.exit.code() == Some(33) && have > 0 && !restarted => {

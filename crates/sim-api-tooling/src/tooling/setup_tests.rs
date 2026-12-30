@@ -244,6 +244,39 @@ fn options_parse() {
 }
 
 #[test]
+fn a_projects_digest_is_in_the_plan_and_the_plan_is_still_the_one_of_the_same_options() {
+    let project = |sha: Result<Option<&str>, &str>| Wanted {
+        file: "/p/.xcode-version".into(),
+        pin: Ok(sim_apple_tooling::xcode_version::parse("26.4").expect("a release")),
+        other: None,
+        xip_sha256: sha.map(|s| s.map(|s| ("/p/.simee/tooling.toml".into(), s.to_owned()))).map_err(str::to_owned),
+    };
+    let (sha, other) = ("a".repeat(64), "b".repeat(64));
+    let (has, unread) = (project(Ok(Some(sha.as_str()))), project(Err("it isn't valid TOML")));
+    let there = || vec![Installed { dir: "/Applications/Xcode.app/Contents/Developer".into(), version: Some(Version::new(26, 4, 0)) }];
+    let none = Vec::new;
+    let request = |p: Value| options(&p).expect("options").request;
+    let plain = request(json!({"xcode": "26.4"}));
+    let mut req = plain.clone();
+    pin_to_project(&mut req, Some(&has), &none).expect("pinned");
+    assert_eq!((req.sha256.as_deref(), req.project_sha256.as_deref()), (None, Some(sha.as_str())));
+    assert_eq!(req.canonical(), plain.canonical(), "consent compares the options of the call");
+    // The call's own wins only when it is the same one.
+    let mut differs = request(json!({"xcode": "26.4", "xip_sha256": other}));
+    let e = pin_to_project(&mut differs, Some(&has), &none).expect_err("two digests");
+    assert!(e.contains(&sha) && e.contains(&other), "{e}");
+    // Another release, no release, and one that needs no .xip.
+    for p in [json!({"xcode": "26.3"}), json!({})] {
+        let mut req = request(p);
+        pin_to_project(&mut req, Some(&unread), &none).expect("not the project's");
+        assert_eq!(req.project_sha256, None);
+    }
+    let mut req = plain;
+    assert!(pin_to_project(&mut req, Some(&unread), &none).expect_err("can't be told").contains("valid TOML"));
+    pin_to_project(&mut req, Some(&unread), &there).expect("installed");
+}
+
+#[test]
 fn a_download_that_takes_longer_stops_the_run_and_the_same_token_goes_on() {
     let h = Host::new("needs-download");
     let token = h.call("plan", want()).expect("plan")["plan_token"].clone();

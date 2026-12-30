@@ -6,8 +6,10 @@
 
 use serde_json::Value;
 
+use crate::dirs::address_shown;
+
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 10;
+pub const RULES: u32 = 11;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -267,6 +269,12 @@ fn mask_content(tool: &str, args: &mut Value) {
                     *text = REDACTED.into();
                 }
             }
+        }
+        // A signed address's query lets anyone who has it download the file (#3662).
+        if tool == "tooling_xcode"
+            && let Some(Value::String(from)) = fields.get_mut("from")
+        {
+            *from = address_shown(from);
         }
         for name in content_fields(tool) {
             if let Some(v) = fields.get_mut(*name) {
