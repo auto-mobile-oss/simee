@@ -20,6 +20,10 @@ unsafe extern "C" {
     #[link_name = "socket"]
     fn glibc_socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
     fn __errno_location() -> *mut c_int;
+    #[link_name = "connect"]
+    fn glibc_connect(file: c_int, to: *const u8, size: u32) -> c_int;
+    #[link_name = "sendto"]
+    fn glibc_sendto(file: c_int, data: *const c_void, len: usize, flags: c_int, to: *const c_void, size: u32) -> isize;
     #[link_name = "getaddrinfo"]
     fn glibc_getaddrinfo(node: *const c_char, service: *const c_char, hints: *const Glibc, to: *mut *mut Glibc) -> c_int;
     #[link_name = "freeaddrinfo"]
@@ -139,6 +143,33 @@ pub unsafe extern "C" fn socket(domain: c_int, kind: c_int, protocol: c_int) -> 
     }
     // SAFETY: numbers alone.
     unsafe { glibc_socket(domain, kind, protocol) }
+}
+
+/// Whether an address is one a phone with no network has no way to: any internet one, as a Mac refuses it too.
+///
+/// # Safety
+/// `to` is null, or `size` bytes of an address.
+unsafe fn no_way(to: *const u8, size: u32) -> bool {
+    // SAFETY: an address begins with its family, and the caller says how long it is.
+    let internet = !to.is_null() && size >= 2 && matches!(unsafe { to.cast::<u16>().read_unaligned() }, AF_INET | AF_INET6);
+    if internet && network::get() == Network::None {
+        // SAFETY: the address of this thread's `errno`. ENETUNREACH
+        unsafe { *__errno_location() = 101 };
+        return true;
+    }
+    false
+}
+
+/// `connect(socket, address, size)`: glibc's, but not to the internet in flight mode.
+pub unsafe extern "C" fn connect(file: c_int, to: *const u8, size: u32) -> c_int {
+    // SAFETY: the caller's address and its size.
+    if unsafe { no_way(to, size) } { -1 } else { unsafe { glibc_connect(file, to, size) } }
+}
+
+/// `sendto(socket, data, length, flags, address, size)`: the same.
+pub unsafe extern "C" fn sendto(file: c_int, data: *const c_void, len: usize, flags: c_int, to: *const c_void, size: u32) -> isize {
+    // SAFETY: the caller's address and its size, and its bytes.
+    if unsafe { no_way(to.cast(), size) } { -1 } else { unsafe { glibc_sendto(file, data, len, flags, to, size) } }
 }
 
 /// `getaddrinfo(node, service, hints, result)`.

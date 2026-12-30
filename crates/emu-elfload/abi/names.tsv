@@ -582,7 +582,7 @@ __cmsg_nxthdr	same	yes	msghdr cmsghdr iovec #socket	measured
 accept	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 accept4	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 bind	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
-connect	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
+connect	shim	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	glibc's, but not to an internet address in flight mode (net.rs)
 freeaddrinfo	struct	yes	addrinfo	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; frees the list getaddrinfo made
 gai_strerror	shim	yes	#eai	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; the texts of bionic's ai_errlist
 getaddrinfo	struct	yes	addrinfo #eai #ai #socket	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; differs: addrinfo (ai_canonname before ai_addr)
@@ -604,7 +604,7 @@ recvmsg	same	yes	msghdr cmsghdr iovec #socket	measured
 send	same	yes	sockaddr socklen_t #socket	measured	
 sendmmsg	same	yes	mmsghdr msghdr cmsghdr iovec #socket	measured	
 sendmsg	same	yes	msghdr cmsghdr iovec #socket	measured	
-sendto	same	yes	sockaddr socklen_t #socket	measured	
+sendto	shim	yes	sockaddr socklen_t #socket	measured	glibc's, but not to an internet address in flight mode (net.rs)
 setsockopt	same	yes	linger ucred ip_mreq ipv6_mreq timeval socklen_t #socket	measured	
 shutdown	same	yes	#socket	measured	
 socket	shim	yes	#socket	measured	glibc's, but on a network an app without the INTERNET permission gets no internet socket (net.rs)

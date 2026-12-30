@@ -155,7 +155,7 @@ fn written(name: &[u8]) -> Option<u64> {
         b"__open_2" => o::open_2, b"__openat_2" => o::openat_2, b"fopen" => o::fopen, b"fopen64" => o::fopen, b"freopen" => o::freopen,
         b"stat" => o::stat, b"stat64" => o::stat, b"lstat" => o::lstat, b"lstat64" => o::lstat,
         b"fstatat" => o::fstatat, b"fstatat64" => o::fstatat, b"access" => o::access, b"faccessat" => o::faccessat,
-        b"opendir" => o::opendir, b"socket" => w::socket,
+        b"opendir" => o::opendir, b"socket" => w::socket, b"connect" => w::connect, b"sendto" => w::sendto,
         b"pthread_mutex_destroy" => p::mutex_destroy, b"pthread_mutex_init" => p::mutex_init, b"pthread_mutex_lock" => p::mutex_lock,
         b"pthread_mutex_trylock" => p::mutex_trylock, b"pthread_mutex_unlock" => p::mutex_unlock,
         b"pthread_cond_broadcast" => p::cond_broadcast, b"pthread_cond_destroy" => p::cond_destroy, b"pthread_cond_init" => p::cond_init,
