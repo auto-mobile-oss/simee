@@ -173,6 +173,11 @@ pub fn boot_flags() -> &'static [&'static str] {
     boot_flags_for(GPU_METAL.load(Ordering::Relaxed), cfg!(target_os = "macos"))
 }
 
+/// The renderer in [`boot_flags`], as the API's `boot` takes it in `gpu`.
+pub fn boot_gpu() -> Option<&'static str> {
+    boot_flags().last().copied()
+}
+
 /// `-gpu metal` when the setting is `on` and the host is macOS, the only host with emu's Metal
 /// renderer (whose frames are the IOSurfaces this window shows zero-copy); none otherwise.
 fn boot_flags_for(on: bool, macos: bool) -> &'static [&'static str] {

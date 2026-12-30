@@ -1904,6 +1904,14 @@ whether the host can take X…". The window boots one device at a time (the tool
 Boot), so Boot N shows only for a request of several devices; it creates and clones no devices
 yet. The headless scenes `admission` and `admission-many` show the sheet with fixed data.
 
+## Less memory for a second Android device
+
+On an x86_64 Linux host without KVM, booting an Android device while another runs first asks whether it should start with less
+memory (#4837): the API's own question and answers ([Less memory per Android device](api.md#less-memory-per-android-device-without-kvm)),
+over the window (`desktop/src/lower_memory.rs`). An answer boots the device with it; Return is the memory it takes anyway. Cancel
+(or Escape) starts nothing, and the next boot asks again. With `SIMEE_LOWER_MEMORY` or `host.toml`'s `lower_memory` at `yes` or
+`no`, with KVM and on other hosts nothing is asked. The headless scene `lower-memory` shows it.
+
 ## Screenshot preview
 
 ⌘S, or the toolbar's Screenshot button, saves the device's screen to the Desktop as a PNG, as
