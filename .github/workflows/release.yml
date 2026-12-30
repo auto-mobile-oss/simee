@@ -166,7 +166,7 @@ jobs:
         shell: bash
         run: |
           # `host_app` shows an app's H.264, VP9 and AV1 video with these. HEVC stays out: its patents.
-          features=simee/openh264,simee/vp9,simee/av1
+          features=simee/openh264,simee/vp9,simee/av1,simee/aac,simee/opus
           if [ "$RUNNER_OS" != macOS ]; then features+=,simee-emu/openh264; fi
           cargo build --locked --profile dist -p simee -p simee-emu --target ${{ matrix.target }} --features "$features"
       # Apart, as `profile` compiles it: the two `emu` differ in the profile alone.
@@ -174,7 +174,7 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         timeout-minutes: 30
         run: |
-          cargo build --locked --profile dist -p simee --target x86_64-unknown-linux-gnu --features openh264,vp9,av1
+          cargo build --locked --profile dist -p simee --target x86_64-unknown-linux-gnu --features openh264,vp9,av1,aac,opus
           scripts/release/pgo.sh plain
       # The Linux archives are built on Ubuntu 22.04 (glibc 2.35) so they start on 22.04 and later;
       # a binary that needs a newer libc fails here, not on a user's host (#4258).

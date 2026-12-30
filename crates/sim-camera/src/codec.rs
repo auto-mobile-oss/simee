@@ -1,4 +1,4 @@
-//! Video decoders for an app on host ART (`host_app`, #5702): Android's `MediaCodec` there asks this, over a pair of pipes,
+//! Video and sound decoders for an app on host ART (`host_app`, #5702): Android's `MediaCodec` there asks this, over a pair of pipes,
 //! in a process of its own that is confined as the app is. The app's pictures and the bytes it sends are untrusted: a
 //! decoder that fails is an answer, and a request that can't be read ends the process.
 //!
@@ -7,6 +7,9 @@
 //! first); a picture is its width and height (`u32`), its time (`i64`), its colors (`u32`) and its bytes (a `u32` length first).
 //! All numbers are little-endian. Colors are BT.601 (2) or BT.709 (4), in the limited (8) or the full range (16): what a
 //! decoder is opened with holds, then what a VP9 stream says, then what a video of its size has.
+//!
+//! Sound goes the same way ([`crate::sound`]): a "picture" is one unit's samples, its width their rate, its height the number of
+//! channels and its colors 0.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -14,6 +17,7 @@ use std::io::{ErrorKind, Read, Write};
 
 use crate::decoder::{VideoDecoder, Yuv};
 use crate::error::{Error, Result};
+use crate::sound::SoundDecoder;
 use crate::yuv::{Chroma, Matrix, Range, planar_to_bgra};
 
 /// The formats this build decodes, as Android names them.
@@ -24,6 +28,10 @@ pub const FORMATS: &[&str] = &[
     "video/x-vnd.on2.vp9",
     #[cfg(feature = "av1")]
     "video/av01",
+    #[cfg(feature = "aac")]
+    crate::sound::AAC,
+    #[cfg(feature = "opus")]
+    crate::sound::OPUS,
 ];
 
 /// In place of a number of pictures: a text follows, what went wrong.
@@ -41,7 +49,7 @@ pub enum Ask {
     /// A decoder for the format the bytes name; the flag is 1 for red, green, blue and alpha (a surface's) and 0 for planes of Y, U and V, 4:2:0,
     /// with the colors, when they are known.
     Open = 1,
-    /// Decode the bytes, one coded picture shown at the request's time.
+    /// Decode the bytes, one coded picture shown at the request's time. For sound, the flag is 1 when they are what its container says of it.
     Decode = 2,
     /// The pictures held back, at the stream's end.
     Drain = 3,
@@ -93,7 +101,12 @@ impl Colors {
     }
 }
 
-struct Open {
+enum Open {
+    Video(Video),
+    Sound(Box<dyn SoundDecoder>),
+}
+
+struct Video {
     decoder: Box<dyn VideoDecoder>,
     /// Red, green, blue and alpha, not planes.
     pixels: bool,
@@ -112,7 +125,7 @@ struct Picture {
     bytes: Vec<u8>,
 }
 
-impl Open {
+impl Video {
     fn timed(&mut self, shown: Vec<Yuv>, now: i64) -> Result<Vec<Picture>> {
         let mut out = Vec::with_capacity(shown.len());
         for y in shown {
@@ -201,15 +214,19 @@ fn answer(open: &mut HashMap<u32, Open>, ask: Ask, id: u32, flag: u8, time: i64,
             return Err(Error::Unsupported(format!("{DECODERS} decoders are open already")));
         }
         let format = String::from_utf8_lossy(bytes);
+        if let Some(sound) = crate::sound::decoder(&format) {
+            open.insert(id, Open::Sound(sound));
+            return Ok(Vec::new());
+        }
         let vp9 = format == VP9;
-        let one = Open {
+        let one = Open::Video(Video {
             decoder: decoder(&format)?,
             pixels: flag & 1 != 0,
             given: Colors::of(flag),
             said: Colors::default(),
             vp9,
             waiting: BinaryHeap::new(),
-        };
+        });
         open.insert(id, one);
         return Ok(Vec::new());
     }
@@ -217,7 +234,11 @@ fn answer(open: &mut HashMap<u32, Open>, ask: Ask, id: u32, flag: u8, time: i64,
         open.remove(&id);
         return Ok(Vec::new());
     }
-    let one = open.get_mut(&id).ok_or_else(|| Error::Invalid("no such decoder".into()))?;
+    let one = match open.get_mut(&id) {
+        Some(Open::Video(video)) => video,
+        Some(Open::Sound(sound)) => return heard(sound.as_mut(), ask, flag, time, bytes),
+        None => return Err(Error::Invalid("no such decoder".into())),
+    };
     match ask {
         Ask::Decode => {
             if one.vp9 {
@@ -239,6 +260,17 @@ fn answer(open: &mut HashMap<u32, Open>, ask: Ask, id: u32, flag: u8, time: i64,
             Ok(Vec::new())
         }
     }
+}
+
+fn heard(sound: &mut dyn SoundDecoder, ask: Ask, flag: u8, time: i64, bytes: &[u8]) -> Result<Vec<Picture>> {
+    let samples = match ask {
+        Ask::Decode if flag & 1 != 0 => sound.configure(bytes).map(|()| None)?,
+        Ask::Decode => sound.decode(bytes)?,
+        // Each unit's samples came with it.
+        Ask::Drain => None,
+        _ => sound.reset().map(|()| None)?,
+    };
+    Ok(samples.map(|s| Picture { width: s.rate, height: s.channels, time, colors: 0, bytes: s.bytes }).into_iter().collect())
 }
 
 #[cfg(test)]
@@ -308,14 +340,14 @@ mod tests {
     fn pictures_held_back_have_the_times_they_are_shown_at_and_red_comes_first() {
         let mut open = HashMap::from([(
             1,
-            Open {
+            Open::Video(Video {
                 decoder: Box::new(Late(Vec::new())),
                 pixels: true,
                 given: Colors::default(),
                 said: Colors::default(),
                 vp9: false,
                 waiting: BinaryHeap::new(),
-            },
+            }),
         )]);
         let mut go = |ask, time, bytes: &[u8]| -> Vec<(i64, Vec<u8>)> {
             answer(&mut open, ask, 1, 0, time, bytes).expect("answered").into_iter().map(|p| (p.time, p.bytes)).collect()

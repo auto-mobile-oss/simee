@@ -23,7 +23,7 @@ import sys
 
 # The codec features the Linux job's second clippy and its tests turn on (.github/workflows/ci.yml).
 CODECS = (
-    "simee/openh264,simee/hevc,simee/vp9,simee/av1,"
+    "simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus,"
     "simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1"
 )
 

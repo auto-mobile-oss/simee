@@ -1,8 +1,8 @@
 // Android's video decoders (#5702). A phone's are in a system process of their own; here a process of simee's decodes,
 // confined as the app is, and is asked over two named pipes in the run's folder (src/codecs.rs has them made, and
 // crates/sim-camera/src/codec.rs says what goes through). This has a MediaCodec's states, buffers and callbacks, and
-// gives its pictures to the app's Surface when the app says. There are no encoders and no sound decoders: the list of
-// codecs doesn't have any, which is what an app looks at.
+// gives its pictures to the app's Surface when the app says. Sound goes the same way, as 16-bit samples. There are no
+// encoders: the list of codecs doesn't have any, which is what an app looks at.
 package simee.host
 
 import android.media.MediaCodec
@@ -39,7 +39,7 @@ private object Decoding {
   const val CLOSE = 5
   private const val FAILED = -1
 
-  /** [colors] is as in codec.rs. */
+  /** [colors] is as in codec.rs. Of sound, [width] is the rate and [height] the number of channels. */
   class Picture(val width: Int, val height: Int, val time: Long, val colors: Int, val bytes: ByteBuffer)
 
   lateinit var folder: File
@@ -52,7 +52,7 @@ private object Decoding {
   private fun numbers(size: Int) = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN)
 
   private fun read(into: ByteBuffer): ByteBuffer {
-    while (into.hasRemaining()) if (said!!.read(into) < 0) throw IOException("the process that decodes video ended")
+    while (into.hasRemaining()) if (said!!.read(into) < 0) throw IOException("the process that decodes ended")
     return into.apply { flip() }
   }
 
@@ -94,6 +94,7 @@ object Codecs {
   private const val INPUTS = 4
   private const val OUTPUTS = 4
   private const val LEAST_INPUT = 1 shl 20
+  private const val LEAST_SOUND = 1 shl 15
   private const val MOST_INPUT = 16 shl 20
 
   // MediaCodec.java's events.
@@ -105,7 +106,7 @@ object Codecs {
   private const val ON_FORMAT = 4
 
   /** A decoder an app can find: named as Android names its own in software. */
-  private class Kind(val name: String, val type: String, val profiles: IntArray, val level: Int)
+  private class Kind(val name: String, val type: String, val profiles: IntArray, val level: Int, val sound: Map<String, Any>? = null)
 
   private val known =
     listOf(
@@ -114,6 +115,12 @@ object Codecs {
           CodecProfileLevel.AVCProfileHigh, CodecProfileLevel.AVCProfileConstrainedHigh), CodecProfileLevel.AVCLevel51),
       Kind("c2.android.vp9.decoder", MediaFormat.MIMETYPE_VIDEO_VP9, intArrayOf(CodecProfileLevel.VP9Profile0), CodecProfileLevel.VP9Level51),
       Kind("c2.android.av1.decoder", MediaFormat.MIMETYPE_VIDEO_AV1, intArrayOf(CodecProfileLevel.AV1ProfileMain8), CodecProfileLevel.AV1Level51),
+      Kind("c2.android.aac.decoder", MediaFormat.MIMETYPE_AUDIO_AAC,
+        intArrayOf(CodecProfileLevel.AACObjectLC, CodecProfileLevel.AACObjectHE, CodecProfileLevel.AACObjectHE_PS, CodecProfileLevel.AACObjectLD,
+          CodecProfileLevel.AACObjectELD), 0,
+        mapOf("sample-rate-ranges" to "7350,8000,11025,12000,16000,22050,24000,32000,44100,48000", "max-channel-count" to "8", "bitrate-range" to "8000-960000")),
+      Kind("c2.android.opus.decoder", MediaFormat.MIMETYPE_AUDIO_OPUS, IntArray(0), 0,
+        mapOf("sample-rate-ranges" to "8000,12000,16000,24000,48000", "max-channel-count" to "8", "bitrate-range" to "6000-510000")),
     )
   private var kinds = emptyList<Kind>()
 
@@ -145,13 +152,17 @@ object Codecs {
     var jobs = LinkedBlockingQueue<Job>()
     /** The next unit is the first since the start or a flush. */
     var first = true
+    /** The process that decodes knows what the format says of the sound. */
+    var told = false
     var failure: Throwable? = null
 
     /** What a stream needs before its first picture, when the format has it: H.264's parameter sets. */
-    fun head() =
-      if (kind.type != MediaFormat.MIMETYPE_VIDEO_AVC) ByteArray(0)
-      else generateSequence(0) { it + 1 }.map { format["csd-$it"] as? ByteBuffer }.takeWhile { it != null }
-        .fold(ByteArray(0)) { all, b -> all + ByteArray(b!!.limit()).also { b.duplicate().apply { position(0) }.get(it) } }
+    fun head() = if (kind.type != MediaFormat.MIMETYPE_VIDEO_AVC) ByteArray(0) else said().fold(ByteArray(0)) { all, b -> all + b }
+
+    /** What the format has of what its container says of a stream. */
+    fun said(): List<ByteArray> =
+      generateSequence(0) { it + 1 }.map { format["csd-$it"] as? ByteBuffer }.takeWhile { it != null }
+        .map { b -> ByteArray(b!!.limit()).also { b.duplicate().apply { position(0) }.get(it) } }.toList()
   }
 
   private val all = ConcurrentHashMap<Long, Codec>()
@@ -202,7 +213,9 @@ object Codecs {
     on(c, State.NEW) {
       require(flags and MediaCodec.CONFIGURE_FLAG_ENCODE == 0) { "${kind.name} is a decoder" }
       val format = keys.orEmpty().zip(values.orEmpty()).toMap()
-      require((format["width"] as? Int ?: 0) > 0 && (format["height"] as? Int ?: 0) > 0) { "a video has a width and a height" }
+      fun has(key: String) = (format[key] as? Int ?: 0) > 0
+      if (kind.sound != null) require(has("sample-rate") && has("channel-count")) { "a sound has a rate and channels" }
+      else require(has("width") && has("height")) { "a video has a width and a height" }
       this.format = format
       show(surface)
       state = State.CONFIGURED
@@ -226,7 +239,7 @@ object Codecs {
         } catch (e: IOException) {
           throw error(e)
         }
-        val size = maxOf(format["max-input-size"] as? Int ?: 0, format["width"] as Int * (format["height"] as Int) * 3 / 4, LEAST_INPUT).coerceAtMost(MOST_INPUT)
+        val size = maxOf(format["max-input-size"] as? Int ?: 0, (format["width"] as? Int ?: 0) * (format["height"] as? Int ?: 0) * 3 / 4, if (kind.sound != null) LEAST_SOUND else LEAST_INPUT).coerceAtMost(MOST_INPUT)
         inputs = List(INPUTS) { ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder()) }
         val queue = LinkedBlockingQueue<Job>().also { jobs = it }
         thread(name = "MediaCodec_$id", isDaemon = true) { while (true) work(queue.take().takeIf { it.round >= 0 } ?: break) }
@@ -306,6 +319,7 @@ object Codecs {
     if (ran) runCatching { Decoding.ask(Decoding.CLOSE, id) }
     show(null)
     shape = null
+    told = false
     failure = null
     async = false
     state = to
@@ -332,7 +346,12 @@ object Codecs {
         if (first && job.bytes.isNotEmpty() && job.flags and CONFIG == 0) (head() + job.bytes).also { first = false } else job.bytes
       }
     try {
-      if (unit.isNotEmpty()) ask(job, Decoding.DECODE, unit)?.forEach { if (!out(job, it)) return }
+      if (kind.sound != null && !told) {
+        said().forEach { ask(job, Decoding.DECODE, it, 1) ?: return }
+        told = true
+      }
+      val flag = if (kind.sound != null && job.flags and CONFIG != 0) 1 else 0
+      if (unit.isNotEmpty()) ask(job, Decoding.DECODE, unit, flag)?.forEach { if (!out(job, it)) return }
       if (job.flags and END != 0) {
         ask(job, Decoding.DRAIN, ByteArray(0))?.forEach { if (!out(job, it)) return }
         put(job, Output(job.time, END, null, shape))
@@ -349,15 +368,17 @@ object Codecs {
   }
 
   /** Asks, unless the codec was flushed or ended: then nobody waits for it, and what it is asked next must not come after this. */
-  private fun Codec.ask(job: Job, what: Int, bytes: ByteArray): List<Decoding.Picture>? =
-    synchronized(Decoding) { if (job.round != round) null else Decoding.ask(what, id, 0, job.time, bytes) }
+  private fun Codec.ask(job: Job, what: Int, bytes: ByteArray, flag: Int = 0): List<Decoding.Picture>? =
+    synchronized(Decoding) { if (job.round != round) null else Decoding.ask(what, id, flag, job.time, bytes) }
 
   private fun Codec.out(job: Job, p: Decoding.Picture): Boolean {
     val now = shape
-    if (now == null || now["width"] != p.width || now["height"] != p.height) {
+    val sound = kind.sound != null
+    if (now == null || now[if (sound) "sample-rate" else "width"] != p.width || now[if (sound) "channel-count" else "height"] != p.height) {
       lock.withLock {
         if (job.round != round) return false
-        val made = mapOf<String, Any>("mime" to "video/raw", "width" to p.width, "height" to p.height, "stride" to p.width, "slice-height" to p.height,
+        val made = if (sound) mapOf<String, Any>("mime" to "audio/raw", "sample-rate" to p.width, "channel-count" to p.height)
+        else mapOf<String, Any>("mime" to "video/raw", "width" to p.width, "height" to p.height, "stride" to p.width, "slice-height" to p.height,
           "crop-left" to 0, "crop-top" to 0, "crop-right" to p.width - 1, "crop-bottom" to p.height - 1,
           "color-format" to CodecCapabilities.COLOR_FormatYUV420Planar, "color-standard" to if (p.colors and 4 != 0) MediaFormat.COLOR_STANDARD_BT709 else MediaFormat.COLOR_STANDARD_BT601_NTSC,
           "color-range" to if (p.colors and 16 != 0) MediaFormat.COLOR_RANGE_FULL else MediaFormat.COLOR_RANGE_LIMITED, "color-transfer" to MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
@@ -380,7 +401,7 @@ object Codecs {
       true
     }
 
-  private fun MediaCodec.BufferInfo.fill(o: Output) = set(0, o.picture?.run { width * height * 3 / 2 } ?: 0, o.time, o.flags)
+  private fun MediaCodec.BufferInfo.fill(o: Output) = set(0, o.picture?.run { if (colors == 0) bytes.limit() else width * height * 3 / 2 } ?: 0, o.time, o.flags)
 
   /** Waits as long as [us] says, or for ever below 0, until [what] is there. */
   private fun Codec.await(us: Long, what: () -> Boolean): Boolean {
@@ -432,7 +453,7 @@ object Codecs {
 
   @JvmStatic
   fun format(c: MediaCodec, input: Boolean): Map<String, Any> =
-    on(c, State.CONFIGURED, State.RUNNING, State.FLUSHED) { HashMap(if (input) format + ("mime" to kind.type) else shape ?: (format + ("mime" to "video/raw"))) }
+    on(c, State.CONFIGURED, State.RUNNING, State.FLUSHED) { HashMap(if (input) format + ("mime" to kind.type) else shape ?: (format + ("mime" to if (kind.sound != null) "audio/raw" else "video/raw"))) }
 
   @JvmStatic
   fun formatOf(c: MediaCodec, index: Int): Map<String, Any> = on(c, State.RUNNING) { HashMap(requireNotNull(outputs.getOrNull(index)) { "no output $index" }.format ?: format) }
@@ -482,8 +503,8 @@ object Codecs {
     val k = kinds[i]
     require(k.type.equals(type, true)) { "${k.name} has no $type" }
     val profiles = k.profiles.map { p -> CodecProfileLevel().apply { profile = p; level = k.level } }.toTypedArray()
-    val colors = intArrayOf(CodecCapabilities.COLOR_FormatYUV420Flexible, CodecCapabilities.COLOR_FormatYUV420Planar, CodecCapabilities.COLOR_FormatSurface)
-    val limits = hashMapOf<String, Any>("size-range" to "2x2-4096x4096", "alignment" to "2x2", "block-size" to "16x16", "block-count-range" to "1-36864",
+    val colors = if (k.sound != null) IntArray(0) else intArrayOf(CodecCapabilities.COLOR_FormatYUV420Flexible, CodecCapabilities.COLOR_FormatYUV420Planar, CodecCapabilities.COLOR_FormatSurface)
+    val limits = if (k.sound != null) HashMap(k.sound + ("max-concurrent-instances" to "32")) else hashMapOf<String, Any>("size-range" to "2x2-4096x4096", "alignment" to "2x2", "block-size" to "16x16", "block-count-range" to "1-36864",
       "blocks-per-second-range" to "1-983040", "bitrate-range" to "1-120000000", "feature-adaptive-playback" to 0, "max-concurrent-instances" to "16")
     return CodecCapabilities::class.java.getDeclaredConstructor(Array<CodecProfileLevel>::class.java, IntArray::class.java, Boolean::class.java, Map::class.java, Map::class.java)
       .apply { isAccessible = true }.newInstance(profiles, colors, false, hashMapOf<String, Any>("mime" to k.type), limits)

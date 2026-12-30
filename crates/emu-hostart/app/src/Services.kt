@@ -391,7 +391,16 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       .associateWith { _ -> { _: Array<out Any?> -> -1 } },
     // On no network, which is in no country: empty, as Android promises text.
     "phone" to mapOf("getNetworkCountryIsoForPhone" to { _ -> "" }),
-    "audio" to mapOf("startWatchingRoutes" to { _ -> android.media.AudioRoutesInfo() }),
+    "audio" to mapOf(
+      "startWatchingRoutes" to { _ -> android.media.AudioRoutesInfo() },
+      "trackPlayer" to { _ -> Sounds.player() },
+      // Nobody else plays, so an app gets the sound when it asks: one that doesn't, waits.
+      "requestAudioFocus" to { _ -> android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED },
+      "abandonAudioFocus" to { _ -> android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED },
+      "getStreamMinVolume" to { _ -> 0 },
+      "getStreamMaxVolume" to { _ -> 15 },
+      "getStreamVolume" to { _ -> 5 },
+    ),
     // Sound has one way out, the speaker, and every app's is on it.
     "media_router" to mapOf(
       "getSystemRoutes" to { _ -> listOf(speaker()) },
