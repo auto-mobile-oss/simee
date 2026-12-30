@@ -25,6 +25,7 @@
 use std::cell::{Cell, RefCell};
 
 use serde_json::{Map, Value, json};
+use sim_a11y::Role;
 use sim_a11y::ios_act::MAX_HOLD_MS;
 use sim_a11y::screen_reader::Reader;
 use sim_a11y::wire::{Node, ObserveFrame};
@@ -108,11 +109,12 @@ impl Aim {
         }
         let root = frame.windows.iter().find(|w| w.id == window)?.root.as_ref()?;
         let n = root.walk().into_iter().find(|n| n.key == key)?;
+        let n = if frame.platform == "ios" { spoken(root, n).unwrap_or(n) } else { n };
         Some(Aim {
             window,
-            key: key.to_owned(),
+            key: n.key.clone(),
             expect: json!({"label": n.label, "identifier": n.identifier}),
-            node: Refused::of(frame, window, key, None).ok()?,
+            node: Refused::of(frame, window, &n.key, None).ok()?,
             takes,
         })
     }
@@ -160,6 +162,27 @@ impl Press {
             Press::Unnamed => by_touch("the element to press can't be named to it: observe, then try again", f),
         }
     }
+}
+
+/// The element VoiceOver has for `n`, under `root`, where that is another one, which alone takes its press (iOS 27.2, SwiftUI's
+/// forms): a row's switch for the one drawn inside it, and for a row that says nothing itself the one button in it that lies
+/// over its middle, as a picker's (`Theme, System`).
+fn spoken<'a>(root: &'a Node, n: &'a Node) -> Option<&'a Node> {
+    let clicks = |n: &Node| n.actions.iter().any(|a| a == "click");
+    let has = |around: &Node, key: &str| around.walk().iter().any(|n| n.key == key);
+    if n.role == Role::Switch {
+        // `walk` gives a node before what is in it: the outermost comes first.
+        return root.walk().into_iter().find(|o| o.role == Role::Switch && clicks(o) && has(o, &n.key));
+    }
+    if n.role != Role::ListItem || n.label.as_deref().is_some_and(|l| !l.is_empty()) {
+        return None;
+    }
+    let row = n.bounds?;
+    let (x, y) = (row.x + row.width / 2, row.y + row.height / 2);
+    let mut inside = n.walk().into_iter().filter(|c| c.key != n.key && clicks(c));
+    let button = inside.next().filter(|c| c.role == Role::Button && c.label.is_some())?;
+    let over = button.bounds.is_some_and(|b| (b.x..b.x + b.width).contains(&x) && (b.y..b.y + b.height).contains(&y));
+    (over && inside.all(|c| has(button, &c.key))).then_some(button)
 }
 
 /// The node `key` under `n`, or the nearest one around it that takes a click when it takes none.

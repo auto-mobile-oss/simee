@@ -183,6 +183,38 @@ fn a_found_element_is_named_to_the_reader_or_its_tap_is_refused() {
 }
 
 #[test]
+fn ios_presses_the_element_that_voiceover_has_for_the_one_found() {
+    // iOS 27.2's SwiftUI form: the switch drawn inside a row's switch, and a picker's row, whose button lies over its title.
+    let n = |key: &str, role: &str, label: Option<&str>, [x, y, width, height]: [i32; 4], children: Vec<Value>| {
+        let actions: &[&str] = if role == "text" { &[] } else { &["click"] };
+        json!({"key": key, "role": role, "label": label, "bounds": {"x": x, "y": y, "width": width, "height": height}, "actions": actions, "children": children})
+    };
+    let knob = n("knob", "switch", None, [80, 10, 10, 10], vec![]);
+    let switch =
+        n("switch", "switch", Some("Alerts"), [0, 0, 100, 30], vec![n("alerts", "text", Some("Alerts"), [5, 5, 20, 20], vec![]), knob]);
+    let title = n("title", "text", Some("Theme"), [5, 50, 20, 10], vec![]);
+    let button = |key: &str, at| n(key, "button", Some("Theme, System"), at, vec![]);
+    let key = |label, mut inside: Vec<Value>, key: &str| {
+        inside.push(title.clone());
+        let row = n("row", "list_item", label, [0, 40, 100, 30], inside);
+        let form = framed("ios", n("form", "group", None, [0, 0, 100, 100], vec![switch.clone(), row]));
+        note(Takes::Yes);
+        Aim::of(&form, 7, key).expect("aimed").key
+    };
+    let wide = [5, 45, 90, 20];
+    for (found, pressed) in [("knob", "switch"), ("switch", "switch"), ("alerts", "alerts"), ("row", "button"), ("button", "button")] {
+        assert_eq!(key(None, vec![button("button", wide)], found), pressed, "{found}");
+    }
+    // A row with its own name, one with a small button at its end, and one with two are pressed themselves.
+    assert_eq!(key(Some("Theme"), vec![button("button", wide)], "row"), "row");
+    assert_eq!(key(None, vec![button("info", [85, 45, 10, 20])], "row"), "row");
+    assert_eq!(key(None, vec![button("button", wide), button("more", [85, 45, 10, 20])], "row"), "row");
+    let android = framed("android", switch.clone());
+    note(Takes::Yes);
+    assert_eq!(Aim::of(&android, 7, "knob").expect("aimed").key, "knob");
+}
+
+#[test]
 fn a_touch_for_no_element_is_marked_while_it_is_sent() {
     let mut s = Session::default();
     let p = json!({"device": "d", "x1": 1, "y1": 1, "x2": 1, "y2": 9});

@@ -874,8 +874,9 @@ impl<'a> Tray<'a> {
     /// list scrolled to it and its stack opened. Answers the keys the row holds.
     fn aim(&mut self, keys: &[String], whole: bool) -> Result<(TrayRow, Vec<String>), String> {
         let (mut refused, mut unfolds, mut closed) = (0, 0, 0);
-        // The stacks pressed for a screen reader.
+        // The stacks pressed for a screen reader, and since when no row it can press holds one of `keys`.
         let mut pressed: Vec<TrayRow> = Vec::new();
+        let mut missing: Option<u64> = None;
         let (mut last, mut same, mut turns, mut unsure, mut back) = (Vec::new(), 0, 0, false, false);
         for _ in 0..MAX_MOVES {
             // Read before the screen: a row drawn since then only fits no notification.
@@ -924,7 +925,8 @@ impl<'a> Tray<'a> {
             // Pulled to its top the list folds up into the newest row low on the screen. A tap there
             // only unfolds it, and a whole scroll runs past the newest ones: a short one unfolds it.
             let shows = holds.iter().flatten().collect::<std::collections::BTreeSet<_>>().len();
-            if unfolds < 4 && rows.first().is_some_and(|r| r.bounds.y > height * 3 / 5) && shows < list.len() {
+            // A screen reader takes that scroll, and its press needs none.
+            if !reader_on() && unfolds < 4 && rows.first().is_some_and(|r| r.bounds.y > height * 3 / 5) && shows < list.len() {
                 unfolds += 1;
                 self.scroll(&frame, false, height / 5)?;
                 last.clear();
@@ -954,6 +956,7 @@ impl<'a> Tray<'a> {
                         }
                         pressed.push(rows[i].clone());
                         self.open_stack(&frame, &rows[i])?;
+                        missing = None;
                         last.clear();
                         continue;
                     }
@@ -974,6 +977,12 @@ impl<'a> Tray<'a> {
                 }
                 back = rows[i].bounds.y < height / 10;
                 by = if back { (height * 2 / 5 - rows[i].bounds.y) / 2 } else { height / 5 };
+            }
+            // A scroll is refused while a reader takes it: first the list gets the time to draw the row.
+            if reader_on() && self.io.now_ms().saturating_sub(*missing.get_or_insert(self.io.now_ms())) < STEP_MS {
+                last = rows;
+                self.io.sleep_ms(2 * POLL_MS);
+                continue;
             }
             // Once can be a scroll that did nothing.
             same = if !last.is_empty() && rows == last { same + 1 } else { 0 };
@@ -1149,8 +1158,14 @@ impl<'a> Tray<'a> {
             let stack = page.iter().find(|r| r.hides(&req.wanted) && !opened.iter().any(|o| o.reads_as(r)));
             if let Some(r) = stack.cloned() {
                 self.act(r.window, &r.key, "click", json!({}))?;
-                self.io.sleep_ms(2 * POLL_MS);
                 opened.push(r);
+                if reader_on() {
+                    // No scroll follows that a reader wouldn't take: the stack's rows get the time to be drawn.
+                    let drawn = |t: &mut Self| Ok(req.wanted.pick(&tray::tray_rows(&t.read()?), TrayRow::item).first().map(|_| ()));
+                    self.until(STEP_MS, drawn)?;
+                } else {
+                    self.io.sleep_ms(2 * POLL_MS);
+                }
             } else {
                 self.scroll_ios()?;
             }
@@ -1225,16 +1240,16 @@ impl<'a> Tray<'a> {
         Ok(true)
     }
 
-    /// VoiceOver's double tap on the Open button beside `row`, with the focus on the clock ([`Tray::step_aside`]), once the
-    /// button has stopped moving; false when it has gone.
-    fn double_tap_open(&mut self, row: &TrayRow) -> Result<bool, String> {
-        self.io.sleep_ms(AIDE_MS);
-        let frame = self.read()?;
-        let Some(at) = tray::drawn_out(&frame, row).first().and_then(|(_, n)| n.bounds).map(center) else { return Ok(false) };
+    /// VoiceOver's double tap on the Open button at `at`, drawn out by the press at `pressed`, with the focus on the clock
+    /// ([`Tray::step_aside`]), once the button has stopped moving. It isn't read again: that takes a second where a call has the
+    /// helper to itself, and the button is there for three.
+    fn double_tap_open(&mut self, at: (i32, i32), pressed: u64) -> Result<(), String> {
+        let since = self.io.now_ms().saturating_sub(pressed);
+        self.io.sleep_ms(AIDE_MS.saturating_sub(since));
         for _ in 0..2 {
             self.by_backend("tap", json!({"x": at.0, "y": at.1, "hold_ms": TAP_MS}))?;
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Opens the notification. iOS 27 answers a tap with an Open button beside the row, which slides
@@ -1254,8 +1269,9 @@ impl<'a> Tray<'a> {
             let open = open.filter(|_| !(once && opened));
             let due = !once && t.io.now_ms().saturating_sub(tapped) >= STEP_MS;
             if open.is_some() || (due && stands(&frame, row)) {
-                if open.is_some() && aside {
-                    opened = t.double_tap_open(row)?;
+                if let Some((_, _, b)) = open.as_ref().filter(|_| aside) {
+                    t.double_tap_open(center(*b), tapped)?;
+                    opened = true;
                 } else if let Some((window, key, b)) = open {
                     // By its place, which is quicker than by its key: it is there for a second or two,
                     // and once it has slid shut the same row is under the touch.

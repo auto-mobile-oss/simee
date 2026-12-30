@@ -71,6 +71,9 @@ struct Phone {
     aside: bool,
     taps: usize,
     no_clear: bool,
+    /// iOS: how long an opened stack shows its first row alone, and until when it does.
+    slow: u64,
+    alone: u64,
     aimed: Vec<Option<String>>,
     /// What `act click` answers, with nothing done.
     refusal: Option<Value>,
@@ -160,7 +163,9 @@ impl Phone {
                 _ => self.open = false,
             },
             ("click", k) if k.contains("expand_button") => self.expanded = true,
-            ("click", _) if title.as_deref().is_some_and(|t| self.grouped.contains(&t)) && !self.expanded => self.expanded = true,
+            ("click", _) if title.as_deref().is_some_and(|t| self.grouped.contains(&t)) && !self.expanded => {
+                (self.expanded, self.alone) = (true, self.now + self.slow);
+            }
             ("click", _) if self.ios && title.is_some() && !self.stuck => self.drawn = title.map(|t| ("Open", t)),
             ("click", _) if title.is_some() => self.open = false,
             ("long_click", _) if self.views => self.drawn = title.map(|t| ("Open", t)),
@@ -234,7 +239,8 @@ impl Io for Phone {
         if self.open {
             let stacked = |t: &str| self.grouped.contains(&t) && !self.expanded;
             let top = self.grouped.first();
-            let shown = self.notes.iter().filter(|n| !stacked(n.0) || Some(&n.0) == top);
+            let hidden = |t: &str| stacked(t) || (self.now < self.alone && self.grouped.contains(&t));
+            let shown = self.notes.iter().filter(|n| !hidden(n.0) || Some(&n.0) == top);
             let mut cells: Vec<Value> = shown.enumerate().map(|(i, n)| self.cell(n, 200 + 100 * i as i32, stacked(n.0))).collect();
             if self.held.is_some() {
                 cells.push(n("", "Reply", [10, 600, 100, 40], &["click"], vec![]));
@@ -771,6 +777,19 @@ fn with_voiceover_on_a_stack_that_doesnt_open_is_pressed_once() {
     let mut f = Phone { reader: true, grouped: vec!["Ada", "Bob"], ..iphone(&TWO) };
     f.call(json!({"action": "tap", "title": "Ada"})).expect("opens");
     assert_eq!((sent(&f, "act"), f.aimed.len(), f.open), (2, 3, false), "the stack, the row and its Open button");
+}
+
+#[test]
+fn with_voiceover_on_an_opened_stack_gets_the_time_to_draw_its_rows() {
+    // By the store, then by what is drawn: a scroll, which the reader takes, isn't tried before that.
+    for storeless in [false, true] {
+        let stack = |slow| Phone { reader: true, storeless, slow, grouped: vec!["Ada", "Bob"], ..iphone(&TWO) };
+        let mut f = stack(1500);
+        f.call(json!({"action": "tap", "title": "Bob", "timeout_ms": 300})).expect("opens");
+        assert_eq!((sent(&f, "act"), sent(&f, "swipe"), f.open), (2, 0, false), "{:?}", f.sent);
+        let e = stack(60_000).call(json!({"action": "tap", "title": "Bob", "timeout_ms": 300})).expect_err("never drawn");
+        assert!(e.starts_with("unsupported: VoiceOver is on and takes a swipe"), "{e}");
+    }
 }
 
 #[test]
