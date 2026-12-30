@@ -7,14 +7,17 @@ use super::*;
 
 #[test]
 fn an_install_names_a_release_and_a_xip_and_refuses_what_it_does_not_take() {
-    let base = json!({"action": "install", "version": "26.4", "xip": "/x/Xcode_26.4.xip"});
+    // Absolute on every host, as the default folder isn't.
+    let place = std::env::temp_dir();
+    let base = json!({"action": "install", "version": "26.4", "xip": place.join("Xcode_26.4.xip"), "dir": place});
     let with = |k: &str, v: Value| {
         let mut p = base.clone();
         p[k] = v;
         options(&p)
     };
-    let got = with("dir", json!("/apps")).unwrap();
-    assert_eq!((got.request.version, got.request.dir, got.pin), (Version::new(26, 4, 0), PathBuf::from("/apps"), false));
+    let apps = place.join("apps");
+    let got = with("dir", json!(apps)).unwrap();
+    assert_eq!((got.request.version, got.request.dir, got.pin), (Version::new(26, 4, 0), apps, false));
     assert_eq!((got.request.backend, got.request.sha256), (Requested::Auto, None));
     let sha = "A".repeat(64);
     assert_eq!(with("xip_sha256", json!(sha)).unwrap().request.sha256, Some("a".repeat(64)));

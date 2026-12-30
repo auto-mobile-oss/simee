@@ -79,8 +79,8 @@ fn a_folder_gives_the_one_for_this_mac_and_never_guesses() {
 
 #[test]
 fn a_source_is_an_absolute_path_and_a_digest_is_64_hex_digits() {
-    #[cfg(unix)]
-    assert_eq!(Source::parse(" /x/Xcode_27.2.xip "), Ok(Source::Local("/x/Xcode_27.2.xip".into())));
+    let xip = std::env::temp_dir().join("Xcode_27.2.xip");
+    assert_eq!(Source::parse(&format!(" {} ", xip.display())), Ok(Source::Local(xip)));
     assert!(Source::parse("Downloads/Xcode_27.2.xip").unwrap_err().contains("absolute"));
     for address in ["https://example.com/Xcode_27.2.xip", "s3://bucket/xcode"] {
         assert!(Source::parse(address).unwrap_err().contains("on this host"), "{address}");

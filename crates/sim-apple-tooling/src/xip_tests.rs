@@ -100,30 +100,26 @@ fn a_fresh_expansion_checks_each_directory_once() {
     for (ino, name) in ["d/a", "d/b", "d/c"].into_iter().enumerate() {
         assert_eq!(feed(name, 0o100_644, ino as u64 + 2), Some(dest.join("d")), "{name} leaves its parent verified");
     }
-    assert_eq!(feed("d/b", 0o100_644, 9), None, "a replaced file ends what was verified");
     rm(&dest);
 }
 
 #[test]
-fn small_and_large_files_and_one_replaced_while_it_waits_all_arrive() {
+fn small_and_large_files_all_arrive() {
     let dest = scratch("helpers");
     let large = vec![7u8; SMALL as usize + 1];
     let mut payload = odc("d", 0o040_755, 1, 2, b"");
     for i in 0..200u64 {
         payload.extend(odc(&format!("d/{i}"), 0o100_644, i + 2, 1, format!("file {i}").as_bytes()));
-        // The same name again: the later one wins, however far the helpers are.
-        payload.extend(odc("d/again", 0o100_600, i + 300, 1, format!("take {i}").as_bytes()));
     }
     payload.extend(odc("d/large", 0o100_644, 900, 1, &large));
     payload.extend(odc(TRAILER, 0, 0, 1, b""));
     let mut w = CpioWriter::new(dest.clone());
     payload.chunks(1000).for_each(|c| w.feed(c).unwrap());
     let stats = w.finish().unwrap();
-    assert_eq!(stats.files, 401);
+    assert_eq!(stats.files, 201);
     for i in 0..200 {
         assert_eq!(fs::read_to_string(dest.join(format!("d/{i}"))).unwrap(), format!("file {i}"));
     }
-    assert_eq!(fs::read_to_string(dest.join("d/again")).unwrap(), "take 199");
     assert!(fs::read(dest.join("d/large")).unwrap() == large);
     rm(&dest);
 }
@@ -231,6 +227,47 @@ fn the_filler_under_later_names_of_a_file_never_reaches_it() {
     expanded("second", b"", real);
 }
 
+/// The archive of Xcode 27.2 names no path twice, whatever the case.
+#[test]
+fn a_path_that_comes_twice_is_refused_whatever_its_case() {
+    let file = |name: &'static str, ino| (name, 0o100_644, ino, 1, &b"x"[..]);
+    let dir = |name: &'static str, ino| (name, 0o040_755, ino, 2, &b""[..]);
+    for (first, second) in [
+        (file("a", 1), file("a", 2)),
+        (file("a", 1), file("./a", 2)),
+        (file("Read", 1), file("read", 2)),
+        (dir("d", 1), dir("D", 2)),
+        (file("a", 1), ("A", 0o120_777, 2, 1, &b"b"[..])),
+    ] {
+        let e = fails(xip(&cpio(&[first, second]), 4096));
+        assert!(matches!(&e, XipError::Cpio(m) if m.contains("twice")), "{} {}: {e}", first.0, second.0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_later_name_of_a_file_has_its_size_and_only_filler() {
+    let bytes = b"0123456789abcdef".as_slice();
+    let mut filler = b"NULLcanary".to_vec();
+    filler.resize(bytes.len(), 0);
+    let expanded = |later: &[u8], chunk| {
+        let dir = sim_core::scratch::Scratch::new("simee-xip-filler");
+        let archive = xip(&cpio(&[("a", 0o100_644, 7, 2, bytes), ("b", 0o100_644, 7, 2, later)]), chunk);
+        expand(&mut Cursor::new(archive), &dir.join("out"), &ExpandOptions::default(), &Watch::NONE).map(drop)
+    };
+    // Whole, and cut into pieces inside the mark.
+    for chunk in [4096, 7] {
+        expanded(&filler, chunk).unwrap();
+        expanded(&[0; 16], chunk).unwrap();
+        let mut end = filler.clone();
+        end[15] = 1;
+        for (other, why) in [(bytes, "bytes of its own"), (&end, "bytes of its own"), (&filler[..15], "another size")] {
+            let e = expanded(other, chunk).unwrap_err();
+            assert!(matches!(&e, XipError::Unsupported(m) if m.contains(why)), "{e}");
+        }
+    }
+}
+
 #[test]
 fn a_symlink_target_longer_than_a_path_is_refused() {
     let link = |n: usize| xip(&cpio(&[("l", 0o120_777, 1, 1, &vec![b'a'; n])]), 4096);
@@ -289,7 +326,7 @@ fn a_member_with_another_encoding_is_unsupported() {
 #[cfg(unix)]
 fn stays_inside(payload: &[u8], outside: &Path, dest: &Path) {
     if let Err(e) = expand(&mut Cursor::new(xip(payload, 64)), dest, &ExpandOptions::default(), &Watch::NONE) {
-        assert!(matches!(e, XipError::UnsafePath(_)), "{e}");
+        assert!(matches!(&e, XipError::UnsafePath(_)) || e.to_string().contains("twice"), "{e}");
     }
     assert_eq!(fs::read_to_string(outside.join("victim")).unwrap(), "safe");
 }
@@ -330,7 +367,8 @@ fn a_deferred_directory_mode_does_not_follow_a_replacing_symlink() {
     let (dest, outside) = (scratch("mode"), scratch("mode-out"));
     fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
     let payload = cpio(&[("d", 0o040_777, 1, 2, b""), ("d", 0o120_777, 2, 1, outside.to_str().unwrap().as_bytes())]);
-    expand(&mut Cursor::new(xip(&payload, 4096)), &dest, &ExpandOptions::default(), &Watch::NONE).unwrap();
+    let e = expand(&mut Cursor::new(xip(&payload, 4096)), &dest, &ExpandOptions::default(), &Watch::NONE).unwrap_err();
+    assert!(e.to_string().contains("twice"), "{e}");
     assert_eq!(fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o700);
     rm(&dest);
     rm(&outside);
