@@ -93,6 +93,7 @@ sim-trace = { package = "simee-trace", path = "crates/sim-trace", version = "=0.
 sim-png = { package = "simee-png", path = "crates/sim-png", version = "=0.7.1" }
 sim-hostapp = { package = "simee-hostapp", path = "crates/sim-hostapp", version = "=0.7.1" }
 sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.7.1" }
+sim-seqlock = { package = "simee-seqlock", path = "crates/sim-seqlock", version = "=0.7.1" }
 # Without its `pipe` feature (and so without sim-core): the crates that use the pipes turn it on.
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.7.1", default-features = false }
 # Not published: the synthetic device display and Chromium harness; `sim-api`'s record tests use its display.
@@ -152,6 +153,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 getrandom = { version = "0.4", default-features = false }
 libm = { version = "0.2", default-features = false }
 libc = { version = "0.2", default-features = false }
+loom = { version = "0.7", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
 # non-blocking send).
 rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "param", "process", "shm", "std", "thread", "time"] }
@@ -295,10 +297,11 @@ unused_must_use = "deny"
 # `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
 # dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
 # shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).
+# `loom`: the concurrency models, and the two seqlock faults `scripts/check-loom.sh` puts in to see them found.
 # `simee_no_cross_c`: the Linux and Windows cross-lints from a host with no C compiler for them. It
 # leaves out sim-aap's fake phone, whose certificates need aws-lc's C, sim-rtc's DTLS backend, for the same reason, and
 # blake3's assembly.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(simee_no_cross_c)", "cfg(kani)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(simee_no_cross_c)", "cfg(kani)", "cfg(loom)", "cfg(simee_no_writer_fence)", "cfg(simee_no_reader_fences)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

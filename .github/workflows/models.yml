@@ -1,7 +1,7 @@
 name: models
 
-# The concurrency models (docs/verification.md "Concurrency models") and the TLA+ specs (docs/specs), on a pull request or push that touches
-# what they are about, and weekly, so a fetch that stops working shows up before a change needs it.
+# The concurrency models (docs/verification.md "Concurrency models") and the TLA+ specs (docs/specs), on a
+# pull request or push that touches what they are about, and weekly, so a fetch that stops working shows up before a change needs it.
 # Not part of `ci-ok`.
 on:
   pull_request:

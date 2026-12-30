@@ -34,22 +34,10 @@ const STOCK_FACTOR: u64 = 3;
 /// Installs what `req` asks for. `installed` are the Xcodes this host has; `releases`, the published ones
 /// as far as they are known without asking, tell a beta by its build.
 pub fn install(host: &dyn Host, req: &Request, installed: &[Installed], releases: &[Release]) -> Result<Outcome, Fail> {
+    if let Some(app) = present(req, installed)? {
+        return Ok(Outcome::Already { app });
+    }
     let target = req.dir.join(app_name(req.version));
-    let have = installed.iter().filter(|i| i.version == Some(req.version)).filter_map(|i| xcode_app(&i.dir));
-    if let Some(app) = have.into_iter().find(|app| !is_beta(Path::new(app))) {
-        return Ok(Outcome::Already { app: app.into() });
-    }
-    if fs::symlink_metadata(&target).is_ok() {
-        return match release(&target) {
-            Ok((v, _)) if v == req.version => Ok(Outcome::Already { app: target }),
-            _ => Err(format!(
-                "{} is there and isn't Xcode {}: simee replaces nothing, so move it or name another `dir`",
-                target.display(),
-                req.version
-            )
-            .into()),
-        };
-    }
     let made = make_dir(&req.dir)?;
     let out = Staging::open(&req.dir).map_err(Fail::from).and_then(|staging| {
         let done = staged(host, req, releases, &staging, &target);
@@ -65,6 +53,37 @@ pub fn install(host: &dyn Host, req: &Request, installed: &[Installed], releases
         let _ = fs::remove_dir(&req.dir);
     }
     out
+}
+
+/// The app when the release is installed already; refused when something else is in its place. A caller that has to
+/// fetch the `.xip` first asks this, and [`writable`], before it does.
+pub fn present(req: &Request, installed: &[Installed]) -> Result<Option<PathBuf>, Fail> {
+    let target = req.dir.join(app_name(req.version));
+    let have = installed.iter().filter(|i| i.version == Some(req.version)).filter_map(|i| xcode_app(&i.dir));
+    if let Some(app) = have.into_iter().find(|app| !is_beta(Path::new(app))) {
+        return Ok(Some(app.into()));
+    }
+    if fs::symlink_metadata(&target).is_err() {
+        return Ok(None);
+    }
+    match release(&target) {
+        Ok((v, _)) if v == req.version => Ok(Some(target)),
+        _ => Err(format!(
+            "{} is there and isn't Xcode {}: simee replaces nothing, so move it or name another `dir`",
+            target.display(),
+            req.version
+        )
+        .into()),
+    }
+}
+
+/// Whether an app can be put in `dir`, or in the folder `dir` would be made in.
+pub fn writable(dir: &Path) -> Result<(), String> {
+    let at = if dir.is_dir() { dir } else { dir.parent().unwrap_or(dir) };
+    if !at.is_dir() {
+        return Err(format!("{} doesn't exist, nor does the folder it would be in", dir.display()));
+    }
+    rustix::fs::access(at, rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK).map_err(|e| no_write(dir, &e.into()))
 }
 
 fn staged(host: &dyn Host, req: &Request, releases: &[Release], staging: &Staging, target: &Path) -> Result<Done, Fail> {

@@ -133,6 +133,22 @@ fn a_client_in_this_process_and_the_cli_get_the_same_replies() {
     assert_eq!(forwarded, via(&[], &["--in-process", "form-factors"]));
 }
 
+/// The browser an install opens has to be the caller's (#3662): over SSH, a server on the desktop would open its own.
+/// The folder's parent isn't there, so the install is refused before anything is read or opened.
+#[test]
+fn an_xcode_install_runs_in_the_caller_though_a_server_answers() {
+    let at = Endpoint::new("xcode");
+    let _server = serve(&at);
+    let dir = at.dir.join("no/such/folder");
+    let out = command(&at, &["--verbose", "tooling", "xcode", "install", "1.2", "--dir", dir.to_str().expect("path")])
+        .env("SIMEE_SOCKET", at.arg())
+        .env("SSH_CONNECTION", "192.0.2.1 1 192.0.2.2 22")
+        .output()
+        .expect("simee");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("`tooling_xcode` runs in this process"), "{err}");
+}
+
 #[test]
 fn a_second_server_on_a_served_name_is_refused() {
     let at = Endpoint::new("twice");

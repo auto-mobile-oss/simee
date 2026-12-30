@@ -71,7 +71,7 @@ pub const CONFIRM: &[&str] = &[
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
-    // Guided Apple setup (#1357): installs Homebrew, formulae, an Xcode and runtimes, and accepts
+    // Guided Apple setup (#1357): gets an Xcode through the browser and runtimes, and accepts
     // Apple's license, under the reviewed plan's token. An agent never accepts a license alone.
     "tooling_setup",
 ];
@@ -105,6 +105,7 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// that stops, hibernates or revokes), `kind: storage_fill` filling `/data` (the device's apps
 /// lose their free space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or
 /// `package_disable`, `package_hide` and `hibernate` (the app is taken out of use), and
+/// `tooling_xcode` with `action: install` and no `xip` (it opens the user's browser, or runs their `xcodes` or `mas`), and
 /// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt) and
 /// `keychain_items` with `action: delete` (an iOS app's saved passwords and tokens).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
@@ -124,6 +125,7 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "tooling_pin",
     "tooling_cleanup",
     "tooling_images",
+    "tooling_xcode",
     "reclaim",
 ];
 
@@ -163,6 +165,9 @@ pub fn confirm_sentence(tool: &str) -> String {
         }
         "tooling_images" => {
             "when it changes the SDK (`action: install` downloads system images, gigabytes each; `action: remove` with `dry_run: false` deletes the images a reviewed plan names; listing and a dry run only read)"
+        }
+        "tooling_xcode" => {
+            "with `action: install` and no `xip` (it opens Apple's download page in the user's browser, or with `backend: stock` runs their `xcodes` or `mas`, and installs gigabytes)"
         }
         "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
         "tooling_cleanup" => "when it isn't a dry run (`dry_run: false` deletes what the reviewed plan names; the default plan only reads)",
@@ -1380,6 +1385,7 @@ fn what_it_does(
             text("name")
         ),
         "tooling_setup" => sim_api::setup_consent(args),
+        "tooling_xcode" => sim_api::xcode_consent(args),
         "tooling_rollback" => format!(
             "restore `{}`'s rollback copy: the installed revision is replaced by the one before it (refused while a running device uses it unless `when` is `idle`)",
             text("item")
@@ -1507,7 +1513,7 @@ enum Destructive {
     Cleans,
     /// A `fault` that kills an app's processes or fills the device's storage.
     Fault,
-    /// A `create` with `install: true`: it downloads a system image first.
+    /// A `create` with `install: true`: it downloads a system image first. A `tooling_xcode` install that gets its Xcode first.
     Installs,
     /// An `install` that may uninstall the app there, with its data (#4780).
     Replaces,
@@ -1541,6 +1547,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
         "keychain_items" => (args.get("action").and_then(Value::as_str) == Some("delete")).then_some(Destructive::Deletes),
         "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
         "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
+        "tooling_xcode" => sim_api::xcode_fetches(args).then_some(Destructive::Installs),
         "tooling_images" => sim_api::images_change(args).then_some(Destructive::Cleans),
         "tooling_cleanup" | "reclaim" => {
             (if tool == "reclaim" { sim_api::reclaim_executes(args) } else { sim_api::cleanup_executes(args) })

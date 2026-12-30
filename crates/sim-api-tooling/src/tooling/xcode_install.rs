@@ -9,10 +9,11 @@ use sim_apple_tooling::apple_setup;
 use sim_apple_tooling::xcode_install::{Request, Source, parse_sha256};
 use sim_core::backend::Requested;
 
+use super::xcode_get::{self, Fetch};
 use crate::params::{opt_bool, str_param};
 
 /// The parameters no other `tooling_xcode` call takes.
-pub(crate) const ONLY: &[&str] = &["xip", "xip_sha256", "dir", "pin", "backend"];
+pub(crate) const ONLY: &[&str] = &["xip", "xip_sha256", "dir", "pin", "backend", "timeout_ms"];
 
 /// What an install is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,9 +21,11 @@ pub struct Install {
     pub request: Request,
     /// Save the installed Xcode as simee's own pin.
     pub pin: bool,
+    /// No `xip` was named: `xcode_get` gets it first, and `request.source` is only where it looks.
+    pub fetch: Option<Fetch>,
 }
 
-/// `version`, `xip`, `xip_sha256`, `dir`, `backend` and `pin`.
+/// `version`, `xip`, `xip_sha256`, `dir`, `backend`, `pin` and `timeout_ms`.
 pub(crate) fn options(p: &Value) -> Result<Install, String> {
     if str_param(p, "developer_dir").is_some() {
         return Err("`action: install` names the release with `version` and its folder with `dir`, not `developer_dir`".into());
@@ -31,8 +34,17 @@ pub(crate) fn options(p: &Value) -> Result<Install, String> {
         return Err("`action: install` has no `dry_run`".into());
     }
     let version = str_param(p, "version").ok_or("`action: install` needs `version`, a final release such as 27.2")?;
-    let xip = str_param(p, "xip")
-        .ok_or("`action: install` needs `xip`: the .xip from developer.apple.com, or a folder that holds it (simee doesn't download it)")?;
+    let backend = Requested::parse(str_param(p, "backend"))?;
+    let (source, fetch) = match str_param(p, "xip") {
+        Some(xip) => (Source::parse(xip)?, None),
+        None => {
+            let fetch = xcode_get::fetch(p)?;
+            (Source::Local(fetch.folder.clone()), Some(fetch))
+        }
+    };
+    if p.get("timeout_ms").is_some_and(|v| !v.is_null()) && (fetch.is_none() || backend == Requested::Stock) {
+        return Err("`timeout_ms` is how long to wait for your browser's download: it goes with neither `xip` nor `backend: stock`".into());
+    }
     let dir = PathBuf::from(str_param(p, "dir").map_or_else(apple_setup::xcode_dir, str::to_owned));
     if !dir.is_absolute() {
         return Err(format!("`dir` '{}' must be an absolute path", dir.display()));
@@ -40,17 +52,18 @@ pub(crate) fn options(p: &Value) -> Result<Install, String> {
     Ok(Install {
         request: Request {
             version: apple_setup::parse_xcode(version)?,
-            source: Source::parse(xip)?,
+            source,
             sha256: str_param(p, "xip_sha256").map(parse_sha256).transpose()?,
             dir,
-            backend: Requested::parse(str_param(p, "backend"))?,
+            backend,
         },
         pin: opt_bool(p, "pin")?.unwrap_or(false),
+        fetch,
     })
 }
 
 #[cfg(unix)]
-pub(crate) use unix::here;
+pub(crate) use unix::{FirstRun, Tools, ended, here, with};
 
 /// Installs on this host.
 #[cfg(not(unix))]
@@ -58,7 +71,7 @@ pub(crate) fn here(_: &std::path::Path, _: &[sim_apple_tooling::xcode_remove::In
     Err(NOT_HERE.into())
 }
 
-const NOT_HERE: &str = "an Xcode is installed on macOS only";
+pub(crate) const NOT_HERE: &str = "an Xcode is installed on macOS only";
 
 #[cfg(unix)]
 mod unix {
@@ -167,7 +180,7 @@ mod unix {
     }
 
     /// The license and first launch of an Xcode, by its developer directory.
-    type FirstRun<'a> = &'a dyn Fn(&str) -> (Option<bool>, Option<bool>);
+    pub(crate) type FirstRun<'a> = &'a dyn Fn(&str) -> (Option<bool>, Option<bool>);
 
     pub(crate) fn with(
         host: &dyn Host,
@@ -219,7 +232,7 @@ mod unix {
     }
 
     /// What a call without an install answers.
-    fn ended(version: &str, why: Fail) -> String {
+    pub(crate) fn ended(version: &str, why: Fail) -> String {
         match why {
             Fail::Canceled => format!("canceled: Xcode {version} was not installed and what was written is removed"),
             Fail::Refused(why) => format!("Xcode {version} was not installed: {why}"),

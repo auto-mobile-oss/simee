@@ -1,21 +1,23 @@
-//! Guided Apple setup (#1357): from what a Mac has (Homebrew, `xcodes`, `aria2c`, each Xcode with
-//! its license and first-launch state and the runtimes its SDKs are paired with, the
-//! `xcode-select` path), the plan that gets it to a usable Xcode and simulator runtimes, as the
-//! exact commands that would run. Nothing is bundled: every step is the user's own tool (Homebrew's
-//! official installer, `brew`, `xcodes`, Xcode's `xcodebuild`, `xcode-select`).
+//! Guided Apple setup (#1357): from what a Mac has (each Xcode with its license and first-launch
+//! state and the runtimes its SDKs are paired with, `xcodes`, the `xcode-select` path), the plan that
+//! gets it to a usable Xcode and simulator runtimes, as the exact commands that would run.
 //!
-//! One consent covers a plan: its token hashes the request and every step's command line, so a
-//! plan that changed (another Xcode, a new step) needs a new consent, and nothing is installed or
-//! accepted without one. A run may finish a plan another run (or the user, in a terminal) began:
-//! [`reconcile`] runs what is left of the reviewed plan when the fresh plan is a part of it, and
-//! refuses a step the reviewed plan didn't list.
+//! An Xcode that isn't installed comes through the user's browser (#3662): one step simee takes itself
+//! ([`Step::get`]), which opens Apple's page, waits for the `.xip` and installs it as `simee tooling xcode
+//! install` does. Only with `backend: stock`, and only where `xcodes` is installed already, does `xcodes`
+//! install it. simee installs no Homebrew and nothing from it.
+//!
+//! One consent covers a plan: its token hashes the request and every step's line ([`Step::line`]: its
+//! command, and for the browser the address that is opened), so a plan that changed (another Xcode, a new
+//! step) needs a new consent, and nothing is installed or accepted without one. A run may finish a plan
+//! another run (or the user, in a terminal) began: [`reconcile`] runs what is left of the reviewed plan
+//! when the fresh plan is a part of it, and refuses a step the reviewed plan didn't list. A plan reviewed
+//! before #3662 that lists Homebrew's steps is refused that way.
 //!
 //! What the plan accepts for the user is listed by name in [`Plan::licenses`]: the Xcode and Apple
 //! SDKs Agreement (`sudo xcodebuild -license accept`), which also covers the runtimes
-//! `xcodebuild -downloadPlatform` fetches. Homebrew runs without its prompt (`HOMEBREW_NO_ASK=1`
-//! when the user's environment sets `HOMEBREW_ASK`, `NONINTERACTIVE=1` for its installer). Never
-//! accepted here: a third-party tap's trust (simee only installs homebrew/core formulae) and an
-//! Apple ID sign-in, which `xcodes` asks for in the user's own terminal (`xcodes signin`).
+//! `xcodebuild -downloadPlatform` fetches. An Apple sign-in is never simee's: it happens on Apple's page,
+//! or in `xcodes signin` in the user's own terminal.
 //!
 //! Pure: the caller probes the host (sim-api's `tooling/apple.rs`, macOS only) and runs the steps.
 
@@ -23,21 +25,18 @@ use std::fmt::Write;
 
 use sha2::{Digest, Sha256};
 
+use sim_core::backend::Requested;
 use sim_core::platform::AppleOs;
 use sim_core::shell::quote;
 use sim_core::support::Version;
 
+use crate::xcode_download::Download;
 use crate::xcode_prepare::needs_root;
-
-/// Homebrew's official installer, from the default branch (`HEAD`) of github.com/Homebrew/install:
-/// what Homebrew's own instructions run. The plan downloads it to a file first (`curl -fsSL -o`, so
-/// a failed download stops the run) and then runs that file.
-pub const HOMEBREW_INSTALL_URL: &str = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh";
 
 /// The agreement `xcodebuild -license accept` accepts.
 pub const XCODE_LICENSE: &str = "Xcode and Apple SDKs Agreement";
 
-/// Where `xcodes` puts an Xcode unless told otherwise; simee names it explicitly.
+/// Where an Xcode goes unless told otherwise.
 pub const XCODE_DIR: &str = "/Applications";
 
 /// Where simee installs an Xcode: `$SIMEE_XCODE_DIR` (#5612), else [`XCODE_DIR`].
@@ -98,38 +97,14 @@ pub struct Probe {
     pub installed: Vec<XcodeState>,
     /// What `xcode-select -p` would print.
     pub xcode_select: Option<String>,
-    /// The user's environment sets `HOMEBREW_ASK` (Homebrew then asks before installing).
+    /// The user's environment sets `HOMEBREW_ASK`. Only told: setup runs no Homebrew.
     pub homebrew_ask: bool,
-    /// Apple silicon: a Homebrew that isn't installed yet goes to `/opt/homebrew`, else
-    /// `/usr/local`. An installed brew's own path decides instead (an Intel Homebrew under Rosetta
-    /// on Apple silicon is in `/usr/local`).
+    /// Apple silicon: which of a release's downloads fits.
     pub arm64: bool,
-    /// Where the plan saves Homebrew's installer before running it: a file in simee's private state
-    /// directory (the caller sets it; empty, and a plan that needs Homebrew is blocked).
-    pub installer: String,
+    /// Where Apple has the Xcode asked for, or why that isn't known; `None`: no download is needed.
+    pub download: Option<Result<Download, String>>,
     /// Whether this user can use sudo (`xcode_prepare::can_sudo`); `None`: not known, so a step tries.
     pub can_sudo: Option<bool>,
-}
-
-impl Probe {
-    /// Homebrew's `bin` directory: the installed brew's, else where its installer puts it.
-    fn brew_bin(&self) -> String {
-        match self.brew.path.as_deref().and_then(|p| p.rsplit_once('/')).map(|(dir, _)| dir) {
-            Some(dir) if !dir.is_empty() => dir.to_owned(),
-            _ => format!("{}/bin", if self.arm64 { "/opt/homebrew" } else { "/usr/local" }),
-        }
-    }
-
-    /// Homebrew's prefix (the `bin` directory's parent).
-    fn prefix(&self) -> String {
-        let bin = self.brew_bin();
-        bin.strip_suffix("/bin").map_or(bin.clone(), str::to_owned)
-    }
-
-    /// The helper's path, or where Homebrew would put it.
-    fn bin(&self, tool: &Tool, name: &str) -> String {
-        tool.path.clone().unwrap_or_else(|| format!("{}/{name}", self.brew_bin()))
-    }
 }
 
 /// What the user asks for.
@@ -141,13 +116,35 @@ pub struct Request {
     pub runtimes: Vec<AppleOs>,
     /// Also point `xcode-select` at it.
     pub select: bool,
+    /// How an Xcode that isn't installed gets here: the browser, or `Stock`: `xcodes`.
+    pub backend: Requested,
+    /// The SHA-256 its `.xip` must have.
+    pub sha256: Option<String>,
 }
 
 impl Request {
-    /// What the token binds besides the steps.
+    /// What the token binds besides the steps. The last two only when given, so a token from before they were
+    /// options still names its plan.
     pub fn canonical(&self) -> String {
         let runtimes: Vec<&str> = self.runtimes.iter().map(|os| runtime_name(*os)).collect();
-        format!("xcode={};runtimes={};select={}", self.xcode.map_or_else(|| "-".to_owned(), version_text), runtimes.join(","), self.select)
+        let xcode = self.xcode.map_or_else(|| "-".to_owned(), version_text);
+        let mut out = format!("xcode={xcode};runtimes={};select={}", runtimes.join(","), self.select);
+        if self.backend != Requested::Auto {
+            let _ = write!(out, ";backend={}", backend_name(self.backend));
+        }
+        if let Some(sha) = &self.sha256 {
+            let _ = write!(out, ";xip_sha256={sha}");
+        }
+        out
+    }
+}
+
+/// `backend`'s value for `b`.
+fn backend_name(b: Requested) -> &'static str {
+    match b {
+        Requested::Auto => "auto",
+        Requested::Native => "native",
+        Requested::Stock => "stock",
     }
 }
 
@@ -195,15 +192,35 @@ fn version_text(v: Version) -> String {
     if v.patch == 0 { format!("{}.{}", v.major, v.minor) } else { format!("{}.{}.{}", v.major, v.minor, v.patch) }
 }
 
-/// The app `xcodes install` makes in [`xcode_dir`]: `Xcode-26.4.0.app`.
+/// The app an install makes in [`xcode_dir`], simee's or `xcodes`': `Xcode-26.4.0.app`.
 pub fn xcodes_app(v: Version) -> String {
     format!("{}/Xcode-{}.{}.{}.app", xcode_dir().trim_end_matches('/'), v.major, v.minor, v.patch)
+}
+
+/// `xcodes`' install of `v` into `dir`, with aria2 when it is there: the stock path to an Xcode.
+pub fn xcodes_argv(xcodes: &str, aria2: Option<&str>, v: Version, dir: &str) -> Vec<String> {
+    let mut argv = vec![xcodes.to_owned(), "install".into(), version_text(v), "--directory".into(), dir.to_owned()];
+    if let Some(a) = aria2 {
+        argv.extend(["--aria2".into(), a.to_owned()]);
+    }
+    argv.extend(["--experimental-unxip", "--no-superuser", "--no-color"].map(str::to_owned));
+    argv
+}
+
+/// An Xcode that comes through the browser, in this process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Get {
+    pub download: Download,
+    /// The folder the app goes in.
+    pub dir: String,
+    pub backend: Requested,
+    pub sha256: Option<String>,
 }
 
 /// One command of the plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
-    /// `homebrew_download`, `homebrew`, `brew_install`, `xcode_install`, `license`, `first_launch`, `select`, `runtime_iOS`.
+    /// `xcode_install`, `license`, `first_launch`, `select`, `runtime_iOS`.
     pub id: String,
     /// What it does, in a sentence.
     pub what: String,
@@ -215,13 +232,14 @@ pub struct Step {
     /// runs [`Step::command`] in their terminal. For a user who can't use sudo it isn't tried: an
     /// administrator runs `xcode_prepare`'s script.
     pub sudo: bool,
-    /// When it fails, the user runs it in their own terminal (Homebrew's installer needs an
-    /// administrator's password).
+    /// When it fails, the user runs it in their own terminal.
     pub terminal: bool,
     /// What it installs.
     pub installs: Vec<String>,
     /// The agreement it accepts.
     pub accepts: Option<String>,
+    /// simee does this itself, with no process: `argv` is the command that does the same.
+    pub get: Option<Get>,
 }
 
 impl Step {
@@ -233,6 +251,14 @@ impl Step {
         }
         parts.extend(self.argv.iter().map(|a| quote(a)));
         parts.join(" ")
+    }
+
+    /// What the token and a saved plan have of it: the command, and the address a browser is sent to.
+    pub fn line(&self) -> String {
+        match &self.get {
+            Some(g) => format!("{} # {}", self.command(), g.download.url()),
+            None => self.command(),
+        }
     }
 }
 
@@ -272,7 +298,7 @@ pub struct Plan {
 impl Plan {
     /// The lines the token hashes, one a step.
     pub fn lines(&self) -> Vec<String> {
-        self.steps.iter().map(Step::command).collect()
+        self.steps.iter().map(Step::line).collect()
     }
 }
 
@@ -288,7 +314,10 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
                 app: xcodes_app(v),
                 version: Some(v),
                 installed: false,
-                why: format!("Xcode {} isn't installed: xcodes installs it", version_text(v)),
+                why: match req.backend {
+                    Requested::Stock => format!("Xcode {} isn't installed: xcodes installs it", version_text(v)),
+                    _ => format!("Xcode {} isn't installed: it comes from Apple through your browser", version_text(v)),
+                },
             },
         },
         None => {
@@ -303,8 +332,7 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
                 Some((x, why)) => Target { app: x.app.clone(), version: x.version, installed: true, why: why.to_owned() },
                 None => {
                     out.blocked = Some(
-                        "no Xcode is installed: name the release to install with `xcode` (`simee tooling check --platform ios` lists them once xcodes is installed)"
-                            .into(),
+                        "no Xcode is installed: name the release to install with `xcode` (`simee tooling xcode list` shows them)".into(),
                     );
                     return out;
                 }
@@ -315,100 +343,19 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
     let xcodebuild = format!("{}/Contents/Developer/usr/bin/xcodebuild", target.app);
 
     if !target.installed {
-        let v = target.version.unwrap_or(Version::new(0, 0, 0));
-        let mut formulae = Vec::new();
-        if probe.xcodes.path.is_none() {
-            formulae.push("xcodes");
-        }
-        if probe.aria2.path.is_none() {
-            formulae.push("aria2");
-        }
-        if !formulae.is_empty() && probe.brew.path.is_none() {
-            if probe.installer.is_empty() {
-                out.blocked = Some("Homebrew is needed and there is no private place to save its installer".into());
+        match install_step(probe, req, target.version.unwrap_or(Version::new(0, 0, 0)), &target.app) {
+            Ok((step, note)) => {
+                if step.get.is_some() && probe.xcodes.path.is_some() {
+                    out.notes.push("xcodes is installed here too: plan with `backend: stock` (`--backend stock`) to install this Xcode with it instead of your browser".into());
+                }
+                out.steps.push(step);
+                out.notes.push(note);
+            }
+            Err(why) => {
+                out.blocked = Some(why);
                 return out;
             }
-            out.steps.push(Step {
-                id: "homebrew_download".into(),
-                what: format!(
-                    "download Homebrew's official installer (the default branch of github.com/Homebrew/install) to {}; a failed download stops the run",
-                    probe.installer
-                ),
-                argv: vec!["/usr/bin/curl".into(), "-fsSL".into(), "-o".into(), probe.installer.clone(), HOMEBREW_INSTALL_URL.into()],
-                env: Vec::new(),
-                sudo: false,
-                terminal: false,
-                installs: Vec::new(),
-                accepts: None,
-            });
-            out.steps.push(Step {
-                id: "homebrew".into(),
-                what:
-                    "install Homebrew with its official installer, the file just downloaded (it installs the Command Line Tools for Xcode too when they're missing)"
-                        .into(),
-                argv: vec!["/bin/bash".into(), probe.installer.clone()],
-                env: vec![("NONINTERACTIVE".into(), "1".into())],
-                sudo: false,
-                terminal: true,
-                installs: vec![format!("Homebrew (in {})", probe.prefix())],
-                accepts: None,
-            });
-            out.licenses.push(License {
-                name: XCODE_LICENSE.into(),
-                covers: "the Command Line Tools for Xcode, which Homebrew's installer installs when they're missing".into(),
-                license_id: None,
-                step: "homebrew".into(),
-            });
         }
-        if !formulae.is_empty() {
-            let mut argv = vec![probe.bin(&probe.brew, "brew"), "install".into()];
-            argv.extend(formulae.iter().map(|f| (*f).to_owned()));
-            let mut env = Vec::new();
-            if probe.homebrew_ask {
-                env.push(("HOMEBREW_NO_ASK".into(), "1".into()));
-            }
-            out.steps.push(Step {
-                id: "brew_install".into(),
-                what: format!("install {} from homebrew/core", formulae.join(" and ")),
-                argv,
-                env,
-                sudo: false,
-                terminal: false,
-                installs: formulae
-                    .iter()
-                    .map(|f| match *f {
-                        "xcodes" => "xcodes (homebrew/core, MIT): installs Xcode releases".to_owned(),
-                        _ => "aria2 (homebrew/core, GPL-2.0-or-later): xcodes downloads with it when it is there".to_owned(),
-                    })
-                    .collect(),
-                accepts: None,
-            });
-        }
-        out.steps.push(Step {
-            id: "xcode_install".into(),
-            what: format!("download and install Xcode {} with xcodes (it uses aria2 when given one)", version_text(v)),
-            argv: vec![
-                probe.bin(&probe.xcodes, "xcodes"),
-                "install".into(),
-                version_text(v),
-                "--directory".into(),
-                xcode_dir(),
-                "--aria2".into(),
-                probe.bin(&probe.aria2, "aria2c"),
-                "--experimental-unxip".into(),
-                "--no-superuser".into(),
-                "--no-color".into(),
-            ],
-            env: Vec::new(),
-            sudo: false,
-            terminal: false,
-            installs: vec![format!("Xcode {} at {}", version_text(v), target.app)],
-            accepts: None,
-        });
-        out.notes.push(
-            "xcodes signs in to Apple with your Apple ID: if it has no session, the run stops and asks you to run `xcodes signin` in your own terminal (simee never reads, stores or types your Apple ID or password)"
-                .into(),
-        );
     }
 
     if !target.installed || state.and_then(|s| s.license_accepted) != Some(true) {
@@ -421,6 +368,7 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
             terminal: true,
             installs: Vec::new(),
             accepts: Some(XCODE_LICENSE.into()),
+            get: None,
         });
         out.licenses.push(License {
             name: XCODE_LICENSE.into(),
@@ -439,6 +387,7 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
             terminal: true,
             installs: vec!["Xcode's system components".into()],
             accepts: None,
+            get: None,
         });
     }
     let developer = format!("{}/Contents/Developer", target.app);
@@ -452,6 +401,7 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
             terminal: true,
             installs: Vec::new(),
             accepts: None,
+            get: None,
         });
     }
     for os in &req.runtimes {
@@ -477,6 +427,7 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
                 terminal: false,
                 installs: vec![format!("the {} simulator runtime", runtime_name(*os))],
                 accepts: None,
+                get: None,
             });
         }
     }
@@ -488,6 +439,70 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
     }
     out.target = Some(target);
     out
+}
+
+/// The step that gets Xcode `v` to `app`, and what is said of it.
+fn install_step(probe: &Probe, req: &Request, v: Version, app: &str) -> Result<(Step, String), String> {
+    let (text, dir) = (version_text(v), xcode_dir());
+    let mut step = Step {
+        id: "xcode_install".into(),
+        what: String::new(),
+        argv: Vec::new(),
+        env: Vec::new(),
+        sudo: false,
+        terminal: false,
+        installs: vec![format!("Xcode {text} at {app}")],
+        accepts: None,
+        get: None,
+    };
+    if req.backend == Requested::Stock {
+        if req.sha256.is_some() {
+            return Err("xcodes picks the file it downloads: `xip_sha256` doesn't go with `backend: stock`".into());
+        }
+        let Some(xcodes) = &probe.xcodes.path else {
+            return Err(format!(
+                "`backend: stock` installs Xcode {text} with xcodes, which isn't installed, and simee doesn't install it: leave `backend` out to get it through your browser"
+            ));
+        };
+        step.what = format!("download and install Xcode {text} with xcodes (it uses aria2 when that is installed)");
+        step.argv = xcodes_argv(xcodes, probe.aria2.path.as_deref(), v, &dir);
+        let note = "xcodes signs in to Apple with your Apple Account: if it has no session, the run stops and asks you to run `xcodes signin` in your own terminal (simee never reads, stores or types your account or password)";
+        return Ok((step, note.into()));
+    }
+    let download = match &probe.download {
+        Some(Ok(d)) => d.clone(),
+        Some(Err(e)) => return Err(e.clone()),
+        None => return Err(format!("where Apple has Xcode {text} wasn't looked up")),
+    };
+    step.what = format!(
+        "get Xcode {text} from Apple through your browser: simee opens {}, you sign in there, and it installs {} once that is in your Downloads folder (several gigabytes: the release list has no size, Xcode 27.2's is 2.0 GB){}",
+        download.url(),
+        download.file(),
+        download.requires.as_ref().map_or(String::new(), |r| format!("; it needs macOS {r} or later")),
+    );
+    step.argv = ["simee", "tooling", "xcode", "install", &text, "--dir", &dir].map(str::to_owned).to_vec();
+    if req.backend != Requested::Auto {
+        step.argv.extend(["--backend".into(), backend_name(req.backend).into()]);
+    }
+    if let Some(sha) = &req.sha256 {
+        step.argv.extend(["--xip-sha256".into(), sha.clone()]);
+    }
+    step.get = Some(Get { download, dir, backend: req.backend, sha256: req.sha256.clone() });
+    let note = "you sign in to Apple on Apple's own page: simee never sees your account or password. It waits for the download; if that takes longer, the run stops with `needs_download`, and the same call with the same token goes on";
+    Ok((step, note.into()))
+}
+
+/// Blocks a plan that would download an Xcode this user can't finish: its license and first launch need an
+/// administrator, and whether this Mac has both for a release is only known once that release is here.
+pub fn stop_without_admin(plan: &mut Plan, probe: &Probe) {
+    let Some(t) = plan.target.as_ref().filter(|t| !t.installed) else { return };
+    if plan.blocked.is_some() || probe.can_sudo != Some(false) {
+        return;
+    }
+    let v = t.version.map(version_text).unwrap_or_default();
+    plan.blocked = Some(format!(
+        "nothing is downloaded: this user can't use sudo (not root, not in the admin group), and Xcode {v}'s license and first launch need an administrator. An administrator runs `simee tooling xcode install {v} --dir /Applications` on this Mac, then the script that `simee tooling xcode prepare --xcode {v} --print` prints; then repeat this. For the app alone, run `simee tooling xcode install {v} --dir ~/Applications`. If a sudo rule lets this user run those steps, add `try_sudo` (`--try-sudo`)"
+    ));
 }
 
 /// The token of a plan: 16 hex digits of the SHA-256 of the request and every step's command.
@@ -516,7 +531,7 @@ pub fn is_token(text: &str) -> bool {
 /// the commands the reviewed plan didn't list (nothing runs then). Reviewed steps the fresh plan
 /// no longer needs were done meanwhile.
 pub fn reconcile<'a>(reviewed: &[String], fresh: &'a Plan) -> Result<Vec<&'a Step>, Vec<String>> {
-    let new: Vec<String> = fresh.steps.iter().map(Step::command).filter(|c| !reviewed.contains(c)).collect();
+    let new: Vec<String> = fresh.steps.iter().map(Step::line).filter(|c| !reviewed.contains(c)).collect();
     if new.is_empty() { Ok(fresh.steps.iter().collect()) } else { Err(new) }
 }
 
@@ -565,9 +580,9 @@ pub fn license_id(plist: &str) -> Option<String> {
 /// What each helper is for, for the inventory.
 pub fn helper_purpose(name: &str) -> &'static str {
     match name {
-        "brew" => "Homebrew: installs xcodes and aria2 from homebrew/core",
-        "xcodes" => "installs Xcode releases and lists Apple's (`tooling_check`)",
-        "aria2c" => "aria2: xcodes downloads Xcode with it, over several connections, when it is there",
+        "brew" => "Homebrew: one place xcodes and aria2 come from; setup doesn't need or install it",
+        "xcodes" => "lists Apple's Xcode releases (`tooling_check`), and installs one with `backend: stock`; optional",
+        "aria2c" => "aria2: xcodes downloads Xcode with it, over several connections, when it is there; optional",
         _ => "",
     }
 }

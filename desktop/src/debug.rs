@@ -3771,7 +3771,8 @@ mod tests {
         d.aim("feed-A", false);
         d.set_pane(Some(PaneId::Accessibility));
         d.reload("feed-A");
-        drain_until(&mut d, "the join lands", |d| d.a11y.cursor.is_some());
+        // The reload also reads the screen reader's state, which does count as busy.
+        drain_until(&mut d, "the join and the reader's state land", |d| d.a11y.cursor.is_some() && d.busy == 0);
         assert!(d.a11y.model.frame().is_some());
         // A poll goes at once, and only one at a time.
         assert!(d.due("feed-A", 10.0).is_some());

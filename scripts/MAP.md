@@ -61,6 +61,7 @@
 - `check-fixture-provenance.py`: fails a `testdata/` or `fixtures/` directory with no `provenance.jsonc` here or above it (#4111); `check-fixture-provenance-baseline.txt` lists the directories that predate it and only shrinks
 - `check-rustdoc-fresh.py`: fails a CI job that uses `tinkworks/ci-setup` and runs `cargo doc` without an `rm -rf target/doc` step before the first one and after the last: rustdoc merges each crate into the restored doc directory, 200 s against 23 s on an empty one (#3309, docs/build.md "rustdoc's restored output")
 - `check-imports.sh` (fails when a release `emu` or `simee` strongly imports a symbol newer than macOS 11.0 (CoreAudio imports must be weak))
+- `check-loom.sh` (the loom model of the frame ring's seqlock: every schedule passes, and without the writer's or the reader's fences it must fail; `models.yml` runs it, #2285)
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
 - `check-merge.sh` (pre-push checks `check.sh` can't see from the branch alone: every workspace's lockfile resolves offline, and the branch merged with a moved `origin/main` still builds)
 - `check-new-crates.sh` (lists publishable workspace crates crates.io has never heard of and stops with the steps (a first version is published by hand), #1430; `--strict` also fails when the index can't be asked)
