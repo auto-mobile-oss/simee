@@ -47,6 +47,8 @@ struct Request {
     strict: bool,
     /// Whether the app's code is confined to the run's folder, with no network.
     sandbox: bool,
+    /// Whether the phone is on Wi-Fi and the app's connections are this host's; else it is in flight mode.
+    network: bool,
     timeout: Duration,
     install: bool,
     system_image: Option<PathBuf>,
@@ -60,8 +62,13 @@ impl Request {
         if activity.as_deref().is_some_and(|a| !a.contains('.') || a.contains(['/', ' '])) {
             return Err("`activity` is a class name with its package, such as com.example.MainActivity".into());
         }
-        if let Some(name) = ["runtime", "force", "network"].into_iter().find(|n| !p[*n].is_null()) {
+        if let Some(name) = ["runtime", "force"].into_iter().find(|n| !p[*n].is_null()) {
             return Err(format!("`{name}` is for an iOS app (`app`), not for an APK"));
+        }
+        let sandbox = opt_bool(p, "sandbox")?.unwrap_or(true);
+        let network = opt_bool(p, "network")?.unwrap_or(!sandbox);
+        if network && sandbox {
+            return Err("`network: true` needs `sandbox: false`: a confined Android app has no network. Do that for an app of your own only, since it then runs as you".into());
         }
         let (lines, steps) = steps_of(p)?;
         let grant: Vec<String> = match p.get("grant") {
@@ -77,7 +84,8 @@ impl Request {
             grant,
             animations: opt_bool(p, "animations")?.unwrap_or(true),
             strict: opt_bool(p, "strict")?.unwrap_or(false),
-            sandbox: opt_bool(p, "sandbox")?.unwrap_or(true),
+            sandbox,
+            network,
             timeout: timeout_of(p)?,
             install: opt_bool(p, "install")?.unwrap_or(false),
             system_image: optional_path(p, "system_image")?,
@@ -319,6 +327,7 @@ impl Staying {
             steps: &self.steps,
             grant: &[],
             animations: true,
+            online: false,
             strict: None,
             live: Some(live),
             code: self.ready.code.as_deref(),
@@ -482,6 +491,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         steps: &req.steps,
         grant: &req.grant,
         animations: req.animations,
+        online: req.network,
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
         code: with.code.as_deref(),
@@ -505,6 +515,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         "steps": steps,
         "exact": report.exact() && libraries.iter().all(|l| l.harmless().is_some()),
         "sandboxed": with.sandbox.is_some(),
+        "network": req.network,
         "boot_image": with.image.is_some(),
         "compiled": with.code.is_some(),
         "screen": {"width": host_app::WIDTH, "height": host_app::HEIGHT, "dpi": host_app::DPI},

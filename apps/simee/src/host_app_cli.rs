@@ -22,7 +22,7 @@ pub struct HostAppArgs {
     /// iOS: run on a version nobody walked, where screens may be wrong or missing. Lifts nothing else.
     #[arg(long)]
     pub force: bool,
-    /// iOS: let the app use the network. It stays in the sandbox otherwise.
+    /// Let the app use the network. An iOS app stays in the sandbox otherwise; an Android one needs `--no-sandbox`, where this is the default.
     #[arg(long)]
     pub network: bool,
     /// Android: the activity's class (default: the launcher's).
@@ -46,6 +46,9 @@ pub struct HostAppArgs {
     /// Android: run the app's code as you, with your files and network: only for an app of your own.
     #[arg(long)]
     pub no_sandbox: bool,
+    /// Android: keep the phone in flight mode, though `--no-sandbox` would put it on Wi-Fi.
+    #[arg(long, conflicts_with = "network")]
+    pub no_network: bool,
     /// How long the run may take (default 120).
     #[arg(long)]
     pub timeout_s: Option<u64>,
@@ -115,6 +118,9 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
     if a.no_sandbox {
         p["sandbox"] = json!(false);
     }
+    if a.no_network {
+        p["network"] = json!(false);
+    }
     Ok(p)
 }
 
@@ -183,6 +189,7 @@ mod tests {
             no_animations: false,
             strict: false,
             no_sandbox: false,
+            no_network: false,
             timeout_s: None,
             install: false,
             system_image: None,
@@ -205,6 +212,7 @@ mod tests {
             no_animations: true,
             strict: true,
             no_sandbox: true,
+            no_network: true,
             timeout_s: Some(9),
             ..args()
         })
@@ -212,7 +220,7 @@ mod tests {
         let shot = format!("screenshot {}", cwd.join("a.png").display());
         assert_eq!(p["steps"], json!(["tap Skip", "back", shot, "screenshot", "text  x "]));
         assert_eq!(p["grant"], json!(["android.permission.CAMERA"]));
-        assert_eq!(p["animations"], json!(false));
+        assert_eq!((&p["animations"], &p["network"]), (&json!(false), &json!(false)));
         assert_eq!((p["strict"].as_bool(), p["sandbox"].as_bool(), p["timeout_s"].as_u64()), (Some(true), Some(false), Some(9)));
         assert!(params(&HostAppArgs { steps_file: Some("/no/such/steps".into()), ..args() }).is_err());
     }

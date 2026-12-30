@@ -31,6 +31,9 @@ object Natives {
   /** SystemClock's uptime on System.nanoTime()'s clock: a frame compares the two, and on a Mac they differ. */
   @JvmStatic external fun oneClock(systemClock: Class<*>): Boolean
 
+  /** NetworkUtils binds to the one network there is ([WiFi]). */
+  @JvmStatic external fun oneNetwork(networkUtils: Class<*>): Boolean
+
   /** Who a name is, and what this process and thread used: 0, a stub's answer, is none of Android's. */
   @JvmStatic external fun processFacts(process: Class<*>, clock: Class<*>, debug: Class<*>): Boolean
 

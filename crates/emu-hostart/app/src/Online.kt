@@ -1,0 +1,210 @@
+// The phone on Wi-Fi: what one tells an app of its network when `host_app` is asked for one, in place of flight mode
+// (Services.kt). The connections are this host's own; the network's names and numbers are a phone's.
+package simee.host
+
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.InetAddresses
+import android.net.IpPrefix
+import android.net.LinkAddress
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkInfo
+import android.net.NetworkRequest
+import android.net.RouteInfo
+import android.net.wifi.SupplicantState
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.Parcelable
+import android.system.ErrnoException
+import android.system.GaiException
+import android.system.OsConstants
+import java.io.File
+import java.io.FileDescriptor
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+
+/** The host's own sockets and names, for an app with android.permission.INTERNET, as a phone's kernel has it. */
+class HostNetwork(os: libcore.io.Os, data: String) : Files(os, data) {
+  override fun socket(domain: Int, type: Int, protocol: Int): FileDescriptor {
+    if ((domain == OsConstants.AF_INET || domain == OsConstants.AF_INET6) && !WiFi.may("android.permission.INTERNET")) throw ErrnoException("socket", OsConstants.EPERM)
+    return super.socket(domain, type, protocol)
+  }
+
+  /** A Mac says a name is unknown where Android says it has no address. */
+  override fun android_getaddrinfo(node: String?, hints: android.system.StructAddrinfo?, netId: Int): Array<InetAddress> =
+    try {
+      super.android_getaddrinfo(node, hints, netId)
+    } catch (e: GaiException) {
+      throw if (e.error == OsConstants.EAI_NONAME) GaiException("android_getaddrinfo", OsConstants.EAI_NODATA) else e
+    }
+
+  /** Java's sockets are IPv6 ones. Of one with an IPv4 address a Mac says ::1.2.3.4 once its connection failed, and Android 1.2.3.4. */
+  override fun getsockname(fd: FileDescriptor?): java.net.SocketAddress {
+    val at = super.getsockname(fd)
+    val bytes = (at as? InetSocketAddress)?.address?.address ?: return at
+    val old = bytes.size == 16 && bytes.take(12).all { it.toInt() == 0 } && (bytes[12].toInt() != 0 || bytes[13].toInt() != 0)
+    return if (old) InetSocketAddress(InetAddress.getByAddress(bytes.copyOfRange(12, 16)), at.port) else at
+  }
+}
+
+object WiFi {
+  /** Whether the run has a network. */
+  var on = false
+  lateinit var permissions: Permissions
+
+  fun may(permission: String) = permissions.check(permission) == PackageManager.PERMISSION_GRANTED
+
+  private fun needs(permission: String) {
+    if (!may(permission)) throw SecurityException("ConnectivityService: Neither user ${android.os.Process.myUid()} nor current process has $permission.")
+  }
+
+  private const val INTERFACE = "wlan0"
+  private val network by lazy { Network::class.java.getDeclaredConstructor(Integer.TYPE).apply { isAccessible = true }.newInstance(100) }
+
+  /** This host's address on its own network, which it is asked for by a socket that sends nothing. */
+  private val address: Inet4Address by lazy {
+    val os = libcore.io.Libcore.os
+    val found = runCatching {
+      val fd = os.socket(OsConstants.AF_INET, OsConstants.SOCK_DGRAM, 0)
+      try {
+        os.connect(fd, InetAddresses.parseNumericAddress("192.0.2.1"), 9)
+        (os.getsockname(fd) as InetSocketAddress).address
+      } finally {
+        os.close(fd)
+      }
+    }
+    (found.getOrNull() ?: InetAddresses.parseNumericAddress("127.0.0.1")) as Inet4Address
+  }
+
+  private fun link() =
+    LinkProperties().apply {
+      setInterfaceName(INTERFACE)
+      addLinkAddress(LinkAddress::class.java.getDeclaredConstructor(InetAddress::class.java, Integer.TYPE).apply { isAccessible = true }.newInstance(address, 24))
+      addRoute(RouteInfo(IpPrefix(InetAddresses.parseNumericAddress("0.0.0.0"), 0), null, INTERFACE, RouteInfo.RTN_UNICAST))
+      // Those the host asks itself.
+      val lines = runCatching { File("/etc/resolv.conf").readLines() }.getOrDefault(emptyList())
+      for (l in lines) if (l.startsWith("nameserver ")) runCatching { addDnsServer(InetAddresses.parseNumericAddress(l.substring(11).trim())) }
+    }
+
+  private fun capabilities() =
+    NetworkCapabilities().apply {
+      addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+      for (c in
+        intArrayOf(
+          NetworkCapabilities.NET_CAPABILITY_INTERNET, NetworkCapabilities.NET_CAPABILITY_VALIDATED, NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
+          NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED, NetworkCapabilities.NET_CAPABILITY_TRUSTED, NetworkCapabilities.NET_CAPABILITY_NOT_VPN,
+          NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING, NetworkCapabilities.NET_CAPABILITY_FOREGROUND, NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED,
+          NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED, NetworkCapabilities.NET_CAPABILITY_NOT_VCN_MANAGED,
+        )) addCapability(c)
+    }
+
+  @Suppress("DEPRECATION")
+  private fun info(type: Int): NetworkInfo? =
+    when (type) {
+      ConnectivityManager.TYPE_WIFI ->
+        NetworkInfo(type, 0, "WIFI", "").apply {
+          setDetailedState(NetworkInfo.DetailedState.CONNECTED, null, "")
+          method(NetworkInfo::class.java, "setIsAvailable", 1).on(this, true)
+        }
+      ConnectivityManager.TYPE_MOBILE -> NetworkInfo(type, 0, "MOBILE", "")
+      else -> null
+    }
+
+  private fun tell(to: Messenger, what: Int, request: NetworkRequest, vararg more: Parcelable) {
+    val message = Message.obtain(null, what)
+    message.data = Bundle().apply { for (p in listOf(request, *more)) putParcelable(p.javaClass.simpleName, p) }
+    to.send(message)
+  }
+
+  private fun constant(name: String) = field(ConnectivityManager::class.java, name).getInt(null)
+
+  /** Who asks for a network, or for news of one, has it at once when it is this one; else, when it said so, hears after a while that there is none. */
+  private fun ask(a: Array<out Any?>, wanted: NetworkCapabilities?, type: Any, timeout: Int): NetworkRequest {
+    val request = request(wanted ?: capabilities(), type)
+    val messenger = a.firstNotNullOfOrNull { it as? Messenger } ?: return request
+    if (wanted == null || method(NetworkCapabilities::class.java, "satisfiedByNetworkCapabilities", 1).on(wanted, capabilities()) as Boolean)
+      tell(messenger, constant("CALLBACK_AVAILABLE"), request, network, capabilities(), link())
+    else if (timeout > 0) Handler(Looper.getMainLooper()).postDelayed(Runnable { tell(messenger, constant("CALLBACK_UNAVAIL"), request) }, timeout.toLong())
+    return request
+  }
+
+  private val types: Array<out Any> by lazy { Class.forName("android.net.NetworkRequest\$Type").enumConstants!! }
+
+  private fun typed(name: String) = types.first { it.toString() == name }
+
+  private fun state(answer: () -> Any?): Answer = { _ -> needs("android.permission.ACCESS_NETWORK_STATE"); answer() }
+
+  val connectivity: Map<String, Answer> =
+    mapOf(
+      "getActiveNetwork" to state { network },
+      "getAllNetworks" to state { arrayOf(network) },
+      "getNetworkForType" to { a -> needs("android.permission.ACCESS_NETWORK_STATE"); network.takeIf { a[0] == 1 } },
+      "getActiveNetworkInfo" to state { info(1) },
+      "getAllNetworkInfo" to state { arrayOf(info(0), info(1)) },
+      "getNetworkInfo" to { a -> needs("android.permission.ACCESS_NETWORK_STATE"); info(a[0] as Int) },
+      "getNetworkInfoForUid" to { a -> needs("android.permission.ACCESS_NETWORK_STATE"); info(1).takeIf { a[0] == network } },
+      "getNetworkCapabilities" to { a -> needs("android.permission.ACCESS_NETWORK_STATE"); capabilities().takeIf { a[0] == network } },
+      "getLinkProperties" to { a -> needs("android.permission.ACCESS_NETWORK_STATE"); link().takeIf { a[0] == network } },
+      "getActiveLinkProperties" to state { link() },
+      "isActiveNetworkMetered" to state { false },
+      "isDefaultNetworkActive" to { _ -> true },
+      "isNetworkSupported" to { a -> a[0] == 0 || a[0] == 1 },
+      "getRestrictBackgroundStatusByCaller" to state { ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED },
+      "getMultipathPreference" to state { 7 },
+      "getProxyForNetwork" to { _ -> null },
+      "getGlobalProxy" to { _ -> null },
+      "getDefaultRequest" to { _ -> request(NetworkCapabilities().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET), typed("REQUEST")) },
+      "requestNetwork" to { a ->
+        val type = types[a[2] as Int]
+        needs(if (type == typed("REQUEST")) "android.permission.CHANGE_NETWORK_STATE" else "android.permission.ACCESS_NETWORK_STATE")
+        ask(a, a[1] as NetworkCapabilities?, type, a[4] as Int)
+      },
+      "listenForNetwork" to { a ->
+        needs("android.permission.ACCESS_NETWORK_STATE")
+        ask(a, a[0] as NetworkCapabilities, typed("LISTEN"), 0)
+      },
+      "releaseNetworkRequest" to { _ -> null },
+      "pendingRequestForNetwork" to { a ->
+        needs("android.permission.CHANGE_NETWORK_STATE")
+        StoodIn.add(StoodIn.OUTSIDE, "the network: a PendingIntent for when there is one")
+        request(a[0] as NetworkCapabilities, typed("REQUEST"))
+      },
+    )
+
+  val wifi: Map<String, Answer> =
+    mapOf(
+      "getWifiEnabledState" to { _ -> WifiManager.WIFI_STATE_ENABLED },
+      "getVerboseLoggingLevel" to { _ -> WifiManager.VERBOSE_LOGGING_LEVEL_DISABLED },
+      // Which one it is, only those hear that may know where the phone is.
+      "getConnectionInfo" to { _ ->
+        WifiInfo::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance().apply {
+          method(WifiInfo::class.java, "setBSSID", 1).on(this, "02:00:00:00:00:00")
+          WifiInfo::class.java.getDeclaredMethod("setSupplicantState", SupplicantState::class.java).apply { isAccessible = true }.invoke(this, SupplicantState.COMPLETED)
+          method(WifiInfo::class.java, "setInetAddress", 1).on(this, address)
+          for ((name, n) in listOf("setLinkSpeed" to 433, "setTxLinkSpeedMbps" to 433, "setRxLinkSpeedMbps" to 433, "setRssi" to -50, "setFrequency" to 5180, "setNetworkId" to -1)) method(WifiInfo::class.java, name, 1).on(this, n)
+        }
+      },
+    )
+
+  /** What the settings say of it, by name. */
+  val settings = mapOf("airplane_mode_on" to "0", "wifi_on" to "1")
+
+  /** What a phone on Wi-Fi told everyone last, which who asks later gets. */
+  @Suppress("DEPRECATION")
+  val broadcasts: List<Intent>
+    get() =
+      listOf(
+        Intent(ConnectivityManager.CONNECTIVITY_ACTION).putExtra("networkInfo", info(1)).putExtra("networkType", 1).putExtra("inetCondition", 100),
+        Intent(WifiManager.WIFI_STATE_CHANGED_ACTION).putExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_ENABLED).putExtra("previous_wifi_state", WifiManager.WIFI_STATE_ENABLING),
+        Intent(WifiManager.NETWORK_STATE_CHANGED_ACTION).putExtra("networkInfo", info(1)),
+      )
+}

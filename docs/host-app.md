@@ -70,7 +70,7 @@ shell's environment and none of your open files. The answer has `sandboxed: true
 
 **On a Mac the sandbox doesn't hide what your other programs were started with.** The app can read the start commands and the environment of
 the programs you run, access tokens in them included. macOS has no sandbox rule that stops it. Confined, an app has no network and so no way to
-send them out. With `--no-sandbox` it has your network: run only apps you trust that way. On Linux the app can't read them.
+send them out. With `--no-sandbox` it has your network ([The network](#the-network)): run only apps you trust that way. On Linux the app can't read them.
 
 - **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
   files and network. Use that only for an app of your own.
@@ -231,6 +231,18 @@ The note holds for that copy and that version of the runtime only: if the copy, 
 the code is checked again. Changes are told by the copy's size, inode, times and the checksums its directory lists, not by
 reading it whole, so damage to the disk that changes none of them goes unnoticed. An APK used where it is gets no note.
 
+## The network
+
+In the sandbox, the default, the phone is in flight mode. Without it (`--no-sandbox`, `sandbox: false`) the phone is on Wi-Fi, and the app's
+connections are your computer's; the answer has `network: true`. `--no-network` (`network: false`) keeps such a run in flight mode, and
+`network: true` in the sandbox is refused.
+
+- The app is told what a phone on Wi-Fi tells it: an active, validated, unmetered network with internet, its link, and Wi-Fi switched on. Its network callbacks are called.
+- TCP, UDP and name lookups are your computer's. `127.0.0.1` is your computer too, so an app can reach a server you run there. An app without
+  `android.permission.INTERNET` gets no socket, and plain HTTP is refused where the app's own settings refuse it, as on a phone.
+- **HTTPS fails so far**: the certificates a phone trusts aren't there yet (#6175). A `WebView` still loads nothing.
+- The network never changes, and `PendingIntent`s that wait for one aren't sent.
+
 ## What stood in for the system
 
 `stood_in` lists what got only a default answer, at the start and then for the step that used it first:
@@ -263,7 +275,7 @@ on the network and a native library that doesn't load here always make a run ine
 - A window that forbids screenshots (`FLAG_SECURE`) is shown all the same.
 - Pages of a pager that are off the screen are listed as if they were on it.
 - A swipe's fling ends 75 to 143 px further along than on an emulator (three swipes of one list).
-- The phone is one in flight mode, with an app that was installed a moment ago: no network, an empty clipboard, no
+- The phone is one in flight mode unless it is [on Wi-Fi](#the-network), with an app that was installed a moment ago: an empty clipboard, no
   autofill service, and every system setting unset. An app that asks whether there is a network is told there is none,
   and that alone doesn't make a run inexact.
 - Animations take their time, and a step waits for them, up to 1.5 s. `--no-animations` (`animations: false`) turns them off as

@@ -146,6 +146,18 @@ EXPORT uint8_t Java_simee_host_Natives_processFacts(env e, object c, object proc
   return answer(e, process, p, 4) && answer(e, clock, t, 3) && answer(e, debug, d, 3);
 }
 
+// The one network there is: a process or a socket bound to it, or to none, has the connections it had.
+static int64_t bound_network;
+static uint8_t bind_process(env e, object c, int64_t network) { __atomic_store_n(&bound_network, network, __ATOMIC_RELAXED); return 1; }
+static int64_t bound_process(env e, object c) { return __atomic_load_n(&bound_network, __ATOMIC_RELAXED); }
+static int32_t bind_socket(env e, object c, object fd, int64_t network) { return 0; }
+
+EXPORT uint8_t Java_simee_host_Natives_oneNetwork(env e, object c, object utils) {
+  method m[] = {{"bindProcessToNetworkHandle", "(J)Z", (void *)bind_process}, {"getBoundNetworkHandleForProcess", "()J", (void *)bound_process},
+                {"bindSocketToNetworkHandle", "(Ljava/io/FileDescriptor;J)I", (void *)bind_socket}};
+  return answer(e, utils, m, 3);
+}
+
 // How long this process's other threads have run, together, in ms. Called on the main thread.
 EXPORT int64_t Java_simee_host_Natives_othersRan(env e, object c) {
   struct timespec all, own;

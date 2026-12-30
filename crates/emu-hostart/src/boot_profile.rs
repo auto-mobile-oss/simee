@@ -137,6 +137,7 @@ fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<(PathBuf, PathBu
         steps: &steps,
         grant: &[],
         animations: true,
+        online: false,
         live: None,
         strict: None,
         code: None,

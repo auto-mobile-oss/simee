@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Each step and a text its screen has to show.
 const STEPS: [(&str, &str); 18] = [
@@ -43,7 +43,7 @@ fn host_app(args: &[&str]) -> (bool, Value) {
         let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
         simee.arg("host-app").args(args).arg("--json");
         if unconfined {
-            simee.arg("--no-sandbox");
+            simee.args(["--no-sandbox", "--no-network"]);
         }
         simee.output().expect("simee runs")
     };
@@ -340,6 +340,115 @@ fn an_app_decodes_video() {
     if formats.iter().any(|(_, here)| *here) {
         assert!(shows(&png, (200, 500), [0, 0, 255]), "the last picture is blue");
     }
+}
+
+/// A server on 127.0.0.1 that sends each line and datagram back with "got " before it.
+fn echo() -> u16 {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = tcp.local_addr().expect("bound").port();
+    let udp = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("the same port");
+    std::thread::spawn(move || {
+        let mut b = [0; 64];
+        while let Ok((n, from)) = udp.recv_from(&mut b) {
+            let _ = udp.send_to(&[b"got ", &b[..n]].concat(), from);
+        }
+    });
+    std::thread::spawn(move || {
+        for one in tcp.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                if BufReader::new(&one).read_line(&mut line).is_ok() && !line.is_empty() {
+                    let _ = (&one).write_all(format!("got {line}").as_bytes());
+                }
+            });
+        }
+    });
+    port
+}
+
+/// What the fixture says of a phone on Wi-Fi, as an Android 16 emulator does, but for its datagram, which `adb reverse` brings no server.
+const ONLINE: &[&str] = &[
+    "active true",
+    "all true",
+    "can wifi internet true, validated true, unmetered true, no vpn true, unrestricted true, trusted true, foreground true, awake true",
+    "link interface wlan0, addresses true, default route true, servers true, proxy null, private false",
+    "info WIFI, connected true, available true, state CONNECTED/CONNECTED, roaming false, extra",
+    "info of wifi true",
+    "metered false",
+    "default active true",
+    "restricted background 1",
+    "proxy null",
+    "wifi 3 true",
+    "wifi network <unknown ssid> 02:00:00:00:00:00 COMPLETED, address true, speed true",
+    "flight mode 0",
+    "default callback available, capabilities, link, blocked false",
+    "callback available, capabilities, link, blocked false",
+    "requested available, capabilities, link, blocked false",
+    "cellular",
+    "changed 1 gone false",
+    "wifi changed 3",
+    "tcp got tcp, no delay true, keep alive false, to true 127.0.0.1",
+    "tcp of the network got tcp, no delay true, keep alive false, to true 127.0.0.1",
+    "udp got udp from true, bound true",
+    "refused ConnectException: failed to connect to /127.0.0.1 (port N)",
+    "refused at once ConnectException: failed to connect to /127.0.0.1 (port N)",
+    "too late SocketTimeoutException: Read timed out",
+    "no such name UnknownHostException: Unable to resolve host \"nobody.invalid\"",
+    "bound true true true null",
+    "localhost true",
+    "of the network true",
+    "http IOException: Cleartext HTTP traffic to 127.0.0.1 not permitted",
+];
+
+/// The only test that runs an app without the sandbox on purpose: simee's own fixture, with a server on this host. It asks for one name, which
+/// is nobody's.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's build tools"]
+fn without_the_sandbox_the_phone_is_on_wifi() {
+    let Some(_) = sdk() else { return };
+    let dir = sim_core::scratch::Scratch::new("e2e-host-app-online");
+    let apk = dir.join("fixture.apk");
+    if broadcasts(&apk).is_none() {
+        return;
+    }
+    let port = format!("text {}", echo());
+    let run = |network: &[&str], waits: usize| {
+        let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+        simee.arg("host-app").arg(&apk).args(["--activity", "simee.fixture.broadcasts.Online", "--json", "--no-sandbox"]).args(network);
+        simee.args(["--step", "tap port", "--step", &port, "--step", "tap Go"]);
+        for _ in 0..waits {
+            simee.args(["--step", "swipe 900,2300 900,2290 2500"]);
+        }
+        let out = simee.args(["--step", "observe"]).output().expect("simee runs");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        assert!(out.status.success(), "{v:#}");
+        let texts = v["steps"].as_array().and_then(|s| s.last()).map(|s| s["texts"].clone()).unwrap_or_default();
+        let said = texts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|t| t.starts_with("ONLINE"))
+            .unwrap_or_default()
+            .to_owned();
+        (v, said)
+    };
+    let (v, said) = run(&[], 3);
+    assert_eq!((&v["sandboxed"], &v["network"]), (&json!(false), &json!(true)));
+    let lines: Vec<&str> = said.lines().skip(1).map(str::trim).collect();
+    assert_eq!(lines.len(), ONLINE.len(), "{said}");
+    for (line, want) in lines.iter().zip(ONLINE) {
+        assert!(
+            line.starts_with(want) && (!want.starts_with("refused") || line.ends_with("ECONNREFUSED (Connection refused)")),
+            "{line}\n{want}"
+        );
+    }
+    let outside = v.to_string();
+    assert!(!outside.contains("the network: "), "using it is nothing that stands in: {v:#}");
+    let (v, said) = run(&["--no-network"], 3);
+    assert_eq!(v["network"], false);
+    assert!(said.contains("active false") && said.contains("metered true") && !said.contains("got tcp"), "flight mode: {said}");
 }
 
 /// What the fixture's screen with sound says, as an Android 16 emulator does: of a decoder what comes out, and again after

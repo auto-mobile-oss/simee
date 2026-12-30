@@ -122,6 +122,7 @@ object HostApp {
     val providers = FutureTask { Spans.of("security_providers") { method(Class.forName("android.security.keystore2.AndroidKeyStoreProvider"), "install", 0).on(null) } }
     Thread(providers, "providers").start()
     val permissions = Spans.of("permissions") { Permissions(File(resources)) }
+    WiFi.permissions = permissions
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
     fun signers(of: String) = File(work, "$of.txt").readLines().filter { it.isNotBlank() }.map(::Signature)
     Spans.of("sandbox_tested") { awaitSandbox(File(work, "sandbox-tested")) }
@@ -213,7 +214,9 @@ object HostApp {
     SystemProperties.set("debug.choreographer.vsync", "false")
     // Below what checks each call, which compares with the same numbers.
     if (libcore.io.Libcore.os.uname().sysname != "Linux") libcore.io.Libcore.os.let { it.set("os", Numbers(it.get("os") as libcore.io.Os)) }
-    libcore.io.Libcore.os = Offline(libcore.io.Libcore.os, work.path)
+    WiFi.on = File(work, "online").exists()
+    if (WiFi.on) check(Natives.oneNetwork(Class.forName("android.net.NetworkUtils"))) { "NetworkUtils's natives were not replaced" }
+    libcore.io.Libcore.os = if (WiFi.on) HostNetwork(libcore.io.Libcore.os, work.path) else Offline(libcore.io.Libcore.os, work.path)
     // What java.lang.System read of the kernel before: libraries tell Android from others by it.
     val kernel = libcore.io.Libcore.os.uname()
     (field(System::class.java, "unchangeableProps").get(null) as java.util.Properties).apply {

@@ -141,8 +141,8 @@ class Broadcasts(private val app: App, private val permissions: Permissions, pri
   @Synchronized
   private fun register(receiver: IIntentReceiver?, filter: IntentFilter, permission: String?): Intent? {
     if (receiver != null) listening += Listener(receiver, filter, permission)
-    val now = (kept + (battery to null)).filter { (intent, type) -> meets(filter, intent, type) }.map { it.first }
-    for (action in SYSTEM_KEEPS) if (filter.hasAction(action)) StoodIn.add(StoodIn.OUTSIDE, "a broadcast the system keeps: $action")
+    val now = (kept + (battery to null) + (if (WiFi.on) WiFi.broadcasts else emptyList()).map { it to null }).filter { (intent, type) -> meets(filter, intent, type) }.map { it.first }
+    for (action in SYSTEM_KEEPS) if (filter.hasAction(action) && now.none { it.action == action }) StoodIn.add(StoodIn.OUTSIDE, "a broadcast the system keeps: $action")
     if (receiver != null) for (intent in now) give(receiver, intent, 0, null, null, false, true)
     return now.firstOrNull()?.let(::Intent)
   }
