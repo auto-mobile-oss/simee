@@ -2,7 +2,7 @@
 feature: android/frames
 title: Frame pacing on an emulator
 benchmark: Frame pacing
-caption: Frames pace at 0.25% janky on the tablet.
+caption: Frames pace at 0% janky on the tablet.
 duration_s: 10
 setup:
   devices:
