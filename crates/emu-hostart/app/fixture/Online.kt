@@ -117,9 +117,21 @@ class Online : Activity() {
       "bound " + said { net.bindProcessToNetwork(on).toString() + " " + (net.boundNetworkForProcess == on) + " " + net.bindProcessToNetwork(null) + " " + net.boundNetworkForProcess },
       "localhost " + said { InetAddress.getAllByName("localhost").any { it.isLoopbackAddress } },
       "of the network " + said { on!!.getAllByName("localhost").any { it.isLoopbackAddress } },
-      "http " + said { (java.net.URL("http://127.0.0.1:$port/hello").openConnection() as java.net.HttpURLConnection).run { "$responseCode ${inputStream.bufferedReader().readText().trim()}" } },
+      "http " + said { hello("http://127.0.0.1:$port") },
+      "https " + said { hello("https://localhost:$port") },
+      "https of nobody trusted " + said { hello("https://127.0.0.1:$port") },
+      "trusts " + said {
+        val all = java.security.KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+        val one = all.getCertificate(all.aliases().nextElement()) as java.security.cert.X509Certificate
+        val trust = javax.net.ssl.TrustManagerFactory.getInstance("PKIX").apply { init(null as java.security.KeyStore?) }.trustManagers[0] as javax.net.ssl.X509TrustManager
+        // Android has a check without a name refused where some names have rules of their own.
+        android.net.http.X509TrustManagerExtensions(trust).checkServerTrusted(arrayOf(one), "RSA", "simee.invalid")
+        "many ${all.size() > 100}, all of them the system's ${all.aliases().toList().all { it.startsWith("system:") }}, the same ${trust.acceptedIssuers.size == all.size()}"
+      },
     )
   }
+
+  private fun hello(at: String): String = (java.net.URL("$at/hello").openConnection() as java.net.HttpURLConnection).run { "$responseCode ${inputStream.bufferedReader().readText().trim()}" }
 
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
