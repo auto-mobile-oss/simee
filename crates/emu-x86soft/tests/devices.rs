@@ -1,8 +1,8 @@
 //! What an instruction that reaches a device leaves behind, with each engine.
 //!
-//! Translated code can't do such an access: it leaves the block in its middle, the interpreter does the instruction, and another block goes on
-//! behind it. Nobody may see where one ends and the other begins. So the guests here note all registers and flags after every step, and what each
-//! handler finds on its stack.
+//! Translated code can't do such an access: it leaves the block, and the interpreter does the instruction and for a while those that follow it.
+//! Wherever the change is, nobody may see it. Each guest here goes round often enough that the code behind an access is run by the
+//! interpreter first and by a block later, and notes all registers and flags after every step, and what each handler finds on its stack.
 
 mod rig;
 
@@ -31,7 +31,7 @@ const RECORD: usize = 18;
 /// What it is, five words of the stack, and CR2.
 const FRAME: usize = 7;
 
-/// Most of them with all blocks made.
+/// More than it takes until every place has its block.
 const ROUNDS: u32 = 40;
 
 /// Notes all registers and flags, and changes none.
@@ -133,7 +133,7 @@ fn same(handlers: impl Fn(&mut CodeAssembler) -> Asm, body: impl Fn(&mut CodeAss
             panic!("{engine:?} differs in word {i}: {:x?}, not {:x?}", &other.log[from..=i], &first.log[from..=i]);
         }
         assert_eq!((&first.writes, first.reads), (&other.writes, other.reads), "{engine:?}");
-        // Blocks ran, and the interpreter did the accesses.
+        // Both ways of getting on behind an access were used.
         assert!(other.counters.blocks > 0 && other.counters.interpreted > u64::from(ROUNDS), "{:?}", other.counters);
     }
     first
@@ -451,12 +451,22 @@ fn accesses(engine: Engine, count: usize, tail: usize, rounds: u32) -> (Counters
     (ran.counters, started.elapsed().as_secs_f64())
 }
 
+/// #5367: a block was made for each access of a row, from the next instruction on.
+#[test]
+fn accesses_in_a_row_have_no_block_each() {
+    if engines().contains(&Engine::Translate) {
+        // The fourth time each place would have one.
+        let (c, _) = accesses(Engine::Translate, 4096, 0, 3);
+        assert!(c.blocks < 100, "{c:?}");
+    }
+}
+
 /// What is left of a block after an access isn't the interpreter's for good.
 #[test]
 fn what_follows_an_access_gets_a_block() {
     if engines().contains(&Engine::Translate) {
         let (c, _) = accesses(Engine::Translate, 1, 40, 5000);
-        // Each access, and little of the 43 instructions after it.
+        // The access, and at first the 43 instructions after it.
         assert!(c.interpreted < 5000 + 500, "{c:?}");
     }
 }
