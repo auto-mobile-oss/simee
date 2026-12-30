@@ -1,10 +1,14 @@
-//! A blocking Chrome DevTools Protocol client: one WebSocket, commands answered by id, the page's
-//! console and crashes kept as a log for a failing test to print. Flattened sessions (`Target.attachToTarget` with `flatten: true`) let
-//! one connection to the browser drive every page, so no HTTP request is needed to find them.
+//! A blocking Chrome DevTools Protocol client: commands answered by id, the page's console and
+//! crashes kept as a log. Flattened sessions (`Target.attachToTarget` with `flatten: true`) let one
+//! connection to the browser drive every page, so no HTTP request is needed to find them. The
+//! connection is the browser's debugging pipe (NUL-terminated messages; no port is opened) or its
+//! WebSocket.
 //!
-//! Only the test thread talks to Chromium; a call holds the connection until its reply arrives.
+//! A call holds the connection until its reply arrives.
 
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -52,10 +56,20 @@ pub struct Event {
 
 /// The connection to a browser's DevTools endpoint.
 pub struct Cdp {
-    socket: WebSocket<TcpStream>,
+    transport: Transport,
     next_id: u64,
     /// The console output, uncaught exceptions and crashes seen so far, one line each.
     log: Vec<String>,
+}
+
+enum Transport {
+    Socket(Box<WebSocket<TcpStream>>),
+    /// A thread writes and a thread reads, so a browser that stops reading or writing costs a
+    /// call its timeout, never more.
+    Pipe {
+        to: Sender<Vec<u8>>,
+        from: Receiver<Vec<u8>>,
+    },
 }
 
 /// The most log lines kept.
@@ -83,31 +97,63 @@ impl Cdp {
         stream.set_read_timeout(Some(timeout)).map_err(|e| Error::Connection(e.to_string()))?;
         stream.set_write_timeout(Some(CALL_TIMEOUT)).map_err(|e| Error::Connection(e.to_string()))?;
         let (socket, _) = tungstenite::client(url, stream).map_err(|e| Error::Connection(format!("handshake with {url}: {e}")))?;
-        let mut cdp = Cdp { socket, next_id: 1, log: Vec::new() };
-        cdp.set_read_timeout(Some(CALL_TIMEOUT));
-        Ok(cdp)
+        Ok(Cdp { transport: Transport::Socket(Box::new(socket)), next_id: 1, log: Vec::new() })
     }
 
-    fn set_read_timeout(&mut self, timeout: Option<Duration>) {
-        // Best effort: a socket that refuses is one the next read reports.
-        let _ = self.socket.get_ref().set_read_timeout(timeout);
+    /// Speaks over a debugging pipe: `to` is what the browser reads (its fd 3), `from` what it
+    /// writes (its fd 4).
+    pub fn pipe(mut to: impl Write + Send + 'static, from: impl Read + Send + 'static) -> Cdp {
+        let (send, outbox) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for message in outbox {
+                if to.write_all(&message).and_then(|()| to.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+        let (inbox, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            for message in BufReader::new(from).split(0).map_while(std::result::Result::ok) {
+                if inbox.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        Cdp { transport: Transport::Pipe { to: send, from: receive }, next_id: 1, log: Vec::new() }
+    }
+
+    fn send(&mut self, method: &str, message: String) -> Result<()> {
+        let failed = |e: String| Error::Connection(format!("sending {method}: {e}"));
+        match &mut self.transport {
+            Transport::Socket(socket) => socket.send(Message::text(message)).map_err(|e| failed(e.to_string())),
+            Transport::Pipe { to, .. } => {
+                let mut bytes = message.into_bytes();
+                bytes.push(0);
+                to.send(bytes).map_err(|_| failed("the pipe is closed".into()))
+            }
+        }
     }
 
     /// Sends a command and waits for its reply: the `result`, or the browser's error. Events that
     /// arrive meanwhile go to [`Cdp::log`]. `session` addresses an attached target
     /// (`None`: the browser).
     pub fn call(&mut self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+        self.call_within(session, method, params, CALL_TIMEOUT)
+    }
+
+    /// [`Cdp::call`], waiting `timeout` for the reply.
+    pub fn call_within(&mut self, session: Option<&str>, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
         let mut message = json!({ "id": id, "method": method, "params": params });
         if let Some(session) = session {
             message["sessionId"] = json!(session);
         }
-        self.socket.send(Message::text(message.to_string())).map_err(|e| Error::Connection(format!("sending {method}: {e}")))?;
-        let end = Instant::now() + CALL_TIMEOUT;
+        self.send(method, message.to_string())?;
+        let end = Instant::now() + timeout;
         loop {
             let Some(value) = self.read_message(end)? else {
-                return Err(Error::Connection(format!("no reply to {method} within {}s", CALL_TIMEOUT.as_secs())));
+                return Err(Error::Connection(format!("no reply to {method} within {}s", timeout.as_secs())));
             };
             match route(&value) {
                 Routed::Reply { id: got, outcome } if got == id => {
@@ -152,11 +198,22 @@ impl Cdp {
             if left.is_zero() {
                 return Ok(None);
             }
-            self.set_read_timeout(Some(left));
-            match self.socket.read() {
-                Ok(Message::Text(text)) => {
-                    return serde_json::from_str(text.as_str()).map(Some).map_err(|e| Error::Connection(format!("malformed message: {e}")));
+            let parse =
+                |bytes: &[u8]| serde_json::from_slice(bytes).map(Some).map_err(|e| Error::Connection(format!("malformed message: {e}")));
+            let socket = match &mut self.transport {
+                Transport::Socket(socket) => socket,
+                Transport::Pipe { from, .. } => {
+                    return match from.recv_timeout(left) {
+                        Ok(bytes) => parse(&bytes),
+                        Err(RecvTimeoutError::Timeout) => Ok(None),
+                        Err(RecvTimeoutError::Disconnected) => Err(Error::Connection("closed by the browser".into())),
+                    };
                 }
+            };
+            // Best effort: a socket that refuses is one the next read reports.
+            let _ = socket.get_ref().set_read_timeout(Some(left));
+            match socket.read() {
+                Ok(Message::Text(text)) => return parse(text.as_bytes()),
                 Ok(Message::Close(frame)) => return Err(Error::Connection(format!("closed by the browser: {frame:?}"))),
                 // Pings are answered by the library on the next read or write.
                 Ok(_) => {}
@@ -234,6 +291,37 @@ pub fn exception_text(reply: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pipe_carries_nul_terminated_messages_both_ways() {
+        let (browser_reads, to) = std::io::pipe().expect("a pipe");
+        let (from, mut browser_writes) = std::io::pipe().expect("a pipe");
+        let mut cdp = Cdp::pipe(to, from);
+        let browser = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            BufReader::new(browser_reads).read_until(0, &mut asked).expect("a command");
+            assert_eq!(asked.pop(), Some(0));
+            let asked: Value = serde_json::from_slice(&asked).expect("JSON");
+            let answer = json!({"id": asked["id"], "result": {"method": asked["method"]}}).to_string();
+            write!(browser_writes, "{{\"method\":\"Inspector.targetCrashed\"}}\0{answer}\0").expect("answered");
+        });
+        assert_eq!(cdp.call(None, "Browser.getVersion", json!({})).expect("a reply"), json!({"method": "Browser.getVersion"}));
+        assert_eq!(cdp.log().len(), 1);
+        browser.join().expect("the browser");
+        let error = cdp.call(None, "Page.enable", json!({})).expect_err("nobody is there");
+        assert!(matches!(error, Error::Connection(_)), "{error}");
+    }
+
+    #[test]
+    fn a_silent_pipe_costs_a_call_its_timeout() {
+        let (_browser_reads, to) = std::io::pipe().expect("a pipe");
+        let (from, _browser_writes) = std::io::pipe().expect("a pipe");
+        let started = Instant::now();
+        let error =
+            Cdp::pipe(to, from).call_within(None, "Browser.getVersion", json!({}), Duration::from_millis(200)).expect_err("silence");
+        assert!(error.to_string().contains("no reply"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
 
     #[test]
     fn replies_events_and_errors_are_told_apart() {

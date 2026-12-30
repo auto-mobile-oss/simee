@@ -252,3 +252,66 @@ fn awaiting_an_event_named_change_is_refused() {
     assert!(matches!(rt.await_event(&named("change"), 100), Err(RunError::Refused { .. })));
     assert_eq!(rt.inspect().clock_ms, 0);
 }
+
+#[test]
+fn a_drawing_holds_the_live_values_and_leads_back_from_an_element_to_its_actions() {
+    let mut rt = Runtime::show(json!({
+        "id": "drawn",
+        "window": { "placement": { "type": "fullscreen" } },
+        "state": { "count": 0 },
+        "root": { "type": "stack", "id": "nav", "start": "home", "screens": {
+            "home": { "type": "column", "children": [
+                { "type": "button", "label": "Plus", "testTag": "plus", "onTap": [{ "type": "increment", "key": "count" }] },
+                { "type": "pager", "id": "p", "children": [{ "type": "text", "text": "one" }, { "type": "text", "text": "two" }] },
+                { "type": "button", "label": "Go", "onTap": [
+                    { "type": "setPage", "pager": "p", "page": "next" },
+                    { "type": "push", "stack": "nav", "screen": "more" }
+                ] }
+            ] },
+            "more": { "type": "text", "text": "More" }
+        } }
+    }))
+    .expect("shows");
+    let drawing = rt.drawing().expect("drawn");
+    let home = &drawing.spec["root"]["screens"]["home"]["children"];
+    assert_eq!(home[0]["testTag"], json!("simee-run-0"));
+    assert_eq!(home[2]["testTag"], json!("simee-run-1"));
+    assert_eq!(home[1]["stateKey"], json!("simee-run-page-0"));
+    assert_eq!(drawing.spec["state"]["simee-run-page-0"], json!(0));
+
+    let ids = |all: &[&str]| all.iter().map(ToString::to_string).collect::<Vec<_>>();
+    rt.tap_drawn(&drawing, &ids(&["simee-run-0.label", "simee-run-0"])).expect("the button's");
+    rt.tap_drawn(&drawing, &ids(&["simee-run-1"])).expect("the second button's");
+    assert_eq!(rt.inspect().state["count"], json!(1));
+    let after = rt.drawing().expect("drawn");
+    assert_eq!(after.spec["root"]["start"], json!("more"), "the top screen is the one drawn first");
+    assert_eq!(after.spec["root"]["screens"]["home"]["children"][1]["stateKey"], json!("simee-run-page-0"));
+    assert_eq!(after.spec["state"]["simee-run-page-0"], json!(1));
+    assert_eq!(after.spec["state"]["count"], json!(1));
+    // The running spec keeps no mark.
+    assert!(!rt.inspect().state.contains_key("simee-run-page-0"));
+
+    for nothing in [ids(&[]), ids(&["plus"]), ids(&["simee-run-9"])] {
+        let error = rt.tap_drawn(&after, &nothing).expect_err("nothing to run");
+        assert!(error.to_string().contains("onTap"), "{error}");
+    }
+}
+
+#[test]
+fn a_tap_on_a_repeated_item_runs_only_actions_that_need_no_item() {
+    let mut rt = Runtime::show(json!({
+        "id": "rows",
+        "window": { "placement": { "type": "fullscreen" } },
+        "state": { "count": 0, "picked": "" },
+        "root": { "type": "column", "repeat": { "items": [{ "name": "a" }, { "name": "b" }], "as": "row" }, "children": [
+            { "type": "button", "label": "{row.name}", "onTap": [{ "type": "increment", "key": "count" }] },
+            { "type": "button", "label": "Pick", "onTap": [{ "type": "setState", "key": "picked", "value": "{row.name}" }] }
+        ] }
+    }))
+    .expect("shows");
+    let drawing = rt.drawing().expect("drawn");
+    rt.tap_drawn(&drawing, &["simee-run-0".into()]).expect("needs no item");
+    let error = rt.tap_drawn(&drawing, &["simee-run-1".into()]).expect_err("needs the item");
+    assert!(matches!(error, RunError::Refused { .. }), "{error}");
+    assert_eq!(rt.inspect().state["picked"], json!(""));
+}

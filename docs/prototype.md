@@ -269,6 +269,8 @@ Both dismiss what they show when the server's connection closes, so run a `simee
 | `{advance_ms: ms}` | moves the prototype's clock and fires the timers due |
 | `{await_event: {name?, kind?, within_ms?}}` | the next such event, moving the clock at most `within_ms` (5000) for it |
 | `{inspect: true}` | the screen at that point |
+| `{screenshot: true}` or `{screenshot: "/abs/shot.png"}` | the screen drawn, as PNG ("With an installed browser" below) |
+| `{tap: {x, y}}` | a tap on that pixel of the screenshot |
 
 The answer has a row per step and the last `screen`: the state, `/data`, each stack's path, each pager's page and the nodes on
 screen with their text. The first step that fails ends the run, and `simee prototype-run` then exits non-zero.
@@ -278,7 +280,29 @@ screen with their text. The first step that fails ends the run, and `simee proto
   a platform, an event or the clock.
 - A node under `visibleWhen` or `openWhen` is listed with `conditional: true` and can't be tapped or typed into. A `repeat` is
   listed once, and `onAppear`, `enabledWhen` and a control's own change (a switch, a slider) aren't run.
-- Nothing is drawn: no screenshot and no tap by coordinates yet. Nothing is kept after the call.
+- Nothing is drawn unless a step asks for it. Nothing is kept after the call.
+
+#### With an installed browser: screenshots and taps by coordinates
+
+`{screenshot}` and `{tap: {x, y}}` draw [the web page](#as-a-web-page) of the prototype as it stands in a Chromium or Chrome
+already on the computer, headless. Nothing is downloaded or bundled, and no Node is used: simee speaks the DevTools protocol.
+The browser is looked for only when a step needs it, and a call without one is refused before any step runs, with the
+command that installs one.
+
+| What | Rule |
+| --- | --- |
+| Which browser | `CHROME_BIN`; else `chrome`, `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser` or `microsoft-edge` on `PATH`; else where Chrome, Chromium and Edge install on macOS and Windows. With `simee serve` running, its environment is the one read |
+| Install | `brew install --cask google-chrome`, `sudo apt-get install chromium`, `winget install Google.Chrome` |
+| Screenshot | the screen of the device frame `frame` (`pixel-9`: 411x923), one pixel a point. `x` and `y` are its pixels. `browser` in the answer says what drew it |
+| Tap | what the page draws at the point decides: the innermost node there with an `onTap` runs it. A disabled control, a part of a node with its own action (a tab, a toolbar item) and a control's own change (a switch) are not run |
+| Drawn, so tappable | what `visibleWhen` and `openWhen` show, which `{tap: node}` refuses, and each item of a `repeat`, when the actions need nothing from the item |
+| Lifetime | one browser per call, stopped by its PID when the call ends: asked to close, then its process group (a Job Object on Windows) killed. A `simee` that is itself killed takes the browser with it, and leaves the profile directory (`simee-chrome-*`) in the temporary directory |
+| Network | none: the page's policy allows none, and the browser's proxy is a closed port with no name resolving. On Linux and macOS the protocol goes over a pipe, so no port is opened; on Windows over a loopback port |
+| Sandbox | Chromium's own. Where it can't start one (root, some containers and Linux policies) it is started again with `--no-sandbox` |
+
+The page is the web export's, with its limits: icons are letters, images are empty boxes (`images_missing`: `prototype_run`
+takes none), and `webView`, `loadingIndicator`, `contextMenu` and `popover` are boxes. The status bar shows the time of day,
+so two screenshots of one screen can differ there.
 
 ### With no device: host ART
 
@@ -1074,7 +1098,7 @@ The contract walk is complete; what is missing is the semantic modules AutoMobil
 - placeholder findings are ported (`placeholders.rs`, `placeholders::lint`: a `{item.x}`, `{index}`, `{props.x}` or `{key}` in a display field the bindable-field scan does not bind, such as `textField.placeholder` and `checkbox.label`, or a `{key}` in a `chip.label`, is reported by JSON path with the reason, at most 50 and never a refusal; wiring it into `show`'s answer is not done yet, as with the accessibility lint)
 - strings, links and widget checks are ported (`strings.rs`, `links.rs`, `widgets.rs`, each where AutoMobile runs it: `{t:}` placeholders against the default table, `semantics`, inbound `links` tables and their `{link}` bindings, `linkify`, bar scroll targets, lazy list nesting and end triggers, scroll linked motion, `shimmer`, attention loops, keyframe triggers, charts and tooltip anchors; 60 fixtures: 11 `strings-*`, 8 `links-*`, 8 `scroll-motion-*`, 7 `chart-*`, 5 `tooltip-*`, 5 `list-*`, 5 `bar-scroll-*`, 4 `loop-*` and 7 others)
 - request and data validation is ported (`request_checks.rs`), and so are the motion rules (`motion.rs`: `press` needs a pressable node, a zoomable image has no `onDoubleTap`, stagger plus transition delays within 600 ms) and the library's secure scan budget (`policy.rs`: 4194304 expanded UTF-8 bytes); the invalid corpus is fully matched and `corpus-baseline.txt` is empty
-- a device-free runtime is in (`runtime.rs`: `Runtime` shows, patches, inspects, taps by node, types and awaits events on a fake clock, with no emulator or simulator; all 11 shared action traces pass in `tests/action_traces.rs`); it refuses `request`, `platform` and `scrollTo` actions and values read from a platform, event or clock by name. `prototype_run` runs it. Not yet: the optional Chromium driver (screenshot, tap by coordinates) the issue describes (#4061)
+- a device-free runtime is in (`runtime.rs`: `Runtime` shows, patches, inspects, taps by node, types and awaits events on a fake clock, with no emulator or simulator; all 11 shared action traces pass in `tests/action_traces.rs`); it refuses `request`, `platform` and `scrollTo` actions and values read from a platform, event or clock by name. `prototype_run` runs it. A `screenshot` or `tap` at a point draws the web page in an installed Chromium (#4061, "With an installed browser" above)
 - component expansion (`use`), which patches refuse and `show` expands
 - object key order: JSON objects here iterate sorted, AutoMobile's in authored order; it only decides which of two errors in one object is reported first. The string placeholder scan reads the spec text once more for the authored order (`order.rs`); every other check still iterates sorted, and a spec given as a decoded value has no authored order. `serde_json`'s `preserve_order` is not an option: it would reorder every JSON object the other crates write (pinned byte for byte in the API and MCP tests)
 
