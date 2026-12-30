@@ -3,9 +3,14 @@
 //!
 //! ```toml
 //! xcode = "27.2"
+//! xcode_xip_sha256 = "<64 hex digits>"
 //! runtimes = ["ios 27.2", "ios 18.6"]
 //! android = ["36 google_apis"]
 //! ```
+//!
+//! `xcode` also selects the Xcode simee uses in the project ([`crate::project_xcode`]), and
+//! `xcode_xip_sha256` records the digest of the pinned release's `.xip`; it is checked for its form, and
+//! nothing compares it with a file yet.
 //!
 //! Pure parsing plus a walk over a caller-supplied reader; `read_up` is the one file read. A
 //! runtime a pin names is never offered to `tooling_cleanup` or `reclaim` ([`ProjectPins::keeps`]).
@@ -52,6 +57,8 @@ pub struct AndroidPin {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectPins {
     pub xcode: Option<XcodePin>,
+    /// The SHA-256 of the pinned Xcode's `.xip`, 64 lower-case hex digits.
+    pub xcode_xip_sha256: Option<String>,
     pub runtimes: Vec<RuntimePin>,
     pub android: Vec<AndroidPin>,
     /// Keys this version doesn't know: kept, not an error, so a newer file still reads.
@@ -134,6 +141,11 @@ pub fn parse(text: &str) -> Result<ProjectPins, PinsError> {
                 let s = item.as_str().ok_or_else(|| PinsError("xcode must be a string like \"27.2\"".into()))?;
                 pins.xcode = Some(xcode_version::parse(s).map_err(|e| PinsError(format!("xcode: {e}")))?);
             }
+            "xcode_xip_sha256" => {
+                let s = item.as_str().map(str::trim).filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+                let s = s.ok_or_else(|| PinsError("xcode_xip_sha256 must be a string of 64 hex digits, a SHA-256".into()))?;
+                pins.xcode_xip_sha256 = Some(s.to_ascii_lowercase());
+            }
             "runtimes" => pins.runtimes = strings(item, key)?.iter().map(|e| runtime_pin(e)).collect::<Result<_, _>>()?,
             "android" => pins.android = strings(item, key)?.iter().map(|e| android_pin(e)).collect::<Result<_, _>>()?,
             other => pins.unknown.push(other.to_owned()),
@@ -157,7 +169,7 @@ pub fn find(start: &Path, read: impl Fn(&Path) -> std::io::Result<String>) -> Op
         let file = dir.join(DIR_NAME).join(FILE_NAME);
         match read(&file) {
             Ok(text) => Some(FoundPins { file, pins: parse(&text) }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if xcode_version::is_absent(&e) => None,
             Err(e) => Some(FoundPins { file, pins: Err(PinsError(format!("couldn't be read: {e}"))) }),
         }
     })
@@ -165,7 +177,7 @@ pub fn find(start: &Path, read: impl Fn(&Path) -> std::io::Result<String>) -> Op
 
 /// [`find`] over the real filesystem.
 pub fn read_up(start: &Path) -> Option<FoundPins> {
-    find(start, |p| std::fs::read_to_string(p))
+    find(start, xcode_version::read_small)
 }
 
 impl RuntimePin {
@@ -297,6 +309,17 @@ mod tests {
         assert_eq!(p.android[0], AndroidPin { raw: "36 google_apis".into(), api: "36".into(), variant: Some("google_apis".into()) });
         assert_eq!(p.android[1].variant, None);
         assert_eq!(p.unknown, ["future"]);
+    }
+
+    #[test]
+    fn a_xip_digest_is_64_hex_digits_in_any_case() {
+        let digest = |s: &str| parse(&format!("xcode = \"27.2\"\nxcode_xip_sha256 = {s}\n"));
+        let p = digest(&format!("\"{}\"", "Ab".repeat(32))).unwrap();
+        assert_eq!(p.xcode_xip_sha256, Some("ab".repeat(32)));
+        assert!(p.xcode.is_some() && p.unknown.is_empty());
+        for bad in ["\"\"".to_owned(), format!("\"{}\"", "a".repeat(63)), format!("\"{}\"", "g".repeat(64)), "12".to_owned()] {
+            assert!(digest(&bad).unwrap_err().0.contains("64 hex digits"), "{bad}");
+        }
     }
 
     #[test]
