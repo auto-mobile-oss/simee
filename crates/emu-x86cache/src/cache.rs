@@ -102,6 +102,14 @@ pub enum Refused {
     Broken,
 }
 
+/// Where the exit of a copy goes, whose original's is linked: somebody took that way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Way {
+    pub exit: u16,
+    /// The original's goes to a block of the same code. In another page it is a guess: this address space may have something else there.
+    pub key: Key,
+}
+
 /// What [`Cache::copy`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Copied {
@@ -444,11 +452,16 @@ impl Cache {
     /// the lines takes the lock and removes it before anything lands. So the block is up to date in the second step, and with it what the
     /// first one read, since only its links change. A store that comes later finds the copy as well.
     pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied {
+        self.copy_ways(inside, key, host, &mut Vec::new())
+    }
+
+    /// [`Cache::copy`], and adds to `ways` where the original's links lead, if it made a copy.
+    pub fn copy_ways(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host, ways: &mut Vec<Way>) -> Copied {
         let Some(packed) = pack(key) else { return Copied::Nothing };
         if let Some(b) = self.table.find(packed) {
             return Copied::Block(self.block(b));
         }
-        self.find_sibling(inside, packed, host).map_or(Copied::Nothing, |s| self.copy_sibling(inside, s, packed, host, true))
+        self.find_sibling(inside, packed, host).map_or(Copied::Nothing, |s| self.copy_sibling(inside, s, packed, host, true, ways))
     }
 
     /// The first step: a block of the same guest code as `key`'s, at another address. Its region isn't emptied while the vCPU is inside.
@@ -465,7 +478,15 @@ impl Cache {
     }
 
     /// The second. `check` is false for a bug that a Tear model plants.
-    pub(crate) fn copy_sibling(&self, _inside: &Inside<'_>, mut from: Sibling, key: Packed, host: &dyn Host, check: bool) -> Copied {
+    pub(crate) fn copy_sibling(
+        &self,
+        _inside: &Inside<'_>,
+        mut from: Sibling,
+        key: Packed,
+        host: &dyn Host,
+        check: bool,
+        ways: &mut Vec<Way>,
+    ) -> Copied {
         let mut books = self.books();
         if let Some(b) = self.table.find(key) {
             return Copied::Block(self.block(b));
@@ -480,6 +501,9 @@ impl Cache {
             Some(false) => Copied::Unfit,
             Some(true) => self.add_copy(&mut books, &from, key, page, &mut copy, host),
         };
+        if matches!(did, Copied::Block(_)) {
+            ways.extend_from_slice(&copy.ways);
+        }
         books.copy = copy;
         did
     }
@@ -802,7 +826,7 @@ impl Cache {
 
     /// The bug that the model plants: without `check` nobody looks whether the block still lives.
     pub fn copy_of(&self, inside: &Inside<'_>, sibling: Sibling, key: &Key, host: &dyn Host, check: bool) -> Copied {
-        pack(key).map_or(Copied::Nothing, |key| self.copy_sibling(inside, sibling, key, host, check))
+        pack(key).map_or(Copied::Nothing, |key| self.copy_sibling(inside, sibling, key, host, check, &mut Vec::new()))
     }
 }
 

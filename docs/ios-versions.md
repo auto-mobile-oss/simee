@@ -228,7 +228,7 @@ A check that fails ends the install. It never replaces an app: one that is in th
 installed release answers `already_installed`. A failed or canceled install (Ctrl-C) removes its folder; after a
 crash the next install into the same folder does. A folder that can't be removed is named (`leftover`).
 A release candidate calls itself by the final version, so it is refused only when the releases this host knows
-(`xcode list --refresh`) have its build; `release_checked: false` says they don't. `--pin` also saves it as simee's pin, which decides wherever no [project file](#a-projects-xcode) names a release.
+(`xcode list --refresh`) have its build; `release_checked: false` says they don't. `--pin` also saves it as simee's pin, which decides wherever no project file names a release.
 
 | `--backend` | Reader |
 | --- | --- |

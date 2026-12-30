@@ -42,6 +42,7 @@ before=(
   'scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint'
   'bash scripts/script-tests.sh'
   # Added since.
+  'scripts/lint.sh --require cmd-enum'
   'scripts/x86-coherence-mistakes.sh --check'
   'scripts/go-client.sh --require'
   'scripts/python-client.sh --require'

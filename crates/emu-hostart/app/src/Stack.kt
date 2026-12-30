@@ -117,8 +117,11 @@ class Stack(private val app: App, private val config: Configuration, private val
     if (asked.action == "android.content.pm.action.REQUEST_PERMISSIONS") {
       StoodIn.add(StoodIn.OUTSIDE, "the permission dialog: granted")
       val names = asked.getStringArrayExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES").orEmpty()
-      val granted = Intent(asked.action).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES", names).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS", permissions.ask(names))
-      main.post { of(resultTo)?.let { deliver(it, who, request, Activity.RESULT_OK, granted) } }
+      // The user answers once the activity is on the screen: until its result comes, it still hasn't the permission.
+      main.post {
+        val granted = Intent(asked.action).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES", names).putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS", permissions.ask(names))
+        of(resultTo)?.let { deliver(it, who, request, Activity.RESULT_OK, granted) }
+      }
       return ActivityManager.START_SUCCESS
     }
     if (asked.action == "android.app.role.action.REQUEST_ROLE") {

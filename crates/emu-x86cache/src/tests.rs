@@ -1187,6 +1187,28 @@ fn a_copy_is_the_block_as_it_was_published_at_the_other_address() {
     assert_eq!(r.copy(&elsewhere(here, 5)), Copied::Nothing, "a dead block's bytes may be old");
 }
 
+/// Only through exits that lead to a block, at the copy's address, and only when a copy was made.
+#[test]
+fn a_copy_tells_where_the_originals_links_lead() {
+    let r = Rig::new(1 << 16);
+    let (here, near, far, other) = (key(1, 0x40), key(1, 0x80), key(2, 0x40), key(1, 0xc0));
+    let exits = [(ExitKind::SamePage, other.pc), (ExitKind::OtherPage, far.pc), (ExitKind::Indirect, 0), (ExitKind::SamePage, near.pc)];
+    let from = r.publish_movable(&here, &unit(32, 9, 40, &exits)).expect("room");
+    let [near_id, far_id, _] = [near, far, other].map(|k| r.publish_movable(&k, &unit(32, 0, 5, &[])).expect("room"));
+    assert!(r.link(from, 3, near_id) && r.link(from, 1, far_id));
+    let ways = |by: u64| {
+        let mut ways = Vec::new();
+        let inside = r.grace.enter(0).expect("nobody stops it");
+        assert!(matches!(r.cache.copy_ways(&inside, &elsewhere(here, by), &r.m, &mut ways), Copied::Block(_)));
+        ways
+    };
+    let way = |exit, k, by| Way { exit, key: elsewhere(k, by) };
+    assert_eq!(ways(0x123), [way(1, far, 0x123), way(3, near, 0x123)]);
+    assert_eq!(ways(0x123), [], "it is there already");
+    // The newest is the one that is copied, and that is the copy, whose exits have no links yet.
+    assert_eq!(ways(0x77), []);
+}
+
 #[test]
 fn the_way_out_of_a_copy_leads_to_the_block_without_groups_at_its_own_address() {
     let r = Rig::new(1 << 16);
@@ -1253,7 +1275,7 @@ fn a_block_is_copied_as_it_is_when_the_lock_is_held() {
     let to = r.publish_movable(&to, &unit(32, 0, 5, &[])).expect("room");
     let inside = r.grace.enter(0).expect("nobody stops it");
     let read = || r.cache.find_sibling(&inside, there, &r.m).expect("it lives");
-    let copy = |s| r.cache.copy_sibling(&inside, s, there, &r.m, true);
+    let copy = |s| r.cache.copy_sibling(&inside, s, there, &r.m, true, &mut Vec::new());
     let (before, late) = (read(), read());
     assert!(r.link(from, 0, to));
     let Copied::Block(b) = copy(before) else { panic!("a link takes nothing away") };

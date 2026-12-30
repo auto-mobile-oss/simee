@@ -3,10 +3,10 @@ Found by: invalidate_smp whatever_others_invalidate_no_stale_block_runs
 
 --- a/crates/emu-x86cache/src/cache.rs
 +++ b/crates/emu-x86cache/src/cache.rs
-@@ -398,7 +398,7 @@ impl Cache {
-     /// the lines takes the lock and removes it before anything lands. So the block is up to date in the second step, and with it what the
-     /// first one read, since only its links change. A store that comes later finds the copy as well.
-     pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied {
+@@ -457,7 +457,7 @@ impl Cache {
+ 
+     /// [`Cache::copy`], and adds to `ways` where the original's links lead, if it made a copy.
+     pub fn copy_ways(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host, ways: &mut Vec<Way>) -> Copied {
 -        let Some(packed) = pack(key) else { return Copied::Nothing };
 +        let Some(packed) = pack(key).filter(|_| false) else { return Copied::Nothing };
          if let Some(b) = self.table.find(packed) {
