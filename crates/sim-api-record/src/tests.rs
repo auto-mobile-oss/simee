@@ -1833,6 +1833,7 @@ mod flows {
             (track.file.as_str(), track.count, track.bodies, track.kind.as_deref()),
             ("network/flows.jsonl", 2, false, Some("inspect"))
         );
+        crate::format_tests::check(&rig.dir("pixel", &id));
         // What the readers do with it: redacted by default, and a HAR export of the same file.
         let events = rig.call("recording_events", json!({"id": id, "track": "network"})).unwrap();
         let text = events.to_string();
@@ -1870,6 +1871,8 @@ mod flows {
         assert_eq!((got[1]["seq"].as_u64(), got[1]["closed"].as_bool(), got[1]["t"].clone()), (Some(seq), Some(true), got[0]["t"].clone()));
         assert_eq!(got[1]["end"].as_u64().unwrap() - got[1]["t"].as_u64().unwrap(), 5_000_000_000, "the socket's lifetime");
         assert_eq!((got[1]["bytes_out"].as_u64(), got[1]["bytes_in"].as_u64()), (Some(70), Some(90)));
+        let fields = crate::format_tests::check_file(&rig.dir("pixel", &id), "network/flows.jsonl");
+        assert!(fields.contains("seq") && fields.contains("closed"));
     }
 
     #[test]
@@ -1936,6 +1939,7 @@ mod flows {
         let end = got[0]["end"].as_i64().unwrap();
         assert!((1_000_000_000 - 1_000_000..=1_000_000_000 + now as i64).contains(&end), "ended 1 s after the origin: {end}");
         assert_eq!(rig.manifest(&id).tracks.network.unwrap().count, 1);
+        assert!(crate::format_tests::check_file(&rig.dir("pixel", &id), "network/flows.jsonl").contains("clipped"));
     }
 
     #[test]
@@ -2454,6 +2458,7 @@ mod log_tap {
             (track.source.as_str(), track.file.as_str(), track.count, track.clock.as_str()),
             ("logcat", "logs/logcat.jsonl", 2, "host-wall")
         );
+        crate::format_tests::check(&rig.dir("pixel", &id));
         assert!(
             stopped["warnings"].as_array().is_none_or(|w| !w.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("clock_")))),
             "{stopped}"

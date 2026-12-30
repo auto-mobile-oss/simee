@@ -22,6 +22,7 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 - `pins.rs` (the project file's pinned settings, #6174, put on a boot's options where no flag and no environment variable decides)
 - `provision.rs` (`-provision`, `-list-images`)
 - `quit_after_boot.rs` (`-quit-after-boot <timeout>`, #3594: exit 0 as soon as the guest reports boot completed, as stock 37.2.13 does; the timeout is checked as stock checks it and, as there, never ends a boot early; builds and tests on any host)
+- `recording_doc.rs` (test only: docs/recording-format.md's tables are what `crates/sim-recording/testdata/format-v1.json` says, and `cargo xtask docs` writes them, #6294)
 - `renderer_check.rs` (whether simee's own gfxstream renderer loads and starts here, asked in child processes before a boot commits to it, and Google's in its place when it doesn't and nobody named one, #2102)
 - `refresh_rate.rs` (drawing above 60 Hz: an AVD with `hw.lcd.vsync` over 60 has its guest's `min_refresh_rate` raised to it after a boot, through `locale.rs`' adb)
 - `report_console.rs` (`-report-console <socket>`, #3594: the bound console port sent to a script's TCP or Unix socket, as a client with retries or as a one-connection server, before the guest starts; `emu_proto::report_console` parses the value; builds and tests on any host)
