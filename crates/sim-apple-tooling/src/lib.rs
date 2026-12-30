@@ -9,6 +9,8 @@ pub mod apple_setup;
 pub mod apple_tooling;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake_http;
+#[cfg(any(test, feature = "testing"))]
+pub mod fake_xip;
 pub mod ios_golden;
 pub mod prebuilt;
 pub mod project_pins;
@@ -17,6 +19,7 @@ pub mod runtime_fetch;
 pub mod tooling_apply;
 pub mod xcode;
 pub mod xcode_host;
+pub mod xcode_install;
 pub mod xcode_pkg;
 pub mod xcode_prepare;
 pub mod xcode_releases;

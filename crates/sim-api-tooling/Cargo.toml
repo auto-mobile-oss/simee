@@ -49,6 +49,8 @@ emu-whpx.workspace = true
 
 [dev-dependencies]
 sim-apple-tooling = { workspace = true, features = ["testing"] }
+# `script::write_script`: fakes of Apple's tools.
+sim-core = { workspace = true, features = ["testing"] }
 sim-android = { workspace = true, features = ["testing"] }
 emu-avd = { workspace = true, features = ["testing"] }
 emu-sdk = { workspace = true, features = ["testing"] }

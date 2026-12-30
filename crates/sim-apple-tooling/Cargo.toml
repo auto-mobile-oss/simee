@@ -31,6 +31,8 @@ lzma-rust2 = { workspace = true, features = ["encoder"] }
 roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# `xip`: the archive's checksums.
+sha1.workspace = true
 # `apple_setup`: a plan's consent token.
 sha2.workspace = true
 sim-core.workspace = true
@@ -40,7 +42,8 @@ toml_edit.workspace = true
 # `xip`: O_NOFOLLOW when writing through a hard link.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-# `runtime_fetch::aws_credentials`: ending the AWS CLI's process group.
+# `runtime_fetch::aws_credentials`: ending the AWS CLI's process group. `xcode_install`: a clone, and a rename
+# that replaces nothing.
 rustix.workspace = true
 
 [dev-dependencies]

@@ -4495,6 +4495,39 @@ func (v ToolingXcodeResult4Prepare) IsKnown() bool {
 	return false
 }
 
+// ToolingXcodeResult5Action is part of a result.
+type ToolingXcodeResult5Action string
+
+const (
+	ToolingXcodeResult5ActionInstall ToolingXcodeResult5Action = "install"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult5Action) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult5ActionInstall:
+		return true
+	}
+	return false
+}
+
+// ToolingXcodeResult5Status is part of a result.
+type ToolingXcodeResult5Status string
+
+const (
+	ToolingXcodeResult5StatusInstalled        ToolingXcodeResult5Status = "installed"
+	ToolingXcodeResult5StatusAlreadyInstalled ToolingXcodeResult5Status = "already_installed"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult5Status) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult5StatusInstalled, ToolingXcodeResult5StatusAlreadyInstalled:
+		return true
+	}
+	return false
+}
+
 // TouchLatencyResultGesture is part of a result.
 type TouchLatencyResultGesture string
 

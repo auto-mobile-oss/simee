@@ -38,3 +38,5 @@
 - `tooling/setup_tests.rs` (`setup`'s tests over fake steps)
 - `tooling/tests.rs` (`tooling`'s tests: options, the inventory over fake homes, the policy's download decisions)
 - `tooling/xcode.rs` (`tooling_xcode`: the Xcode simee uses, selected or cleared in the state directory)
+- `tooling/xcode_install.rs` (`tooling_xcode {action: install}`, #3662: its parameters, `pkgutil`, `codesign` and `xip` for `sim_apple_tooling::xcode_install`, and the answer with what setup still needs; tests in `tooling/xcode_install_tests.rs`)
+- `tooling/xcode_install_tests.rs` (`xcode_install`'s tests, with scripts for Apple's tools)

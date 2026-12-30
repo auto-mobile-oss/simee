@@ -110,7 +110,7 @@ written for a user outside `admin` can't be read without root: with one, run `si
 xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
 speedup.
 
-## List and remove Xcodes
+## List, install and remove Xcodes
 
 `simee tooling xcode list` (`tooling_xcode` with `action: list`, #3662) shows the Xcodes installed in
 `/Applications` and `~/Applications`, each as `removable` or with what blocks it, and the releases
@@ -131,8 +131,40 @@ deleting it. It refuses, naming every reason at once:
 | A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version |
 | A booted device | any booted device in the default device set while the running CoreSimulatorService executes from that Xcode, or while it can't be told which Xcode that is |
 
-`--dry-run` checks and moves nothing. Installing an Xcode is not part of these actions; setup's
-Xcode steps are unchanged.
+`--dry-run` checks and moves nothing.
+
+`simee tooling xcode install 27.2 --xip <file | folder>` (`action: install`) installs a final release
+from a `.xip` you downloaded from [developer.apple.com](https://developer.apple.com/download/all/), with
+no Homebrew, `xcodes` or Apple ID on the host. In a folder it takes the one named for the release
+(`Xcode_27.2.xip`, `Xcode_27.2_Apple_silicon.xip`), on Apple silicon the Apple silicon one first. simee
+downloads nothing here, and `tooling setup`'s Xcode steps are unchanged.
+
+1. It copies the `.xip` into a private folder on the destination's volume (`.simee-xcode-install-<uid>`)
+   and reads only that copy.
+2. `--xip-sha256 <hex>`: another digest is refused. It is recommended: Apple's signature says the file is
+   Apple's, not that it is the file you chose. Without it the answer has `pinned: false` and the digest to pin.
+3. `pkgutil --check-signature` must say Apple's own signature. A Developer ID one is refused.
+4. The archive is expanded, the app must be the release and build it says, no beta, and must pass
+   `codesign` as Apple's Xcode.
+5. One rename puts it at `Xcode-27.2.0.app` in `--dir` (default `SIMEE_XCODE_DIR`, else `/Applications`).
+
+A check that fails ends the install. It never replaces an app: one that is in the way is refused, and an
+installed release answers `already_installed`. A failed or canceled install removes its folder; after a crash
+the next install into the same folder does. `--pin` also makes it the Xcode simee uses.
+
+| `--backend` | Reader |
+| --- | --- |
+| `native` | simee's own, in this process. It checks the archive's checksums and the free space first |
+| `stock` | `/usr/bin/xip --expand` |
+| `auto` (default) | `native`, and `stock` only for a format `native` doesn't read (`fallback_reason`), never after a failed check |
+
+The native reader writes files without file system compression, so the app takes its full size: an
+installed Xcode 27.2 holds 8.9 GB of files.
+
+No license is accepted and nothing runs as root. The answer says what is left (`license_accepted`,
+`first_launch_done`, `needs_root`, `next`), and an administrator does it with the script of `simee tooling
+xcode prepare --print`. That script takes only an Xcode in `/Applications`: a user who can't write
+there can install into `--dir ~/Applications`, but the license and first launch still need an administrator.
 
 ## iPhone
 

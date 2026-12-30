@@ -65,6 +65,13 @@ pub fn first_runs(_: Option<&str>) -> Vec<FirstRun> {
     Vec::new()
 }
 
+/// Whether the license is accepted and the first launch done for the Xcode at the developer directory
+/// `dir`; `None`: it couldn't be asked.
+#[cfg(not(target_os = "macos"))]
+pub fn first_run_of(_dir: &str) -> (Option<bool>, Option<bool>) {
+    (None, None)
+}
+
 /// What guided setup (`tooling_setup_plan`, #1357) reads of this host.
 #[cfg(not(target_os = "macos"))]
 pub fn setup_probe() -> Result<sim_apple_tooling::apple_setup::Probe, String> {
@@ -78,7 +85,7 @@ pub fn setup_exec(_step: &sim_apple_tooling::apple_setup::Step) -> super::setup:
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{change_exec, check, delete_runtime, first_runs, inventory, runtime_hints, setup_exec, setup_probe};
+pub use mac::{change_exec, check, delete_runtime, first_run_of, first_runs, inventory, runtime_hints, setup_exec, setup_probe};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -509,6 +516,12 @@ mod mac {
             passes(cmd, limit)
         };
         (asked(&["-license", "check"]), asked(&["-checkFirstLaunchStatus"]))
+    }
+
+    /// `first_run` of an Xcode that was just installed (`tooling_xcode {action: install}`): its first
+    /// `xcodebuild` may take a while.
+    pub fn first_run_of(dir: &str) -> (Option<bool>, Option<bool>) {
+        first_run(dir, SIMCTL)
     }
 
     /// Each installed Xcode with its first-run state (#6016), each asked once; `also`, the developer

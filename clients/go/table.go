@@ -30,7 +30,7 @@ var methodHashes = [...]uint64{
 	0x71bc8da69603ea35, // reclaim
 	0x31f502df627db2fb, // storage_mark
 	0x383872a816ddfd86, // tooling_setup_plan
-	0xacafeacec686705e, // tooling_xcode
+	0xf2b05c80021d522c, // tooling_xcode
 	0xbc10e9c3f67d713f, // tooling_setup
 	0xb10f3ac58c84c09e, // tooling_policy
 	0xdfd26c0ff1c4f0cd, // tooling_pin

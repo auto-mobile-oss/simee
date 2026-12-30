@@ -226,6 +226,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_cleanup",
     // Guided Apple setup (#1357): an Xcode is gigabytes, then its runtimes.
     "tooling_setup",
+    // `action: install` reads, checks and expands an Xcode of several gigabytes: minutes (#3662).
+    "tooling_xcode",
     // Disk use (#1495): the listing walks every device, image and runtime for sizes (seconds per
     // hundred gigabytes); a reclaim deletes gigabytes.
     "storage",

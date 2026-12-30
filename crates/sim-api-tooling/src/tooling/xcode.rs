@@ -14,6 +14,7 @@ use sim_apple_tooling::xcode_releases::{self, Origin, Release};
 use sim_apple_tooling::xcode_remove::{self, Facts, Installed};
 use sim_apple_tooling::{project_pins, xcode_version};
 
+use super::xcode_install::{self, Install};
 use crate::params::{opt_bool, opt_u64, str_param};
 
 /// `developer_dir` and `unpin`; naming both is refused.
@@ -36,7 +37,8 @@ pub(crate) fn prepare(p: &Value) -> Result<Option<Request>, String> {
             return Err(format!("`prepare` is `plan`, not '{other}': simee prints the privileged steps, an administrator runs them"));
         }
     }
-    if let Some(k) = ["action", "developer_dir"].into_iter().find(|k| str_param(p, k).is_some()) {
+    let others = ["action", "developer_dir"].iter().chain(xcode_install::ONLY);
+    if let Some(k) = others.into_iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null() && v != &Value::Bool(false))) {
         return Err(format!("`prepare` doesn't take `{k}`: name the Xcode with `version`"));
     }
     if opt_bool(p, "unpin")?.unwrap_or(false) {
@@ -53,13 +55,21 @@ pub(crate) enum Action<'a> {
     List { refresh: bool, prerelease: bool, limit: usize },
     /// Move an installed Xcode to the Trash: named by `version` or by `developer_dir`.
     Remove { version: Option<&'a str>, developer_dir: Option<&'a str>, dry_run: bool },
+    /// Install a release from a `.xip` this host can read.
+    Install(Install),
 }
 
 /// The `action` a call names, or `None` for the read-and-pin call. `list` and `remove` take no
 /// `unpin`; `remove` names its Xcode with `version` or `developer_dir`, never both and never
-/// neither.
+/// neither. What only an install takes is refused elsewhere, not ignored.
 pub(crate) fn action(p: &Value) -> Result<Option<Action<'_>>, String> {
-    let Some(name) = str_param(p, "action") else {
+    let name = str_param(p, "action");
+    if name != Some("install")
+        && let Some(k) = xcode_install::ONLY.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null() && v != &Value::Bool(false)))
+    {
+        return Err(format!("`{k}` is for `action: install`"));
+    }
+    let Some(name) = name else {
         return Ok(None);
     };
     if opt_bool(p, "unpin")?.unwrap_or(false) {
@@ -83,7 +93,8 @@ pub(crate) fn action(p: &Value) -> Result<Option<Action<'_>>, String> {
             (Some(_), Some(_)) => Err("name the Xcode with `version` or `developer_dir`, not both".into()),
             _ => Ok(Some(Action::Remove { version, developer_dir: dir, dry_run: opt_bool(p, "dry_run")?.unwrap_or(false) })),
         },
-        other => Err(format!("unknown `action` {other:?}: `list` or `remove` (omit it to read or pin)")),
+        "install" => xcode_install::options(p).map(|i| Some(Action::Install(i))),
+        other => Err(format!("unknown `action` {other:?}: `list`, `install` or `remove` (omit it to read or pin)")),
     }
 }
 
@@ -99,6 +110,7 @@ pub(crate) trait Host {
     fn service_apps(&self) -> Option<Vec<String>>;
     fn releases(&self, refresh: bool) -> Result<(Vec<Release>, Origin), String>;
     fn trash(&self, app: &Path) -> Result<PathBuf, String>;
+    fn install(&self, i: &Install) -> Result<Value, String>;
 }
 
 /// This host: its filesystem, `simctl` and the process list, the state dir's cache and pin.
@@ -177,6 +189,10 @@ impl Host for Real<'_> {
     fn trash(&self, app: &Path) -> Result<PathBuf, String> {
         xcode_remove::trash(app)
     }
+
+    fn install(&self, i: &Install) -> Result<Value, String> {
+        xcode_install::here(self.state_dir, &self.installed(), i)
+    }
 }
 
 fn facts(host: &dyn Host) -> Facts {
@@ -195,6 +211,7 @@ pub(crate) fn run(host: &dyn Host, action: &Action<'_>) -> Result<Value, String>
     match action {
         Action::List { refresh, prerelease, limit } => Ok(list(host, *refresh, *prerelease, *limit)),
         Action::Remove { version, developer_dir, dry_run } => remove(host, *version, *developer_dir, *dry_run),
+        Action::Install(i) => host.install(i),
     }
 }
 
@@ -458,6 +475,9 @@ mod tests {
         fn trash(&self, app: &Path) -> Result<PathBuf, String> {
             self.trashed.borrow_mut().push(app.to_owned());
             Ok(PathBuf::from(format!("/home/u/.Trash/{}", app.file_name().unwrap().to_str().unwrap())))
+        }
+        fn install(&self, _: &Install) -> Result<Value, String> {
+            unreachable!("`xcode_install`'s tests install")
         }
     }
 
