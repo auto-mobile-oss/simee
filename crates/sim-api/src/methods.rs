@@ -1597,12 +1597,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, boot_image, no_boot_image?, compiled, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
-         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
+         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
          The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and on a Mac makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
          iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It always runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (plain HTTP and sockets, to this Mac's own servers too, and it may listen; HTTPS fails, as nothing here checks certificates); `sandbox: false` is refused. It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. \
          The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
          Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
+    ),
+    (
+        "android_test",
+        "devices(running Android devices), app_apk, test_apk, filter?, test_timeout_s?(300), owner?, backend?(auto|native|stock)",
+        "Runs an androidTest suite on one or more running devices at once and answers with one report in `host_test`'s shape (#5475, docs/android-test.md): \
+         {status: passed|failed|no_tests, passed, summary, tests, ok, failures, errors, ignored, assumption_failures, duration_ms, list_ms, install_ms, instrumentation, ending, \
+         results: [{class, test, status, code, current, duration_ms, stack?}], devices: [{device, tests, runs, lost?}], notes?, backend_used}. \
+         `app_apk` and `test_apk` are installed on every device and stay there; the runner is the one the test APK's manifest declares. The first device lists the suite, then each device takes \
+         the next class when it is free. `filter` is `Class`, `Class#method` or `pkg.*`, as `host_test`'s. A test whose process died is an `error` with the app's crash log, \
+         and one that says nothing for `test_timeout_s` is an `error` too, its app stopped; the tests of its class not yet run go on, on the next free device. \
+         A device that goes away gives its class back and is `lost`; with no device left the tests that never ran are errors. No test is ever left out, and a run whose tests \
+         fail answers normally with `passed: false`. Every class is an `am instrument` of its own: native runs it over simee's own adb client (devices simee's emu runs), stock through the `adb` binary. \
+         Runs the code in the APKs on the devices. Long-running",
     ),
     (
         "host_test",
@@ -4851,6 +4864,8 @@ const ANDROID_ONLY: &[&str] = &[
     "apk_check",
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
+    // An androidTest suite on the devices `devices` names (`android_test.rs`, #5475).
+    "android_test",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
     "journal",
     "journal_revert",
@@ -7720,6 +7735,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
+        // Finds each of its `devices` itself (#5475).
+        m if crate::android_test::is_method(m) => crate::android_test::call(s, p),
         // Files on the host; with a `device`, the Android backend's (#5474).
         "apk_check" if names_no_device(method, p) => crate::apk_check::call(p, None),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
@@ -12506,6 +12523,10 @@ pub(crate) mod tests {
         (
             "host_test",
             "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime, a fake bazel and a fake gradlew",
+        ),
+        (
+            "android_test",
+            "takes `devices` and two APKs it opens before anything else: android_test_tests.rs drives its parameters and runs a suite on fake guests",
         ),
         (
             "touch_latency",

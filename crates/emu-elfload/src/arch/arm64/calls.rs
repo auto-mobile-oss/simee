@@ -9,6 +9,33 @@ use emu_elfmath::packed;
 use crate::calls::kinds;
 use crate::thunk::{self, Moved};
 
+/// How many whole arguments (or pointers) and floating ones a call brings in registers.
+pub const WHOLE: usize = 8;
+pub const REAL: usize = 8;
+
+/// An argument that [`on_stack`] says is at `stack`, widened: Apple gives it its own size there.
+///
+/// # Safety
+/// `stack` is where the native method's arguments past its registers begin, and `moved` is one of those that `on_stack` made.
+pub unsafe fn stacked(stack: *const u8, moved: &Moved) -> i64 {
+    let size = match moved.kind {
+        b'Z' | b'B' => 1,
+        b'C' | b'S' => 2,
+        b'I' | b'F' => 4,
+        _ => 8,
+    };
+    // SAFETY: where `on_stack` says that Apple's convention put it, in its size.
+    unsafe {
+        let at = stack.add(moved.at as usize * size);
+        match size {
+            1 => i64::from(at.read()),
+            2 => i64::from(at.cast::<i16>().read()),
+            4 => i64::from(at.cast::<i32>().read()),
+            _ => at.cast::<i64>().read(),
+        }
+    }
+}
+
 /// The arguments of a native method that Apple puts on the stack.
 pub fn on_stack(signature: &[u8], critical: bool) -> Option<Vec<Moved>> {
     // The environment and the class or the object, which a critical one doesn't get.

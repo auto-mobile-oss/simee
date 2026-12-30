@@ -1,12 +1,18 @@
 // The library of the fixture's OpenGl activity: it draws in its window with OpenGL ES 3, on a thread of its own, and says
 // what came of it, a line each in the log. The same on a phone. Built with the NDK's clang, and checked in as libopengl.so:
 //   clang --target=aarch64-linux-android26 -O1 -fvisibility=hidden -shared -s -Wl,--build-id=none -o libopengl.so opengl.c -landroid -llog -lEGL -lGLESv3
+// and again for x86-64 Linux, as libopengl.x86_64.so, with no NDK: opengl-x86_64.sh builds it with the host's clang.
+#if __has_include(<EGL/egl.h>)
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <pthread.h>
 #include <string.h>
+#else
+// With no NDK at hand: opengl_declarations.h has what this file takes of its headers (opengl-x86_64.sh builds it so).
+#include "opengl_declarations.h"
+#endif
 
 #define SAY(...) __android_log_print(ANDROID_LOG_INFO, "simee.opengl", __VA_ARGS__)
 

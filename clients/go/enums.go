@@ -95,6 +95,60 @@ func (v A11yTreeResultSource) IsKnown() bool {
 	return false
 }
 
+// AndroidTestResultEndingKind is part of a result.
+type AndroidTestResultEndingKind string
+
+const (
+	AndroidTestResultEndingKindCompleted AndroidTestResultEndingKind = "completed"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v AndroidTestResultEndingKind) IsKnown() bool {
+	switch v {
+	case AndroidTestResultEndingKindCompleted:
+		return true
+	}
+	return false
+}
+
+// AndroidTestResultResultsItemStatus is part of a result.
+type AndroidTestResultResultsItemStatus string
+
+const (
+	AndroidTestResultResultsItemStatusOk                AndroidTestResultResultsItemStatus = "ok"
+	AndroidTestResultResultsItemStatusFailure           AndroidTestResultResultsItemStatus = "failure"
+	AndroidTestResultResultsItemStatusError             AndroidTestResultResultsItemStatus = "error"
+	AndroidTestResultResultsItemStatusIgnored           AndroidTestResultResultsItemStatus = "ignored"
+	AndroidTestResultResultsItemStatusAssumptionFailure AndroidTestResultResultsItemStatus = "assumption_failure"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v AndroidTestResultResultsItemStatus) IsKnown() bool {
+	switch v {
+	case AndroidTestResultResultsItemStatusOk, AndroidTestResultResultsItemStatusFailure, AndroidTestResultResultsItemStatusError, AndroidTestResultResultsItemStatusIgnored, AndroidTestResultResultsItemStatusAssumptionFailure:
+		return true
+	}
+	return false
+}
+
+// AndroidTestResultStatus is part of a result.
+type AndroidTestResultStatus string
+
+const (
+	AndroidTestResultStatusPassed  AndroidTestResultStatus = "passed"
+	AndroidTestResultStatusFailed  AndroidTestResultStatus = "failed"
+	AndroidTestResultStatusNoTests AndroidTestResultStatus = "no_tests"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v AndroidTestResultStatus) IsKnown() bool {
+	switch v {
+	case AndroidTestResultStatusPassed, AndroidTestResultStatusFailed, AndroidTestResultStatusNoTests:
+		return true
+	}
+	return false
+}
+
 // ApkCheckResultFindingsItemSeverity is part of a result.
 type ApkCheckResultFindingsItemSeverity string
 

@@ -63,6 +63,7 @@ mod android_settings_provider;
 mod android_stand_ins;
 mod android_state;
 mod android_system;
+mod android_test;
 mod android_transfer;
 mod android_ui_updates;
 mod android_vm_profile;

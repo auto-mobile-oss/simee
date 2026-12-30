@@ -33,6 +33,8 @@ struct PrototypeSavedAsset {
     var isMedia = false
     let sha256: String
     let data: Data
+    /// Where the file is, for a player, which opens it rather than take its bytes.
+    var url: URL?
 }
 
 enum PrototypeSavedProblemKind: String {
@@ -188,7 +190,7 @@ struct PrototypeSavedLayoutReader {
                 assets[record.id] = PrototypeSavedAsset(
                     id: record.id, mediaType: record.mediaType, isFont: record.isFont,
                     isMedia: record.isMedia,
-                    sha256: record.sha256, data: data
+                    sha256: record.sha256, data: data, url: directory.appendingPathComponent(record.file)
                 )
             } catch let SavedReadError.asset(kind, detail) {
                 problems.append(PrototypeSavedProblem(assetId: record.id, kind: kind, detail: detail))

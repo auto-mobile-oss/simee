@@ -119,6 +119,8 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "host_app",
     // Runs a module's tests on the host; names no device (#4486).
     "host_test",
+    // Stock over adb on a phone, as `install` (#5475).
+    "android_test",
     // Builds a project's app on the host; names no device (#4784).
     "build_app",
     "prototype",

@@ -446,8 +446,8 @@ fn blob_flags(macos: bool, metal: bool, icd: Option<&std::ffi::OsStr>) -> u64 {
 }
 
 /// The GPU's host-visible region ([`virtio::blob_window`]): each blob mapped through its own
-/// descriptor where the renderer has them ([`blob_flags`]), else from the renderer's pages.
-fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<dyn virtio::gpu::ShmWindow> {
+/// descriptor where the renderer has them ([`blob_flags`]), else from the renderer's pages. `large`: in 2 MiB pages.
+fn blob_window(place: GpuPlace, large: bool, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<dyn virtio::gpu::ShmWindow> {
     use virtio::blob_window::{BlobWindow, HvWindow, Slots};
     let slots = Slots {
         map: Box::new(|host, at| crate::hv::map_memory(host, at).map_err(|e| e.to_string())),
@@ -466,7 +466,7 @@ fn blob_window(place: GpuPlace, renderer: &Arc<emu_gfxstream::Renderer>) -> Arc<
         }
         mapper.map(id).map_err(|e| e.to_string())
     });
-    Arc::new(BlobWindow::new(window, export, pages))
+    Arc::new(BlobWindow::new(window, export, pages).in_large_pages(large))
 }
 
 /// What [`attach_gpu`] leaves the boot.
@@ -499,7 +499,7 @@ pub(crate) fn attach_gpu(
     let make: GpuMaker = {
         let (width, height, display, verbose, pages) = (spec.width, spec.height, spec.display.clone(), spec.verbose, spec.pages);
         Box::new(move |renderer| {
-            let window = blob_window(place, &renderer);
+            let window = blob_window(place, pages.are_large(), &renderer);
             virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, pages, display, verbose })
         })
     };

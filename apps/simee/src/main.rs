@@ -8,6 +8,7 @@
 //! output is the same either way.
 
 mod a11y_cli;
+mod android_test_cli;
 mod autostart;
 mod build_app_cli;
 mod create_cli;
@@ -2719,6 +2720,10 @@ enum Cmd {
     /// unit test task (`--project`, `--module`). Prints each test that didn't pass and `am instrument`'s
     /// summary; exits non-zero unless every test ran and passed.
     HostTest(host_test_cli::HostTestArgs),
+    /// An androidTest suite (an app APK and its test APK) on one or more running devices at once: each takes
+    /// the next class when it is free. Prints each test that didn't pass and `am instrument`'s summary;
+    /// exits non-zero unless every test ran and passed.
+    AndroidTest(android_test_cli::AndroidTestArgs),
     /// Builds a project's app with Xcode (`--scheme`), Gradle (`--module`, `--variant`) or Bazel
     /// (`--target`) and prints the artifact's path, for `simee install`. A failed build prints its
     /// first errors and exits non-zero.
@@ -6457,6 +6462,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             // here, sees the signal and ends them.
             sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
             host_test_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
+        }
+        Cmd::AndroidTest(a) => {
+            // As `HostTest`: a Ctrl-C ends the call, which stops the app on each device.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            android_test_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
         }
         Cmd::BuildApp(a) => {
             // As `HostTest`: the build is in a group of its own, which a Ctrl-C reaches only through this call.

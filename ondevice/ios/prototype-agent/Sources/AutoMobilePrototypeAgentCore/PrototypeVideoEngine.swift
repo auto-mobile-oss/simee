@@ -66,15 +66,21 @@ struct PrototypeMediaFile: Equatable, Sendable {
 final class PrototypeMediaLibrary {
     static let shared = PrototypeMediaLibrary()
     private var files: [String: PrototypeMediaFile] = [:]
+    /// The files an app made from a prototype carries (#4052). They stay as long as the app runs; an upload
+    /// of the same id is played instead.
+    private var own: [String: PrototypeMediaFile] = [:]
     /// The device media items (#4055), which players find by their `media:` ids; nil in a viewer.
     weak var items: PrototypeDeviceMedia?
 
     func find(_ id: String) -> PrototypeMediaFile? {
-        PrototypeMediaItems.isMediaId(id) ? items?.playable(id) : files[id]
+        PrototypeMediaItems.isMediaId(id) ? items?.playable(id) : files[id] ?? own[id]
     }
 
     func put(_ id: String, _ file: PrototypeMediaFile?) { files[id] = file }
 
+    func keep(_ id: String, _ file: PrototypeMediaFile) { own[id] = file }
+
+    /// Forgets the uploads.
     func clear() { files = [:] }
 
     /// The most bytes of a caption file, as an upload may have.

@@ -42,6 +42,7 @@ const RULES: &[(&str, Rule)] = &[
     ("host_app", host_app),
     ("prototype_run", host_app),
     ("host_test", host_test),
+    ("android_test", host_test),
     ("build_app", build_app),
     ("apk_check", apk_check),
 ];
