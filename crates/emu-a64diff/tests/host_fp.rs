@@ -475,6 +475,15 @@ fn element_bits(insn: &Insn) -> Option<u32> {
     }
 }
 
+/// The flags CPUs disagree on. `FJCVTZS` of a denormal that `FPCR.FZ` flushes: an M3 Max clears Z
+/// (inexact), as the interpreter does; the CPU of GitHub's macOS runners sets it.
+fn either(insn: &Insn, before: &Registers) -> u64 {
+    let Insn { op: Op::Fjcvtzs, args: Args::FpInt { rn, .. } } = *insn else { return 0 };
+    let value = before.v[usize::from(rn)] as u64;
+    let denormal = value << 1 != 0 && value << 1 >> 53 == 0;
+    if denormal && before.fpcr & (1 << 24) != 0 { 1 << 30 } else { 0 }
+}
+
 fn show(before: &Registers, host: &Registers, ours: &Registers, word: u32) -> String {
     let insn = decode(word);
     let mut out = format!("{word:08x} {insn:?}\n  fpcr={:08x} fpsr={:08x} nzcv={:x}\n", before.fpcr, before.fpsr, before.nzcv >> 28);
@@ -571,7 +580,7 @@ fn floating_point_and_vectors_match_the_host() {
                 || host.v != ours.v
                 || host.x != ours.x
                 || host.fpsr != ours.fpsr
-                || host.nzcv != ours.nzcv
+                || host.nzcv & !either(&insn, &before) != ours.nzcv & !either(&insn, &before)
                 || memory_differs
             {
                 failures.push(format!("{name}: {outcome:?} memory differs: {memory_differs}\n{}", show(&before, &host, &ours, word)));
