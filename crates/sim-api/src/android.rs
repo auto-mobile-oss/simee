@@ -1400,7 +1400,13 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
     if d.running.is_none() {
         return Err(format!("{} isn't booted", d.info.name));
     }
-    let a = d.adb(android)?.apply_profile(profile, undo)?;
+    // The agent only shortens the wait for the package state's write (#4440).
+    let write_now = |adb: &sim_android::apps::Adb| {
+        sim_android::settings_agent::available(android)?;
+        let dex = || sim_android::settings_agent::local_dex(android);
+        adb.agent_request(&dex, &sim_android::profile::flush_request(), Duration::from_secs(10)).map(drop)
+    };
+    let a = d.adb(android)?.apply_profile(profile, undo, write_now)?;
     let key = if undo { "enabled" } else { "disabled" };
     let mut r = json!({(key): a.changed, "failed": a.failed, "name": profile.name});
     if !undo {
@@ -7033,25 +7039,31 @@ mod tests {
         let again = run(&mut s, "profile", json!({"name": "slim"})).expect("again");
         assert_eq!(again, json!({"name": "slim", "disabled": 2, "already": 2, "failed": [partner], "not_loaded": [restore]}));
         let calls = adb.calls();
-        let flush = sim_android::profile::FLUSH;
+        let changing = |calls: &[String]| -> Vec<String> {
+            let line = |c: &String| {
+                c.strip_prefix("shell ").and_then(|c| c.split_once("; echo @disabled; pm list packages -d; ")).map(|(l, _)| l.to_owned())
+            };
+            calls.iter().filter(|c| !c.starts_with("shell pm list")).filter_map(line).collect()
+        };
+        let waits = |calls: &[String]| calls.iter().filter(|c| c.starts_with(&format!("shell {}", sim_android::profile::FLUSH))).count();
         assert_eq!(
-            calls[1],
-            format!(
-                "shell pm disable-user --user 0 com.google.android.apps.turbo; pm disable-user --user 0 com.google.android.apps.wellbeing; pm disable-user --user 0 {partner}; t=$(date +%s); echo @disabled; pm list packages -d; {flush}"
-            )
+            changing(&calls),
+            [
+                format!(
+                    "pm disable-user --user 0 com.google.android.apps.turbo; pm disable-user --user 0 com.google.android.apps.wellbeing; pm disable-user --user 0 {partner}"
+                ),
+                format!("pm disable-user --user 0 {partner}"),
+            ]
         );
-        assert_eq!(
-            calls[3],
-            format!("shell pm disable-user --user 0 {partner}; t=$(date +%s); echo @disabled; pm list packages -d; {flush}")
-        );
+        assert_eq!(waits(&calls), 2, "each change waits for the guest's write, with an agent or without: {calls:?}");
         let undone = run(&mut s, "profile", json!({"name": "slim", "undo": true})).expect("undone");
         assert_eq!(undone, json!({"name": "slim", "enabled": 3, "failed": []}));
+        let calls = adb.calls();
         assert_eq!(
-            adb.calls()[5],
-            format!(
-                "shell pm enable --user 0 com.google.android.apps.turbo; pm enable --user 0 com.google.android.apps.wellbeing; t=$(date +%s); echo @disabled; pm list packages -d; {flush}"
-            )
+            changing(&calls).last().map(String::as_str),
+            Some("pm enable --user 0 com.google.android.apps.turbo; pm enable --user 0 com.google.android.apps.wellbeing")
         );
+        assert_eq!(waits(&calls), 3);
         assert_eq!(run(&mut s, "profile", json!({"name": "tiny"})), Err("unknown profile `tiny` (slim)".into()));
         assert_eq!(run(&mut s, "profile", json!({})), Err("missing string parameter `name`".into()));
         std::fs::remove_dir_all(root).ok();

@@ -7,7 +7,9 @@
 //!
 //! The package manager writes that file about ten seconds after a change (a debounce), so a device
 //! stopped sooner loses the change (#551). A profile therefore returns only once the guest has
-//! written the file: see [`FLUSH`].
+//! written the file: see [`flush_line`]. `flushPackageRestrictionsAsUser` writes it at once, so
+//! simee's guest agent is asked for that first ([`flush_request`], #4440); where the agent can't run
+//! or refuses, the wait is the debounce's.
 //!
 //! A package the image doesn't have is reported, not failed: images differ (`google_apis` has no
 //! Play Store, `google_apis_playstore` has more Google apps).
@@ -108,15 +110,35 @@ impl Flush {
     }
 }
 
-/// What the guest runs after the changes (`$t` is the guest's clock just after them): the package
-/// manager has no command to write its state at once, and writes `package-restrictions.xml` about
-/// ten seconds after a change. As root, poll the file's mtime until it is later than `$t` (every
-/// half second, 25 s at most), then `sync` so the write is on the disk, and print what happened
-/// (`@flushed`, or `@timeout` when the file never changed). With no root shell, wait out the
-/// debounce (12 s) and `sync`: `@blind`.
-pub const FLUSH: &str = "f=/data/system/users/0/package-restrictions.xml; if su 0 true 2>/dev/null; then n=0; while [ $n -lt 50 ]; do m=$(su 0 stat -c %Y $f 2>/dev/null); if [ \"${m:-0}\" -gt $t ]; then sync; echo @flushed; exit 0; fi; sleep 0.5; n=$((n+1)); done; sync; echo @timeout; else sleep 12; sync; echo @blind; fi";
+/// The start of the wait's shell line, and the file it watches.
+pub const FLUSH: &str = "f=/data/system/users/0/package-restrictions.xml; ";
 
-/// The longest the changing call may take: its own checks plus [`FLUSH`]'s 25 s.
+/// The changing call's last command: the file's modification time (with its nanoseconds) once the
+/// packages are changed. Nothing after the mark without a root shell.
+const WRITTEN: &str = "echo \"@written $(su 0 stat -c %y /data/system/users/0/package-restrictions.xml 2>/dev/null)\"";
+
+/// The agent's request that writes user 0's package state now: [`Adb::agent_request`]'s.
+pub fn flush_request() -> serde_json::Value {
+    serde_json::json!({"op": "flush_packages", "user": 0})
+}
+
+/// What the guest runs last. As root, polls the file's modification time until it is no longer
+/// `before` (every 0.1 s, 25 s at most), then `sync`, so the write is on the disk, and prints what
+/// happened (`@flushed`, or `@timeout` when the file never changed). With no root shell, it waits
+/// out the package manager's debounce (12 s) and syncs: `@blind`.
+fn flush_line(before: &str) -> String {
+    format!(
+        "{FLUSH}if su 0 true 2>/dev/null; then n=0; while [ $n -lt 250 ]; do m=$(su 0 stat -c %y $f 2>/dev/null); if [ -n \"$m\" ] && [ \"$m\" != '{before}' ]; then sync; echo @flushed; exit 0; fi; sleep 0.1; n=$((n+1)); done; sync; echo @timeout; else sleep 12; sync; echo @blind; fi"
+    )
+}
+
+/// The time [`WRITTEN`] printed: only what a time is made of, since it goes back into a shell line.
+fn written_at(out: &str) -> String {
+    let at = out.lines().find_map(|l| l.trim().strip_prefix("@written")).unwrap_or("").trim();
+    at.chars().filter(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | ':' | '.' | ' ')).collect()
+}
+
+/// The longest the wait may take: [`flush_line`]'s 25 s and room for a slow guest.
 const FLUSH_LIMIT: std::time::Duration = std::time::Duration::from_secs(40);
 
 /// The line between `pm list packages`'s output and `pm list packages -d`'s in one adb call.
@@ -124,9 +146,16 @@ const DISABLED_MARK: &str = "@disabled";
 
 impl Adb {
     /// Turns `profile`'s packages off (or with `undo`, on), then reads back what the package
-    /// manager says: two adb calls, one when nothing needs changing. The second returns when the guest has written
-    /// the package manager's state (up to 25 s; see [`FLUSH`]), and `flush` says whether it did.
-    pub fn apply_profile(&self, profile: &Profile, undo: bool) -> Result<Applied, String> {
+    /// manager says: three adb calls, one when nothing needs changing. `write_now` asks the guest to
+    /// write the package manager's state ([`flush_request`]); its failure costs only the wait. The
+    /// last call returns when the guest has written it (up to 25 s; see [`flush_line`]), and `flush`
+    /// says whether it did.
+    pub fn apply_profile(
+        &self,
+        profile: &Profile,
+        undo: bool,
+        write_now: impl FnOnce(&Adb) -> Result<(), String>,
+    ) -> Result<Applied, String> {
         let before = self.shell(&format!("pm list packages; echo {DISABLED_MARK}; pm list packages -d"), self.deadlines.query)?;
         let (installed, disabled) = split_lists(&before);
         let todo = to_change(profile.disabled, &installed, &disabled, undo);
@@ -137,17 +166,19 @@ impl Adb {
             // Each is a package name from the table (checked by a test), so safe in a shell line.
             let verb = if undo { "pm enable --user 0" } else { "pm disable-user --user 0" };
             let mut line: Vec<String> = todo.iter().map(|p| format!("{verb} {p}")).collect();
-            line.push("t=$(date +%s)".to_owned());
             line.push(format!("echo {DISABLED_MARK}"));
             line.push("pm list packages -d".to_owned());
-            line.push(FLUSH.to_owned());
+            line.push(WRITTEN.to_owned());
             // A package the manager refuses prints an error and the line goes on; the state read
-            // back is what counts. The call returns once the guest has written it (FLUSH).
+            // back is what counts.
             let (_, out) = self.run(&["shell", &line.join("; ")], FLUSH_LIMIT)?;
             let Some((_, listed)) = out.split_once(DISABLED_MARK) else {
                 return Err(crate::apps::failure("pm", &out));
             };
-            flush = flush_of(listed);
+            // An agent that can't do it leaves the package manager to write at the end of its debounce.
+            let _ = write_now(self);
+            // A shell that fails here says nothing about the write: no token is the deadline.
+            flush = self.run(&["shell", &flush_line(&written_at(listed))], FLUSH_LIMIT).map_or(Flush::Deadline, |(_, out)| flush_of(&out));
             crate::apps::parse_packages(listed)
         };
         let mut applied = outcome(profile.disabled, &installed, &disabled, &after, undo);
@@ -156,7 +187,7 @@ impl Adb {
     }
 }
 
-/// What [`FLUSH`] printed at the end of the changing call's output. No token (the shell was cut
+/// What [`flush_line`] printed. No token (the shell was cut
 /// short) counts as the deadline: nothing says the state is on disk.
 fn flush_of(out: &str) -> Flush {
     let has = |t: &str| out.lines().any(|l| l.trim() == t);
@@ -207,6 +238,10 @@ pub fn outcome(wanted: &[&str], installed: &[String], disabled: &[String], after
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_agent(_: &Adb) -> Result<(), String> {
+        Err("no agent".into())
+    }
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
@@ -322,20 +357,17 @@ mod tests {
     #[test]
     fn a_change_waits_for_the_guest_to_write_its_state_then_syncs() {
         let (root, adb, calls, _emulator) = guest("flush");
-        let applied = adb.apply_profile(profile("slim").expect("slim"), false).expect("applied");
+        let applied = adb.apply_profile(profile("slim").expect("slim"), false, no_agent).expect("applied");
         assert_eq!(applied.flush, Flush::Flushed);
         let log = calls.calls();
-        assert_eq!(log.len(), 2, "the read and one changing call: {log:?}");
-        // The changes come first, then the guest's clock, the read-back, and the flush last: the
-        // call returns only when the guest has seen the file's mtime pass `$t` and synced.
+        assert_eq!(log.len(), 3, "the read, the changing call and the wait: {log:?}");
+        // The changes come first, then the read-back and the file's time; the wait compares with it.
         let line = &log[1];
         let disable = line.rfind("pm disable-user").expect("disables");
-        let clock = line.find("t=$(date +%s)").expect("clock");
         let read = line.find("pm list packages -d").expect("read back");
-        let flush = line.find(FLUSH).expect("flush");
-        assert!(disable < clock && clock < read && read < flush, "{line}");
-        assert!(line.ends_with(FLUSH), "nothing runs after the flush: {line}");
-        assert!(FLUSH.contains("stat -c %Y") && FLUSH.contains("-gt $t") && FLUSH.contains("sync"));
+        let written = line.find(WRITTEN).expect("the file's time");
+        assert!(disable < read && read < written, "{line}");
+        assert_eq!(log[2], format!("shell {}", flush_line("2026-12-30 06:28:46.160000010 -0600")));
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -344,14 +376,14 @@ mod tests {
     fn an_undo_flushes_too_and_a_call_that_changes_nothing_waits_for_nothing() {
         let (root, adb, calls, _emulator) = guest("undo");
         let slim = profile("slim").expect("slim");
-        assert_eq!(adb.apply_profile(slim, false).expect("applied").flush, Flush::Flushed);
+        assert_eq!(adb.apply_profile(slim, false, no_agent).expect("applied").flush, Flush::Flushed);
         // Undo turns the two that are off back on, and waits for the guest to write that too.
-        let undone = adb.apply_profile(slim, true).expect("undone");
+        let undone = adb.apply_profile(slim, true, no_agent).expect("undone");
         assert_eq!((undone.changed, undone.flush), (3, Flush::Flushed), "all three are on now");
-        assert!(calls.calls().last().expect("call").ends_with(FLUSH));
+        assert!(calls.calls().last().expect("call").contains(FLUSH));
         // Nothing is off, and undo has nothing to turn on: one read, no changing call, no wait.
         let before = calls.calls().len();
-        let idle = adb.apply_profile(slim, true).expect("idle");
+        let idle = adb.apply_profile(slim, true, no_agent).expect("idle");
         assert_eq!((idle.changed, idle.flush), (3, Flush::Idle));
         assert_eq!(calls.calls().len(), before + 1);
         std::fs::remove_dir_all(root).ok();
@@ -362,7 +394,7 @@ mod tests {
     fn a_guest_that_never_writes_is_reported_at_the_deadline() {
         let (root, adb, calls, _emulator) = guest("stuck");
         calls.flush_stuck();
-        let stuck = adb.apply_profile(profile("slim").expect("slim"), false).expect("applied");
+        let stuck = adb.apply_profile(profile("slim").expect("slim"), false, no_agent).expect("applied");
         assert_eq!((stuck.changed, stuck.flush), (2, Flush::Deadline));
         assert_eq!(stuck.flush.unverified(), Some("deadline"));
         std::fs::remove_dir_all(root).ok();
@@ -373,10 +405,35 @@ mod tests {
     fn a_guest_without_root_waits_out_the_debounce_and_says_so() {
         let (root, adb, calls, _emulator) = guest("blind");
         calls.image("noroot");
-        let blind = adb.apply_profile(profile("slim").expect("slim"), false).expect("applied");
+        let blind = adb.apply_profile(profile("slim").expect("slim"), false, no_agent).expect("applied");
         assert_eq!(blind.flush, Flush::Blind);
         assert_eq!(blind.flush.unverified(), Some("blind"));
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_guest_is_asked_to_write_between_the_change_and_the_wait() {
+        let (root, adb, calls, _emulator) = guest("now");
+        let slim = profile("slim").expect("slim");
+        let seen = std::cell::Cell::new(0);
+        let write_now = |_: &Adb| {
+            seen.set(calls.calls().len());
+            Ok(())
+        };
+        assert_eq!(adb.apply_profile(slim, false, write_now).expect("applied").flush, Flush::Flushed);
+        assert_eq!((seen.get(), calls.calls().len()), (2, 3));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn only_a_time_goes_back_into_the_shell() {
+        let at = "2026-12-30 06:28:46.160000010 -0600";
+        assert_eq!(written_at(&format!("package:a\n@written {at}\n")), at);
+        assert_eq!(written_at("@written \n"), "", "no root shell");
+        assert_eq!(written_at("package:a\n"), "");
+        assert_eq!(written_at("@written 1'; reboot; '\n"), "1  ", "no quote or letter gets through");
+        assert!(flush_line(at).contains(&format!("!= '{at}' ]")));
     }
 
     #[test]
