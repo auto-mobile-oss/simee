@@ -57,6 +57,18 @@ check "a variable the caller set is kept" "$(is test "$(grep -c 'CARGO_BUILD_JOB
 out=$(SIMEE_LOW_DISK=0 "$tool" env)
 check "env prints nothing when off" "$(is test -z "$out")"
 
+# check.sh and check-merge.sh keep no incremental caches on a Mac, unless the caller asks for them.
+incremental() { # script, uname, the caller's value
+  local line
+  line=$(grep -E '^\[\[ .*export CARGO_INCREMENTAL=' "$here/$1") || return 1
+  UNAME=$2 bash -uc 'uname() { echo "$UNAME"; }; [[ -z $2 ]] || export CARGO_INCREMENTAL=$2; eval "$1"; env | grep "^CARGO_INCREMENTAL=" || echo unset' _ "$line" "$3"
+}
+for script in check.sh check-merge.sh; do
+  check "$script on a Mac: incremental off" "$(is test "$(incremental "$script" Darwin '')" = CARGO_INCREMENTAL=0)"
+  check "$script on a Mac: the caller's value is kept" "$(is test "$(incremental "$script" Darwin 1)" = CARGO_INCREMENTAL=1)"
+  check "$script on Linux: left alone" "$(is test "$(incremental "$script" Linux '')" = unset)"
+done
+
 # prune: incremental dirs of the host and of other triples go; the rest stays.
 mkdir -p target/debug/incremental/a target/debug/deps target/x86_64-pc-windows-msvc/debug/incremental/b target/release/incremental/c
 touch target/debug/deps/keep
