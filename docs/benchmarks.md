@@ -69,7 +69,7 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 | [Software mode, software-lite profile](#software-mode-a-smaller-screen-and-30-hz) (guest in QEMU, not today's default) | 0.53 cores idle, 2.01 cores swiping, p90 frame 200 ms | default profile 0.59, 2.43, 300 ms | 4-vCPU Xeon VM, 2026-11-28 | `scripts/bench/software-profile.sh --qemu <qemu-system-x86_64> --rounds 3 --arms "default lcd540 vsync30 lite shipped"`, at tag v0.6.0 (the software-lite numbers are the `shipped` arm) |
 | [Cloud agent hosts](#cloud-agent-hosts) | fingerprints; Hive worker cold build 179 s, test run 173 s; software-mode runs not publishable yet | | Claude Code cloud session, 2026-11-30; Hive worker, 2026-11-28 and 2026-12-04 | `scripts/bench/cloud-host.sh`, `scripts/bench/cargo-host.sh` |
 | [Android farm](#android-farm) | 8 settled in 266 s | not measured | not recorded, before 2026-11-24 | `scripts/bench/android-farm.sh` |
-| [Device bundles](#android-device-bundles) | 1225 MB, 7.2 s export, 6.7 s import | no stock tool | M3 Max, 2026-11-27 | `scripts/bench/android-bundle.sh` |
+| [Device bundles](#android-device-bundles) | 1156 MB, 1.31 s export, 1.37 s import; the first of each after a boot 1.43 to 2.36 s | no stock tool | M3 Max, 2026-12-30, simee 0.7.1 | `scripts/bench/android-bundle.sh` |
 | [Prototype spec to first frame, host ART](#prototypes-on-host-art-from-a-spec-to-the-first-frame-5729) | small app 730 ms, team chat 944 ms; a patch while it runs 13.7 ms, 70.4 ms | no stock tool | M3 Max, 2026-12-28 | `scripts/bench/prototype-frame.py --rounds 9 --cold-rounds 5 --patch …` |
 | [iOS boot](#ios-simee-against-simctl) | 15.5 s first, 2.3 s later | `simctl` 18.9 s, 2.3 s | M3 Max, 2026-11-24 | `scripts/bench/ios-boot.sh` |
 | [iOS farm, default and slim](#ios-simee-against-simctl) | slim: 8 of 8 in 392 s, 1158 MB | simee default profile: 5 of 8, 2176 MB | M3 Max, 2026-11-24 | `scripts/bench/ios-farm.sh` |
@@ -937,17 +937,37 @@ python3 -I scripts/bench/prototype-frame.py --rounds 9 --cold-rounds 5 --patch \
 ## Android: device bundles
 
 `simee export` / `simee import` ([#170](https://github.com/auto-mobile-oss/simee/issues/170)) on an API 36
-`google_apis` arm64 AVD (revision 7, 4 GB data partition) after its first boot under emu, 100 s of
-uptime and a file written to `/data/local/tmp`; M3 Max, macOS 26.6.2, 2026-11-27, host load 5–50.
-Chunks are LZ4 (`lz4_flex`, pure Rust). The zstd column is the same recipe on another fresh AVD
-the same day, with zstd's C library at level 3 (level 19 gave 1193 MB, no smaller, in 16.4 s).
-One run each. No stock tool exports an AVD, so there is no comparison with one.
+`google_apis` arm64 AVD (4 GB data partition) after its first boot under emu, 100 s of uptime and a file
+written to `/data/local/tmp`. M3 Max (Mac15,9), macOS 27.3.1, simee 0.7.1 (e8f466be5; the binaries were built from the
+same content as 6dfcc8a36, the script was 3fcd11b25), 2026-12-30, quiet gate passed (1-minute load 4.9 at the start,
+4.0 at the end), AC power. 3 rounds, each with a new AVD: one export and import right after the emulator stopped, then five
+more of both. No stock tool exports an AVD, so there is no comparison with one.
+
+| Measure | simee | Runs |
+| --- | --- | --- |
+| Disks' logical size (userdata, cache, encryptionkey) | 4383 MB | 3 |
+| Disks' allocated size on the host | 1170 MB | 3 |
+| Bundle (tar) | 1156 MB | 3 |
+| Export, wall, median | 1.31 s (middle half 1.26 to 1.40 s) | 15 |
+| Import from the tar (streamed, every hash checked), wall, median | 1.37 s (middle half 1.28 to 1.44 s) | 15 |
+| Import, peak RSS, median | 87.5 MB | 18 |
+| First export after the emulator stopped, wall (a range: 3 runs, too far apart for a median) | 1.43 to 2.36 s | 3 |
+| First import, wall, median | 1.85 s (1.53 to 1.97 s) | 3 |
+
+In two quiet runs the night before and that morning, which timed only the first export and import of a round, one import of six
+took 4.9 s; why is not known. Both runs were refused as noisy. Reproduce:
 
 ```bash
-scripts/bench/android-bundle.sh --verify   # new AVD per round: boot 100 s, export, import, boot the import
+scripts/bench/android-bundle.sh          # then summarize.py check <result.json> (publishable)
+scripts/bench/android-bundle.sh --verify # also boots the last import and looks for the file
 simee export <avd> <dir-or-file.tar>
 simee import <file>.tar <new-name>       # then boot it: the file and settings are there
 ```
+
+The choice of LZ4 rests on an older comparison (one run each, 2026-11-27, M3 Max, macOS 26.6.2, host load 5–50, before
+bundles were hashed, read and compressed on several threads, #5395), so its times are not today's. Chunks are LZ4 (`lz4_flex`, pure
+Rust). The zstd column is the same recipe on another fresh AVD the same day, with zstd's C library at level 3 (level 19 gave
+1193 MB, no smaller, in 16.4 s).
 
 The zstd column was a build with zstd's C library, not shipped; it has no script. The two-clone
 chunk sharing rows were measured by hand on two clones' exports.
@@ -967,7 +987,7 @@ chunk sharing rows were measured by hand on two clones' exports.
 User data is ciphertext (`/data` sits on dm-default-key, keyed from `encryptionkey.img`), so its
 chunks don't compress: either codec's gain is the zero 4 KiB blocks inside 1 MiB chunks, and LZ4
 gives up half a point for no zstd dependency. Hashing (BLAKE3 of the disks and of the 4.4 GB system
-image) dominates both directions, so the codec doesn't move the times. The bundle stores ~1.14 GB
+image) dominated both directions then, so the codec didn't move the times. The bundle stores ~1.14 GB
 of non-zero user data for 861 MB of files, which suggests freed blocks that were never discarded
 still hold ciphertext. Between clones of one golden, a boot dirties about 200 MiB of chunks.
 Shrinking bundles (deltas against the golden, discarding freed blocks before export) is
