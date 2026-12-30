@@ -195,7 +195,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?, cache_write?, os?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache|installed), cache?, cache_write?, os?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -217,8 +217,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the item names the `object`; docs/farm.md), which a stage fills only with `cache_write: true` (#6104; `false` leaves a directory alone too). \
          `cache_fill` says whether the runtime was `stored`, or the `reason` it wasn't: it is staged all the same, and an entry with \
          another image is never replaced. simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
-         runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, no cache entry, a line in \
-         `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`. Each result says its `source`. Xcode itself isn't \
+         runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, a line in \
+         `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`; the cache gets a copy of the installed runtime's own image \
+         (`cache_fill.from: \"installed image\"`, #6183). `source: installed` makes only that entry, for the installed builds in `items`, \
+         without a download or a stage: the item is `stored`, or `failed` when the runtime isn't `Ready`, its image isn't one readable `.dmg` \
+         or the image's own `Restore.plist` names another build; an intact entry is left alone (`was_there`). Each result says its `source`. Xcode itself isn't \
          staged: it needs an Apple ID, which simee never handles",
     ),
     (
@@ -708,12 +711,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "profile",
-        "device, name(slim|slim-wallpaper|automobile; slim alone on Android), undo?; iOS: set?",
+        "device, name?(slim|slim-wallpaper|automobile; slim alone on Android), undo?; iOS: set?",
         "Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages \
          disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot, \
          except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's \
          `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and \
          those that weren't loaded (Android: not on this image). \
+         Without `name`, on iOS alone, it only reads: `applied` {profile: in_force} are the profiles on the simulator by simee's own ledger, whoever applied them \
+         (`boot`, `create`, this, a session), running or not. in_force: whether launchd's overrides hold any of its jobs off, null where it isn't known which \
+         file this runtime reads. What was turned off with other tools isn't in the ledger. \
          Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool, Google Partner Setup (saves CPU after a boot, not settle time). \
          iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd). \
          iOS's slim-wallpaper: slim with the wallpaper left on; it also stops the wallpaper gallery's idle extensions (`posters_stopped`, how many), \
@@ -759,7 +765,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whose device is gone, is stale: deleted and rebuilt (`replaced` says why); rebuild forces that. profile is the golden's \
          recipe (#2736): its one boot runs with that launchd profile, so it stores what that profile's first boot leaves (slim on \
          iOS 27.2: no MobileAsset downloads or wallpaper poster and widget state; the wallpaper is black and widgets are blank), and \
-         every clone inherits that data, not the profile's disables (boot clones with `profile` too). A golden built with another \
+         every clone inherits that data, not the profile's disables (boot clones with `profile` too; `session_open` does). A golden built with another \
          profile than the one asked for (none when absent) is rebuilt with it. One build at a time per host; a boot that doesn't settle in settle_timeout_s \
          deletes the device and fails, naming the busiest process; on_unsettled keep records it all the same (`golden.settled: false`, its last \
          load in `golden.unsettled`; `boot_many {clone_from}` warns), and a later call boots that one again until it settles instead of a \
@@ -1695,7 +1701,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "session_open",
-        "requirements?, timeout_s?, admission?(wait|refuse), create?(auto|never), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool",
+        "requirements?, timeout_s?, admission?(wait|refuse), create?(auto|never), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool; iOS: profile?(slim|slim-wallpaper|automobile|none)",
         "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, capabilities?, apps?, state?} and take its \
          lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last \
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
@@ -1706,6 +1712,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `os` is `{exact}`, `{major}` or `{minimum}` of a release, or on Android `{api_level}` or `{api_level_min}`, which creates the lowest installed image that satisfies it (#5466). The receipt's `device_type` and `api_level` say what the device is. `apps` are ids that must be installed, or absolute paths of apps to install \
          (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. `create: never` makes none: only a device that is there is taken, or waited for (`admission: wait`). None is made in place of a held one either when `requirements` names an app by id or a snapshot, which a new device lacks (a golden is cloned, with the apps it has). Refused with a retryable code and `retry_after_ms` when every match is held and no other is made (`device_cap`, which says why; `device_undoing` when the undo of a canceled call has one, which is free in seconds), or the host is on `hold` (`host_hold`) or `backoff` \
          (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. \
+         A clone of a golden boots with the launchd profile the golden was built with (#6186), when it is made and each time a later session has to boot it. `profile` names another, as `boot`'s does, for whatever simulator the open boots, or `none` for a plain boot. The receipt's `profile` {name, from: golden|request, error?} is what the open's boot used, with why it isn't exactly what is in force. It is absent for a device that ran already, which is preferred and left as it is \
+         even when `profile` is named, and when neither a golden nor the call names one. `earlier_profiles` {names, error?} are the profiles that were on the simulator before the open and still are, by simee's ledger on it (`profile` without a `name`), never applied by this open; `error` is what couldn't be read or undone. A golden built with a profile this simee doesn't have is refused (`state_unavailable`) unless `profile` is named. \
+         A profile's jobs stay off on the device after the session, as after `boot {profile}`: an open that boots a device a session made turns on again first those it doesn't use itself, also when it names no profile; on any other device they may be its owner's, so they stay and are only told. \
          What `session_close` resets the device to is its `reset` baseline: a device without one has it recorded here, after the boot and before `apps`, inside the deadline, and one that has a baseline keeps it. The receipt's `reset_baseline` {kind, unverified?, error?} \
          says which: `created` (the device was made for this session), `recorded` (it had one), `admission` (taken now from a device that was here already; `unverified: true` when no `state` was restored first, since whatever earlier users left on it is then in the baseline) or `no_baseline` with the `error` \
          (it couldn't be taken: the session goes on, and its close can't reset the device). `reset {action: capture}` records another. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?, owner_gone_s?} \
@@ -10071,6 +10080,8 @@ pub(crate) mod tests {
         // Both need a running device.
         let err = call(&mut s, "settle", &json!({"device": "pixel"})).expect_err("not booted");
         assert_eq!(err, "pixel isn't booted");
+        let err = call(&mut s, "profile", &json!({"device": "pixel"})).expect_err("no name");
+        assert!(err.contains("on iOS alone: name the one"), "{err}");
         let err = call(&mut s, "profile", &json!({"device": "pixel", "name": "slim"})).expect_err("not booted");
         assert_eq!(err, "pixel isn't booted");
         std::fs::remove_dir_all(root).ok();
@@ -12396,6 +12407,8 @@ pub(crate) mod tests {
             "sdk_request" => vec![("bundle_id", json!("com.example.app")), ("kind", json!("screen_identity"))],
             // `mode | follow_host`: none is required alone, and the host's appearance is macOS's only.
             "appearance" => vec![("mode", json!("dark"))],
+            // Without a `name` it reads on iOS, and Android refuses it.
+            "profile" => vec![("name", json!("slim"))],
             _ => Vec::new(),
         }
     }

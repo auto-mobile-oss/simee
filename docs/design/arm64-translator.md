@@ -42,7 +42,7 @@ and this CPU, as `hv/x86.rs` does.
 | Problem | Intended answer |
 |---|---|
 | A host with 16 KiB or 64 KiB pages can't map 4 KiB guest pages | Run 16 KiB images there, or translate everything |
-| Pointer authentication keys belong to the host process | Start a guest's forked process by forking the host's, which keeps the keys; `exec` needs new ones: open |
+| Pointer authentication keys belong to the host process | Start a guest's forked process by forking its stub, which keeps the keys ([The stub](#the-stub)); `exec` takes a new stub, and so new ones |
 | The host kernel answers ID register reads, with the host's features | Offer the guest kernel no feature the host lacks, and accept that an app sees host features the guest hides |
 | `cntvct_el0` is read without a trap | The guest's virtual time is the host's counter less an offset; pausing needs more: open |
 | The host's vDSO, and code the guest runs that calls the host directly | The stub unmaps everything that isn't its own or the guest's, the vDSO included |
@@ -105,18 +105,23 @@ whatever arguments pass the filter.** Instruction addresses appear in the filter
 ### The design
 
 - **A process of its own.** The stub is a few pages of assembly written into a memory file and `exec`'d, so it starts
-  with none of the supervisor's memory. It then unmaps everything outside its region (the stack the kernel made, the
-  vDSO), and keeps two descriptors besides `/dev/null`: guest RAM and an `eventfd`. `RLIMIT_CORE` is 0.
+  with none of the supervisor's memory. It takes guest RAM, an `eventfd` and its mailboxes as descriptors from a socket,
+  unmaps everything outside its region (the stack the kernel made, the vDSO), and keeps three descriptors besides
+  `/dev/null`: RAM, the `eventfd` and the socket. `RLIMIT_CORE` is 0.
 - **Guest threads** (one for each vCPU, made at start) may make three calls: `rt_sigreturn`, and `futex` wake and wait
   on their vCPU's two mailbox words. Everything else traps, `clone`, `mmap`, `mprotect`, `write` and `exit` included.
   A guest that jumps to the stub's `svc`s gets a signal return (which changes only its own thread) or a `futex` call on
   its own mailbox.
-- **The mapper**, one more thread, is the only one that may change mappings: `mmap` of the RAM descriptor, shared and
+- **The mapper**, one more thread, is the only one that changes guest mappings: `mmap` of the RAM descriptor, shared and
   fixed, `mprotect` and `munmap`, at most 2 MiB a time, never in the stub's region; `futex` wait on its request word;
   `write` to the `eventfd`. Anything else kills the process. Guest threads share its address space but can't steer it: it
   keeps its state in registers, reads only its code and a page mapped read only, and blocks every signal. So a guest
   process can't map pages of guest RAM the guest's kernel didn't give it, and can't forge "done": only the mapper can
   write the `eventfd`.
+- **The forker**, the first thread, makes the copy of the process a guest's `fork` needs ([below](#fork)). It too runs on
+  registers with every signal blocked. It installs its filter before it starts any thread, so every thread has it under
+  its own; the host's kernel takes the strictest answer of a thread's filters. So the forker's holds the guest thread's
+  and the mapper's rules and traps the rest, and the other two still trap and kill what they did.
 - **The signal handler** copies registers to the vCPU's mailbox and waits. Its memory is the guest's to corrupt, which
   gives the guest nothing: a hijacked handler has the same filter.
 - **The supervisor** treats every mailbox as hostile: it copies values once, bounds them, waits with a limit, and must
@@ -131,6 +136,42 @@ The host's kernel is still reachable where any native program reaches it: except
 the filter itself, and the two calls above. Each stub is a separate process, so speculation attacks between guest
 processes are those between host processes.
 
+### Fork
+
+The supervisor sends the stub one message with three descriptors: a new channel (request page and mailboxes), a new
+`eventfd` and a new socket. The forker `clone`s with `CLONE_PARENT`, so the new process is the supervisor's child, not
+the stub's: it is waited for, kicked and killed like any stub, and outlives its parent. The copy sets
+`PR_SET_PDEATHSIG` again, moves the new `eventfd` and socket to the old numbers, maps the new channel over the old one,
+writes its process ID in its mailbox (before it has any thread that runs guest code, so the number can be trusted) and
+starts vCPU threads and a mapper exactly as a new stub does. It keeps the pointer authentication keys and the guest
+mappings; the pages behind them are guest RAM in both, so copying on write is the guest kernel's, with `protect` in each
+stub. A guest thread of the parent may run meanwhile.
+
+What the forker's filter adds, and why each is harmless in its hands (no guest thread can make it: its own filter is
+still on it): `clone` with exactly the thread flags or `CLONE_PARENT | SIGCHLD` and no pointers; `recvmsg` on the socket
+into one page; `dup3`, `close` and `mmap` of the three new descriptors to fixed places; `seccomp` with the two programs
+on the request page; `sigaltstack`, `rt_sigprocmask` to the empty set, `gettid`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`, and
+`write` of the failure word. The `recvmsg` message is in memory guest threads can write. The kernel reads it as the call
+starts, and the forker writes it again each time; a guest that wins that race redirects or loses its own process's
+descriptors, which it has no call to use.
+
+### Vector registers
+
+A guest thread keeps `V0` to `V31`, `FPSR` and `FPCR` (`Regs`), and a supervisor that moves guest threads between stub
+threads carries them with the general registers. **SVE and SME are hidden from the guest**, and the stub enforces that
+nothing of them passes between threads:
+
+- The guest is told of neither (`regs::guest_hwcaps`, and the guest's ID registers when `emu` uses this).
+- A host process can't be stopped from using them. So the handler ends the signal frame after the FP and SIMD record.
+  The kernel then restores from that record alone and clears the rest: upper vector bits, predicates, `FFR`, `ZA`.
+- A record that held registers is reported (`Event::sve`): the guest ran an instruction it was told it doesn't have, and
+  its kernel should end it as for an undefined one. This is seen at the thread's next fault or kick, not at the
+  instruction, and not at a system call, where Linux's ABI discards those registers anyway.
+- `TPIDR2_EL0` (SME) and `FPMR` aren't restored from a frame that lacks them, so the handler clears both where the host
+  has them.
+
+Offering SVE would mean switching records of up to 8 KiB, and `ZA` many times that. Not built.
+
 ### Alternative: `ptrace` only
 
 `PTRACE_SYSEMU` stops a thread at each system call without running it, with no filter and no code in the stub, so there
@@ -139,20 +180,17 @@ is nothing for a guest to jump to. It is easier to argue and costs 13 to 15 µs 
 
 ### Tests
 
-`tests/escape.rs` runs every system call number from guest code and from every `svc` of the stub with hostile arguments,
+`tests/escape.rs` runs, in a new stub and in a forked one, every system call number from guest code and from every `svc`
+of the stub with hostile arguments, and the forker's calls with the arguments its filter allows,
 and compares the host's view of the stub's mappings, descriptors and threads before and after; stores to the stub's code
 and request page; loads from the supervisor's addresses; asks the mapper to map over the region; forges signal frames;
 blocks the kick; and fills the mailbox with garbage. The filters' decisions are also tested on every host.
 
 ### Open
 
-- **`fork`.** Not built. A forked stub keeps the pointer authentication keys (tested with a plain `fork`). The mapper
-  can't do it: threads it created would inherit its filter, which kills where the guest's must trap. It needs one more
-  register-only thread with its own filter, whose default is a trap, and a way to give the child its own mailboxes and
-  `eventfd`. `exec` takes a new stub, and so new keys.
-- **Scalable vector state (SVE).** The handler switches FPSIMD registers only. On a host with SVE, a frame with live SVE state restores
-  from that, so switching guest threads on a host thread would lose vector registers. Must be fixed before guest
-  threads are scheduled onto stub threads.
+- **SME.** No host the tests run on has it: the `ZA` record, `TPIDR2_EL0` and `FPMR` paths are untested.
+- **A fork the guest spoils** (it wins the race on the message) leaves a process that ends before it can say its ID, a
+  zombie until the supervisor exits.
 - **39-bit hosts.** The region sits at 2^40, above a 39-bit guest. A 39-bit host has no address above such a guest; a
   region at 0x20_0000_0000 runs a static program, but an Android guest may want it, and then that process has to be
   translated. Not tried on a 39-bit kernel.

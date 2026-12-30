@@ -406,15 +406,23 @@ mod tests {
             let _ = read(&good[..cut]);
         }
         assert!(read(&good[..good.len() - 40]).is_err(), "cut inside the last elements");
-        for at in 0..good.len() {
-            for byte in [0x00, 0x7f, 0xff] {
-                let mut bad = good.clone();
-                bad[at] = byte;
-                if let Ok(nodes) = read(&bad) {
-                    write(&nodes);
-                }
+        // Every byte, on several threads: one took 24 s of this crate's 25 s on CI's build machine.
+        let (good, threads) = (&good, 8);
+        std::thread::scope(|scope| {
+            for first in 0..threads {
+                scope.spawn(move || {
+                    for at in (first..good.len()).step_by(threads) {
+                        for byte in [0x00, 0x7f, 0xff] {
+                            let mut bad = good.clone();
+                            bad[at] = byte;
+                            if let Ok(nodes) = read(&bad) {
+                                write(&nodes);
+                            }
+                        }
+                    }
+                });
             }
-        }
+        });
     }
 
     #[test]

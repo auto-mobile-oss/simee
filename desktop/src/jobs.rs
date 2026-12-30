@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 /// A job's work: what it returns is the device's status line when it fails.
 pub type Work = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
-/// Makes the work that boots a device: the live window's starts the simulator service or the
+/// Makes the work that boots a device, with the `lower_memory` to boot it with ([`crate::lower_memory`]): the live window's starts the simulator service or the
 /// emulator; tests and headless scenes give their own.
-pub type Booter = Arc<dyn Fn(&sim_core::device::DeviceInfo) -> Option<Work> + Send + Sync>;
+pub type Booter = Arc<dyn Fn(&sim_core::device::DeviceInfo, &str) -> Option<Work> + Send + Sync>;
 
 /// The label a boot runs under (and what the stage waits on).
 pub const BOOTING: &str = "Booting…";

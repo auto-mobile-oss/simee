@@ -60,6 +60,7 @@ loopback *	0.25
 *mb/s*	0.15
 *cpu*	0.25
 *% of a core*	0.25
+*wakeups/s*	0.25
 *cores*	0.25
 *rss*	0.10
 *, mb*	0.10
