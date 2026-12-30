@@ -76,7 +76,7 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
 | [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
 | [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
-| [Screenshot as a command, Android](#screenshot-as-a-command-android) | 20.1 ms via `simee serve`, 18.3 ms in its own process | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), `adb exec-out screencap` 562.7 ms | M3 Max, 2026-12-07 | `scripts/bench/android-command.sh --rounds 5 --calls 10` |
+| [Screenshot as a command, Android](#screenshot-as-a-command-android) | 11.2 ms via `simee serve`, 11.0 ms in its own process | SDK emulator, `adb exec-out screencap` 536.6 ms on software graphics, 537.0 ms with `-gpu host` | M3 Max, 2026-12-29, simee 0.7.1 | `scripts/bench/android-command.sh` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
 | [HTTPS inspection, per request](#https-inspection-per-request) | new host, first byte 0.711 ms; open connection 40.3 us; 64 MiB at 1299 MB/s | direct 0.312 ms, 19.3 us, 4236 MB/s; tunnel (inspection off) 0.423 ms, 33.0 us, 3643 MB/s | M3 Max, 2026-12-07 | `scripts/bench/proxy-tls.sh --rounds 5` |
 | [Emulator internals](#emulator-internals) | before/after rows | | various | see the section |
@@ -143,7 +143,8 @@ The SDK emulator's rows measured on a Mac up to 2026-12-26 don't record which
 graphics it used, and most likely compare its software graphics with emu on the host GPU ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
 None of the recorded commands passes `-gpu`. Without it, 37.2.13.0 picks lavapipe and SwANGLE, which draw on the CPU: on
 API 36 with or without a window, and on API 30 without one (its log, one boot each on an M3 Max, 2026-12-26; API 29
-wasn't checked). With `-gpu host` it uses the Mac's GPU. No row here has been measured that way yet.
+wasn't checked). With `-gpu host` it uses the Mac's GPU. Only
+[the screenshot command](#screenshot-as-a-command-android) has been measured both ways so far (2026-12-29); the graphics made no difference there.
 
 ### API 29 (GLES over the goldfish pipe)
 
@@ -1028,22 +1029,32 @@ process (`SIMEE_IN_PROCESS=1`) 173 ms, `xcrun simctl io <udid> screenshot` 601 m
 
 ### Screenshot as a command, Android
 
-One screenshot as a command (a new process per call, timed from spawn to exit with the PNG written
-to a file) on one API 36 `google_apis` AVD (1080x2400@420, 4 vCPUs, 2 GB, created fresh with
-`-no-golden`), warm-booted under each tool in turn and given 30 s to settle. M3 Max (Mac15,9),
-macOS 26.6.2, simee ac2a535b, 2026-12-07, quiet gate passed (1-minute load 5.9 to 8.0), AC power.
-Median of 50 calls (5 rounds of 10); the SDK emulator booted with `-no-snapshot-load` and no `-gpu`, so most likely
-on [software graphics](#which-graphics-the-sdk-emulator-used):
+One screenshot as a command (a new process per call, timed from spawn to exit with the picture written
+to a file) on one API 36 `google_apis` AVD (1080x2400@420, created fresh with `-no-golden`), warm-booted
+under each tool in turn and given 60 s to settle and 20 calls that don't count. M3 Max (Mac15,9),
+macOS 27.3.1, simee 0.7.1 (e8f466be5; the run used its content as 6dfcc8a36, before the squash merge), SDK emulator 37.2.13.0,
+night of 2026-12-29, quiet gate passed (1-minute load 5.2 at the start, 2.5 at the end), AC power. Median of 5 rounds of 60 calls.
+The SDK emulator ran both ways: as it starts by default, on software graphics (lavapipe and SwANGLE in its
+log), and with `-gpu host` on the Mac's GPU. emu used the Mac's GPU and simee's own renderer build:
 
-| Command | Median |
-| --- | --- |
-| `simee screenshot` forwarded to `simee serve` (emu) | 20.1 ms |
-| `simee screenshot` in its own process, `SIMEE_IN_PROCESS=1` (emu) | 18.3 ms |
-| `adb exec-out screencap -p` (emu) | 514.3 ms |
-| `adb exec-out screencap -p` (SDK emulator) | 562.7 ms |
+| Command | Median | Middle half of the calls | File |
+| --- | --- | --- | --- |
+| `simee screenshot` forwarded to `simee serve` (emu) | 11.2 ms | 10.8 to 11.7 ms | 1,675 KB |
+| `simee screenshot` in its own process, `SIMEE_IN_PROCESS=1` (emu) | 11.0 ms | 10.7 to 11.6 ms | 1,675 KB |
+| the same picture as a half-scale JPEG, forwarded (emu) | 10.8 ms | 10.5 to 11.1 ms | 39 KB |
+| the same picture as a half-scale JPEG, own process (emu) | 9.2 ms | 8.9 to 9.6 ms | 39 KB |
+| `adb exec-out screencap -p` (emu) | 495.4 ms | 490.5 to 508.7 ms | 1,378 KB |
+| `adb exec-out screencap -p` (SDK emulator, software graphics) | 536.6 ms | 529.5 to 550.4 ms | 1,381 KB |
+| `adb exec-out screencap -p` (SDK emulator, `-gpu host`) | 537.0 ms | 524.1 to 548.3 ms | 1,381 KB |
+
+The calls above follow each other at once. After a second of idling a call takes 10 to 40 ms
+longer, with every tool; the script gives those as a range (12 calls a round), not a median: the middle half
+took 29.0 to 35.1 ms through `simee serve`, 23.2 to 27.1 ms in its own process, 519.8 to 537.1 ms with
+`adb screencap` on emu, and 555.6 to 572.0 ms (software) and 556.5 to 579.5 ms (`-gpu host`) on the SDK emulator.
 
 simee reads emu's display socket, which the SDK emulator doesn't have, so the SDK emulator's only
-command is `adb screencap`. Reproduce: `scripts/bench/android-command.sh --rounds 5 --calls 10`,
+command is `adb screencap`. simee's PNG is about a fifth larger than `screencap`'s. The run before this one (2026-12-07) was on macOS 26.6.2
+with other settings, so the two don't show how much simee changed. Reproduce: `scripts/bench/android-command.sh`,
 then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
 
 ### Frame pacing, iOS
