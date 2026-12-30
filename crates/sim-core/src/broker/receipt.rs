@@ -101,6 +101,29 @@ pub enum BaselineKind {
     Golden,
 }
 
+/// The launchd profile the open's boot of an iOS device used (#6186).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootProfile {
+    /// The profile's name, or [`NO_PROFILE`] for a boot with none.
+    pub name: String,
+    pub from: ProfileFrom,
+    /// Why the device doesn't run as the profile says: it, or an earlier session's, is on or off in part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The name of a boot without a profile.
+pub const NO_PROFILE: &str = "none";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileFrom {
+    /// What the golden the device is a clone of was built with.
+    Golden,
+    /// The open's own `profile`.
+    Request,
+}
+
 /// The `reset` baseline the session's end puts its device back to (#5570).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResetBaseline {
@@ -143,6 +166,9 @@ pub struct Acquisition {
     pub phases: AcquisitionPhases,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Baseline>,
+    /// Absent when the open booted nothing, or neither a golden nor the open named a profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<BootProfile>,
     /// The device type or AVD profile the device is of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_type: Option<String>,
@@ -433,6 +459,7 @@ mod tests {
             completed_at_ms: Some(done),
             phases: AcquisitionPhases { create_ms: create, total_ms: Some(total), ..Default::default() },
             baseline: None,
+            profile: None,
             device_type: None,
             api_level: None,
             reset_baseline: None,

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
 use sim_core::broker::disposition::Outcome;
-use sim_core::broker::receipt::{AcquisitionPhases, Baseline, ResetBaseline, ResetBaselineKind};
+use sim_core::broker::receipt::{AcquisitionPhases, Baseline, BootProfile, NO_PROFILE, ResetBaseline, ResetBaselineKind};
 use sim_core::broker::requirement::{self, Provision, Requirement};
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
 use sim_core::form_factor::FormFactor;
@@ -82,6 +82,8 @@ pub(super) struct Target<'a> {
     pub booted: bool,
     /// The broker made it for this session.
     pub created: bool,
+    /// The profile an earlier session left on it ([`state::left_on`]).
+    pub left_on: Option<&'a str>,
     /// The device type or AVD profile it is of, and on Android its image's API level.
     pub device_type: Option<&'a str>,
     pub api_level: Option<u64>,
@@ -95,6 +97,8 @@ pub(super) struct Ready {
     pub phases: AcquisitionPhases,
     /// What the device is put at first; a device made for the session is at it already.
     pub baseline: Option<Baseline>,
+    /// What its boot is to use at first, then what it used: none for a device that ran.
+    pub profile: Option<BootProfile>,
     /// Its boot was canceled, and has undone itself: the device is off, or another call booted it.
     pub boot_undone: bool,
     /// What the session's end puts the device back to.
@@ -212,6 +216,41 @@ fn reset_baseline(
     }
 }
 
+/// Turns the jobs of the profile `on` on again, before the boot of a device that is off (#6186).
+fn take_off(t: &mut dyn Methods, target: &Target<'_>, on: &str) -> Result<(), String> {
+    let p = json!({"device": target.id, "name": on, "undo": true, "owner": target.owner});
+    let done = t.call("profile", &p).map_err(|e| format!("the jobs of `{on}`, from an earlier session, may still be off: {e}"))?;
+    match labels(&[&done["failed"], &done["kept"]]) {
+        still if still.is_empty() => Ok(()),
+        still => Err(format!("jobs of `{on}`, from an earlier session, are still off: {still}")),
+    }
+}
+
+/// What a boot with the profile `wanted` did, by its answer; none when it only waited for another call's plain boot.
+fn used(wanted: BootProfile, left: Option<String>, booted: &Value) -> Option<BootProfile> {
+    let did = &booted["profile"];
+    let error = if wanted.name == NO_PROFILE {
+        if booted["was_booted"] == true {
+            return None;
+        }
+        None
+    } else if let Some(e) = did["error"].as_str() {
+        Some(e.to_owned())
+    } else if did["name"] != wanted.name.as_str() {
+        Some("`boot` didn't say that it applied it".to_owned())
+    } else {
+        Some(labels(&[&did["failed"]])).filter(|on| !on.is_empty()).map(|on| format!("jobs of it are still on: {on}"))
+    };
+    let errors: Vec<String> = left.into_iter().chain(error).collect();
+    Some(BootProfile { error: (!errors.is_empty()).then(|| errors.join("; ")), ..wanted })
+}
+
+/// The launchd labels in `lists`.
+fn labels(lists: &[&Value]) -> String {
+    let all: Vec<&str> = lists.iter().filter_map(|l| l.as_array()).flatten().filter_map(Value::as_str).collect();
+    all.join(", ")
+}
+
 /// Boots the device if it is off, waits until it answers, puts it at the requirement's `state`,
 /// records its `reset` baseline when it has none, and puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
 pub(super) fn prepare(
@@ -224,7 +263,14 @@ pub(super) fn prepare(
     let (id, owner) = (target.id, target.owner);
     if !target.booted {
         let started = deadline.now();
+        let left = match (&ready.profile, target.left_on) {
+            (Some(wanted), Some(on)) if wanted.name != on => take_off(t, target, on).err(),
+            _ => None,
+        };
         let mut p = json!({"device": id, "owner": owner, "timeout_s": deadline.left_s("boot")?});
+        if let Some(wanted) = ready.profile.as_ref().filter(|w| w.name != NO_PROFILE) {
+            p["profile"] = json!(wanted.name);
+        }
         // SpringBoard's screen reads: the native reader is for iPhones and iPads.
         if target.platform == Platform::Ios
             && matches!(target.form_factor, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable))
@@ -239,6 +285,10 @@ pub(super) fn prepare(
             return Err(Fail::Device(format!("boot: its screen never read: {}", booted["ui_error"])));
         }
         ready.phases.boot_ms = Some(deadline.now().saturating_sub(started));
+        ready.profile = ready.profile.take().and_then(|wanted| used(wanted, left, &booted));
+    } else {
+        // Left as it is, so nothing is said of it.
+        ready.profile = None;
     }
     // A list of apps needs the package manager (installd on iOS): a device that is on and still
     // coming up doesn't answer it.
@@ -332,7 +382,8 @@ pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[S
     let (platform, booted, created, installed) = (target.platform, target.booted, target.created, installed.to_vec());
     let step = move || {
         let (id, owner, pools) = (&*id, &*owner, pools.as_deref());
-        let target = Target { id, platform, form_factor: None, owner, booted, created, device_type: None, api_level: None, pools };
+        let target =
+            Target { id, platform, form_factor: None, owner, booted, created, left_on: None, device_type: None, api_level: None, pools };
         undo(&mut *apart(), &target, &installed, false)
     };
     let _acting = crate::lease::acting(None, Some(target.owner));

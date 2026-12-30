@@ -6274,6 +6274,7 @@ class ReceiptAcquisition(_ReceiptAcquisition, total=False):
     completed_at_ms: int
     create_ms: int
     device_type: str
+    profile: ReceiptAcquisitionProfile
     queue_ms: int
     ready_ms: int
     reasons: List[str]
@@ -6291,6 +6292,16 @@ class _ReceiptAcquisitionBaseline(TypedDict):
 
 class ReceiptAcquisitionBaseline(_ReceiptAcquisitionBaseline, total=False):
     golden: str
+
+
+_ReceiptAcquisitionProfile = TypedDict("_ReceiptAcquisitionProfile", {
+    "from": "Literal[\"golden\", \"request\"]",
+    "name": "Literal[\"slim\", \"slim-wallpaper\", \"automobile\", \"none\"]",
+})
+
+
+class ReceiptAcquisitionProfile(_ReceiptAcquisitionProfile, total=False):
+    error: str
 
 
 class _ReceiptAcquisitionResetBaseline(TypedDict):

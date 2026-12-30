@@ -151,14 +151,14 @@ var methodHashes = [...]uint64{
 	0x55fdb4abcc9bbbbd, // pool_drain
 	0x6ab7d65e19e1d375, // pool_delete
 	0x09474ad7330b1584, // requirement_resolve
-	0x2705cb56962c20fc, // session_open
-	0xfadf95284d7c0140, // session_close
+	0xb926e65c5c24030c, // session_open
+	0x78f92cac013e7bb0, // session_close
 	0x6a5027a0ec412001, // session_heartbeat
 	0xd9dbd06176ac3338, // session_token
-	0xe3f36a6a40429f95, // session_status
+	0x0093df450b07af57, // session_status
 	0x2a5fe8c462866909, // session_watch
 	0xde5d2fcc3995a62f, // device_incidents
-	0xac226ffeb9c75aa1, // sessions
+	0xb5e98e9079a8979e, // sessions
 	0xefb22a6e1cf02ea2, // a11y_tree
 	0x84278e2e3b50e93e, // a11y_element
 	0xad4ddae14a90c8db, // a11y_audit

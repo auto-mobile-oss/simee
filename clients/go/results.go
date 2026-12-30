@@ -6168,6 +6168,7 @@ type ReceiptAcquisition struct {
 	CreateMs        *int64                           `json:"create_ms,omitzero"`
 	DeviceType      *string                          `json:"device_type,omitzero"`
 	Outcome         ReceiptAcquisitionOutcome        `json:"outcome"`
+	Profile         *ReceiptAcquisitionProfile       `json:"profile,omitzero"`
 	QueueMs         *int64                           `json:"queue_ms,omitzero"`
 	ReadyMs         *int64                           `json:"ready_ms,omitzero"`
 	Reasons         []string                         `json:"reasons,omitzero"`
@@ -6184,6 +6185,13 @@ type ReceiptAcquisitionBaseline struct {
 	Golden *string                        `json:"golden,omitzero"`
 	Kind   ReceiptAcquisitionBaselineKind `json:"kind"`
 	Name   string                         `json:"name"`
+}
+
+// ReceiptAcquisitionProfile is part of a result.
+type ReceiptAcquisitionProfile struct {
+	Error *string                       `json:"error,omitzero"`
+	From  ReceiptAcquisitionProfileFrom `json:"from"`
+	Name  ReceiptAcquisitionProfileName `json:"name"`
 }
 
 // ReceiptAcquisitionResetBaseline is part of a result.

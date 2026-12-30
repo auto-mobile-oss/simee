@@ -1565,6 +1565,9 @@ enum Cmd {
         /// Whether a device may be made when none matches or others hold every match: `auto` (the default) or `never`.
         #[arg(long, value_parser = ["auto", "never"])]
         create: Option<String>,
+        /// iOS: the launchd profile a simulator it boots uses, instead of its golden's (`none`: a plain boot).
+        #[arg(long, value_parser = ["slim", "slim-wallpaper", "automobile", "none"])]
+        profile: Option<String>,
         /// A name to find the session by: `simee sessions --label`.
         #[arg(long)]
         label: Option<String>,
@@ -5782,7 +5785,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let found = call("requirement_resolve", json!({"requirements": requirements, "create": create}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&found)?)?
         }
-        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, create, label, system_alert_policy, request_id } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, create, profile, label, system_alert_policy, request_id } => {
             let policy = system_alert_policy.map(|mode| json!({"mode": mode}));
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
@@ -5792,7 +5795,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     "session_open",
                     one_shot(
                         "session_open",
-                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "create": create, "label": label, "system_alert_policy": policy, "request_id": request_id})
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "create": create, "profile": profile, "label": label, "system_alert_policy": policy, "request_id": request_id})
                     )
                 )?)?
             )?

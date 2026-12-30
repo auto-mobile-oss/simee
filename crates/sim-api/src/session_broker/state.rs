@@ -7,13 +7,16 @@
 //!
 //! What can't be restored is refused (`state_unavailable`), never recorded and passed over.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
-use sim_core::broker::receipt::{Baseline, BaselineKind};
+use sim_core::broker::receipt::{Baseline, BaselineKind, BootProfile, NO_PROFILE, ProfileFrom};
 use sim_core::broker::requirement::Requirement;
 use sim_core::platform::Platform;
 
+use super::asked::is_profile;
 use super::prepare::{CREATED_BY, Deadline, Fail};
 use super::{Listed, Record, refuse};
 
@@ -42,6 +45,45 @@ pub(super) fn golden(goldens: &[Value], name: &str) -> Result<Option<Baseline>, 
         return Err(refuse(Code::StateUnavailable, format!("the golden `{name}` is stale ({why}): `golden_ensure` rebuilds it")));
     }
     Ok(Some(Baseline { name: name.to_owned(), kind: BaselineKind::Golden, golden: g["udid"].as_str().map(str::to_owned) }))
+}
+
+/// The profile the golden `b` was built with, which its clones boot with (#6186). The refusal when its record
+/// doesn't say, or names one this simee doesn't have: a clone booted with a guess may run what the golden never did.
+pub(super) fn golden_profile(goldens: &[Value], b: &Baseline) -> Result<BootProfile, String> {
+    let said = goldens.iter().find(|g| g["udid"].as_str() == b.golden.as_deref()).and_then(|g| g.get("profile"));
+    let why = match said {
+        Some(Value::Null) => return Ok(from_golden(NO_PROFILE)),
+        Some(Value::String(name)) if is_profile(name) => return Ok(from_golden(name)),
+        Some(other) => format!("was built with the profile {other}, which this simee doesn't have"),
+        None => "has no record of the profile it was built with".to_owned(),
+    };
+    let or =
+        "name the `profile` to boot its clone with in `session_open` (`none` for a plain boot), or build it again with `golden_ensure`";
+    Err(refuse(Code::StateUnavailable, format!("the golden `{}` {why}: {or}", b.name)))
+}
+
+fn from_golden(name: &str) -> BootProfile {
+    BootProfile { name: name.to_owned(), from: ProfileFrom::Golden, error: None }
+}
+
+/// The profile each device a session made was last booted with by an open: its jobs stay off on the device
+/// until they are turned on again. One booted with none since isn't here.
+pub(super) fn left_on(records: &[Record]) -> BTreeMap<String, String> {
+    let mut on = BTreeMap::new();
+    let mut made = BTreeSet::new();
+    for r in records {
+        let Some(a) = &r.receipt.acquisition else { continue };
+        if r.created || a.baseline.as_ref().is_some_and(|b| b.golden.is_some()) {
+            made.insert(&r.device);
+        }
+        match &a.profile {
+            Some(p) if p.name != NO_PROFILE => drop(on.insert(r.device.clone(), p.name.clone())),
+            Some(p) if p.error.is_none() => drop(on.remove(&r.device)),
+            _ => {}
+        }
+    }
+    on.retain(|device, _| made.contains(device));
+    on
 }
 
 /// How `device` can be put at `name`: its snapshot, or the golden it is a session's clone of.
