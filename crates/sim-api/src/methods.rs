@@ -3184,8 +3184,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          default), disappears, can be tapped (clickable) or has the input focus (focused; without selector, anything), shows \
          exactly text (text_equals; without selector, anywhere), the number of matches stops changing (count_stable), or the \
          whole screen does (stable). selector is an object as tap takes it (text, elementId, className, container, ...). quiet_ms: \
-         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0). \
-         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
+         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0); \
+         a text that changes with nearly every read (a stopwatch) is left out once it changed three times, and volatile_nodes says how many. \
+         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?, volatile_nodes?}; after timeout_ms from the first read (5000, at most \
          60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
     // An app's screens and the ways between them, from its accessibility tree (#4035).
