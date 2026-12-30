@@ -31,9 +31,12 @@ unsafe fn call(number: u64, [a, b, c, d, e, more]: [u64; 6]) -> i64 {
             21 => v::epoll_ctl(file, b as c_int, c as c_int, d as *const _),
             22 => v::epoll_pwait(file, at.cast(), c as c_int, d as c_int, e as *const _),
             23 => m::dup(file),
+            24 => m::dup3(file, b as c_int, c as c_int),
             25 => m::fcntl(file, b as c_int, c as c_long),
             32 => o::flock(file, b as c_int),
+            34 => f::mkdirat(file, at.cast(), c as u32),
             47 => o::fallocate(file, b as c_int, c as i64, d as i64),
+            53 => f::fchmodat(file, at.cast(), c as u32, 0),
             56 => f::openat(file, at.cast(), c as c_int, d as u32),
             57 => v::close(file),
             59 => f::pipe2(a as *mut [c_int; 2], b as c_int),
@@ -47,6 +50,7 @@ unsafe fn call(number: u64, [a, b, c, d, e, more]: [u64; 6]) -> i64 {
             85 => v::timerfd_create(file, b as c_int),
             86 => v::timerfd_settime(file, b as c_int, c as *const _, d as *mut _),
             87 => v::timerfd_gettime(file, at.cast()),
+            88 => f::utimensat(file, at.cast(), c as *const _, d as c_int),
             93 | 94 => super::exit(file),
             98 => {
                 // Who wakes gives no time: what is there is whatever the register held.
@@ -54,7 +58,22 @@ unsafe fn call(number: u64, [a, b, c, d, e, more]: [u64; 6]) -> i64 {
                 let left = if waits { (d as *const TimeSpec).as_ref().copied() } else { None };
                 return p::futex(&*(a as *const AtomicU32), b as c_int, c as u32, left, more as u32);
             }
+            101 => sys::nanosleep(a as *const _, b as *mut _),
             113 => p::clock_gettime(file, b as *mut _),
+            // Its answer is the reason itself.
+            115 => match o::clock_nanosleep(file, b as c_int, c as *const _, d as *mut _) {
+                0 => 0,
+                why => {
+                    set_errno(why);
+                    -1
+                }
+            },
+            122 => o::setaffinity(file, b as usize, c as *const _),
+            // How many bytes it filled: the kernel's own set has 64 processors.
+            123 => {
+                let r = o::getaffinity(file, b as usize, c as *mut u8);
+                return if r == 0 { (b as i64).min(8) } else { r.into() };
+            }
             124 => sys::sched_yield(),
             129 => g::kill(file, b as c_int),
             130 => g::tgkill(sys::getpid(), file, b as c_int),
@@ -103,6 +122,7 @@ unsafe fn call(number: u64, [a, b, c, d, e, more]: [u64; 6]) -> i64 {
             43 => f::statfs(a as *const _, b as *mut _),
             44 => f::fstatfs(file, b as *mut _),
             46 => f::ftruncate(file, b as i64),
+            48 => f::faccessat(file, at.cast(), c as c_int, 0),
             52 => f::fchmod(file, b as u32),
             65 => return readv(file, at, c as c_int) as i64,
             67 => return m::pread(file, at, size, d as i64),
@@ -127,6 +147,13 @@ unsafe fn call(number: u64, [a, b, c, d, e, more]: [u64; 6]) -> i64 {
             242 => k::accept4(file, at.cast(), c as *mut _, d as c_int),
             260 => o::waitpid(file, b as *mut _, c as c_int),
             279 => o::memfd_create(a as *const _, b as u32),
+            232 => o::mincore(a as *mut c_void, b as usize, c as *mut _),
+            // prlimit64, of this process alone.
+            261 if file == 0 || file == sys::getpid() => {
+                let was = if d == 0 { 0 } else { o::getrlimit(b as c_int, d as *mut _) };
+                if was == 0 && c != 0 { o::setrlimit(b as c_int, c as *const _) } else { was }
+            }
+            276 if e == 0 => f::renameat(file, at.cast(), c as c_int, d as *const _),
             // getrandom
             278 => {
                 sys::arc4random_buf(a as *mut c_void, b as usize);

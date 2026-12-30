@@ -134,6 +134,23 @@ pub unsafe extern "C" fn msync(at: *mut c_void, size: usize, flags: c_int) -> c_
     put(unsafe { sys::msync(at, size, flags) })
 }
 
+/// A library finds the size of a page by asking for addresses that may be inside one, which a Mac answers and Linux doesn't.
+pub unsafe extern "C" fn mincore(at: *mut c_void, size: usize, to: *mut c_char) -> c_int {
+    let page = super::maps::getpagesize() as usize;
+    if !at.addr().is_multiple_of(page) {
+        set_errno(22);
+        return -1;
+    }
+    let answer = put(unsafe { sys::mincore(at, size, to) });
+    if answer == 0 {
+        for i in 0..size.div_ceil(page) {
+            // The other bits are a Mac's own.
+            unsafe { *to.add(i) &= 1 };
+        }
+    }
+    answer
+}
+
 /// Makes a file longer, or leaves it: what is reserved past its end isn't. Anything else is what some of Linux's file
 /// systems don't do either.
 pub unsafe extern "C" fn fallocate(file: c_int, mode: c_int, from: i64, size: i64) -> c_int {
@@ -168,7 +185,6 @@ pub extern "C" fn readahead(_file: c_int, _from: i64, _size: usize) -> isize {
 
 same_but_errno! {
     flock(file: c_int, how: c_int) -> c_int;
-    mincore(at: *mut c_void, size: usize, to: *mut c_char) -> c_int;
 }
 pub unsafe extern "C" fn property_copy(_property: *const u32, name: *mut c_char, value: *mut c_char) -> c_int {
     unsafe {
