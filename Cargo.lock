@@ -3789,6 +3789,7 @@ version = "0.7.1"
 name = "simee-emu-container"
 version = "0.7.1"
 dependencies = [
+ "flate2",
  "rustix",
  "serde",
  "serde_json",
