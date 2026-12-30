@@ -212,6 +212,8 @@ reason (#4822; first run 2026-12-25). From stock's tables and sysfs there:
   same number to the guest. Its `_STA` reads the port's enable bit from the PIIX and answers 0x0f; emu
   has none, which ACPI defines as 0x0f. Stock's sits under `\_SB.PCI0.ISA`, emu's under `\_SB`. Both
   guests bind `ttyS0` to it.
+- The goldfish address space is a PCI function of class `0x00ff00` (other) with subsystem `1af4:1100`; emu's has both since
+  2026-12-30.
 - The goldfish devices are ACPI devices at fixed addresses: the battery `GFSH0001` at `0xff010000`
   (interrupt 16), the pipe `GFSH0003` (interrupt 18), `goldfish_sync` `GFSH0006` (interrupt 21).
 - The guest's clock source is kvm-clock and its CPU a model of stock's own ("Android virtual

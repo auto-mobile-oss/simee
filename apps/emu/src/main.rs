@@ -706,7 +706,7 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     let mut no_board = None::<String>;
     #[cfg(soft)]
     if let Some(board) = &mut plan.x86_board {
-        match software::x86_board(opts.accel) {
+        match software::x86_board(opts.accel, avd.api_level()) {
             Ok(picked) => {
                 *board = picked;
                 no_board = instance::may_suspend(&avd, opts).err();

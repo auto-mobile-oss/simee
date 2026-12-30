@@ -555,12 +555,17 @@ fn an_operand_reaches_the_operation_as_it_is_in_memory() {
     }
 }
 
-/// SHA and AES are the CPU's, with an operand that has to be aligned and what every SSE instruction checks first.
+/// SHA, AES and PCLMULQDQ are the CPU's, with an operand that has to be aligned and what every SSE instruction checks first.
 #[test]
-fn sha_and_aes_are_sse_instructions_with_an_aligned_operand() {
-    // sha256rnds2 xmm0, [rbx]; aesenc; sha1rnds4 with a constant; aeskeygenassist
-    const FORMS: [&[u8]; 4] =
-        [&[0x0f, 0x38, 0xcb, 0x03], &[0x66, 0x0f, 0x38, 0xdc, 0x03], &[0x0f, 0x3a, 0xcc, 0x03, 1], &[0x66, 0x0f, 0x3a, 0xdf, 0x03, 1]];
+fn sha_aes_and_pclmulqdq_are_sse_instructions_with_an_aligned_operand() {
+    // sha256rnds2 xmm0, [rbx]; aesenc; sha1rnds4 with a constant; aeskeygenassist; pclmulqdq
+    const FORMS: [&[u8]; 5] = [
+        &[0x0f, 0x38, 0xcb, 0x03],
+        &[0x66, 0x0f, 0x38, 0xdc, 0x03],
+        &[0x0f, 0x3a, 0xcc, 0x03, 1],
+        &[0x66, 0x0f, 0x3a, 0xdf, 0x03, 1],
+        &[0x66, 0x0f, 0x3a, 0x44, 0x03, 0x11],
+    ];
     for bytes in FORMS {
         let mut ram = Ram { fill: 0x5a, ..Ram::default() };
         ram.operation = Some(|s, memory| {
