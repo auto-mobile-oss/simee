@@ -69,6 +69,7 @@ Without `--xcode` it sets up the Xcode simee uses, else the one `xcode-select` n
 newest installed. The plan also names every license it accepts: the Xcode and Apple SDKs
 Agreement, with its version (`licenseID` in the app's `LicenseInfo.plist`) when the Xcode is
 installed already; it covers the runtimes `-downloadPlatform` fetches.
+A `--runtime` outside `--os`, or outside the host's `SIMEE_APPLE_OSES`, is refused ([farm.md](farm.md#only-the-oses-a-host-serves)).
 
 **One consent.** The plan carries a token that hashes the options, every command and the page a browser is sent to. The CLI shows
 the plan and asks once; `--plan-token` runs a plan reviewed earlier. `--json` goes only with

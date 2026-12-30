@@ -733,6 +733,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "channel" => Str,
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
+        // The tooling methods' simulator OSes (#6185)
+        "os" => Strings,
         "when" => Str,
         // tooling_images (#3673): short image names (`36`, `36/play`)
         "images" => Strings,
