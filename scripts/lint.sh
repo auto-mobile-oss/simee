@@ -20,6 +20,8 @@
 #   - yamllint: every YAML file (.yamllint.yml)
 #   - provenance: every fixture directory has a provenance.jsonc, bar the baseline's (#4111;
 #     scripts/check-fixture-provenance.py)
+#   - cmd-enum: rustfmt over simee's `Cmd` enum, which `cargo fmt` leaves alone because it is in a macro
+#     call (apps/simee/src/cmd_parts.rs)
 #
 # Shell scripts are the tracked and new files shfmt takes for shell (*.sh, a sh or bash
 # shebang), minus those .editorconfig marks `ignore = true`, so listing them needs shfmt.
@@ -28,7 +30,7 @@ cd "$(dirname "$0")/.." || exit 1
 # shellcheck source=cores.sh
 . scripts/cores.sh
 
-all=(shellcheck shfmt lychee typos actionlint yamllint provenance)
+all=(shellcheck shfmt lychee typos actionlint yamllint provenance cmd-enum)
 require=0
 changed_only=0
 tools=()
@@ -36,7 +38,7 @@ for a in "$@"; do
   case $a in
     --require) require=1 ;;
     --changed) changed_only=1 ;;
-    shellcheck | shfmt | lychee | typos | actionlint | yamllint | provenance) tools+=("$a") ;;
+    shellcheck | shfmt | lychee | typos | actionlint | yamllint | provenance | cmd-enum) tools+=("$a") ;;
     *)
       echo "usage: scripts/lint.sh [--require] [--changed] [${all[*]}]..." >&2
       exit 2
@@ -139,10 +141,30 @@ run_shfmt() {
   [[ -z $files ]] || printf '%s\n' "$files" | xargs shfmt -d
 }
 
+# The enum alone, from its first line to the `}` in the first column, formatted as the tree is (rustfmt.toml).
+run_cmd_enum() {
+  local file=apps/simee/src/main.rs first body diff status
+  first=$(grep -n -m 1 '^enum Cmd {$' "$file" | cut -d: -f1)
+  if [[ -z $first ]]; then
+    echo "lint: cmd-enum: no line \`enum Cmd {\` in $file: if the enum moved or was renamed, change run_cmd_enum in scripts/lint.sh" >&2
+    return 1
+  fi
+  body=$(tail -n "+$first" "$file" | sed '/^}$/q')
+  # From stdin, `rustfmt --check` prints a diff and still exits 0: any output is a finding.
+  diff=$(rustfmt --check --edition 2024 --config-path . <<<"$body" 2>&1)
+  status=$?
+  if [[ $status != 0 || -n $diff ]]; then
+    printf '%s\n' "$diff"
+    echo "lint: cmd-enum: make the changes above in $file by hand (\`cargo fmt\` doesn't reach this enum); line 1 there is line $first of the file" >&2
+    return 1
+  fi
+}
+
 failed=0
 for tool in "${tools[@]}"; do
   needs=("$tool")
   [[ $tool == provenance ]] && needs=(python3 git)
+  [[ $tool == cmd-enum ]] && needs=(rustfmt)
   [[ $tool == shellcheck ]] && needs+=(shfmt)
   missing=
   for bin in "${needs[@]}"; do
@@ -169,6 +191,7 @@ for tool in "${tools[@]}"; do
     actionlint) actionlint ;;
     yamllint) yamllint --strict . ;;
     provenance) python3 -I scripts/check-fixture-provenance.py ;;
+    cmd-enum) run_cmd_enum ;;
     *) false ;;
   esac
   status=$?

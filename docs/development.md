@@ -874,6 +874,7 @@ the merge base; CI still checks them all. Never reformat the tree to a newer shf
 | [typos](https://github.com/crate-ci/typos) | misspellings in code, docs and file names (`typos -w` fixes them) | `_typos.toml` |
 | [actionlint](https://github.com/rhysd/actionlint) | the workflows, with shellcheck over their `run:` blocks | none |
 | [yamllint](https://yamllint.readthedocs.io) | every YAML file | `.yamllint.yml` |
+| cmd-enum (rustfmt) | the formatting of simee's `Cmd` enum (`apps/simee/src/main.rs`), which `cargo fmt` skips because it is in a macro call; fix a finding by hand | `rustfmt.toml` |
 | [repo-rules](https://github.com/tinkworks/repo-rules) (`scripts/repo-rules.sh`) | `repo-rules.toml`: `unsafe` only in the places its `unsafe` rule lists, no crate with its own lint table outside `own-lints`, the toolchain, Rune `rev`s, and shellcheck, shfmt, actionlint, typos, cargo-nextest and cargo-llvm-cov versions equal in `ci.yml`, the other workflows and `scripts/cloud-env-setup.sh`, every `tool:` CI installs with a `@version`; about a second, nothing compiled | `repo-rules.toml` |
 | provenance (`scripts/check-fixture-provenance.py`) | every directory under a `testdata/` or `fixtures/` has a `provenance.jsonc` (device, OS, command, date) here or above it, except those in `scripts/check-fixture-provenance-baseline.txt`, which only shrinks; `scripts/capture-fixture.py --device <serial> --dest <dir> -- '<adb shell command>'` captures a new fixture with its record, scrubbing serials, emails, account names and host user names | the baseline |
 

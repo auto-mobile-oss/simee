@@ -7,7 +7,8 @@
 //! then joins them: a frame holds one command's arguments, and a new command adds none. What clap gets is the
 //! same `Command`, built in the same order, so help, completions and errors are too.
 //!
-//! rustfmt leaves the body of a macro call with braces alone: format a new command as its neighbors are.
+//! `cargo fmt` leaves the body of a macro call with braces alone, so `scripts/lint.sh cmd-enum` checks the
+//! enum's format; a finding is fixed by hand.
 
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Command, Error};
@@ -43,8 +44,12 @@ pub(crate) fn parse<T>(parts: &[Part<T>], matches: &mut ArgMatches) -> Result<T,
 
 /// Declares the enum without its clap attributes and implements `clap::Subcommand` for it, as
 /// `#[derive(Subcommand)]` on it would, from one [`Part`] per variant. Variants may be a name alone, have
-/// named fields, or hold one value. Not carried over: attributes on the enum itself (refused) and `#[cfg]`
-/// on a variant or a field.
+/// named fields, or hold one value. Attributes on the enum itself are refused. A `#[cfg]` on a variant or
+/// a field works where it holds and fails to compile where it doesn't: it never drops one silently.
+///
+/// Two differences from the derive, neither of which `Cmd` meets: updating an existing value replaces it
+/// whole (nothing calls that), and the name of a command in a `#[command(flatten)]` variant would, after
+/// `--`, go to the external variant.
 macro_rules! split_subcommands {
     (enum $cmd:ident { $($body:tt)* }) => {
         $crate::cmd_parts::split_subcommands! { @plain $cmd { $($body)* } }
@@ -159,6 +164,12 @@ mod tests {
                 assert_eq!(kind(&["simee", "tooling", "xcode", "--help"]), Some(ErrorKind::DisplayHelp));
                 assert_eq!(kind(&["simee", "boot", "--no-such-flag"]), Some(ErrorKind::UnknownArgument));
                 Cli::command().build();
+                // Every argument of the command with the most of them, into a value.
+                let boot = "simee boot d --env A=b --shaped --timeout 1 --settle --settle-timeout 2 --settle-cpu all --profile slim \
+                            --audio --camera-back a --camera-front b --balloon --balloon-mib 3 --cold --wipe-data --gpu auto \
+                            --memory-mb 4 --cores 5 --companions --admission wait --admission-timeout 6 --ready ui";
+                let cli = Cli::try_parse_from(boot.split_whitespace()).expect("a valid boot");
+                assert!(matches!(cli.command, Cmd::Boot { cores: Some(5), admission_timeout: Some(6), ready: Some(r), .. } if r == "ui"));
             };
             std::thread::Builder::new().stack_size(STACK).spawn(parses).expect("a thread").join().expect("the parses");
             println!("{DONE}");
