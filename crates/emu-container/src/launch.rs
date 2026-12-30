@@ -88,7 +88,12 @@ pub struct Spec {
     pub adb_auth: AdbAuth,
     /// A file of the launching user's that the guest finds, and may write, as [`SCREEN`]: where its frames go.
     pub screen: Option<PathBuf>,
+    /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
+    pub vulkan: Option<PathBuf>,
 }
+
+/// The driver the image's `ro.hardware.vulkan=pastel` names.
+const VULKAN: &str = "vendor/lib64/hw/vulkan.pastel.so";
 
 /// Where the guest finds [`Spec::screen`].
 pub const SCREEN: &str = "/dev/simee-screen";
@@ -306,6 +311,8 @@ pub struct Plan {
     pub rootfs: PathBuf,
     /// [`Spec::screen`].
     pub screen: Option<PathBuf>,
+    /// [`Spec::vulkan`].
+    pub vulkan: Option<PathBuf>,
     pub idmap: IdMap,
     pub helper: Helper,
     pub steps: Vec<Step>,
@@ -372,6 +379,9 @@ impl Spec {
         check_path("the root filesystem", &self.rootfs)?;
         if let Some(screen) = &self.screen {
             check_path("the screen's file", screen)?;
+        }
+        if let Some(driver) = &self.vulkan {
+            check_path("the Vulkan driver", driver)?;
         }
         if self.entrypoint.first().map(String::as_str) != Some("/init") {
             return Err(Error::Invalid(format!("the image's entrypoint must start with /init, not {:?}", self.entrypoint.first())));
@@ -447,6 +457,17 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     let own = view.read(&spec.rootfs.join(UEVENTD_RC).display().to_string()).unwrap_or_default();
     steps.push(Step::Mkdir(ueventd.parent().expect("the file has a directory").to_path_buf()));
     steps.push(Step::Write { path: ueventd, content: format!("{own}\nuevent_socket_rcvbuf_size 64K\n"), mode: 0o644 });
+
+    if let Some(driver) = &spec.vulkan {
+        // The user's own file: container root is another user and can only read it.
+        steps.push(Step::Mount(Mount {
+            fstype: None,
+            source: driver.display().to_string(),
+            target: at(VULKAN),
+            options: vec![],
+            recursive: false,
+        }));
+    }
 
     // The container's own network namespace is empty (loopback only, and down) until the parent
     // attaches the uplink; this brings the guest's end up.
@@ -594,6 +615,7 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         state_dir: spec.dir.clone(),
         rootfs: spec.rootfs.clone(),
         screen: spec.screen.clone(),
+        vulkan: spec.vulkan.clone(),
         idmap,
         helper,
         steps,
@@ -734,6 +756,7 @@ impl Plan {
     fn reach(&self) -> Vec<&Path> {
         let mut reach: Vec<&Path> = vec![&self.state_dir, &self.rootfs, &self.helper.program];
         reach.extend(self.screen.as_deref());
+        reach.extend(self.vulkan.as_deref());
         reach
     }
 
@@ -1193,6 +1216,7 @@ mod tests {
             adb_port: 5557,
             adb_auth: AdbAuth::Disabled,
             screen: None,
+            vulkan: None,
         }
     }
 
@@ -1441,6 +1465,18 @@ mod tests {
         assert!(!plan_of(&spec(), &host()).script().contains("simee-screen"));
         let bad = Spec { screen: Some("relative".into()), ..spec() };
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn a_vulkan_driver_takes_the_place_of_the_images() {
+        let driver = PathBuf::from("/home/u/sdk/simee/vulkan.lvp.so");
+        let p = plan_of(&Spec { vulkan: Some(driver.clone()), ..spec() }, &host());
+        let target = p.root.join("vendor/lib64/hw/vulkan.pastel.so");
+        let bind = format!("step 'mount' '--bind' '{}' '{}'", driver.display(), target.display());
+        assert!(p.script().contains(&bind), "{}", p.script());
+        assert!(p.reach().contains(&driver.as_path()));
+        assert!(!plan_of(&spec(), &host()).script().contains("vulkan"));
+        assert!(Spec { vulkan: Some("relative".into()), ..spec() }.validate().is_err());
     }
 
     #[test]

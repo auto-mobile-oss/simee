@@ -1606,6 +1606,10 @@ each frame into a file it shares with emu, so nothing is encoded; it runs its mi
 also injects the clients' touches (several fingers too), keys and wheel. It starts when Android has booted, so the
 boot itself isn't shown.
 
+**Graphics** are drawn on the CPU by a Vulkan driver inside the guest: the image's SwiftShader, or with `-gpu lavapipe`
+simee's own build of Mesa's lavapipe for Android, which `-container-pull` downloads (about 21 MB, pinned by
+`crates/emu-sdk/guest-lavapipe-pin.txt`) into `<sdk>/simee/guest-lavapipe`. The host's GPU isn't used yet.
+
 The research, environment matrix and the cited Redroid numbers are in
 [research/container-backend.md](research/container-backend.md). How it works:
 

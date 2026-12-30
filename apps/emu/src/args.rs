@@ -156,7 +156,8 @@ options:
                     the host's architecture; it runs simee's pinned container image, not the AVD's
                     system image (docs/android.md, \"Container backend\"). With -accel-check: what
                     this host lacks for it
-  -container-pull   with -backend container: download that image if it isn't there (about 730 MB)
+  -container-pull   with -backend container: download that image if it isn't there (about 730 MB),
+                    and with -gpu lavapipe its driver (about 21 MB)
   -disk-cache MODE  auto (default: what the guest flushes is on the drive, once the device's
                     first boot is over; a power cut before that starts it over), fsync
                     (from the start) or unsafe (never: the disks sync once when the machine
@@ -177,7 +178,9 @@ options:
                     isn't given; the flag wins.
                     On Linux hosts every mode but swiftshader runs simee's lavapipe, where its
                     renderer is installed (-provision-renderer) and the host has the X11
-                    libraries it links; otherwise SwiftShader.
+                    libraries it links; otherwise SwiftShader. In a container (-backend container)
+                    lavapipe, swangle and angle_indirect run simee's lavapipe for Android; every
+                    other mode, auto included, is the image's SwiftShader.
   -gpu-driver FILE  x86_64 Linux: the Vulkan driver gfxstream loads, by its manifest (for example
                     /usr/share/vulkan/icd.d/radeon_icd.json), instead of the mode's;
                     ANDROID_EMU_VK_SELECT_GPU picks a device on it
