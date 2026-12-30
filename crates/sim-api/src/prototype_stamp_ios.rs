@@ -21,6 +21,8 @@ type File = (String, &'static str, Vec<u8>);
 /// The bundle id in the template's entitlements, which each app's own takes the place of.
 const TEMPLATE_ID: &str = "dev.jasonpearson.automobile.prototype-viewer";
 const BACKGROUND: u32 = 0xff2e_59bf;
+/// The icon files the viewer's `Info.plist` names, by the end of their name, and their pixels: an iPhone's, then an iPad's.
+const ICONS: [(&str, usize); 4] = [("60x60@2x", 120), ("60x60@3x", 180), ("76x76@2x~ipad", 152), ("83.5x83.5@2x~ipad", 167)];
 /// The spec's folder in the app, in the layout the viewer keeps a saved prototype in (`PrototypeSavedLayout`).
 const SAVED: &str = "prototype";
 
@@ -54,9 +56,9 @@ pub(super) fn stamp(p: &Value, sign: &dyn Fn(&Path) -> Result<(), String>) -> Re
     let making = path.with_file_name(format!(".{name}.{}", std::process::id()));
     let made = make(&making, &template, &app, &spec, &files)
         .and_then(|()| {
-            for (scale, side) in [(2, 120), (3, 180)] {
+            for (name, side) in ICONS {
                 if let Some(layers) = &layers {
-                    write(&making.join(format!("PrototypeViewerIcon60x60@{scale}x.png")), &app_icon::flat(layers, background, side)?)?;
+                    write(&making.join(format!("PrototypeViewerIcon{name}.png")), &app_icon::flat(layers, background, side)?)?;
                 }
             }
             sign(&making)
@@ -307,6 +309,14 @@ mod tests {
         assert!(signed.matches(id).count() == 2 && !signed.contains(TEMPLATE_ID), "{signed}");
         let icon = app_icon::read_png(&std::fs::read(app.join("PrototypeViewerIcon60x60@3x.png")).unwrap()).unwrap();
         assert_eq!((icon.width, icon.height, &icon.rgba[..4]), (180, 180, &[0x2e, 0x59, 0xbf, 255][..]));
+        // An iPad shows a blank icon unless the plist names its sizes and the files are there.
+        let pad = format!("{:?}", info.get("CFBundleIcons~ipad"));
+        for (name, side) in ICONS {
+            let icon = app_icon::read_png(&std::fs::read(app.join(format!("PrototypeViewerIcon{name}.png"))).unwrap()).unwrap();
+            assert_eq!((icon.width, icon.height), (side, side), "{name}");
+            let base = format!("PrototypeViewerIcon{}", name.split('@').next().unwrap());
+            assert!(pad.contains(&format!("\"{base}\"")), "{base}: {pad}");
+        }
 
         let manifest: Value = serde_json::from_slice(&std::fs::read(app.join("prototype/manifest.json")).unwrap()).unwrap();
         let file = manifest["assets"][0]["file"].as_str().unwrap();

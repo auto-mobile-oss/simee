@@ -24,6 +24,8 @@ const PACKAGE: &str = "simee.sample";
 const ACTIVITY: &str = "simee.host.Sample";
 /// How long each part gets: the recording takes about 6 s, the compiler 2 s.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// How often the sample runs for one whole recording.
+const RECORDINGS: usize = 3;
 /// The most a table of the system's fonts may take: it has 0.7 MB.
 const FONT_TABLE: u64 = 16 << 20;
 
@@ -81,11 +83,33 @@ pub fn make(host: &Host<'_>, stubs: &Path, store: &Store, session: &str, work: &
     }
     let key = app::image_key(host)?;
     store.make(&key, session, host.canceled, &|to| {
-        let (profile, fonts) = record(host, stubs, work)?;
+        let (profile, fonts) = recorded(&|| record(host, stubs, work))?;
         let table = to.join(image::under(host.runtime.build().isa, image::FONTS));
         std::fs::copy(&fonts, &table).map_err(Error::io(&table))?;
         compile(host, &profile, to, work)
     })
+}
+
+/// A whole recording. ART empties the file and writes it again now and then, in place, and the sample may end meanwhile:
+/// that says nothing about the next one, so it is [`Error::Killed`], which [`Store::make`] doesn't take for a failure.
+fn recorded(record: &dyn Fn() -> Result<(PathBuf, PathBuf)>) -> Result<(PathBuf, PathBuf)> {
+    for _ in 0..RECORDINGS {
+        let (profile, fonts) = record()?;
+        if whole(&std::fs::read(&profile).map_err(Error::io(&profile))?) {
+            return Ok((profile, fonts));
+        }
+    }
+    Err(Error::Killed(format!("the recording was cut short {RECORDINGS} times")))
+}
+
+/// Whether ART wrote all of a profile: the header, which comes last, and as many bytes as its sections say
+/// (`libprofile/profile/profile_compilation_info.cc`).
+fn whole(profile: &[u8]) -> bool {
+    let number = |at: usize| profile.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let end = |section: usize| Some(u64::from(number(16 + 16 * section)?) + u64::from(number(20 + 16 * section)?));
+    let Some(sections @ 1..=16) = number(8) else { return false };
+    let ends: Option<Vec<u64>> = (0..sections as usize).map(end).collect();
+    profile.starts_with(b"pro\0") && ends.is_some_and(|e| e.into_iter().max() == Some(profile.len() as u64))
 }
 
 /// Runs the sample and gives the file with what it used, and the one with the system's fonts.
@@ -119,8 +143,7 @@ fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<(PathBuf, PathBu
         limits: Limits { timeout: TIMEOUT, output: 16 << 10, on_start: &|_| {} },
     };
     let out = app::run_with(&request, &More { options: &options, fonts_to: Some(&fonts), ..More::default() })?;
-    let size = std::fs::metadata(&profile).map_err(Error::io(&profile))?.len();
-    if out.ending != Ending::Completed || size == 0 {
+    if out.ending != Ending::Completed {
         let said = String::from_utf8_lossy(&out.output);
         return Err(Error::Setup(format!("nothing was recorded: {:?}: {}{}", out.ending, out.results.trim(), said.trim())));
     }
@@ -171,6 +194,42 @@ pub(crate) fn run_compiler(compiler: &Command, canceled: &(dyn Fn() -> bool + Sy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A profile of two sections, as ART lays it out.
+    fn profile() -> Vec<u8> {
+        let mut p = b"pro\x00016\0".to_vec();
+        for n in [2_u32, 0, 44, 6, 0, 1, 50, 10, 30] {
+            p.extend(n.to_le_bytes());
+        }
+        p.resize(60, 7);
+        p
+    }
+
+    #[test]
+    fn a_recording_that_was_cut_short_is_made_again() {
+        let good = profile();
+        assert!(whole(&good));
+        // The header is written last: until then there are zeros.
+        let mut headless = good.clone();
+        headless[..12].fill(0);
+        for cut in [&[][..], &good[..4], &good[..30], &good[..59], &headless] {
+            assert!(!whole(cut), "{cut:?}");
+        }
+        let dir = sim_core::scratch::Scratch::new("boot-profile");
+        let (path, fonts) = (dir.join("boot.prof"), dir.join("fonts.map"));
+        let runs = std::cell::Cell::new(0);
+        let run = |bad: usize| {
+            runs.set(0);
+            recorded(&|| {
+                runs.set(runs.get() + 1);
+                std::fs::write(&path, if runs.get() > bad { &good[..] } else { &headless }).expect("written");
+                Ok((path.clone(), fonts.clone()))
+            })
+        };
+        assert!(run(0).is_ok() && runs.get() == 1);
+        assert!(run(2).is_ok() && runs.get() == 3);
+        assert!(matches!(run(3), Err(Error::Killed(_))) && runs.get() == 3);
+    }
 
     #[test]
     fn the_sample_is_an_app_with_one_screen() {

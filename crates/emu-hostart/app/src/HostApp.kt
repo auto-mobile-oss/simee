@@ -203,6 +203,7 @@ object HostApp {
     Natives.pixels()
     Surfaces.install()
     Codecs.install(work)
+    Sounds.install()
     EmptyWebView.install()
     // API 36's are other methods, and layoutlib 16 answers them.
     if (android.os.Build.VERSION.SDK_INT < 36) {

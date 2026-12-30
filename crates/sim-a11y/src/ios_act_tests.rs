@@ -571,6 +571,22 @@ fn the_place_a_keyboard_had_covers_nothing() {
     assert_eq!(at(&o), Ok((603, 2400)));
 }
 
+/// A folded iPhone Duo's home screen window stays under the app in front with the shade behind its status
+/// bar (iOS 27.2: 300 pixels across the screen), which draws nothing over the app (#4052).
+#[test]
+fn a_home_screens_status_bar_shade_covers_nothing() {
+    let mut o = with_springboard(app(vec![row(0, 170, 120)], false));
+    let mut home = o.windows[1].clone();
+    home.class = Some("SBHomeScreenWindow".into());
+    home.root = boxed(Role::Group, "", "home", (0, 0, 1206, 2622), vec![boxed(Role::Group, "", "shade", (0, 0, 1206, 300), vec![])]);
+    o.windows.push(home);
+    let id = crate::ios_wire::window_ids(&o).into_iter().find(|&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+    let at = |o: &Observation| press_point(o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0);
+    assert_eq!(covered_by(at(&o)).key.as_deref(), Some("shade"), "any other view there does");
+    o.windows.last_mut().expect("home").root.children[0].native.insert("class".into(), "SBStatusBarLegibilityGradientView".into());
+    assert!(at(&o).is_ok(), "{:?}", at(&o));
+}
+
 /// An unfolded iPhone Duo's SpringBoard still lists the outer screen's home screen window, icons
 /// and all, and that screen is dark (iOS 27.2: UIKit's display 1, the inner screen its display 3).
 #[test]
@@ -1298,6 +1314,61 @@ fn a_swiftui_button_is_not_covered_by_its_own_container() {
     for (what, change) in covers {
         assert_eq!(covered_by(tapped(change)).key.as_deref(), Some("group[34]"), "{what}");
     }
+}
+
+/// A prototype's text field on an iPad, iOS 27.2 (#4052): SwiftUI lists the box around its text and its
+/// line after it, as nameless groups with its identifier. `change` alters the first of them.
+#[test]
+fn a_swiftui_text_field_is_not_covered_by_its_own_parts() {
+    type Change = fn(&mut A11yNode);
+    let tapped = |class: &str, change: Change| {
+        let part = |role: Role, label: &str, key: &str, class: &str, frame| {
+            let mut n = boxed(role, label, key, frame, vec![]);
+            n.identifier = Some("draft".into());
+            n.native.insert("class".into(), json!(class));
+            n
+        };
+        let node = "SwiftUI.AccessibilityNode";
+        let mut text = part(Role::Group, "", "group[12]", node, (0, 345, 1206, 92));
+        change(&mut text);
+        let field = part(Role::TextField, "Draft", "field", class, (0, 305, 1206, 132));
+        let parts = vec![field, text, part(Role::Group, "", "group[13]", node, (0, 435, 1206, 2))];
+        let o = app(vec![boxed(Role::Group, "", "content", (0, 0, 1206, 2622), parts)], false);
+        let (id, n) = find(&o, "UIWindow", &|n| n.role == Role::TextField);
+        press_point(&o, id, n, IPHONE_17, 0)
+    };
+    assert_eq!(tapped("SwiftUI.UIKitTextField", |_| {}), Ok((603, 371)), "the field's own center");
+    let covers: [(&str, Change); 6] = [
+        ("a name", |n| n.label = Some("Clear".into())),
+        ("a value", |n| n.value = Some("on".into())),
+        ("another identifier", |n| n.identifier = Some("clear".into())),
+        ("a box past the field's", |n| n.bounds = Some(Bounds { x: 0, y: 340, width: 1206, height: 140 })),
+        ("something to press", |n| n.actions = vec!["click".into()]),
+        ("a UIKit class", |n| drop(n.native.insert("class".into(), json!("UIView")))),
+    ];
+    for (what, change) in covers {
+        assert_eq!(covered_by(tapped("SwiftUI.UIKitTextField", change)).key.as_deref(), Some("group[12]"), "{what}");
+    }
+    assert!(tapped("WKWebView", |_| {}).is_err(), "neither SwiftUI's nor a text field");
+}
+
+/// A button after a spacer in a prototype's row (iOS 27.2, #4052): SwiftUI gives the button the row's box and
+/// lists its own beside it. The press goes into the button, not the row's middle.
+#[test]
+fn a_button_with_its_rows_box_is_pressed_in_its_own() {
+    let part = |role: Role, id: &str, key: &str, frame| {
+        let mut n = boxed(role, "", key, frame, vec![]);
+        n.identifier = (!id.is_empty()).then(|| id.into());
+        n.native.insert("class".into(), json!("SwiftUI.AccessibilityNode"));
+        n
+    };
+    let mut button = part(Role::Button, "open", "button#open", (0, 98, 631, 69));
+    button.label = Some("Open".into());
+    let parts = vec![button, part(Role::Group, "", "spacer", (0, 119, 500, 28)), part(Role::Group, "open", "own", (500, 98, 131, 69))];
+    let o = app(vec![boxed(Role::Group, "", "content", (0, 0, 1206, 2622), parts)], false);
+    let (id, n) = find(&o, "UIWindow", &|n| n.role == Role::Button);
+    let (x, y) = press_point(&o, id, n, IPHONE_17, 0).expect("the button's own part shows");
+    assert!((500..631).contains(&x) && (98..167).contains(&y), "({x}, {y})");
 }
 
 /// The keyboard's window on iOS 27.2 with a view behind its predictions that starts 1800 pixels above

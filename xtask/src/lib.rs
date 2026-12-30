@@ -170,8 +170,8 @@ pub struct Host {
     /// [`NEUTRAL_ELSEWHERE_VAR`] is `1`: fmt, the lockfile checks and `ci-scope.py check`, which come out
     /// the same on every host, run in another job (ci.yml's `windows` sets it; its `checks` runs them).
     pub neutral_elsewhere: bool,
-    /// [`CLIPPY_ELSEWHERE_VAR`] is `1`: the workspace's clippy runs in another job of the same
-    /// workflow (ci.yml's `windows`, its `big` half).
+    /// [`CLIPPY_ELSEWHERE_VAR`] is `1`: the workspace's clippy and simee-api's with `transcribe` run in other
+    /// jobs of the same workflow (ci.yml's `windows`, its `big` and `api` parts).
     pub clippy_elsewhere: bool,
     /// The packages [`TESTS_ELSEWHERE_VAR`] names: another job of the same workflow runs their tests.
     pub tests_elsewhere: Vec<String>,
@@ -180,11 +180,11 @@ pub struct Host {
 /// Set to `1` by a CI job whose workflow runs fmt, the lockfile checks and `ci-scope.py check` in another job.
 pub const NEUTRAL_ELSEWHERE_VAR: &str = "SIMEE_CHECK_NEUTRAL_ELSEWHERE";
 
-/// Set to `1` by a CI job whose workflow runs the workspace's clippy in another job.
+/// Set to `1` by a CI job whose workflow runs the workspace's clippy, and the `transcribe` feature's, in other jobs.
 pub const CLIPPY_ELSEWHERE_VAR: &str = "SIMEE_CHECK_CLIPPY_ELSEWHERE";
 
 /// The packages, separated by spaces, whose tests another job of the workflow runs (ci.yml's `windows`,
-/// split in two: both halves read the same list, so none falls between them).
+/// split in three: all parts read the same lists, so none falls between them).
 pub const TESTS_ELSEWHERE_VAR: &str = "SIMEE_CHECK_TESTS_ELSEWHERE";
 
 /// What the skipped clippy step says.
@@ -577,11 +577,15 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     // feature, so the clippy above never compiles it (#2952). A heavy first build: with --all, or
     // when the speech code or the manifests changed.
     if mode == Mode::All || (mode == Mode::Changed && touches_transcribe(changed)) {
-        steps.push(step(
-            "clippy (transcribe)",
-            "cargo",
-            &["clippy", "-p", "simee-api", "--features", "transcribe", "--all-targets", "--quiet", "--", "-D", "warnings"],
-        ));
+        steps.push(if host.clippy_elsewhere {
+            skip("clippy (transcribe)", CLIPPY_SKIP)
+        } else {
+            step(
+                "clippy (transcribe)",
+                "cargo",
+                &["clippy", "-p", "simee-api", "--features", "transcribe", "--all-targets", "--quiet", "--", "-D", "warnings"],
+            )
+        });
     }
     if mode != Mode::Quick {
         // The other platform's code, type-checked from here when its std is installed.
@@ -1137,18 +1141,20 @@ mod tests {
         }
     }
 
-    /// ci.yml's `windows` sets SIMEE_CHECK_CLIPPY_ELSEWHERE in its `rest` half: the `big` half runs the
-    /// workspace's clippy, so `rest` skips it and says why; the tests still run.
+    /// ci.yml's `windows` sets SIMEE_CHECK_CLIPPY_ELSEWHERE in its `rest` part: `big` runs the workspace's clippy and
+    /// `api` the `transcribe` feature's, so `rest` skips both and says why; the tests still run.
     #[test]
     fn clippy_elsewhere_skips_only_clippy() {
         let elsewhere = Host { clippy_elsewhere: true, ..in_ci("windows") };
         let steps = plan(Mode::All, &elsewhere, &all_tools(), &[]);
         let ran: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
-        assert!(!ran.contains(&"clippy"), "clippy ran");
-        assert!(
-            steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "clippy" && why.contains("CLIPPY_ELSEWHERE"))),
-            "clippy names why"
-        );
+        for lint in ["clippy", "clippy (transcribe)"] {
+            assert!(!ran.contains(&lint), "{lint} ran");
+            assert!(
+                steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == lint && why.contains("CLIPPY_ELSEWHERE"))),
+                "{lint} names why"
+            );
+        }
         assert!(ran.contains(&"tests") && ran.contains(&"fmt"), "the rest still runs");
         let default_steps = plan(Mode::All, &in_ci("windows"), &all_tools(), &[]);
         assert!(default_steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "clippy")), "default runs clippy");
