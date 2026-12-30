@@ -99,7 +99,8 @@ fn reset_goes_with_a_show_only_when_asked_for() {
     drop(state);
     let shows: Vec<Value> = seen.join().unwrap().into_iter().filter(|r| r["type"] == "show_prototype").collect();
     assert_eq!(shows.iter().map(|r| &r["reset"]).collect::<Vec<_>>(), [&Value::Null, &json!(true)]);
-    let refused = parse(&json!({"action": "patch", "id": "home", "patch": [], "reset": true})).err().expect("refused");
+    let patch = json!({"action": "patch", "id": "home", "patch": [], "reset": true});
+    let refused = call(&mut State::default(), patch).unwrap_err();
     assert!(refused.contains("`reset` is for `action: show` only"), "{refused}");
 }
 
