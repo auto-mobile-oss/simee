@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::elf;
-use crate::regs::Regs;
+use crate::regs::{Regs, guest_hwcaps};
 use crate::stub::{Config, Error, Ram, Stub, page_size};
 
 const RAM: u64 = 64 << 20;
@@ -123,7 +123,8 @@ impl std::error::Error for RunError {}
 
 fn hwcap() -> (u64, u64) {
     // SAFETY: plain queries.
-    unsafe { (libc::getauxval(libc::AT_HWCAP), libc::getauxval(libc::AT_HWCAP2)) }
+    let (hwcap, hwcap2) = unsafe { (libc::getauxval(libc::AT_HWCAP), libc::getauxval(libc::AT_HWCAP2)) };
+    guest_hwcaps(hwcap, hwcap2)
 }
 
 /// The stack a Linux program starts with: `argc`, `argv`, no environment, and the auxiliary vector.
@@ -186,6 +187,10 @@ pub fn run(file: &[u8], args: &[&str], config: Config) -> Result<Outcome, RunErr
         let e = stub.wait(0, LIMIT)?;
         regs = e.regs;
         let fault = RunError::Guest { signal: e.signal, address: e.address, pc: regs.pc };
+        // The program was told of no SVE, so running one is an instruction its CPU doesn't have.
+        if e.sve {
+            return Err(RunError::Guest { signal: libc::SIGILL, address: e.address, pc: regs.pc });
+        }
         match e.signal {
             libc::SIGSEGV => {
                 let at = e.address - e.address % page;

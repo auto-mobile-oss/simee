@@ -89,7 +89,7 @@ fn a_held_clone_of_a_golden_gets_a_sibling() {
     let dir = state_dir("another-golden");
     let mut t = Fake::new(&[("GOLD", "Shutdown")]);
     t.platform = "ios";
-    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": true}]);
+    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": true, "profile": null}]);
     let p = json!({"requirements": {"platform": "ios", "state": "golden-17"}});
     let first = t.open(&dir, &p).expect("a clone");
     assert_eq!(super::super::resolve::resolve(&mut t, &dir, &p, false).expect("answers")["create"], json!({"clone_of": "GOLD"}));
@@ -267,7 +267,8 @@ impl Methods for Shared {
             "runtime_id": "system-images;android-35;google_apis;arm64-v8a"})
         };
         match method {
-            "golden_list" if platform == "ios" => Ok(json!([{"udid": "GOLD", "name": "golden-17", "valid": true}])),
+            "golden_list" if platform == "ios" => Ok(json!([{"udid": "GOLD", "name": "golden-17", "valid": true, "profile": null}])),
+            "profile" => Ok(json!({"applied": {}})),
             "golden_list" | "apps" => Ok(json!([])),
             "device_snapshot" => Ok(json!({"snapshots": []})),
             "devices" => Ok(w.devices.iter().map(|(id, on)| row(id, *on)).collect()),

@@ -1,0 +1,22 @@
+[package]
+name = "simee-emu-a64cpu"
+description = "An arm64 vCPU at EL0 and EL1 as data: registers, PSTATE, exception entry and return, and the ID registers a guest reads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["arm64", "aarch64", "emulator"]
+categories = ["emulators", "no-std"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+emu-a64walk.workspace = true
+
+[lints]
+workspace = true
