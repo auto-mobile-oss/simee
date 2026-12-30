@@ -981,7 +981,9 @@ simee downloads with the system's `curl`. For a bucket it ignores a `.curlrc`: s
 and Apple's catalog are read with the `.curlrc` as before. Addresses go to curl on its standard input, and messages show them without the query.
 
 A server that stops sending doesn't hold a stage up: under 1 KB/s for a minute, a download ends and is tried again from where it
-stopped, up to three times. After that the stage goes on to the next source. This holds for every source simee downloads from itself.
+stopped, up to three times, counted anew after each try that brought 64 MB or more. After that the stage goes on to the next source.
+This holds for every source simee downloads from itself. A server that needs more than a minute before the first byte of a file,
+such as an archive that restores it first, is passed over the same way, after about four minutes.
 
 **What a stage answers.** `cache` is the cache's address and each item's `source` says what served it. From a bucket the
 item also has `object`, `s3://bucket/key`. When the bucket has no entry, refuses the credentials, or holds an image that

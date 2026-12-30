@@ -154,11 +154,14 @@ mod over_http {
 
     /// Fetches [`REL`] with the environment `var`; the clock moves a second for each signature.
     fn fetch(srv: &Server, dest: &Path, max: u64, var: Var<'_>) -> Result<(), String> {
+        fetch_with(&Curl::default(), srv, dest, max, var)
+    }
+
+    fn fetch_with(curl: &Curl, srv: &Server, dest: &Path, max: u64, var: Var<'_>) -> Result<(), String> {
         let ticks = Cell::new(START);
         let now = || UNIX_EPOCH + Duration::from_secs(ticks.replace(ticks.get() + 1));
         let source = Source { var, program: std::env::temp_dir().join("simee-no-such-dir/aws"), limit: Duration::from_secs(20) };
-        let curl = Curl::default();
-        S3Fetch { curl: &curl, source, now: &now }.get(&cache(srv), REL, dest, max, &never, &|_| {})
+        S3Fetch { curl, source, now: &now }.get(&cache(srv), REL, dest, max, &never, &|_| {})
     }
 
     const FIXED: &[(&str, &str)] = &[("AWS_ACCESS_KEY_ID", "ID"), ("AWS_SECRET_ACCESS_KEY", "s3cret"), ("AWS_SESSION_TOKEN", "t0ken")];
@@ -201,6 +204,20 @@ mod over_http {
         let credentials = Credentials::new("ID", "s3cret", Some("t0ken")).expect("credentials");
         signed(&seen[0], &credentials, START);
         signed(&seen[1], &credentials, START + 1);
+    }
+
+    #[test]
+    fn a_try_that_brought_enough_has_the_retries_counted_anew() {
+        let d = dir("anew");
+        for (enough, tries) in [(10_000, 7), (10_001, 4)] {
+            let srv = Server::start(vec![(PATH.into(), body())]);
+            for _ in 0..6 {
+                srv.cut(PATH, 10_000);
+            }
+            let curl = Curl { longest_wait: Duration::ZERO, progress_bytes: enough, ..Curl::default() };
+            let got = fetch_with(&curl, &srv, &d.join(format!("{enough}")), 100_000, &vars(FIXED));
+            assert_eq!((got.is_ok(), srv.requests().len()), (tries == 7, tries), "{enough}: {got:?}");
+        }
     }
 
     #[test]

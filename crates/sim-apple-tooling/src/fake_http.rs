@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Files = Arc<Mutex<HashMap<String, Vec<u8>>>>;
-/// Paths whose next answer stops after so many bytes of the body it announced.
-type Cuts = Arc<Mutex<HashMap<String, usize>>>;
+/// Paths whose next answers stop after so many bytes of the body they announced.
+type Cuts = Arc<Mutex<HashMap<String, VecDeque<usize>>>>;
 
 /// The next answers of a path, as written.
 type Answers = Arc<Mutex<HashMap<String, VecDeque<Vec<u8>>>>>;
@@ -92,9 +92,9 @@ impl Server {
         self.shared.files.lock().expect("files").insert(path.to_owned(), body);
     }
 
-    /// Drops the connection of the next request for `path` after `bytes` of its body.
+    /// Drops the connection of the next request for `path` after `bytes` of its body; several calls count in turn.
     pub fn cut(&self, path: &str, bytes: usize) {
-        self.shared.cuts.lock().expect("cuts").insert(path.to_owned(), bytes);
+        self.shared.cuts.lock().expect("cuts").entry(path.to_owned()).or_default().push_back(bytes);
     }
 
     /// Sends the next request for `path` its file this way; several calls count in turn.
@@ -195,6 +195,7 @@ fn serve(conn: TcpStream, shared: &Shared) {
         }
         Some(Slow::Silent) | None => {}
     }
-    let end = shared.cuts.lock().expect("cuts").remove(&path).map_or(body.len(), |n| (from + n).min(body.len()));
+    let cut = shared.cuts.lock().expect("cuts").get_mut(&path).and_then(VecDeque::pop_front);
+    let end = cut.map_or(body.len(), |n| (from + n).min(body.len()));
     let _ = out.write_all(&body[from..end]);
 }

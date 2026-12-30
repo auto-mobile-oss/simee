@@ -346,8 +346,11 @@ impl<'a> S3Fetch<'a> {
                     std::fs::remove_file(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
                     continue;
                 }
-                _ => curl_retry::retry(tried.exit.code(), None, retried)
-                    .ok_or_else(|| format!("fetching {shown}: {}", curl_failure(tried.exit.code())))?,
+                _ => {
+                    retried = self.curl.counted(retried, have, length());
+                    curl_retry::retry(tried.exit.code(), None, retried)
+                        .ok_or_else(|| format!("fetching {shown}: {}", curl_failure(tried.exit.code())))?
+                }
             };
             retried += 1;
             http1 |= again.http1;

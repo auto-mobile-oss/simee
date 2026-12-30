@@ -1089,7 +1089,7 @@ mod native_sources {
             store.slow(object, Slow::Silent);
         }
         let w = catalog_world("bucket-silent", &apple);
-        let curl = Curl { stall_secs: 1, longest_wait: Duration::ZERO, ..Curl::default() };
+        let curl = Curl { stall_secs: 3, longest_wait: Duration::ZERO, ..Curl::default() };
         let out = stage_from_bucket_with(curl, &w, &store, true, json!({}));
         let r = only(&out);
         assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("catalog")), "{out}");
