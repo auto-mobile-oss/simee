@@ -424,9 +424,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; \
          Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?, lower_memory?(yes|no|ask)",
-        "Boot and wait. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: balloon_mib: MiB the balloon \
-         holds; lower_memory (without KVM): ask may return `question`, nothing booted. companions: linked too. admission: refuse unless admitted, or wait",
+        "Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), \
+         ready ui (+SpringBoard readable). Android: lower_memory ask: a `question` returned means not booted. companions: linked too. admission: refuse unless admitted, or wait",
     ),
     (
         "boot_many",

@@ -875,10 +875,10 @@ that runs here. `SIMEE_ANY_GUEST=1` in simee's environment turns both refusals o
 On an x86_64 Linux host without KVM, simee's own CPU runs the guest and keeps up to 512 MiB of translated code a device. `boot` and
 `boot_many` take `lower_memory` (#4837): `yes` keeps 256, which is some 440 MiB less memory in all and app starts about 20% slower, and
 `no` keeps 512, the default. `ask` is for a caller that can put a question to a person: when another device runs already, or the call
-starts several, nothing is started and the result is the question, with `booted: false`. Call again with one of its answers:
+starts several, nothing is started and the result has a `question`. Call again with one of its answers:
 
 ```json
-{"booted": false, "question": {"parameter": "lower_memory", "text": "pixel runs already. Start tablet with less memory? ...",
+{"question": {"parameter": "lower_memory", "text": "pixel runs already. Start tablet with less memory? ...",
   "running": ["pixel"], "answers": [{"lower_memory": "yes", "text": "..."}, {"lower_memory": "no", "text": "..."}]}}
 ```
 

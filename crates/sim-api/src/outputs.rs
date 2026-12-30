@@ -508,7 +508,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "boot",
         "{device?: string, boot_s?: number, was_booted?: boolean, profile?: object, settled?: boolean, settle_s?: number,
-            settle_error?: string, busiest?: [object], waited_s?: number, ...@load, admission?: @admission, pacing?: @pacing}",
+            settle_error?: string, busiest?: [object], waited_s?: number, ...@load, admission?: @admission, pacing?: @pacing,
+            lower_memory?: object, question?: object}",
     ),
     (
         "boot_many",
@@ -517,7 +518,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, busiest?: [@busy], parked?: @parked,
             park_error?: string}],
             parked?: integer, cloned?: [{device: string, name: string, clone_s: number}], warning?: string, admission?: @admission,
-            pacing?: @pacing}",
+            pacing?: @pacing, lower_memory?: {on: boolean, why: string},
+            question?: {parameter: string, text: string, running: [string], answers: [{lower_memory: string, text: string}]}}",
     ),
     (
         "golden_ensure",

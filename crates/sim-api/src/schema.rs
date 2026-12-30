@@ -681,6 +681,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "cold" | "wipe_data" => Bool,
         "gpu" | "lcd" => Str,
         "memory_mb" | "ram_mb" | "heap_mb" | "cores" | "disk_mb" => Int,
+        // boot and boot_many on Android without KVM (#4837): yes, no or ask.
+        "lower_memory" => Str,
         "intensity" => Num,
         // environment (#1378)
         "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,

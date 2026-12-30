@@ -102,7 +102,6 @@ pub fn question(running: &[String], starting: &[String]) -> Value {
     };
     let each = if starting.len() == 1 { "It takes" } else { "Each takes" };
     json!({
-        "booted": false,
         "question": {
             "parameter": "lower_memory",
             "text": format!("{already}Start {what} with less memory? {each} some 440 MiB less, and apps open about 20% slower."),
@@ -174,7 +173,6 @@ mod tests {
     #[test]
     fn the_question_names_the_devices_and_both_answers() {
         let q = question(&["a".into()], &["b".into()]);
-        assert_eq!(q["booted"], false);
         let text = q["question"]["text"].as_str().expect("text");
         assert!(text.starts_with("a runs already. Start b with less memory? It takes some 440 MiB less"), "{text}");
         let answers: Vec<_> = q["question"]["answers"].as_array().expect("answers").iter().map(|a| a["lower_memory"].clone()).collect();

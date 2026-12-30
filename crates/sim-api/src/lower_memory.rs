@@ -62,7 +62,17 @@ fn around_on(
         return start(s, p);
     }
     let (lower, why) = match decide(asked, host, running.len() + starting.len() > 1) {
-        Answer::Question => return Ok(question(&running, &starting)),
+        Answer::Question => {
+            let mut r = question(&running, &starting);
+            if method == "boot_many" {
+                // What its result always has.
+                for (field, v) in [("concurrency", json!(0)), ("all_s", json!(0.0)), ("failed", json!(0)), ("unsettled", json!(0))] {
+                    r[field] = v;
+                }
+                r["devices"] = json!([]);
+            }
+            return Ok(r);
+        }
         Answer::Start { lower, why } => (lower, why),
     };
     // Decided once, here: the companions of a `boot` don't ask again.
@@ -145,7 +155,8 @@ mod tests {
 
         let _fake = fake_emulator(s.android.backend(), "one");
         let (given, r) = started(&mut s, "boot", ask("two"), SOFT);
-        assert_eq!((given, r["booted"].clone(), r["question"]["running"].clone()), (None, json!(false), json!(["one"])), "{r}");
+        assert_eq!((given, r["question"]["running"].clone()), (None, json!(["one"])), "{r}");
+        assert_eq!(crate::mismatch(&crate::output_schema("boot").expect("schema"), &r), None, "{r}");
         let (given, r) = started(&mut s, "boot", json!({"device": "two", "lower_memory": "yes"}), SOFT);
         assert_eq!((given, r["lower_memory"]["on"].clone()), (Some(json!("yes")), json!(true)), "{r}");
         // It runs already, so nothing would be launched.
@@ -172,6 +183,7 @@ mod tests {
         let (mut s, root) = session("lm-many");
         let (given, r) = started(&mut s, "boot_many", json!({"devices": ["one", "two"], "lower_memory": "ask"}), SOFT);
         assert!(given.is_none() && r["question"]["text"].as_str().expect("text").contains("these 2 devices"), "{r}");
+        assert_eq!(crate::mismatch(&crate::output_schema("boot_many").expect("schema"), &r), None, "{r}");
         let (given, _) = started(&mut s, "boot_many", json!({"devices": ["one"], "lower_memory": "ask"}), SOFT);
         assert_eq!(given, Some(json!("no")));
         std::fs::remove_dir_all(&root).ok();
