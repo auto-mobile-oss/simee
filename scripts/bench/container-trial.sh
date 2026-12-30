@@ -46,6 +46,15 @@ while awk -v s="$(since)" 'BEGIN{exit !(s < 180)}'; do
   sleep 0.5
 done
 note "$arm: adb after ${adb_at:-never} s, boot completed after ${boot_at:-never} s"
+if [ "$arm" = simee ]; then
+  # Without adb: Android's own log, from inside.
+  inside=$(pgrep -u 165536 -x init | head -1)
+  in_() { sudo timeout 20 nsenter -t "$inside" -a -r -w /system/bin/env PATH=/system/bin "$@"; }
+  in_ logcat -d -b all >"$out/logcat-inside.txt" 2>&1
+  in_ getprop >"$out/props-inside.txt" 2>&1
+  in_ ps -A -o USER,PID,PPID,S,NAME >"$out/ps-inside.txt" 2>&1
+  in_ ls -laR /data/tombstones >"$out/tombstones.txt" 2>&1
+fi
 if [ -n "$adb_at" ]; then
   sh_ getprop >"$out/props.txt"
   sh_ logcat -d -b all >"$out/logcat.txt"

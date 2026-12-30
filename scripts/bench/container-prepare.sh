@@ -34,5 +34,16 @@ sudo sed -i '/^service apexd/a\    setenv LD_PRELOAD /system/lib64/libsimee_apex
 sudo chown "$uid:$uid" "$rootfs/system/lib64/libsimee_apexshim.so"
 sudo cat "$rootfs/system/etc/init/apexd.rc"
 sudo grep -rnE 'reboot_on_failure|bpfloader|netbpfload' "$rootfs"/{system,vendor}/etc/init || true
+# Limits above the user's own, which only the host's root may give: init doesn't start a service that asks for one.
+sudo grep -rnE '^[[:space:]]+rlimit ' "$rootfs"/{system,vendor}/etc/init || true
+sudo find "$rootfs"/{system,vendor}/etc/init -name '*.rc' -exec sed -i -E '/^[[:space:]]+rlimit /d' {} +
+# Loading BPF programs is the host root's too. This only says they are loaded, to see what misses them.
+sudo sed -n '/^service/,$p' "$rootfs/system/etc/init/netbpfload.rc" | grep -vE '^[[:space:]]*#'
+sudo tee "$rootfs/system/etc/init/netbpfload.rc" >/dev/null <<'RC'
+service bpfloader /system/bin/setprop bpf.progs_loaded 1
+    user root
+    oneshot
+    disabled
+RC
 sudo touch "$rootfs/simee/done"
 sudo du -sh "$rootfs/simee"
