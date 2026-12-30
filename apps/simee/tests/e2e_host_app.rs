@@ -296,7 +296,7 @@ fn a_media_session_opens() {
     let (passed, v) = host_app(&args);
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"].as_array().expect("texts");
-    assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
+    assert!(texts.iter().any(|t| t == "SESSION: true [Phone true]"), "{v:#}");
 }
 
 /// Video in each format this build decodes, into buffers and on a surface: what the fixture says is what it says on an

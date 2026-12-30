@@ -187,6 +187,7 @@ __vsprintf_chk	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the f
 __write_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 dup	same	yes	-	read	
 dup2	same	yes	-	read	
+dup3	same	yes	-	read	
 fcntl	same	yes	flock #fcntl #open	measured	
 fsync	same	yes	-	read	
 getpagesize	same	yes	-	read	
