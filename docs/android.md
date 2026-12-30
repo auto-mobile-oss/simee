@@ -3810,7 +3810,13 @@ ran interleaved.
   isn't what holds the guest back. Two simee-side findings came out of this. `-logcat '*:I'`
   dropped 0.3 to 3.8 MB a boot ("logcat bytes dropped (its output fell behind)"). And on this
   host, clones booted to `boot_completed` in 3 s after the first two boots following the golden
-  build, against 11 to 12 s for those two.
+  build, against 11 to 12 s for those two. That did not repeat (#3937; smoke, 2026-12-30, M3 Max,
+  release `emu` 0.7.1, API 36 `google_apis`, 4 vCPUs and 2 GB, no quiet gate): the first boots of
+  the five clones after a golden took 3.1, 3.0, 3.1, 3.1 and 3.5 s (1-minute load about 6), and
+  after a second golden 3.8, 3.4, 3.4, 5.8 and 3.9 s (load 51 to 58). With the image's and the
+  clone's files dropped from the host's file cache before each boot, three took 3.9, 3.8 and 3.8 s
+  (load 64 to 74). So neither the golden build nor a cold cache costs the first clones 8 s. The
+  earlier figure came from a debug `emu` on a loaded host; its cause was not found.
 
 ### Fold and unfold frames (#3056)
 

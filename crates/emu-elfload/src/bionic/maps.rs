@@ -243,6 +243,19 @@ pub extern "C" fn dup(file: c_int) -> c_int {
 pub extern "C" fn dup2(file: c_int, to: c_int) -> c_int {
     super::events::copied(file, put(unsafe { sys::dup2(file, to) }))
 }
+/// Unlike `dup2`, it refuses a copy onto the same number, and knows one flag, O_CLOEXEC.
+pub extern "C" fn dup3(file: c_int, to: c_int, flags: c_int) -> c_int {
+    if file == to || flags & !0x8_0000 != 0 {
+        set_errno(22);
+        return -1;
+    }
+    let r = dup2(file, to);
+    if r != -1 && flags != 0 {
+        // SAFETY: FD_CLOEXEC, on the descriptor just made.
+        unsafe { sys::fcntl(r, 2, 1) };
+    }
+    r
+}
 
 /// Variadic on Android, where that makes no difference to a caller with one more argument.
 pub unsafe extern "C" fn fcntl(file: c_int, command: c_int, argument: c_long) -> c_int {

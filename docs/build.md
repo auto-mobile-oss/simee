@@ -707,6 +707,29 @@ Dispatched twice on main and twice on the branch at the same time (2026-12-24 23
 The longer half went from 548 and 560 s to 470 and 381 s. `windows-openh264` took 391 to 490 s in the same four runs, so it is now
 about as long.
 
+### Windows in three parts (2026-12-30)
+
+`rest` had grown into the slowest Windows job again: a median of 12.2 min on pull requests, in one of them 315 s of compiling and 251 s
+of running 163 test programs one after another. A third part, `api`, now tests the packages in the job's `API`, with the
+clippy of simee-api's `transcribe` feature beside the tests (`scripts/ci/lint-beside-tests.sh`) when that clippy is due.
+
+`API` holds simee-api, simee, simee-mcp and simee-whep-tests, and four crates that are there for their features. Cargo turns
+a feature on for the packages one command builds, so a crate tested apart from the one that asks for its feature loses the
+tests behind it, and nothing fails. The first try left out 67 tests of simee-netshape (`inspect`), the second 4 of simee-rtc
+(`testing` with `tls`). Compare the counts with a whole run before moving a package between the parts.
+
+Dispatched on GitHub's runners the same morning, the `transcribe` clippy included in `api`:
+
+| | `rest` | `big` | `api` | longest | tests |
+|---|---|---|---|---|---|
+| main, 52742482914 | 808 s | 477 s | | 808 s | 14,080 |
+| main, 52742507667 | 753 s | 541 s | | 753 s | 14,080 |
+| main, 52744999867 | 709 s | 643 s | | 709 s | 14,080 |
+| three parts, 52747376771 | 543 s | 597 s | 547 s | 597 s | 14,080 |
+| three parts, 52747391310 | 417 s | 640 s | 556 s | 640 s | 14,080 |
+
+The 226 ignored tests are the same too. `big` didn't change, and is now the longest.
+
 ### Lints beside the tests on Windows
 
 `windows-openh264` ran `cargo check --workspace`, clippy and the tests one after another (a median of 69, 100 and 218 s in
