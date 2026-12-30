@@ -1966,9 +1966,8 @@ The jobs, for the `MEK_JOBS` switch:
 - `ondevice-android`: `bazel`, the targets of `scripts/ondevice-build.sh --test`, reading grotz's cache and writing nothing to it. Before the switch
   it gave GitHub's verdict on all 73 pull request commits where both finished (28 and 29 December 2026). `host_app`'s tests stay on GitHub in a job of their own, `host-app`, which `ci-ok` needs.
 - `wasm`: `check` for `wasm32-unknown-unknown`.
-- Not `windows-cross-lint`, since 2026-12-29: mek lints `x86_64-pc-windows-msvc` only through cargo-xwin, which downloads
-  Microsoft's headers and libraries, and the job no longer needs them. It runs on GitHub; keep it out of `MEK_JOBS` until
-  mek can lint that target with plain cargo and `mek/pull-request.js` reports it again.
+- `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc` with `xwin: false`, plain `cargo clippy` as in `ci.yml` (since 2026-12-30;
+  before, mek linted that target only through cargo-xwin, with Microsoft's headers and libraries).
 
 Cut, and in `mek/pull-request.js`'s history: `features`, `kvm-arm64-smoke`, and
 `windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
