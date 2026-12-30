@@ -28,7 +28,8 @@ type APIError struct {
 
 func (e *APIError) Error() string { return e.Message }
 
-// Leased says whether another client's lease on the device refused the call.
+// Leased says whether another client's lease on the device refused the call. Not `device_undoing`: nobody
+// holds that device, and the same call works after RetryAfter.
 func (e *APIError) Leased() bool {
 	return e.Code == "device_owned_by_other" || e.Code == "device_observer_read_only"
 }

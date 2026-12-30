@@ -276,8 +276,13 @@ started, never one another call booted, nor one that another owner has leased si
 `session_open`): that one runs on, and the error says so. With its client gone, `boot_many` also shuts
 down the devices that had already booted, and deletes the clones it made. From the cancel until that is
 over a device belongs to the undo alone, `simee-undo-<pid>` in the lists: a call that would boot, shut
-down, delete or lease it is refused with `device_owned_by_other` and told to try again in a few seconds,
-also when it names the owner of the device's own lease (`force` included). The call answers within about
+down, delete or lease it is refused with `device_undoing` and told to try again in a few seconds,
+also when it names the owner of the device's own lease (`force` included). So is a `session_open` that finds
+no other device, unless it waits (`admission: wait`). Nobody owns the device then: send the same call, with the
+same `request_id`, after `retry_after_ms` (#6214). That is an estimate, always 2000: the undo can't tell when its
+shutdown will be over, only when it is given up (below), which is far longer than one takes. A call that comes
+too early gets the same answer again. In v0.7.1 the code was `device_owned_by_other`, with the same text after it, and
+`session_open` said `device_cap`. The call answers within about
 7 s of the cancel. What isn't done by then (a shutdown, a clone's deletion, a session's device going back to
 its pool) is named in the error and goes on, and the device stays the undo's until it is over, or for 3
 minutes at most (12 on Android, whose emulator may have disks to write out): a shutdown that hangs keeps
@@ -534,7 +539,7 @@ the step, replace the device or fail the test without reading the message:
 
 `class` is one of `request`, `unsupported`, `ownership`, `capacity`, `device`, `host`, `app`,
 `timeout` and `internal`. `retryable` says the same call can succeed later without a change;
-`retry_after_ms` is the broker's hint when it gave one (else null); `same_device` says whether the
+`retry_after_ms` is the broker's hint when it gave one, or that of `device_undoing` (else null); `same_device` says whether the
 retry belongs on the same device (false: another device, or a replacement). `device` is the call's
 `device` parameter, when it had one. An MCP tool error is `isError: true` with
 `structuredContent: {error, error_detail}`.
@@ -577,6 +582,7 @@ began with has exited, or a simulator an earlier call found booted no longer is,
 | `host_hold` | capacity | yes | no | the host is loaded and holds new devices |
 | `host_backoff` | capacity | yes | no | the host asks for a backoff before new devices |
 | `state_unavailable` | host | no | yes | no matching device can be put at the state a session's requirement names |
+| `device_undoing` | device | yes | yes | a canceled call's undo is shutting the device down; nobody holds it, so send the same call again |
 | `device_lost` | device | yes | no | the device exited, hung or dropped off adb |
 | `control_connection_lost` | device | yes | yes | the device is up but its control connection (CtrlProxy, console) closed or broke; reconnect |
 | `device_not_booted` | device | yes | yes | the device isn't booted |

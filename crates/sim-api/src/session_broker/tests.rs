@@ -1136,7 +1136,7 @@ fn a_session_ends_only_once_the_undo_on_its_device_is_over() {
     let state = |t: &mut Fake| list(t, &dir, &json!({"session": id}), 1_000 + IDLE_MS).expect("lists")["sessions"][0].clone();
     let undo = crate::undo::hold(Platform::Android, ID).map_err(drop).expect("free");
     let refused = close(&mut t, &dir, &json!({"session": id}), 2_000).expect_err("refused");
-    assert!(refused.contains("try again in a few seconds"), "{refused}");
+    assert!(refused.starts_with("device_undoing: ") && refused.contains("try again in a few seconds"), "{refused}");
     assert_eq!(state(&mut t)["state"], "open");
     assert!(t.resets("apply") == 0 && t.leases.contains_key(ID));
     drop(undo);

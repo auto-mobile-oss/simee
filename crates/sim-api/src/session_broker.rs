@@ -7,7 +7,8 @@
 //!   of the first matching device nobody holds: a booted one is a `reuse`; a shut-down one is
 //!   booted (a `create`) when the host's verdict from `farm_status` admits it. A second open of
 //!   one requirement skips the device the first holds. With every match held, or the host on hold
-//!   or backoff, it is refused with a retryable code (`device_cap`, `host_hold`, `host_backoff`).
+//!   or backoff, it is refused with a retryable code (`device_cap`, `host_hold`, `host_backoff`;
+//!   `device_undoing` when a match is only held by the undo of a canceled call, #6214).
 //!   When nothing matches at all, or every match is held and the host has a [`place`] for one more
 //!   (#5918), one is created (`sim_core::broker::requirement::provision`), tagged `created_by:
 //!   broker`; `create: "never"` leaves that out. Any device without a `reset` baseline has one recorded before
@@ -976,11 +977,14 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
     order(&mut candidates, &open.store.state, req.platform);
     let mut verdict = Verdict::Admit;
     let mut reasons: Vec<String> = tried.iter().map(|x| x.why.clone()).collect();
+    // The refusal of a match that the undo of a canceled call has: it is free in seconds.
+    let mut undoing = None;
     for d in candidates {
         if crate::progress::call_canceled() {
             return Err(refuse(Code::NotReady, "canceled").into());
         }
         if held(t, &d.id) {
+            undoing = undoing.or_else(|| crate::undo::refuse(req.platform, &d.id).err());
             continue;
         }
         let mut booting = None;
@@ -995,6 +999,7 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
             }
         }
         if lease(t, &d.id, "acquire", owner, open.lease_ttl_s).is_err() {
+            undoing = undoing.or_else(|| crate::undo::refuse(req.platform, &d.id).err());
             continue;
         }
         // Its pool counts the use and unparks it. One a busy pool misses is marked by the pool's next pass.
@@ -1059,6 +1064,13 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
     let waits = turn.waits() && !left.is_empty();
     if !waits && let Some(app) = tried.iter().rev().find_map(|x| x.app.clone()) {
         return Err(fail_refusal(Fail::MissingApp(app), deadline, &reasons).into());
+    }
+    // The canceled call's own retry, maybe (#6214). One that waits just goes on waiting.
+    if !turn.waits()
+        && tried.is_empty()
+        && let Some(refusal) = undoing
+    {
+        return Err(refusal.into());
     }
     let why = format!("every matching device is held{}", join_reasons(&reasons));
     if turn.waits() && !waits {

@@ -117,6 +117,7 @@ class ClientTests(unittest.TestCase):
             "device_owned_by_other: `alice` holds it": simee.LeaseError,
             "host_hold: the host is loaded": simee.RetryableError,
             "device_cap: every match is held": simee.RetryableError,
+            "device_undoing: x is being shut down after a canceled call": simee.RetryableError,
             "something else: entirely": simee.ApiError,
         }
         for message, kind in cases.items():
@@ -155,6 +156,13 @@ class ClientTests(unittest.TestCase):
         lease = self.raised_by("x is leased by `alice`", code="device_owned_by_other", retryable=True)
         self.assertIs(type(lease), simee.LeaseError)
         self.assertTrue(lease.retryable)
+
+    def test_a_device_being_undone_is_retried_and_is_no_lease(self) -> None:
+        detail = {"code": "device_undoing", "class": "device", "retryable": True, "retry_after_ms": 2000, "same_device": True}
+        e = self.raised_by("device_undoing: x is being shut down after a canceled call", **detail)
+        self.assertIs(type(e), simee.RetryableError)
+        self.assertNotIsInstance(e, simee.LeaseError)
+        self.assertEqual((e.error_class, e.retryable, e.retry_after_ms, e.same_device), ("device", True, 2000, True))
 
     def test_an_older_servers_code_is_looked_up_in_the_table(self) -> None:
         e = self.raised_by("device_lost: emulator-5554 exited during tap")

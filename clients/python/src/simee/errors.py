@@ -12,7 +12,8 @@ from ._methods import ERROR_CODES
 
 _CODE = re.compile(r"^([a-z][a-z0-9_]*):")
 
-# Failures of the device lease table (docs/api.md "device_lease").
+# Failures of the device lease table (docs/api.md "device_lease"). Not `device_undoing`: nobody holds that
+# device, and the same call works after `retry_after_ms`.
 LEASE = frozenset({"device_owned_by_other", "device_observer_read_only"})
 
 
