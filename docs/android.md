@@ -439,7 +439,7 @@ memory haven't been measured on a quiet host ([owed](benchmarks-pending.md)).
 one large packet takes ([#5894](https://github.com/auto-mobile-oss/simee/issues/5894)); `adb pull` is slower on them
 ([why](#performance-notes)). Up to 0.7.0, `adb exec-out` could end early there with exit code 0 and part of the output.
 
-**arm64.** The rest of this section. No Android image has been booted on arm64 KVM hardware yet.
+**arm64.** The rest of this section. Android has booted on arm64 KVM in a nested VM only, not on bare metal.
 
 `emu` also runs the stock board on arm64 Linux under KVM
 ([#54](https://github.com/auto-mobile-oss/simee/issues/54)). The same arm64 system images, board and GIC
@@ -498,7 +498,17 @@ EOI round trip to emulate a level. `KVM_IRQ_LINE` sets the level directly, with 
 syscall from the device thread) and no vCPU involved. `emu-kvm` has irqfds for device threads in
 another process (vhost-user), which only hold a file descriptor.
 
-Verified so far: `scripts/kvm-smoke.sh` boots an arm64 Linux kernel on the board under KVM. The
+Android, verified once (2026-12-30): an API 36 `google_apis` arm64 image in a Lima VM with nested
+virtualization on an Apple M3 Max (macOS 27.3, Ubuntu 24.04 with the 7.0 HWE kernel, 8 vCPUs; guest
+`-cores 4 -memory 4096`). Cold boots reached `sys.boot_completed` every time, the fork's renderer and
+lavapipe drew the launcher, and a touch sent through the console opened Chrome. The times are nested
+and aren't published. The same setup on macOS 26.6 did not finish a boot in 10 minutes
+([#2240](https://github.com/auto-mobile-oss/simee/issues/2240)); which change made the difference
+hasn't been isolated. To do it again: `limactl start --vm-type=vz --nested-virt`, install
+`linux-generic-hwe-24.04`, and run `emu` there. simee publishes no arm64 Linux `adb` yet
+([#2238](https://github.com/auto-mobile-oss/simee/issues/2238)), so install the distro's.
+
+Also verified: `scripts/kvm-smoke.sh` boots an arm64 Linux kernel on the board under KVM. The
 guest brings up its secondary vCPUs through in-kernel PSCI and writes 2000 lines through
 virtio-console, whose QueueNotify stores all complete in the kernel. It then powers off through
 PSCI SYSTEM_OFF. With no arm64 KVM host available, the script runs KVM inside an emulated arm64
@@ -506,10 +516,10 @@ machine with EL2 (QEMU TCG, `virt,virtualization=on,gic-version=3`). That proves
 correct, not that it is fast. GitHub's hosted arm64 runners don't expose `/dev/kvm` (their kernel
 logs `kvm: HYP mode not available`), so CI runs the emulated smoke test on x86_64. On an arm64
 KVM host, run it natively with `scripts/kvm-smoke.sh --native`, or dispatch the `kvm-arm64`
-workflow on a self-hosted runner. Not yet verified: an Android boot on arm64 KVM hardware, with
-the renderer attached or without, and numbers against stock on the same host
-([benchmarks](benchmarks-pending.md)). The renderer is connected to the KVM machine as it is on
-macOS, but no guest has drawn through it there. Hosts with 16 or 64 KiB pages are untested too:
+workflow on a self-hosted runner. Not yet verified: a bare-metal host, images other than API 36
+phone, `adb`-driven use, goldens, guest clock and debugging
+([#2571](https://github.com/auto-mobile-oss/simee/issues/2571)), GICv2 hosts, and numbers against stock
+on the same host ([benchmarks](benchmarks-pending.md)). Hosts with 16 or 64 KiB pages are untested too:
 KVM maps a blob only when its address, offset and length are whole host pages, and `emu` fails
 the guest's map request otherwise.
 
