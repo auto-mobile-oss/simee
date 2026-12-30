@@ -736,6 +736,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "images" => Strings,
         // tooling_stage on iOS (#3663): a shared runtime cache, a directory, an https mirror or `s3://bucket/prefix`
         "cache" => Str,
+        // tooling_stage on iOS (#6104): store what was fetched in that cache
+        "cache_write" => Bool,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
         "api" => Doc,
         "abi" => Str,

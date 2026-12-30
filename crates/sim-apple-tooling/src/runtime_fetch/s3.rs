@@ -1,11 +1,12 @@
 //! An S3-compatible store, `s3://bucket/prefix`, as a runtime cache or as where an Xcode's `.xip` is: which
 //! names, endpoints and keys are accepted, an object's address, its signed download through [`Curl`],
-//! and the list of what is under a prefix.
+//! and the list of what is under a prefix. `write` stores a runtime there.
 //!
-//! simee only reads such a store. The endpoint of a store other than AWS is this host's setting
+//! The endpoint of a store other than AWS is this host's setting
 //! ([`ENDPOINT_ENV`]), never a call's. A redirect isn't followed, each try has its own signature,
-//! a 400 or 403 has the
-//! credentials asked for once more, and a store that ignores a range has the download start over once.
+//! a 400 or 403 has the credentials asked for once more, and a store that ignores a range has the download start over once.
+
+mod write;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -16,6 +17,9 @@ use sim_core::dirs::address_shown;
 
 use super::aws_credentials::{self, Credentials, Source, Var};
 use super::{Cache, Curl, Request, pause, read_bounded, sigv4, url_allowed};
+
+pub(super) use write::PART_BYTES;
+pub use write::{Stored, UNDO_LIMIT};
 
 /// Names the endpoint of an S3-compatible store (`https://store.example`); unset, it is AWS.
 pub const ENDPOINT_ENV: &str = "SIMEE_RUNTIME_CACHE_ENDPOINT";
@@ -191,27 +195,35 @@ impl Object {
 }
 
 /// The error codes a message repeats; any other is left out.
-const CODES: [&str; 20] = [
+const CODES: [&str; 28] = [
     "AccessDenied",
     "AccountProblem",
     "AllAccessDisabled",
     "AuthorizationHeaderMalformed",
+    "BadDigest",
+    "ConditionalRequestConflict",
+    "EntityTooLarge",
     "ExpiredToken",
     "InternalError",
     "InvalidAccessKeyId",
     "InvalidBucketName",
     "InvalidObjectState",
+    "InvalidPart",
     "InvalidRequest",
     "InvalidToken",
     "NoSuchBucket",
     "NoSuchKey",
+    "NoSuchUpload",
+    "NotImplemented",
     "PermanentRedirect",
+    "PreconditionFailed",
     "RequestTimeTooSkewed",
     "ServiceUnavailable",
     "SignatureDoesNotMatch",
     "SlowDown",
     "TemporaryRedirect",
     "TokenRefreshRequired",
+    "XAmzContentSHA256Mismatch",
 ];
 
 /// The `<Code>` of an S3 error's body, when it is one of [`CODES`].
@@ -220,18 +232,25 @@ fn error_code(body: &str) -> Option<&'static str> {
     CODES.into_iter().find(|c| *c == code)
 }
 
-/// What an answer other than 200 and 206 means.
-fn refusal(shown: &str, status: u16, code: Option<&'static str>) -> String {
-    let why = match (status, code) {
+/// What a refusal means whatever was asked for.
+fn refused_for(status: u16, code: Option<&'static str>) -> Option<&'static str> {
+    Some(match (status, code) {
         (_, Some("RequestTimeTooSkewed")) => "this host's clock is too far from the store's",
         (_, Some("NoSuchBucket")) => "there is no such bucket",
         (300..=399, _) => "the store sent a redirect, which simee doesn't follow: check the region (AWS_REGION) and the endpoint",
         (400, _) => "the store refused the request: check the region (AWS_REGION) and the credentials",
+        _ => return None,
+    })
+}
+
+/// What an answer other than 200 and 206 means.
+fn refusal(shown: &str, status: u16, code: Option<&'static str>) -> String {
+    let why = refused_for(status, code).unwrap_or(match (status, code) {
         (403, _) => "the object isn't there, or these credentials may not read it",
         (404, _) => "the object isn't there",
         (416, _) => "the object is shorter than the part already downloaded, which was removed",
         _ => "the store didn't send the object",
-    };
+    });
     let code = code.map(|c| format!(", {c}")).unwrap_or_default();
     format!("fetching {shown}: {why} (HTTP {status}{code})")
 }
@@ -344,7 +363,7 @@ impl Refused {
     }
 }
 
-/// Downloads from one S3 store.
+/// Downloads from one S3 store, and uploads to it.
 pub struct S3Fetch<'a> {
     pub curl: &'a Curl,
     pub source: Source<'a>,
@@ -423,6 +442,23 @@ impl<'a> S3Fetch<'a> {
         Ok(Signer { credentials, region, refreshed: false })
     }
 
+    /// Whether a refusal with `status` is worth another try with new credentials, which `signer` then has.
+    fn refreshed(&self, signer: &mut Signer, status: u16, canceled: &dyn Fn() -> bool) -> Result<bool, Refused> {
+        if !matches!(status, 400 | 403) || signer.refreshed {
+            return Ok(false);
+        }
+        signer.refreshed = true;
+        match self.source.credentials(canceled) {
+            // The same ones again would be refused again.
+            Ok(fresh) if fresh != signer.credentials => {
+                signer.credentials = fresh;
+                Ok(true)
+            }
+            _ if canceled() => Err("canceled".to_owned().into()),
+            _ => Ok(false),
+        }
+    }
+
     /// Asks for `object` with `query` (encoded) until the whole answer is in `dest`, or no other try would help.
     #[allow(clippy::too_many_arguments)]
     fn answer(
@@ -446,6 +482,7 @@ impl<'a> S3Fetch<'a> {
                 shown: shown.to_owned(),
                 headers: sigv4::s3_get(&signer.credentials, &object.host, &object.path, query, &signer.region, (self.now)()),
                 direct: true,
+                send: None,
             };
             // A refusal's body may be larger than the object; it is only written where there is no part to resume.
             let limit = if have == 0 { max.max(MAX_REFUSAL_BYTES) } else { max };
@@ -463,17 +500,8 @@ impl<'a> S3Fetch<'a> {
                     if status == 416 {
                         let _ = std::fs::remove_file(dest);
                     }
-                    if matches!(status, 400 | 403) && !signer.refreshed {
-                        signer.refreshed = true;
-                        // The same ones again would be refused again.
-                        match self.source.credentials(canceled) {
-                            Ok(fresh) if fresh != signer.credentials => {
-                                signer.credentials = fresh;
-                                continue;
-                            }
-                            _ if canceled() => return Err("canceled".to_owned().into()),
-                            _ => {}
-                        }
+                    if self.refreshed(signer, status, canceled)? {
+                        continue;
                     }
                     curl_retry::retry(Some(22), Some(status), retried).ok_or(Refused::Status(status, code))?
                 }

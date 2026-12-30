@@ -837,8 +837,14 @@ fn simulate(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut
             Ok(json!({"id": id, "advanced_ms": ms, "fired": fired, "simulated": true}))
         }
         Injection::Event(event, data) => {
-            send(state, device, connect, "simulate_prototype_platform", json!({"id": id, "event": event, "data": data}))?;
-            Ok(json!({"id": id, "delivered": event, "simulated": true}))
+            let push = event == sim_prototype::simulate::PUSH_EVENT;
+            let body = send(state, device, connect, "simulate_prototype_platform", json!({"id": id, "event": event, "data": data}))?;
+            let mut out = json!({"id": id, "delivered": event, "simulated": true});
+            if push {
+                out["handled"] = body.get("pushHandled").cloned().unwrap_or(Value::Null);
+                out["delivery"] = body.get("pushDelivery").cloned().unwrap_or(Value::Null);
+            }
+            Ok(out)
         }
         Injection::Outcome(call, outcome) => {
             send(state, device, connect, "queue_prototype_call_outcome", json!({"id": id, "call": call, "outcome": outcome}))?;

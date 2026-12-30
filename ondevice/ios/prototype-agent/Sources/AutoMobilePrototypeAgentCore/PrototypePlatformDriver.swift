@@ -35,6 +35,18 @@ final class PrototypePlatformDriver {
         }
     }
 
+    /// Delivers a simulated push to the shown prototype.
+    func push(id: String, push: JSONValue, appState: String, session: PrototypeSession)
+        async -> Result<PrototypePushDelivery.Outcome, PrototypeSimulationRefusal>
+    {
+        await PrototypePlatformSimulation.push(
+            id: id, push: push, appState: appState, session: session, registry: registry
+        ) {
+            onState?(registry.snapshot)
+            onEvent?($0)
+        }
+    }
+
     func queueCallOutcome(id: String, call: String, outcome: JSONValue, session: PrototypeSession) -> String? {
         if let refusal = PrototypePlatformSimulation.callRefusal(
             id: id,
