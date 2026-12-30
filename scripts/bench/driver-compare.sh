@@ -216,7 +216,7 @@ compose() {
 # home: seconds from the launch of emu until Android says the launcher is the resumed activity.
 home() {
   local end=$((SECONDS + 180))
-  until sh_ dumpsys activity activities | grep -qiE 'topResumedActivity=.*launcher'; do
+  until grep -qiE 'topResumedActivity=.*launcher' <<<"$(sh_ dumpsys activity activities)"; do
     [ $SECONDS -lt $end ] || {
       problem "no home screen in 180 s"
       bench_sample "$ARM" "home screen, s" failed
