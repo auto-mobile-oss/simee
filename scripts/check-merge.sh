@@ -42,6 +42,8 @@ step() {
   fi
 }
 
+# As in check.sh: no incremental caches on a Mac.
+[[ $(uname -s) != Darwin ]] || export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 lockfile() { (cd "$1" && cargo metadata --locked --format-version 1 >/dev/null); }
 
 step "lockfile" lockfile .
