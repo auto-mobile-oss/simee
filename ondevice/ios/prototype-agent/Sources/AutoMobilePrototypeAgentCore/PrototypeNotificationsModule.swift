@@ -105,12 +105,15 @@ final class PrototypeNotificationsModule: PrototypePlatformModule {
     let capability = "prototype_platform_notifications_v1"
     /// Gates `notifications.schedule` (`delaySeconds`) in the contract; advertised beside `capability`.
     static let scheduledCapability = "prototype_platform_notifications_scheduled_v1"
-    var capabilities: [String] { [capability, Self.scheduledCapability] }
+    /// Gates a `notifications.push` handler; the agent takes pushes from the host (#4093).
+    static let pushCapability = "prototype_platform_push_v1"
+    var capabilities: [String] { [capability, Self.scheduledCapability, Self.pushCapability] }
     private let client: any NotificationCenterClient
     private let clock: any PrototypeMonotonicClock
     private let epochClock: any PrototypeEpochClock
     private var prototypeId: String?
     private var channels: [String: String] = [:]
+    private var firstChannel: String?
     private var snapshot = PrototypeNotificationSnapshot()
     private var operation: (id: UUID, task: Task<PlatformCallResult, Never>)?
     private var refreshTask: Task<Void, Never>?
@@ -138,9 +141,11 @@ final class PrototypeNotificationsModule: PrototypePlatformModule {
         }
         self.prototypeId = prototypeId
         channels.removeAll()
+        firstChannel = nil
         if case let .array(entries)? = block?.objectFields?["channels"] {
             for entry in entries {
                 guard let id = entry.objectFields?["id"]?.stringValue else { continue }
+                firstChannel = firstChannel ?? id
                 channels[id] = entry.objectFields?["importance"]?.stringValue ?? "default"
             }
         }
@@ -233,13 +238,17 @@ final class PrototypeNotificationsModule: PrototypePlatformModule {
     func call(_ call: PlatformCall) async -> PlatformCallResult {
         if let invalid = PrototypePlatformDriver.invalidArguments(call) { return invalid }
         guard let prototypeId else { return .failure(.unavailable, "No prototype is shown") }
-        // The driver bounds in-flight calls. Keep each read/modify/write of the system
-        // inventory ordered, including multiple operations authored on one gesture.
+        return await inOrder { await self.perform(call, prototypeId: prototypeId) }
+    }
+
+    /// The driver bounds in-flight calls. Keep each read/modify/write of the system
+    /// inventory ordered, including multiple operations authored on one gesture.
+    private func inOrder(_ work: @escaping @MainActor () async -> PlatformCallResult) async -> PlatformCallResult {
         let previous = operation?.task
         let id = UUID()
         let task = Task {
             if let previous { _ = await previous.value }
-            return await perform(call, prototypeId: prototypeId)
+            return await work()
         }
         operation = (id, task)
         return await withTaskCancellationHandler {
@@ -252,6 +261,21 @@ final class PrototypeNotificationsModule: PrototypePlatformModule {
         } onCancel: {
             task.cancel()
         }
+    }
+
+    /// Posts the alert of a push no handler took (#4093), on its channel or the first declared one. A tap on it
+    /// reads the push's `data` as any notification's. A message says why it can't be posted.
+    func postPushed(alert: [String: JSONValue], data: JSONValue?) async -> String? {
+        var args = alert
+        args["id"] = .string("push-\(UUID().uuidString.lowercased())")
+        if let data { args["data"] = data }
+        if args["channel"] == nil, let firstChannel { args["channel"] = .string(firstChannel) }
+        guard let prototypeId else { return "No prototype is shown" }
+        let result = await inOrder { await self.perform(
+            PlatformCall(callId: "push", call: "notifications.post", args: args), prototypeId: prototypeId
+        ) }
+        guard case let .failure(_, message) = result else { return nil }
+        return "the push's notification can't be posted: \(message)"
     }
 
     /// The host stepped the prototype's clock (#4093). Waits for the calls before it; a message says what failed.
