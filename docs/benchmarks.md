@@ -2880,6 +2880,11 @@ memory; a bytecode interpreter whose operations are close together. On one of th
 5.75). An earlier run with 5 rounds on one EPYC 9V74 ([51993431363](https://github.com/auto-mobile-oss/simee/actions/runs/51993431363)) had the SHA-256 round
 45% slower and the 4 `md5sum` 17% slower; all its other rows with a clear change went the way they go here.
 
+This build kept 256 MiB of translated code, and since 2026-12-30 `emu` keeps 512 (#4837). On two runners 512 took 3,534 and 3,510 MiB of memory in place of
+3,102 and 3,055 (`emu`'s proportional set, after more app starts than here), and 0.82 and 0.85 of the time to start three apps in turn, 0.91 and 0.90 for
+Settings ([run 52695589319](https://github.com/auto-mobile-oss/simee/actions/runs/52695589319), an EPYC 9V74 and an EPYC 7763, 6 alternated rounds on each). The rows above weren't measured
+again with it.
+
 This build doesn't have copied blocks ([#5526](https://github.com/auto-mobile-oss/simee/pull/5526)), which came after it and are about the first two of those, nor
 the larger table of pages for programs that use much memory (#4835), about the third: random loads in 64 MiB took 0.56 of the time before it
 ([run 52555752370](https://github.com/auto-mobile-oss/simee/actions/runs/52555752370), a Xeon 6975P-C, medians of 3 alternated rounds), nor
