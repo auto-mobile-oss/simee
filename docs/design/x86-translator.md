@@ -839,7 +839,7 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 | PCID, INVPCID, PGE, 1 GiB pages, NX | fewer entries dropped, shorter walks |
 | SMEP, SMAP | SMAP is what separates the kernel's table from the user's |
 | FSGSBASE, x2APIC, TSC deadline, invariant TSC | cheaper switches, timers and clocks |
-| SHA, AES and PCLMULQDQ, where the host has all three | with SHA and AES a first boot takes half the instructions: 88 billion instead of 179 ([x86-coverage.md](../research/x86-coverage.md)). PCLMULQDQ comes with AES: API 29's kernel (4.14) uses it for AES-GCM whenever there is AES, and without it dies of an invalid opcode early in the boot (#6112) |
+| SHA, AES and PCLMULQDQ, where the host has all three | with SHA and AES a first boot takes half the instructions: 88 billion instead of 179 ([x86-coverage.md](../research/x86-coverage.md)). PCLMULQDQ comes with AES: API 29's kernel (4.14) uses it for AES-GCM whenever there is AES, and without it dies of an invalid opcode early in the boot (#6112). Android 10 still doesn't finish booting there: [android.md](../android.md#api-29-to-33-on-x86-64-linux) |
 | RDRAND, RDSEED, each where the host has it | the kernel's random number generator is ready at once. Without them it waits for the timing of interrupts, and init waits for it |
 | ERMS, FSRM | the kernel's copies become `rep movsb`, which runs as one `memcpy` for each page |
 | `RDCL_NO` and the other "not affected" bits, enhanced IBRS (`IA32_SPEC_CTRL`) | no page-table isolation or retpolines in the guest, which the translator would pay for on every system call |

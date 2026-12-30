@@ -78,7 +78,7 @@ had no SIGILL and an empty crash log. So the guest is offered both where the hos
 offers them: its model is `max`.
 
 PCLMULQDQ is offered with them since 2026-12-30 although it saves nothing here: API 29's kernel (4.14) takes it for
-granted on a CPU with AES and doesn't boot without it (#6112).
+granted on a CPU with AES and dies without it (#6112).
 
 ## Decoder
 
