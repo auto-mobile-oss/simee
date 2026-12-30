@@ -273,8 +273,7 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   Android build tools (`SIMEE_ANDROID_SDK_TOOLS=linux`, `bazel/android/sdk.bzl`). `SIMEE_GROTZ=off` builds here, a
   `--config=cache` or `rbe` in `BAZEL_FLAGS` replaces the choice, and when grotz fails or can't be reached the script builds here by itself. The
   release key's signing always runs here. By hand: `bazel --bazelrc=$HOME/.config/simee/grotz.bazelrc build --config=android --config=rbe-android //ondevice/android:apks`.
-  Every APK and all tests, on 2026-12-28, each once: nothing cached 703 s from a Mac (`--jobs=64`), and 1,043 s from a GitHub runner
-  with `--jobs=32`; nothing changed 55 s; control-proxy changed 341 s (both from that runner).
+  Every APK and all tests with nothing cached took 703 s from a Mac (2026-12-28, once). From CI, see "grotz or the runner" below.
   Of the outputs, only the signed APKs and the tests' `test.xml` come to this machine (`--remote_download_regex` in `.bazelrc`); the rest stays
   on grotz. To read another one, such as a deploy jar or a ProGuard map, add `--remote_download_outputs=toplevel`. That was the setting before: every
   output of the targets is 1.9 GB, and a build with every result cached took 248 to 271 s from a Mac, against 37 and 46 s now (2026-12-29).
@@ -371,6 +370,18 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   reaches. A warm run is about 5,600 cache lookups, so the
   job runs with `--jobs=64`: the lookups wait on the network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
   that the runner ran out of space.
+- **grotz or the runner.** CI builds on grotz because it was faster with nothing cached and no slower otherwise. The time of
+  `scripts/ondevice-build.sh --test android` (every APK, all 27 test targets) on fresh `ubuntu-latest` runners, `--jobs=64`, 2026-12-30:
+
+  | | on grotz | on the runner, grotz as a cache only |
+  |---|---|---|
+  | Nothing cached | 966 s (one run) | 1,773 s (1,763 to 2,846) |
+  | Everything cached | 91 s (86 to 100) | 110 s (102 to 111) |
+  | A function added to control-proxy | 314 s (298 to 319) | 319 s (312 to 389) |
+
+  Medians of three runs, but for the one marked. All in run 52685905338, on one commit of main; "nothing cached" is Bazel's
+  `--noremote_accept_cached`, and the runner stored nothing. One changed module gains nothing: 31 steps ran, and most of the
+  time was one chain of them (223 to 242 s on grotz, 249 to 313 s on the runner).
 - **mek reads what grotz built.** A cached result is found only by a build whose actions are the same to the letter: platform, CPU name in
   output paths, shell. `--config=grotz-keys` sets those without sending any work to grotz; `rbe-android` includes it, and mek's
   `ondevice-android` builds with it on its own machines. Without it mek found only what builds from before `rbe-android` had left there, and built
