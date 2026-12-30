@@ -131,8 +131,11 @@ reader's, and expects a torn frame each time. `.github/workflows/models.yml` run
 A failure prints loom's trace, and the same code always explores the same schedules, so running the command again
 replays it, with no device.
 
-Without a model so far: vCPU start and stop, the machine's timer threads, WHPX partition setup and the restore of a
+Without a model of the code so far: vCPU start and stop (its design is in the TLA+ specs below), the machine's timer threads, WHPX partition setup and the restore of a
 vhost ring. Each needs its locks and atomics behind a shim first.
+
+The designs of three protocols are modeled in TLA+ instead: a device's lease, a machine's vCPU threads and the watch
+feed. They model the design, not the code: [docs/specs/README.md](specs/README.md), `scripts/check-specs.sh`.
 
 ## Next targets
 

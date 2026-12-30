@@ -60,7 +60,6 @@
 - `check-feature-unification.py`: fails a registry dependency that the commands CI runs in turn (clippy, the codec-feature clippy, doc) build with different features, which rebuilds it and every crate above it (#4293); reads `cargo --unit-graph`, compiles nothing
 - `check-fixture-provenance.py`: fails a `testdata/` or `fixtures/` directory with no `provenance.jsonc` here or above it (#4111); `check-fixture-provenance-baseline.txt` lists the directories that predate it and only shrinks
 - `check-rustdoc-fresh.py`: fails a CI job that uses `tinkworks/ci-setup` and runs `cargo doc` without an `rm -rf target/doc` step before the first one and after the last: rustdoc merges each crate into the restored doc directory, 200 s against 23 s on an empty one (#3309, docs/build.md "rustdoc's restored output")
-- `check-broker-lease.sh` (tlala over every `docs/specs/BrokerLease` config, each with its expected exit code: a passing config passes, a seeded-gap config still fails; not in PR CI, #2792, #5163)
 - `check-imports.sh` (fails when a release `emu` or `simee` strongly imports a symbol newer than macOS 11.0 (CoreAudio imports must be weak))
 - `check-loom.sh` (the loom model of the frame ring's seqlock: every schedule passes, and without the writer's or the reader's fences it must fail; `models.yml` runs it, #2285)
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
@@ -68,6 +67,7 @@
 - `check-new-crates.sh` (lists publishable workspace crates crates.io has never heard of and stops with the steps (a first version is published by hand), #1430; `--strict` also fails when the index can't be asked)
 - `check-package-files.py`: fails a published crate whose `include` leaves out a file it compiles in, a module or its build script, which otherwise shows only when a release builds the packages; reads the sources and `cargo package --list`, compiles nothing; CI's `checks` job runs it
 - `check-porting-map.py`: fails when a simee method named in docs/automobile-tool-matrix.md's porting map is not in `METHODS` (#2537); CI's `checks` job runs it
+- `check-specs.sh` (tlala over every config in `docs/specs`, each with its expected exit code: a passing config passes, a seeded-gap config still fails; `models.yml` runs it, #2286, #2792, #5163)
 - `check-tmp-leaks.sh` (runs the workspace tests with a private `$TMPDIR` and fails when they leave `simee-*`, `sa-*`, `tlc-*`, `emu-*` or `sim-*` directories behind; the tests step of the pre-push checks, #2754)
 - `check-volumes.sh` (mounts ext4, XFS, Btrfs, exFAT, tmpfs, overlayfs and NFS, or APFS and exFAT disk images on a Mac, and runs emu-avd's file system probe and a device's clone, write and move on each, #5614)
 - `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in)
