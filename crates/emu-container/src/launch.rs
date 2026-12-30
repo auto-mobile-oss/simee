@@ -1054,7 +1054,7 @@ impl Drop for Container {
     }
 }
 
-/// Starts `/init` for `plan`, its console, its kernel log ([`Kmsg`]) and the setup's messages going to
+/// Starts `/init` for `plan`, its console, its kernel log (a pipe over `/dev/kmsg`) and the setup's messages going to
 /// `log` (the network helpers' files go next to it, which must be a directory the launching user can
 /// write and others can search). Call it from a
 /// thread that lives as long as the container: the kernel's parent-death signal follows the thread
