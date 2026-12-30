@@ -27,6 +27,8 @@ mod attach;
 #[cfg(test)]
 mod attach_tests;
 pub mod audio;
+#[cfg(test)]
+mod corpus_tests;
 mod decoder;
 #[cfg(test)]
 mod decoder_tests;

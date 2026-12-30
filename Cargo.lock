@@ -3692,6 +3692,7 @@ dependencies = [
  "anyhow",
  "libc",
  "rustix",
+ "serde_json",
  "simee-android",
  "simee-apple-tooling",
  "simee-core",

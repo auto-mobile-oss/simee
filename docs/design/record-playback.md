@@ -2,7 +2,9 @@
 
 Epic [#1031](https://github.com/auto-mobile-oss/simee/issues/1031). Research:
 [research/record-playback.md](../research/record-playback.md) (what simee captures today, prior
-art, the open questions). This is the design that research leads to. Nothing here is built.
+art, the open questions). This is the design that research led to, kept as it was decided. What a
+recording's files hold today is in [recording-format.md](../recording-format.md), and where the two
+differ that page is right.
 
 Statements about simee's code come from reading it at `5f7b40e`. A number marked *(unmeasured)* is
 arithmetic or an estimate; AGENTS.md's rule applies: it is not published, and
@@ -134,6 +136,8 @@ it is not requeued.
   silently, and nothing queues unbounded.
 
 ## 1. Directory layout
+
+The files as they are written now, field by field, are in [recording-format.md](../recording-format.md).
 
 A recording lives next to the perf store's `records/` and `series/`, under
 `recordings/<device>/<id>/`, made by the same `private_dir` / `private_file` helpers (0700 / 0600;

@@ -115,6 +115,7 @@ filegroup(
         "docs/benchmarks.md",
         "docs/host-settings.md",
         "docs/install.md",
+        "docs/recording-format.md",
         "docs/research/renderers.md",
     ],
     visibility = ["//apps/emu:__pkg__"],

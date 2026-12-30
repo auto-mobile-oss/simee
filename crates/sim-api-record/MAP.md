@@ -5,6 +5,7 @@
 - `attach.rs` (`recording_attach` and the automatic attach of a perf record committed during a recording (#1045))
 - `attach_tests.rs` (`recording_attach`, the automatic attach of perf records, and the perf window (#1045): on fixture recordings (the clock starts at mono 1 s, Unix 1.7e9 s), and on a take fed samples)
 - `audio.rs` (The audio tap of a take (#1057; design: docs/design/record-playback.md, "Ownership" and "The files"): an [`AudioSource`] (an iOS device's own `sim-audio` stream tap, an Android device's emu tee (#1058), a fake in tests) read on a thread of its own into `audio/` by `sim_recording::recording::audio::Writer`)
+- `corpus_tests.rs` (every reading method over the committed recordings of `crates/sim-recording/testdata/recordings/v1/`, #6294: rows, a frame, each export, and a bundle read back)
 - `decoder.rs` (`RecordingDecoder`, the desktop player's persistent decoder (#1054: one frame at a time into a `Codec` kept open, the host's ffmpeg reading IVF or OpenH264; tests in `decoder_tests.rs`, ffmpeg's SKIP unless `SIMEE_REQUIRE_FFMPEG`))
 - `decoder_tests.rs` (The player's persistent decoder: what it feeds a codec and when (a fake codec), and the host's ffmpeg kept running through a ring-saved H.264 recording and a WebM (a real one, or SKIP))
 - `events.rs` (the events track's source (the dispatcher hook: input, device and app calls on a recorded device become `events.jsonl` rows, `note_input` for direct input, #1041))

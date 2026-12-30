@@ -1,0 +1,1108 @@
+{
+  "schema_version": 1,
+  "manifest": [
+    {
+      "path": "attachments",
+      "type": "list of objects",
+      "required": false,
+      "about": "Traces and other captures"
+    },
+    {
+      "path": "attachments[].kind",
+      "type": "string",
+      "required": true,
+      "about": "What it is: `perfetto`, `xctrace`, `hprof` and others"
+    },
+    {
+      "path": "attachments[].name",
+      "type": "string",
+      "required": true,
+      "about": "Its name"
+    },
+    {
+      "path": "attachments[].path",
+      "type": "string",
+      "required": true,
+      "about": "`attachments/<name>`, a file or a directory"
+    },
+    {
+      "path": "attachments[].record_id",
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "about": "Its entry in simee's performance store"
+    },
+    {
+      "path": "attachments[].t0_ns",
+      "type": "u64",
+      "required": true,
+      "about": "Where it starts"
+    },
+    {
+      "path": "attachments[].t1_ns",
+      "type": "u64",
+      "required": true,
+      "about": "Where it ends"
+    },
+    {
+      "path": "audio",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "about": "The sound; absent when none was recorded"
+    },
+    {
+      "path": "audio.bitrate_bps",
+      "type": "u64",
+      "required": false,
+      "about": "The Opus bitrate"
+    },
+    {
+      "path": "audio.codec",
+      "type": "string",
+      "required": true,
+      "about": "`pcm` or `opus`"
+    },
+    {
+      "path": "audio.offset_ms",
+      "type": "u32",
+      "required": false,
+      "nullable": true,
+      "about": "How much later than the app played it the sound is in the track. Nothing is shifted by it"
+    },
+    {
+      "path": "audio.sample_rate",
+      "type": "u32",
+      "required": false,
+      "nullable": true,
+      "about": "The PCM's rate; a line of `audio/index.jsonl` says its own"
+    },
+    {
+      "path": "audio.state",
+      "type": "enum",
+      "required": true,
+      "values": [
+        "segments",
+        "transcoding",
+        "webm",
+        "failed"
+      ],
+      "about": "`segments`: PCM in `audio/`. `webm`: in the WebM"
+    },
+    {
+      "path": "clock",
+      "type": "object",
+      "required": true,
+      "about": "The recording's clock"
+    },
+    {
+      "path": "clock.base",
+      "type": "string",
+      "required": true,
+      "about": "`host-monotonic`"
+    },
+    {
+      "path": "clock.guest",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "drops_unknown": true,
+      "about": "How an Android device's own clock was mapped"
+    },
+    {
+      "path": "clock.guest.kind",
+      "type": "enum",
+      "required": true,
+      "values": [
+        "adb-pair"
+      ],
+      "about": "How it was read"
+    },
+    {
+      "path": "clock.guest.monotonic_pair",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "drops_unknown": true,
+      "about": "The pair of readings that log times were mapped by"
+    },
+    {
+      "path": "clock.guest.monotonic_pair.bracket_ns",
+      "type": "u64",
+      "required": true,
+      "about": "How long the reading took; the pair is right to half of it"
+    },
+    {
+      "path": "clock.guest.monotonic_pair.guest_ns",
+      "type": "u64",
+      "required": true,
+      "about": "The device's monotonic clock"
+    },
+    {
+      "path": "clock.guest.monotonic_pair.host_mono_ns",
+      "type": "u64",
+      "required": true,
+      "about": "The host's, then"
+    },
+    {
+      "path": "clock.guest.monotonic_pair.reads",
+      "type": "u32",
+      "required": true,
+      "about": "How many readings it is the best of"
+    },
+    {
+      "path": "clock.guest.stop_pair",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "drops_unknown": true,
+      "about": "The same reading at the end"
+    },
+    {
+      "path": "clock.guest.stop_pair.bracket_ns",
+      "type": "u64",
+      "required": true,
+      "about": "How long the reading took"
+    },
+    {
+      "path": "clock.guest.stop_pair.guest_ns",
+      "type": "u64",
+      "required": true,
+      "about": "The device's monotonic clock"
+    },
+    {
+      "path": "clock.guest.stop_pair.host_mono_ns",
+      "type": "u64",
+      "required": true,
+      "about": "The host's, then"
+    },
+    {
+      "path": "clock.guest.stop_pair.reads",
+      "type": "u32",
+      "required": true,
+      "about": "How many readings it is the best of"
+    },
+    {
+      "path": "clock.guest.vtimer",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "drops_unknown": true,
+      "about": "The hypervisor's own relation of the two clocks"
+    },
+    {
+      "path": "clock.guest.vtimer.cntfrq_hz",
+      "type": "u64",
+      "required": true,
+      "about": "Ticks a second"
+    },
+    {
+      "path": "clock.guest.vtimer.offset_ticks",
+      "type": "u64",
+      "required": true,
+      "about": "Host ticks less guest ticks"
+    },
+    {
+      "path": "clock.guest.vtimer.timebase",
+      "type": "object",
+      "required": true,
+      "drops_unknown": true,
+      "about": "Nanoseconds a host tick, as a fraction"
+    },
+    {
+      "path": "clock.guest.vtimer.timebase.denom",
+      "type": "u32",
+      "required": true,
+      "about": "Its denominator"
+    },
+    {
+      "path": "clock.guest.vtimer.timebase.numer",
+      "type": "u32",
+      "required": true,
+      "about": "Its numerator"
+    },
+    {
+      "path": "clock.origin_mono_ns",
+      "type": "u64",
+      "required": true,
+      "about": "That clock at `t` 0"
+    },
+    {
+      "path": "clock.origin_unix_ns",
+      "type": "u64",
+      "required": true,
+      "about": "Unix time at `t` 0"
+    },
+    {
+      "path": "clock.snapshots",
+      "type": "list of objects",
+      "required": false,
+      "drops_unknown": true,
+      "about": "Both clocks read together, in order; the first is the origin"
+    },
+    {
+      "path": "clock.snapshots[].mono_ns",
+      "type": "u64",
+      "required": true,
+      "about": "The host clock"
+    },
+    {
+      "path": "clock.snapshots[].unix_ns",
+      "type": "u64",
+      "required": true,
+      "about": "Unix time then"
+    },
+    {
+      "path": "clock.source",
+      "type": "string",
+      "required": true,
+      "about": "The host clock that was read"
+    },
+    {
+      "path": "device",
+      "type": "object",
+      "required": true,
+      "about": "The device"
+    },
+    {
+      "path": "device.displays",
+      "type": "list of objects",
+      "required": false,
+      "reserved": true,
+      "about": "The screens of a device with two"
+    },
+    {
+      "path": "device.displays[].height",
+      "type": "u32",
+      "required": true,
+      "reserved": true,
+      "about": "The panel's pixels, held naturally"
+    },
+    {
+      "path": "device.displays[].name",
+      "type": "string",
+      "required": true,
+      "reserved": true,
+      "about": "`inner` or `outer`"
+    },
+    {
+      "path": "device.displays[].width",
+      "type": "u32",
+      "required": true,
+      "reserved": true,
+      "about": "The panel's pixels, held naturally"
+    },
+    {
+      "path": "device.form_factor",
+      "type": "enum",
+      "required": false,
+      "nullable": true,
+      "values": [
+        "phone",
+        "tablet",
+        "foldable",
+        "watch",
+        "tv",
+        "auto",
+        "vision"
+      ],
+      "about": "The form factor; `null` when it isn't known"
+    },
+    {
+      "path": "device.id",
+      "type": "string",
+      "required": true,
+      "about": "Its simulator UDID, or its adb serial"
+    },
+    {
+      "path": "device.name",
+      "type": "string",
+      "required": false,
+      "about": "Its name"
+    },
+    {
+      "path": "device.platform",
+      "type": "enum",
+      "required": false,
+      "nullable": true,
+      "values": [
+        "android",
+        "ios"
+      ],
+      "about": "The platform; `null` when it isn't known"
+    },
+    {
+      "path": "device.runtime",
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "about": "The system's version"
+    },
+    {
+      "path": "device.screen",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "about": "The screen in use at the start"
+    },
+    {
+      "path": "device.screen.height",
+      "type": "u32",
+      "required": true,
+      "about": "Pixels"
+    },
+    {
+      "path": "device.screen.scale",
+      "type": "f64",
+      "required": true,
+      "about": "Pixels per point or dp"
+    },
+    {
+      "path": "device.screen.width",
+      "type": "u32",
+      "required": true,
+      "about": "Pixels"
+    },
+    {
+      "path": "device.sub_platform",
+      "type": "enum",
+      "required": false,
+      "nullable": true,
+      "values": [
+        "ios",
+        "ipados",
+        "watchos",
+        "tvos",
+        "visionos",
+        "carplay",
+        "android",
+        "wearos",
+        "androidtv",
+        "automotive",
+        "androidxr"
+      ],
+      "about": "The system it runs; `null` when it isn't known"
+    },
+    {
+      "path": "id",
+      "type": "string",
+      "required": true,
+      "about": "`rec-<UTC yyyymmddThhmmss>-<4 hex>`; the directory's name"
+    },
+    {
+      "path": "keep",
+      "type": "bool",
+      "required": false,
+      "about": "`false`: simee may delete it when recordings use too much disk"
+    },
+    {
+      "path": "label",
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "about": "A name a person gave it"
+    },
+    {
+      "path": "markers",
+      "type": "u64",
+      "required": false,
+      "about": "How many markers `events.jsonl` has"
+    },
+    {
+      "path": "origin",
+      "type": "object",
+      "required": true,
+      "about": "What made the recording"
+    },
+    {
+      "path": "origin.kind",
+      "type": "enum",
+      "required": true,
+      "values": [
+        "manual",
+        "ring_save",
+        "trigger"
+      ],
+      "about": "`manual`: someone started it. `ring_save`: saved from the running ring. `trigger` is reserved"
+    },
+    {
+      "path": "origin.reason",
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "about": "Why, in the words of whoever saved it"
+    },
+    {
+      "path": "redaction",
+      "type": "object",
+      "required": false,
+      "about": "Whether secrets were taken out"
+    },
+    {
+      "path": "redaction.omitted",
+      "type": "list of strings",
+      "required": false,
+      "about": "What the bundle left out"
+    },
+    {
+      "path": "redaction.rules",
+      "type": "u32",
+      "required": false,
+      "about": "The version of the redaction rules"
+    },
+    {
+      "path": "redaction.state",
+      "type": "string",
+      "required": true,
+      "about": "`raw`, or `redacted` in a bundle"
+    },
+    {
+      "path": "redaction.tracks",
+      "type": "list of strings",
+      "required": false,
+      "about": "The tracks that were redacted"
+    },
+    {
+      "path": "schema_version",
+      "type": "u32",
+      "required": true,
+      "about": "The version of this format"
+    },
+    {
+      "path": "simee_version",
+      "type": "string",
+      "required": true,
+      "about": "The simee that made the recording"
+    },
+    {
+      "path": "span",
+      "type": "object",
+      "required": false,
+      "about": "The recording's start and end"
+    },
+    {
+      "path": "span.t0_ns",
+      "type": "u64",
+      "required": true,
+      "about": "0"
+    },
+    {
+      "path": "span.t1_ns",
+      "type": "u64",
+      "required": true,
+      "about": "Where it ends"
+    },
+    {
+      "path": "state",
+      "type": "enum",
+      "required": true,
+      "values": [
+        "recording",
+        "finalizing",
+        "complete",
+        "partial"
+      ],
+      "about": "`recording` and `finalizing` while it is made, `complete`, or `partial` when its recorder died"
+    },
+    {
+      "path": "tracks",
+      "type": "object",
+      "required": false,
+      "about": "The tracks there are"
+    },
+    {
+      "path": "tracks.client",
+      "type": "list of objects",
+      "required": false,
+      "reserved": true,
+      "about": "Lines from the program that drove the device, one entry a track"
+    },
+    {
+      "path": "tracks.client[].color",
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "reserved": true,
+      "about": "`#rrggbb`"
+    },
+    {
+      "path": "tracks.client[].count",
+      "type": "u64",
+      "required": false,
+      "reserved": true,
+      "about": "Its lines"
+    },
+    {
+      "path": "tracks.client[].file",
+      "type": "string",
+      "required": true,
+      "reserved": true,
+      "about": "Its file"
+    },
+    {
+      "path": "tracks.client[].label",
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "reserved": true,
+      "about": "A title for it"
+    },
+    {
+      "path": "tracks.client[].name",
+      "type": "string",
+      "required": true,
+      "reserved": true,
+      "about": "The track's name"
+    },
+    {
+      "path": "tracks.client[].redacted_fields",
+      "type": "u64",
+      "required": false,
+      "reserved": true,
+      "about": "How many secret values were left out"
+    },
+    {
+      "path": "tracks.device_state",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "reserved": true,
+      "about": "The hinge, posture and screen over time"
+    },
+    {
+      "path": "tracks.device_state.count",
+      "type": "u64",
+      "required": false,
+      "reserved": true,
+      "about": "Its lines"
+    },
+    {
+      "path": "tracks.device_state.file",
+      "type": "string",
+      "required": true,
+      "reserved": true,
+      "about": "Its file"
+    },
+    {
+      "path": "tracks.device_state.source",
+      "type": "string",
+      "required": false,
+      "reserved": true,
+      "about": "What the device was read with"
+    },
+    {
+      "path": "tracks.events",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "about": "Calls, input and markers"
+    },
+    {
+      "path": "tracks.events.count",
+      "type": "u64",
+      "required": false,
+      "about": "Its lines"
+    },
+    {
+      "path": "tracks.events.file",
+      "type": "string",
+      "required": true,
+      "about": "Its file"
+    },
+    {
+      "path": "tracks.logs",
+      "type": "list of objects",
+      "required": false,
+      "about": "The device's logs, one entry a source"
+    },
+    {
+      "path": "tracks.logs[].clock",
+      "type": "string",
+      "required": false,
+      "about": "The clock `src_t` is on"
+    },
+    {
+      "path": "tracks.logs[].count",
+      "type": "u64",
+      "required": false,
+      "about": "Its lines"
+    },
+    {
+      "path": "tracks.logs[].file",
+      "type": "string",
+      "required": true,
+      "about": "Its file"
+    },
+    {
+      "path": "tracks.logs[].source",
+      "type": "string",
+      "required": true,
+      "about": "`logcat` or `unified-log`"
+    },
+    {
+      "path": "tracks.network",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "about": "Network flows"
+    },
+    {
+      "path": "tracks.network.bodies",
+      "type": "bool",
+      "required": false,
+      "reserved": true,
+      "about": "Always `false`: no body is kept"
+    },
+    {
+      "path": "tracks.network.count",
+      "type": "u64",
+      "required": false,
+      "about": "Its lines"
+    },
+    {
+      "path": "tracks.network.dropped",
+      "type": "u64",
+      "required": false,
+      "about": "Flows that never reached the recording"
+    },
+    {
+      "path": "tracks.network.file",
+      "type": "string",
+      "required": true,
+      "about": "Its file"
+    },
+    {
+      "path": "tracks.network.kind",
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "about": "`inspect`: requests, decrypted. `proxy`: connections by host"
+    },
+    {
+      "path": "tracks.perf",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "about": "Performance samples"
+    },
+    {
+      "path": "tracks.perf.file",
+      "type": "string",
+      "required": true,
+      "about": "Its file"
+    },
+    {
+      "path": "tracks.perf.metrics",
+      "type": "list of strings",
+      "required": false,
+      "about": "The metrics in it; empty when they aren't known"
+    },
+    {
+      "path": "transcode_off",
+      "type": "bool",
+      "required": false,
+      "about": "The video stays segments"
+    },
+    {
+      "path": "video",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "about": "The video; absent until its first keyframe"
+    },
+    {
+      "path": "video.bitrate_min_bps",
+      "type": "u64",
+      "required": false,
+      "nullable": true,
+      "reserved": true,
+      "about": "Always `null`"
+    },
+    {
+      "path": "video.bytes",
+      "type": "u64",
+      "required": false,
+      "about": "The video's size"
+    },
+    {
+      "path": "video.codec",
+      "type": "string",
+      "required": true,
+      "about": "`h264` in segments, `vp9` in a WebM"
+    },
+    {
+      "path": "video.file",
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "about": "The WebM, once there is one"
+    },
+    {
+      "path": "video.fps_max",
+      "type": "u32",
+      "required": false,
+      "about": "The most frames a second"
+    },
+    {
+      "path": "video.height",
+      "type": "u32",
+      "required": false,
+      "about": "The first picture's size, pixels"
+    },
+    {
+      "path": "video.keyframe_interval_ms",
+      "type": "u32",
+      "required": false,
+      "about": "How often the live H.264 encoder was asked for a keyframe. It says nothing of the WebM"
+    },
+    {
+      "path": "video.max_size",
+      "type": "u32",
+      "required": false,
+      "about": "Its longest side"
+    },
+    {
+      "path": "video.max_size_requested",
+      "type": "u32",
+      "required": false,
+      "about": "The longest side that was asked for"
+    },
+    {
+      "path": "video.offset_ns",
+      "type": "u64",
+      "required": false,
+      "about": "The first frame's `t`"
+    },
+    {
+      "path": "video.pictures",
+      "type": "list of objects",
+      "required": false,
+      "reserved": true,
+      "about": "The picture's size and screen over time, each until the next"
+    },
+    {
+      "path": "video.pictures[].display",
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "reserved": true,
+      "about": "Which of `device.displays` it shows"
+    },
+    {
+      "path": "video.pictures[].height",
+      "type": "u32",
+      "required": true,
+      "reserved": true,
+      "about": "Its size in the segments"
+    },
+    {
+      "path": "video.pictures[].rect",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "reserved": true,
+      "about": "Where it lies in the WebM's frame"
+    },
+    {
+      "path": "video.pictures[].rect.height",
+      "type": "u32",
+      "required": true,
+      "reserved": true,
+      "about": "Pixels"
+    },
+    {
+      "path": "video.pictures[].rect.width",
+      "type": "u32",
+      "required": true,
+      "reserved": true,
+      "about": "Pixels"
+    },
+    {
+      "path": "video.pictures[].rect.x",
+      "type": "u32",
+      "required": true,
+      "reserved": true,
+      "about": "Pixels from the left"
+    },
+    {
+      "path": "video.pictures[].rect.y",
+      "type": "u32",
+      "required": true,
+      "reserved": true,
+      "about": "Pixels from the top"
+    },
+    {
+      "path": "video.pictures[].t_ns",
+      "type": "u64",
+      "required": true,
+      "reserved": true,
+      "about": "From when"
+    },
+    {
+      "path": "video.pictures[].width",
+      "type": "u32",
+      "required": true,
+      "reserved": true,
+      "about": "Its size in the segments"
+    },
+    {
+      "path": "video.shared_encoder",
+      "type": "bool",
+      "required": false,
+      "about": "A live stream used the same encoder"
+    },
+    {
+      "path": "video.state",
+      "type": "enum",
+      "required": true,
+      "values": [
+        "segments",
+        "transcoding",
+        "webm",
+        "failed"
+      ],
+      "about": "Which form it has: see \"Which video to play\""
+    },
+    {
+      "path": "video.tfdt_base_ns",
+      "type": "u64",
+      "required": false,
+      "about": "What to take off a segment's own times to get `t`"
+    },
+    {
+      "path": "video.transcode",
+      "type": "object",
+      "required": false,
+      "nullable": true,
+      "about": "What made, or will make, the WebM"
+    },
+    {
+      "path": "video.transcode.preset",
+      "type": "string",
+      "required": false,
+      "about": "`size`, `fast` or `off`"
+    },
+    {
+      "path": "video.transcode.seconds",
+      "type": "f64",
+      "required": false,
+      "about": "How long it took"
+    },
+    {
+      "path": "video.transcode.tool",
+      "type": "string",
+      "required": false,
+      "about": "The program, once it ran"
+    },
+    {
+      "path": "video.width",
+      "type": "u32",
+      "required": false,
+      "about": "The first picture's size, pixels"
+    },
+    {
+      "path": "warnings",
+      "type": "list of strings",
+      "required": false,
+      "about": "What went wrong or is missing: `<word>` or `<word>:<detail>`"
+    }
+  ],
+  "lines": {
+    "audio/index.jsonl": [
+      {
+        "path": "rate",
+        "type": "u32",
+        "required": false,
+        "about": "Frames a second; 48000 when absent"
+      },
+      {
+        "path": "samples",
+        "type": "u64",
+        "required": true,
+        "about": "Its frames: a sample for each of the two channels"
+      },
+      {
+        "path": "seq",
+        "type": "u64",
+        "required": true,
+        "about": "The segment `audio/seg-<seq, six digits>.pcm`"
+      },
+      {
+        "path": "t_ns",
+        "type": "u64",
+        "required": true,
+        "about": "Its first sample's time"
+      }
+    ],
+    "events.jsonl": [
+      {
+        "path": "args",
+        "type": "any",
+        "required": false,
+        "about": "The call's own parameters; a marker's `label`"
+      },
+      {
+        "path": "d",
+        "type": "i64",
+        "required": false,
+        "nullable": true,
+        "about": "How long it took, nanoseconds"
+      },
+      {
+        "path": "ok",
+        "type": "bool",
+        "required": false,
+        "nullable": true,
+        "about": "Whether the call worked"
+      },
+      {
+        "path": "src",
+        "type": "string",
+        "required": true,
+        "about": "Who did it: `api`, `desktop`, `display`, `mcp`, or `guest` for the device itself"
+      },
+      {
+        "path": "t",
+        "type": "i64",
+        "required": true,
+        "about": "When it began"
+      },
+      {
+        "path": "track",
+        "type": "string",
+        "required": true,
+        "about": "`input`, `device`, `app` or `marker`"
+      },
+      {
+        "path": "type",
+        "type": "string",
+        "required": true,
+        "about": "What it was: the call's name, or `marker`"
+      }
+    ],
+    "logs/<source>.jsonl": [
+      {
+        "path": "lvl",
+        "type": "string",
+        "required": true,
+        "about": "`V`, `D`, `I`, `W`, `E` or `F`"
+      },
+      {
+        "path": "msg",
+        "type": "string",
+        "required": true,
+        "about": "The message, which may have line breaks"
+      },
+      {
+        "path": "pid",
+        "type": "i64",
+        "required": true,
+        "about": "The process"
+      },
+      {
+        "path": "src_t",
+        "type": "i64",
+        "required": false,
+        "nullable": true,
+        "about": "The source's own stamp, on the manifest's `clock` for it"
+      },
+      {
+        "path": "t",
+        "type": "i64",
+        "required": true,
+        "about": "When it was logged"
+      },
+      {
+        "path": "tag",
+        "type": "string",
+        "required": true,
+        "about": "The tag, or the subsystem and category"
+      }
+    ],
+    "network/flows.jsonl": [
+      {
+        "path": "bytes_in",
+        "type": "u64",
+        "required": false,
+        "about": "Bytes the device received"
+      },
+      {
+        "path": "bytes_out",
+        "type": "u64",
+        "required": false,
+        "about": "Bytes it sent"
+      },
+      {
+        "path": "end",
+        "type": "i64",
+        "required": false,
+        "about": "When it ended"
+      },
+      {
+        "path": "headers",
+        "type": "map of strings",
+        "required": false,
+        "about": "The request's headers"
+      },
+      {
+        "path": "http_version",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "about": "The HTTP version"
+      },
+      {
+        "path": "method",
+        "type": "string",
+        "required": true,
+        "about": "The HTTP method"
+      },
+      {
+        "path": "status",
+        "type": "u16",
+        "required": false,
+        "nullable": true,
+        "about": "The status; absent without an answer"
+      },
+      {
+        "path": "t",
+        "type": "i64",
+        "required": true,
+        "about": "When it began"
+      },
+      {
+        "path": "ttfb_ms",
+        "type": "f64",
+        "required": false,
+        "nullable": true,
+        "about": "Milliseconds to the first byte of the answer"
+      },
+      {
+        "path": "url",
+        "type": "string",
+        "required": true,
+        "about": "The URL, or a tunnel's `host:port`"
+      }
+    ],
+    "perf/samples.jsonl": [
+      {
+        "path": "m",
+        "type": "string",
+        "required": true,
+        "about": "The metric"
+      },
+      {
+        "path": "t",
+        "type": "i64",
+        "required": true,
+        "about": "When"
+      },
+      {
+        "path": "v",
+        "type": "f64",
+        "required": true,
+        "about": "Its value"
+      }
+    ]
+  }
+}
