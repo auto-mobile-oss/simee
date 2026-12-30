@@ -3325,8 +3325,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via \
          in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which \
          before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. backend stock \
-         (Android) makes the gesture with the device's `uinput` command; no stock command reads the focus back, so moved and focused are null and \
-         focus_error says so, and first and via: action are unsupported. iOS has no stock path: simctl has no touch input",
+         (Android) makes the swipes with the device's `uinput` command; no stock command reads the focus back, so moved and focused are null and \
+         focus_error says so, and first and activate are unsupported. iOS has no stock path: simctl has no touch input",
     ),
     (
         "ime_action",

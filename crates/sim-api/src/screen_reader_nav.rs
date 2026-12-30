@@ -42,14 +42,14 @@ const MAX_COUNT: u64 = 50;
 /// `ViewConfiguration.getDoubleTapTimeout` is 300 ms).
 const DOUBLE_TAP: Duration = Duration::from_millis(300);
 /// How long each tap of a double tap is held.
-pub(crate) const TAP_HOLD_MS: u64 = 30;
+const TAP_HOLD_MS: u64 = 30;
 /// From the tap that puts VoiceOver's focus on an element to the double tap: closer, the three read as
 /// one gesture.
 const SELECT_GAP: Duration = Duration::from_millis(500);
 /// Between the double tap's taps.
-pub(crate) const TAP_GAP: Duration = Duration::from_millis(60);
+const TAP_GAP: Duration = Duration::from_millis(60);
 /// A one-finger swipe's length in time: a slower one explores by touch instead.
-pub(crate) const FLICK_MS: u64 = 120;
+const FLICK_MS: u64 = 120;
 /// A scroll's.
 pub(crate) const SCROLL_MS: u64 = 300;
 
@@ -803,11 +803,11 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &V
         ),
         (
             |s: &mut crate::Session| {
-                let gesture = crate::talkback_stock::check(gesture, req.nav.as_str())?;
+                let swipe = crate::talkback_stock::check(gesture, req.nav.as_str())?;
                 let android = s.android.backend().clone();
-                Ok((android.device(udid)?.adb(&android)?, gesture))
+                Ok((android.device(udid)?.adb(&android)?, swipe))
             },
-            |_: &mut crate::Session, (adb, gesture)| crate::talkback_stock::run(&adb, gesture, req.nav.as_str(), req.count),
+            |_: &mut crate::Session, (adb, swipe)| crate::talkback_stock::run(&adb, swipe, req.nav.as_str(), req.count),
         ),
     )
 }

@@ -3,8 +3,11 @@
 //!
 //! Not `adb shell input`: the events it injects skip the accessibility input filter, where TalkBack takes touches. On an
 //! Android 16 emulator with TalkBack on, `input swipe` left the focus where it was and `input tap` pressed the
-//! control under it, as with TalkBack off (so the stock `tap` and `act` need nothing for it). `sendevent` on the
-//! device's own touch screen is refused to the shell user. A `uinput` flick moved the focus.
+//! control under it, as with TalkBack off (so a stock tap needs no gesture of the reader's). `sendevent` on the
+//! device's own touch screen is refused to the shell user. A `uinput` flick moved the focus when it had
+//! one or two moves between its ends (20 of 20 on simee's emulator and on Google's); with four it did on simee's only, and
+//! with six on neither, whatever the time. Its double tap never pressed, whatever the time between the taps (60 to 150 ms), so
+//! `activate` has no stock path.
 //!
 //! No stock command says which element has the focus: `dumpsys accessibility` names its window only, and `uiautomator
 //! dump` has no attribute for it and restarts TalkBack. So the answer says what was sent and that nothing confirms it.
@@ -17,7 +20,7 @@ use sim_android::apps::Adb;
 use sim_core::rotation::Rotation;
 
 use crate::observe::{code, coded};
-use crate::screen_reader_nav::{FLICK_MS, SCROLL_MS, TAP_GAP, TAP_HOLD_MS};
+use crate::screen_reader_nav::SCROLL_MS;
 
 /// The virtual touch screen's size: it covers the display whatever that is.
 const SIDE: u32 = 10_000;
@@ -27,17 +30,25 @@ const READY_MS: u64 = 1500;
 const REST_MS: u64 = 700;
 /// Between two of a swipe's moves.
 const STEP_MS: u64 = 20;
+/// A flick's moves: TalkBack doesn't take one with many (above).
+const FLICK_STEPS: u64 = 2;
 /// Between two fingers, of the width.
 const SPREAD: f64 = 0.2;
 
 pub(crate) const UNCONFIRMED: &str = "no stock command says which element has TalkBack's focus, so whether it moved isn't confirmed: \
                                       use backend native, or observe";
 
-/// Why `gesture` has no stock path, for the action named `action`.
-pub(crate) fn check(gesture: Option<Gesture>, action: &str) -> Result<Gesture, String> {
-    gesture.ok_or_else(|| {
-        coded(code::UNSUPPORTED, format!("`{action}` is an accessibility action here, which no stock command performs: use backend native"))
-    })
+/// A swipe: how many fingers, and where to.
+type Swipe = (u32, Toward);
+
+/// The swipe `gesture` is, or why it has no stock path, for the action named `action`.
+pub(crate) fn check(gesture: Option<Gesture>, action: &str) -> Result<Swipe, String> {
+    let why = match gesture {
+        Some(Gesture::Swipe { fingers, toward }) => return Ok((fingers, toward)),
+        Some(_) => "is a double tap, which TalkBack doesn't take from the device's `uinput` command (tried on Android 16): use via action",
+        None => "is an accessibility action here, which no stock command performs: use backend native",
+    };
+    Err(coded(code::UNSUPPORTED, format!("`{action}` {why}")))
 }
 
 /// One finger's place, and what it does there.
@@ -49,7 +60,7 @@ enum Finger {
 }
 
 /// One frame of touch events: every finger of `at` (fractions of the upright screen) doing the same.
-fn frame(at: &[(f64, f64)], does: Finger, turn: Rotation) -> Value {
+fn frame(at: &[(f64, f64)], does: Finger, turn: Rotation) -> String {
     let mut events: Vec<i64> = Vec::new();
     for (slot, (x, y)) in (0..).zip(at) {
         // ABS_MT_SLOT; then the tracking id, the point and the pressure.
@@ -71,39 +82,24 @@ fn frame(at: &[(f64, f64)], does: Finger, turn: Rotation) -> Value {
         events.extend([1, 330, i64::from(does == Finger::Down)]);
     }
     events.extend([0, 0, 0]);
-    json!({"id": 1, "command": "inject", "events": events})
+    format!(r#"{{"id":1,"command":"inject","events":{}}}"#, json!(events))
 }
 
-fn delay(ms: u64) -> Value {
-    json!({"id": 1, "command": "delay", "duration": ms})
+fn delay(ms: u64) -> String {
+    format!(r#"{{"id":1,"command":"delay","duration":{ms}}}"#)
 }
 
-/// The commands of one `gesture` on a screen turned `turn`.
-fn strokes(gesture: Gesture, turn: Rotation) -> Vec<Value> {
-    let (fingers, from, to, ms) = match gesture {
-        Gesture::Swipe { fingers, toward } => {
-            let (from, to) = match toward {
-                Toward::Right => ((0.3, 0.5), (0.7, 0.5)),
-                Toward::Left => ((0.7, 0.5), (0.3, 0.5)),
-                Toward::Down => ((0.5, 0.3), (0.5, 0.7)),
-                Toward::Up => ((0.5, 0.7), (0.5, 0.3)),
-            };
-            (fingers, from, to, if fingers == 1 { FLICK_MS } else { SCROLL_MS })
-        }
-        // TalkBack takes these anywhere on the screen.
-        Gesture::TopTap { fingers } => (fingers, (0.5, 0.25), (0.5, 0.25), 0),
-        Gesture::DoubleTap | Gesture::DoubleTapHold { .. } => {
-            let second = if let Gesture::DoubleTapHold { ms } = gesture { ms } else { TAP_HOLD_MS };
-            let tap = |ms| [frame(&[(0.5, 0.5)], Finger::Down, turn), delay(ms), frame(&[(0.5, 0.5)], Finger::Up, turn)];
-            let mut out = tap(TAP_HOLD_MS).to_vec();
-            out.push(delay(TAP_GAP.as_millis() as u64));
-            out.extend(tap(second));
-            return out;
-        }
+/// The commands of one swipe on a screen turned `turn`.
+fn strokes((fingers, toward): Swipe, turn: Rotation) -> Vec<String> {
+    let (from, to) = match toward {
+        Toward::Right => ((0.3, 0.5), (0.7, 0.5)),
+        Toward::Left => ((0.7, 0.5), (0.3, 0.5)),
+        Toward::Down => ((0.5, 0.3), (0.5, 0.7)),
+        Toward::Up => ((0.5, 0.7), (0.5, 0.3)),
     };
-    let steps = ms / STEP_MS;
+    let steps = if fingers == 1 { FLICK_STEPS } else { SCROLL_MS / STEP_MS };
     let at = |step: u64| -> Vec<(f64, f64)> {
-        let part = if steps == 0 { 0.0 } else { step as f64 / steps as f64 };
+        let part = step as f64 / steps as f64;
         let middle = f64::from(fingers.saturating_sub(1)) / 2.0;
         let x = from.0 + (to.0 - from.0) * part;
         (0..fingers).map(|f| (x + (f64::from(f) - middle) * SPREAD, from.1 + (to.1 - from.1) * part)).collect()
@@ -116,22 +112,26 @@ fn strokes(gesture: Gesture, turn: Rotation) -> Vec<Value> {
     out
 }
 
-/// The guest shell's script: one `uinput` that makes the touch screen, `gesture` `count` times, and is gone.
+/// The guest shell's script: one `uinput` that makes the touch screen, `swipe` `count` times, and is gone.
 /// The guest ends it after `limit_s`, so one the host gave up on makes no more of them.
-fn script(gesture: Gesture, count: u64, turn: Rotation, limit_s: u64) -> String {
-    let abs = |code: u32, maximum: u32| json!({"code": code, "info": {"value": 0, "minimum": 0, "maximum": maximum, "fuzz": 0, "flat": 0, "resolution": 0}});
-    // UI_SET_EVBIT key and abs, UI_SET_KEYBIT BTN_TOUCH, UI_SET_ABSBIT, UI_SET_PROPBIT INPUT_PROP_DIRECT.
+fn script(swipe: Swipe, count: u64, turn: Rotation, limit_s: u64) -> String {
+    let abs = |(code, maximum): (u32, u32)| {
+        format!(r#"{{"code":{code},"info":{{"value":0,"minimum":0,"maximum":{maximum},"fuzz":0,"flat":0,"resolution":0}}}}"#)
+    };
+    // UI_SET_EVBIT key and abs, UI_SET_KEYBIT BTN_TOUCH, UI_SET_ABSBIT, UI_SET_PROPBIT INPUT_PROP_DIRECT. Written out, since
+    // `uinput` reads as it goes and refuses a `data` before its `type`, the order `json!` gives.
+    let bits = r#"[{"type":100,"data":[1,3]},{"type":101,"data":[330]},{"type":103,"data":[47,53,54,57,58]},{"type":110,"data":[1]}]"#;
+    let axes = [(47, 9), (53, SIDE - 1), (54, SIDE - 1), (57, 65535), (58, 255)].map(abs).join(",");
     let mut lines = vec![
-        json!({"id": 1, "command": "register", "name": "simee touch", "vid": 6353, "pid": 43981, "bus": "usb",
-            "configuration": [{"type": 100, "data": [1, 3]}, {"type": 101, "data": [330]}, {"type": 103, "data": [47, 53, 54, 57, 58]}, {"type": 110, "data": [1]}],
-            "abs_info": [abs(47, 9), abs(53, SIDE - 1), abs(54, SIDE - 1), abs(57, 65535), abs(58, 255)]}),
+        format!(
+            r#"{{"id":1,"command":"register","name":"simee touch","vid":6353,"pid":43981,"bus":"usb","configuration":{bits},"abs_info":[{axes}]}}"#
+        ),
         delay(READY_MS),
     ];
     for _ in 0..count {
-        lines.extend(strokes(gesture, turn));
+        lines.extend(strokes(swipe, turn));
         lines.push(delay(REST_MS));
     }
-    let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
     format!(
         "command -v uinput >/dev/null || {{ echo {MISSING}; exit 1; }}\ntimeout {limit_s} uinput - <<'SIMEE'\n{}\nSIMEE",
         lines.join("\n")
@@ -141,8 +141,9 @@ fn script(gesture: Gesture, count: u64, turn: Rotation, limit_s: u64) -> String 
 /// What the script prints on a guest without the command.
 const MISSING: &str = "simee-no-uinput";
 
-/// Makes `gesture` `count` times on the device `adb` reaches, and answers what was sent.
-pub(crate) fn run(adb: &Adb, gesture: Gesture, action: &str, count: u64) -> Result<Value, String> {
+/// Makes the swipe `count` times on the device `adb` reaches, and answers what was sent.
+pub(crate) fn run(adb: &Adb, swipe: Swipe, action: &str, count: u64) -> Result<Value, String> {
+    let gesture = Gesture::Swipe { fingers: swipe.0, toward: swipe.1 };
     // With TalkBack off the gestures would be plain touches in the app.
     let (_, state) = adb.shell_output("dumpsys accessibility", adb.deadlines.query)?;
     takes_touches(&state)?;
@@ -153,13 +154,13 @@ pub(crate) fn run(adb: &Adb, gesture: Gesture, action: &str, count: u64) -> Resu
     let guest_s = 5 + (READY_MS + count * (REST_MS + 2 * SCROLL_MS)).div_ceil(1000);
     let limit = Duration::from_secs(guest_s) + adb.deadlines.query;
     let unsure = |why: &str| coded(code::AMBIGUOUS, format!("TalkBack's gesture may or may not have been made: `uinput` failed: {why}"));
-    let (ok, text) = adb.shell_output(&script(gesture, count, turn, guest_s), limit).map_err(|e| unsure(&e))?;
+    let (ok, text) = adb.shell_output(&script(swipe, count, turn, guest_s), limit).map_err(|e| unsure(&e))?;
     sent(ok, &text, unsure)?;
     let mut out = json!({
         "reader": Reader::TalkBack.as_str(), "action": action, "via": "gesture", "gesture": gesture.name(), "count": count, "sent": count,
         "moves": null, "moved": null, "focused": null, "focus_error": UNCONFIRMED,
     });
-    if !matches!(gesture, Gesture::Swipe { fingers: 1, .. }) {
+    if swipe.0 > 1 {
         out["changed"] = Value::Null;
     }
     Ok(out)
@@ -212,7 +213,7 @@ mod tests {
 
     #[test]
     fn a_flick_goes_the_way_the_upright_screen_shows_however_the_display_is_turned() {
-        let right = Gesture::Swipe { fingers: 1, toward: Toward::Right };
+        let right = (1, Toward::Right);
         for (turn, from, to) in [(Rotation::Deg0, (3000, 5000), (7000, 5000)), (Rotation::Deg180, (7000, 5000), (3000, 5000))] {
             let (at, lifts) = touched(&script(right, 1, turn, 9));
             assert_eq!((at[0], at[at.len() - 1], lifts), ((0, from.0, from.1), (0, to.0, to.1), 1), "{turn:?}");
@@ -227,13 +228,33 @@ mod tests {
 
     #[test]
     fn a_count_is_one_touch_screen_and_a_scroll_two_fingers() {
-        let next = script(Gesture::Swipe { fingers: 1, toward: Toward::Right }, 3, Rotation::Deg0, 9);
+        let next = script((1, Toward::Right), 3, Rotation::Deg0, 9);
         assert_eq!((next.matches("register").count(), touched(&next).1), (1, 3));
-        let (at, lifts) = touched(&script(Gesture::Swipe { fingers: 2, toward: Toward::Up }, 1, Rotation::Deg0, 9));
+        let (at, lifts) = touched(&script((2, Toward::Up), 1, Rotation::Deg0, 9));
         assert_eq!((&at[..2], lifts), ([(0, 4000, 7000), (1, 6000, 7000)].as_slice(), 2));
         assert_eq!(&at[at.len() - 2..], [(0, 4000, 3000), (1, 6000, 3000)]);
-        let (at, lifts) = touched(&script(Gesture::DoubleTap, 1, Rotation::Deg0, 9));
-        assert_eq!((at, lifts), (vec![(0, 5000, 5000); 2], 2));
+    }
+
+    /// What `uinput` on Android 16 took: another order of the members failed, and a flick of more moves did nothing.
+    #[test]
+    fn the_script_is_the_one_that_moved_talkback() {
+        let next = script((1, Toward::Right), 1, Rotation::Deg0, 9);
+        let lines: Vec<&str> = next.lines().filter(|l| l.starts_with('{')).collect();
+        assert!(lines.iter().all(|l| l.starts_with(r#"{"id":1,"command":""#)), "{next}");
+        assert!(lines[0].contains(r#""configuration":[{"type":100,"data":[1,3]}"#), "{}", lines[0]);
+        let lifted = lines.iter().position(|l| l.contains("[3,47,0,3,57,-1,1,330,0,0,0,0]")).expect("the lift");
+        // The touch and two moves, 20 ms after each.
+        let delays = lines[2..lifted].iter().filter(|l| **l == r#"{"id":1,"command":"delay","duration":20}"#).count();
+        assert_eq!((lifted - 2, delays), (6, 3), "{next}");
+    }
+
+    #[test]
+    fn only_swipes_have_a_stock_path() {
+        assert_eq!(check(Some(Gesture::Swipe { fingers: 2, toward: Toward::Up }), "scroll_forward"), Ok((2, Toward::Up)));
+        for (gesture, action, says) in [(None, "first", "accessibility action"), (Some(Gesture::DoubleTap), "activate", "use via action")] {
+            let e = check(gesture, action).expect_err("no stock path");
+            assert!(e.starts_with("unsupported: ") && e.contains(&format!("`{action}`")) && e.contains(says), "{e}");
+        }
     }
 
     #[test]
@@ -249,6 +270,5 @@ mod tests {
         assert_eq!(sent(true, "\n", unsure), Ok(()));
         assert!(sent(false, "simee-no-uinput", unsure).is_err_and(|e| e.starts_with("unsupported: ")));
         assert_eq!(sent(false, "Error: bad event\nat x", unsure), Err("unsure: Error: bad event".into()));
-        assert!(check(None, "first").is_err_and(|e| e.starts_with("unsupported: ") && e.contains("`first`")));
     }
 }

@@ -1226,11 +1226,13 @@ afterwards.
 - The focused element isn't outlined on the device. `highlight` draws boxes, not elements: give it `focused.bounds` to outline
   one in screenshots and streams.
 - `backend: native` needs simee's emulator, or a simulator with a touch screen. `backend: stock` (Android emulators; what `auto` runs
-  where there is no touch input of simee's) makes the gesture with the device's own `uinput` command, a virtual touch screen for the time of the call.
+  where there is no touch input of simee's) makes the swipes with the device's own `uinput` command, a virtual touch screen for the time of the call.
   No stock command says which element has the focus (`dumpsys accessibility` names its window only), so `moves`, `moved` and
-  `focused` are null, `focus_error` says why, and a `count` is sent whole. `first` and `via: action` are accessibility actions and
-  `unsupported` there. adb's `input` is no path: on Android 16 its events go past TalkBack to the app (a swipe moved no focus, a tap
-  pressed), which is why the stock `tap` and `act` press with TalkBack on as with it off. iOS has no stock path: `simctl` has no touch
+  `focused` are null, `focus_error` says why, and a `count` is sent whole. `first` and `activate` are `unsupported` there: the one is
+  an accessibility action, and TalkBack didn't take the other's double tap from `uinput` on Android 16. adb's `input` is no path: on Android 16 its events go past TalkBack to the app (a swipe moved no focus, a tap
+  pressed). A `tap {selector, backend: stock}` with TalkBack on can still miss: its `uiautomator dump` restarts TalkBack, and while
+  Android's notifications prompt for it is unanswered, that comes over the page before the tap. The answer doesn't say so: use native
+  or auto, which read without the dump. iOS has no stock path: `simctl` has no touch
   input and no accessibility readback.
 
 The order a reader walks the screen in needs no reader: every node of `observe` and `a11y_tree` has `order`, its place in its
