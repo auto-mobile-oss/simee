@@ -149,6 +149,14 @@ pub struct Sheet {
     pub handle: Option<Bounds>,
     #[serde(skip)]
     pub list: Option<Bounds>,
+    /// What a reader's action opens a collapsed sheet by, and turns its list's pages by, where each is offered (Android):
+    /// a screen reader takes the drags for itself.
+    #[serde(skip)]
+    pub expander: Option<(i64, String)>,
+    #[serde(skip)]
+    pub forward: Option<(i64, String)>,
+    #[serde(skip)]
+    pub backward: Option<(i64, String)>,
     /// Where a tap closes the sheet (iOS: the part of the dimmed region the sheet leaves free).
     #[serde(skip)]
     pub outside: Option<(i64, i64)>,
@@ -232,18 +240,23 @@ fn position(n: &Node) -> Option<Position> {
 
 // ---- Android ------------------------------------------------------------------------------------
 
+/// `n` as a reader's action takes it, when it offers `action`.
+fn offering(window: &Window, n: &Node, action: &str) -> Option<(i64, String)> {
+    n.actions.iter().any(|a| a == action).then(|| (window.id, n.key.clone()))
+}
+
 fn android_sheet(window: &Window) -> Option<Sheet> {
     let root = window.root.as_ref()?;
     let host = window.app.as_deref().or_else(|| native_str(root, "package"))?;
     if host != "android" && host != INTENT_RESOLVER {
         return None;
     }
-    let (mut header, mut list, mut expandable, mut button_bar) = (None, None, false, false);
+    let (mut header, mut list, mut expander, mut button_bar) = (None, None, None, false);
     for n in root.walk().into_iter().filter(|n| visible(n)) {
         match id(n) {
             Some("android:id/chooser_header") => header = Some(n),
             // The drawer layout offers "expand" only while collapsed.
-            Some("android:id/contentPanel") => expandable = n.actions.iter().any(|a| a == "expand"),
+            Some("android:id/contentPanel") => expander = offering(window, n, "expand"),
             Some("android:id/resolver_list") => list = Some(n),
             Some("android:id/button_always" | "android:id/button_once") => button_bar = true,
             _ => {}
@@ -259,9 +272,12 @@ fn android_sheet(window: &Window) -> Option<Sheet> {
     Some(Sheet {
         kind: if host == INTENT_RESOLVER { SheetKind::AndroidIntentresolver } else { SheetKind::AndroidLegacy },
         targets,
-        collapsed: expandable,
+        collapsed: expander.is_some(),
         handle: header.bounds,
         list: list.bounds,
+        expander,
+        forward: offering(window, list, "scroll_forward"),
+        backward: offering(window, list, "scroll_backward"),
         outside: None,
     })
 }
@@ -402,6 +418,9 @@ fn ios_sheet(window: &Window) -> Option<Sheet> {
         collapsed: false,
         handle: None,
         list: None,
+        expander: None,
+        forward: None,
+        backward: None,
         outside: region.and_then(|r| outside(r, sheet)),
     })
 }
