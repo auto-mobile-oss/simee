@@ -28,6 +28,7 @@ pub mod audio;
 pub mod events;
 pub mod feed;
 pub mod har;
+pub mod host_text;
 pub mod listing;
 pub mod manifest;
 pub mod perfetto_export;
@@ -40,7 +41,8 @@ pub mod touch;
 pub mod track;
 
 pub use manifest::{
-    Attachment, Audio, Clock, Device, EventsTrack, Extra, LogTrack, Manifest, NetworkTrack, Origin, OriginKind, PerfTrack, Redaction,
-    SCHEMA_VERSION, Screen, Span, State, Tracks, Transcode, Video, VideoState,
+    Attachment, Audio, ClientTrack, Clock, Device, DeviceDisplay, DeviceStateTrack, EventsTrack, Extra, LogTrack, Manifest, NetworkTrack,
+    Origin, OriginKind, PerfTrack, Picture, Rect, Redaction, SCHEMA_VERSION, Screen, Span, State, Tracks, Transcode, Video, VideoState,
+    valid_relative_path,
 };
 pub use store::{Candidate, Recording, RecordingStore, Recovery, Usage, valid_attachment_name, valid_id};

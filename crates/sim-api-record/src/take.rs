@@ -317,7 +317,7 @@ impl Take {
         self.progress().markers += 1;
         self.update(|m| {
             m.markers += 1;
-            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count, ..Default::default() });
         })?;
         Ok(t)
     }
@@ -369,7 +369,7 @@ impl Take {
             seen.push(metric);
             let metrics = seen.clone();
             // The guard stays through the manifest write: `finish` can't close the track between them.
-            self.update(|m| m.tracks.perf = Some(PerfTrack { file: super::perf_window::FILE.into(), metrics }))?;
+            self.update(|m| m.tracks.perf = Some(PerfTrack { file: super::perf_window::FILE.into(), metrics, ..Default::default() }))?;
         }
         Ok(())
     }
@@ -496,6 +496,7 @@ impl Take {
     pub fn stop_guest(&self, pair: Result<Option<MonotonicPair>, String>) {
         let note = |warning: String| {
             self.warn(warning.clone());
+            let warning = crate::transcode::masked(&warning, Some(&self.dir));
             if let Err(e) = self.update(|m| {
                 if !m.warnings.contains(&warning) {
                     m.warnings.push(warning);
@@ -694,9 +695,9 @@ impl Take {
                 bytes: 0,
                 shared_encoder: shared,
                 transcode: Some(Transcode { preset: preset.as_str().into(), ..Transcode::default() }),
-                extra: Default::default(),
+                ..Default::default()
             });
-            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 0 });
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 0, ..Default::default() });
         })
     }
 
@@ -841,7 +842,7 @@ impl Take {
                 v.bytes = bytes;
             }
             m.markers = m.markers.max(markers);
-            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count, ..Default::default() });
             if let (Some((lines, _)), Some(track)) = (flows, m.tracks.network.as_mut()) {
                 track.count = lines;
             }
@@ -861,7 +862,7 @@ impl Take {
             if let Some(track) = perf {
                 m.tracks.perf = Some(track);
             }
-            for w in warnings {
+            for w in warnings.iter().map(|w| crate::transcode::masked(w, Some(&self.dir))) {
                 if !m.warnings.contains(&w) {
                     m.warnings.push(w);
                 }

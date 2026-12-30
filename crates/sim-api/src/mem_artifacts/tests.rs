@@ -215,9 +215,9 @@ fn a_kept_memgraph_is_attached_to_the_devices_live_recording() {
         sub_platform: None,
         runtime: None,
         screen: None,
-        extra: Default::default(),
+        ..Default::default()
     };
-    let made = recordings.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock).expect("create");
+    let made = recordings.create(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, clock).expect("create");
     let rid = made.manifest.id.clone();
     recordings.update("d1", &rid, |m| m.state = State::Recording).expect("recording");
     let _live = crate::record::hold_live_for_test(&recordings.dir("d1", &rid).expect("dir")).expect("live");
