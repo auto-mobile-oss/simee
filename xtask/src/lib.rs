@@ -887,7 +887,7 @@ fn run_step(root: &Path, step: &Step) -> Finished {
     command
         .args(&step.args)
         .current_dir(&dir)
-        .envs(no_incremental(cfg!(target_os = "macos"), std::env::var_os("CARGO_INCREMENTAL").is_some()));
+        .envs(no_incremental(std::env::consts::OS == "macos", std::env::var_os("CARGO_INCREMENTAL").is_some()));
     let budget = bound::budget(&step.label, std::env::var(bound::OVERRIDE_VAR).ok().as_deref());
     let (status, captured) = match bound::run_bounded(&mut command, budget, step.stream) {
         Ok(bound::Ended::Exited { status, output }) => (Ok(status.success()), output),
