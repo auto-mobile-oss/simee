@@ -213,7 +213,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
          through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
          its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
-         filled by a stage, a read-only https mirror, or a bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment or its AWS CLI; \
+         filled by a stage, a read-only https mirror, or a bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment, its AWS CLI or, where the host is set to, its EC2 role; \
          the item names the `object`; docs/farm.md), which a stage fills only with `cache_write: true` (#6104; `false` leaves a directory alone too). \
          `cache_fill` says whether the runtime was `stored`, or the `reason` it wasn't: it is staged all the same, and an entry with \
          another image is never replaced. simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \

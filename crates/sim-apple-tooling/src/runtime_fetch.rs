@@ -7,7 +7,7 @@
 //!   stock tool), `auto` (cache, then catalog, then `xcodebuild`).
 //! - **The cache**: `<cache>/<os>-<build>/manifest.json` names the image beside it and its size
 //!   and SHA-256; a directory is a path, a mirror is the same files over HTTP, and `s3` reads them
-//!   from a bucket with signed requests (`sigv4`, `aws_credentials`). A host verifies an
+//!   from a bucket with signed requests (`sigv4`, `aws_credentials`, `instance_role`). A host verifies an
 //!   entry as if it had downloaded it: the image must have the manifest's size and digest, or it
 //!   is refused, so a cache that was edited or truncated never stages a bad image. A stage fills a
 //!   directory ([`store`]) and, when asked to, a bucket (`s3::write`), and `installed` makes an entry of a runtime
@@ -23,6 +23,7 @@
 //! `.xip` from an address or a bucket through the same code and by the same rules (#3662).
 
 pub mod aws_credentials;
+mod instance_role;
 pub mod s3;
 mod sigv4;
 
@@ -111,7 +112,8 @@ pub enum Cache {
     /// echoed.
     Url { base: String, query: Option<String> },
     /// `s3://bucket/prefix`, on AWS or on the store at `endpoint` (`https://host[:port]`). `prefix`
-    /// has no slash at either end and may be empty. `region`: `None` asks the AWS CLI's configuration.
+    /// has no slash at either end and may be empty. `region`: `None` asks the AWS CLI's configuration, then
+    /// the instance on a host that is set to (`aws_credentials`).
     S3 { bucket: String, prefix: String, endpoint: Option<String>, region: Option<String> },
 }
 
@@ -491,6 +493,15 @@ fn setting(name: &str, value: &str) -> Result<String, String> {
     Ok(format!("{name} = \"{}\"\n", value.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
+/// Leaves the `AWS_*` among `names`, the environment's variables, out of what `curl` gets.
+fn keep_aws_variables_from(curl: &mut Command, names: impl IntoIterator<Item = std::ffi::OsString>) {
+    for key in names {
+        if key.to_string_lossy().starts_with("AWS_") {
+            curl.env_remove(key);
+        }
+    }
+}
+
 /// How one try ended.
 struct Tried {
     exit: ExitStatus,
@@ -608,11 +619,7 @@ impl Curl {
             .args(["--speed-limit", &STALL_BYTES.to_string(), "--speed-time", &stall_secs.to_string()])
             .args(["--connect-timeout", "30", "--max-filesize", &max.to_string(), "--config", "-", "--output"])
             .arg(dest);
-        for key in names {
-            if key.to_string_lossy().starts_with("AWS_") {
-                curl.env_remove(key);
-            }
-        }
+        keep_aws_variables_from(&mut curl, names);
         curl
     }
 

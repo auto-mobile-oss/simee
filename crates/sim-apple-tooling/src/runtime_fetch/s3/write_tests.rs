@@ -61,9 +61,11 @@ fn the_grace_starts_with_the_cancel() {
 mod over_http {
     use super::super::*;
     use super::entry;
+    use crate::fake_metadata::{HIDDEN, Metadata, key};
     use crate::fake_s3::{Fault, Store};
     use crate::runtime_fetch::Curl;
-    use crate::runtime_fetch::aws_credentials::{Source, Var};
+    use crate::runtime_fetch::aws_credentials::{CREDENTIALS_ENV, Source, Var};
+    use crate::runtime_fetch::instance_role::InstanceRole;
     use std::cell::{Cell, RefCell};
     use std::ffi::OsString;
     use std::time::{Duration, SystemTime};
@@ -110,7 +112,18 @@ mod over_http {
         }
 
         fn store_with(&self, store: &Store, var: Var<'_>, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<Stored, String> {
-            let source = Source { var, program: self.dir.join("no-aws"), limit: Duration::from_secs(20) };
+            let source = Source::new(var, self.dir.join("no-aws"), Duration::from_secs(20));
+            self.store_from(store, source, &SystemTime::now, canceled, progress)
+        }
+
+        fn store_from(
+            &self,
+            store: &Store,
+            source: Source<'_>,
+            now: &dyn Fn() -> SystemTime,
+            canceled: &dyn Fn() -> bool,
+            progress: &dyn Fn(u64),
+        ) -> Result<Stored, String> {
             let cache = Cache::S3 {
                 bucket: "farm".into(),
                 prefix: "rt".into(),
@@ -119,11 +132,11 @@ mod over_http {
             };
             let image = self.dir.join("tv.dmg");
             let fill = Fill { os: "tvos", build: BUILD, image: &image, entry: &self.entry, scratch: &self.dir };
-            let got = S3Fetch { curl: &self.curl, source, now: &SystemTime::now }.store(&cache, &fill, canceled, progress);
+            let got = S3Fetch { curl: &self.curl, source, now }.store(&cache, &fill, canceled, progress);
             let left: Vec<_> = std::fs::read_dir(&*self.dir).expect("dir").flatten().map(|e| e.file_name()).collect();
             assert_eq!(left, ["tv.dmg"], "nothing else stays");
             if let Err(e) = &got {
-                for hidden in ["IDVALUE", "s3cret", "t0ken", "Signature", "uploadId", "up/"] {
+                for hidden in ["IDVALUE", "s3cret", "t0ken", "Signature", "uploadId", "up/"].into_iter().chain(HIDDEN) {
                     assert!(!e.contains(hidden), "{e}");
                 }
             }
@@ -414,6 +427,32 @@ mod over_http {
         host.store_with(&store, &var, &never, &|_| {}).expect("stored");
         whole(&store, &host);
         assert!(asked.get() >= 3, "{}", asked.get());
+    }
+
+    #[test]
+    fn a_roles_credentials_are_renewed_between_the_parts() {
+        let began = SystemTime::now();
+        let ends = |hours: u64| began + Duration::from_secs(hours * 3600);
+        let service = Metadata::start(&[(1, ends(6)), (2, ends(12)), (3, ends(18))]);
+        let role = InstanceRole::at(&service.base, Duration::from_secs(20));
+        let (store, host) = (Store::start(), Host::new(&image()));
+        // After the first part they end soon by the clock, and the store refuses the next ones at the third.
+        store.fault("partNumber=3", Fault::Refuse(400, "ExpiredToken"));
+        let now = || if store.log().iter().any(|l| l.contains("partNumber=1")) { ends(6) - Duration::from_secs(60) } else { began };
+        let by_role = |k: &str| (k == CREDENTIALS_ENV).then(|| "instance".into());
+        let source = |var| Source::new(var, host.dir.join("no-aws"), Duration::from_secs(20)).with_role(&role);
+        host.store_from(&store, source(&by_role), &now, &never, &|_| {}).expect("stored");
+        whole(&store, &host);
+        assert_eq!(methods(&store), ["GET", "HEAD", "POST", "PUT", "PUT", "PUT", "PUT", "POST", "PUT"]);
+        assert_eq!(store.keys(), [1, 1, 1, 1, 2, 2, 3, 3, 3].map(key));
+        assert_eq!(service.asked(), 3);
+
+        // Without the setting an upload asks the service nothing.
+        let before = service.log().len();
+        for var in [&fixed as Var<'_>, &|_| None] {
+            let _ = host.store_from(&store, source(var), &now, &never, &|_| {});
+        }
+        assert_eq!(service.log().len(), before);
     }
 
     #[test]
