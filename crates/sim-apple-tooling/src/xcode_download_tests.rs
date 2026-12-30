@@ -329,7 +329,7 @@ fn a_download_that_would_be_for_nothing_opens_no_page() {
     assert_eq!(fits(&d, None, None, None), Ok(()), "what isn't known refuses nothing");
     let old = fits(&d, mac(5), None, None).unwrap_err();
     assert!(old.contains("needs macOS 26.6") && old.contains("has 26.5"), "{old}");
-    assert!(fits(&d, mac(6), Some(9_000_000_000), None).unwrap_err().contains("9.0 GB free"));
+    assert!(fits(&d, mac(6), Some(7_000_000_000), None).unwrap_err().contains("7.0 GB free"));
     assert!(fits(&d, mac(6), None, Some(1_000_000_000)).unwrap_err().contains("download folder"));
     let dir = folder();
     let desk = Fake::new(|_| {});

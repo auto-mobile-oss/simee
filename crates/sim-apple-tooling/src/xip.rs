@@ -17,7 +17,8 @@
 //!
 //! [`expand`] reads the chunks in order, decodes them on worker threads (xz dominates the time)
 //! and hands the results to the cpio writer in order, so files are created in archive order with a
-//! bounded number of chunks in flight; a few more threads fill the small ones. It checks neither the
+//! bounded number of chunks in flight; a few more threads fill them. On APFS and HFS+ those compress what
+//! they write, as `xip --expand` does (`emu_sparse::compress`). It checks neither the
 //! checksums ([`check`]) nor the signature (`pkgutil`'s job): `xcode_install` does both first.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,6 +30,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use emu_sparse::compress::{self, Fork, Packed};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 
@@ -672,10 +674,10 @@ struct OdcHeader {
 }
 
 enum Sink {
-    /// A file written as its bytes come, and how many did.
-    File(File, u64),
     /// A file of at most [`SMALL`] bytes, collected here and written by a helper thread.
     Small(File, Vec<u8>),
+    /// A larger one: the part being collected, and how many went to the helper threads.
+    Large(Arc<Large>, Vec<u8>, u64),
     Link(Vec<u8>),
     /// The filler under a later name of a file, and how much of it came.
     Filler(u64),
@@ -689,10 +691,12 @@ struct Entry {
     sink: Sink,
 }
 
-/// The largest file a helper thread writes. Xcode's 126,000 files are nearly all smaller, and most of
-/// the time one takes is system calls, not bytes.
+/// The largest file a helper thread writes as a whole, and the parts it writes a larger one in: a multiple of
+/// `compress::PACK_BLOCK`. Xcode's 126,000 files are nearly all smaller, and most of the time one takes
+/// uncompressed is system calls, not bytes.
 const SMALL: u64 = 1 << 20;
-/// Helper threads, and the files that may wait for them (an open descriptor and up to [`SMALL`] bytes each).
+/// Helper threads when they don't compress, and the files and parts that may wait for them (an open descriptor
+/// and up to [`SMALL`] bytes each).
 const HELPERS: usize = 4;
 const WAITING: usize = 32;
 
@@ -705,9 +709,89 @@ struct Filling {
 }
 
 impl Filling {
-    fn write(mut self) -> io::Result<()> {
-        self.file.write_all(&self.data)?;
+    fn write(mut self, compress: bool) -> io::Result<()> {
+        if !(compress && compress::write(&self.file, &self.data)?) {
+            self.file.write_all(&self.data)?;
+        }
         seal(&self.file, self.mode, self.mtime)
+    }
+}
+
+/// A created, empty file of more than [`SMALL`] bytes, whose parts come from several threads.
+struct Large {
+    path: PathBuf,
+    file: File,
+    size: u64,
+    mode: u32,
+    mtime: u64,
+    parts: Mutex<Parts>,
+}
+
+/// What of a large file is written, and the parts that wait for one before them.
+struct Parts {
+    way: Way,
+    next: u64,
+    written: u64,
+    waiting: BTreeMap<u64, (Vec<u8>, Option<Packed>)>,
+}
+
+/// How a large file is written.
+enum Way {
+    /// Its first part tells.
+    Open,
+    Plain,
+    Packed(Fork),
+}
+
+impl Large {
+    fn write(&self, index: u64, data: Vec<u8>) -> io::Result<()> {
+        let lock = || self.parts.lock().unwrap_or_else(|p| p.into_inner());
+        let plain = matches!(lock().way, Way::Plain);
+        let packed = (!plain).then(|| compress::pack(&data));
+        let mut parts = lock();
+        let parts = &mut *parts;
+        parts.waiting.insert(index, (data, packed));
+        while let Some((data, packed)) = parts.waiting.remove(&parts.next) {
+            if let Way::Open = parts.way {
+                // A picture, a film or an archive in the archive: its first part hardly gets smaller.
+                let gains = packed.as_ref().is_some_and(|p| p.len() <= data.len() / 16 * 15);
+                parts.way = match gains.then(|| Fork::create(&self.path, self.size)) {
+                    Some(Ok(fork)) => Way::Packed(fork),
+                    _ => Way::Plain,
+                };
+            }
+            match &mut parts.way {
+                Way::Packed(fork) => fork.push(&packed.unwrap_or_else(|| compress::pack(&data)))?,
+                Way::Open | Way::Plain => (&self.file).write_all(&data)?,
+            }
+            parts.next += 1;
+            parts.written += data.len() as u64;
+        }
+        if parts.written < self.size {
+            return Ok(());
+        }
+        if let Way::Packed(fork) = std::mem::replace(&mut parts.way, Way::Plain) {
+            fork.finish(&self.file)?;
+        }
+        seal(&self.file, self.mode, self.mtime)
+    }
+}
+
+/// What a helper thread does.
+enum Job {
+    Whole(Filling),
+    Part(Arc<Large>, u64, Vec<u8>),
+}
+
+impl Job {
+    fn run(self, compress: bool) -> io::Result<()> {
+        match self {
+            Job::Whole(filling) => filling.write(compress),
+            Job::Part(large, index, data) => {
+                let path = large.path.clone();
+                large.write(index, data).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+            }
+        }
     }
 }
 
@@ -718,39 +802,43 @@ fn seal(file: &File, mode: u32, mtime: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Threads that fill small files. The files are created in archive order before they get here, so
+/// Threads that fill files. The files are created in archive order before they get here, so
 /// what exists at a path never depends on how far the helpers are.
 struct Helpers {
+    /// Whether the files are compressed: the volume can, and macOS's encoder is there.
+    compress: bool,
     /// None once [`Helpers::finish`] ran.
-    work: Option<mpsc::SyncSender<Filling>>,
+    work: Option<mpsc::SyncSender<Job>>,
     threads: Vec<std::thread::JoinHandle<io::Result<()>>>,
 }
 
 impl Helpers {
-    fn new() -> Self {
-        let (tx, rx) = mpsc::sync_channel::<Filling>(WAITING);
+    fn new(compress: bool) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<Job>(WAITING);
         let rx = Arc::new(Mutex::new(rx));
-        let threads = (0..HELPERS).map(|_| {
+        // Compressing takes processor time, about as much as decoding.
+        let count = if compress { std::thread::available_parallelism().map_or(HELPERS, |n| n.get().max(HELPERS)) } else { HELPERS };
+        let threads = (0..count).map(|_| {
             let rx = Arc::clone(&rx);
             std::thread::spawn(move || {
                 let mut result = Ok(());
                 loop {
                     let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
-                    let Ok(filling) = next else { return result };
+                    let Ok(job) = next else { return result };
                     // After an error the rest is taken and dropped, so the sender never waits for good.
                     if result.is_ok() {
-                        result = filling.write();
+                        result = job.run(compress);
                     }
                 }
             })
         });
-        Helpers { work: Some(tx), threads: threads.collect() }
+        Helpers { compress, work: Some(tx), threads: threads.collect() }
     }
 
-    fn fill(&self, filling: Filling) -> io::Result<()> {
+    fn fill(&self, job: Job) -> io::Result<()> {
         match &self.work {
-            Some(work) => work.send(filling).map_err(|_| io::Error::other("the threads that write files are gone")),
-            None => filling.write(),
+            Some(work) => work.send(job).map_err(|_| io::Error::other("the threads that write files are gone")),
+            None => job.run(self.compress),
         }
     }
 
@@ -796,6 +884,7 @@ struct CpioWriter {
 impl CpioWriter {
     fn new(dest: PathBuf) -> Self {
         CpioWriter {
+            helpers: Helpers::new(compress::supported(&dest)),
             dest,
             phase: Phase::Header,
             buf: Vec::new(),
@@ -804,7 +893,6 @@ impl CpioWriter {
             names: HashSet::new(),
             dir_modes: Vec::new(),
             checked_parent: None,
-            helpers: Helpers::new(),
             started: false,
         }
     }
@@ -841,9 +929,18 @@ impl CpioWriter {
                 Phase::Data { entry, left } => {
                     let take = usize::try_from(*left).unwrap_or(usize::MAX).min(data.len());
                     match &mut entry.sink {
-                        Sink::File(w, written) => {
-                            w.write_all(&data[..take])?;
-                            *written += take as u64;
+                        Sink::Large(large, part, sent) => {
+                            let mut data = &data[..take];
+                            while !data.is_empty() {
+                                let (now, later) = data.split_at((SMALL as usize - part.len()).min(data.len()));
+                                part.extend_from_slice(now);
+                                data = later;
+                                if part.len() == SMALL as usize {
+                                    let full = std::mem::replace(part, Vec::with_capacity(SMALL as usize));
+                                    self.helpers.fill(Job::Part(Arc::clone(large), *sent, full))?;
+                                    *sent += 1;
+                                }
+                            }
                         }
                         Sink::Small(_, bytes) | Sink::Link(bytes) => bytes.extend_from_slice(&data[..take]),
                         Sink::Filler(at) => {
@@ -933,7 +1030,7 @@ impl CpioWriter {
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
                         self.links.insert(key, (path.clone(), h.size));
-                        Sink::File(open_existing(&path)?, 0)
+                        filling(open_existing(&path)?, &path, h, self.helpers.compress)
                     }
                     None => {
                         Self::unused(&path, name)?;
@@ -942,12 +1039,7 @@ impl CpioWriter {
                         }
                         self.stats.files += 1;
                         let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-                        // One with more names may be opened again under the next: it is written here, in order.
-                        if h.size <= SMALL && h.nlink <= 1 {
-                            Sink::Small(file, Vec::with_capacity(h.size as usize))
-                        } else {
-                            Sink::File(file, 0)
-                        }
+                        filling(file, &path, h, self.helpers.compress)
                     }
                 }
             }
@@ -965,13 +1057,17 @@ impl CpioWriter {
 
     fn end_entry(&mut self, entry: Entry) -> Result<(), XipError> {
         match entry.sink {
-            Sink::File(file, written) => {
-                self.stats.bytes += written;
-                seal(&file, entry.mode, entry.mtime)?;
-            }
+            // One with more names may be opened again under the next, for its bytes: it is sealed here, in order.
+            Sink::Small(file, data) if data.is_empty() => seal(&file, entry.mode, entry.mtime)?,
             Sink::Small(file, data) => {
                 self.stats.bytes += data.len() as u64;
-                self.helpers.fill(Filling { file, data, mode: entry.mode, mtime: entry.mtime })?;
+                self.helpers.fill(Job::Whole(Filling { file, data, mode: entry.mode, mtime: entry.mtime }))?;
+            }
+            Sink::Large(large, part, sent) => {
+                self.stats.bytes += large.size;
+                if !part.is_empty() {
+                    self.helpers.fill(Job::Part(large, sent, part))?;
+                }
             }
             Sink::Link(target) => {
                 let target = String::from_utf8(target).map_err(|_| XipError::Cpio("a symlink target is not UTF-8".into()))?;
@@ -1035,6 +1131,17 @@ impl CpioWriter {
         }
         Ok(self.stats)
     }
+}
+
+/// How the bytes of the new or emptied `file` at `path` are taken.
+fn filling(file: File, path: &Path, h: OdcHeader, compress: bool) -> Sink {
+    if h.size <= SMALL {
+        return Sink::Small(file, Vec::with_capacity(h.size as usize));
+    }
+    let way = if compress { Way::Open } else { Way::Plain };
+    let parts = Mutex::new(Parts { way, next: 0, written: 0, waiting: BTreeMap::new() });
+    let large = Large { path: path.to_owned(), file, size: h.size, mode: h.mode, mtime: h.mtime, parts };
+    Sink::Large(Arc::new(large), Vec::with_capacity(SMALL as usize), 0)
 }
 
 /// Open a file this expansion wrote for writing from the start, never following a symlink. It has its own mode

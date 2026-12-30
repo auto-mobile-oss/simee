@@ -39,9 +39,9 @@ const STALE: Duration = Duration::from_secs(120);
 /// How long an Xcode a browser expanded by itself is taken for this download: a repeated call has to find it too.
 const EXPANDED: Duration = Duration::from_secs(24 * 3600);
 
-/// What an Xcode takes: Xcode 27.2's `.xip`, and the app simee's own reader makes of it. The list has neither size.
+/// What an Xcode takes: Xcode 27.2's `.xip`, and the app with its files compressed. The list has neither size.
 pub(crate) const FILE_BYTES: u64 = 2_050_000_000;
-pub(crate) const APP_BYTES: u64 = 9_100_000_000;
+pub(crate) const APP_BYTES: u64 = 4_000_000_000;
 /// What is left free beside them.
 const SPARE: u64 = 1 << 30;
 

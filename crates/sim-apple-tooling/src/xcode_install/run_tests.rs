@@ -400,6 +400,30 @@ fn too_little_space_is_said_before_anything_is_expanded() {
 }
 
 #[test]
+fn the_native_reader_asks_for_the_full_size_only_where_files_are_not_compressed() {
+    let words: Vec<u8> = b"one line of a file\n".iter().copied().cycle().take(6 << 20).collect();
+    let version = plist("27.2", "27C5048a");
+    let archive = fake_xip::xip(
+        &fake_xip::cpio(&[
+            ("Xcode.app", 0o040_755, 1, 2, b""),
+            ("Xcode.app/Contents", 0o040_755, 2, 2, b""),
+            ("Xcode.app/Contents/version.plist", 0o100_644, 3, 1, version.as_bytes()),
+            ("Xcode.app/Contents/words", 0o100_644, 4, 1, &words),
+        ]),
+        // One chunk: `fake_xip` stores every third as it is.
+        8 << 20,
+    );
+    let need = MARGIN + APP_FACTOR * archive.len() as u64;
+    assert!(need < MARGIN + words.len() as u64);
+    let p = Place::new(&archive);
+    let here = compress::supported(p.xip.parent().unwrap());
+    let room = |free| Fake { free: Some(free), ..Fake::new() };
+    assert!(refusal(install(&room(need - 1), &p.request(), &[], &[])).contains("not enough space"));
+    let got = install(&room(need), &p.request(), &[], &[]);
+    assert_eq!(got.is_ok(), here, "enough where files are compressed, and only there");
+}
+
+#[test]
 fn a_folder_gives_its_xip_and_what_is_no_file_is_refused() {
     let p = Place::new(&xcode_xip());
     let folder = p.xip.parent().unwrap().to_owned();

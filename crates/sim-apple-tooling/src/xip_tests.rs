@@ -88,6 +88,65 @@ fn modes_symlinks_and_hard_links_are_kept() {
     rm(&dest);
 }
 
+/// What `xip --expand` does too: every kind of file, small, large, linked and read-only, keeps all but its size
+/// on disk.
+#[cfg(target_os = "macos")]
+#[test]
+fn files_are_compressed_on_disk_and_read_back_the_same() {
+    use std::os::macos::fs::MetadataExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let dest = scratch("compress");
+    let text = |len: usize| -> Vec<u8> { (0..).flat_map(|n: u32| format!("line {n}\n").into_bytes()).take(len).collect() };
+    // SHA-256 in a chain: nothing makes that smaller.
+    let noise = |len: usize| -> Vec<u8> {
+        let mut h = [7u8; 32];
+        std::iter::repeat_with(|| {
+            h = Sha256::digest(h).into();
+            h
+        })
+        .flatten()
+        .take(len)
+        .collect()
+    };
+    let small = SMALL as usize;
+    let mixed = [text(small), noise(small + 5), text(2 * small)].concat();
+    let files: Vec<(&str, u32, u64, Vec<u8>, bool)> = vec![
+        ("block", 0o444, 1, text(4096), false),
+        ("short", 0o444, 1, text(5000), true),
+        ("page", 0o644, 1, text(70_000), true),
+        ("whole", 0o755, 1, text(small), true),
+        ("large", 0o555, 1, text(3 * small + 1), true),
+        ("mixed", 0o644, 1, mixed, true),
+        ("noise", 0o644, 1, noise(5000), false),
+        ("film", 0o644, 1, noise(2 * small + 9), false),
+        ("one", 0o644, 1, vec![1], false),
+        ("empty", 0o600, 1, vec![], false),
+        ("linked", 0o444, 2, text(2 * small), true),
+    ];
+    let filler = vec![0u8; 2 * small];
+    let mut entries: Vec<(&str, u32, u64, u64, &[u8])> =
+        files.iter().zip(1..).map(|((name, mode, nlink, data, _), ino)| (*name, 0o100_000 | mode, ino, *nlink, &data[..])).collect();
+    entries.push(("again", 0o100_444, 11, 2, &filler));
+    let payload = cpio(&entries);
+    let stats = expand(&mut Cursor::new(xip(&payload, 300_001)), &dest, &ExpandOptions::default(), &Watch::NONE).unwrap();
+    assert_eq!(stats.bytes, files.iter().map(|f| f.3.len() as u64).sum::<u64>());
+    let can = compress::supported(&dest);
+    // The writer's own, so a header's time is known.
+    let time = parse_odc(&payload).unwrap().mtime as i64;
+    for (name, mode, nlink, data, smaller) in &files {
+        let m = fs::symlink_metadata(dest.join(name)).unwrap();
+        assert!(fs::read(dest.join(name)).unwrap() == *data, "{name}");
+        assert_eq!((m.len(), m.permissions().mode() & 0o7777, m.nlink(), m.mtime()), (data.len() as u64, *mode, *nlink, time), "{name}");
+        assert_eq!(m.st_flags() & 0x20 != 0, can && *smaller, "{name}: flags {:x}", m.st_flags());
+        if can && *smaller {
+            assert!(m.blocks() * 512 < (data.len() as u64).next_multiple_of(4096), "{name}: {} blocks", m.blocks());
+        }
+    }
+    assert_eq!(fs::metadata(dest.join("again")).unwrap().ino(), fs::metadata(dest.join("linked")).unwrap().ino());
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), files.len() + 1, "nothing else is left there");
+    rm(&dest);
+}
+
 #[test]
 fn a_fresh_expansion_checks_each_directory_once() {
     let dest = scratch("parents");

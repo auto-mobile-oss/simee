@@ -1,6 +1,7 @@
-//! macOS's hole punch, `fcntl(F_PUNCHHOLE)`, and a file's private size, `getattrlist`
-//! (`ATTR_CMNEXT_PRIVATESIZE`): neither std nor rustix wraps them. This file's two `unsafe` blocks
-//! are the crate's only ones.
+//! macOS's hole punch, `fcntl(F_PUNCHHOLE)`, a file's private size, `getattrlist`
+//! (`ATTR_CMNEXT_PRIVATESIZE`), its compressed flag, `fchflags`, and the system's LZFSE encoder
+//! (`libcompression`): neither std nor rustix wraps them. This file's four `unsafe` blocks are the crate's
+//! only ones on macOS.
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
@@ -74,4 +75,38 @@ pub(crate) fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
             return Err(err);
         }
     }
+}
+
+/// `COMPRESSION_LZFSE` (`<compression.h>`).
+const COMPRESSION_LZFSE: libc::c_int = 0x801;
+
+#[allow(unsafe_code)]
+#[link(name = "compression")]
+unsafe extern "C" {
+    fn compression_encode_buffer(
+        dst: *mut u8,
+        dst_size: usize,
+        src: *const u8,
+        src_size: usize,
+        scratch: *mut libc::c_void,
+        algorithm: libc::c_int,
+    ) -> usize;
+}
+
+/// `src` as LZFSE in `dst`, and its length there. `None`: it doesn't fit.
+#[allow(unsafe_code)]
+pub(crate) fn encode(src: &[u8], dst: &mut [u8]) -> Option<usize> {
+    // SAFETY: both pointers are to live slices of the lengths given, which can't overlap (one is borrowed
+    // mutably); the library writes at most `dst.len()` bytes and allocates its own scratch when given none.
+    let n =
+        unsafe { compression_encode_buffer(dst.as_mut_ptr(), dst.len(), src.as_ptr(), src.len(), std::ptr::null_mut(), COMPRESSION_LZFSE) };
+    (n != 0).then_some(n)
+}
+
+/// Adds `UF_COMPRESSED` to `file`'s flags: from then on the kernel reads it through its `com.apple.decmpfs`.
+#[allow(unsafe_code)]
+pub(crate) fn set_compressed(file: &File) -> io::Result<()> {
+    let flags = std::os::macos::fs::MetadataExt::st_flags(&file.metadata()?) | UF_COMPRESSED;
+    // SAFETY: `fchflags` takes no pointers; the descriptor is owned by `file`, which outlives the call.
+    if unsafe { libc::fchflags(file.as_raw_fd(), flags) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
