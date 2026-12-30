@@ -63,9 +63,9 @@ fn apk() -> Result<Vec<u8>> {
     Ok(zip.finish().map_err(bad)?.into_inner())
 }
 
-/// Whether this runtime can make one: it has the compiler, and comes with no image.
+/// Whether this runtime can make one: it has the compiler (a Mac's does, Linux's archive has none yet).
 pub fn can_make(host: &Host<'_>) -> bool {
-    host.runtime.build().starts_from_jars() && host.runtime.root().join(host_art::COMPILER).is_file()
+    host.runtime.root().join(host_art::COMPILER).is_file()
 }
 
 /// The image a run on `host` starts from, if one is there and whole.

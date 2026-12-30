@@ -10,7 +10,7 @@
 //! - [`runtime`]: an installed runtime directory, checked file by file.
 //! - [`runner`]: the checked-in `SimeeRunner.dex` and where it is written.
 //! - [`launch`]: one child process, its timeout and its bounded output.
-//! - [`framework`]: an API 35 system image's boot jars and layoutlib's natives as a
+//! - [`framework`]: an API 36 system image's boot jars and layoutlib's natives as a
 //!   [`sim_core::host_art::Framework`], for tests that touch `android.*`.
 //! - [`app`]: `host_app`'s program: the checked-in `HostApp.dex` and the native library it needs, built here on first use.
 //! - `app_code`: the compiled code of an app of simee's own, from a recording like that (unix only).

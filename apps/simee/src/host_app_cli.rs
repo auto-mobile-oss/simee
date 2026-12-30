@@ -53,7 +53,7 @@ pub struct HostAppArgs {
     /// image later runs start faster from, once (about 8 s).
     #[arg(long)]
     pub install: bool,
-    /// Android: the system image the framework comes from, else the SDK's: API 35 x86_64 on Linux, API 36 arm64-v8a on a Mac.
+    /// Android: the system image the framework comes from, else the SDK's: API 36 x86_64 on Linux, API 36 arm64-v8a on a Mac.
     #[arg(long)]
     pub system_image: Option<String>,
     /// auto or native; there is no stock path yet.

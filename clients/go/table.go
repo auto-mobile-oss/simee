@@ -144,7 +144,7 @@ var methodHashes = [...]uint64{
 	0x2845a08e8ba02a00, // build_app
 	0x7f3dd6bf20d8fca6, // host_app
 	0xd56814cb357f3a6d, // android_test
-	0x7ceaa4c21709c84c, // host_test
+	0x1cdc0cfdf98cc632, // host_test
 	0xa1f2b5350b473f96, // pools
 	0x1593ff707e560735, // pool_run
 	0xeb4aca87a1798a4d, // pool_set

@@ -73,20 +73,23 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
-    fn copies_are_only_for_the_boot_jars_a_start_reads_and_never_a_reason_to_fail() {
+    fn copies_are_of_the_boot_jars_a_start_reads_and_never_a_reason_to_fail() {
         let dir = sim_core::scratch::Scratch::new("emu-hostart-boot");
         let cache = dir.join("boot");
         let of = |build| Runtime { root: dir.join("rt"), build, boot_dir: None };
-        assert_eq!(of(&LINUX_X86_64).with_mapped_boot_jars(&cache, &|| false).boot_dir(), None, "it has a boot image");
-        assert_eq!(of(&MACOS_ARM64).with_mapped_boot_jars(&cache, &|| false).boot_dir(), None, "no jar to copy");
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            assert_eq!(of(build).with_mapped_boot_jars(&cache, &|| false).boot_dir(), None, "no jar to copy");
+        }
         let jar = dir.join("rt/framework/core-all.jar");
         std::fs::create_dir_all(jar.parent().expect("parent")).expect("dirs");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).expect("jar"));
         zip.start_file("classes.dex", zip::write::SimpleFileOptions::default()).expect("entry");
         zip.finish().expect("done");
-        let made = of(&MACOS_ARM64).with_mapped_boot_jars(&cache, &|| false);
-        assert_eq!(made.boot_dir(), Some(&*cache.join(MACOS_ARM64.release)));
-        assert!(cache.join(MACOS_ARM64.release).join("core-all.jar").is_file());
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let made = of(build).with_mapped_boot_jars(&cache, &|| false);
+            assert_eq!(made.boot_dir(), Some(&*cache.join(build.release)));
+            assert!(cache.join(build.release).join("core-all.jar").is_file());
+        }
     }
 
     pub(crate) fn fake_runtime(dir: &Path) {
@@ -107,8 +110,8 @@ pub(crate) mod tests {
         fake_runtime(&dir);
         assert_eq!(Runtime::at(&*dir, &LINUX_X86_64).expect("whole").root(), &*dir);
         assert!(Runtime::at(&*dir, &MACOS_ARM64).is_err(), "another host's");
-        std::fs::remove_file(dir.join("lib64/libart.so")).expect("remove");
+        std::fs::remove_file(dir.join("framework/core-all.jar")).expect("remove");
         let e = Runtime::at(&*dir, &LINUX_X86_64).expect_err("incomplete").to_string();
-        assert!(e.contains("lib64/libart.so") && e.contains("lacks 1 file"), "{e}");
+        assert!(e.contains("framework/core-all.jar") && e.contains("lacks 1 file"), "{e}");
     }
 }

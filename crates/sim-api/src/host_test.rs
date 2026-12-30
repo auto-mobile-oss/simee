@@ -7,10 +7,10 @@
 //!   already exist (`tests` holds the test classes, `classpath` the app, its libraries and JUnit);
 //!   with only `project` and `module`, the module's Bazel build makes them first (its `:tests_dex`), or
 //!   `emu_hostart::prepare` with Gradle for a module that has none. `emu-hostart` starts
-//!   the pinned runtime over them as a child with a recorded PID, a timeout and bounded output. `framework: true` puts an API 35 system image's `android.*` on the boot
+//!   the pinned runtime over them as a child with a recorded PID, a timeout and bounded output. `framework: true` puts an API 36 system image's `android.*` on the boot
 //!   classpath, with layoutlib's natives. The runtime is fetched through `emu-sdk` on the first
-//!   call that says `install: true`, checked against its pin, and kept. Linux x86_64 has R8's Android 15
-//!   build, an Apple silicon Mac simee's own Android 16 one (#5102), without `framework` so far.
+//!   call that says `install: true`, checked against its pin, and kept. Linux x86_64 and an Apple silicon Mac
+//!   both have simee's own Android 16 build (#5102, #5706).
 //! - **stock**: the project's own build tool (`project`, `module`). A module with a Bazel package runs
 //!   its `:tests` target (#4692) on a plain JVM, Robolectric included, and answers from the records its
 //!   runner writes (`sim_core::bazel_test`). Any other, or a call that names a Gradle `task`, runs its
@@ -200,8 +200,8 @@ impl Host {
     pub(crate) fn real() -> Host {
         Host {
             sdk_root: emu_avd::Env::from_env().sdk_or_default(),
-            runtime: *emu_hostart::support().map_or(&provision::RUNTIME, provision::runtime_pin),
-            layoutlib: *emu_hostart::support().map_or(&provision::LAYOUTLIB, |b| provision::layoutlib_pin(b.profile)),
+            runtime: *emu_hostart::support().map_or(&provision::RUNTIME_LINUX, provision::runtime_pin),
+            layoutlib: *emu_hostart::support().map_or(&provision::LAYOUTLIB_LINUX, |b| provision::layoutlib_pin(b.profile)),
             work_root: std::env::temp_dir(),
             python: None,
             bazel: None,

@@ -30,8 +30,8 @@ first run also builds a small C library, which needs a C compiler (`xcode-select
 On a Mac, simee compiles the part of Android that every app uses at its start, once, on the user's own machine, and later runs
 start from the result (a boot image, #5702). It takes about 8 s, 18 MB on disk and 150 MB of memory while it is made.
 `--install` makes it before the run; `simee serve` makes it after the first run that had none, at low priority; any other run
-goes without and says so in `no_boot_image`. The answer's `boot_image` says whether this run had one. Linux's runtime comes
-with an image of its own parts and gets none of these.
+goes without and says so in `no_boot_image`. The answer's `boot_image` says whether this run had one. Linux's runtime archive has no `dex2oat` yet, so on Linux there is no image: `boot_image` is `false` and
+`no_boot_image` says the runtime has none. A start there reads the framework's dex from the jars, as a Mac's does before its image is made.
 
 - Which code goes in comes from a run of simee's own sample screen, in the sandbox. Nothing of an app's goes in.
 - The table of the system's fonts is kept with it (0.7 MB). A run maps it, as an app on a phone does, where building it takes over 20 ms.
@@ -311,14 +311,13 @@ on the network and a native library that doesn't load here always make a run ine
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme. It turns when the activity in front asks for
   landscape, in its manifest or with `setRequestedOrientation`, and back when an upright one is in front; a step's answer then
   has `screen`, and points are the turned screen's. Nothing else turns it: there is no sensor.
-- `host_app`'s tests run our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64 (Android 15). On the Mac
+- `host_app`'s tests run our Playground: on an Apple silicon Mac and on Linux x86_64, both on Android 16. On the Mac
   it has also been tried once with ten published apps, in the sandbox: six drew their first screen, and the others stopped or
   stayed on a splash screen or a message.
 
 ## What works on a Mac and on Linux
 
-Linux's cells are from a pass on x86_64 (Android 15, the Playground that CI built on main) on 2026-12-28, the Mac's from runs on
-Apple silicon (Android 16 runtime) the same day. An empty cell means there is no result to give.
+The Mac's cells are from runs on Apple silicon (Android 16 runtime) on 2026-12-28. Linux's are from a pass on x86_64 on Android 15, with the Playground that CI built on main, on 2026-12-28 and 2026-12-29; the runtime has been Android 16's since #5706, and only the sample screen has been started on it so far (with `--no-sandbox`, which that kernel needed), so the cells wait for the Playground's own run in CI. An empty cell means there is no result to give.
 
 | Feature | Mac | Linux | Issue |
 |---|---|---|---|

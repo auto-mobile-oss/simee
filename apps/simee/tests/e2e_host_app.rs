@@ -413,9 +413,8 @@ fn an_app_draws_in_its_own_surfaces() {
     assert!(passed, "{v:#}");
     let output = v["output"].as_str().unwrap_or_default();
     let mut lines = output.lines().filter_map(|l| l.split_once("simee.drawing: ")).map(|l| l.1);
-    // `ANativeActivity.sdkVersion`, and the configuration's: the platform's SDK version, which is Android 15's on Linux (API 35,
-    // the image CI runs) and Android 16's on a Mac (API 36).
-    let api = if cfg!(target_os = "macos") { 36 } else { 35 };
+    // `ANativeActivity.sdkVersion`, and the configuration's: the platform's SDK version, which is Android 16's (API 36) on both hosts.
+    let api = 36;
     let create = format!("create: sdk {api} saved 0, the configuration's {api}, touch 3");
     for told in [
         create.as_str(),

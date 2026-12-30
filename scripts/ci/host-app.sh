@@ -14,10 +14,10 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-# API 35's x86_64 image, whose framework matches the Linux runtime. The SHA-1 is the one Google's manifest publishes
+# API 36's x86_64 image, whose framework matches the Linux runtime (Android 16). The SHA-1 is the one Google's manifest publishes
 # (sys-img/android/sys-img2-3.xml). Under the Android SDK License: never in the Actions cache.
-image_url=https://dl.google.com/android/repository/sys-img/android/x86_64-35_r02.zip
-image_sha1=2d857d170c0d1b827149565da34b3383e5306f7f
+image_url=https://dl.google.com/android/repository/sys-img/android/x86_64-36_r02.zip
+image_sha1=829c076e8ff448a336097ae25a355b495ba36e2c
 pins=crates/emu-sdk/src/hostart.rs
 
 sdk=${ANDROID_HOME:?"the folder of an SDK"}
@@ -34,7 +34,7 @@ die() {
 get() { curl -fsSL --retry 5 --retry-all-errors --max-time 600 -o "$2" "$1"; }
 
 image() {
-  local to="$sdk/system-images/android-35/default/x86_64" zip="$sdk/.downloads/host-app-image.zip"
+  local to="$sdk/system-images/android-36/default/x86_64" zip="$sdk/.downloads/host-app-image.zip"
   # Each step says itself that it failed: `timed` runs this where `set -e` is off.
   get "$image_url" "$zip" || die "the system image didn't download"
   [[ $(sha1sum "$zip") == "$image_sha1 "* ]] || die "the system image isn't the one Google published"
@@ -47,6 +47,8 @@ pinned() {
   url=$(sed -n "/^pub const $1: Pinned/,/^};/s/.*url: \"\(.*\)\",/\1/p" "$pins")
   sha=$(sed -n "/^pub const $1: Pinned/,/^};/s/.*sha256: \"\(.*\)\",/\1/p" "$pins")
   [[ $url == https://* && ${#sha} == 64 ]] || die "no pin $1 in $pins"
+  # The runtime's pin names a release that doesn't exist until its archive is published (emu-sdk's `unreleased`).
+  [[ $url != */NOT-RELEASED/* ]] || die "$1 is still a placeholder in $pins: its release isn't published"
   get "$url" "$sdk/.downloads/${sha:0:16}-${url##*/}.part"
 }
 
@@ -64,9 +66,9 @@ prepare() {
   pids+=($!)
   timed image image &
   pids+=($!)
-  timed runtime pinned RUNTIME &
+  timed runtime pinned RUNTIME_LINUX &
   pids+=($!)
-  timed layoutlib pinned LAYOUTLIB &
+  timed layoutlib pinned LAYOUTLIB_LINUX &
   pids+=($!)
   for i in "${!pids[@]}"; do wait "${pids[i]}" || failed+=("${names[i]}"); done
   ((${#failed[@]} == 0)) || die "failed: ${failed[*]}"
