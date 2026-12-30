@@ -1,0 +1,61 @@
+{
+  "id": "media-video-player-pip",
+  "window": {
+    "placement": {
+      "type": "fullscreen"
+    }
+  },
+  "requires": {
+    "platform": ["media"]
+  },
+  "platform": {
+    "on": {
+      "media.pictureInPictureChanged": [
+        {
+          "type": "emit",
+          "name": "mode"
+        }
+      ]
+    }
+  },
+  "media": {
+    "players": {
+      "main": {
+        "kind": "video",
+        "source": {
+          "asset": "trailer"
+        }
+      }
+    }
+  },
+  "root": {
+    "type": "column",
+    "children": [
+      {
+        "type": "videoPlayer",
+        "id": "hero",
+        "player": "main",
+        "pictureInPicture": true
+      },
+      {
+        "type": "text",
+        "text": "{platform:/media/players/main/pictureInPicture}"
+      },
+      {
+        "type": "button",
+        "label": "Picture in picture",
+        "onTap": [
+          {
+            "type": "platform",
+            "call": "media.enterPictureInPicture",
+            "args": {
+              "player": {
+                "value": "main"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

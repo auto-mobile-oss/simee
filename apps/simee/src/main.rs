@@ -315,6 +315,10 @@ enum Cmd {
     /// This host against the support matrix: chip, macOS, Xcode, Hypervisor.framework, the host's
     /// health, and which features are on or off and why (docs/development.md "Support matrix").
     Doctor {
+        /// Judge the host for one platform's devices only: android or ios. The other's features and
+        /// findings are left out, of `--check` and `--fix` too; the host's own (disk, drives) stay.
+        #[arg(long)]
+        platform: Option<String>,
         /// Print JSON.
         #[arg(long)]
         json: bool,
@@ -1398,6 +1402,13 @@ enum Cmd {
         /// Capture nothing when a step fails.
         #[arg(long)]
         no_screenshots: bool,
+        /// Compare the screen after each step with the ones this folder holds (`record-calls --screens` or
+        /// `--write-screens` makes it), and exit 4 at the first that differs.
+        #[arg(long, value_name = "DIR", conflicts_with = "write_screens")]
+        screens: Option<String>,
+        /// Write the screen after each step to this folder, when the plan passes. Its `ignore` rules stay.
+        #[arg(long, value_name = "DIR")]
+        write_screens: Option<String>,
         /// Look every selector up as plans did before AutoMobile's rules became the default: the first
         /// node whose own text or id equals it, case-sensitively, with no ranking or clickable-owner tap.
         #[arg(long)]
@@ -1466,6 +1477,9 @@ enum Cmd {
         /// With `begin`, on Android: also what a person does on the device's own screen.
         #[arg(long)]
         touches: bool,
+        /// With `begin`: also keep the screen each call leaves, in this new folder, for `plan-run --screens`.
+        #[arg(long, value_name = "DIR")]
+        screens: Option<String>,
         /// With `end`: the file to write the plan to.
         #[arg(long, short)]
         output: Option<std::path::PathBuf>,
@@ -3243,10 +3257,14 @@ enum GoldenCmd {
         /// Seconds the boot may take to settle (default 600).
         #[arg(long)]
         settle_timeout: Option<u64>,
+        /// What becomes of a golden whose boot doesn't settle in time: `delete` (the default) or `keep`,
+        /// which records it as unsettled; the next `ensure` boots it again until it settles.
+        #[arg(long, value_parser = ["delete", "keep"])]
+        on_unsettled: Option<String>,
         #[arg(long)]
         json: bool,
     },
-    /// The recorded goldens, one per line: UDID, runtime build, valid or why not, name.
+    /// The recorded goldens, one per line: UDID, runtime build, valid (or unsettled) or why not, name.
     List {
         #[arg(long)]
         json: bool,
@@ -3947,7 +3965,9 @@ fn real_main() -> Result<()> {
     }
     let mut transport = if in_process { Transport::local() } else { Transport::open(&sim_api::default_socket()) };
     transport.verbose = cli.verbose || flag("SIMEE_VERBOSE");
-    transport.require = flag("SIMEE_REQUIRE_SERVER");
+    if flag("SIMEE_REQUIRE_SERVER") {
+        transport = transport.requiring();
+    }
     if sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV)) {
         transport.autostart = Some(Box::new(autostart::Autostart { verbose: transport.verbose, log_dir: cli.log_dir.clone() }));
     }
@@ -4127,6 +4147,10 @@ type Starter = Box<dyn autostart::Start>;
 /// How long an in-process command waits for its last HID message to leave.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long the handshake waits under `SIMEE_REQUIRE_SERVER`. Giving up fails the command instead of running it here,
+/// so a server that is only slow (its machine is busy) gets the time a started one has.
+const REQUIRED_HANDSHAKE: Duration = Duration::from_secs(10);
+
 /// Where a command's method runs: a matching server already listening, or this process.
 ///
 /// The server is tried on the first method that may be forwarded (`sim_api::forwards`; `boot`
@@ -4185,6 +4209,11 @@ impl Transport {
     /// The server on `socket` if it answers the handshake; else this process.
     fn open(socket: &std::path::Path) -> Transport {
         Transport { socket: Some(socket.to_owned()), unused: None, ..Transport::local() }
+    }
+
+    /// This transport, but a method that could go to the server fails where it would run here.
+    fn requiring(self) -> Transport {
+        Transport { require: true, handshake: REQUIRED_HANDSHAKE, ..self }
     }
 
     /// The server on `socket` answers but can't be used (`why`): the command runs here. With
@@ -4511,18 +4540,25 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             } else {
                 let devices = &r["devices"];
                 if items(devices).is_empty() && items(&r["missing"]).is_empty() {
-                    writeln!(out, "no devices")?;
+                    let unmade = set
+                        .as_deref()
+                        .filter(|s| !s.is_empty() && platform.as_deref() != Some("android") && !std::path::Path::new(s).exists());
+                    match unmade {
+                        Some(set) => writeln!(out, "no devices (nothing has made the iOS device set {set} yet: `create` does)")?,
+                        None => writeln!(out, "no devices")?,
+                    }
                 }
                 write!(out, "{}", list_text(devices)?)?;
             }
             not_missing(&r, "devices")?;
         }
-        Cmd::Doctor { json, fix, yes, check } => {
-            let mut r = call("doctor", json!({}))?;
+        Cmd::Doctor { platform, json, fix, yes, check } => {
+            let params = doctor::params(platform.as_deref());
+            let mut r = call("doctor", params.clone())?;
             if fix {
                 let mut ask = |q: &str| ask_a_person(q);
                 if doctor::run_fixes(&r, yes, &mut ask, &mut call, err)? {
-                    r = call("doctor", json!({}))?;
+                    r = call("doctor", params)?;
                 }
             }
             if json {
@@ -5583,9 +5619,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = json!({"dir": dir, "recursive": recursive, "filter": filter});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_list", p)?)?)?
         }
-        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, recursive, filter, fail_fast, report, suite }
-            if plan != "-" && std::path::Path::new(&plan).is_dir() =>
-        {
+        Cmd::PlanRun {
+            device,
+            plan,
+            params,
+            no_screenshots,
+            screens,
+            write_screens,
+            exact,
+            run,
+            recursive,
+            filter,
+            fail_fast,
+            report,
+            suite,
+        } if plan != "-" && std::path::Path::new(&plan).is_dir() => {
+            if screens.is_some() || write_screens.is_some() {
+                anyhow::bail!("--screens and --write-screens are for one plan: each has its own folder");
+            }
             if run.is_some() {
                 anyhow::bail!("--run names one plan's run; name a directory's suite with --suite");
             }
@@ -5615,7 +5666,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             plan_suite_exit(&r)?;
         }
-        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, .. } => {
+        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, screens, write_screens, .. } => {
             let mut values = serde_json::Map::new();
             for kv in &params {
                 let (k, v) = kv.split_once('=').ok_or_else(|| anyhow::anyhow!("--param is NAME=VALUE, not `{kv}`"))?;
@@ -5639,6 +5690,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(run) = run {
                 p["run"] = json!(run);
             }
+            for (dir, mode) in [(screens, "check"), (write_screens, "write")] {
+                if let Some(dir) = dir {
+                    p["screens"] = json!(std::path::absolute(&dir).with_context(|| dir.clone())?);
+                    p["screens_mode"] = json!(mode);
+                }
+            }
             let r = call("plan_run", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             if let Some(note) = plan_run_exit(&r)? {
@@ -5650,8 +5707,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = json!({"plan": plan, "device": device, "status": status, "days": days, "latest": latest, "limit": limit});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_runs", p)?)?)?
         }
-        Cmd::RecordCalls { device, action, name, touches, output } => {
-            let r = call("record_calls", json!({"device": device, "action": action, "name": name, "touches": touches.then_some(true)}))?;
+        Cmd::RecordCalls { device, action, name, touches, screens, output } => {
+            let screens = screens.map(|d| std::path::absolute(&d).with_context(|| d.clone())).transpose()?;
+            let touches = touches.then_some(true);
+            let r =
+                call("record_calls", json!({"device": device, "action": action, "name": name, "touches": touches, "screens": screens}))?;
             let Some(plan) = r["plan"].as_str() else {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
                 return Ok(());
@@ -6635,7 +6695,7 @@ fn demo(command: DemoCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, ou
 /// `simee golden ensure|list`.
 fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     match command {
-        GoldenCmd::Ensure { device_type, runtime, name, rebuild, profile, settle_timeout, json } => {
+        GoldenCmd::Ensure { device_type, runtime, name, rebuild, profile, settle_timeout, on_unsettled, json } => {
             let mut params = json!({"device_type": device_type, "runtime": runtime, "rebuild": rebuild});
             if let Some(n) = name {
                 params["name"] = json!(n);
@@ -6645,6 +6705,9 @@ fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>
             }
             if let Some(t) = settle_timeout {
                 params["settle_timeout_s"] = json!(t);
+            }
+            if let Some(o) = on_unsettled {
+                params["on_unsettled"] = json!(o);
             }
             let r = call("golden_ensure", params)?;
             if json {
@@ -6662,6 +6725,12 @@ fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>
                     r["build_s"]
                 )?;
             }
+            if r["settled_again"] == json!(true) {
+                writeln!(err, "simee: settled the kept golden {} in {} s", text(&g["udid"]), r["build_s"])?;
+            }
+            if g["settled"] == json!(false) {
+                writeln!(err, "simee: warning: kept unsettled: {}", text(&g["unsettled"]["settle_error"]))?;
+            }
             if let Some(why) = r["replaced"]["why"].as_str() {
                 writeln!(err, "simee: replaced {}: {why}", text(&r["replaced"]["udid"]))?;
             }
@@ -6674,7 +6743,11 @@ fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>
                 return Ok(());
             }
             for g in r.as_array().into_iter().flatten() {
-                let state = if g["valid"] == json!(true) { "valid".to_owned() } else { format!("stale ({})", text(&g["stale_reason"])) };
+                let state = match (g["valid"] == json!(true), g["settled"] == json!(false)) {
+                    (true, false) => "valid".to_owned(),
+                    (true, true) => "unsettled".to_owned(),
+                    (false, _) => format!("stale ({})", text(&g["stale_reason"])),
+                };
                 writeln!(out, "{} {} {} {}", text(&g["udid"]), text(&g["runtime_build"]), state, text(&g["name"]))?;
             }
         }
@@ -7221,12 +7294,19 @@ fn relink_lines(hints: &Value, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// `plan-run --screens`'s exit code when a step left another screen than the recorded one (#5476).
+const DIVERGED: i32 = 4;
+
 /// How `plan-run` ends for a record: an error for any status but passed, except `skipped`: a plan
 /// whose `requires:` the device doesn't meet is no failure, so it exits 0 with a note.
 fn plan_run_exit(r: &Value) -> anyhow::Result<Option<String>> {
     match r["status"].as_str() {
         Some("passed") => Ok(None),
         Some("skipped") => Ok(Some(format!("the plan was skipped: {}", text(&r["error"])))),
+        // CI tells a screen that differs from a step that couldn't run.
+        Some("failed") if r["diverged_step"].is_u64() => {
+            Err(perf_cli::CheckExit { code: DIVERGED, message: format!("the plan failed: {}", text(&r["error"])) }.into())
+        }
         _ => anyhow::bail!("the plan {}", text(&r["status"])),
     }
 }
@@ -8209,6 +8289,10 @@ mod tests {
         assert_eq!(super::plan_run_exit(&json!({"status": "passed"})).unwrap(), None);
         let note = super::plan_run_exit(&json!({"status": "skipped", "error": "the plan requires platform ios"})).unwrap();
         assert_eq!(note.as_deref(), Some("the plan was skipped: the plan requires platform ios"));
+        let diverged = json!({"status": "failed", "error": "step 2 `tapOn`: the screen isn't the recorded one", "diverged_step": 2});
+        let e = super::plan_run_exit(&diverged).unwrap_err().downcast::<super::perf_cli::CheckExit>().expect("its own exit code");
+        assert_eq!(e.code, 4);
+        assert!(e.message.contains("step 2"), "{}", e.message);
         for status in ["failed", "canceled", "interrupted"] {
             let e = super::plan_run_exit(&json!({"status": status})).unwrap_err();
             assert_eq!(e.to_string(), format!("the plan {status}"));
@@ -9649,6 +9733,13 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// [`Transport::open`] on a server the test runs itself. Its answer can take longer than a command would wait
+    /// (`sim_api::HANDSHAKE_TIMEOUT`) when the machine is busy with the other tests.
+    #[cfg(unix)]
+    fn answering(socket: &std::path::Path) -> Transport {
+        Transport { handshake: Duration::from_secs(30), ..Transport::open(socket) }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_server_and_this_process_print_the_same_bytes() {
@@ -9657,8 +9748,8 @@ mod tests {
         let server_root = root.clone();
         sim_api::serve_in_background_with(socket.clone(), move || android_session(&server_root)).expect("serve");
         let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
-        let mut server = Transport::open(&socket);
-        assert!(server.connected(), "a listening server of this build is used");
+        let mut server = answering(&socket);
+        assert!(server.connected(), "a listening server of this build is used: {:?}", server.unused);
         let image = "system-images;android-36;google_apis;arm64-v8a";
         assert_eq!(outputs(&mut local, &["create", "pixel", "--platform", "android", "--system-image", image]).0, "pixel\n");
         assert_eq!(
@@ -9718,7 +9809,7 @@ mod tests {
         );
         let png = std::fs::read(&file).expect("the file");
         assert!(png.starts_with(b"\x89PNG"), "{png:?}");
-        let mut server = Transport::open(&socket);
+        let mut server = answering(&socket);
         assert_eq!(output_bytes(&mut local, &["screenshot", "pixel", "-"]), (png.clone(), None), "in this process");
         assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", "-"]), (png.clone(), None), "on the server");
         assert!(server.server.is_some(), "it was forwarded");
@@ -9792,7 +9883,7 @@ mod tests {
         let root = android_root("require");
         let socket = root.join("api.sock");
         drop(std::os::unix::net::UnixListener::bind(&socket).expect("bind"));
-        let mut transport = Transport { require: true, ..Transport::open(&socket) };
+        let mut transport = Transport::open(&socket).requiring();
         let (out, _, err) = outputs(&mut transport, &["form-factors"]);
         assert_eq!(out, "", "nothing ran here");
         let err = err.expect("fails instead of running here");
@@ -9807,7 +9898,7 @@ mod tests {
         // A matching server satisfies it.
         let live = root.join("live.sock");
         sim_api::serve_in_background(live.clone()).expect("serve");
-        let mut transport = Transport { require: true, ..Transport::open(&live) };
+        let mut transport = answering(&live).requiring();
         assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
         assert!(transport.server.is_some());
         std::fs::remove_dir_all(root).ok();
@@ -9864,7 +9955,7 @@ mod tests {
         assert_eq!(outputs(&mut transport, &["form-factors", "--platform", "android"]).2, None);
         assert_eq!(count.load(Ordering::SeqCst), 1, "one start per command");
         // The next command finds it answering: no start.
-        let mut next = Transport { autostart: Some(counting_starter(&count)), ..Transport::open(&socket) };
+        let mut next = Transport { autostart: Some(counting_starter(&count)), ..answering(&socket) };
         assert!(next.connected());
         assert_eq!(count.load(Ordering::SeqCst), 1);
         std::fs::remove_dir_all(root).ok();
@@ -10338,6 +10429,11 @@ mod tests {
             parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--profile", "slim"]),
             Ok(Cmd::Golden { command: GoldenCmd::Ensure { profile: Some(ref p), rebuild: false, .. } }) if p == "slim"
         ));
+        assert!(matches!(
+            parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--on-unsettled", "keep"]),
+            Ok(Cmd::Golden { command: GoldenCmd::Ensure { on_unsettled: Some(ref o), .. } }) if o == "keep"
+        ));
+        assert!(parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--on-unsettled", "x"]).is_err());
         assert!(matches!(parse(&["demo", "list"]), Ok(Cmd::Demo { command: DemoCmd::List { json: false, dir: None, .. } })));
         assert!(matches!(
             parse(&["demo", "render", "demos/scene/spin.yaml", "--out", "o.mp4", "--quality", "draft"]),
@@ -10506,7 +10602,7 @@ mod tests {
             let socket = root.join(format!("{i}.sock"));
             let (seen, params) =
                 fake_server_params(&socket, Some(|m| Ok(if m == "identity" { sim_api::identity().clone() } else { Value::Null })));
-            let mut transport = Transport { set: command_set(flag, env), ..Transport::open(&socket) };
+            let mut transport = Transport { set: command_set(flag, env), ..answering(&socket) };
             assert_eq!(outputs(&mut transport, &["shutdown", "booted"]).2, None, "{flag:?} {env:?}");
             assert_eq!(*seen.lock().expect("lock"), ["identity", "shutdown"], "{flag:?} {env:?}: forwarded");
             assert_eq!(params.lock().expect("lock")[1], json!({"device": "booted", "set": sent}), "{flag:?} {env:?}");
@@ -10540,6 +10636,24 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(600), "{:?}", start.elapsed());
         assert!(!transport.connected());
         assert_eq!(*seen.lock().expect("lock"), ["identity"], "only the handshake reached it");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_required_server_that_is_slow_to_answer_is_waited_for() {
+        let root = android_root("slow");
+        let slow: Answer = |m| {
+            std::thread::sleep(Duration::from_millis(1500));
+            Ok(if m == "identity" { sim_api::identity().clone() } else { Value::Null })
+        };
+        for (tag, required) in [("free", false), ("required", true)] {
+            let socket = root.join(format!("{tag}.sock"));
+            fake_server(&socket, Some(slow));
+            let transport = Transport::open(&socket);
+            let mut transport = if required { transport.requiring() } else { transport };
+            assert_eq!(transport.connected(), required, "{tag}: {:?}", transport.unused);
+        }
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -10583,7 +10697,7 @@ mod tests {
         let root = android_root("boot");
         let socket = root.join("api.sock");
         let seen = fake_server(&socket, Some(|m| Ok(if m == "identity" { sim_api::identity().clone() } else { json!([]) })));
-        let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..Transport::open(&socket) };
+        let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..answering(&socket) };
         // Resolved and rejected by this process's (empty) AVD home: nothing is started.
         let err = transport.call("boot", json!({"device": "nope", "platform": "android"})).expect_err("no such AVD");
         assert!(err.to_string().starts_with("no device matches `nope` (searched the Android AVDs in `"), "{err}");

@@ -14,7 +14,8 @@
 //!   [`MAX_IMAGE_BYTES`](sim_apple_tooling::runtime_fetch::MAX_IMAGE_BYTES).
 
 use std::cell::OnceCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sim_apple_tooling::apple_tooling::stage::{self as rt, Item};
@@ -34,6 +35,8 @@ pub struct Native<'a> {
     pub catalog_url: String,
     /// `SIMEE_RUNTIME_CACHE`, used when a call names no cache.
     pub cache_default: Option<String>,
+    /// The environment, for a bucket's endpoint and region.
+    pub var: rf::aws_credentials::Var<'a>,
     /// The architecture to fetch for (arm64 on Apple silicon).
     pub arch: Arch,
 }
@@ -47,6 +50,7 @@ pub struct Staged {
     pub source: &'static str,
     /// The runtime's OS release, when the source said.
     pub version: Option<String>,
+    /// The catalog's link, or `s3://bucket/key`.
     pub url: Option<String>,
 }
 
@@ -88,19 +92,71 @@ fn load(v: &AppleChangeView, id: &str) -> Result<Catalog, Miss> {
         Exec::Cancelled => return Err(Miss::Canceled),
         Exec::Failed { .. } => {
             return Err(Miss::Absent(
-                "the Xcode license isn't accepted on this host, and the catalog is only read after it is (`sudo xcodebuild -license accept`)"
+                "the Xcode license isn't accepted on this host, and the catalog is only read after it is (`sudo xcodebuild -license accept`; \
+                 without sudo, `simee tooling xcode prepare --print` prints the script an administrator runs)"
                     .into(),
             ));
         }
     }
-    let scratch = rf::unique_sibling(&v.state.join(rt::DIR).join(".catalog"), "part");
+    call_step("catalog", 0, 1, "reading Apple's runtime catalog");
+    read_catalog(v.native.fetch, &v.native.catalog_url, v.state)
+}
+
+/// The catalog's URL: `SIMEE_RUNTIME_CATALOG_URL` (a mirror, for a farm that reaches Apple's through
+/// one), else Apple's.
+pub fn catalog_url() -> String {
+    std::env::var("SIMEE_RUNTIME_CATALOG_URL").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| rf::CATALOG_URL.to_owned())
+}
+
+/// The longest the catalog may take, retries included: it is a small file.
+const CATALOG_LIMIT: Duration = Duration::from_secs(60);
+
+/// Where a fetched catalog is kept: one file, whose first line is the URL it came from.
+fn saved_path(state: &Path) -> PathBuf {
+    state.join(super::registry::DIR).join("runtime-catalog")
+}
+
+/// The catalog of `url` fetched not longer than `age` ago, by any call.
+pub fn saved_catalog(url: &str, state: &Path, age: Duration) -> Option<Catalog> {
+    let path = saved_path(state);
+    let fresh = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().is_ok_and(|a| a <= age);
+    let text = fresh.then(|| std::fs::read_to_string(&path).ok()).flatten()?;
+    let (from, catalog) = text.split_once('\n')?;
+    if from != url {
+        return None;
+    }
+    rc::parse(catalog).ok()
+}
+
+/// Fetches and parses the catalog at `url`, and keeps a copy. The caller has checked the Xcode license.
+pub fn read_catalog(fetch: &dyn Fetch, url: &str, state: &Path) -> Result<Catalog, Miss> {
+    read_catalog_within(fetch, url, state, CATALOG_LIMIT)
+}
+
+pub(super) fn read_catalog_within(fetch: &dyn Fetch, url: &str, state: &Path, limit: Duration) -> Result<Catalog, Miss> {
+    let scratch = rf::unique_sibling(&state.join(rt::DIR).join(".catalog"), "part");
     if let Some(dir) = scratch.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    call_step("catalog", 0, 1, "reading Apple's runtime catalog");
-    let text = rf::fetch_text(v.native.fetch, &v.native.catalog_url, &scratch, rf::MAX_CATALOG_BYTES, &call_canceled)
-        .map_err(|e| if call_canceled() { Miss::Canceled } else { Miss::Failed(format!("Apple's runtime catalog: {e}")) })?;
-    rc::parse(&text).map_err(|e| Miss::Failed(format!("Apple's runtime catalog: {}", e.0)))
+    let began = Instant::now();
+    let late = || began.elapsed() >= limit;
+    let text = rf::fetch_text(fetch, url, &scratch, rf::MAX_CATALOG_BYTES, &|| call_canceled() || late()).map_err(|e| {
+        if call_canceled() {
+            Miss::Canceled
+        } else if late() {
+            Miss::Failed(format!("Apple's runtime catalog: it didn't arrive within {} s", limit.as_secs()))
+        } else {
+            Miss::Failed(format!("Apple's runtime catalog: {e}"))
+        }
+    })?;
+    let catalog = rc::parse(&text).map_err(|e| Miss::Failed(format!("Apple's runtime catalog: {}", e.0)))?;
+    // Only a copy: without it the next call fetches again.
+    let saved = saved_path(state);
+    let _ = saved
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| sim_core::perf::replace_file(&saved, format!("{url}\n{text}").as_bytes()));
+    Ok(catalog)
 }
 
 /// The build a release resolves to: `ios:18.6` becomes `ios:22G86`.
@@ -120,14 +176,22 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
     let (os, build) = (item.os.as_str(), item.build.as_str());
     let key = rf::entry_dir(os, build);
     let canceled = &call_canceled;
+    let bucket = matches!(cache, Cache::S3 { .. });
     let manifest = match cache {
         Cache::Dir(base) => rf::read_bounded(&base.join(&key).join(rf::ENTRY_MANIFEST), rf::MAX_MANIFEST_BYTES)
             .map_err(|_| Miss::Absent(format!("{key} isn't in the cache {}", cache.describe())))?,
-        Cache::Url { .. } => {
+        Cache::Url { .. } | Cache::S3 { .. } => {
             let scratch = dir.join("manifest.part");
-            let url = cache.url_of(&format!("{key}/{}", rf::ENTRY_MANIFEST)).unwrap_or_default();
-            rf::fetch_text(v.native.fetch, &url, &scratch, rf::MAX_MANIFEST_BYTES, canceled).map_err(|e| {
-                if call_canceled() { Miss::Canceled } else { Miss::Absent(format!("{key} isn't on the mirror {}: {e}", cache.describe())) }
+            let rel = format!("{key}/{}", rf::ENTRY_MANIFEST);
+            rf::fetch_text_from(v.native.fetch, cache, &rel, &scratch, rf::MAX_MANIFEST_BYTES, canceled).map_err(|e| {
+                if call_canceled() {
+                    Miss::Canceled
+                } else if bucket {
+                    // Not only absent: the credentials may be missing or refused, and `e` says which.
+                    Miss::Absent(format!("{key} wasn't read from {}: {e}", cache.describe()))
+                } else {
+                    Miss::Absent(format!("{key} isn't on the mirror {}: {e}", cache.describe()))
+                }
             })?
         }
     };
@@ -147,12 +211,10 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
             call_step("copying", 0, entry.bytes, format!("{}: copying from the cache", item.id()));
             std::fs::copy(&src, &part).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()))
         }
-        Cache::Url { .. } => {
-            let url = cache.url_of(&format!("{key}/{}", entry.name)).unwrap_or_default();
-            let id = item.id();
-            v.native
-                .fetch
-                .get(&url, &part, entry.bytes, canceled, &|n| call_step("downloading", n, entry.bytes, format!("{id}: from the mirror")))
+        Cache::Url { .. } | Cache::S3 { .. } => {
+            let (id, from) = (item.id(), if bucket { "bucket" } else { "mirror" });
+            let step = |n| call_step("downloading", n, entry.bytes, format!("{id}: from the {from}"));
+            v.native.fetch.get_from(cache, &format!("{key}/{}", entry.name), &part, entry.bytes, canceled, &step)
         }
     };
     if let Err(e) = got {
@@ -162,10 +224,17 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
     // The copy is checked, not the cache's file: what is staged is what was verified.
     if let Err(e) = rf::verify(&part, entry.bytes, Some(&entry.sha256), canceled) {
         let _ = std::fs::remove_file(&part);
-        return Err(if call_canceled() { Miss::Canceled } else { Miss::Failed(format!("the cache entry {key} failed verification: {e}")) });
+        // A directory's entry is filled again by this stage; a bucket's stays as it is.
+        let next = if bucket { "; it isn't used, and stays in the bucket until someone replaces it there" } else { "" };
+        return Err(if call_canceled() {
+            Miss::Canceled
+        } else {
+            Miss::Failed(format!("the cache entry {key} failed verification: {e}{next}"))
+        });
     }
     finish(&part, dir, &entry.name).map_err(Miss::Failed)?;
-    Ok(Staged { name: entry.name, bytes: entry.bytes, sha256: entry.sha256, source: "cache", version: None, url: None })
+    let url = bucket.then(|| format!("{}/{key}/{}", cache.describe(), entry.name));
+    Ok(Staged { name: entry.name, bytes: entry.bytes, sha256: entry.sha256, source: "cache", version: None, url })
 }
 
 /// `item` from Apple's catalog, into `dir`.
@@ -222,7 +291,7 @@ fn finish(part: &Path, dir: &Path, name: &str) -> Result<(), String> {
 }
 
 /// Offers the staged image to a writable cache; the note says what happened, `None` when there is
-/// nothing to say (no cache, or a read-only mirror, which only a person fills).
+/// nothing to say (no cache, or a read-only mirror or bucket, which only a person fills).
 pub fn offer_to_cache(v: &AppleChangeView, cache: Option<&Cache>, item: &Item, image: &Path, staged: &Staged) -> Option<serde_json::Value> {
     let Some(Cache::Dir(base)) = cache else { return None };
     if staged.source == "cache" {

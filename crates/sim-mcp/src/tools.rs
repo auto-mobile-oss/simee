@@ -147,7 +147,7 @@ pub const LONG_RUNNING: &[&str] = &[
     "watch",
     // A long poll of up to 60 s (wait_ms) on the SDK channel's event log (#3337).
     "sdk_events",
-    // The first call on a device builds the UI reader (Android: javac and d8; iOS: the accessibility
+    // The first call on a device pushes the UI reader (Android) or builds it (iOS: the accessibility
     // helper, compiled for the runtime's SDK; seconds) and starts it (up to 20 s); a reader that
     // failed is started again, an iOS assert after a one-shot setter run.
     "observe",
@@ -964,7 +964,7 @@ fn build(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
         let schema = json!({"type": "object", "properties": {"device": {"type": "string",
             "description": "A device's UDID, name or `booted` (the default)"}}});
         let doc = "Open a live view of a device: its screen, refreshed about once a second, with tap, swipe, type and button \
-            controls (an MCP App; a client without app support gets the screen size)";
+            controls (an MCP App; without app support: the screen size)";
         let mut view = json!({
             "name": VIEW_TOOL,
             "title": "Device view",

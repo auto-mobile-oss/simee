@@ -444,7 +444,8 @@ to 6.7 GB. Over the cap GitHub deletes other entries, the Windows sysroot of
 `windows-cross-lint` (`xwin-sysroot-0.25.0`, 142 MB) among them. `cargo xwin` then downloads the sysroot
 from Microsoft, which took 7 and 10 minutes in the two logs read (jobs 158841207092 and
 159137187752). In 157 runs of that job the clippy step took a median of 58 s, and 513 to 1,076 s in 8 of
-them; three of those ended the pull request's run, at 10.4, 12.1 and 14.1 minutes.
+them; three of those ended the pull request's run, at 10.4, 12.1 and 14.1 minutes. (Since 2026-12-29 that job
+needs no sysroot: development.md "Windows".)
 
 ## rustdoc's restored output (#3309)
 

@@ -34,6 +34,7 @@ goes without and says so in `no_boot_image`. The answer's `boot_image` says whet
 with an image of its own parts and gets none of these.
 
 - Which code goes in comes from a run of simee's own sample screen, in the sandbox. Nothing of an app's goes in.
+- The table of the system's fonts is kept with it (0.7 MB). A run maps it, as an app on a phone does, where building it takes over 20 ms.
 - The images are in `simee/host-art/host-app/boot-image` in the SDK's folder, which only the user can write to. A start uses one
   only if its owner, its mode and the SHA-256 of each file are still what they were; otherwise the run goes without it
   and another is made. An app in the sandbox can read it and not change it.
@@ -167,7 +168,7 @@ errors as on an Android 16 emulator in a test screen that tries each kind.
 | Step | What it does |
 |---|---|
 | `observe` | lists the window's elements (`elements`, as the `observe` method does) |
-| `screenshot [PATH]` | a PNG of the 1080 x 2400 screen, in the answer when there is no path |
+| `screenshot [PATH]` | a PNG of the 1080 x 2400 screen (2400 x 1080 when it is turned), in the answer when there is no path |
 | `tap TEXT`, `tap X,Y` | taps the element whose whole text or description is TEXT, or a point |
 | `hold TEXT`, `hold X,Y` | a long press |
 | `swipe X,Y X,Y [MS]` | a drag from the first point to the second |
@@ -248,7 +249,7 @@ on the network and a native library that doesn't load here always make a run ine
   there, as a browser's page processes can't, the app goes on as if that process had died, and the service is listed as `outside`.
   A browser can then show its home page, and no web page.
 - A `WebView` is empty: the screen around it works, and each page the app loads fails as it does on a phone without a network, the
-  app's own pages too ([#5775](https://github.com/auto-mobile-oss/simee/issues/5775)). Its settings, history and cookies work as on
+  app's own pages too ([#6084](https://github.com/auto-mobile-oss/simee/issues/6084)). Its settings, history and cookies work as on
   a phone, and no script runs. One that is made is listed as `outside`, so `--strict` ends the run there.
 - An app that asks to be the phone's app for messages, calls, the home screen and so on (a role) becomes it, with no dialog shown
   (listed as `outside`), and simee doesn't check that the app meets the role's conditions.
@@ -256,8 +257,9 @@ on the network and a native library that doesn't load here always make a run ine
   nothing there.
 - An app can draw by itself with a `Canvas` in a `SurfaceView` or a `TextureView`, and from its native library (on a Mac or on Linux) in a window
   or surface (`ANativeWindow_lock`, OpenGL ES), as an activity in a library (`NativeActivity`) does. A screenshot shows them all, and an
-  `ImageReader` gets each picture drawn into its surface. An app can't yet use a `SurfaceTexture`'s pictures in its own OpenGL
-  (`updateTexImage`, [#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). `observe` lists nothing inside such a picture, as on a
+  `ImageReader` gets each picture drawn into its surface. On a Mac an app can use a `SurfaceTexture`'s pictures in its own
+  OpenGL (`updateTexImage`), each copied there; the time it gives for one is when it was drawn, also where an app set another
+  (`eglPresentationTimeANDROID`). `observe` lists nothing inside such a picture, as on a
   phone.
 - A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
   before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked
@@ -265,10 +267,15 @@ on the network and a native library that doesn't load here always make a run ine
   broadcasts only the battery's is sent, full and on a charger as on an emulator. Registering for another that a phone
   answers at once (the ringer mode, the state of Wi-Fi, USB or Bluetooth audio) is listed as `outside`; the rest are not,
   as if nothing had happened.
+- On a Mac, `android.system.OsConstants` has Android's numbers for errors, signals, options and flags, and the calls in
+  `android.system.Os` take them and fail with them. `AF_INET6` is still the Mac's 30, and what an error or a signal is called
+  in a message is in the Mac's words. A flag or an option a Mac has nothing for is refused with that error's number, never passed on.
 - A `native` entry never has a `from`, and under `--strict` the run ends after the piece of work that called it, not
   inside it.
 - A native library that doesn't load here is listed because the APK has it, whether or not the app asks for it.
-- One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
+- One screen: 1080 x 2400 at 420 dpi, English (United States), light theme. It turns when the activity in front asks for
+  landscape, in its manifest or with `setRequestedOrientation`, and back when an upright one is in front; a step's answer then
+  has `screen`, and points are the turned screen's. Nothing else turns it: there is no sensor.
 - `host_app`'s tests run our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64 (Android 15). On the Mac
   it has also been tried once with ten published apps, in the sandbox: six drew their first screen, and the others stopped or
   stayed on a splash screen or a message.

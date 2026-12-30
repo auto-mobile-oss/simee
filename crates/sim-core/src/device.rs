@@ -787,6 +787,11 @@ pub fn device_set(param: Option<&str>, env: Option<&str>) -> Result<Option<Strin
     }
 }
 
+/// Why a call that needs a device, or somewhere to keep one, refuses the set `path` that isn't there.
+pub fn missing_device_set(path: &str) -> String {
+    format!("the device set {path} doesn't exist: `create` a device in it to make it")
+}
+
 /// Whether `set` is the host's default device set, `<home>/Library/Developer/CoreSimulator/Devices`
 /// (#4172): the one a call names by leaving `set` out, so it is never a custom set to record or to
 /// ask `links` about separately.

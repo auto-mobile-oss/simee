@@ -1,5 +1,5 @@
 //! `simee a11y` (#671): a device's accessibility tree over the `a11y_tree` and `a11y_element`
-//! methods, and `audit` (#672) over `a11y_audit` (docs/api.md); `--backend` picks iOS's reader (#2746). Text output is one line per element, indented by depth, in reading order.
+//! methods, and `audit` (#672) over `a11y_audit` (docs/api.md); `--backend` picks the reader (#2746, #5160). Text output is one line per element, indented by depth, in reading order.
 
 use std::io::Write;
 
@@ -25,8 +25,8 @@ pub enum A11yCmd {
         /// Android: only this package's windows.
         #[arg(long)]
         app: Option<String>,
-        /// iOS: which reader: `native` (observe's in-device helper, the default), `stock` (the
-        /// host's accessibility translator) or `auto` (native, else stock).
+        /// Which reader: `native` (observe's), `stock` (Android: `uiautomator dump`; iOS: the host's
+        /// accessibility translator) or `auto` (native, else stock; the default).
         #[arg(long)]
         backend: Option<String>,
         /// The method's answer as is.
@@ -64,7 +64,7 @@ pub enum A11yCmd {
         /// Android: only this package's windows.
         #[arg(long)]
         app: Option<String>,
-        /// iOS: which reader: `native`, `stock` or `auto`.
+        /// Which reader, as `tree`'s: `native`, `stock` or `auto`.
         #[arg(long)]
         backend: Option<String>,
         /// Android: audit the software keyboard's keys too (left out by default).
@@ -79,8 +79,8 @@ pub enum A11yCmd {
         device: String,
         x: i64,
         y: i64,
-        /// iOS: which reader: `native` (observe's in-device helper, the default), `stock` (the
-        /// host's accessibility translator) or `auto` (native, else stock).
+        /// Which reader: `native` (observe's), `stock` (Android: `uiautomator dump`; iOS: the host's
+        /// accessibility translator) or `auto` (native, else stock; the default).
         #[arg(long)]
         backend: Option<String>,
         #[arg(long)]

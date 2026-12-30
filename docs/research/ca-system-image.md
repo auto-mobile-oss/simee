@@ -68,8 +68,7 @@ changed, and init isn't allowed the mount.
 - emu: every boot plan (`BootPlan::new`, which runs again after a guest reset) reads the
   declarations. When the image takes them, the system disk's patch is preloaded into its ephemeral
   overlay (`Disk::preload`) and bootconfig gets `androidboot.verifiedbootstate=orange`. When it
-  can't, the boot goes on without the CA and prints why. An x86_64 image takes
-  none yet.
+  can't, the boot goes on without the CA and prints why.
 - `sim_android::inspect::{trust_through_image, distrust_through_image, image_trusts}`: what the
   inspect on/off path calls for an AVD emu runs. The CA is trusted from the guest's next boot.
 - On API 34+ the init script comes whenever a CA is declared, even one the image's system store
@@ -135,6 +134,15 @@ Checked on an emu-booted API 36 `google_apis_playstore` AVD (2026-12-07): the bo
 `network_inspect`, a plain `HttpsURLConnection` app (targetSdk 34, no network security config)
 got 200 from `https://example.com/` and the flow was `decrypted`; again after a second reboot;
 after `off` and a reboot the CA was gone from the store.
+
+## x86_64 images on Linux (#4728)
+
+The same patch goes over an x86_64 image's in-memory disk. Checked on a GitHub runner with KVM, 2026-12-29
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52609189135)), on API 35 and 36 `google_apis` (ext4) and API 36
+`google_apis_playstore` (EROFS), each with `trust: "image"`. After a reboot the boot read `orange`, the store had one certificate more,
+and an `HttpsURLConnection` through the proxy got an answer from `https://example.com` under a certificate the simee CA issued, with
+its status and URL in `network_flows`. After `off` and another reboot the CA and the init script were gone and the site's own
+certificate was back. The SDK's `system.img` had the same SHA-256 before and after.
 
 ## Not yet verified on a device
 

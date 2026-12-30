@@ -11,11 +11,11 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Changes.kt"),
     include_str!("../app/src/Dump.kt"),
     include_str!("../app/src/Fake.kt"),
-    include_str!("../app/src/Flags.kt"),
     include_str!("../app/src/HostApp.kt"),
     include_str!("../app/src/Keys.kt"),
     include_str!("../app/src/Live.kt"),
     include_str!("../app/src/Natives.kt"),
+    include_str!("../app/src/Numbers.kt"),
     include_str!("../app/src/PageSettings.kt"),
     include_str!("../app/src/Pending.kt"),
     include_str!("../app/src/Permissions.kt"),
@@ -40,15 +40,18 @@ const SOURCES: &[&str] = &[
     include_str!("../app/fixture/Broadcasts.kt"),
     include_str!("../app/fixture/Browsing.kt"),
     include_str!("../app/fixture/Drawing.kt"),
+    include_str!("../app/fixture/Filming.kt"),
     include_str!("../app/fixture/Granted.kt"),
     include_str!("../app/fixture/JavaGl.kt"),
     include_str!("../app/fixture/Keeping.kt"),
     include_str!("../app/fixture/Loading.kt"),
     include_str!("../app/fixture/Moving.kt"),
     include_str!("../app/fixture/Native.kt"),
+    include_str!("../app/fixture/Numbers.kt"),
     include_str!("../app/fixture/OpenGl.kt"),
     include_str!("../app/fixture/Playing.kt"),
     include_str!("../app/fixture/Sharing.kt"),
+    include_str!("../app/fixture/Turning.kt"),
 ];
 
 #[test]
@@ -81,7 +84,21 @@ fn every_native_the_program_declares_is_in_the_c_file() {
         assert_eq!(
             here,
             !name.starts_with("missing")
-                && !["loader", "ready", "proc", "threadId", "systemFonts", "activities", "openGl", "openGlClasses"].contains(&name),
+                && ![
+                    "loader",
+                    "ready",
+                    "proc",
+                    "threadId",
+                    "systemFonts",
+                    "activities",
+                    "openGl",
+                    "openGlClasses",
+                    "glContext",
+                    "film",
+                    "filmless",
+                    "filmGone"
+                ]
+                .contains(&name),
             "{name}"
         );
     }
@@ -306,4 +323,13 @@ cat > /dev/null
         let args = std::fs::read_to_string(work.join("args")).expect("args");
         assert!(args.ends_with("/x/missing.so\n\nt0\n"), "no list of stand-ins, and the token: {args}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_fonts_are_the_images_and_only_a_recording_writes_them() {
+    let (image, to) = (Path::new("/images/k-1/boot.art"), Path::new("/work/fonts.map"));
+    assert_eq!(fonts(Some(image), None), ["--font-table", "/images/k-1/arm64/fonts.map"]);
+    assert_eq!(fonts(None, Some(to)), ["--write-font-table", "/work/fonts.map"]);
+    assert!(fonts(None, None).is_empty(), "the runner builds them");
 }

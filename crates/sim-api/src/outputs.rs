@@ -30,6 +30,8 @@ use crate::METHODS;
 
 /// Shared types, by name.
 const DEFS: &[(&str, &str)] = &[
+    // An element of a recording's screen (`sim_plan::screens::Element`).
+    ("screen_element", "{role: string, id?: string, text?: string, value?: string, checked?: boolean, disabled?: boolean}"),
     // A box in the pixels `tap` takes (`sim_a11y::Bounds`).
     ("bounds", "{x: integer, y: integer, width: integer, height: integer}"),
     // What a session asked for (`sim_core::broker::requirement::Requirement`): `hardware` and `os` have one of their keys.
@@ -84,19 +86,26 @@ const DEFS: &[(&str, &str)] = &[
             helpers?: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
             device_sets: [{path: string, sources: [string], exists: boolean, devices?: integer, booted?: integer, error?: string}],
             items: [{kind: "xcode"|"sim_runtime"|"sim_device"|"ios_golden", id: string, path: string|null, revision?: string|null, bytes?: integer,
-                last_used_unix?: integer, referenced_by: [object], in_use: boolean|null, in_use_by: [string], managed: boolean, note?: string}],
+                last_used_unix?: integer, referenced_by: [object], in_use: boolean|null, in_use_by: [string], managed: boolean, device_specific?: boolean|null, note?: string}],
             mismatches: [@sdk_match], totals: {*: {count: integer, bytes?: integer}}, bytes?: integer, errors?: [string]}"#,
     ),
     (
         "apple_check",
         r#"{platform: "ios", updates: integer, mismatches: integer, matches: [@sdk_match],
             items: [{kind: "xcode"|"sim_runtime", id: string, installed: string|null, status: "up_to_date"|"update"|"ahead"|"unknown",
-                newest?: object, channel?: string, reason?: string, fix?: string}], note?: string, errors?: [string]}"#,
+                newest?: object, channel?: string, reason?: string, fix?: string}], note?: string, published_unknown?: string, errors?: [string],
+            xcodes?: [@xcode_first_run]}"#,
+    ),
+    // An installed Xcode and what of its setup needs root (#6016), null where it couldn't be asked.
+    (
+        "xcode_first_run",
+        "{app: string, version: string|null, license_accepted: boolean|null, first_launch_done: boolean|null, needs_root: boolean|null}",
     ),
     (
         "sdk_match",
         r#"{xcode: string, sdk?: string, platform?: string|null, sdk_build?: string, runtime?: string|null,
-            status: "match"|"substitute"|"missing"|"unknown", installed?: [object], reason?: string, fix?: string}"#,
+            status: "match"|"substitute"|"missing"|"unknown", installed?: [object], reason?: string, fix?: string,
+            served_by?: string, published?: boolean, fix_unverified?: boolean}"#,
     ),
     // fault and fault_state (#165): each value as the device reports it, null where it can't say.
     (
@@ -229,7 +238,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "stream",
         r#"stream_id: string, device: string, name: string, platform: string, whip_url: string, whip_resource: string|null,
-            state: "starting"|"running"|"ended", reason?: string, input: boolean, input_note?: string, lease_ttl_s: integer, lease_expires_in_s: number,
+            state: "starting"|"running"|"ended", reason?: string, input: boolean, input_note?: string, level_note?: string, lease_ttl_s: integer, lease_expires_in_s: number,
             stages: [{stage: string, ms: number}], stats: {encoded: integer, sent: integer, heartbeats: integer, keyframes: integer,
             bytes: integer, fps: number|null, bitrate_bps: number|null, bitrate_estimate_bps: integer|null, pli: integer, fir: integer,
             input_events: integer, input_errors: integer, last_input_error?: string}"#,
@@ -271,7 +280,14 @@ const DEFS: &[(&str, &str)] = &[
     (
         "golden",
         "{udid: string, name: string, device_type: string, runtime: string, runtime_build: string, xcode: string|null, created_unix: integer,
-            set: string|null, profile?: string|null, valid: boolean, stale_reason: string|null}",
+            set: string|null, profile?: string|null, valid: boolean, stale_reason: string|null, settled: boolean, unsettled?: {settle_error: string, cpu_pct: number|null,
+            foreground_cpu_pct: number|null, busiest: [@busy]}}",
+    ),
+    // A process of an unsettled boot, by the CPU the settle rule judges (#6023). `boot` lists the same
+    // ones as plain objects, for the core tools/list's size budget.
+    (
+        "busy",
+        "{name: string|null, pid: integer, cpu_pct: number}",
     ),
     (
         "parked_fields",
@@ -299,7 +315,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "doctor",
         r#"{os: "mac_os"|"linux"|"windows", arch: string, chip: {family: string|null, cpu: string|null, model: string|null, translated: boolean|null}, macos: {version: string|null, build: string|null},
-            xcode: {version: string|null, build: string|null, developer_dir: string|null, selected_by: string|null, reason: string|null, tried: [object]|null}, hypervisor: object, health: object|null,
+            xcode: {version: string|null, build: string|null, developer_dir: string|null, selected_by: string|null, reason: string|null, tried: [object]|null,
+                installed: [@xcode_first_run]|null}, hypervisor: object, health: object|null,
             encoder: {h264: boolean, encoder: string|null, reason: string|null},
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
             findings: [{area: string, id: string, status: "ok"|"info"|"warn"|"fail", finding: string,
@@ -309,7 +326,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
                 clones: boolean|null, holes: boolean|null, punch: boolean|null, locks: "work"|"refused"|"shared"|null, sockets: boolean|null,
                 exec: boolean|null, modes: boolean|null, case_sensitive: boolean|null, rename: boolean|null, fsync: boolean|null,
                 write_bytes_per_s: integer|null, largest_device: {name: string, bytes: integer}|null, problem: string|null}],
-            summary: {ok: integer, info: integer, warn: integer, fail: integer, ready: boolean}}"#,
+            summary: {ok: integer, info: integer, warn: integer, fail: integer, ready: boolean, platform: "android"|"ios"|"all"}}"#,
     ),
     (
         "host",
@@ -439,9 +456,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{platform: "ios"|"android", host?: {os: string, arch: string, abi: string},
             whpx?: {state: "enabled"|"restart_pending"|"feature_off"|"firmware_off", reason: string}|null,
             prompts?: integer, consent?: string, note?: string, detected?: {helpers: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
-                xcodes: [object], xcode_select: string|null, homebrew_ask: boolean},
+                xcodes: [object], xcode_select: string|null, homebrew_ask: boolean, can_sudo?: boolean|null},
             target?: {app: string, installed: boolean, why: string}|null,
-            steps: [{id: string, what: string, command: string, sudo?: boolean, installs?: [string], accepts?: string|null,
+            steps: [{id: string, what: string, command?: string, sudo?: boolean, installs?: [string], accepts?: string|null,
                 elevated?: boolean, action?: object}],
             licenses?: [{name: string, covers: string, license_id: string|null, step: string}],
             plan_token: string, notes: [string], blocked?: string, next?: string}"#,
@@ -455,15 +472,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
               blocked_by: [{why: string, reason: string}]}], source: string, limit: integer, origin?: string,
               available?: [{name: string, version: string, build: string, date: string|null, prerelease: boolean,
               requires_macos: string|null, download: string|null, installed: boolean}], available_error?: string, unreadable_pins?: [string]}
-            | {removed: boolean, dry_run?: boolean, app: string, version: string|null, trashed_to?: string}"#,
+            | {removed: boolean, dry_run?: boolean, app: string, version: string|null, trashed_to?: string}
+            | {prepare: "plan", app: string, version: string|null, build: string|null, why: string,
+              license: {name: string, license_id: string|null, accepted: boolean|null, text: string}, first_launch_done: boolean|null,
+              needs_root: boolean|null, can_sudo: boolean|null, steps: [object], script: string|null, accept_flag: "--accept-license", next: string}"#,
     ),
     (
         "tooling_setup",
         r#"{platform: "ios"|"android", executed: boolean, plan_token: string,
-            status?: "replanned"|"complete"|"needs_restart"|"needs_license"|"declined"|"failed"|"cancelled", note?: string,
-            results?: [{command: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"needs_restart"|"needs_license"|"declined"|"failed"|"cancelled"|"not_run",
+            status?: "replanned"|"complete"|"needs_restart"|"needs_license"|"needs_admin"|"declined"|"failed"|"cancelled", note?: string,
+            results?: [{command?: string, what?: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"needs_restart"|"needs_license"|"needs_admin"|"declined"|"failed"|"cancelled"|"not_run",
                 id?: string, reason?: string, exit?: string, output_tail?: string}],
             done?: integer, complete?: boolean, stopped?: string, log?: string,
+            needs_admin?: {script: string|null, copy: string|null, read: string|null, run: string|null, xcode: string, license: {name: string, license_id: string|null}},
             licenses_accepted?: [{name: string, license_id: string|null, xcode: string, version: string|null, build: string|null, accepted_at: integer}],
             detected?: object, target?: object|null, steps?: [object], licenses?: [object], notes?: [string], blocked?: string, next?: string}"#,
     ),
@@ -477,18 +498,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "boot",
         "{device?: string, boot_s?: number, was_booted?: boolean, profile?: object, settled?: boolean, settle_s?: number,
-            settle_error?: string, waited_s?: number, ...@load, admission?: @admission, pacing?: @pacing}",
+            settle_error?: string, busiest?: [object], waited_s?: number, ...@load, admission?: @admission, pacing?: @pacing}",
     ),
     (
         "boot_many",
         "{concurrency: integer, concurrency_why?: string, all_s: number, failed: integer, unsettled: integer, canceled?: boolean,
             devices: [{device: string, error?: string, boot_s?: number, started_s?: number, done_s?: number, console_port?: integer,
-            serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, parked?: @parked, park_error?: string}],
-            parked?: integer, cloned?: [{device: string, name: string, clone_s: number}], admission?: @admission, pacing?: @pacing}",
+            serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, busiest?: [@busy], parked?: @parked,
+            park_error?: string}],
+            parked?: integer, cloned?: [{device: string, name: string, clone_s: number}], warning?: string, admission?: @admission,
+            pacing?: @pacing}",
     ),
     (
         "golden_ensure",
-        "{golden: @golden, built: boolean, build_s?: number, boot?: object, replaced?: {udid: string, runtime_build: string, why: string}}",
+        "{golden: @golden, built: boolean, settled_again?: boolean, build_s?: number, boot?: object, replaced?: {udid: string, runtime_build: string, why: string}}",
     ),
     ("golden_list", "[@golden]"),
     ("park", "{...@parked_fields, settle_check_s?: number}"),
@@ -843,8 +866,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "apk_check",
         r#"{verdict: "will_fail"|"may_fail"|"nothing_found",
             findings: [{code: string, severity: "will_fail"|"may_fail", file: string, message: string, libraries?: [string]}],
-            not_checked: [{check: "abis"|"page_size"|"splits"|"api_level"|"signature", file?: string, reason: string}],
-            files: [string], package: string|null, version_code: integer|null,
+            not_checked: [{check: "abis"|"page_size"|"splits"|"api_level"|"signature"|"version_name", file?: string, reason: string}],
+            files: [string], package: string|null, version_code: integer|null, version_name: string|null,
             device: null|{api: integer|null, abis: [string], page_size: integer|null, installed: boolean|null}}"#,
     ),
     ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string, backend_used?: string, fallback_reason?: string}"),
@@ -1319,8 +1342,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string, screenshot?: {png?: string, width: number, height: number, captured_ns: integer, seq: integer, skew_ms: integer|null, backend_used?: string, fallback_reason?: string}}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
-    ("act", "{accepted: boolean, offered: boolean|null, window: integer, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: integer, at?: {x: number, y: number}, no_tap?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
-    ("global_action", "{accepted: boolean, action: string, via?: string}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: integer, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: integer, at?: {x: number, y: number}, no_tap?: string, gesture?: string, note?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
+    ("global_action", "{accepted: boolean, action: string, via?: string, showing?: boolean, warning?: string}"),
     (
         "keyboard",
         r#"{shown: boolean, type: string|null, return_key: string|null, return_label: string|null, window: integer|null,
@@ -1598,10 +1621,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "plan_run",
         r#"{run: string, device: string, plan: string, status: "passed"|"failed"|"canceled"|"interrupted"|"skipped", error?: string, started_ms: integer,
-            ended_ms: integer, duration_ms: integer, pid: integer, steps: [{index: integer, tool: string, label?: string,
+            ended_ms: integer, duration_ms: integer, pid: integer, diverged_step?: integer,
+            screens?: {dir: string, compared?: integer, written?: integer, warnings?: [string]}, steps: [{index: integer, tool: string, label?: string,
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: integer, start_ms: integer, end_ms: integer, duration_ms: integer,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
             expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
+            divergence?: {windows_missing?: [string], windows_unexpected?: [string], missing: [@screen_element], unexpected: [@screen_element],
+                changed: [{expected: @screen_element, found: @screen_element}], expected_screenshot?: string, found_screenshot?: string,
+                screenshot_error?: string},
             device?: string, skip_reason?: string, source?: string, ignored?: [string], section?: {lock: string, device_count: integer,
             wait_ms: integer, hold_ms: integer, steps: [{index: integer, tool: string, status: string, attempts: integer, error?: string,
             skip_reason?: string, ignored?: [string]}]}}]}"#,
@@ -1635,7 +1662,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "record_calls",
         r#"{device: string, recording: boolean, name?: string|null, started_ms?: integer, duration_ms?: integer, calls?: integer, steps?: integer,
-            warnings?: [string], touches?: boolean, already_active?: boolean, plan?: string}"#,
+            warnings?: [string], touches?: boolean, screens?: {dir: string, written: integer}|null, already_active?: boolean, plan?: string}"#,
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (

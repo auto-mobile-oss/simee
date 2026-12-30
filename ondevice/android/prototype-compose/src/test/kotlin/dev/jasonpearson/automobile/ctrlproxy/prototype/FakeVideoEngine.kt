@@ -1,6 +1,7 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import android.view.TextureView
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * A media library without media: [Player.advance] is its only clock, and it counts what it holds.
@@ -139,5 +140,24 @@ internal class FakeVideoEngine(private val durationMs: Long = 10_000) : Prototyp
       view = null
       playing = false
     }
+  }
+}
+
+/** A host's small window: opens on `enter`, unless it [refuses]. */
+internal class FakePictureInPicture : PrototypePictureInPicture {
+  override val available = true
+  override val active = MutableStateFlow(false)
+  var refuses = false
+  var asked: Float? = null
+  var onLeave = false
+
+  override fun enter(aspect: Float?): Boolean {
+    asked = aspect
+    if (!refuses) active.value = true
+    return !refuses
+  }
+
+  override fun follow(aspect: Float?, onLeave: Boolean) {
+    this.onLeave = onLeave
   }
 }

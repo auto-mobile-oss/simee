@@ -221,8 +221,6 @@ pub struct Tools {
     pub nextest: bool,
     /// Rust targets installed with rustup.
     pub targets: Vec<String>,
-    /// `cargo xwin` (which cross-checks the Windows target without Visual Studio).
-    pub xwin: bool,
     /// clang, which assembles psm (Rune's stacker) for the desktop's macOS cross-lint from Linux.
     pub clang: bool,
 }
@@ -250,7 +248,6 @@ impl Tools {
             let python3 = spawn("python3", &["--version"]);
             let python = spawn("python", &["--version"]);
             let nextest = spawn("cargo", &["nextest", "--version"]);
-            let xwin = spawn("cargo", &["xwin", "--version"]);
             let clang = spawn("clang", &["--version"]);
             let targets = scope.spawn(|| {
                 output(root, "rustup", &["target", "list", "--installed"])
@@ -273,7 +270,6 @@ impl Tools {
                 python: ok(python3) || ok(python),
                 nextest: ok(nextest),
                 targets: targets.join().unwrap_or_default(),
-                xwin: ok(xwin),
                 clang: ok(clang),
             }
         })
@@ -404,7 +400,7 @@ pub const SHARED_LABELS: [&str; 25] = [
 /// which runs every `scripts/**/test-*.sh` (#4027).
 const STUB_TESTS: usize = 1;
 
-/// The target CI's `windows` job checks, cross-checked from the other hosts when `cargo xwin` is there.
+/// The target CI's `windows` job checks, cross-checked from the other hosts when its std is there.
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
 /// The target the website builds sim-core for (`website/`, CI's website `build` job).
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
@@ -612,15 +608,12 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         let label = format!("clippy ({WINDOWS_TARGET})");
         if !have.targets.iter().any(|t| t == WINDOWS_TARGET) {
             steps.push(skip(&label, &format!("rustup target add {WINDOWS_TARGET}")));
-        } else if !have.xwin {
-            steps.push(skip(&label, "cargo install cargo-xwin"));
         } else {
             steps.push(note(&label, CROSS_NOTE));
             steps.push(step(
                 &label,
                 "cargo",
                 &[
-                    "xwin",
                     "clippy",
                     "--workspace",
                     "--no-default-features",
@@ -1177,7 +1170,6 @@ mod tests {
             python: true,
             nextest: true,
             targets: vec!["aarch64-apple-darwin".into(), "x86_64-apple-darwin".into(), WINDOWS_TARGET.into(), WASM_TARGET.into()],
-            xwin: true,
             clang: true,
         }
     }
@@ -1399,7 +1391,7 @@ mod tests {
 
     #[test]
     fn windows_runs_fmt_clippy_and_tests_without_bash() {
-        let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false, clang: false };
+        let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], clang: false };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
         assert_eq!(
@@ -1589,7 +1581,7 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_clippy_needs_its_std_and_xwin_and_skips_loudly() {
+    fn the_windows_clippy_needs_its_std_and_skips_loudly() {
         let win = format!("clippy ({WINDOWS_TARGET})");
         let skipped = |have: &Tools, mode| {
             plan(mode, &linux(), have, &files(&["a.rs"])).into_iter().find_map(|s| match s {
@@ -1602,9 +1594,7 @@ mod tests {
         assert!(runs(&all_tools(), Mode::Changed, &mac_host()));
         let steps = plan(Mode::Changed, &linux(), &all_tools(), &files(&["a.rs"]));
         assert!(steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == win
-            && s.args == ["xwin", "clippy", "--workspace", "--no-default-features", "--config", NO_CROSS_C_WINDOWS, "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
-        let no_xwin = Tools { xwin: false, ..all_tools() };
-        assert_eq!(skipped(&no_xwin, Mode::Changed).as_deref(), Some("cargo install cargo-xwin"));
+            && s.args == ["clippy", "--workspace", "--no-default-features", "--config", NO_CROSS_C_WINDOWS, "--all-targets", "--target", WINDOWS_TARGET, "--quiet", "--", "-D", "warnings"])));
         let no_std = Tools { targets: vec![], ..all_tools() };
         assert_eq!(skipped(&no_std, Mode::Changed), Some(format!("rustup target add {WINDOWS_TARGET}")));
         assert!(!runs(&all_tools(), Mode::Quick, &linux()) && skipped(&all_tools(), Mode::Quick).is_none(), "--quick skips it silently");
@@ -1943,7 +1933,6 @@ mod tests {
             python: works("python3", &["--version"]) || works("python", &["--version"]),
             nextest: works("cargo", &["nextest", "--version"]),
             targets,
-            xwin: works("cargo", &["xwin", "--version"]),
             clang: works("clang", &["--version"]),
         }
     }

@@ -128,8 +128,8 @@ instructions in API 30's files (kernel 5.4, 1,152 files) and 99.6% in API 36's a
 
 - One image, one run of each kind. Google Play images, third-party apps and games were not run. An app
   that uses AVX without asking would crash on this model, as on any CPU without it.
-- API 30 draws with the host's GL, which simee has none of on Linux (#2239), and doesn't finish booting
-  without it (#2270). Its 32-bit code was not counted either way.
+- API 30 draws with the host's GL, which simee had none of on Linux when this was measured (it has since #6013), and didn't
+  finish booting without it (#2270). Its 32-bit code was not counted either way.
 - API 36's static count lacks the APEX and vendor libraries, ART among them: `adb pull` as the shell user returned nothing for them.
 - Addresses that held different code at different times (1 to 3% of executions) are split by how often
   each version was translated.

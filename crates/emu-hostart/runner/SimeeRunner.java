@@ -46,7 +46,9 @@
 // the names of `am instrument`'s status codes 0, -2, -1, -3 and -4.
 import android.system.StructAddrinfo;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
@@ -57,6 +59,9 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
+import java.nio.ByteBuffer;
+import java.nio.MappedByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -110,6 +115,8 @@ public final class SimeeRunner {
     List<String> nativeLibs = new ArrayList<>();
     String props = null;
     String fonts = null;
+    String fontTable = null;
+    String fontTableTo = null;
     String program = null;
     String[] rest = null;
     boolean list = false;
@@ -126,6 +133,8 @@ public final class SimeeRunner {
         case "--native-lib": nativeLibs.add(args[++i]); break;
         case "--props": props = args[++i]; break;
         case "--fonts": fonts = args[++i]; break;
+        case "--font-table": fontTable = args[++i]; break;
+        case "--write-font-table": fontTableTo = args[++i]; break;
         case "--main":
           program = args[++i];
           rest = Arrays.copyOfRange(args, i + 1, args.length);
@@ -154,7 +163,12 @@ public final class SimeeRunner {
       try {
         loadNative(nativeLibs.get(0), props);
         for (String lib : nativeLibs.subList(1, nativeLibs.size())) System.load(lib);
-        if (fonts != null) loadFonts(fonts);
+        if (fontTable != null) {
+          readFonts(fontTable);
+        } else if (fonts != null) {
+          Map<String, ?> faces = loadFonts(fonts);
+          if (fontTableTo != null) writeFonts(faces, fontTableTo);
+        }
         prepareMainLooper();
       } catch (Throwable t) {
         // Without the framework's natives every test that touches it would fail on its own, and
@@ -371,9 +385,9 @@ public final class SimeeRunner {
     }
   }
 
-  /** Typeface.loadPreinstalledSystemFontMap with the directories as arguments (hidden APIs, by reflection). */
+  /** Typeface.loadPreinstalledSystemFontMap with the directories as arguments (hidden APIs, by reflection). Gives the faces by name. */
   @SuppressWarnings("unchecked")
-  private static void loadFonts(String dir) throws Exception {
+  private static Map<String, ?> loadFonts(String dir) throws Exception {
     Class<?> sf = Class.forName("android.graphics.fonts.SystemFonts");
     Class<?> tf = Class.forName("android.graphics.Typeface");
     Class<?> fc = Class.forName("android.text.FontConfig");
@@ -386,6 +400,56 @@ public final class SimeeRunner {
     Map<String, ?> faces = (Map<String, ?>) sf.getMethod("buildSystemTypefaces", fc, Map.class).invoke(null, config, fallback);
     tf.getMethod("initSystemDefaultTypefaces", Map.class, List.class, Map.class)
         .invoke(null, fallback, fc.getMethod("getAliases").invoke(config), faces);
+    setFonts(faces);
+    return faces;
+  }
+
+  /** The table readFonts maps: the faces' native halves point into it for as long as the process runs. */
+  private static MappedByteBuffer fontTable;
+
+  /**
+   * The system's fonts from a table that writeFonts made, as an app's process on a phone gets them from
+   * system_server. It takes 0.1 ms; to build them takes over 20 (#5729).
+   */
+  private static void readFonts(String path) throws Exception {
+    try (FileInputStream in = new FileInputStream(path)) {
+      fontTable = in.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, in.getChannel().size());
+    }
+    Map<String, Object> faces = new LinkedHashMap<>();
+    Class.forName("android.graphics.Typeface").getMethod("deserializeFontMap", ByteBuffer.class, Map.class).invoke(null, fontTable, faces);
+    if (faces.isEmpty()) throw new IOException(path + " has no fonts");
+    setFonts(faces);
+  }
+
+  /** Typeface.serializeFontMap into a file: it writes to a SharedMemory, which a host has none of. */
+  private static void writeFonts(Map<String, ?> faces, String path) throws Exception {
+    Class<?> tf = Class.forName("android.graphics.Typeface");
+    Method write = tf.getDeclaredMethod("nativeWriteTypefaces", ByteBuffer.class, int.class, long[].class);
+    Method string = tf.getDeclaredMethod("writeString", ByteArrayOutputStream.class, String.class);
+    write.setAccessible(true);
+    string.setAccessible(true);
+    Field handle = tf.getField("native_instance");
+    long[] natives = new long[faces.size()];
+    ByteArrayOutputStream names = new ByteArrayOutputStream();
+    int n = 0;
+    for (Map.Entry<String, ?> e : faces.entrySet()) {
+      natives[n++] = handle.getLong(e.getValue());
+      string.invoke(null, names, e.getKey());
+    }
+    int size = (Integer) write.invoke(null, null, Integer.BYTES, natives);
+    ByteBuffer b = ByteBuffer.allocateDirect(Integer.BYTES + size + names.size());
+    b.putInt(size);
+    if ((Integer) write.invoke(null, b, Integer.BYTES, natives) != size) throw new IOException("the font table changed its size");
+    b.position(Integer.BYTES + size);
+    b.put(names.toByteArray());
+    b.flip();
+    try (FileOutputStream to = new FileOutputStream(path)) {
+      while (b.hasRemaining()) to.getChannel().write(b);
+    }
+  }
+
+  private static void setFonts(Map<String, ?> faces) throws Exception {
+    Class<?> tf = Class.forName("android.graphics.Typeface");
     // setSystemFontMap writes Typeface's static finals (DEFAULT, ...) through JNI. ART 16, the Mac's
     // runtime, aborts on that unless the process targets API 36 or earlier, and a host runtime has no
     // target. Only for this call: with a target, ART also verifies dex files in the background and
@@ -399,6 +463,24 @@ public final class SimeeRunner {
       tf.getMethod("setSystemFontMap", Map.class).invoke(null, faces);
     } finally {
       target.invoke(runtime, 0); // none again
+    }
+    listFonts(tf, faces);
+  }
+
+  /**
+   * Fills what SystemFonts.getAvailableFonts() lists, as Typeface does for an app that gets its fonts from
+   * system_server. Without it the list is empty.
+   */
+  private static void listFonts(Class<?> tf, Map<String, ?> faces) throws Exception {
+    try {
+      Method add = tf.getDeclaredMethod("nativeAddFontCollections", long.class);
+      add.setAccessible(true);
+      Field handle = tf.getField("native_instance");
+      for (Object face : faces.values()) add.invoke(null, handle.getLong(face));
+    } catch (NoSuchMethodException e) {
+      // A framework that lists them in another way.
+    } catch (InvocationTargetException e) {
+      if (!(e.getCause() instanceof UnsatisfiedLinkError)) throw e;
     }
   }
 

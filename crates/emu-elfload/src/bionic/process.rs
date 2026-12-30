@@ -270,6 +270,23 @@ super::same_but_errno! {
     mlock(at: *const c_void, size: usize) -> c_int;
     munlock(at: *const c_void, size: usize) -> c_int;
 }
+/// Two `struct timeval`s, whose second numbers are `long`s on Android and `int`s here. The kinds have the same numbers.
+pub unsafe extern "C" fn setitimer(which: c_int, new: *const [[i64; 2]; 2], old: *mut [[i64; 2]; 2]) -> c_int {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Time(i64, i32);
+    unsafe extern "C" {
+        fn setitimer(which: c_int, new: *const [Time; 2], old: *mut [Time; 2]) -> c_int;
+    }
+    // One that is no count of microseconds stays one: -1.
+    let new = unsafe { new.as_ref() }.map(|t| t.map(|[s, us]| Time(s, i32::try_from(us).unwrap_or(-1))));
+    let mut was = [Time::default(); 2];
+    let r = put(unsafe { setitimer(which, new.as_ref().map_or(std::ptr::null(), std::ptr::from_ref), &mut was) });
+    if r == 0 && !old.is_null() {
+        unsafe { *old = was.map(|Time(s, us)| [s, us.into()]) };
+    }
+    r
+}
 /// SIGALRM comes as any signal does, and what was left of an earlier one is the answer.
 pub extern "C" fn alarm(seconds: u32) -> u32 {
     unsafe extern "C" {

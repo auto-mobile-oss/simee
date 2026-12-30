@@ -26,6 +26,7 @@
 //! - `pool_run` takes the pool's pass lock (`try_lock`): a second caller answers busy. A device
 //!   leased by another owner is never booted, parked or shut down by the runner.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,6 +39,7 @@ use sim_core::broker::pool_state::{Book, PoolConfig, Record, release_step, valid
 use sim_core::broker::requirement::{self, Requirement};
 use sim_core::hostfs::Unlocking;
 
+use crate::in_set::{InSet, other_set};
 use crate::methods::Session;
 use crate::params::str_param;
 
@@ -125,8 +127,14 @@ pub(crate) struct Pass {
 }
 
 /// Brings the book in line with what `devices` lists and who holds each member's lease.
-fn refresh(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, pass: &mut Pass) {
-    let listing = match t.call("devices", &json!({"platform": platform_name(config.platform), "brief": true})) {
+/// A member in the namespace's other iOS device set (`state`'s) is looked for there (#6070).
+fn refresh(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, state: &Path, pass: &mut Pass) {
+    let mut list = || t.call("devices", &json!({"platform": platform_name(config.platform), "brief": true}));
+    let listed = match config.platform {
+        Platform::Ios => crate::methods::listed_in(&crate::default_device_set(), list),
+        Platform::Android => list(),
+    };
+    let listing = match listed {
         Ok(v) => v,
         Err(e) => {
             pass.errors.push(format!("devices: {e}"));
@@ -134,9 +142,26 @@ fn refresh(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, 
         }
     };
     let ids: Vec<String> = book.members.iter().map(|r| r.member.id.clone()).collect();
+    let state_in = |listing: &Value, id: &str| {
+        let row = listing.as_array().into_iter().flatten().find(|d| d["udid"] == id);
+        row.and_then(|d| d["state"].as_str()).map(str::to_owned)
+    };
+    let mut others: BTreeMap<String, Option<Value>> = BTreeMap::new();
     for id in ids {
-        let listed = listing.as_array().into_iter().flatten().find(|d| d["udid"] == id.as_str()).and_then(|d| d["state"].as_str());
-        refresh_member(t, config, book, &id, listed, now, pass);
+        let mut listed = state_in(&listing, &id);
+        if listed.is_none()
+            && config.platform == Platform::Ios
+            && let Some(set) = other_set(state, &id)
+        {
+            let other = others.entry(set).or_insert_with_key(|set| {
+                let answer = t.call("devices", &json!({"platform": "ios", "brief": true, "set": set}));
+                answer.map_err(|e| pass.errors.push(format!("devices in {set}: {e}"))).ok()
+            });
+            // Its set can't be read: nothing says how the member is.
+            let Some(other) = other else { continue };
+            listed = state_in(other, &id);
+        }
+        refresh_member(t, config, book, &id, listed.as_deref(), now, pass);
     }
 }
 
@@ -304,37 +329,36 @@ fn settle(
     if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
-/// Boots every member still `Creating` in one `boot_many`; a device that fails counts toward its
+/// Boots every member still `Creating` in one `boot_many` for each device set they are in; a device that fails counts toward its
 /// quarantine.
-fn boot_creating(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, pass: &mut Pass) {
+fn boot_creating(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, state: &Path, pass: &mut Pass) {
     let creating: Vec<String> =
         book.members.iter().filter(|r| r.member.state == MemberState::Creating).map(|r| r.member.id.clone()).collect();
     // A device someone leased since it was added stays `Creating`, unbooted, until the lease ends.
-    let mut ids = Vec::new();
+    let mut sets: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
     for id in creating {
         match leased_by_other(t, &config.pool.name, &id) {
-            None => ids.push(id),
+            None => sets.entry(other_set(state, &id)).or_default().push(id),
             Some(holder) => pass.errors.push(format!("{id} is leased by {holder}: not booted")),
         }
-    }
-    if ids.is_empty() {
-        return;
     }
     let mut boot = |ids: &[String]| {
         let owner = owner_name(&config.pool.name);
         t.call("boot_many", &json!({"devices": ids, "admission": "refuse", "platform": platform_name(config.platform), "owner": owner}))
     };
     let mut answers = Vec::new();
-    match boot(&ids) {
-        Ok(v) => answers.push((ids, v)),
-        // The host or the farm refused the whole call: nobody's fault. Those it has room for boot
-        // one by one, the rest on a later pass.
-        Err(e) => {
-            pass.errors.push(format!("boot_many: {e}"));
-            if ids.len() > 1 {
-                for id in ids {
-                    let Ok(v) = boot(std::slice::from_ref(&id)) else { break };
-                    answers.push((vec![id], v));
+    for ids in sets.into_values() {
+        match boot(&ids) {
+            Ok(v) => answers.push((ids, v)),
+            // The host or the farm refused the whole call: nobody's fault. Those it has room for boot
+            // one by one, the rest on a later pass.
+            Err(e) => {
+                pass.errors.push(format!("boot_many: {e}"));
+                if ids.len() > 1 {
+                    for id in ids {
+                        let Ok(v) = boot(std::slice::from_ref(&id)) else { break };
+                        answers.push((vec![id], v));
+                    }
                 }
             }
         }
@@ -386,10 +410,12 @@ fn run_pass(
     book: &mut Book,
     waiting: u32,
     now: u64,
+    state: &Path,
     save: &dyn Fn(&Book) -> Result<(), String>,
 ) -> Pass {
+    let t: &mut dyn Methods = &mut InSet::by_device(t, state);
     let mut pass = Pass { pool: config.pool.name.clone(), ..Pass::default() };
-    refresh(t, config, book, now, &mut pass);
+    refresh(t, config, book, now, state, &mut pass);
     let host = host(t, config.platform);
     pass.verdict = Some(host.verdict);
     pass.held_by = host.held_by.clone();
@@ -451,7 +477,7 @@ fn run_pass(
     pass.actions = actions;
     // Members still `Creating` (new, or a boot that failed before) are booted only while the host admits.
     if host.verdict == Verdict::Admit && !config.pool.draining {
-        boot_creating(t, config, book, now, &mut pass);
+        boot_creating(t, config, book, now, state, &mut pass);
     }
     capture_baselines(t, &config.pool.name, book, &mut pass);
     pass
@@ -681,7 +707,7 @@ pub(crate) fn run(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: u6
             let _held = lock_pool(state, &name)?;
             let mut book = load_book(state, &name)?;
             config.pool.draining = book.draining;
-            let pass = run_pass(t, &config, &mut book, 0, now, &|b| save_book(state, &name, b));
+            let pass = run_pass(t, &config, &mut book, 0, now, state, &|b| save_book(state, &name, b));
             save_book(state, &name, &book)?;
             Ok(pass)
         });
@@ -731,7 +757,7 @@ pub(crate) fn drain(t: &mut dyn Methods, state: &Path, name: &str, confirm: bool
     let mut book = load_book(state, name)?;
     (config.pool.draining, book.draining) = (true, true);
     save_book(state, name, &book)?;
-    let pass = run_pass(t, &config, &mut book, 0, now, &|b| save_book(state, name, b));
+    let pass = run_pass(t, &config, &mut book, 0, now, state, &|b| save_book(state, name, b));
     save_book(state, name, &book)?;
     let left = |of: fn(MemberState) -> bool| -> Vec<&str> {
         book.members.iter().filter(|r| of(r.member.state)).map(|r| r.member.id.as_str()).collect()
@@ -756,6 +782,7 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
     if !confirm {
         return Err(format!("pool_delete removes pool `{name}` and shuts down its idle members: pass confirm: true"));
     }
+    let t: &mut dyn Methods = &mut InSet::by_device(t, state);
     let config_path = pools_dir(state).join(format!("{name}.json"));
     // A book alone (its config already gone) is a pool left half deleted: deleting finishes it.
     if !config_path.exists() && !book_path(state, name).exists() {
@@ -933,7 +960,7 @@ mod tests {
 
     /// A pass whose book is kept nowhere.
     fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, waiting: u32, now: u64) -> Pass {
-        super::run_pass(t, config, book, waiting, now, &|_| Ok(()))
+        super::run_pass(t, config, book, waiting, now, Path::new("/nonexistent"), &|_| Ok(()))
     }
 
     /// A table with a few devices, a farm and a log of the calls it was made.
@@ -1402,6 +1429,48 @@ mod tests {
             assert_eq!(state_of(&dir, "a"), Some(want));
         }
         assert!(t.called("erase").is_empty() && t.called("delete").is_empty() && t.called("shutdown").is_empty());
+    }
+
+    #[cfg(unix)]
+    /// A host with two device sets: the one a call naming none uses, and `set`.
+    struct TwoSets {
+        mine: Fake,
+        other: Fake,
+        set: String,
+    }
+
+    #[cfg(unix)]
+    impl Methods for TwoSets {
+        fn call(&mut self, method: &str, p: &Value) -> Result<Value, String> {
+            if p["set"] == self.set.as_str() { self.other.call(method, p) } else { self.mine.call(method, p) }
+        }
+        fn resolve(&mut self, p: &Value) -> Result<(DevicePlatform, String), String> {
+            self.mine.resolve(p)
+        }
+    }
+
+    /// #6070: a member an older simee made in `ios-set` was lost to a command that lists `ios-set.noindex`.
+    #[cfg(unix)] // A device set is named by a path from `/`.
+    #[test]
+    fn a_member_in_the_namespaces_other_set_is_not_lost_and_is_looked_after_there() {
+        const OLD: &str = "607060A0-0000-4000-8000-000000000001";
+        let dir = scratch("other-set");
+        let device = dir.join("ios-set").join(OLD);
+        std::fs::create_dir_all(&device).expect("device");
+        std::fs::write(device.join("device.plist"), "").expect("plist");
+        let set_dir = crate::in_set::other_set(&dir, OLD).expect("the other set");
+        set(&dir, "p", &json!({"platform": "ios", "warm_min": 1, "candidates": [OLD, "b"]})).expect("set");
+        let mut t = TwoSets { mine: Fake::new(), other: Fake::new(), set: set_dir };
+        for (state, booted) in [("Shutdown", json!([OLD])), ("Booted", json!([])), ("Shutdown", json!([OLD]))] {
+            t.other.devices.insert(OLD.into(), state);
+            let pass = run(&mut t, &dir, Some("p"), 5).expect("run")["passes"][0].clone();
+            assert_eq!((&pass["booted"], &pass["errors"]), (&booted, &json!([])), "{pass}");
+            let member = &pools(&mut t, &dir, Some("p"), 6).expect("pools")["pools"][0]["members"];
+            assert_eq!((&member[0]["id"], &member[0]["state"], &member[1]), (&json!(OLD), &json!("idle"), &Value::Null), "{member}");
+        }
+        assert!(t.mine.called("boot_many").is_empty() && t.mine.devices.is_empty(), "no second device");
+        delete(&mut t, &dir, "p", true).expect("deleted");
+        assert_eq!((t.other.called("shutdown").len(), t.mine.called("shutdown").len()), (1, 0));
     }
 
     #[test]

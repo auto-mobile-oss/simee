@@ -1,7 +1,13 @@
-//! `printf` and its kin, and `strtold`: glibc's own do everything but what Android's `long double` is. That is IEEE
+//! `printf` and its kin (the wide `swprintf` and `vswprintf` too), and `strtold`: glibc's own do everything but what
+//! Android's `long double` is. That is IEEE
 //! binary128 where glibc's is the x87's 80 bits, so a `%Lf` can't go to glibc; `quad` writes it and reads it. The format
 //! is looked through for those conversions alone, and every part of it before one goes to glibc with the same arguments.
-//! A `va_list` of the System V convention is the same structure on both sides, so it is handed over as it is.
+//! A `va_list` of the System V convention is the same structure on both sides, so it is handed over as it is. Android's
+//! `wchar_t` is 32 bits as glibc's is, so the wide formats go to glibc's `vfwprintf`, written into an `open_wmemstream`, the same way.
+//!
+//! What is read: bionic's `stdio.cpp` (`vsnprintf`, `swprintf`), `upstream-openbsd/lib/libc/stdio/vswprintf.c` and
+//! `vfwprintf.cpp` (Android 16): `vswprintf` writes the whole text and cuts it to the room, which is `EOVERFLOW` and -1
+//! when it did not fit, and `EINVAL` and -1 for no room at all.
 
 use std::arch::x86_64::__m128i;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -14,6 +20,11 @@ use crate::sys;
 unsafe extern "C" {
     #[link_name = "vsnprintf"]
     fn glibc_vsnprintf(to: *mut c_char, size: usize, format: *const c_char, list: *mut Arguments) -> c_int;
+    #[link_name = "vfwprintf"]
+    fn glibc_vfwprintf(file: *mut c_void, format: *const u32, list: *mut Arguments) -> c_int;
+    fn open_wmemstream(text: *mut *mut u32, length: *mut usize) -> *mut c_void;
+    fn fclose(file: *mut c_void) -> c_int;
+    fn free(p: *mut c_void);
     fn fwrite(from: *const c_void, size: usize, n: usize, file: *mut c_void) -> usize;
     fn malloc(size: usize) -> *mut c_void;
     fn newlocale(mask: c_int, name: *const c_char, base: *mut c_void) -> *mut c_void;
@@ -46,30 +57,79 @@ fn with_utf8<T>(saved: c_int, f: impl FnOnce() -> T) -> T {
     with_utf8_in(&UTF8, c"C.UTF-8", saved, f)
 }
 
-/// What glibc makes of `format` with the next arguments of `list`, which it takes: `None` when it fails. `saved` is the
-/// `errno` the library had.
-unsafe fn by_glibc(format: &[u8], list: &mut Arguments, saved: c_int) -> Option<Vec<u8>> {
-    let format = CString::new(format).ok()?;
-    let mut probe = *list;
-    with_utf8(saved, || {
-        // SAFETY: a format that ends and the arguments it asks for, which the caller's word is there.
-        let n = unsafe { glibc_vsnprintf(std::ptr::null_mut(), 0, format.as_ptr(), &mut probe) };
-        let n = usize::try_from(n).ok()?;
-        let mut made = vec![0u8; n + 1];
-        // The first call may have changed it, and a `%m` is what it was.
-        // SAFETY: this thread's errno, and as above with room for what the first call counted.
-        unsafe {
-            *errno() = saved;
-            glibc_vsnprintf(made.as_mut_ptr().cast(), n + 1, format.as_ptr(), list);
-        }
-        made.truncate(n);
-        Some(made)
-    })
+/// A character of a format and of what is made of it: a byte, or a wide character.
+pub trait Unit: Copy {
+    fn from_ascii(c: u8) -> Self;
+    /// This one if it is ASCII, else 0xff.
+    fn ascii(self) -> u8;
+    /// What glibc makes of `format` with the next arguments of `list`, which it takes: `None` when it fails. `saved` is
+    /// the `errno` the library had.
+    unsafe fn by_glibc(format: &[Self], list: &mut Arguments, saved: c_int) -> Option<Vec<Self>>;
+}
+
+impl Unit for u8 {
+    fn from_ascii(c: u8) -> u8 {
+        c
+    }
+    fn ascii(self) -> u8 {
+        if self.is_ascii() { self } else { 0xff }
+    }
+    unsafe fn by_glibc(format: &[u8], list: &mut Arguments, saved: c_int) -> Option<Vec<u8>> {
+        let format = CString::new(format).ok()?;
+        let mut probe = *list;
+        with_utf8(saved, || {
+            // SAFETY: a format that ends and the arguments it asks for, which the caller's word is there.
+            let n = unsafe { glibc_vsnprintf(std::ptr::null_mut(), 0, format.as_ptr(), &mut probe) };
+            let n = usize::try_from(n).ok()?;
+            let mut made = vec![0u8; n + 1];
+            // The first call may have changed it, and a `%m` is what it was.
+            // SAFETY: this thread's errno, and as above with room for what the first call counted.
+            unsafe {
+                *errno() = saved;
+                glibc_vsnprintf(made.as_mut_ptr().cast(), n + 1, format.as_ptr(), list);
+            }
+            made.truncate(n);
+            Some(made)
+        })
+    }
+}
+
+impl Unit for u32 {
+    fn from_ascii(c: u8) -> u32 {
+        u32::from(c)
+    }
+    fn ascii(self) -> u8 {
+        u8::try_from(self).unwrap_or(0xff).ascii()
+    }
+    unsafe fn by_glibc(format: &[u32], list: &mut Arguments, saved: c_int) -> Option<Vec<u32>> {
+        let format: Vec<u32> = format.iter().copied().chain([0]).collect();
+        with_utf8(saved, || {
+            // A stream that grows as it is written to: no size is guessed, and a -1 is glibc's own failure.
+            let (mut text, mut length): (*mut u32, usize) = (std::ptr::null_mut(), 0);
+            // SAFETY: a place for the stream's text and its length, which glibc fills when the stream is closed.
+            let file = unsafe { open_wmemstream(&mut text, &mut length) };
+            if file.is_null() {
+                return None;
+            }
+            // SAFETY: this thread's errno, the stream just made, a format that ends, and the arguments it asks for.
+            let n = unsafe {
+                *errno() = saved;
+                glibc_vfwprintf(file, format.as_ptr(), list)
+            };
+            // SAFETY: closing the stream makes `text` and `length` final; the text is glibc's `malloc`, which is freed.
+            unsafe {
+                fclose(file);
+                let made = (n >= 0 && !text.is_null()).then(|| std::slice::from_raw_parts(text, length).to_vec());
+                free(text.cast());
+                made
+            }
+        })
+    }
 }
 
 /// The flags of a conversion.
-fn flags(f: &[u8], i: &mut usize, s: &mut Spec) {
-    while let Some(&c) = f.get(*i) {
+fn flags<T: Unit>(f: &[T], i: &mut usize, s: &mut Spec) {
+    while let Some(c) = f.get(*i).map(|c| c.ascii()) {
         match c {
             b'-' => s.left = true,
             b'+' => s.plus = true,
@@ -83,20 +143,21 @@ fn flags(f: &[u8], i: &mut usize, s: &mut Spec) {
 }
 
 /// A conversion's width or precision: a number, or `*`, which may say its argument's place (`*2$`).
-fn number(f: &[u8], i: &mut usize, star: &mut bool, numbered: &mut bool) -> usize {
-    if f.get(*i) == Some(&b'*') {
+fn number<T: Unit>(f: &[T], i: &mut usize, star: &mut bool, numbered: &mut bool) -> usize {
+    let at = |i: usize| f.get(i).map_or(0, |c| c.ascii());
+    if at(*i) == b'*' {
         *i += 1;
         *star = true;
-        let digits = f[*i..].iter().take_while(|c| c.is_ascii_digit()).count();
-        if digits > 0 && f.get(*i + digits) == Some(&b'$') {
+        let digits = (*i..f.len()).take_while(|&j| at(j).is_ascii_digit()).count();
+        if digits > 0 && at(*i + digits) == b'$' {
             *i += digits + 1;
             *numbered = true;
         }
         return 0;
     }
     let mut n = 0usize;
-    while let Some(d) = f.get(*i).filter(|c| c.is_ascii_digit()) {
-        n = n.saturating_mul(10).saturating_add(usize::from(d - b'0'));
+    while at(*i).is_ascii_digit() {
+        n = n.saturating_mul(10).saturating_add(usize::from(at(*i) - b'0'));
         *i += 1;
     }
     n.min(0x7fff_ffff)
@@ -106,7 +167,8 @@ fn number(f: &[u8], i: &mut usize, star: &mut bool, numbered: &mut bool) -> usiz
 ///
 /// # Safety
 /// The arguments are those the format asks for.
-pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
+pub unsafe fn render<T: Unit>(f: &[T], list: &mut Arguments) -> Option<Vec<T>> {
+    let at = |i: usize| f.get(i).map_or(0, |c| c.ascii());
     // SAFETY: this thread's errno, which is what a `%m` shows.
     let saved = unsafe { *errno() };
     let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
@@ -114,13 +176,13 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
     // 80-bit value from where the 128-bit one is.
     let (mut numbered, mut quads) = (false, false);
     while i < f.len() {
-        if f[i] != b'%' {
+        if at(i) != b'%' {
             i += 1;
             continue;
         }
         let begin = i;
         i += 1;
-        if f.get(i) == Some(&b'%') {
+        if at(i) == b'%' {
             i += 1;
             continue;
         }
@@ -129,7 +191,7 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
         let (mut width_star, mut precision_star) = (false, false);
         s.width = number(f, &mut i, &mut width_star, &mut numbered);
         // `%n$`: the number is the argument's, and what follows is the conversion.
-        if f.get(i) == Some(&b'$') {
+        if at(i) == b'$' {
             numbered = true;
             i += 1;
             s = Spec::default();
@@ -139,7 +201,7 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
         if numbered && quads {
             super::unsupported("printf", "a numbered argument in a format with a long double, at offset", begin as i64);
         }
-        if f.get(i) == Some(&b'.') {
+        if at(i) == b'.' {
             i += 1;
             s.precision = Some(number(f, &mut i, &mut precision_star, &mut numbered));
             if numbered && quads {
@@ -147,15 +209,15 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
             }
         }
         let mut long_double = false;
-        while let Some(&c) = f.get(i) {
-            match c {
+        while f.get(i).is_some() {
+            match at(i) {
                 b'L' => long_double = true,
                 b'h' | b'l' | b'j' | b'z' | b't' | b'q' => {}
                 _ => break,
             }
             i += 1;
         }
-        let letter = f.get(i).copied().unwrap_or(0);
+        let letter = at(i);
         i += 1;
         if !(long_double && b"aAeEfFgG".contains(&letter)) {
             continue;
@@ -165,7 +227,7 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
             super::unsupported("printf", "a numbered argument in a format with a long double, at offset", begin as i64);
         }
         // What came before goes to glibc, with the arguments it uses; the arguments of this one are read here.
-        out.extend(unsafe { by_glibc(&f[start..begin], list, saved) }?);
+        out.extend(unsafe { T::by_glibc(&f[start..begin], list, saved) }?);
         if width_star {
             // SAFETY: the format says there is a number.
             let n = unsafe { list.whole() } as i32;
@@ -178,10 +240,10 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
             s.precision = usize::try_from(unsafe { list.whole() } as i32).ok();
         }
         // SAFETY: the format says there is a `long double`.
-        out.extend(quad::text(unsafe { list.quad() }, letter, s).bytes());
+        out.extend(quad::text(unsafe { list.quad() }, letter, s).bytes().map(T::from_ascii));
         start = i;
     }
-    out.extend(unsafe { by_glibc(&f[start.min(f.len())..], list, saved) }?);
+    out.extend(unsafe { T::by_glibc(&f[start.min(f.len())..], list, saved) }?);
     Some(out)
 }
 
@@ -275,7 +337,45 @@ pub unsafe extern "C" fn vsprintf_chk(
     c_int::try_from(made.len()).unwrap_or(-1)
 }
 
+/// `vprintf`: standard output.
+pub unsafe extern "C" fn vprintf(format: *const c_char, list: &mut Arguments) -> c_int {
+    // SAFETY: glibc's variable, a pointer to its standard output.
+    let out = unsafe { stdout };
+    unsafe { print_to(out, format, list) }
+}
+
+/// The characters before the zero.
+unsafe fn wide<'a>(s: *const u32) -> &'a [u32] {
+    // SAFETY: a wide string that ends.
+    unsafe { std::slice::from_raw_parts(s, (0..).take_while(|&i| s.add(i).read() != 0).count()) }
+}
+
+/// `vswprintf(to, n, format, list)`: the text is made whole and cut to the `n - 1` characters and a zero that there is
+/// room for. Text that did not fit is `EOVERFLOW` and -1, and no room at all `EINVAL` and -1.
+pub unsafe extern "C" fn vswprintf(to: *mut u32, n: usize, format: *const u32, list: &mut Arguments) -> c_int {
+    // SAFETY: this thread's errno.
+    let set_errno = |e: c_int| unsafe { *errno() = e };
+    if n == 0 {
+        set_errno(22);
+        return -1;
+    }
+    // SAFETY: a format that ends, and its arguments.
+    let Some(made) = (unsafe { render(wide(format), list) }) else { return -1 };
+    let kept = made.len().min(n - 1);
+    // SAFETY: `n` characters are the caller's, and `kept` and the zero are within them.
+    unsafe {
+        std::ptr::copy_nonoverlapping(made.as_ptr(), to, kept);
+        to.add(kept).write(0);
+    }
+    if made.len() >= n {
+        set_errno(75);
+        return -1;
+    }
+    c_int::try_from(made.len()).unwrap_or(-1)
+}
+
 variadic! {
+    swprintf, swprintf_with;
     snprintf, snprintf_with;
     sprintf, sprintf_with;
     asprintf, asprintf_with;
@@ -286,6 +386,11 @@ variadic! {
 unsafe extern "C" fn snprintf_with(r: &mut Registers, stack: *const u8) {
     let [to, size, format] = r.first();
     let answer = unsafe { print(to as *mut c_char, size as usize, format as *const c_char, &mut r.after(stack, 3)) };
+    r.answer(i64::from(answer));
+}
+unsafe extern "C" fn swprintf_with(r: &mut Registers, stack: *const u8) {
+    let [to, n, format] = r.first();
+    let answer = unsafe { vswprintf(to as *mut u32, n as usize, format as *const u32, &mut r.after(stack, 3)) };
     r.answer(i64::from(answer));
 }
 unsafe extern "C" fn sprintf_with(r: &mut Registers, stack: *const u8) {
@@ -319,6 +424,34 @@ pub unsafe extern "C" fn strtold(s: *const c_char, end: *mut *const c_char) -> _
     let p = quad::parse(text);
     if p.range {
         // ERANGE has the same number on both.
+        // SAFETY: this thread's errno.
+        unsafe { *errno() = 34 };
+    }
+    // SAFETY: the caller's place for one, or none, and the text has that many characters.
+    unsafe {
+        if !end.is_null() {
+            end.write(s.add(p.length));
+        }
+        std::mem::transmute::<u128, __m128i>(p.value)
+    }
+}
+
+/// `strtold_l`: Android has the one locale, and its decimal point is `.`: the locale is not looked at.
+#[allow(improper_ctypes_definitions, reason = "Android returns a long double in xmm0, as this type is")]
+pub unsafe extern "C" fn strtold_l(s: *const c_char, end: *mut *const c_char, _locale: *mut c_void) -> __m128i {
+    // SAFETY: as `strtold`.
+    unsafe { strtold(s, end) }
+}
+
+/// `wcstold`: the text is read as `strtold` reads it, and no number has a character that isn't ASCII, so one that isn't
+/// ends it.
+#[allow(improper_ctypes_definitions, reason = "Android returns a long double in xmm0, as this type is")]
+pub unsafe extern "C" fn wcstold(s: *const u32, end: *mut *const u32) -> __m128i {
+    // SAFETY: a wide string that ends.
+    let wide = unsafe { (0..).map(|i| s.add(i).read()).take_while(|&c| c != 0).collect::<Vec<u32>>() };
+    let text: Vec<u8> = wide.iter().map(|&c| if c < 0x80 { c as u8 } else { 1 }).collect();
+    let p = quad::parse(&text);
+    if p.range {
         // SAFETY: this thread's errno.
         unsafe { *errno() = 34 };
     }

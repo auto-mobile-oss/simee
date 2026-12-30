@@ -133,6 +133,7 @@ mod prefs_pane;
 mod presentation;
 mod rank;
 mod reader_controls;
+mod reader_outline;
 mod record;
 mod recordings;
 mod registry;
@@ -628,10 +629,12 @@ impl State {
         self.devices = scan.devices;
         // A scan taken before a shutdown started here landed still says Booted (#1462).
         self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
-        self.scan_error = scan.error.is_some() || scan.ios_unknown;
+        // A device set nothing has made yet is an empty list, not a failure (#6071).
+        let failed = scan.error.as_ref().filter(|e| e.cause != scan::ScanCause::NoSet).cloned();
+        self.scan_error = failed.is_some() || scan.ios_unknown;
         // What the last scan said is over, or said differently below.
         let said = self.scan.error.as_ref().map(|e| e.message.clone());
-        if said.is_some() && scan.error.is_none() && self.status == said {
+        if said.is_some() && failed.is_none() && self.status == said {
             self.status = None;
         }
         let error_changed = self.scan.error != scan.error;
@@ -650,7 +653,7 @@ impl State {
             self.prefs.current.prune_popouts(|u| devices.iter().any(|d| d.udid == u) || open.iter().any(|o| o == u));
         }
         let waiting = scan.error.as_ref().is_some_and(|e| e.cause == scan::ScanCause::Waiting);
-        if let Some(e) = scan.error {
+        if let Some(e) = failed {
             self.status = Some(e.message);
         }
         if std::mem::take(&mut self.scan.resolve_pending) {
@@ -1758,11 +1761,14 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
             if let Some(backend) = s.android_backend.clone() {
                 let id = udid.clone();
                 if s.run_job(&udid.clone(), jobs::BOOTING, move || {
+                    sim_api::refuse_undone(Platform::Android, &udid)?;
                     let device = backend.device(&udid)?;
                     backend.shutdown(&device)?;
                     backend
                         .device(&udid)?
-                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| Ok(()))
+                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| {
+                            sim_api::refuse_undone(Platform::Android, &udid)
+                        })
                         .map(drop)
                 }) {
                     // Booting again: the scan's state is the one shown, not a stop's.
@@ -1888,6 +1894,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     list::note_focus(s);
     // A dev overlays' snapshot nothing can read any more goes (#190).
     overlays::tidy(s);
+    // Nor does the screen reader's box outlast the picture it was drawn on (#6047).
+    changed |= reader_controls::tidy(s);
     for input in coalesce_moves(std::mem::take(&mut s.inputs)) {
         if s.offline || (s.live.is_none() && s.screen.is_none()) {
             continue;
@@ -2196,9 +2204,12 @@ fn live_booter(android: Option<sim_android::Android>) -> jobs::Booter {
                 // With audio: a person is watching this one (tools and farms boot silent), and
                 // with emu's Metal renderer when the settings ask (#1642).
                 Some(Box::new(move || {
+                    // Not while a canceled call is shutting it down.
                     backend
                         .device(&udid)?
-                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| Ok(()))
+                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| {
+                            sim_api::refuse_undone(Platform::Android, &udid)
+                        })
                         .map(drop)
                 }))
             }
@@ -4646,7 +4657,7 @@ mod tests {
         assert!(rt.find("lock-button").is_none() && rt.find("rotate-button").is_none());
         press(&mut rt, "crown-up");
         press(&mut rt, "side-button");
-        assert_eq!(rt.state.actions, vec![Action::Rotary(-1), Action::Button(Button::Side)]);
+        assert_eq!(rt.state.actions, vec![Action::Rotary(-sim_core::hid::CROWN_ROW_TICKS), Action::Button(Button::Side)]);
         let mut rt = runtime(apple_tv_scene);
         press(&mut rt, "back-button");
         press(&mut rt, "dpad-left");

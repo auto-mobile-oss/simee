@@ -66,7 +66,7 @@ jobs:
           save-if: false
       # OpenH264's assembly, as release.yml's Linux build.
       - if: ${{ !inputs.version && !inputs.published }}
-        run: scripts/ci/apt-install.sh nasm
+        run: scripts/ci/nasm.sh
         timeout-minutes: 10
       - name: Build simee and emu, packed as a release packs them
         if: ${{ !inputs.version && !inputs.published }}

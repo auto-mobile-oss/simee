@@ -104,6 +104,9 @@ struct Fake {
     needed: u32,
     count: u64,
     clock: Duration,
+    /// What one screen read takes, and how many reads after the PIN still see the confirm screen.
+    read: Duration,
+    lag: u32,
     log: Vec<String>,
     stale: bool,
     no_sensor: bool,
@@ -122,6 +125,8 @@ impl Fake {
             needed: 12,
             count: 0,
             clock: Duration::ZERO,
+            read: Duration::from_secs(2),
+            lag: 0,
             log: Vec::new(),
             stale: false,
             no_sensor: false,
@@ -148,7 +153,11 @@ impl Enroll for Fake {
     }
 
     fn screen(&mut self) -> Result<A11yNode, String> {
-        self.clock += Duration::from_secs(2);
+        self.clock += self.read;
+        if self.page == 1 && self.lag > 0 {
+            self.lag -= 1;
+            return Ok(self.pages[0].clone());
+        }
         if self.refuse_after.is_some_and(|n| self.log.iter().filter(|l| l.starts_with("touch")).count() >= n) {
             self.page = self.pages.len() - 1;
         }
@@ -253,6 +262,21 @@ fn an_unknown_screen_stops_the_flow_and_is_named() {
     let err = run(&mut f, &plan("4821")).expect_err("unknown");
     assert!(err.contains("Choose a screen lock") && !err.contains("English"), "no locale read, no advice: {err}");
     assert_eq!(f.log, ["start", "home"], "nothing was tapped or typed, and Settings was left");
+}
+
+/// A read of 0.3 s sees more of a page change than a dump of 2 s: a confirm screen on its way out
+/// gets no second PIN, and an unknown page is waited for as long as before.
+#[test]
+fn a_fast_reader_waits_as_long_for_a_slow_page() {
+    let read = Duration::from_millis(300);
+    let mut f = Fake { read, lag: 2, ..Fake::new("4821") };
+    assert_eq!(run(&mut f, &plan("4821")).expect("enrolled").pin_entries, 1);
+    let mut f = Fake { read, ..Fake::new("4821") };
+    assert!(run(&mut f, &plan("1111")).expect_err("wrong pin").contains("right PIN"));
+    assert_eq!(f.log.iter().filter(|l| *l == "pin").count(), 2);
+    let mut f = Fake { read, pages: vec![screen(vec![node(Role::Text, "Loading", None, None)])], ..Fake::new("4821") };
+    run(&mut f, &plan("4821")).expect_err("unknown");
+    assert!(f.clock >= UNKNOWN_FOR && f.clock < UNKNOWN_FOR * 2, "{:?}", f.clock);
 }
 
 #[test]

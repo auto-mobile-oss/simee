@@ -14,6 +14,7 @@ simee devices                                # the same command: `devices` is th
 simee form-factors
 simee doctor                                 # this host's setup: features on or off and why, each finding with a fix (--json)
 simee doctor --fix [--yes]                   # run the fixes that need no sudo or Apple ID (Android installs), after one confirmation, then check again
+simee doctor --platform ios [--check] [--fix] # only what one platform's devices need: a Mac with no Android can be ready for iOS
 simee doctor --check [--json]                # for a script: exit 0 ready, 1 not ready (a finding is `fail`), 2 or more the check couldn't run
 ```
 
@@ -30,7 +31,10 @@ answers), the renderer and its source, installed images against the host's ABI, 
 launch runs, free disk and ports 5554 and 5555. Each feature is judged against the
 [support matrix](development.md#support-matrix) for this host's OS, and each `warn` or `fail`
 finding names a fix: a command, an API method with its parameters, or a doc. `--json` prints the
-report: `findings` is `[{area, id, status, finding, fix}]`.
+report: `findings` is `[{area, id, status, finding, fix}]`. With `--platform ios` or `android`, the other
+platform's features and findings (for iOS: `emu`, the SDK, adb, images, ports; for Android: Xcode and
+its features) are left out, so `--check` and `--fix` don't act on them; free disk, drives and volumes
+always count. `summary.platform` says what was judged: `android`, `ios`, or `all`.
 
 ## iOS
 
@@ -47,7 +51,7 @@ simee boot Watch --companions                # also boots its linked phone first
 simee rotate Phone --orientation landscape-left   # or 90° clockwise without --orientation
 simee carplay Phone on                       # CarPlay display on a booted iPhone
 simee tap Phone 400 240 --display carplay    # ...then touch and screenshot it
-simee rotary Watch 20                        # the Digital Crown, forward: down a list (--delta for raw crown units)
+simee rotary Watch 20                        # the Digital Crown, forward: down a list (--delta for raw crown units, 10 a tick; a snapping list needs 8 ticks at once)
 simee watch-gesture Watch double-tap         # or wrist-flick
 simee button TV select                       # the Siri Remote: select, menu, home, play-pause, arrows
 simee remote-swipe TV left                   # its touch surface
@@ -74,8 +78,8 @@ Apple input is sent.
 **Headless devices (`--set`).** Simulator.app opens a window for every device of the default
 device set that boots, which slows each warm boot. `--set <dir>` (any command, or
 `SIMEE_IOS_DEVICE_SET=<dir>` for every command and for `simee serve` / `simee mcp`) works in another
-CoreSimulator device set, the directory `simctl --set` takes (`create` makes it; other commands
-refuse one that doesn't exist); no window ever attaches to its devices, and Simulator.app's own
+CoreSimulator device set, the directory `simctl --set` takes (`create` makes it; before that `list`
+finds no devices in it, `runtimes` and `device-types` answer, and commands for a device refuse it); no window ever attaches to its devices, and Simulator.app's own
 devices stay where they are. `--set ''` is the default set. The command's set goes with every call,
 so a running server works in it whatever its own environment says.
 
@@ -248,6 +252,7 @@ simee tooling stage [--platform android|ios] [items...] [--yes]   # download upd
 simee tooling apply [--platform android|ios] [items...] [--no-prewarm] [--when idle] [--yes]
 simee tooling stage --platform ios ios:24B8118 --yes   # a simulator runtime, named by build (os:build)
 simee tooling stage --platform ios ios:17.5 --cache /Volumes/farm/runtimes --yes   # a release, via the shared cache or Apple's catalog
+simee tooling stage --platform ios ios:24B8118 --cache s3://farm-cache/runtimes --yes   # from a bucket, read with this host's credentials
 simee tooling apply --platform ios --no-prewarm        # add staged runtimes, skip the dyld cache build
 ```
 
@@ -255,7 +260,8 @@ simee tooling apply --platform ios --no-prewarm        # add staged runtimes, sk
 (`ios:24B8118`, `tvos:24K122`); with none, `stage` takes every SDK pairing that is missing a runtime and
 `apply` every staged one. `--source auto|catalog|xcodebuild|cache` picks where a runtime comes from (default `auto`: the `--cache`
 or `SIMEE_RUNTIME_CACHE` cache, then Apple's public catalog once the Xcode license is accepted, then `xcodebuild`); a cache is a
-directory a stage also fills, or a read-only https mirror. `--no-prewarm` (iOS apply only) skips the dyld shared cache build the add
+directory a stage also fills, a read-only https mirror, or a read-only bucket, `s3://bucket/prefix` ([farm.md](farm.md#a-shared-runtime-cache)). With some Xcode versions the `xcodebuild` fallback installs the runtime
+directly instead of only downloading it: that item is `installed` and needs no `apply`. `--no-prewarm` (iOS apply only) skips the dyld shared cache build the add
 normally runs, as the API's `prewarm: false`. See `tooling_stage` and `tooling_apply` in
 [docs/api.md](api.md).
 

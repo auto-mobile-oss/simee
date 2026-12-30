@@ -84,7 +84,8 @@ The settle wait has its own budget, `settle_timeout_s` (`--settle-timeout`), cou
 of the boot, separate from `timeout_s` (the boot call). Its default is 600 s, and in `boot_many`
 150 s per device in flight above K = 4 (K = 8: 1200 s): settle times measured 250-537 s per device
 under load, and K storms at once make each one longer. A wait that runs out is not a failed boot:
-the result says `settled: false` with `settle_error` (the CPU over the last window), `waited_s`,
+the result says `settled: false` with `settle_error` (the CPU over the last window and the busiest
+process), `busiest` (up to five processes, their share of a core over that window), `waited_s`,
 `procs`, `cpu_pct`, `background_cpu_pct` and `foreground_cpu_pct`, and the device stays booted.
 The standalone `settle` method still fails when it runs out of time (waiting is all it does), with
 the same 600 s default.
@@ -205,8 +206,23 @@ golden of a device type on a runtime in the device set, recorded in
 the date and its UDID. While the runtime's build is unchanged it returns the recorded golden at
 once; otherwise (none yet, its device deleted, a runtime update) it creates one, boots it once
 until it settles, shuts it down and records it, deleting a stale one first. A boot that doesn't
-settle deletes the device and fails (raise `settle_timeout_s` on a busy host): a golden is only
-useful once its first boot finished. One build runs at a time on a host.
+settle deletes the device and fails, naming the busiest process: a golden is only useful once its
+first boot finished. Raise `settle_timeout_s` on a busy host, or `settle_cpu_pct` where that load is
+the device's steady state. One build runs at a time on a host.
+
+`on_unsettled: "keep"` (`--on-unsettled keep`) keeps a golden that booted but didn't settle in time,
+so its first boot isn't paid for again (#6023). It is shut down and recorded with `settled: false`
+and its last load (`unsettled`), `boot_many {clone_from}` clones it with a `warning`, and the next
+`golden_ensure` boots that device again until it settles (`settled_again`). If it still doesn't, it
+stays, with the new load, and the call fails unless it keeps unsettled goldens too. `rebuild` starts
+over with a new device.
+
+A `golden_ensure` canceled while it settles, or whose client has gone, stops at the next settle
+sample (#6042): the device it was building is shut down and deleted, the build lock is free, and the
+error starts with `canceled` and has the timings so far. `boot`, `boot_many` and `session_open` shut
+down the devices they started in the same way, never one another call booted or another owner has
+leased since. A `rebuild` with `on_unsettled: "keep"` never puts an unsettled golden in a settled one's
+place: the new one is deleted and the call fails.
 
 `golden_ensure {profile: "slim"}` (`simee golden ensure --profile slim`) is the golden's recipe
 (#2736): its one boot runs with that launchd profile, so it stores only what a slim first boot
@@ -796,7 +812,8 @@ when sizing a farm, or have apps ask for a smaller size (`SIMEE_CAMERA_SIZE`, do
 A device set can be any directory (`--set <dir>` on every command, `SIMEE_IOS_DEVICE_SET` for a
 whole farm; `golden ensure --set` and `boot-many --set` work there). Spotlight skips a directory
 whose name ends in `.noindex`, so a farm set such as `~/Library/Developer/simee-farm.noindex`
-keeps the host's `mds_stores` and `mdworker` off what its devices write, at no cost on hosts that
+keeps the host's `mds_stores` and `mdworker` off what its devices write (a namespace's own set is
+named so already, see "Namespaces" below), at no cost on hosts that
 don't index. What that saves on a host that does index is not yet measured (#2737; this farm's Mac
 has indexing off on every volume). Xcode, `xcodebuild` and Simulator.app see only the default set,
 so devices in such a set are driven through simee or `simctl --set <dir>`.
@@ -924,6 +941,49 @@ are API methods (`simee tooling ...`, `docs/api.md`); the policy is `tooling_pol
 Not yet measured: how much a pre-warmed cache or a rebuilt golden shortens the first boot and the
 settle time of the next device. Until a quiet-host run (`scripts/bench/`, 3 or more rounds) puts
 a row in `docs/benchmarks.md`, nothing above claims a speedup.
+
+## A shared runtime cache
+
+A simulator runtime is 4 to 11 GB, and `tooling_stage {platform: "ios"}` can take it from a cache the
+whole farm shares before it asks Apple. `cache` (`--cache`), or `SIMEE_RUNTIME_CACHE` on the host, names one of:
+
+- a directory, which simee reads and fills;
+- `https://mirror.example/runtimes`, the same files on a web server, read only;
+- `s3://bucket/prefix`, the same files in a bucket on AWS or a compatible store, read only (#6014).
+
+A cache holds `<os>-<build>/manifest.json` and the disk image it names. **simee doesn't write to a
+bucket yet** (#6104): stage with a directory as the cache on one host, then copy that directory to the bucket with your own tool.
+
+**Credentials for a bucket.** simee uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with
+`AWS_SESSION_TOKEN` for temporary ones) when they are set. Otherwise it asks the AWS CLI, version 2,
+with `aws configure export-credentials --format process`, for up to 30 s, so a profile, a sign-in or
+a machine's role works as far as the CLI knows it. simee reads no AWS file and calls no metadata
+endpoint itself. The CLI can't ask you anything then, such as a one-time code: sign in with it first. When simee finds no credentials, the message says what is missing. Each try is signed anew, so a long
+download that breaks off goes on where it stopped; when the store answers 400 or 403, simee asks for the credentials once more.
+
+**Region.** `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `aws configure get region`, then `us-east-1`
+when the CLI is missing or names none; a CLI that doesn't answer in time is an error.
+simee doesn't follow a store's redirect to another region: it says to check the region.
+
+**A compatible store.** Set `SIMEE_RUNTIME_CACHE_ENDPOINT=https://store.example:9000` on the host. It
+is a host's setting and not a call's parameter, so a caller can't choose where signed requests go. It is a scheme, a
+host and a port: `https`, or `http` for this host only (reached without a proxy), and no link-local address. The bucket goes in the path there; on AWS it goes in the host name, unless it has a dot.
+
+**What the check covers.** The image must have the size and the SHA-256 the cache's own manifest
+gives, because Apple's catalog states no hash. That catches a damaged image or one swapped alone, not someone
+who can write to the cache and replaces both files. Give the hosts a read-only role (`s3:GetObject` on the
+prefix) and let one trusted job fill the bucket.
+
+A 403 can mean that the object isn't there or that the credentials may not read it: S3 answers the same for
+both when the role can't list the bucket. The message says both.
+
+simee downloads with the system's `curl`. For a bucket it ignores a `.curlrc`: set a proxy with `HTTPS_PROXY`. A mirror
+and Apple's catalog are read with the `.curlrc` as before. Addresses go to curl on its standard input, and messages show them without the query.
+
+**What a stage answers.** `cache` is the cache's address and each item's `source` says what served it. From a bucket the
+item also has `object`, `s3://bucket/key`. When the bucket has no entry, refuses the credentials, or holds an image that
+fails the check, `native_skipped` says why (the CLI prints it as `not used:`) and `source: auto` goes on to Apple's catalog and then `xcodebuild`;
+`source: cache` fails with the same reason. A bad entry is never used and stays in the bucket until someone replaces it there.
 
 ## Queued boots and the ceiling
 
@@ -1255,7 +1315,7 @@ in a namespace.
 Namespaces: a name is 1 to 64 letters, digits, `.`, `_` or `-`. With hash = the first 10 hex digits of its SHA-256, the
 socket is `$TMPDIR/simee-<hash>.sock` (under `/tmp` when `$TMPDIR` would push it past 103 bytes, so a deep state directory
 never matters), the state directory `<user state dir>/namespaces/<name>` (else `$TMPDIR/simee-<hash>`), the iOS device
-set `<state dir>/ios-set` (made by the first `create` or iOS `session_open`), and the console ports a block of 16 (eight emulators) from the pool 6000-6511, clear of
+set `<state dir>/ios-set.noindex` (made by the first `create` or iOS `session_open`; see below), and the console ports a block of 16 (eight emulators) from the pool 6000-6511, clear of
 stock's 5554-5682. The block starts at a stable hash of the name and moves on to the next when another live namespace
 holds it; claims are files in `$TMPDIR/simee-ns/`, held while that namespace's socket exists or for ten minutes. Each
 of `SIMEE_SOCKET`, `SIMEE_STATE_DIR`, `SIMEE_IOS_DEVICE_SET` and `SIMEE_EMU_PORTS` still overrides its part. The CLI
@@ -1264,6 +1324,18 @@ resolved values. The guard: with a namespace or `SIMEE_STATE_DIR` set, a command
 `$TMPDIR/simee.sock` (named with `SIMEE_SOCKET` or `--socket`: the default is the state directory's own; a server answers there, or auto-start would start one; `serve` always) is refused unless
 `--allow-shared` or `SIMEE_ALLOW_SHARED=1`. Not yet: the pool is fixed, ports are claimed only by `simee`'s own CLI (an
 `emu` started by hand in the range isn't seen), and the guard is not applied on Windows pipes.
+
+A namespace's iOS device set is named `.noindex` so that Spotlight skips it (#6026). simee called it `ios-set` before,
+and one that is there stays in use under that name: simee never renames it, since the simulator service may have it open.
+With both there, simee uses the one that has devices, and `ios-set.noindex` when neither or both do. Both do only when
+an older simee and a newer one created devices in turn; each command then names the other set on stderr, `doctor` lists
+it as `another set`, and `--set <state dir>/ios-set` reaches its devices. Sessions and pools look after their devices in whichever set they are in. `SIMEE_IOS_DEVICE_SET` overrides all of this. To
+move an old set out of the index, delete its devices, then remove the `ios-set` directory (an empty one stays in use):
+the next `create` makes `ios-set.noindex`.
+
+Until the set is made, `devices` (`simee list`) answers with no simulators, `runtimes` and `device_types` with what the
+host has, and `farm_status` with no reusable ones; none of them makes the directory (#6025). A call that needs a simulator
+says that the set doesn't exist.
 
 | AutoMobile setting (env var / file / default, source file:line) | what it does | simee equivalent | Status | Issue |
 | --- | --- | --- | --- | --- |

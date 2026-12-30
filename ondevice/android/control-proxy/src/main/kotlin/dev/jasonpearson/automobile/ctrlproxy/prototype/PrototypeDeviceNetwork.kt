@@ -10,6 +10,17 @@ internal object PrototypeDeviceNetwork {
       OkHttpClient(),
     )
   private var images: PrototypeRemoteImageLoader? = null
+  private var media: PrototypeRemoteMedia? = null
+
+  /** What the video players download with; one for both, as their files share a directory. */
+  @Synchronized
+  fun media(context: Context): PrototypeRemoteMedia =
+    media
+      ?: HttpPrototypeRemoteMedia(
+          OkHttpClient(),
+          context.cacheDir.resolve("prototype-remote-media"),
+        )
+        .also { media = it }
 
   @Synchronized
   fun images(context: Context): PrototypeRemoteImageLoader =

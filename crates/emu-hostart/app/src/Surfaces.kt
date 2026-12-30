@@ -33,6 +33,17 @@ object Surfaces {
     /** The SurfaceTexture it is, which is told of each picture. */
     var texture: WeakReference<SurfaceTexture>? = null
 
+    /** When the picture was given. */
+    var time = 0L
+
+    /** The app's own texture that has a SurfaceTexture's pictures, and its OpenGL context, which is 0 until one was asked for. */
+    var name: Int? = null
+    var context = 0L
+
+    /** Which picture is in it, of when: another only when the app asks. */
+    var taken = 0L
+    var takenTime = 0L
+
     /** The ImageReader it is, and the pictures that wait there. */
     var reader: WeakReference<ImageReader>? = null
     val waiting = ArrayDeque<Bitmap>()
@@ -133,10 +144,15 @@ object Surfaces {
       val was = w.shown
       w.shown = w.next
       w.next = was
-      w.frames++
+      w.count()
       w.keep()
     }
     tell(w)
+  }
+
+  private fun Window.count() {
+    frames++
+    time = System.nanoTime()
   }
 
   /** Keeps the picture for an ImageReader, which gets each in its turn, and no more than it has room for. */
@@ -180,7 +196,7 @@ object Surfaces {
       if (config == Bitmap.Config.ARGB_8888) b.setHasAlpha(format == PixelFormat.RGBA_8888 && PixelFormat.formatHasAlpha(w.format))
       if (!w.drawing) w.next = w.shown
       w.shown = b
-      w.frames++
+      w.count()
       w.keep()
     }
     tell(w)
@@ -235,9 +251,10 @@ object Surfaces {
   private fun of(t: SurfaceTexture) = of(t.get("mSurfaceTexture") as Long)
 
   @JvmStatic
-  fun texture(t: SurfaceTexture, weak: WeakReference<SurfaceTexture>) {
+  fun texture(t: SurfaceTexture, weak: WeakReference<SurfaceTexture>, detached: Boolean, name: Int) {
     val id = make(1, 1, PixelFormat.RGBA_8888)
     of(id)!!.texture = weak
+    if (!detached) of(id)!!.name = name
     t.set("mSurfaceTexture", id)
   }
 
@@ -252,10 +269,73 @@ object Surfaces {
 
   /** Released, or collected: whoever still has a Surface of it can draw into it no more. */
   @JvmStatic
-  @Synchronized
   fun textureGone(t: SurfaceTexture) {
-    all -= t.get("mSurfaceTexture") as Long
+    val id = t.get("mSurfaceTexture") as Long
+    val w = synchronized(this) { all.remove(id) } ?: return
+    // An app may be putting a picture in its texture on another thread.
+    synchronized(w) { if (w.taken != 0L) Natives.filmGone(id) }
   }
+
+  /** Puts the last picture in the app's texture, in the OpenGL context of this thread, which stays the one it is for. */
+  @JvmStatic
+  fun textureUpdate(t: SurfaceTexture) {
+    val id = t.get("mSurfaceTexture") as Long
+    val w = of(id) ?: throw RuntimeException("Error during updateTexImage (see logcat for details)")
+    synchronized(w) {
+      // For no texture there is nothing to do, and Android says nothing of it either.
+      val name = w.name ?: return
+      val now = if (Natives.hasGl) Natives.glContext() else 0L
+      check(now != 0L && (w.context == 0L || w.context == now)) { "Unable to update texture contents (see logcat for details)" }
+      w.context = now
+      val picture = w.shown?.takeIf { w.taken != w.frames }
+      Natives.film(id, name, picture, picture != null && !picture.hasAlpha())
+      w.taken = w.frames
+      if (picture != null) w.takenTime = w.time
+    }
+  }
+
+  /** What Android answers when it can't: any number but 0 will do. */
+  private const val REFUSED = -22
+
+  /** Takes the texture from the app's context, which has it no more; the picture stays for another. */
+  @JvmStatic
+  fun textureDetach(t: SurfaceTexture): Int {
+    val w = of(t) ?: return REFUSED
+    synchronized(w) {
+      val name = w.name ?: return REFUSED
+      val now = if (Natives.hasGl) Natives.glContext() else 0L
+      if (now == 0L || (w.context != 0L && w.context != now)) return REFUSED
+      Natives.filmless(name)
+      w.name = null
+      w.context = 0L
+    }
+    return 0
+  }
+
+  @JvmStatic
+  fun textureAttach(t: SurfaceTexture, name: Int): Int {
+    val id = t.get("mSurfaceTexture") as Long
+    val w = of(id) ?: return REFUSED
+    synchronized(w) {
+      val now = if (Natives.hasGl) Natives.glContext() else 0L
+      if (now == 0L || w.name != null) return REFUSED
+      w.name = name
+      w.context = now
+      Natives.film(id, name, null, false)
+    }
+    return 0
+  }
+
+  /** The first row is the upper one, where OpenGL has the lower one first; before any picture, nothing is turned. */
+  @JvmStatic
+  fun textureMatrix(t: SurfaceTexture, to: FloatArray) {
+    android.opengl.Matrix.setIdentityM(to, 0)
+    if ((of(t)?.taken ?: 0L) == 0L) return
+    to[5] = -1f
+    to[13] = 1f
+  }
+
+  @JvmStatic fun textureTime(t: SurfaceTexture): Long = of(t)?.takenTime ?: 0L
 
   @JvmStatic fun textureReleased(t: SurfaceTexture) = of(t) == null
 

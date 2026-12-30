@@ -15,7 +15,7 @@
 #   lint    scripts/lint.sh --require: shellcheck, shfmt, typos, actionlint, yamllint, provenance
 #   script  every scripts/**/test-*.sh (scripts/script-tests.sh, strict: a test whose tool is missing
 #           fails), the slowest started first (scripts/script-tests-slow.txt)
-#   dex     the script test that needs a JDK
+#   dex     what needs a JDK: a script test, and the on-device programs' dexes rebuilt from their sources
 #
 # Each lane's output is kept apart and printed whole, in a log group, when the lane ends. A step
 # that fails is named in an error line (`checks: FAILED: <lane>: <step>`) and the lane goes on to
@@ -28,6 +28,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
 # lane|step name|command, the command run by `bash -c` from the repository root.
+# shellcheck disable=SC2016 # a step expands its own variables
 steps=(
   # The script tests: every scripts/**/test-*.sh, several at once (scripts/script-tests.sh, #4027). A new
   # one runs here with no line added. They run on every change, not scoped like `linux`:
@@ -37,6 +38,9 @@ steps=(
   'script|script tests|SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 bash scripts/script-tests.sh'
   # In script-tests-exceptions.txt, because mek runs that list and has no JDK.
   'dex|test-dex-names|SCRIPT_TESTS_STRICT=1 bash scripts/host-art/test-dex-names.sh'
+  # The dexes simee carries for Android devices are byte for byte what their sources and pinned tools build (#6012). JDK 21 is
+  # the version that writes those bytes.
+  'dex|on-device dexes|JAVA_HOME=$JAVA_HOME_21_X64 crates/sim-android/native/build.sh --check'
   'lint|lint.sh|scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint'
   # The macOS test list names every crate with macOS-specific code, and Linux x86 boot's push paths
   # every file its build reads (this reads `cargo metadata`).

@@ -85,6 +85,11 @@ scoop install simee && simee ui               # Windows
 (`.tar.gz`, `.zip` on Windows) hold the desktop alone, at the archive's root: `simee.app` on
 macOS, `simee-desktop` on Linux, `simee-desktop.exe` on Windows; you rarely need them by hand.
 
+Reading an Android device's screen, acting on it and changing its settings need no JDK and no SDK `build-tools` or
+platform on the host: the programs simee runs on the device for them are in the `simee` binary, already built. A JDK is
+still needed to build a Gradle project (`build-app`, `host_test`), to install an `.aab` or `.apks` (bundletool), and to
+change those two programs in a source checkout. `ui_updates` compiles its Compose agent on the host, with clang and lld.
+
 ## From source
 
 ```sh
@@ -224,8 +229,7 @@ runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
   [android.md](android.md#rendering-modes).
 - With no display, `CI` set or `-no-window`, a phone boots at 540x960 and 30 Hz, as in software mode;
   `emu -avd NAME -profile full` keeps the AVD's own screen.
-- Images need API 34 or newer. Of API 34's, `emu` refuses Automotive with the Play Store and older phone images, and says
-  why ([android.md](android.md#api-34-on-x86-64-linux)). arm64 images are refused.
+- Images need API 29 or newer ([android.md](android.md#api-29-to-33-on-x86-64-linux)). arm64 images are refused.
 - arm64 Linux with KVM is a different board that no Android image has been booted on yet
   ([android.md](android.md#linux-hosts-with-kvm)).
 
@@ -331,13 +335,14 @@ removed, through `simee tooling setup` in place of `emu -provision`. This exact 
 
 What to know before you rely on it ([all of it](android.md#limits-of-simees-own-cpu)):
 
-- **Three crashes are unexplained** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)): in 345 rounds of
+- **Races in Android's own code crash an app more often than on KVM** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)): in 345 rounds of
   continuous use the API 36 Play Store image crashed once in WebView, once in Google Maps and once in the garbage collector of
   Android's runtime, in the Google app. KVM beside it had no crash in 401 rounds, nor had API 36 `default` and Google TV on this CPU.
+  The faults behind them have since been seen on KVM too.
 - **The API 35 image with 16 KB pages crashes now and then, on KVM too**: Android's own programs did in 5 of 18 first boots here
   and in 7 of 18 on KVM.
 - **Automotive images of API 34 and 35 boot and draw, but on a slow host their car and audio services can time out** and take
-  the launcher and other apps down ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). Those limits can't be changed.
+  the launcher and other apps down ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)): API 35 in 4 of 8 boots at first, and in none of 24 with a faster version of this CPU, on faster hosts. Those limits can't be changed.
 - **Some things are slower than in the QEMU that ran the guest before v0.6.0**: code that another process has run before, in a program
   that starts, random loads in a large area of memory, some interpreters, and starting programs from `adb shell`
   (`getprop`, `pm`, `dumpsys`). Boots, frames while scrolling, app starts, file transfers and installs are faster, and memory and idle

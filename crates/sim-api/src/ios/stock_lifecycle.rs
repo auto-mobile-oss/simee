@@ -164,7 +164,25 @@ fn boot_by(
     let mut plan = super::boot_plan(p, 1, false, || super::build_shapers(&[d.info().runtime_id]))?;
     plan.stock = stock;
     plan.charged = called.elapsed();
-    let mut timed = super::boot_device(d, &plan, &crate::progress::launching)?;
+    // A boot canceled on its way: the device this call started is shut down, by whoever let go of
+    // the call when it runs apart from its caller (`methods::boot_one`), else here. One another
+    // caller booted is left as it was.
+    let launched = std::cell::Cell::new(false);
+    let launching = || crate::progress::launching().inspect(|()| launched.set(true));
+    let undo = |e: String| {
+        if !launched.get() || crate::progress::caller_left() || !e.starts_with(crate::settle::CANCELED) {
+            return e;
+        }
+        let _held = match crate::undo::hold(Platform::Ios, &d.info().udid) {
+            Ok(held) => held,
+            Err(theirs) => return format!("{e}; this call had started it, but {theirs}, so it was left running"),
+        };
+        match super::shutdown_device(d) {
+            Ok(()) => format!("{e}; this call had started it, so it was shut down"),
+            Err(why) => format!("{e}; this call had started it, and shutting it down failed ({why})"),
+        }
+    };
+    let mut timed = super::boot_device(d, &plan, &launching, &crate::progress::call_canceled).map_err(undo)?;
     // The device's saved camera links (#323): its feed and the device-wide injection.
     crate::camera::ios_booted(&mut crate::camera_host::Backend(s), &crate::camera_host::PROCESS, &d.info().udid);
     // `ready: "ui"` (#2485): then SpringBoard's screen readable, before the boot's deadline
@@ -180,6 +198,13 @@ fn boot_by(
             (|| ready::stock_check(d), || ready::stock(d, deadline, called)),
         )
         .map_err(|e| format!("{} booted, but {e}", d.info().name))?;
+        if ready::not_ready(&ui).is_some() && crate::progress::call_canceled() {
+            return Err(undo(format!(
+                "{} after {} s",
+                crate::settle::CANCELED_READING,
+                crate::settle::round(called.elapsed().as_secs_f64())
+            )));
+        }
         ready::merge(&mut timed, ui);
         return Ok(timed);
     }

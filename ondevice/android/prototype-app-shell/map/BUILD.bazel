@@ -4,6 +4,14 @@ load("//bazel/android:defs.bzl", "android_app_module")
 load("//bazel/android:notices.bzl", "third_party_notices")
 load("//ondevice/android/prototype-app-shell:shell.bzl", "SHELL_DEPS", "SHELL_PROGUARD_SPECS", "SHELL_TEST_DEPS")
 
+# xtask's tests compare these generated files with the contract (`cargo xtask prototype-models`).
+exports_files(
+    [
+        "src/main/assets/capabilities.json",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
 _DEPS = SHELL_DEPS + ["//ondevice/android/prototype-map-maplibre"]
 
 # The `map` template (#4684): the app shell of the directory above and MapLibre, for a prototype with a

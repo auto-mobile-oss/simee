@@ -289,7 +289,17 @@ action that answered a failure, then the tap. An action can run and still answer
 field takes focus and answers -25200), so the tap needs a read after the refusal in which the node is
 still there and unchanged (label, value, checked, selected, focused, enabled, and its window's
 element count); a node that changed or went away, or one covered as above, is not tapped, and the
-answer is the AX one (`accepted: false, via: ax`) with `no_tap` saying why. An action is sent once:
+answer is the AX one (`accepted: false, via: ax`) with `no_tap` saying why. With VoiceOver on, one tap
+only selects, so the second attempt is VoiceOver's own (#6046): a tap puts its focus on the node, and once a
+read shows it there a double tap lands on the same point (`gesture: double_tap`, and a `note`). Each
+read right before a touch must show the node as the refusal left it (role, label, value, states, box, its
+window's element count) with nothing over the point. When it doesn't, the focus goes to another node,
+or VoiceOver was started some other way before iOS 27.2 and leaves touches to the app, no double tap is
+sent: `accepted: false` and `no_tap`. Once the first tap was sent, a focus that never moved or a
+screen that changed without the double tap is `ambiguous`: VoiceOver may have left that tap to the
+app. So are two taps too far apart for one double tap. A change in the moment
+between the last read and the double tap can still misplace the press, as it can any tap. The read after the
+refusal says whether VoiceOver is switched on, so with it off nothing more is asked. An action is sent once:
 a failure after it was sent is `ambiguous`, including a HID press that fails once started. Only the
 numbers above are ever sent, and the helper itself refuses any other number from any client: others
 can crash the app that receives them (2014, scroll to a point, aborts SpringBoard when its value
@@ -309,8 +319,8 @@ from one):
 | --- | --- |
 | `home` | The Home button (every Apple device that has one) |
 | `recents` | The Home button twice, as AutoMobile opens the App Switcher on a simulator; nothing when it is already up. The answer's `showing` says whether the switcher came up within 4 s, with a `warning` when it didn't (no app open, or the press wasn't taken) |
-| `notifications` | A swipe down from the top edge, left of the middle |
-| `quick_settings` | A swipe down from the top right corner; up from the bottom edge on an iPhone with a Home button |
+| `notifications` | A swipe down from the top edge, left of the middle; nothing when it is already up, and once more when it isn't up 2 s later. `showing` says whether it came up, with a `warning` when it didn't (the device is locked, or something took the swipe) |
+| `quick_settings` | A swipe down from the top right corner; up from the bottom edge on an iPhone with a Home button. Checked and tried again as `notifications` is |
 
 The last three run on an iPhone or iPad. iOS has no `back` or other global action: those answer
 `unsupported`. `accepted` means the input was delivered.
@@ -322,8 +332,8 @@ The last three run on an iPhone or iPad. iOS has no `back` or other global actio
 and later, `dumpsys window displays` cut by `grep` to the lines the insets read (#4568; the same call, no
 second adb round trip: a read that has no such dump is a read as before) (an uncompressed dump, so the
 views accessibility ignores are in it, as the reader reads them), converted on the host
-(`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (the JVM
-starting); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
+(`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (half of
+it `uiautomator` starting, half the wait for a still screen and the read); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
 still and simee tries three times, so a screen that keeps moving fails after about 34 s.
 `stock_timeout_ms` on `observe` bounds that, all tries together (#4913): the device's own `timeout`
 ends the dump, and the error says the limit was reached. Under 2 to 3 s even a still screen may not be read. The frame has the shape above; what a dump can't
@@ -375,6 +385,20 @@ over: `observe`, `act` and `system_alert` with `backend: "stock"` stop the reade
 the hand-off and answers its next poll with `reset: true` and the restarted reader's frame, then
 streams diffs as before; a feed in another process ends, as at an `observe_stop`. A hand-off costs
 the reader's restart, about 1 to 2 s on top of the dump.
+
+`a11y_tree`, `a11y_element` and `a11y_audit` take `backend` too. By default (`auto`, native first)
+they read through the reader whether or not one runs: with none, they start one, read, and stop it,
+so `uiautomator` and instrumentation can connect afterwards; one that ran is left running. An
+`observe` or a new `watch` in the same process waits for such a read; one in another process that
+connects during it loses its connection when the reader stops (`observe` starts another). When the
+reader can't be started or read, `auto` dumps and says why (`fallback_reason`); a test that holds
+UiAutomation is left alone, and both reads then fail and name it. `stock` is the dump, with the
+hand-off above. The reader reads at once, where the dump first waits for the screen to be still: call
+`wait_idle` before a read that must not catch an animation halfway.
+
+Until simee 0.7.0 `auto` dumped unless a reader ran. The two trees differ (below), so element ids
+from a dump don't fit the reader's tree, and an `a11y_audit` baseline recorded from a dump may
+report new findings: record it again, or audit with `backend: "stock"`.
 
 ### The tree read through the reader
 
@@ -1492,8 +1516,8 @@ list no window; while the system services are absent it can fail with a `NullPoi
 wait (40 s plus the device's start budget: 60 s by default, minutes in software mode), and a first
 frame with no window is not given as the screen (a server that still reads none at the deadline, the
 screen being off, gives that frame as it reads: it is healthy). Only failures a coming-up framework answers are
-asked again (`sim_android::ui::framework_coming_up`); a busy connection, a missing `d8` or a device
-that is gone ends the watch at once, saying why, and so does a framework that hasn't come back in
+asked again (`sim_android::ui::framework_coming_up`); a busy connection, a cache directory
+the server's dex can't be written to or a device that is gone ends the watch at once, saying why, and so does a framework that hasn't come back in
 time (`the UI server didn't come back after the framework restarted within 60s: ...`). Ending the
 feed (`stop`, `observe_stop`, idle) in the gap ends the wait and cancels the start in progress, which
 stops the server process it had launched (by the pid it recorded) and removes its log, so no server comes up

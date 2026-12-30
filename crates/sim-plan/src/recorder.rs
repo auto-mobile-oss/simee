@@ -317,6 +317,11 @@ impl Recorder {
         self.steps.len()
     }
 
+    /// The tool of the last step.
+    pub fn last_tool(&self) -> Option<&'static str> {
+        self.steps.last().map(|s| s.tool)
+    }
+
     pub fn calls(&self) -> usize {
         self.calls
     }

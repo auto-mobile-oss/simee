@@ -918,16 +918,16 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// An image emu can't lay the CA over (#2279; here an x86_64 one) is refused before
-    /// anything changes, with the manual path named; an EROFS system (a Play Store image) takes it.
+    /// An image emu can't lay the CA over (#2279; here a file that is no disk) is refused before
+    /// anything changes, with the manual path named; an EROFS system (a Play Store image, here for x86_64) takes it.
     #[cfg(feature = "inspect")]
     #[test]
     fn network_inspect_through_an_image_that_cant_take_the_ca_is_refused_up_front() {
         let (mut s, root, adb, _emulator) = session_named("inspect-image-cant", Emu::Simee, "imagedcant");
         let avd_dir = s.android.backend().device("imagedcant").expect("device").avd.as_ref().expect("avd").dir.clone();
         adb.no_root();
-        let err = run_on(&mut s, "imagedcant", "network_inspect", json!({"on": true})).expect_err("an x86_64 image");
-        assert!(err.contains("x86_64 images") && err.contains("trust: \"manual\""), "{err}");
+        let err = run_on(&mut s, "imagedcant", "network_inspect", json!({"on": true})).expect_err("no disk");
+        assert!(err.contains("system image") && err.contains("trust: \"manual\""), "{err}");
         assert!(emu_avd::system_ca::declared(&avd_dir).0.is_empty() && adb.http_proxy().is_none(), "nothing changed");
         assert!(run_on(&mut s, "imagedcant", "network_flows", json!({})).is_err(), "no proxy left running");
         std::fs::remove_dir_all(root).ok();
@@ -1130,9 +1130,9 @@ mod tests {
         session_with(tag, emu, name, None)
     }
 
-    /// The system image an AVD of [`session_with`] has: a placeholder (x86_64,
-    /// which takes no CA yet), or an arm64 image whose `system` is ext4 or EROFS. Only the
-    /// `inspect` tests build the arm64 variants.
+    /// The system image an AVD of [`session_with`] has: a placeholder that is no
+    /// disk and takes no CA, or one whose `system` is ext4 (arm64) or EROFS (x86_64). Only the
+    /// `inspect` tests build those two.
     #[derive(Clone, Copy)]
     #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
     enum Sys {
@@ -1142,7 +1142,7 @@ mod tests {
 
     fn session_with(tag: &str, emu: Emu, name: &str, sys: Option<Sys>) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
         let root = sim_core::scratch::Scratch::short(&format!("sa-net-{tag}"));
-        let abi = if sys.is_some() { "arm64-v8a" } else { "x86_64" };
+        let abi = if matches!(sys, Some(Sys::Ext4)) { "arm64-v8a" } else { "x86_64" };
         let image = root.join(format!("sdk/system-images/android-36/google_apis/{abi}"));
         std::fs::create_dir_all(&image).expect("image dir");
         match sys {

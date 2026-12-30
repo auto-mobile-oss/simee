@@ -9,7 +9,7 @@ var methodHashes = [...]uint64{
 	0x610956c89d8b9276, // identity
 	0xfed5f303966e4063, // host
 	0x966b3467d90e71b3, // devtools
-	0xf9500d23bd1f361d, // doctor
+	0x15f776fd6d549077, // doctor
 	0x0e5e2d31c838e731, // devices_usage
 	0xb9ad6a8e7e37a9d9, // memory_sample
 	0x2850c3f778c62ac6, // form_factors
@@ -17,8 +17,8 @@ var methodHashes = [...]uint64{
 	0xd25a0a8a9f9a6222, // runtimes
 	0x514484e24accdf1d, // devices_partial
 	0xea7d8589f8e5c1b3, // runtimes_partial
-	0xacbb39003fd5b261, // tooling_inventory
-	0x6d1d38ec9bd55c32, // tooling_check
+	0x6c832e8f69797e14, // tooling_inventory
+	0x104d3de96609203a, // tooling_check
 	0xaccc4b476735ee02, // tooling_sdk
 	0x1797cf1976057430, // tooling_install
 	0x316846b012011f3f, // tooling_images
@@ -29,16 +29,16 @@ var methodHashes = [...]uint64{
 	0xfe500d8a63904f91, // storage
 	0x71bc8da69603ea35, // reclaim
 	0x31f502df627db2fb, // storage_mark
-	0x69e66784e04ce562, // tooling_setup_plan
-	0x67fe84e15a74125a, // tooling_xcode
-	0x1539efcc270c841a, // tooling_setup
+	0x383872a816ddfd86, // tooling_setup_plan
+	0xacafeacec686705e, // tooling_xcode
+	0xbc10e9c3f67d713f, // tooling_setup
 	0xb10f3ac58c84c09e, // tooling_policy
 	0xdfd26c0ff1c4f0cd, // tooling_pin
 	0x9cceb53c564ac5fb, // device_types
 	0x26b7c8e0d4c984ab, // create
 	0xfb741c79728dfd6b, // delete
-	0xef73e1c33cbdc3f9, // boot
-	0x566dce1bb028b0df, // boot_many
+	0xf7f6914a47687143, // boot
+	0xf1c15f58feb11944, // boot_many
 	0xd224c0ebfc49bef9, // park
 	0x8cb1738aee418897, // unpark
 	0x54afecbee5420797, // admission_check
@@ -61,8 +61,8 @@ var methodHashes = [...]uint64{
 	0x9008d59fb976ec9b, // profile
 	0xbac821021a1f9e6e, // device_resources
 	0x441fe640e5f63443, // clone
-	0xfebfc36c77e85404, // golden_ensure
-	0x383d1a9512819458, // golden_list
+	0x9910e6ccbba86c86, // golden_ensure
+	0x4e8a11f5dab40935, // golden_list
 	0x47122f4074a09c5a, // rename
 	0x9f4345ce1f27263c, // relocate
 	0xfc533223f93a2302, // export
@@ -107,9 +107,9 @@ var methodHashes = [...]uint64{
 	0x70f9e968bf03db58, // frame_stats
 	0x191df1ab7f6dc5ed, // signposts
 	0x233664da7435813f, // stream_start
-	0x68d97713c46d54f1, // stream_status
-	0x463c6ebf2657e6e4, // stream_stop
-	0xef83586afef1aaa1, // streams
+	0x2906635dd46655c4, // stream_status
+	0x7b39bc76b3c93c38, // stream_stop
+	0x5cd8550fe4f2b46c, // streams
 	0xe33bfd3e30c13531, // record_start
 	0x0714c82a88eef8aa, // record_stop
 	0xa8b976af371c913e, // record_status
@@ -127,12 +127,12 @@ var methodHashes = [...]uint64{
 	0x1a98cfe97339f6e4, // screenshot_compare
 	0x3490c19137b3076c, // screen_compare
 	0x3984f2a0f936cf69, // gym_check
-	0x8bf3639c3e070507, // plan_run
+	0x5577fb03155bfc6f, // plan_run
 	0x4f0372fdf58b4c82, // plan_suite
 	0xe07c74368fb793fd, // plan_list
 	0x24ff6d9841ffd8f8, // plan_status
 	0xcf5e3a65ee496af9, // plan_runs
-	0x6dd07827f2d0eb8e, // record_calls
+	0x68e4eccc9ae1a9b1, // record_calls
 	0xadc81aaf2e51f4db, // plan_cancel
 	0x90a76beaac983bb6, // sdk_capabilities
 	0xe4faea32f747e099, // sdk_request
@@ -175,7 +175,7 @@ var methodHashes = [...]uint64{
 	0xc62b222744deebff, // repair_input
 	0x78fd8c12d0985a5a, // open_url
 	0x18b45d01becb67b3, // install
-	0x17c4568862e3b389, // apk_check
+	0xa331745ba58b10e0, // apk_check
 	0xa455e57e75872f90, // uninstall
 	0xe831fc08400a44d9, // launch
 	0x5aa24a7427bd7e9b, // terminate
@@ -282,8 +282,8 @@ var methodHashes = [...]uint64{
 	0xbdb17f38efcd8f7a, // observe
 	0x0745b555c5d403f0, // watch
 	0x072741d45f9d83d0, // observe_stop
-	0x3abe08b5eedae11e, // act
-	0xbd2b27ba615eb732, // global_action
+	0x435a10f27cfe8319, // act
+	0x1474daf94af8ea3c, // global_action
 	0xe46215eba4f1a7e3, // hit_test
 	0xdd06f478b2e9edd0, // wait_for
 	0x0f9333e94926c8ca, // nav_graph

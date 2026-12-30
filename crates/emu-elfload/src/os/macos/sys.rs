@@ -273,6 +273,7 @@ unsafe extern "C" {
     // Locales. A `wint_t` is an `int` here.
     pub fn newlocale(mask: c_int, name: S, base: P) -> P;
     pub fn iswalpha_l(c: c_int, l: P) -> c_int;
+    pub fn iswalnum_l(c: c_int, l: P) -> c_int;
     pub fn iswblank_l(c: c_int, l: P) -> c_int;
     pub fn iswcntrl_l(c: c_int, l: P) -> c_int;
     pub fn iswdigit_l(c: c_int, l: P) -> c_int;
@@ -376,6 +377,7 @@ unsafe extern "C" {
     pub fn pthread_create(to: *mut P, a: *const c_void, run: extern "C" fn(P) -> P, argument: P) -> c_int;
     pub fn pthread_join(thread: P, to: *mut P) -> c_int;
     pub fn pthread_detach(thread: P) -> c_int;
+    pub fn pthread_exit(value: P) -> !;
     pub fn pthread_setname_np(name: S) -> c_int;
     pub fn pthread_threadid_np(thread: P, to: *mut u64) -> c_int;
     pub fn pthread_attr_init(a: P) -> c_int;
@@ -486,6 +488,10 @@ unsafe extern "C" {
     pub fn strsep(at: *mut *mut c_char, any: S) -> *mut c_char;
     pub fn strcasestr(text: S, part: S) -> *mut c_char;
     pub fn wcscmp(a: *const u32, b: *const u32) -> c_int;
+    pub fn wcsncpy(to: *mut u32, from: *const u32, n: usize) -> *mut u32;
+    pub fn wcslcpy(to: *mut u32, from: *const u32, size: usize) -> usize;
+    pub fn wcslcat(to: *mut u32, from: *const u32, size: usize) -> usize;
+    pub fn wcsstr(text: *const u32, part: *const u32) -> *mut u32;
     pub fn flockfile(f: P);
     pub fn funlockfile(f: P);
     pub fn wcschr(s: *const u32, c: u32) -> *mut u32;

@@ -395,9 +395,12 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
       # OpenH264's (the download is bounded by the script, #1716).
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true'
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
@@ -532,9 +535,12 @@ jobs:
         if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
       # OpenH264's (the download is bounded by the script, #1716).
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
         if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
+      - if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
       # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
       - name: ffmpeg
@@ -645,7 +651,8 @@ jobs:
       - run: scripts/ci/apt-install.sh xfsprogs btrfs-progs exfatprogs nfs-kernel-server
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/check-volumes.sh --locked --cargo-profile ci --hide-progress-bar
+      # The tests' own selection and features, already built above: another one compiles simee-core and what needs it again.
+      - run: scripts/check-volumes.sh --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
@@ -705,9 +712,12 @@ jobs:
             target
             ${{ runner.temp }}/simee-cache-stamp
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true'
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       - name: Workspace crates' mtimes
@@ -732,7 +742,10 @@ jobs:
       - run: scripts/ci/apt-install.sh xfsprogs btrfs-progs exfatprogs nfs-kernel-server
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/check-volumes.sh --locked --cargo-profile ci --hide-progress-bar
+      # The tests' own selection and features, already built above: another one compiles simee-core and what needs it again.
+      - run: |
+          read -ra select <<< "$(scripts/ci/linux-host-tests.sh --select)"
+          scripts/check-volumes.sh --locked "${select[@]}" --cargo-profile ci --hide-progress-bar
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
@@ -880,9 +893,12 @@ jobs:
       - run: rustup component add llvm-tools-preview
         if: steps.scope.outputs.run == 'true'
       # nasm: OpenH264's x86_64 assembly (the coverage run has the off-by-default features on).
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
         if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
+      - if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
       # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
       - name: ffmpeg
@@ -948,12 +964,11 @@ jobs:
   # `scope` step reads `mek / ondevice-android` (scripts/ci/job-scope.sh): green skips the steps below, red is red,
   # and no finished check in 15 minutes runs them here, so a mek that is down costs time and never a red `ci-ok`.
   ondevice-android:
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',ondevice-android,'))
+    # On a pull request mek answers it (MEK_JOBS), and this starts only when `mek-route` got no answer.
+    needs: mek-route
+    if: ${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',ondevice-android,') && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',ondevice-android,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    permissions:
-      contents: read
-      checks: read # mek's check for this job, when mek owns it (MEK_JOBS)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -961,9 +976,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - id: scope
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/ci/job-scope.sh ondevice-android
       # Bazel builds the APKs and runs the unit tests on grotz when GROTZ_APP and GROTZ_KEY are set
       # (docs/bazel.md "On grotz, from Linux or a Mac"): scripts/ondevice-build.sh finds its address in
@@ -993,29 +1005,6 @@ jobs:
       # own timeout leaves time to upload the profile and the test logs.
       # --jobs=64: a warm run is about 5,600 remote cache lookups, and at one per core (4) they took
       # 3.5 minutes; each waits on the network, not the runner.
-      # `host_app`'s tests need simee and what it installs: both are made beside the Bazel build, which waits on the
-      # network. `linux`'s dependency cache, restored and never saved here.
-      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
-        with:
-          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
-          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
-          deps-path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-            ${{ runner.temp }}/simee-cache-stamp
-        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
-      - run: scripts/ci/apt-install.sh nasm mold
-        timeout-minutes: 10
-        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
-      - uses: ./.github/actions/mold
-        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
-      - name: Compile host_app's tests in the background
-        run: |
-          scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if false target
-          scripts/ci/host-app.sh start
-        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
       # Bazel's output base, the SDK and the Maven jars need more room than the image leaves free:
       # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB. Beside the build, which
       # fills the disk over minutes: the deletion took 21 s (median of 21 runs, 2026-12-24) in front of it.
@@ -1052,6 +1041,80 @@ jobs:
           if-no-files-found: error
           retention-days: 14
         if: steps.scope.outputs.run == 'true'
+
+  # host_app's sandbox and end-to-end tests (#4487), apart from `ondevice-android`: they start a program the machine's kernel
+  # must confine (Landlock, seccomp) on Android's framework, which mek's machines aren't set up for, so they stay on a
+  # GitHub runner whoever answers that job. This one builds the APKs too, from grotz's cache, and runs none of their unit tests.
+  host-app:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',host-app,'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh host-app
+      # As in `ondevice-android`.
+      - name: grotz
+        env:
+          GROTZ_APP: ${{ secrets.GROTZ_APP }}
+          GROTZ_KEY: ${{ secrets.GROTZ_KEY }}
+        run: |
+          if [ -n "$GROTZ_APP" ] && [ -n "$GROTZ_KEY" ]; then
+            umask 077
+            {
+              printf 'build:cache --remote_cache=grpcs://%s.fly.dev\n' "$GROTZ_APP"
+              printf 'build:cache --remote_header=x-grotz-key=%s\n' "$GROTZ_KEY"
+              printf 'build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/ci\n'
+              printf 'build:rbe --remote_executor=grpcs://%s.fly.dev\n' "$GROTZ_APP"
+            } > user.bazelrc
+          else
+            echo "::notice::no GROTZ_APP and GROTZ_KEY: Bazel builds on this runner, uncached"
+          fi
+        if: steps.scope.outputs.run == 'true'
+      # `host_app`'s tests need simee and what it installs: both are made beside the Bazel build, which waits on the
+      # network. `linux`'s dependency cache, restored and never saved here.
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
+        with:
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+        if: steps.scope.outputs.run == 'true'
+      - run: scripts/ci/apt-install.sh mold
+        timeout-minutes: 10
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true'
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
+      - uses: ./.github/actions/mold
+        if: steps.scope.outputs.run == 'true'
+      - name: Compile host_app's tests in the background
+        run: |
+          scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if false target
+          scripts/ci/host-app.sh start
+        if: steps.scope.outputs.run == 'true'
+      # Bazel's output base, the SDK and the Maven jars need more room than the image leaves free:
+      # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB. Beside the build, which
+      # fills the disk over minutes: the deletion took 21 s (median of 21 runs, 2026-12-24) in front of it.
+      - name: Free disk space in the background
+        run: |
+          df -h /
+          nohup sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 </dev/null &
+        if: steps.scope.outputs.run == 'true'
+      - name: Build the debug APKs
+        timeout-minutes: 45
+        run: |
+          export BAZEL_FLAGS="--config=ci --repository_cache=$HOME/.cache/bazel-repo --show_progress --show_progress_rate_limit=60 --jobs=64"
+          scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" android
+        if: steps.scope.outputs.run == 'true'
       # The sandbox's own tests, then the Playground just built, confined, on host ART, end to end (#4487). It is the last
       # step, only ever starts the APK this job built, has no secret in its environment, and starts nothing before
       # Bazel and each file with grotz's key are gone.
@@ -1061,7 +1124,7 @@ jobs:
           scripts/ci/host-app.sh forget-key
           scripts/ci/host-app.sh wait
           scripts/ci/host-app.sh run "$RUNNER_TEMP/ondevice/android/playground-app-debug.apk"
-        if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
+        if: steps.scope.outputs.run == 'true'
 
   # The arm64 KVM backend boots a Linux guest on the stock board (scripts/kvm-smoke.sh): KVM runs
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
@@ -1277,14 +1340,12 @@ jobs:
       # OpenH264's x86 assembly (#2024): without nasm `openh264-sys2` skips it silently and the encoder
       # is about 2.4x slower. windows-latest doesn't ship it.
       - name: Install nasm
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        shell: bash
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       - name: nasm version
         shell: pwsh
         run: |
-          $env:PATH = "C:\Program Files\NASM;$env:PATH"
           nasm -v
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -1433,11 +1494,11 @@ jobs:
           deps-path: ${{ steps.setup.outputs.deps-path }}
           commit: ${{ github.sha }}
 
-  # The Windows build checked from Linux (#4219): the workspace's clippy for x86_64-pc-windows-msvc
-  # through cargo-xwin (it fetches the MSVC headers and libraries; no Visual Studio), so a Windows
-  # compile or lint break fails a Linux job on the pull request and the Windows runner only tests
-  # after the merge (`windows`). AGENTS.md's and scripts/check.sh's flags without `simee_no_cross_c`: nasm is here. The cross target lives
-  # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
+  # The Windows build checked from Linux (#4219): the workspace's clippy for x86_64-pc-windows-msvc, so a Windows
+  # compile or lint break fails a Linux job on the pull request and the Windows runner only tests after the merge
+  # (`windows`). No MSVC headers or libraries, as `mac-cross-lint` has no Apple SDK: `--cfg simee_no_cross_c` leaves out
+  # the dependencies that build C, and with them one line of simee's, sim-rtc's `crypto_provider`. A change to its file starts
+  # `windows`, which lints it (scripts/ci/windows-scope.sh). The cross target lives in this job's own toolchain entry.
   windows-cross-lint:
     needs: [mac-route, mek-route]
     if: ${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',windows-cross-lint,') && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-cross-lint,')) }}
@@ -1466,24 +1527,6 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (steps.setup.outputs.toolchain != 'hit')
         run: rustup target add x86_64-pc-windows-msvc
-      - if: steps.scope.outputs.run == 'true'
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-xwin@0.25.0
-      # cc-rs looks for `llvm-ar` (blake3's C build script) and cargo-xwin for `clang-cl`; the
-      # runner has clang but not the unversioned LLVM tools. aws-lc-sys assembles with nasm.
-      - if: steps.scope.outputs.run == 'true'
-        run: scripts/ci/apt-install.sh llvm clang lld nasm
-        timeout-minutes: 10
-      # The MSVC sysroot cargo-xwin unpacks (1.1 GB; the download took 9 m 46 s on a runner, 80 s
-      # elsewhere), kept under a key of its own: it doesn't change with the lockfile, so the deps
-      # entry would save 1.1 GB per lockfile change. Saved after a miss by any run that isn't dispatched.
-      - id: xwin
-        if: steps.scope.outputs.run == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/cargo-xwin
-          key: xwin-sysroot-0.25.0
       - name: Workspace crates' mtimes
         env:
           SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
@@ -1491,15 +1534,9 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true'
         run: >-
-          cargo xwin clippy --locked --workspace --no-default-features --all-targets
-          --target x86_64-pc-windows-msvc --profile ci -- -D warnings
-        env:
-          XWIN_ACCEPT_LICENSE: "1"
-      - if: steps.scope.outputs.run == 'true' && steps.xwin.outputs.cache-hit != 'true' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/cargo-xwin
-          key: xwin-sysroot-0.25.0
+          cargo clippy --locked --workspace --no-default-features
+          --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]'
+          --all-targets --target x86_64-pc-windows-msvc --profile ci -- -D warnings
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
         with:
@@ -1900,11 +1937,11 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [runner-scope, mac-route, mek-route, checks-host, checks, script-tests, linux-lint, linux, linux-host, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [runner-scope, mac-route, mek-route, checks-host, checks, script-tests, linux-lint, linux, linux-host, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, host-app, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict, taken for a job with no check of its own,
     # waits for every job of its pipeline, the Windows jobs it starts on GitHub's runners too (about 40 minutes
-    # at most). A job with its own check (scripts/ci/job-scope.sh `report`) reads it in its own job instead.
+    # at most).
     timeout-minutes: ${{ vars.MEK_JOBS != '' && 60 || 5 }}
     permissions:
       contents: read
@@ -2047,9 +2084,8 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: bash scripts/ci/mek-route.sh --verify
-      # The other jobs mek owns (MEK_JOBS) skipped their steps on this pull request. A job mek reports on its own
-      # (`ondevice-android`: scripts/ci/job-scope.sh `report`) read its `mek / <job>` check in its own job, which
-      # ran itself when mek posted none, so it is already in the verdict above. For the others mek's verdict, the
+      # The other jobs mek owns (MEK_JOBS) skipped their steps on this pull request. For one that
+      # neither `mek-route` nor `checks-host` waits for, mek's verdict, the
       # `mek` check (every job of mek/pull-request.js), stands. It comes once every job has answered, the
       # Windows jobs mek starts on GitHub's runners included, so this waits up to 55 minutes. No verdict in
       # that time is red: empty the MEK_JOBS variable to hand the jobs back to this file.

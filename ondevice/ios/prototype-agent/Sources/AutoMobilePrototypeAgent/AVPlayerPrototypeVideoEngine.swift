@@ -128,8 +128,19 @@
             if self.surface !== next, self.surface?.playerLayer?.player === player {
                 self.surface?.playerLayer?.player = nil
             }
+            let moved = next != nil && self.surface !== next
             self.surface = next
             next?.playerLayer?.player = player
+            if moved, ended { drawLast() }
+        }
+
+        /// A new layer gets no picture from an item at its very end, so the item goes back to its last one.
+        private func drawLast() {
+            guard let end = player.currentItem?.duration, end.isNumeric else { return }
+            // Not where it is already: a seek to there draws nothing.
+            let steps = [CMTime(value: 1, timescale: 1000), CMTime(value: 2, timescale: 1000)]
+            let last = steps.map { CMTimeMaximum(.zero, end - $0) }.first { $0 != player.currentTime() }
+            if let last { player.seek(to: last, toleranceBefore: .zero, toleranceAfter: .zero) }
         }
 
         func close() {

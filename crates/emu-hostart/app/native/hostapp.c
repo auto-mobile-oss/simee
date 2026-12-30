@@ -339,7 +339,8 @@ EXPORT uint8_t Java_simee_host_Natives_redFirst(env e, object c, object bitmaps,
 // other goes to what answered before.
 #define OURS(h) ((h) > 0 && (h) < 1 << 20)
 enum { VALID, LOCK, POST, RELEASE, WIDTH, HEIGHT, FRAME, QUEUE, RESIZE, FROM_QUEUE,
-       FOREIGN, TEXTURE, TEXTURE_SIZE, TEXTURE_GONE, TEXTURE_RELEASED, TEXTURE_SURFACE, WINDOW, WINDOW_GONE, READER, IMAGE,
+       FOREIGN, TEXTURE, TEXTURE_SIZE, TEXTURE_GONE, TEXTURE_RELEASED, TEXTURE_SURFACE,
+       TEXTURE_UPDATE, TEXTURE_DETACH, TEXTURE_ATTACH, TEXTURE_MATRIX, TEXTURE_TIME, WINDOW, WINDOW_GONE, READER, IMAGE,
        SURFACE_ANSWERS };
 static object keeper, ask[SURFACE_ANSWERS];
 // Surface's others, which have nothing to do for one of these.
@@ -402,10 +403,19 @@ static int64_t surface_from_texture(env e, object c, object texture) { return AS
 static int64_t surface_from_queue(env e, object c, int64_t had, int64_t queue) { return ASK(e, 132, int64_t, FROM_QUEUE, had, queue); }
 
 // A SurfaceTexture is one of these too, and a TextureView's window is its SurfaceTexture's.
-static void texture_make(env e, object c, uint8_t detached, int32_t name, uint8_t single, object weak) { ASK(e, 141, void, TEXTURE, c, weak); }
+static void texture_make(env e, object c, uint8_t detached, int32_t name, uint8_t single, object weak) {
+  ASK(e, 141, void, TEXTURE, c, weak, detached, name);
+}
 static void texture_size(env e, object c, int32_t w, int32_t h) { ASK(e, 141, void, TEXTURE_SIZE, c, w, h); }
 static void texture_gone(env e, object c) { ASK(e, 141, void, TEXTURE_GONE, c); }
 static uint8_t texture_released(env e, object c) { return ASK(e, 117, uint8_t, TEXTURE_RELEASED, c); }
+static void texture_update(env e, object c) { ASK(e, 141, void, TEXTURE_UPDATE, c); }
+static int32_t texture_detach(env e, object c) { return ASK(e, 129, int32_t, TEXTURE_DETACH, c); }
+static int32_t texture_attach(env e, object c, int32_t name) { return ASK(e, 129, int32_t, TEXTURE_ATTACH, c, name); }
+static void texture_matrix(env e, object c, object to) { ASK(e, 141, void, TEXTURE_MATRIX, c, to); }
+static int64_t texture_time(env e, object c) { return ASK(e, 132, int64_t, TEXTURE_TIME, c); }
+// Android's number for colors that nobody named.
+static int32_t texture_colors(env e, object c) { return 0; }
 static void view_window(env e, object c, object texture) { ASK(e, 141, void, WINDOW, c, texture); }
 static void view_window_gone(env e, object c) { ASK(e, 141, void, WINDOW_GONE, c); }
 static uint8_t view_lock(env e, object c, int64_t h, object canvas, object dirty) { return ASK(e, 132, int64_t, LOCK, h, canvas, dirty) != 0; }
@@ -421,7 +431,15 @@ EXPORT uint8_t Java_simee_host_Natives_textures(env e, object c, object texture,
                 {"nativeSetDefaultBufferSize", "(II)V", (void *)texture_size},
                 {"nativeRelease", "()V", (void *)texture_gone},
                 {"nativeFinalize", "()V", (void *)texture_gone},
-                {"nativeIsReleased", "()Z", (void *)texture_released}};
+                {"nativeIsReleased", "()Z", (void *)texture_released},
+                {"nativeUpdateTexImage", "()V", (void *)texture_update},
+                // The picture stays until the next one: nobody waits for it.
+                {"nativeReleaseTexImage", "()V", (void *)nothing},
+                {"nativeDetachFromGLContext", "()I", (void *)texture_detach},
+                {"nativeAttachToGLContext", "(I)I", (void *)texture_attach},
+                {"nativeGetTransformMatrix", "([F)V", (void *)texture_matrix},
+                {"nativeGetTimestamp", "()J", (void *)texture_time},
+                {"nativeGetDataSpace", "()I", (void *)texture_colors}};
   method v[] = {{"nCreateNativeWindow", "(Landroid/graphics/SurfaceTexture;)V", (void *)view_window},
                 {"nDestroyNativeWindow", "()V", (void *)view_window_gone},
                 {"nLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)Z", (void *)view_lock},
@@ -431,7 +449,7 @@ EXPORT uint8_t Java_simee_host_Natives_textures(env e, object c, object texture,
                 {"nSetTransform", "(JJ)V", (void *)nothing},
                 {"nSetSurfaceTexture", "(JLandroid/graphics/SurfaceTexture;)V", (void *)nothing},
                 {"nUpdateSurfaceTexture", "(J)V", (void *)nothing}};
-  return answer(e, texture, t, 5) && answer(e, view, v, 4) && answer(e, layer, l, 5);
+  return answer(e, texture, t, sizeof t / sizeof *t) && answer(e, view, v, 4) && answer(e, layer, l, 5);
 }
 
 // An ImageReader's Surface is Android's own, for its renderer; Surfaces is told of each, and of an image it is asked for.
@@ -462,9 +480,12 @@ EXPORT uint8_t Java_simee_host_Natives_surfaces(env e, object c, object surface,
     {"valid", "(J)Z"}, {"lock", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J"}, {"post", "(JLandroid/graphics/Canvas;)V"},
     {"release", "(J)V"}, {"width", "(J)I"}, {"height", "(J)I"}, {"frame", "(J)J"}, {"queue", "()J"}, {"resize", "(JJJI)V"},
     {"fromQueue", "(JJ)J"}, {"foreign", "(J)J"},
-    {"texture", "(Landroid/graphics/SurfaceTexture;Ljava/lang/ref/WeakReference;)V"}, {"textureSize", "(Landroid/graphics/SurfaceTexture;II)V"},
+    {"texture", "(Landroid/graphics/SurfaceTexture;Ljava/lang/ref/WeakReference;ZI)V"}, {"textureSize", "(Landroid/graphics/SurfaceTexture;II)V"},
     {"textureGone", "(Landroid/graphics/SurfaceTexture;)V"}, {"textureReleased", "(Landroid/graphics/SurfaceTexture;)Z"},
-    {"textureSurface", "(Landroid/graphics/SurfaceTexture;)J"}, {"window", "(Landroid/view/TextureView;Landroid/graphics/SurfaceTexture;)V"},
+    {"textureSurface", "(Landroid/graphics/SurfaceTexture;)J"}, {"textureUpdate", "(Landroid/graphics/SurfaceTexture;)V"},
+    {"textureDetach", "(Landroid/graphics/SurfaceTexture;)I"}, {"textureAttach", "(Landroid/graphics/SurfaceTexture;I)I"},
+    {"textureMatrix", "(Landroid/graphics/SurfaceTexture;[F)V"}, {"textureTime", "(Landroid/graphics/SurfaceTexture;)J"},
+    {"window", "(Landroid/view/TextureView;Landroid/graphics/SurfaceTexture;)V"},
     {"windowGone", "(Landroid/view/TextureView;)V"}, {"reader", "(Landroid/media/ImageReader;Landroid/view/Surface;)V"},
     {"image", "(Landroid/media/ImageReader;Landroid/media/Image;)I"},
   };

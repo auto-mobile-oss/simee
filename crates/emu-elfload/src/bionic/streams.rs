@@ -49,6 +49,23 @@ pub unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut
 pub unsafe extern "C" fn fdopen(f: c_int, mode: *const c_char) -> *mut c_void {
     put(unsafe { sys::fdopen(f, mode) })
 }
+/// In `TMPDIR`, which Android sets to the app's cache folder. The file has no name once it is open.
+pub extern "C" fn tmpfile() -> *mut c_void {
+    unsafe extern "C" {
+        fn mkstemp(name: *mut c_char) -> c_int;
+    }
+    unsafe {
+        let folder = sys::getenv(c"TMPDIR".as_ptr());
+        let folder = if folder.is_null() { c"/data/local/tmp" } else { std::ffi::CStr::from_ptr(folder) };
+        let mut name = [folder.to_bytes(), b"/tmp.XXXXXXXXXX\0"].concat();
+        let file = put(mkstemp(name.as_mut_ptr().cast()));
+        if file < 0 {
+            return std::ptr::null_mut();
+        }
+        sys::unlinkat(-2, name.as_ptr().cast(), 0);
+        fdopen(file, c"w+".as_ptr())
+    }
+}
 pub unsafe extern "C" fn fclose(f: *mut c_void) -> c_int {
     put(unsafe { sys::fclose(file(f)) })
 }

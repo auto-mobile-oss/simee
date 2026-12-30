@@ -1,0 +1,4 @@
+---
+kind: added
+---
+`host_app` on Linux (#5877): an app's x86-64 library can call more of Android's C library. Semaphores (`sem_init`, `sem_wait`, `sem_timedwait`, `sem_post` and kin) keep bionic's 16-byte object and its counting on the futex call, never glibc's 32-byte one. `sysconf` takes Android's numbers and answers with Android's values. `sigaction`, `signal`, `sigprocmask`, `pthread_sigmask` and the signal set functions use Android's 8-byte sets and its `struct sigaction`, and a handler gets the kernel's own frame, chained after ART's by the process's `sigaction`. The fortified entries glibc lacks (`__strlen_chk`, `__write_chk`, `__FD_SET_chk` and others) check as bionic does and end the run naming what they prevented. `strtold_l` and `wcstold` read Android's 128-bit `long double`. The wide `printf` and `scanf` families are still missing.

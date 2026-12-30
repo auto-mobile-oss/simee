@@ -1045,6 +1045,7 @@ fn synthetic_observation(n: usize) -> crate::ios_ax::Observation {
         errors: Vec::new(),
         enabled_app_accessibility: false,
         automation: None,
+        voiceover: None,
         helper_ms: 1.0,
         turn: None,
         card_hits: vec![],
