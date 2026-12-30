@@ -1406,7 +1406,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_run",
-        "device, plan, params?, screenshots?(on_failure|never), exact?, run?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
+        "device, plan, params?, screenshots?(on_failure|never), screens?, screens_mode?(check|write), exact?, run?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
         "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it \
          (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
          plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \
@@ -1420,7 +1420,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no \
          promotion to a clickable owner; each key of a selector must hold (`text` with `contentDescription` or `textAny`); a selector with `container`, `sibling`, `index`, `selectionStrategy: unique` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
          `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` \
-         names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
+         names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. `screens` (#5476), the absolute path of a folder `record_calls` or \
+         `screens_mode: write` made, compares what each step left on the screen with it, element by element (role, id, text, value, check mark), and waits up to 5 s for it: the first \
+         that differs fails the run, `diverged_step` its number and the step's `divergence` what is missing, unexpected or changed, with a picture of both. The folder's `ignore` rules leave out what \
+         changes on its own. `screens_mode: write` writes the folder anew when the plan passes, its rules kept. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
          attempts, duration_ms, calls, error?, capture_file?}]}. Kept under `<state dir>/broker/plans/<run>/`; each step's duration is the series \
          `plan.<run>.step_ms` in the perf store. A `swipeOn` or `scroll` step with `lookFor` swipes until the element shows (#4461), the same on Android and iOS: it \
@@ -1472,7 +1475,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "record_calls",
-        "device, action(begin|status|end), name?; Android: touches?; iOS: set?",
+        "device, action(begin|status|end), name?, screens?; Android: touches?; iOS: set?",
         "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device \
          that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an \
          element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the \
@@ -1481,7 +1484,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps. Android: `begin` with \
          touches: true also keeps what a person does on the device's own screen (#2521, AutoMobile's `recordDeviceGestures`): taps, double and long taps, swipes, pinches, the \
          navigation bar and the volume and power keys, read from its input events. A tap keeps the selector of what it landed on when an id, text or description names it alone, else \
-         its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only",
+         its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only. `begin` with \
+         `screens`, a new folder's absolute path, also keeps what each recorded call left on the screen (#5476), so `plan_run {screens}` fails where a replay shows something else; \
+         each call then takes about a second longer, and what the screen showed is in the folder as it was",
     ),
     (
         "plan_cancel",
@@ -1592,12 +1597,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, boot_image, no_boot_image?, compiled, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
-         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
+         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
          The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and on a Mac makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
          iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It always runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (plain HTTP and sockets, to this Mac's own servers too, and it may listen; HTTPS fails, as nothing here checks certificates); `sandbox: false` is refused. It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. \
          The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
          Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
+    ),
+    (
+        "android_test",
+        "devices(running Android devices), app_apk, test_apk, filter?, test_timeout_s?(300), owner?, backend?(auto|native|stock)",
+        "Runs an androidTest suite on one or more running devices at once and answers with one report in `host_test`'s shape (#5475, docs/android-test.md): \
+         {status: passed|failed|no_tests, passed, summary, tests, ok, failures, errors, ignored, assumption_failures, duration_ms, list_ms, install_ms, instrumentation, ending, \
+         results: [{class, test, status, code, current, duration_ms, stack?}], devices: [{device, tests, runs, lost?}], notes?, backend_used}. \
+         `app_apk` and `test_apk` are installed on every device and stay there; the runner is the one the test APK's manifest declares. The first device lists the suite, then each device takes \
+         the next class when it is free. `filter` is `Class`, `Class#method` or `pkg.*`, as `host_test`'s. A test whose process died is an `error` with the app's crash log, \
+         and one that says nothing for `test_timeout_s` is an `error` too, its app stopped; the tests of its class not yet run go on, on the next free device. \
+         A device that goes away gives its class back and is `lost`; with no device left the tests that never ran are errors. No test is ever left out, and a run whose tests \
+         fail answers normally with `passed: false`. Every class is an `am instrument` of its own: native runs it over simee's own adb client (devices simee's emu runs), stock through the `adb` binary. \
+         Runs the code in the APKs on the devices. Long-running",
     ),
     (
         "host_test",
@@ -1796,10 +1814,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "tap",
         "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
-        "Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or the element `selector` names, held hold_ms (iOS 10, Android 8). \
-         selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md), looked for search_ms; \
-         no match sends nothing. iOS: the first after a launch waits until it holds still; x and y don't: pause 1 s. \
-         ensure_checked taps a toggle not in that state and checks that it flipped",
+        "Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or a `selector`'s element, held hold_ms (iOS 10, Android 8). \
+         selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md). \
+         iOS: the first after a launch waits until it holds still; x, y don't: pause 1 s. \
+         ensure_checked sets a toggle and checks it. With a screen reader on, only selector presses",
     ),
     (
         "swipe",
@@ -2533,7 +2551,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "locale",
-        "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; iOS: set?",
+        "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; Android: backend?(auto|native|stock); iOS: set?",
         "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas \
          between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an \
          IANA name), forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's) or clock (hour_cycle: 12 or 24; null: the region's own), each \
@@ -2541,8 +2559,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device \
          launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to \
          pick each up. Android over adb: language and locale both set the system locales (`settings put system \
-         system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) \
-         only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
+         system_locales`), put in force by simee's guest agent as Settings does (native: open apps keep running and show their screens again; \
+         `terminate` an app that must start afresh in the new language) or by restarting the framework (backend stock, and auto where the agent can't: `am restart`, every app stops; restarted and restart_ms say so); `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
          puts back the host's zone the emulator gave at boot), `debug.force_rtl` (put in force at once by simee's guest agent, as Developer options does; \
          without the agent by restarting the framework, and `warning` says when neither could be done)",
     ),
@@ -2725,7 +2743,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: \
          set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor \
          with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a \
-         device in another language); read through simee's UI server while observe holds UiAutomation (#2114); up to timeout_s (180); returns {enrolled, finger_id, \
+         device in another language); read through simee's UI server, or a `uiautomator dump` when it can't run (#2114); up to timeout_s (180); returns {enrolled, finger_id, \
          enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already \
          counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id \
          Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers \
@@ -3139,8 +3157,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar \
          over it), at the app's own activation point for the node when it gives one, else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
          needs the node unchanged after the refusal. via: hid means that second attempt. With VoiceOver on, where one tap only \
-         selects, it is VoiceOver's double tap with its focus put on the node first (gesture: double_tap); one that can't be sent \
-         answers accepted: false and no_tap (#6046). The answer adds via (ax or hid) \
+         selects, it is VoiceOver's double tap with its focus put on the node first (gesture: double_tap, double_tap_hold); one that can't be sent \
+         answers accepted: false and no_tap (#6046), and may_have_run when the refused action may have run. The answer adds via (ax or hid) \
          and ax_error. \
          Android (#2432): backend native is the reader; stock reads the screen with uiautomator dump, finds the node by \
          its window and key (a stock frame's), checks expect, and runs input at its bounds: click and focus tap its \
@@ -3179,8 +3197,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          default), disappears, can be tapped (clickable) or has the input focus (focused; without selector, anything), shows \
          exactly text (text_equals; without selector, anywhere), the number of matches stops changing (count_stable), or the \
          whole screen does (stable). selector is an object as tap takes it (text, elementId, className, container, ...). quiet_ms: \
-         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0). \
-         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
+         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0); \
+         a text that changes with nearly every read (a stopwatch) is left out once it changed three times, and volatile_nodes says how many. \
+         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?, volatile_nodes?}; after timeout_ms from the first read (5000, at most \
          60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
     // An app's screens and the ways between them, from its accessibility tree (#4035).
@@ -3322,7 +3341,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // The screen reader's own navigation (#673).
     (
         "screen_reader_nav",
-        "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action); iOS: set?",
+        "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action), backend?(auto|native|stock); iOS: set?",
         "Moves TalkBack (Android) or VoiceOver (iOS) as its user does, with the reader's own gestures as touches (activate on iOS is an action), and answers the \
          element that then has its focus: focused {window, key, role, label, value, state, hint, bounds, announcement}, window and key \
          as `act` takes them. next and previous are one-finger swipes, the scrolls two-finger (TalkBack) or three-finger (VoiceOver) \
@@ -3334,8 +3353,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when \
          the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via \
          in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which \
-         before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no \
-         stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack)",
+         before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. backend stock \
+         (Android) makes the swipes with the device's `uinput` command; no stock command reads the focus back, so moved and focused are null and \
+         focus_error says so, and first and activate are unsupported. iOS has no stock path: simctl has no touch input",
     ),
     (
         "ime_action",
@@ -4844,6 +4864,8 @@ const ANDROID_ONLY: &[&str] = &[
     "apk_check",
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
+    // An androidTest suite on the devices `devices` names (`android_test.rs`, #5475).
+    "android_test",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
     "journal",
     "journal_revert",
@@ -7713,6 +7735,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
+        // Finds each of its `devices` itself (#5475).
+        m if crate::android_test::is_method(m) => crate::android_test::call(s, p),
         // Files on the host; with a `device`, the Android backend's (#5474).
         "apk_check" if names_no_device(method, p) => crate::apk_check::call(p, None),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
@@ -8121,7 +8145,7 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let _entered = crate::record_calls::enter();
     let recorded = crate::record_calls::before(s, method, p);
     let outcome = around(s, method, p);
-    crate::record_calls::after(recorded, method, p, outcome.is_ok());
+    crate::record_calls::after(s, recorded, method, p, outcome.is_ok());
     outcome
 }
 
@@ -8216,7 +8240,8 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.
     if crate::by_selector::wanted(method, p) {
-        let (platform, _) = resolve(s, p)?;
+        let (platform, udid) = resolve(s, p)?;
+        crate::reader_press::refuse_stock(s, platform, &udid, method, p)?;
         let mut live = crate::by_selector::Live {
             session: s,
             platform,
@@ -8235,7 +8260,7 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
     crate::by_selector::check_points(method, p)?;
     if !crate::act_around::wanted(method, p) {
-        return routed(s, method, p);
+        return crate::reader_press::send(s, method, p, routed);
     }
     let (platform, udid) = resolve(s, p)?;
     // The policy is kept under the UDID, whichever name set it or this call gives.
@@ -8243,7 +8268,9 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if platform == Platform::Ios {
         s.observe.ios.use_set(s.ios.set()?);
     }
-    crate::act_around::run(s, crate::act_around::Target { platform, udid: &udid }, method, p, &|s, p| routed(s, method, p))
+    crate::act_around::run(s, crate::act_around::Target { platform, udid: &udid }, method, p, &|s, p| {
+        crate::reader_press::send(s, method, p, routed)
+    })
 }
 
 /// A shown software keyboard's top on the iOS device `p` names (resolved), for an iOS `scroll` on
@@ -12496,6 +12523,10 @@ pub(crate) mod tests {
         (
             "host_test",
             "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime, a fake bazel and a fake gradlew",
+        ),
+        (
+            "android_test",
+            "takes `devices` and two APKs it opens before anything else: android_test_tests.rs drives its parameters and runs a suite on fake guests",
         ),
         (
             "touch_latency",

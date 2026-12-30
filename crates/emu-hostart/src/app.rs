@@ -161,10 +161,12 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
 /// How long the list gets: it takes about 2 s.
 const LIST: Duration = Duration::from_secs(120);
 
-/// What names a boot image: the runtime and the framework's files, and the program it was recorded with.
+/// What names a boot image: the runtime and the framework's files, and the programs it was recorded with.
 #[cfg(unix)]
 pub(crate) fn image_key(host: &Host<'_>) -> Result<String> {
-    Ok(framework_key(host)?.iter().take(16).map(|b| format!("{b:02x}")).collect())
+    // The fonts are beside the framework's native library, by whose path the table with theirs is known too.
+    let key = Sha256::new().chain_update(framework_key(host)?).chain_update(crate::runner::DEX).finalize();
+    Ok(key.iter().take(16).map(|b| format!("{b:02x}")).collect())
 }
 
 /// What a list of missing natives depends on, besides the native half it is kept beside: the program, the runtime and
@@ -267,7 +269,11 @@ pub fn read_screenshot(work: &Path, i: usize) -> Result<Vec<u8>> {
 }
 
 /// What [`Host::opengl`] holds: ANGLE, and SwiftShader's Vulkan under it.
+#[cfg(target_os = "macos")]
 pub const OPENGL: [&str; 3] = ["libEGL.dylib", "libGLESv2.dylib", "libvk_swiftshader.dylib"];
+/// What [`Host::opengl`] holds: ANGLE, and SwiftShader's Vulkan under it.
+#[cfg(not(target_os = "macos"))]
+pub const OPENGL: [&str; 3] = ["libEGL.so", "libGLESv2.so", "libvk_swiftshader.so"];
 
 /// The most of a picture read: its pixels, uncompressed, are under it.
 const MAX_SCREENSHOT: u64 = 32 << 20;
@@ -302,7 +308,7 @@ fn shared_libraries(resources: &Path) -> Vec<PathBuf> {
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
 pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
-    run_with(req, &[], false)
+    run_with(req, &More::default())
 }
 
 /// The app's APK in its run's folder, where ART finds `code` beside it: compiled code goes by the name of its APK, and the
@@ -329,9 +335,20 @@ fn link(_: &Path, at: &Path) -> Result<()> {
     Err(Error::io(at)(std::io::ErrorKind::Unsupported.into()))
 }
 
+/// What only a run that records has.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct More<'a> {
+    /// More of the runtime's own options.
+    pub options: &'a [OsString],
+    /// Whether the app's code is recorded too.
+    pub record_app: bool,
+    /// Where the runner writes the system's fonts ([`crate::image::FONTS`]).
+    pub fonts_to: Option<&'a Path>,
+}
+
 /// [`run`], with more of the runtime's own options. With `record_app`, the app's APK is also on the runtime's class path,
 /// whose code is what ART records ([`sim_core::host_art::record_app_profile`]).
-pub(crate) fn run_with(req: &Request<'_>, options: &[OsString], record_app: bool) -> Result<launch::Outcome> {
+pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Outcome> {
     let put = |name: &str, bytes: &[u8]| {
         let path = req.work.join(name);
         std::fs::write(&path, bytes).map_err(Error::io(&path)).map(|()| path)
@@ -378,7 +395,7 @@ pub(crate) fn run_with(req: &Request<'_>, options: &[OsString], record_app: bool
     }
     let runtime = req.host.runtime.build().release;
     let copies = mapped::only_true_notes(req.apk, runtime)?;
-    let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket), options, record_app };
+    let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket), more: *more };
     let out = start(&req.host, req.work, &args, &with, &req.limits)?;
     if spans::on() {
         spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
@@ -410,17 +427,33 @@ struct Extra<'a> {
     app: Option<&'a Path>,
     code: Option<&'a Path>,
     stdin: Option<&'a std::fs::File>,
-    options: &'a [OsString],
-    record_app: bool,
+    more: More<'a>,
+}
+
+/// Where the runner gets the system's fonts from, the image's folder if there is one, and where it writes them.
+fn fonts(image: Option<&Path>, to: Option<&Path>) -> Vec<String> {
+    let mut args = Vec::new();
+    #[cfg(unix)]
+    if let Some(folder) = image.and_then(Path::parent) {
+        args.extend(["--font-table".to_owned(), folder.join(crate::image::FONTS).display().to_string()]);
+    }
+    #[cfg(not(unix))]
+    let _ = image;
+    if let Some(to) = to {
+        args.extend(["--write-font-table".to_owned(), to.display().to_string()]);
+    }
+    args
 }
 
 /// Starts the program in `work`, over the runner.
 fn start(host: &Host<'_>, work: &Path, args: &[String], with: &Extra<'_>, limits: &Limits<'_>) -> Result<launch::Outcome> {
     let dex = work.join("HostApp.dex");
     std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
-    let args = [&["--main".to_owned(), MAIN.to_owned()], args].concat();
+    let mut runner = fonts(host.image, with.more.fonts_to);
+    runner.extend(["--main".to_owned(), MAIN.to_owned()]);
+    runner.extend_from_slice(args);
     let mut classpath = vec![dex];
-    classpath.extend(with.app.filter(|_| with.record_app).map(Path::to_owned));
+    classpath.extend(with.app.filter(|_| with.more.record_app).map(Path::to_owned));
     let confine = |command: &Command| match host.sandbox {
         Some(sandbox) => {
             let mut paths = reads(host);
@@ -435,10 +468,10 @@ fn start(host: &Host<'_>, work: &Path, args: &[String], with: &Extra<'_>, limits
         work,
         classpath: &classpath,
         framework: Some(host.framework),
-        runner_args: &args,
+        runner_args: &runner,
         libraries: Some(&host.native.dir),
         image: host.image,
-        options: with.options,
+        options: with.more.options,
         cwd: Some(work),
         confine: if host.sandbox.is_some() { Some(&confine) } else { None },
         stdin: with.stdin,

@@ -311,7 +311,7 @@ public final class PrototypePlatformRegistry {
             (module as? PrototypeNotificationsModule)?.capabilities ?? [module.capability]
         } + modules.values.flatMap { ($0 as? PrototypeInjectedMediaModule)?.otherCapabilities ?? [] }
             + (modules["media"] is PrototypeFakeMediaModule ? [PrototypeFakeMediaModule.queueCapability] : [])
-            + (modules["media"] is PrototypeMediaModule ? [PrototypeMediaModule.fullscreenCapability] : [])
+            + ((modules["media"] as? PrototypeMediaModule)?.moreCapabilities ?? [])
         return Set(moduleCapabilities + simulation).sorted()
     }
 
@@ -390,7 +390,8 @@ public final class PrototypePlatformRegistry {
         secureStorage: (any PrototypeSecureValueStore)? = nil,
         share: (any PrototypeShareSheet)? = nil,
         notifications: (any NotificationCenterClient)? = nil,
-        webView: PrototypeWebViewModule? = nil
+        webView: PrototypeWebViewModule? = nil,
+        media: PrototypeMediaModule? = nil
     )
         -> PrototypePlatformRegistry
     {
@@ -414,6 +415,7 @@ public final class PrototypePlatformRegistry {
         }
         if let notifications { modules.append(PrototypeNotificationsModule(client: notifications)) }
         if let webView { modules.append(webView) }
+        if let media { modules.append(media) }
         return PrototypePlatformRegistry(modules: modules, bundle: bundle)
     }
 

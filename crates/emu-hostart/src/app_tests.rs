@@ -54,6 +54,16 @@ const SOURCES: &[&str] = &[
     include_str!("../app/fixture/Turning.kt"),
 ];
 
+/// What an app's own OpenGL needs of the renderer's folder are the host's libraries: ANGLE's two, and SwiftShader's under them.
+#[test]
+fn the_renderers_libraries_are_the_hosts() {
+    let suffix = if cfg!(target_os = "macos") { ".dylib" } else { ".so" };
+    assert_eq!(
+        OPENGL.map(|f| f.strip_suffix(suffix).map(str::to_owned)),
+        ["libEGL", "libGLESv2", "libvk_swiftshader"].map(|f| Some(f.to_owned()))
+    );
+}
+
 #[test]
 fn the_dex_is_built_from_the_sources_beside_it() {
     let sha: String = Sha256::digest(SOURCES.concat().as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
@@ -323,4 +333,13 @@ cat > /dev/null
         let args = std::fs::read_to_string(work.join("args")).expect("args");
         assert!(args.ends_with("/x/missing.so\n\nt0\n"), "no list of stand-ins, and the token: {args}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_fonts_are_the_images_and_only_a_recording_writes_them() {
+    let (image, to) = (Path::new("/images/k-1/boot.art"), Path::new("/work/fonts.map"));
+    assert_eq!(fonts(Some(image), None), ["--font-table", "/images/k-1/arm64/fonts.map"]);
+    assert_eq!(fonts(None, Some(to)), ["--write-font-table", "/work/fonts.map"]);
+    assert!(fonts(None, None).is_empty(), "the runner builds them");
 }

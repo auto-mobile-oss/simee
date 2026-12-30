@@ -5,7 +5,7 @@
 //! its own dispatcher (#2468): a step then runs exactly as a client's call, under the run's lease.
 //!
 //! - A step runs its calls in order; the first failure ends the attempt. `retries: n` allows `n`
-//!   more attempts, `retry_delay_ms` apart. A step's `expect` is checked against the text of the
+//!   more attempts, `retry_delay_ms` apart, none after a call whose error is `ambiguous` (it may have run). A step's `expect` is checked against the text of the
 //!   attempt's results (their compact JSON, one per call, joined by newlines); a miss is a failure.
 //! - A step's `expectations` are checked after its calls and `expect`, in order, through the port:
 //!   `elementVisible`, `elementAbsent`, `textEquals` and `textContains` are each a [`Resolve::Wait`]
@@ -87,6 +87,13 @@ pub trait StepPort {
     /// Told once before a step's first attempt: a port that counts what the step has sent (across
     /// its retries and its calls) starts again. The default ignores it.
     fn step_started(&mut self) {}
+
+    /// Told after a step of the plan passed: a port that checks the screen the step left answers an
+    /// error when it isn't the one it should be, and the step failed (#5476). Never asked again for a
+    /// retry: the step itself worked. The default checks nothing.
+    fn step_passed(&mut self, _step: &MappedStep, _redact: &dyn Fn(&str) -> String) -> Result<(), PortError> {
+        Ok(())
+    }
 
     /// The failure capture (`method` is the [`Capture`]'s): a read whose own failure never fails
     /// the run. The default is a plain call.
@@ -276,7 +283,7 @@ pub fn run(steps: &[MappedStep], opts: &RunOptions, ports: &mut Ports<'_>, clock
             record.outcome = Outcome::Canceled;
             break;
         }
-        let rec = run_step(step, opts, &redactor, ports, clock, &mut last);
+        let rec = run_checked(step, opts, &redactor, ports, clock, &mut last);
         let status = rec.status;
         if status == StepStatus::Failed || status == StepStatus::Interrupted {
             record.error = rec.error.as_ref().map(|e| format!("step {} `{}`: {e}", step.index + 1, step.tool));
@@ -465,7 +472,7 @@ fn run_tracks(
             }
             continue;
         }
-        let rec = run_step(step, opts, redactor, ports, clock, &mut tracks[i].last_output);
+        let rec = run_checked(step, opts, redactor, ports, clock, &mut tracks[i].last_output);
         let status = rec.status;
         if matches!(status, StepStatus::Failed | StepStatus::Interrupted) {
             note_failure(&mut record, step, &rec);
@@ -637,6 +644,8 @@ fn run_step(
         match &last {
             Ok(()) => break,
             Err(PortError::Interrupted(_)) => break,
+            // The call may have run: sent again it could press twice.
+            Err(PortError::Failed(why)) if why.starts_with(AMBIGUOUS) => break,
             Err(PortError::Failed(_)) => {}
         }
     }
@@ -670,6 +679,31 @@ fn run_step(
         }
     }
     rec.end_ms = clock.now_ms();
+    rec
+}
+
+/// How a call's error starts when the call may have run (the API's `ambiguous` code).
+const AMBIGUOUS: &str = "ambiguous: ";
+
+/// A step of the plan itself, and what its port says of the screen it left.
+fn run_checked(
+    step: &MappedStep,
+    opts: &RunOptions,
+    redactor: &Redactor,
+    ports: &mut Ports<'_>,
+    clock: &mut dyn Clock,
+    last_output: &mut String,
+) -> StepRecord {
+    let mut rec = run_step(step, opts, redactor, ports, clock, last_output);
+    if rec.status == StepStatus::Passed
+        && let Some(port) = port_for(ports, step.device.as_deref())
+    {
+        if let Err(e) = port.step_passed(step, &|s| redactor.text(s)) {
+            rec.status = if matches!(e, PortError::Interrupted(_)) { StepStatus::Interrupted } else { StepStatus::Failed };
+            rec.error = Some(redactor.text(e.message()));
+        }
+        rec.end_ms = clock.now_ms();
+    }
     rec
 }
 

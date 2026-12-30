@@ -405,18 +405,31 @@ pub struct Held {
 /// carries `password` alone, #4494), so none is passed over for them (#4508). An iOS element marked
 /// `native.duplicate_of`, a copy of another (#4453), is passed over too. `None` when no window's
 /// tree holds the pixel. In an iOS window a container that only lays out others answers only where
-/// nothing else does (#4749, #4852; `hit.rs`, the walk `a11y_element` shares).
+/// nothing else does (#4749, #4852; `hit.rs`, the walk `a11y_element` shares). An iOS keyboard's window, as large
+/// as the screen, answers only on its keyboard.
 pub fn hit_test(frame: &ObserveFrame, display: i64, x: i32, y: i32) -> Option<(&Window, &Node)> {
     let mut windows: Vec<&Window> =
         frame.windows.iter().filter(|w| w.display == display && w.root.is_some() && w.bounds.contains(x, y)).collect();
     // Highest layer first; among equal layers, the one listed first (Android lists top first).
     windows.sort_by_key(|w| std::cmp::Reverse(w.layer));
     let ios = frame.platform == "ios";
+    windows.retain(|w| !(ios && w.kind == "keyboard" && w.root.as_ref().is_some_and(|root| off_keyboard(root, x, y) == Some(true))));
     windows.into_iter().find_map(|w| {
         let root = w.root.as_ref()?;
         let path = if ios { crate::hit::path(root, x, y, &|_| true) } else { crate::hit::top(root, x, y, &visible) };
         path.and_then(|p| p.last().copied()).map(|n| (w, n))
     })
+}
+
+/// The view that holds an iOS keyboard, as large as what is drawn of it.
+pub(crate) const KEYBOARD_HOST: &str = "UIInputSetHostView";
+
+/// Whether the pixel is off the keyboards `node` holds; `None` when it holds none.
+fn off_keyboard(node: &Node, x: i32, y: i32) -> Option<bool> {
+    if node.native.get("class").and_then(Value::as_str) == Some(KEYBOARD_HOST) {
+        return node.bounds.map(|b| !b.contains(x, y));
+    }
+    node.children.iter().filter_map(|c| off_keyboard(c, x, y)).reduce(|a, b| a && b)
 }
 
 /// Whether the pixel (`x`, `y`) is on `display`'s screen: an error naming the size when it is

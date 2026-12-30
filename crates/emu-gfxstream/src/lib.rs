@@ -71,6 +71,8 @@ pub mod capset {
     /// The guest's page size: Android's arm64 and x86_64 kernels use 4 KiB pages, and the guest's
     /// Vulkan driver rounds host-visible allocations and sub-allocates mappings in them.
     pub const GUEST_PAGE: u32 = 4096;
+    /// An x86_64 host's large page.
+    pub const LARGE_PAGE: u32 = 2 << 20;
 
     /// The byte offset of `blobAlignment` in capset `id`; the GLES and composer ones have only
     /// `protocolVersion`, `ringSize` and `bufferSize` before it.
@@ -117,6 +119,17 @@ pub mod capset {
                 Some(shift @ 13..=16) => GuestPages { size: 1 << shift, maps_at_start: api.is_some_and(|api| api >= 36) },
                 _ => GuestPages::default(),
             }
+        }
+
+        /// The same guest, its driver told to size and place blobs in [`LARGE_PAGE`]s, so that the host can
+        /// put such pages behind them (#5900). No driver is asked to defer mapping with an alignment that large.
+        pub fn in_large_pages(self) -> GuestPages {
+            GuestPages { size: self.size.max(LARGE_PAGE), maps_at_start: false }
+        }
+
+        /// Whether blobs come in [`LARGE_PAGE`]s ([`GuestPages::in_large_pages`]).
+        pub fn are_large(self) -> bool {
+            self.size >= LARGE_PAGE
         }
     }
 
@@ -2500,6 +2513,23 @@ mod tests {
             assert_eq!(capset::GuestPages::of_x86_64(none, Some(35)), capset::GuestPages::default(), "{none}");
         }
         assert!(!capset::GuestPages::of_x86_64("page_shift=14", None).maps_at_start, "an unknown image takes the way every driver can");
+    }
+
+    /// 2 MiB blobs (#5900): every capset asks for them, and the guest maps at allocation.
+    #[test]
+    fn capset_asks_for_large_pages() {
+        let plain = capset::GuestPages::default();
+        assert!(!plain.are_large() && plain.in_large_pages().are_large());
+        for (id, at) in [(capset::GFXSTREAM_VULKAN, 20), (capset::GFXSTREAM_GLES, 12), (capset::GFXSTREAM_COMPOSER, 12)] {
+            let mut caps = [1u8; 64];
+            capset::for_guest(id, &mut caps, 4096, plain.in_large_pages());
+            // What the renderer said is smaller only once it is a page: 0x01010101 here stays.
+            assert_eq!(caps[at..at + 4], [1; 4], "{id}");
+            caps[at..at + 4].copy_from_slice(&4096u32.to_le_bytes());
+            capset::for_guest(id, &mut caps, 4096, plain.in_large_pages());
+            assert_eq!(caps[at..at + 4], (2u32 << 20).to_le_bytes(), "{id}");
+            assert_eq!(caps[16..20] == [0; 4], id == capset::GFXSTREAM_VULKAN, "{id}: deferredMapping");
+        }
     }
 
     #[test]

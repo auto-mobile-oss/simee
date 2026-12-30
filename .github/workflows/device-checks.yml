@@ -1,0 +1,146 @@
+name: Device checks
+
+# Checks of simee's own that need a device, on an Android phone (KVM) and an iPhone simulator:
+# scripts/plan-screens-check.sh, a recorded plan as a regression test (#5476). It records an app, plays
+# the recording back 10 times, and wants exit code 4 from a build with one text changed.
+#
+# Weekly, and on a pull request that changes the checks or what compares the screens. Android's app is
+# main's newest build (ci.yml's `ondevice-android`); iOS's is built here.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/device-checks.yml"
+      - "scripts/plan-screens-check.sh"
+      - "scripts/ci/x86-device-checks.sh"
+      - "scripts/ci/ios-device-checks.sh"
+      - "crates/sim-plan/src/screens*"
+      - "crates/sim-api/src/plan_screens*"
+      - "crates/sim-api/src/record_calls*"
+  schedule:
+    - cron: "41 6 * * 6"
+
+concurrency:
+  group: device-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      # Accepts the Android SDK License for what the setup downloads, as linux-x86-boot.yml does.
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+    steps:
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - name: On-device APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ondevice-android-apks&per_page=100" --jq '
+            [.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main"
+              and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty')
+          [ -n "$run" ] || { echo '::error::no build of main has its on-device APKs left'; exit 1; }
+          echo "from run $run"
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n ondevice-android-apks -D apks
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: software-mode
+          save-if: false
+      - run: cargo build --locked --release -p simee-emu -p simee
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+          target/release/emu -provision-renderer
+      - name: Checks
+        timeout-minutes: 30
+        run: scripts/ci/x86-device-checks.sh target/release/simee apks checks
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-checks-android
+          path: checks/
+          if-no-files-found: ignore
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: service-host-mac
+          save-if: false
+      - run: cargo build --locked -p simee
+      # The viewer's shaders need it, and it isn't part of every image's Xcode.
+      - name: Metal Toolchain
+        run: |
+          . scripts/xcode-env.sh
+          xcrun --sdk iphonesimulator metal --version || xcodebuild -downloadComponent metalToolchain
+      - name: Checks
+        timeout-minutes: 45
+        run: scripts/ci/ios-device-checks.sh target/debug/simee checks
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-checks-ios
+          path: checks/
+          if-no-files-found: ignore
+
+  # A red weekly run would go unnoticed: it opens an issue, or comments on the open one.
+  weekly-red:
+    needs: [android, ios]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/nightly-red-issue.sh
+            scripts/ci/first-failing-step.sh
+          sparse-checkout-cone-mode: false
+      - run: bash scripts/ci/nightly-red-issue.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_WORKFLOW: device-checks.yml
+          NIGHTLY_WHAT: Weekly device checks
+          NIGHTLY_LABEL: device-checks-red

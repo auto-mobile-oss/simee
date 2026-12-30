@@ -297,7 +297,10 @@ window's element count) with nothing over the point. When it doesn't, the focus 
 or VoiceOver was started some other way before iOS 27.2 and leaves touches to the app, no double tap is
 sent: `accepted: false` and `no_tap`. Once the first tap was sent, a focus that never moved or a
 screen that changed without the double tap is `ambiguous`: VoiceOver may have left that tap to the
-app. So are two taps too far apart for one double tap. A change in the moment
+app. So are two taps too far apart for one double tap. A long press with VoiceOver on is the same with the second tap held
+(`gesture: double_tap_hold`, #6066), VoiceOver's own way to pass a press on, 1 s longer than asked, since VoiceOver keeps the
+first part; where it can't be sent, `accepted: false` and `no_tap`. `may_have_run: true` beside `no_tap` says that the node
+changed after the refusal, or couldn't be read, so the refused action may have run all the same. A change in the moment
 between the last read and the double tap can still misplace the press, as it can any tap. The read after the
 refusal says whether VoiceOver is switched on, so with it off nothing more is asked. An action is sent once:
 a failure after it was sent is `ambiguous`, including a HID press that fails once started. Only the
@@ -1010,7 +1013,7 @@ On iOS (`sim_core::a11y::ios_wire`) the helper's window decides it: a window sho
 SpringBoard's: `sim_core::a11y::ios_ax::springboard_hosted`), and an app's are `app`. A window's `id` is FNV-1a of
 its key (`<bundle>/<class>[n]`, the n-th window of that class in its process) in 31 bits, so it is
 the same on every read while the window lives; a clash within one frame takes the next free id.
-The helper doesn't read window levels yet, so windows are ordered by kind (alerts, a notification banner, Control Center, which
+The helper doesn't read window levels yet, so windows are ordered by kind (alerts, each with its own app's keyboard over it, a notification banner, Control Center, which
 SpringBoard has a window for only while it is open, the keyboard, the cover sheet while it shows Notification Center or the lock screen, apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
 `focused` are both the window that holds the focus (open Control Center or cover sheet with no alert up and no field edited in it, else the edited field's, else an alert, else the
 first app window, else SpringBoard's first window: the home screen or the lock screen). `title` is null and `pip` false.
@@ -1489,7 +1492,8 @@ Ending a feed closes its connection to the reader; on Android the UiAutomation s
 running, and holding the device's one UiAutomation connection, until `observe_stop` (or a reboot)
 stops it, so `uiautomator dump` and instrumentation tests can't connect meanwhile.
 
-A framework restart (`locale` restarts it; so does `am restart`) ends the framework that server's
+A framework restart (`locale` with `backend: stock`, or where the guest agent can't change the
+language, restarts it; so does `am restart`) ends the framework that server's
 UiAutomation connection is to, and the process, started from the shell, would otherwise outlive it
 and read nothing (#4524). The server holds a binder death notification on a system_server service
 and exits at once when it fires (a healthy read pays nothing). A read that finds no window checks

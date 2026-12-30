@@ -21,12 +21,14 @@ struct PrototypeVideoNode: Equatable, Sendable, Decodable {
     var captions: [JSONValue] = []
     /// Whether the built-in controls have a full-screen button.
     var fullscreen = false
+    /// Whether they have a picture-in-picture button, and leaving the app while it plays does the same.
+    var pictureInPicture = false
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
         case player, source, poster, controls, autoplay, muted, loop, startMs, positionKey, visibleThreshold,
-             resumePosition, captions, fullscreen
+             resumePosition, captions, fullscreen, pictureInPicture
     }
 
     init(from decoder: Decoder) throws {
@@ -49,6 +51,7 @@ struct PrototypeVideoNode: Equatable, Sendable, Decodable {
         resumePosition = try fields.decodeIfPresent(Bool.self, forKey: .resumePosition) ?? true
         captions = try fields.decodeIfPresent([JSONValue].self, forKey: .captions) ?? []
         fullscreen = try fields.decodeIfPresent(Bool.self, forKey: .fullscreen) ?? false
+        pictureInPicture = try fields.decodeIfPresent(Bool.self, forKey: .pictureInPicture) ?? false
     }
 
     /// How much of `frame` the window shows, from 0 to 1.

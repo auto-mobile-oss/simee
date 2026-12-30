@@ -3576,6 +3576,8 @@ mod tests {
                         | "stand_ins"
                         | "display_profile"
                         | "screen_lock"
+                        // Reads the configuration with `am get-config`, which the fake adb lacks: `android_locale.rs` drives both paths.
+                        | "locale"
                         | "haptics"
                         // Runs `keystore_cli_v2` in the guest, which the shared fake lacks: `android_keystore.rs` drives both paths.
                         | "keystore"
@@ -3618,6 +3620,8 @@ mod tests {
                         | "host_app"
                         // Names no device and runs the files it is given: `host_test_tests.rs` drives both paths on a fake runtime and a fake `gradlew`.
                         | "host_test"
+                        // Takes `devices` and two APKs: `android_test_tests.rs` runs a suite on fake guests.
+                        | "android_test"
                         // Names no device: `build_app_tests.rs` drives it on a fake `gradlew`, `xcrun` and `bazel`.
                         | "build_app"
                 )
@@ -6524,6 +6528,36 @@ mod tests {
         let e = run(&mut s, "touch_latency", json!({"gesture": "swipe"})).expect_err("no display socket");
         assert!(e.contains("needs simee's emu"), "{e}");
         assert!(!adb.calls()[before..].iter().any(|c| c.contains("settings")), "{:?}", adb.calls());
+    }
+
+    /// With TalkBack on, a stock tap for an element is refused before the dump that would restart TalkBack (#6066).
+    #[test]
+    fn a_stock_tap_for_an_element_reads_no_screen_while_talkback_is_on() {
+        let (mut s, root, adb, _emulator) = session("readerstock");
+        let state = root.join("sdk/platform-tools/dumpsys.accessibility");
+        let hello = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" enabled="true" bounds="[0,0][100,50]" /></hierarchy>"#;
+        std::fs::write(root.join("sdk/platform-tools/uiautomator.xml"), hello).expect("screen");
+        let mut go = |method: &str, said: &str| {
+            std::fs::write(&state, said).expect("state");
+            let before = adb.calls().len();
+            let mut p = json!({"selector": {"text": "Hello"}, "backend": "stock"});
+            if method == "type" {
+                p["text"] = json!("a");
+            }
+            let out = run(&mut s, method, p);
+            let calls = adb.calls().split_off(before);
+            (out, calls.iter().any(|c| c.contains("uiautomator")), calls.iter().any(|c| c.contains("shell input")))
+        };
+        for method in ["tap", "type"] {
+            let (out, read, sent) = go(method, "{id=0, touchExplorationEnabled=true}");
+            let e = out.expect_err("TalkBack is on");
+            assert!(e.starts_with("unsupported: ") && !read && !sent, "{method}: {e}");
+            let (out, read, sent) = go(method, "");
+            let e = out.expect_err("unread");
+            assert!(e.starts_with(sim_android::ui::NOT_SENT) && !read && !sent, "{method}: {e}");
+        }
+        let (out, read, sent) = go("tap", "{id=0, touchExplorationEnabled=false}");
+        assert!(out.is_ok() && read && sent, "as before with TalkBack off: {out:?}");
     }
 
     /// A TV has no touch screen: `tap` and `swipe` refuse it with no `backend` too (`auto` must not

@@ -1334,7 +1334,7 @@ A namespace's iOS device set is named `.noindex` so that Spotlight skips it (#60
 and one that is there stays in use under that name: simee never renames it, since the simulator service may have it open.
 With both there, simee uses the one that has devices, and `ios-set.noindex` when neither or both do. Both do only when
 an older simee and a newer one created devices in turn; each command then names the other set on stderr, `doctor` lists
-it as `another set`, and `--set <state dir>/ios-set` reaches its devices. `SIMEE_IOS_DEVICE_SET` overrides all of this. To
+it as `another set`, and `--set <state dir>/ios-set` reaches its devices. Sessions and pools look after their devices in whichever set they are in. `SIMEE_IOS_DEVICE_SET` overrides all of this. To
 move an old set out of the index, delete its devices, then remove the `ios-set` directory (an empty one stays in use):
 the next `create` makes `ios-set.noindex`.
 

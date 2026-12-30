@@ -26,6 +26,7 @@ pub use resolve::{
 pub mod scroll_search;
 mod sibling;
 pub mod stable_tap;
+pub mod still;
 pub mod suggest;
 
 #[cfg(test)]

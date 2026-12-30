@@ -13,7 +13,14 @@ import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.Response
 
-/** Uses the request service and its DNS/socket enforcement, with the stricter image policy. */
+/** The refusal of a URL before any request; the same words as every other failed image. */
+internal class PrototypeRemoteUrlRefused(cause: Throwable? = null) :
+  IOException("Remote image unavailable", cause)
+
+/**
+ * Uses the request service and its DNS/socket enforcement, with the stricter image policy. Remote
+ * media goes the same way ([follow]).
+ */
 internal class PrototypeRemoteImageHttpTransport(
   policy: PrototypeDestinationPolicy,
   service: (PrototypeDestinationPolicy) -> PrototypeHttpService,
@@ -24,7 +31,10 @@ internal class PrototypeRemoteImageHttpTransport(
   private val publicService = service(publicPolicy)
   private val localService = service(localPolicy)
 
-  override suspend fun download(url: String): ByteArray {
+  override suspend fun download(url: String): ByteArray = read(follow(url, IMAGE_TIMEOUT_MS))
+
+  /** The response at the end of the redirects of [url], each of them checked; close its body. */
+  suspend fun follow(url: String, timeoutMs: Long): Response<ResponseBody> {
     var destination = checkedUrl(url, allowLoopback)
     val requestAllowsLoopback = allowLoopback && !destination.isHttps
     for (hop in 0..MAX_REDIRECTS) {
@@ -35,9 +45,9 @@ internal class PrototypeRemoteImageHttpTransport(
         transport.get(
           PrototypeEgressPolicy.normalize(destination).toString(),
           emptyMap(),
-          PrototypeCallTimeout(30_000),
+          PrototypeCallTimeout(timeoutMs),
         )
-      if (response.code() !in REDIRECT_CODES) return read(response)
+      if (response.code() !in REDIRECT_CODES) return response
       val location = response.headers()["Location"]
       response.body()?.close()
       response.errorBody()?.close()
@@ -62,13 +72,12 @@ internal class PrototypeRemoteImageHttpTransport(
       val resolved = destination.resolve(location) ?: throw IOException("Remote image unavailable")
       checkedUrl(resolved.toString(), requestAllowsLoopback)
     } catch (error: IllegalArgumentException) {
-      throw IOException("Remote image unavailable", error)
+      throw PrototypeRemoteUrlRefused(error)
     }
 
   private fun checkedUrl(url: String, allowLoopback: Boolean): HttpUrl {
-    if (!prototypeRemoteImageUrlAllowed(url, allowLoopback))
-      throw IOException("Remote image unavailable")
-    return url.toHttpUrlOrNull() ?: throw IOException("Remote image unavailable")
+    if (!prototypeRemoteImageUrlAllowed(url, allowLoopback)) throw PrototypeRemoteUrlRefused()
+    return url.toHttpUrlOrNull() ?: throw PrototypeRemoteUrlRefused()
   }
 
   private suspend fun read(response: Response<ResponseBody>): ByteArray {
@@ -113,6 +122,7 @@ internal class PrototypeRemoteImageHttpTransport(
       }
     }
 
+    const val IMAGE_TIMEOUT_MS = 30_000L
     const val MAX_REDIRECTS = 5
     val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
   }

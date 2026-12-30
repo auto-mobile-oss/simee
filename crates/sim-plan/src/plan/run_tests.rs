@@ -164,6 +164,16 @@ fn a_failing_step_with_retries_is_called_one_plus_retries_times() {
 }
 
 #[test]
+fn a_call_that_may_have_run_is_not_sent_again_by_the_steps_retries() {
+    let s = steps("  - tool: homeScreen\n    retries: 2\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    port.fail.push(("button", 0, failed("ambiguous: the press may or may not have landed")));
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    assert_eq!((log.borrow().len(), rec.outcome, rec.steps[0].attempts), (1, Outcome::Failed, 1));
+}
+
+#[test]
 fn a_retry_that_succeeds_passes_the_step() {
     let s = steps("  - tool: homeScreen\n    retries: 2\n");
     let (clock, log) = fixtures();

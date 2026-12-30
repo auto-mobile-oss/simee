@@ -125,16 +125,25 @@ mod configuration;
     any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
 ))]
 mod dl;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
 mod film;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
 mod gl;
 #[cfg(all(
     any(in_process, test),
     any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
 ))]
 mod input;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
 mod java_gl;
 #[cfg(all(
     any(in_process, test),

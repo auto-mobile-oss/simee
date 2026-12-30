@@ -10,13 +10,15 @@ const FRAME: &str = r#"{"wire": 1, "frame": "observe", "platform": "android", "e
         {"key": "b", "role": "list", "identifier": "list", "bounds": {"x": 0, "y": 1000, "width": 600, "height": 900}, "children": []}]}}]}"#;
 
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     calls: Vec<(String, Value)>,
     /// Cancel this run when `tap` is called.
     cancel_on_tap: Option<String>,
     fail_tap: bool,
     /// What `observe` answers, when a test needs another screen than [`FRAME`].
     frame: Option<String>,
+    /// How many reads answer `frame`; every one when unset.
+    frame_reads: Option<usize>,
     /// Cancel this run through another process's file on the Nth `observe`.
     file_cancel_on_observe: Option<(String, PathBuf, usize)>,
     observes: usize,
@@ -68,8 +70,13 @@ impl Dispatch for Fake {
                 if self.fail_observe_when_canceled && bound.is_some_and(|b| (b.canceled)()) {
                     return Err("canceled while the UI server was starting".into());
                 }
-                Ok(serde_json::from_str(self.frame.as_deref().unwrap_or(FRAME)).expect("frame"))
+                let shown = self.frame.as_deref().filter(|_| self.frame_reads.is_none_or(|n| self.observes <= n));
+                Ok(serde_json::from_str(shown.unwrap_or(FRAME)).expect("frame"))
             }
+            "screenshot" => match args["path"].as_str() {
+                Some(path) => std::fs::write(path, b"png").map(|()| json!({"path": path})).map_err(|e| e.to_string()),
+                None => Err("fake: screenshot without a path".into()),
+            },
             "unused_observe" => Ok(serde_json::from_str(FRAME).expect("frame")),
             "button" | "swipe" | "scroll" | "highlight" | "vehicle" => Ok(json!({})),
             other => Err(format!("fake: no method {other}")),
@@ -81,6 +88,23 @@ impl Dispatch for Fake {
     }
 }
 
+impl Fake {
+    /// Shows [`FRAME`] with `label` on its button.
+    pub(super) fn show(&mut self, label: &str) {
+        self.frame = Some(FRAME.replace("Settings", label));
+    }
+
+    /// The same for the first `n` reads; [`FRAME`] after them.
+    pub(super) fn show_until(&mut self, label: &str, n: usize) {
+        self.show(label);
+        self.frame_reads = Some(n);
+    }
+
+    pub(super) fn called(&self, method: &str) -> bool {
+        self.calls.iter().any(|(m, _)| m == method)
+    }
+}
+
 fn request(run: &str, yaml: &str) -> Request {
     parse_request(&json!({"plan": yaml, "run": run})).expect("request")
 }
@@ -89,7 +113,7 @@ fn go(f: &mut Fake, state: &Path, run: &str, yaml: &str) -> Value {
     execute(f, state, None, "A1", &json!({"device": "A1"}), None, request(run, yaml)).expect("run")
 }
 
-fn dir(tag: &str) -> crate::PrivateStateDir {
+pub(super) fn dir(tag: &str) -> crate::PrivateStateDir {
     crate::private_state_dir(tag).expect("state dir")
 }
 
@@ -1376,11 +1400,26 @@ struct Shots {
     fail_taps: usize,
     /// What each tap was handed as the screen its target was found in (#4649).
     found: Vec<Option<crate::act_around::Found>>,
+    /// Whether the reads say a screen reader takes the touches, and whether each tap had an element for it (#6066).
+    reader: bool,
+    aimed: Vec<bool>,
+    tap_error: String,
 }
 
 impl Shots {
     fn new(frames: Vec<Value>) -> Shots {
-        Shots { frames, observes: 0, calls: vec![], cancel_at: None, platform: PlanPlatform::Android, fail_taps: 0, found: vec![] }
+        Shots {
+            frames,
+            observes: 0,
+            calls: vec![],
+            cancel_at: None,
+            platform: PlanPlatform::Android,
+            fail_taps: 0,
+            found: vec![],
+            reader: false,
+            aimed: vec![],
+            tap_error: "tap refused".into(),
+        }
     }
 
     fn sent(&self, method: &str) -> Vec<&Value> {
@@ -1394,6 +1433,9 @@ impl Dispatch for Shots {
         match method {
             "observe" => {
                 self.observes += 1;
+                if self.reader {
+                    reader_press::note(Takes::Yes);
+                }
                 if let Some((run, n)) = &self.cancel_at
                     && self.observes == *n
                 {
@@ -1403,8 +1445,9 @@ impl Dispatch for Shots {
             }
             "tap" => {
                 self.found.push(crate::act_around::take_found());
+                self.aimed.push(reader_press::take_aim().is_some());
                 if self.calls.iter().filter(|(m, _)| m == "tap").count() <= self.fail_taps {
-                    Err("tap refused".into())
+                    Err(self.tap_error.clone())
                 } else {
                     Ok(json!({"ok": true}))
                 }
@@ -2265,5 +2308,38 @@ fn an_expected_text_is_the_one_shown_in_its_case() {
             &yaml,
         );
         assert_eq!(rec["status"] == "passed", passes, "{kind} {text}: {rec}");
+    }
+}
+
+/// #6066: the runner finds a tap's element itself, so it hands it over for a screen reader's press; a double tap's two taps
+/// stay taps, since pressed one by one they would press twice.
+#[test]
+fn a_taps_element_goes_with_it_for_a_screen_readers_press() {
+    let double = "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    action: doubleTap\n";
+    for (name, yaml, want) in [("plain", PLAIN, vec![true]), ("stable", STABLE, vec![true]), ("double", double, vec![false, false])] {
+        for reader in [true, false] {
+            let mut f = Shots { reader, ..Shots::new(vec![save_at(200, false)]) };
+            let rec = holding(&mut f, &format!("reader_{name}_{reader}"), yaml);
+            assert_eq!(rec["status"], "passed", "{name}: {rec}");
+            let want: Vec<bool> = want.iter().map(|w| *w && reader).collect();
+            assert_eq!(f.aimed, want, "{name}, reader {reader}");
+        }
+    }
+}
+
+/// A step's `retries` press again only where the reader's press surely did nothing: the app refused the click, and the node
+/// is as it was.
+#[test]
+fn retries_dont_press_again_when_a_refused_click_may_have_run() {
+    use crate::screen_reader_nav::Pressed;
+    let yaml = "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    retries: 2\n";
+    for (name, pressed, taps, status) in [
+        ("unsure", Pressed::Unsure("the element changed".into()), 1, "failed"),
+        ("nothing", Pressed::Nothing("a banner is over it".into()), 2, "passed"),
+    ] {
+        let tap_error = reader_press::refused_error(pressed);
+        let mut f = Shots { reader: true, fail_taps: 1, tap_error, ..Shots::new(vec![save_at(200, false)]) };
+        let rec = holding(&mut f, &format!("refused_{name}"), yaml);
+        assert_eq!((f.sent("tap").len(), rec["status"].as_str()), (taps, Some(status)), "{name}: {rec}");
     }
 }

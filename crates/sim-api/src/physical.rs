@@ -36,6 +36,8 @@ const VIRTUAL_DEVICE_ONLY: &str =
 const HYPERVISOR_ONLY: &str = "it samples from simee's emulator (emu) and its hypervisor, which a physical device doesn't have";
 const EMU_CHANNEL_ONLY: &str =
     "it runs through simee's emulator (emu): its clipboard pipe or its display frames, which a physical device doesn't have";
+const READER_EMU_ONLY: &str =
+    "its touches go to an emulator's display; the stock path, the device's `uinput` command, hasn't been tried on a phone";
 const SHAPER_ONLY: &str = "shaping goes through the emulator console's network speed and delay, which a physical device doesn't have";
 
 const NEEDS_CORESIMULATOR: &str = "it creates, boots, erases or exports a simulator through CoreSimulator, which a physical iPhone isn't";
@@ -107,8 +109,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("clipboard_get", EMU_CHANNEL_ONLY),
     ("clipboard_set", EMU_CHANNEL_ONLY),
     ("touch_latency", EMU_CHANNEL_ONLY),
-    // Its gestures are touches on emu's display; adb's injected input isn't known to reach TalkBack.
-    ("screen_reader_nav", EMU_CHANNEL_ONLY),
+    ("screen_reader_nav", READER_EMU_ONLY),
     ("network_shape", SHAPER_ONLY),
 ];
 
@@ -118,6 +119,8 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "host_app",
     // Runs a module's tests on the host; names no device (#4486).
     "host_test",
+    // Stock over adb on a phone, as `install` (#5475).
+    "android_test",
     // Builds a project's app on the host; names no device (#4784).
     "build_app",
     "prototype",

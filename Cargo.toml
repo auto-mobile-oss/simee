@@ -296,7 +296,8 @@ unused_must_use = "deny"
 # dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
 # shim); nothing shipped sets it. `kani`: the model checker's harnesses (`cargo kani -p simee-core`).
 # `simee_no_cross_c`: the Linux and Windows cross-lints from a host with no C compiler for them. It
-# leaves out sim-aap's fake phone, whose certificates need aws-lc's C.
+# leaves out sim-aap's fake phone, whose certificates need aws-lc's C, sim-rtc's DTLS backend, for the same reason, and
+# blake3's assembly.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)", "cfg(simee_no_cross_c)", "cfg(kani)"] }
 
 [workspace.lints.clippy]

@@ -15,7 +15,7 @@
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
 # website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
-# and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
+# and for x86_64-pc-windows-msvc when its std is (CI's windows-cross-lint; a skip line otherwise),
 # which type-checks code this host never compiles; the tests (nextest if installed) of the crates the
 # change can reach (ci-scope's `tests=`; the whole workspace with --all, SIMEE_CHECK_ALL_TESTS=1, or
 # when the scope can't be computed or names no crate);
@@ -358,12 +358,10 @@ if [[ $mode != quick ]]; then
     win=x86_64-pc-windows-msvc
     if ! installed_target "$win"; then
       printf 'check: %-40sskipped: rustup target add %s\n' "clippy ($win)" "$win"
-    elif ! cargo xwin --version >/dev/null 2>&1; then
-      printf 'check: %-40sskipped: cargo install cargo-xwin\n' "clippy ($win)"
     else
       # No default features: aws-lc's C has no cross toolchain here (CI's `windows` job builds it, #714).
       printf 'check: %-40snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($win)"
-      step "clippy ($win)" cargo xwin clippy --workspace --no-default-features --config "$no_cross_c_windows" --all-targets --target "$win" --quiet -- -D warnings
+      step "clippy ($win)" cargo clippy --workspace --no-default-features --config "$no_cross_c_windows" --all-targets --target "$win" --quiet -- -D warnings
     fi
   fi
 fi

@@ -21,6 +21,9 @@ the same commit as the rest of this tree, `UPSTREAM.md`) under the Apache Licens
 | `tv-fixture/` | `dev.jasonpearson.automobile.tvfixture` | Android TV, Compose for TV |
 | `wear-fixture/` | `dev.jasonpearson.automobile.wearfixture` | Wear OS: list, crown picker, tile, complication, ongoing activity |
 
+`android-test-fixture/` is simee's own (`dev.jasonpearson.automobile.androidtestfixture`): an androidTest suite, whose test APK
+is `suite/`, with a crash and a hang in it for `android_test` (#5475, `scripts/android-test-check.sh`).
+
 Third-party assets inside `playground/`: `design/assets` carries the Shantell Sans font
 (`shantell_sans.ttf`; upstream's license is the SIL Open Font License 1.1, and AutoMobile ships no
 separate notice for it). The two `.webm` clips, the QR code, the launcher art and `art/` (the

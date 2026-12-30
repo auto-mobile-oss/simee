@@ -103,16 +103,20 @@ pub fn kind(kind: WindowKind) -> &'static str {
     }
 }
 
-/// Lower is nearer the top.
-fn stacking(w: &super::ios_ax::Window) -> u8 {
+/// Lower is nearer the top. An app's keyboard draws over the app's own alert, which has the field it types in;
+/// another process's alert, a system one, is over both.
+fn stacking(o: &Observation, w: &super::ios_ax::Window) -> u8 {
+    let beside = |kind| o.windows.iter().any(|other| other.kind == kind && other.pid == w.pid);
     match w.kind {
+        WindowKind::Alert if beside(WindowKind::Keyboard) => 2,
         WindowKind::Alert => 0,
-        WindowKind::System if super::ios_ax::banner(w) => 1,
-        WindowKind::System if super::ios_ax::control_center(w) => 2,
-        WindowKind::Keyboard => 3,
-        WindowKind::System if super::ios_ax::cover_sheet(w) => 4,
-        WindowKind::Application => 5,
-        WindowKind::System => 6,
+        WindowKind::Keyboard if beside(WindowKind::Alert) => 1,
+        WindowKind::System if super::ios_ax::banner(w) => 3,
+        WindowKind::System if super::ios_ax::control_center(w) => 4,
+        WindowKind::Keyboard => 5,
+        WindowKind::System if super::ios_ax::cover_sheet(w) => 6,
+        WindowKind::Application => 7,
+        WindowKind::System => 8,
     }
 }
 
@@ -124,7 +128,7 @@ pub fn window_id(key: &str) -> i64 {
 /// `o`'s windows topmost first, each as its index in `o.windows` and the `id` the frame gives it.
 pub(crate) fn window_ids(o: &Observation) -> Vec<(usize, i64)> {
     let mut order: Vec<usize> = (0..o.windows.len()).collect();
-    order.sort_by_key(|&i| stacking(&o.windows[i]));
+    order.sort_by_key(|&i| stacking(o, &o.windows[i]));
     let mut ids: HashSet<i64> = HashSet::new();
     order
         .into_iter()

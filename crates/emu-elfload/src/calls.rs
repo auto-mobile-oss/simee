@@ -9,9 +9,7 @@ use std::sync::{PoisonError, RwLock};
 
 use emu_elfmath::{MOST_ARGUMENTS, Reader};
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use crate::arch::calls::on_stack;
-pub use crate::arch::calls::{Arguments, Registers, native_piece, variable};
+pub use crate::arch::calls::{Arguments, REAL, Registers, WHOLE, native_piece, on_stack, stacked, variable};
 use crate::jni::{self, Env, Guest, Id, Object, call};
 use crate::sys;
 use crate::thunk;
