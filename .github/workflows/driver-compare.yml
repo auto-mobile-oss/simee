@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       arms:
-        description: "2 to 6 of RENDERER+DRIVER: pinned, google or simee-YYYY.MM.DD, + swiftshader, lavapipe or lavapipe-VERSION-N, and + dmabuf, x11 or software"
+        description: "2 to 6 of RENDERER+DRIVER: pinned, google or simee-YYYY.MM.DD[.N], + swiftshader, lavapipe or lavapipe-VERSION-N, and + dmabuf, x11 or software"
         default: pinned+swiftshader pinned+lavapipe
         type: string
       rounds:

@@ -129,6 +129,8 @@ pub(super) struct Take {
     perf: Mutex<Option<(DiskSink, Vec<String>)>>,
     /// The log tap's sources (#1042), each with its `logs/<source>.jsonl`.
     logs: Mutex<Vec<(Tap, DiskSink)>>,
+    /// How the device is held (#6295), read into `device_state.jsonl`.
+    device_state: Mutex<Option<super::device_state::Track>>,
     /// The device's audio (#1057), read into `audio/`.
     audio: Mutex<Option<AudioTap>>,
     /// What maps an Android guest's monotonic stamps: the adb pair read at start (#1043).
@@ -208,6 +210,7 @@ impl Take {
             network: Mutex::default(),
             perf: Mutex::default(),
             logs: Mutex::default(),
+            device_state: Mutex::default(),
             audio: Mutex::default(),
             guest: Mutex::default(),
             finished: AtomicBool::new(false),
@@ -549,6 +552,21 @@ impl Take {
         }
     }
 
+    /// Takes the reader of the device's state, or warns why there is none.
+    pub fn start_device_state(&self, track: Result<Option<super::device_state::Track>, String>) {
+        let track = track.unwrap_or_else(|e| {
+            self.warn(e);
+            None
+        });
+        let refused = {
+            let mut slot = self.device_state.lock().unwrap_or_else(|p| p.into_inner());
+            // Under the lock `finish` takes it by: a take that ended already gets no reader.
+            if self.finished.load(Ordering::SeqCst) { track } else { std::mem::replace(&mut *slot, track) }
+        };
+        // Ends its source, so not under the lock.
+        drop(refused);
+    }
+
     /// Writes the log lines staged since the last drain, and the warnings they raised.
     fn drain_logs(&self) {
         let map = self.clock.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -741,6 +759,9 @@ impl Take {
         if let Some((sink, _)) = self.network.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
             sink.tick(now);
         }
+        if let Some(track) = self.device_state.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            track.tick(now);
+        }
         self.drain_logs();
         for (_, sink) in self.logs.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
             sink.tick(now);
@@ -766,6 +787,7 @@ impl Take {
 
     /// Seals the open segment, closes the events and completes the manifest.
     fn finish(&self, segmenter: Option<Segmenter>) -> Result<(), String> {
+        let ended = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
         let _ = self.update(|m| m.state = State::Finalizing);
         *self.seals.lock().unwrap_or_else(|p| p.into_inner()) = self.store.hold_seals(&self.device, &self.id).ok().flatten();
         let mut result = Ok(());
@@ -820,6 +842,11 @@ impl Take {
                 })
                 .collect()
         };
+        let device_state = self.device_state.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let (device_state, state_warnings) = device_state.map(|track| track.finish(ended)).unwrap_or_default();
+        for w in state_warnings {
+            self.warn(w);
+        }
         let audio = self.audio.lock().unwrap_or_else(|p| p.into_inner()).take().map(|tap| tap.finish());
         for w in audio.iter().flat_map(|a| &a.warnings) {
             self.warn(format!("audio: {w}"));
@@ -869,6 +896,7 @@ impl Take {
                 m.tracks.logs.retain(|l| l.source != track.source);
                 m.tracks.logs.push(track);
             }
+            m.tracks.device_state = device_state;
             m.clock.snapshots = snapshots;
             if let Some((rate, _)) = audio.as_ref().and_then(|a| a.track) {
                 m.audio = Some(pcm_track(rate, m.device.platform));

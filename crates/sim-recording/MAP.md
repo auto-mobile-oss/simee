@@ -4,13 +4,15 @@
 
 - `lib.rs` (the module list; recordings and their playback, moved out of `sim-core` in #2639 so the emulator side doesn't build them)
 - `avcc_stream.rs` (the browser stream's envelopes, #1175: length, tag, an `avcC` config before each IDR whose parameter sets changed, length-prefixed key and delta samples, the end; `Framer` waits for an IDR first and after a loss; `Reader` parses them back)
+- `examples/make_corpus.rs` (makes the synthetic fold recordings in `testdata/recordings/v1/` with ffmpeg, which `tests/corpus.rs` reads, and with `--long` a 30-minute one for speed tests; #6295)
 - `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change, and `sps_size`: the picture size an SPS says; #1037)
 - `fmp4_read.rs` (reads what `fmp4.rs` writes: an init's SPS/PPS, a segment's samples and times, a sample back as Annex B; #1050)
 - `mp4.rs` (the header of one progressive MP4 from those segments, the sample tables in front of the data, no re-encode; #4771)
-- `playback.rs` (the player's transport keys and commands, the speed ladder, a recording's frame index from its segments (`tfdt - video.tfdt_base_ns`) or WebM (`pts + video.offset_ns`), and the decoded GOP cache's plan: copy, carry on, or decode from the keyframe; #1054).
+- `playback.rs` (the player's transport keys and commands, the speed ladder, a recording's frame index from its segments (`tfdt - video.tfdt_base_ns`) or WebM (`pts + video.offset_ns`), and the decoded GOP cache's plan: copy, carry on, or decode from the keyframe; #1054; how the device was held, from its device-state track, #6295).
   No FFI.
 - `recording/` (recordings on disk, #1035: `listing.rs`: a `recordings` answer as the Recordings pane lists it, #1065: order (running first, then newest), titles (a `label` before the device's name), lengths, sizes, ages, video state words, search and totals
   - `attach.rs` (what `recording_attach` and the perf window decide: an attachment's kind and checked name, a perf record's range on the recording clock, filling a sample gap from the store, #1045);
+  - `device_state.rs` (the device-state track, #6295: hinge angle, posture, lit screen, rotation; `Coalescer` makes rows of a source's readings, `DeviceStates::at` says how the device was at a time, with the angle drawn between rows while the hinge moves);
   - `queue.rs` (the host's transcode queue as the directories, `transcode.lock`, the quota and backlog limits and their refusals, #1064)
   - and `feed.rs` (the bounded drop-oldest queue behind `record_feed`);
   - `files.rs` (which files of a recording a client may copy, #6298: the journal `files.jsonl`, what each listed file promises, and `settle`, which seals what a finished or crashed recording has left; tests in `files/tests.rs`);
