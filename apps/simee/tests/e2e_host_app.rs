@@ -327,8 +327,12 @@ fn an_app_decodes_video() {
     let (passed, v) = host_app(&args);
     assert!(passed, "{v:#}");
     let texts = v["steps"][1]["texts"].to_string();
-    let formats =
-        [("video/avc", cfg!(feature = "openh264")), ("video/x-vnd.on2.vp9", cfg!(feature = "vp9")), ("video/av01", cfg!(feature = "av1"))];
+    let formats = [
+        ("video/avc", cfg!(feature = "openh264")),
+        ("video/x-vnd.on2.vp8", cfg!(feature = "vp8")),
+        ("video/x-vnd.on2.vp9", cfg!(feature = "vp9")),
+        ("video/av01", cfg!(feature = "av1")),
+    ];
     for (format, here) in formats {
         let said = if here { "64x64, red at 0, blue at 500, stopped: IllegalStateException; shown 2" } else { "no decoder" };
         assert!(texts.contains(&format!("{format}: {said}")), "{format}: {texts}");
