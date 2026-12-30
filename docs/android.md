@@ -1677,8 +1677,18 @@ so far, and what it doesn't:
   sets `eth0` up through it. `ueventd` is asked for a 64 KB socket buffer in place of 16 MB, which only
   the host's root may have. pasta runs with `--no-netns-quit`: without it, Ubuntu 24.04's stops at
   once, refused the namespace's directory. Root's pasta runs as the container's own user (`--runas`),
-  because the `nobody` it would become may not open the container's namespaces. A rootless container still doesn't finish booting: init's
-  mounts, its loop devices and its BPF programs need host root, and nothing in simee answers them yet.
+  because the `nobody` it would become may not open the container's namespaces.
+- **The calls Android's init makes that a container may not.** Mounting `/proc`, `/sys` and `bpf`, loop
+  devices for the APEXes, loading BPF programs, and raising limits and priorities take host root. A
+  supervisor process answers them through seccomp user notification (`crates/emu-supervisor`, Linux
+  5.11): it is root of the container's user namespace and outside its pid namespace, and `become-root`
+  starts it, for a user's container and for root's. An APEX's loop device mounts as the directory its
+  image was unpacked to under `/simee/apex`: the helper's `unpack-apexes` reads each package's ext4
+  itself while the image is unpacked, so nothing is mounted and no host root is needed. BPF maps and programs live in the supervisor and no program ever runs:
+  Android's per-app firewall rules and data usage do nothing in a container. Raised limits and socket
+  buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Every
+  other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
+  container's root can't, and the user namespace is what holds.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
   the overlay, `/dev`, devpts, `/proc` and its masks, `/sys` read-only throughout, and the pivot:

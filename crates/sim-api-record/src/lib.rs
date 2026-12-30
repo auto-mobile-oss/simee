@@ -32,6 +32,7 @@ mod corpus_tests;
 mod decoder;
 #[cfg(test)]
 mod decoder_tests;
+pub mod device_state;
 pub mod events;
 mod export;
 mod export_bundle;
@@ -455,6 +456,8 @@ pub(crate) struct Recorders {
     /// What starts a device's audio source for a take that asks for audio (#1057): the host's; a
     /// test's fakes.
     audio_sources: std::sync::RwLock<Arc<audio::AudioSources>>,
+    /// What starts the reader of a device's state (its hinge, lit screen, rotation; #6295).
+    device_state_sources: std::sync::RwLock<Arc<device_state::Sources>>,
     /// The Android devices recorded here whose guest rotations become events (#1344).
     rotations: Mutex<HashMap<String, sim_android::display::RotationWatch>>,
     /// Tests: this process is a one-shot caller.
@@ -587,6 +590,11 @@ impl Recorders {
             log_sources: std::sync::RwLock::new(Arc::new(if hermetic { logs::no_sources } else { live::host_sources })),
             guest_pairs: std::sync::RwLock::new(Arc::new(if hermetic { live::no_guest_pair } else { live::host_guest_pair })),
             audio_sources: std::sync::RwLock::new(Arc::new(audio::host_sources)),
+            device_state_sources: std::sync::RwLock::new(Arc::new(if hermetic {
+                device_state::no_sources
+            } else {
+                device_state::host_sources
+            })),
             rotations: Mutex::default(),
             #[cfg(test)]
             short_lived: std::sync::atomic::AtomicBool::new(false),
@@ -1013,6 +1021,8 @@ impl Recorders {
                 return Err(discard(format!("recording thread: {e}")));
             }
         }
+        // Beside the encoder's start, so the first row is near the take's first frame.
+        take.start_device_state(self.device_state_track(target, &id, &take.dir, origin_mono));
         let deadline = Instant::now() + self.start_timeout;
         let outcome = loop {
             if crate::progress::call_canceled() {

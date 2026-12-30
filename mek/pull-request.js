@@ -175,6 +175,7 @@ const MAC_CRATES = [
   "simee-emu-kvm",
   "simee-emu-sdk",
   "simee-emu-sparse",
+  "simee-emu-supervisor",
   "simee-emu-vmm",
   "simee-emu-x86cache",
   "simee-emu-x86diff",
