@@ -329,7 +329,13 @@ mod unix {
             None => xcode_download::find(&(e.releases)()?, req.version, e.apple.arm64())?,
         };
         let found = xcode_download::wait(e.desk, &download, &fetch.folder, fetch.wait, e.apple.arm64(), &|| {
-            xcode_download::fits(&download, (e.macos)(), e.apple.free(&req.dir), e.apple.free(&fetch.folder))
+            xcode_download::fits(
+                &download,
+                (e.macos)(),
+                e.apple.free(&req.dir),
+                xcode_download::app_bytes(&req.dir),
+                e.apple.free(&fetch.folder),
+            )
         });
         match found.map_err(|f| failed(req.version, f))? {
             Found::NotYet { why, opened, unfinished, other } => {

@@ -3536,6 +3536,7 @@ dependencies = [
  "sha1",
  "sha2",
  "simee-core",
+ "simee-emu-sparse",
  "toml_edit",
 ]
 
