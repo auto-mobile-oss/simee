@@ -582,7 +582,7 @@ __cmsg_nxthdr	same	yes	msghdr cmsghdr iovec #socket	measured
 accept	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 accept4	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 bind	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
-connect	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
+connect	shim	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	glibc's, but not to an internet address in flight mode (net.rs)
 freeaddrinfo	struct	yes	addrinfo	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; frees the list getaddrinfo made
 gai_strerror	shim	yes	#eai	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; the texts of bionic's ai_errlist
 getaddrinfo	struct	yes	addrinfo #eai #ai #socket	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; differs: addrinfo (ai_canonname before ai_addr)
@@ -604,10 +604,10 @@ recvmsg	same	yes	msghdr cmsghdr iovec #socket	measured
 send	same	yes	sockaddr socklen_t #socket	measured	
 sendmmsg	same	yes	mmsghdr msghdr cmsghdr iovec #socket	measured	
 sendmsg	same	yes	msghdr cmsghdr iovec #socket	measured	
-sendto	same	yes	sockaddr socklen_t #socket	measured	
+sendto	shim	yes	sockaddr socklen_t #socket	measured	glibc's, but not to an internet address in flight mode (net.rs)
 setsockopt	same	yes	linger ucred ip_mreq ipv6_mreq timeval socklen_t #socket	measured	
 shutdown	same	yes	#socket	measured	
-socket	same	yes	#socket	measured	
+socket	shim	yes	#socket	measured	glibc's, but on a network an app without the INTERNET permission gets no internet socket (net.rs)
 socketpair	same	yes	#socket	measured	
 AAssetManager_fromJava	ours	no	-	read	assets.rs
 AAssetManager_open	ours	no	-	read	assets.rs
@@ -632,21 +632,21 @@ fchmod	same	yes	-	read
 fchmodat	same	yes	#file	measured	
 fdopendir	same	yes	-	read	
 fstat	same	yes	stat #file	measured	
-fstatat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
+fstatat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_files.rs), passes other paths to glibc
 fstatat64	shim	yes	stat #file	measured	as fstatat
 ftruncate	same	yes	off_t off64_t	measured	
 getcwd	same	yes	-	read	
 link	same	yes	-	read	
 lseek	same	yes	#file	measured	
-lstat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
+lstat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_files.rs), passes other paths to glibc
 mkdir	same	yes	-	read	
 mkstemp	same	yes	-	read	
 mkstemp64	same	yes	-	read	
 readlinkat	same	yes	#file	measured	
 faccessat	shim	yes	#file	measured	Android refuses every flag, glibc knows two
-open	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
-openat	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
-opendir	same	yes	-	read	
+open	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_files.rs), passes other paths to glibc
+openat	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_files.rs), passes other paths to glibc
+opendir	shim	yes	-	read	answers the folder of the trusted certificates itself (phone_files.rs), passes other paths to glibc
 pathconf	shim	yes	#pc	measured	other numbers: #pc
 pipe2	same	yes	-	read	
 read	same	yes	-	read	
@@ -658,14 +658,14 @@ rename	same	yes	-	read
 rmdir	same	yes	-	read	
 sendfile	same	yes	off_t off64_t	measured	
 sendfile64	same	yes	off_t off64_t	measured	
-stat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
+stat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_files.rs), passes other paths to glibc
 statvfs	same	yes	statvfs	measured	
 statvfs64	same	yes	statvfs	measured	
 symlink	same	yes	#file	measured	
 symlinkat	same	yes	#file	measured	
 truncate	same	yes	off_t off64_t	measured	
 umask	same	yes	-	read	
-access	shim	yes	#file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
+access	shim	yes	#file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_files.rs), passes other paths to glibc
 fchown	same	yes	-	read	
 fstat64	same	yes	stat #file	measured	
 ftruncate64	same	yes	off_t off64_t	measured	
@@ -721,7 +721,7 @@ ferror	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[
 fflush	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fgets	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fileno	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
-fopen	shim	yes	-	read	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
+fopen	shim	yes	-	read	answers /system/fonts and /system/etc/fonts.xml itself (phone_files.rs), passes other paths to glibc
 fputc	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 putc	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fputs	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
@@ -863,7 +863,7 @@ pthread_getcpuclockid	same	yes	-	read
 fscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
 vfscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
 vprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (printf.rs)
-freopen	shim	yes	-	read	answers /system/fonts itself (phone_fonts.rs), and refuses the three streams simee reads
+freopen	shim	yes	-	read	answers /system/fonts itself (phone_files.rs), and refuses the three streams simee reads
 vsyslog	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 lutimes	same	yes	timeval	measured	
 execve	ours	yes	-	read	no program is started here: process.rs

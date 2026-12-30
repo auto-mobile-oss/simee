@@ -240,7 +240,8 @@ fn directory(host: *mut c_void) -> *mut Directory {
 }
 
 pub unsafe extern "C" fn opendir(path: Path) -> *mut Directory {
-    directory(unsafe { sys::opendir(path) })
+    let own = unsafe { fonts::file(path) };
+    directory(unsafe { sys::opendir(own.as_deref().map_or(path, CStr::as_ptr)) })
 }
 
 pub unsafe extern "C" fn fdopendir(file: c_int) -> *mut Directory {

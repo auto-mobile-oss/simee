@@ -4,7 +4,17 @@ use crate::a11y::Bounds;
 fn row(app: &str, title: &str, text: &str, stacked: bool) -> TrayRow {
     let given = |s: &str| (!s.is_empty()).then(|| s.to_owned());
     let bounds = Bounds { x: 0, y: 0, width: 10, height: 10 };
-    TrayRow { window: 1, key: String::new(), bounds, app: given(app), title: given(title), text: given(text), time: None, stacked }
+    TrayRow {
+        window: 1,
+        key: String::new(),
+        label: String::new(),
+        bounds,
+        app: given(app),
+        title: given(title),
+        text: given(text),
+        time: None,
+        stacked,
+    }
 }
 
 /// Of one app, `thread/text`.

@@ -679,6 +679,9 @@ lavapipe needs no X11 packages: it links glibc and the C++ runtime, and loads th
 a program that draws into an X11 window, which `emu` doesn't. On x86_64, when `ldd` can't resolve something it
 links (a glibc older than 2.35), `emu` names it and runs SwiftShader, which is slower.
 
+A renderer installed before `lavapipe-26.2.8-13` does link them. `emu -provision-renderer` installs the current one, or on Debian and Ubuntu:
+`apt-get install -y libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1`.
+
 lavapipe trades memory for speed. Four API 35 or 36 phones at once on a 4-CPU GitHub runner (one run
 each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 GB on SwiftShader.
 `-gpu swiftshader` goes back.
@@ -1654,6 +1657,17 @@ so far, and what it doesn't:
   host's `adbkey.pub` lines to `/data/misc/adb/adb_keys` before the container starts;
   `AdbAuth::Disabled` keeps the image's setting, which leaves the loopback port open to every
   local user. The caller chooses; there is no default.
+- **What Android's init needs from a host it doesn't own (`launch.rs`).** Found by booting the pinned
+  image rootless on hosted x86-64 and arm64 runners (#210). `/dev/kmsg` is a named pipe that ends in
+  the boot log, because init and what it starts before `logd` write their errors only there.
+  `kptr_restrict`, `mmap_rnd_bits` and `mmap_rnd_compat_bits` are files of the container's own, because
+  init writes them, reads them back and reboots when they differ, and they belong to the whole host.
+  `/proc/sys/net` is writable: it is the container's network namespace's, and Android's network stack
+  sets `eth0` up through it. `ueventd` is asked for a 64 KB socket buffer in place of 16 MB, which only
+  the host's root may have. pasta runs with `--no-netns-quit`: without it, Ubuntu 24.04's stops at
+  once, refused the namespace's directory. Root's pasta runs as the container's own user (`--runas`),
+  because the `nobody` it would become may not open the container's namespaces. A rootless container still doesn't finish booting: init's
+  mounts, its loop devices and its BPF programs need host root, and nothing in simee answers them yet.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
   the overlay, `/dev`, devpts, `/proc` and its masks, `/sys` read-only throughout, and the pivot:

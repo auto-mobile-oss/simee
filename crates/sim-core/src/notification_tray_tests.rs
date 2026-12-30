@@ -129,6 +129,23 @@ fn notification_centers_cells_are_read_by_their_labels() {
     assert_eq!(seen.len(), 3);
 }
 
+#[test]
+fn the_clock_is_found_where_no_row_is_over_it() {
+    let text = |label: &str, y: i32| {
+        let mut t = n("", label, [100, y, 200, 40], &[], vec![]);
+        t["role"] = json!("text");
+        t
+    };
+    let shown = |clock_y: i32, row_y: i32| {
+        let view = n("lockscreen-date-view", "", [0, 0, 400, 800], &[], vec![text("Mon Jan 5", clock_y - 50), text("9:41", clock_y)]);
+        clock(&frame("ios", "com.apple.springboard", true, vec![view, cell(row_y, "MAPS, now", "Traffic", "Leave now", vec![])]))
+            .map(|b| b.y)
+    };
+    assert_eq!(shown(100, 400), Some(100));
+    assert_eq!((shown(100, 90), shown(20, 20)), (Some(50), None), "under a row, and off the screen");
+    assert_eq!(clock(&frame("ios", "com.apple.springboard", true, vec![])), None);
+}
+
 /// AutoMobile's iOS 26 capture.
 #[test]
 fn a_captured_notification_center_reads() {
@@ -245,6 +262,7 @@ fn a_row_in_the_pile_at_the_bottom_or_under_the_status_bar_is_out_of_reach() {
     let row = |y: i32, height: i32| TrayRow {
         window: 1,
         key: String::new(),
+        label: String::new(),
         bounds: Bounds { x: 42, y, width: 1122, height },
         app: None,
         title: Some("Order".into()),

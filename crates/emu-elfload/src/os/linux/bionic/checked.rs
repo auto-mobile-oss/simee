@@ -15,8 +15,6 @@ unsafe extern "C" {
     fn host_pwrite(file: c_int, from: *const c_void, n: usize, offset: i64) -> isize;
     #[link_name = "pwrite64"]
     fn host_pwrite64(file: c_int, from: *const c_void, n: usize, offset: i64) -> isize;
-    #[link_name = "sendto"]
-    fn host_sendto(file: c_int, from: *const c_void, n: usize, flags: c_int, to: *const c_void, size: u32) -> isize;
     #[link_name = "memchr"]
     fn host_memchr(s: *const c_void, c: c_int, n: usize) -> *mut c_void;
     fn strnlen(s: *const c_char, n: usize) -> usize;
@@ -208,7 +206,7 @@ pub unsafe extern "C" fn sendto_chk(
 ) -> isize {
     check_buffer_access("sendto", "read from", n, size);
     // SAFETY: `n` bytes, which fit, and an address as the library gave it (the layouts agree).
-    unsafe { host_sendto(file, from, n, flags, to, to_size) }
+    unsafe { super::net::sendto(file, from, n, flags, to, to_size) }
 }
 
 pub unsafe extern "C" fn fread_chk(to: *mut c_void, size: usize, count: usize, f: *mut c_void, room: usize) -> usize {
