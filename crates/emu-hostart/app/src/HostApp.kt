@@ -137,6 +137,7 @@ object HostApp {
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling(Natives.loaderFile)
     if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, app.apks, File(app.info.nativeLibraryDir), Fonts.dir, File(work, "opengl.txt").takeIf { it.isFile }?.let { File(it.readText()) }) }
+    if (WiFi.on && Natives.hasLoader) Natives.network(File(work, "online").readText(), WiFi.may("android.permission.INTERNET"))
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }

@@ -1,10 +1,12 @@
 //! Sockets. Addresses, options and flags have other forms and numbers on a Mac. Those between processes and on this
-//! machine are the Mac's; there is no network, as on a phone in airplane mode.
+//! machine are the Mac's. There is no network, as on a phone in airplane mode, unless the run has one (`network.rs`):
+//! then the connections and names are this Mac's.
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::{put, set_errno, unsupported};
+use crate::network::{self, Network};
 use crate::sys;
 
 const INET: u16 = 2;
@@ -49,6 +51,10 @@ const FLAGS: c_int = 0x8_0800;
 
 pub extern "C" fn socket(f: c_int, kind: c_int, protocol: c_int) -> c_int {
     let Some(f) = family(f) else { return -1 };
+    // As a phone's kernel: an app without the permission gets no internet socket. EPERM
+    if f != 1 && network::get() == Network::Refused {
+        return refuse(1);
+    }
     // SAFETY: numbers alone.
     let file = put(unsafe { sys::socket(f, kind & !FLAGS, protocol) });
     if file >= 0 {
@@ -123,9 +129,9 @@ unsafe fn to_android(a: &mut Address, size: u32, to: *mut u8, room: *mut u32) {
     }
 }
 
-/// Whether an address is another machine's, or would be: there is no way to one.
+/// Whether an address is another machine's, or would be, and the phone has no way to one.
 fn is_outside(a: &Address) -> bool {
-    matches!(a.0[1], 2 | 30)
+    matches!(a.0[1], 2 | 30) && network::get() == Network::None
 }
 fn no_network() -> c_int {
     static SAID: std::sync::Once = std::sync::Once::new();
@@ -506,17 +512,24 @@ fn no_host() -> *const HostEntry {
 pub extern "C" fn host_error() -> *mut c_int {
     HOST_ERROR.with(std::cell::Cell::as_ptr)
 }
-/// The address of a name: numbers and this machine's own names.
+/// The addresses the Mac has for a name, when the run has a network.
+fn looked_up(name: &str) -> Vec<IpAddr> {
+    if network::get() == Network::None || name.is_empty() {
+        return Vec::new();
+    }
+    std::net::ToSocketAddrs::to_socket_addrs(&(name, 0)).map(|all| all.map(|a| a.ip()).collect()).unwrap_or_default()
+}
+/// The address of a name: numbers, this machine's own names, and on a network any other.
 fn resolve(name: &str, family: c_int) -> Option<IpAddr> {
     match (name, family) {
         ("localhost", 2) => Some(Ipv4Addr::LOCALHOST.into()),
         ("ip6-localhost", 10) => Some(Ipv6Addr::LOCALHOST.into()),
-        (n, 2) => n.parse::<Ipv4Addr>().ok().map(IpAddr::from),
-        (n, 10) => n.parse::<Ipv6Addr>().ok().map(IpAddr::from),
+        (n, 2) => n.parse::<Ipv4Addr>().ok().map(IpAddr::from).or_else(|| looked_up(n).into_iter().find(IpAddr::is_ipv4)),
+        (n, 10) => n.parse::<Ipv6Addr>().ok().map(IpAddr::from).or_else(|| looked_up(n).into_iter().find(IpAddr::is_ipv6)),
         _ => None,
     }
 }
-/// As [`getaddrinfo`]: numbers and this machine's own names.
+/// As [`getaddrinfo`].
 pub unsafe extern "C" fn gethostbyname2(name: *const c_char, family: c_int) -> *const HostEntry {
     let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
     let Some(address) = resolve(name, family) else {
@@ -622,7 +635,7 @@ pub extern "C" fn name_result(file: c_int, _code: *mut c_int, _answer: *mut u8, 
     -3
 }
 
-/// Numbers and this machine's own name; any other name is one to ask the network for.
+/// Numbers and this machine's own name; any other name is one to ask the network for, when the run has one.
 pub unsafe extern "C" fn getaddrinfo(node: *const c_char, service: *const c_char, hints: *const Found, to: *mut *mut Found) -> c_int {
     // SAFETY: strings or null, and hints or null, says the caller.
     let (node, service, hints) = unsafe {
@@ -645,34 +658,48 @@ pub unsafe extern "C" fn getaddrinfo(node: *const c_char, service: *const c_char
             Err(_) => return 9,
         },
     };
-    let here = (Ipv4Addr::LOCALHOST, Ipv6Addr::LOCALHOST);
+    let here: [IpAddr; 2] = [Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()];
+    let numeric = asked & 4 != 0;
+    let name = node.map(|n| std::str::from_utf8(n).unwrap_or(""));
     let mut addresses = Vec::new();
-    let (four, six) = match node.map(|n| std::str::from_utf8(n).unwrap_or("")) {
+    let found: Vec<IpAddr> = match name {
         // AI_PASSIVE: any of this machine's.
-        None if asked & 1 != 0 => (Some(Ipv4Addr::UNSPECIFIED), Some(Ipv6Addr::UNSPECIFIED)),
-        None | Some("localhost" | "ip6-localhost") => (Some(here.0), Some(here.1)),
-        Some(n) => (n.parse().ok(), n.parse().ok()),
+        None if asked & 1 != 0 => vec![Ipv6Addr::UNSPECIFIED.into(), Ipv4Addr::UNSPECIFIED.into()],
+        None => here.to_vec(),
+        // AI_NUMERICHOST
+        Some("localhost") if numeric => return 8,
+        Some("localhost" | "ip6-localhost") => here.to_vec(),
+        Some(n) => match n.parse::<IpAddr>() {
+            Ok(a) => vec![a],
+            Err(_) if numeric => return 8,
+            Err(_) => {
+                let found = looked_up(n);
+                if found.is_empty() {
+                    if network::get() == Network::None {
+                        say!("a library asked for the address of a name: there is no network here");
+                    }
+                    return 7;
+                }
+                found
+            }
+        },
     };
-    // AI_NUMERICHOST
-    if four.is_none() && six.is_none() || asked & 4 != 0 && node == Some(b"localhost") {
-        if asked & 4 == 0 {
-            say!("a library asked for the address of a name: there is no network here");
+    for a in found {
+        let mut b = [0; 28];
+        b[2..4].copy_from_slice(&port.to_be_bytes());
+        match a {
+            IpAddr::V6(a) if family != 2 => {
+                b[..2].copy_from_slice(&INET6.to_le_bytes());
+                b[8..24].copy_from_slice(&a.octets());
+                addresses.push((10, 28, b));
+            }
+            IpAddr::V4(a) if family != 10 => {
+                b[..2].copy_from_slice(&INET.to_le_bytes());
+                b[4..8].copy_from_slice(&a.octets());
+                addresses.push((2, 16, b));
+            }
+            _ => {}
         }
-        return if asked & 4 == 0 { 7 } else { 8 };
-    }
-    if let Some(a) = six.filter(|_| family != 2) {
-        let mut b = [0; 28];
-        b[..2].copy_from_slice(&INET6.to_le_bytes());
-        b[2..4].copy_from_slice(&port.to_be_bytes());
-        b[8..24].copy_from_slice(&a.octets());
-        addresses.push((10, 28, b));
-    }
-    if let Some(a) = four.filter(|_| family != 10) {
-        let mut b = [0; 28];
-        b[..2].copy_from_slice(&INET.to_le_bytes());
-        b[2..4].copy_from_slice(&port.to_be_bytes());
-        b[4..8].copy_from_slice(&a.octets());
-        addresses.push((2, 16, b));
     }
     if addresses.is_empty() {
         return 8;

@@ -241,8 +241,11 @@ connections are your computer's; the answer has `network: true`. `--no-network` 
 - TCP, UDP and name lookups are your computer's. `127.0.0.1` is your computer too, so an app can reach a server you run there. An app without
   `android.permission.INTERNET` gets no socket, and plain HTTP is refused where the app's own settings refuse it, as on a phone.
 - HTTPS works from Java and Kotlin, and certificates are checked as on a phone: the app trusts the system image's own certificates and what its
-  `networkSecurityConfig` says. There are no certificates a user added. An app that brings TLS in a native library doesn't find the
-  system's certificates by their path yet (#6175).
+  `networkSecurityConfig` says. There are no certificates a user added.
+- An app's own native libraries have the same network: their sockets and name lookups are your computer's, an app without the
+  permission gets no socket, and the system's certificates are at the paths a phone has them (`/system/etc/security/cacerts` and
+  `/apex/com.android.conscrypt/cacerts`), for a library with its own TLS. On a Mac they see `lo` alone in `getifaddrs`, and
+  `android_res_nquery`, the NDK's raw DNS question, finds no network.
 - A `WebView` still loads nothing.
 - The network never changes, and `PendingIntent`s that wait for one aren't sent.
 
