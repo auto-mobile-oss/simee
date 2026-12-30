@@ -1117,15 +1117,20 @@ jobs:
           export BAZEL_FLAGS="--config=ci --repository_cache=$HOME/.cache/bazel-repo --show_progress --show_progress_rate_limit=60 --jobs=64"
           scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" android
         if: steps.scope.outputs.run == 'true'
-      # The sandbox's own tests, then the Playground just built, confined, on host ART, end to end (#4487). It is the last
+      # What `start` began is waited for in a step of its own: a rebuild of the crates the tests depend on takes minutes, and
+      # the tests' own budget is for the tests.
+      - name: Wait for host_app's compile and downloads
+        timeout-minutes: 12
+        run: |
+          scripts/ci/host-app.sh forget-key
+          scripts/ci/host-app.sh wait
+        if: steps.scope.outputs.run == 'true'
+      # The sandbox's own tests, then the Playground just built, confined, on host ART, end to end (#4487). This is the last
       # step, only ever starts the APK this job built, has no secret in its environment, and starts nothing before
       # Bazel and each file with grotz's key are gone.
       - name: host_app's sandbox and end-to-end tests
         timeout-minutes: 3
-        run: |
-          scripts/ci/host-app.sh forget-key
-          scripts/ci/host-app.sh wait
-          scripts/ci/host-app.sh run "$RUNNER_TEMP/ondevice/android/playground-app-debug.apk"
+        run: scripts/ci/host-app.sh run "$RUNNER_TEMP/ondevice/android/playground-app-debug.apk"
         if: steps.scope.outputs.run == 'true'
 
   # The arm64 KVM backend boots a Linux guest on the stock board (scripts/kvm-smoke.sh): KVM runs
