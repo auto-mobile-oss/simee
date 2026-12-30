@@ -116,7 +116,7 @@ fn a_row_that_is_not_understood_is_refused_with_what_would_be() {
     for (bad, says) in [
         (json!(3), "a JSON object"),
         (json!({"title": "x"}), "`kind` is one of"),
-        (json!({"kind": "note", "title": "x"}), "not \"note\""),
+        (json!({"kind": "note", "title": "x"}), "`kind` is one of"),
         (json!({"kind": 3}), "`kind` is text"),
         (json!({"kind": "point"}), "needs `title`"),
         (json!({"kind": "point", "title": " "}), "needs `title`"),
@@ -187,10 +187,12 @@ fn a_secret_pointer_that_cannot_be_followed_is_refused_and_no_error_quotes_the_v
     let with = |secret: Value| refused(json!({"kind": "call", "title": "x", "args": {"password": "hunter2"}, "secret": secret}));
     for (secret, says) in [
         (json!(["/args/pass"]), "matches nothing"),
-        (json!(["args/password"]), "isn't inside"),
-        (json!([""]), "isn't inside"),
-        (json!(["/kind"]), "isn't inside"),
-        (json!(["/secret/0"]), "isn't inside"),
+        (json!(["args/password"]), "isn't a JSON pointer inside"),
+        (json!([""]), "isn't a JSON pointer inside"),
+        (json!(["/kind"]), "isn't a JSON pointer inside"),
+        (json!(["/secret/0"]), "isn't a JSON pointer inside"),
+        (json!(["hunter2"]), "`secret[0]` isn't"),
+        (json!(["/args/password", "/args/hunter2"]), "`secret[1]` matches nothing"),
         (json!([1]), "JSON pointers"),
         (json!("/args/password"), "is a list"),
         (json!(vec!["/args"; MAX_SECRETS + 1]), "at most 64"),
@@ -204,6 +206,7 @@ fn a_secret_pointer_that_cannot_be_followed_is_refused_and_no_error_quotes_the_v
         json!({"kind": "call", "title": "x", "id": "hunter2\n"}),
         json!({"kind": "call", "title": "x", "t_ns": "hunter2"}),
         json!({"kind": "log", "body": "x", "level": "hunter2"}),
+        json!({"kind": "hunter2"}),
     ] {
         assert!(!refused(bad.clone()).contains("hunter2"), "{bad}");
     }
@@ -259,11 +262,22 @@ fn a_track_has_a_most_of_rows_and_bytes() {
 }
 
 #[test]
-fn an_import_sorts_and_refuses_times_outside_the_recording() {
+fn an_import_sorts_and_leaves_out_what_came_after_the_recording() {
     let point = |t: u64| json!({"kind": "point", "title": t.to_string(), "t_ns": t});
     let b = imported(&[point(30), point(0), point(10), point(10)], Stamps::Recording, &timeline(30)).unwrap();
     assert_eq!(b.lines.iter().map(|l| l.0).collect::<Vec<_>>(), [0, 10, 10, 30]);
-    assert!(imported(&[point(31)], Stamps::Recording, &timeline(30)).unwrap_err().contains("after the recording's end"));
+    // As a live row ahead of now: at the end, with its own time; one later still doesn't refuse the others.
+    let past = EARLY_NS as u64;
+    let b =
+        imported(&[point(32 + past), point(30 + past), point(31), point(30), point(u64::MAX)], Stamps::Recording, &timeline(30)).unwrap();
+    let got: Vec<_> = values(&b).iter().map(|v| (v["t"].as_i64().unwrap(), v["at"].as_i64())).collect();
+    assert_eq!(got, [(30, None), (30, Some(31)), (30, Some(30 + EARLY_NS))]);
+    assert_eq!((b.moved, b.skipped, b.after.rows), (2, 2, 3));
+    // A span whose end came after the recording: it stays open.
+    let rows =
+        [json!({"kind": "span", "title": "x", "id": "a", "open": true, "t_ns": 3}), json!({"kind": "end", "id": "a", "t_ns": 32 + past})];
+    let b = imported(&rows, Stamps::Recording, &timeline(30)).unwrap();
+    assert_eq!((b.after.rows, b.skipped), (1, 1));
     assert!(imported(&[json!({"kind": "point", "title": "x"})], Stamps::Recording, &timeline(30)).unwrap_err().contains("no `t_ns`"));
     let e = imported(&[json!({"kind": "end", "id": "a", "t_ns": 1})], Stamps::Recording, &timeline(30)).unwrap_err();
     assert!(e.contains("`rows[0]`") && e.contains("no open span"), "{e}");
@@ -293,7 +307,8 @@ fn wall_times_go_through_the_recordings_clock() {
     assert_eq!(b.lines.iter().map(|l| l.0).collect::<Vec<_>>(), [0, 2_600_000]);
     assert_eq!(values(&b)[0]["d"], 2_000_000);
     assert!(imported(&[at(start - 1)], Stamps::UnixMs, &timeline(5_000_000)).unwrap_err().contains("before the recording's start"));
-    assert!(imported(&[at(start + 6)], Stamps::UnixMs, &timeline(5_000_000)).unwrap_err().contains("after the recording's end"));
+    let b = imported(&[at(start + 6)], Stamps::UnixMs, &timeline(5_000_000)).unwrap();
+    assert_eq!((b.lines[0].0, &values(&b)[0]["at"], b.moved), (5_000_000, &json!(5_600_000), 1));
     assert!(imported(&[at(u64::MAX)], Stamps::UnixMs, &timeline(5_000_000)).unwrap_err().contains("too large"));
     let e = imported(&[json!({"kind": "point", "title": "x", "t_ns": 3})], Stamps::UnixMs, &timeline(5)).unwrap_err();
     assert!(e.contains("is `t_ms`"), "{e}");
@@ -302,13 +317,63 @@ fn wall_times_go_through_the_recordings_clock() {
 
     // The wall clock was set back 3 ms between a span's start and its end.
     let mut on = timeline(9_000_000);
-    on.map.add_snapshot(Snapshot { mono_ns: 500 + 2_600_000, unix_ns: 1_700_000_000_000_000_000 + 6_000_000 });
+    on.map.add_snapshot(Snapshot { mono_ns: 500 + 4_600_000, unix_ns: 1_700_000_000_000_000_000 + 2_000_000 });
     let rows = [
-        json!({"kind": "span", "title": "x", "id": "a", "open": true, "t_ms": start + 5}),
-        json!({"kind": "end", "id": "a", "t_ms": start + 6}),
+        json!({"kind": "span", "title": "x", "id": "a", "open": true, "t_ms": start + 4}),
+        json!({"kind": "end", "id": "a", "t_ms": start + 3}),
     ];
     let b = imported(&rows, Stamps::UnixMs, &on).unwrap();
-    assert_eq!(b.lines.iter().map(|l| l.0).collect::<Vec<_>>(), [4_600_000, 4_600_000]);
+    assert_eq!((b.lines.iter().map(|l| l.0).collect::<Vec<_>>(), b.ambiguous), (vec![6_600_000, 6_600_000], 0));
+}
+
+/// The wall clock was set back 4 s, 10 s in: 6 s to 10 s of it happened twice.
+#[test]
+fn a_wall_time_that_happened_twice_is_the_later_one_and_is_counted() {
+    let start = 1_700_000_000_000u64;
+    let read = |mono_s: u64, unix_s: u64| Snapshot { mono_ns: mono_s * S as u64, unix_ns: (start / 1000 + unix_s) * S as u64 };
+    let mut on = Timeline { map: ClockMap::new(read(0, 0)), origin_mono_ns: 0, end_ns: 20 * S as u64 };
+    on.map.add_snapshot(read(10, 6));
+    let at = |s: u64| json!({"kind": "point", "title": "x", "t_ms": start + s * 1000});
+    let b = imported(&[at(5), at(8), at(11)], Stamps::UnixMs, &on).unwrap();
+    assert_eq!((b.lines.iter().map(|l| l.0 / S).collect::<Vec<_>>(), b.ambiguous), (vec![5, 12, 15], 1));
+    // Its second time is after a recording that ended at 11 s: it was the first.
+    let short = Timeline { end_ns: 11 * S as u64, ..on.clone() };
+    let b = imported(&[at(8)], Stamps::UnixMs, &short).unwrap();
+    assert_eq!((b.lines[0].0 / S, b.ambiguous, b.moved), (8, 0, 0));
+    // A span from 9 s, before the clock was set back, to the second 7 s: neither time refuses it.
+    let rows = [
+        json!({"kind": "span", "title": "x", "id": "a", "open": true, "t_ms": start + 9_000}),
+        json!({"kind": "end", "id": "a", "t_ms": start + 7_000}),
+    ];
+    let b = imported(&rows, Stamps::UnixMs, &on).unwrap();
+    assert_eq!((b.lines.iter().map(|l| l.0 / S).collect::<Vec<_>>(), b.ambiguous), (vec![13, 13], 2));
+}
+
+/// The host slept for an hour, 10 s in, and the recorder saw it 1 s after it woke.
+#[test]
+fn a_wall_time_from_before_the_sleep_was_seen_is_not_an_hour_late() {
+    let start = 1_700_000_000_000u64;
+    let read = |mono_s: u64, unix_s: u64| Snapshot { mono_ns: mono_s * S as u64, unix_ns: (start / 1000 + unix_s) * S as u64 };
+    let mut on = Timeline { map: ClockMap::new(read(0, 0)), origin_mono_ns: 0, end_ns: 20 * S as u64 };
+    on.map.add_snapshot(read(11, 3611));
+    let at = |s: u64| json!({"kind": "point", "title": "x", "t_ms": start + s * 1000});
+    let b = imported(&[at(9), at(3610), at(3615)], Stamps::UnixMs, &on).unwrap();
+    assert_eq!((b.lines.iter().map(|l| l.0 / S).collect::<Vec<_>>(), b.skipped, b.ambiguous), (vec![9, 11, 15], 0, 0));
+}
+
+/// A JSON reader keeps the last of two `secret` lists, and the first one's value would be written.
+#[test]
+fn a_line_with_a_field_twice_is_refused_and_no_value_is_quoted() {
+    let read = |line: &str| check_lines(line.as_bytes(), Stamps::Recording).next().unwrap();
+    for line in [
+        r#"{"kind":"call","title":"x","t_ns":1,"args":{"pin":"hunter2","n":1},"secret":["/args/pin"],"secret":["/args/n"]}"#,
+        r#"{"kind":"call","title":"x","t_ns":1,"args":{"pin":"hunter2"},"\u0073ecret":["/args/pin"],"secret":null}"#,
+        r#"{"kind":"point","title":"hunter2","title":"x","t_ns":1}"#,
+    ] {
+        let e = read(line).unwrap_err();
+        assert!(e.starts_with("line 1: ") && e.contains("twice") && !e.contains("hunter2"), "{e}");
+    }
+    assert!(read(r#"{"kind":"call","title":"x","t_ns":1,"args":{"pin":"1"},"secret":["/args/pin"]}"#).is_ok());
 }
 
 #[test]

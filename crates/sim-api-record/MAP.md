@@ -5,7 +5,7 @@
 - `attach.rs` (`recording_attach` and the automatic attach of a perf record committed during a recording (#1045))
 - `attach_tests.rs` (`recording_attach`, the automatic attach of perf records, and the perf window (#1045): on fixture recordings (the clock starts at mono 1 s, Unix 1.7e9 s), and on a take fed samples)
 - `audio.rs` (The audio tap of a take (#1057; design: docs/design/record-playback.md, "Ownership" and "The files"): an [`AudioSource`] (an iOS device's own `sim-audio` stream tap, an Android device's emu tee (#1058), a fake in tests) read on a thread of its own into `audio/` by `sim_recording::recording::audio::Writer`)
-- `client_tracks.rs` (`record_track_append` and `recording_track_import`, #6296: rows written under `manifest.lock`, a failed write cut off again, a repeated batch answered as before; not in the method table yet)
+- `client_tracks.rs` (`record_track_append` and `recording_track_import`, #6296: rows written under `manifest.lock`, a failed write cut off again, a repeated batch answered as before, counts taken from the file at a stop, what a crash left of an import swept; not in the method table yet)
 - `client_tracks_tests.rs` (both methods on running takes of either path and on finished recordings: retries, two clients, failed writes, secrets, replacing)
 - `decoder.rs` (`RecordingDecoder`, the desktop player's persistent decoder (#1054: one frame at a time into a `Codec` kept open, the host's ffmpeg reading IVF or OpenH264; tests in `decoder_tests.rs`, ffmpeg's SKIP unless `SIMEE_REQUIRE_FFMPEG`))
 - `decoder_tests.rs` (The player's persistent decoder: what it feeds a codec and when (a fake codec), and the host's ffmpeg kept running through a ring-saved H.264 recording and a WebM (a real one, or SKIP))

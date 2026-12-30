@@ -13,7 +13,13 @@
 //! **Order.** A track is ordered by `t` and only grows, so a live row can't go before one already
 //! written. [`Ledger::place`] writes a row that is up to [`LATE_NS`] late at the last row's time,
 //! with its own time in `at`, and refuses an older one. An import has every row and sorts them
-//! ([`arrange`]).
+//! ([`arrange`]). Neither puts a row after the recording's now or end: one up to [`EARLY_NS`] past
+//! it is written there with its own time in `at`. Beyond that a live row is refused, and an import
+//! leaves it out and counts it: a transcript often goes on after the recording.
+//!
+//! **Wall times.** An import may give Unix times, placed by the recording's clock readings. When
+//! the wall clock was set back, a stretch of it happened twice: a time in it is taken as the later
+//! one, and counted as ambiguous.
 //!
 //! **Open spans.** A `span` or `call` whose end isn't known is sent with `open: true` and closed by
 //! a later `end` row with its `id`; [`join`] puts the two together for a reader.
@@ -55,7 +61,7 @@ pub const MAX_OPEN: usize = 1_024;
 pub const MAX_BATCHES: usize = 64;
 /// How much older than the track's last row a live row may be.
 pub const LATE_NS: i64 = 2_000_000_000;
-/// How far ahead of the recording's clock a live row may be.
+/// How far ahead of the recording's clock a live row may be, and how far past its end an imported one.
 pub const EARLY_NS: i64 = 1_000_000_000;
 /// A wall clock may be set back this much between two snapshots without one saying so.
 const SLEW_NS: i64 = sim_core::clock::STEP_THRESHOLD_NS as i64;
@@ -288,15 +294,16 @@ fn take_secrets(row: &mut Value) -> Result<Vec<String>, String> {
         Some(_) => return Err(format!("`secret` is a list of at most {MAX_SECRETS} JSON pointers, such as `/args/password`")),
     };
     let mut pointers: Vec<String> = Vec::with_capacity(list.len());
-    for p in list {
+    // An entry is named by its place: a client may have put the value there instead of a pointer.
+    for (i, p) in list.into_iter().enumerate() {
         let Value::String(p) = p else { return Err("`secret` holds JSON pointers, such as `/args/password`".into()) };
         let top = p.strip_prefix('/').and_then(|rest| rest.split('/').next());
         if !top.is_some_and(|t| SECRET_IN.contains(&t)) {
-            return Err(format!("`secret` {} isn't inside one of `{}`", shown(&p), SECRET_IN.join("`, `")));
+            return Err(format!("`secret[{i}]` isn't a JSON pointer inside one of `{}`", SECRET_IN.join("`, `")));
         }
         // One that finds nothing is a mistake that would leave the secret in the file.
         if row.pointer(&p).is_none() {
-            return Err(format!("`secret` {} matches nothing in the row", shown(&p)));
+            return Err(format!("`secret[{i}]` matches nothing in the row"));
         }
         if !pointers.contains(&p) {
             pointers.push(p);
@@ -329,7 +336,7 @@ fn check_row(value: &Value, stamps: Stamps) -> Result<(Option<u64>, ClientRow), 
 
     let kinds = || format!("`kind` is one of `{}`", KINDS.join("`, `"));
     let kind = text(&mut map, "kind")?.ok_or_else(kinds)?;
-    let (needs, takes) = fields_of(&kind).ok_or_else(|| format!("{}, not {}", kinds(), shown(&kind)))?;
+    let (needs, takes) = fields_of(&kind).ok_or_else(kinds)?;
     let (t_field, d_field) = stamps.fields();
     let time = whole(&mut map, t_field)?;
     let length = if takes.contains(&"d") { whole(&mut map, d_field)? } else { None };
@@ -430,13 +437,44 @@ pub fn check(value: &Value, stamps: Stamps, place: Place) -> Result<Checked, Str
     Ok(Checked { place, time, row })
 }
 
-/// The rows of a file, one JSON object a line; blank lines are skipped.
+/// A line's object, and whether a field is there twice.
+struct Fields {
+    map: Map<String, Value>,
+    twice: bool,
+}
+
+impl<'de> Deserialize<'de> for Fields {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Fields, D::Error> {
+        struct Read;
+        impl<'de> serde::de::Visitor<'de> for Read {
+            type Value = Fields;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut from: A) -> Result<Fields, A::Error> {
+                let mut read = Fields { map: Map::new(), twice: false };
+                while let Some((field, value)) = from.next_entry::<String, Value>()? {
+                    read.twice |= read.map.insert(field, value).is_some();
+                }
+                Ok(read)
+            }
+        }
+        from.deserialize_map(Read)
+    }
+}
+
+/// The rows of a file, one JSON object a line; blank lines are skipped. A row with a field twice is
+/// refused: JSON readers keep one of the two, and the other `secret` may be the one that counts.
 pub fn check_lines(bytes: &[u8], stamps: Stamps) -> impl Iterator<Item = Result<Checked, String>> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     bytes.split(|&b| b == b'\n').enumerate().filter(|(_, l)| !l.iter().all(u8::is_ascii_whitespace)).map(move |(i, line)| {
         let place = Place::Line(i + 1);
         // The parser's message is left out: it may quote the line.
-        let value: Value = serde_json::from_slice(line).map_err(|_| format!("{place} isn't one JSON object in UTF-8"))?;
+        let value = match serde_json::from_slice::<Fields>(line) {
+            Ok(read) if read.twice => return Err(format!("{place}: it has a field twice")),
+            Ok(read) => Value::Object(read.map),
+            Err(_) => serde_json::from_slice(line).map_err(|_| format!("{place} isn't one JSON object in UTF-8"))?,
+        };
         check(&value, stamps, place)
     })
 }
@@ -505,6 +543,10 @@ pub struct Batch {
     pub lines: Vec<(i64, Vec<u8>)>,
     /// Rows written at another time than theirs.
     pub moved: u64,
+    /// Rows left out: they are after the recording's end.
+    pub skipped: u64,
+    /// Rows whose wall time happened twice in the recording; the later one was taken.
+    pub ambiguous: u64,
     /// Values taken out.
     pub redacted: u64,
     pub after: Ledger,
@@ -590,68 +632,99 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    /// A Unix time on the recording's clock. A stamp is cut to its millisecond, so one taken in the
-    /// recording's first may read as before it: that is its start.
-    fn of_unix_ms(&self, ms: u64) -> Result<u64, String> {
+    /// A Unix time on the recording's clock, and whether the wall clock passed it twice (it was set
+    /// back): then the later one. A stamp is cut to its millisecond, so one taken in the recording's
+    /// first may read as before it: that is its start.
+    fn of_unix_ms(&self, ms: u64) -> Result<(u64, bool), String> {
+        const BEFORE: &str = "its `t_ms` is before the recording's start";
+        let read = &self.map.snapshots;
         let first =
-            self.map.snapshots.iter().map(|s| s.unix_ns).min().ok_or(
+            read.iter().map(|s| s.unix_ns).min().ok_or(
                 "the recording's clock is unknown (its manifest was rebuilt), so `clock: \"unix_ms\"` can't be placed: give `t_ns`",
             )?;
         let ns = ms.checked_mul(1_000_000).ok_or("its `t_ms` is too large")?;
         if ns < first {
-            return if first - ns < 1_000_000 { Ok(0) } else { Err("its `t_ms` is before the recording's start".into()) };
+            return if first - ns < 1_000_000 { Ok((0, false)) } else { Err(BEFORE.into()) };
         }
-        let mono = self.map.wall_to_mono(ns).unwrap_or(0);
-        mono.checked_sub(self.origin_mono_ns).ok_or_else(|| "its `t_ms` is before the recording's start".into())
+        // A reading holds until the next one. A time past that is one the wall clock jumped over, at the next's.
+        let (mut held, mut jumped) = (Vec::new(), None);
+        for (i, s) in read.iter().enumerate().filter(|(_, s)| s.unix_ns <= ns) {
+            let mono = s.mono_ns.saturating_add(ns - s.unix_ns);
+            match read.get(i + 1).map(|next| next.mono_ns).filter(|&next| next <= mono) {
+                Some(next) => jumped = Some(next),
+                None => held.push(mono),
+            }
+        }
+        // The last reading has no next one, but the recording has an end.
+        let end = self.origin_mono_ns.saturating_add(self.end_ns);
+        if held.iter().any(|&mono| mono <= end) {
+            held.retain(|&mono| mono <= end);
+        }
+        let mono = held.last().copied().or(jumped).ok_or(BEFORE)?;
+        // Closer than this is a clock being trimmed, not one set back.
+        let twice = held.first().is_some_and(|&earlier| mono.saturating_sub(earlier) > SLEW_NS as u64);
+        Ok((mono.checked_sub(self.origin_mono_ns).ok_or(BEFORE)?, twice))
     }
 
-    fn place(&self, time: Option<u64>, stamps: Stamps) -> Result<i64, String> {
-        let field = stamps.fields().0;
-        let time = time.ok_or_else(|| format!("it has no `{field}`, which an import needs"))?;
-        let t = match stamps {
-            Stamps::Recording => time,
-            Stamps::UnixMs => self.of_unix_ms(time)?,
-        };
-        if t > self.end_ns {
-            return Err(format!("its `{field}` is after the recording's end ({} ns from its start)", self.end_ns));
+    /// A row's time from the recording's start, and whether it is ambiguous.
+    fn place(&self, time: Option<u64>, stamps: Stamps) -> Result<(u64, bool), String> {
+        let time = time.ok_or_else(|| format!("it has no `{}`, which an import needs", stamps.fields().0))?;
+        match stamps {
+            Stamps::Recording => Ok((time, false)),
+            Stamps::UnixMs => self.of_unix_ms(time),
         }
-        i64::try_from(t).map_err(|_| format!("its `{field}` is too large"))
     }
 }
 
-/// A whole track's rows, sorted by time (rows of one time keep their order).
+/// A whole track's rows, sorted by time (rows of one time keep their order). One up to [`EARLY_NS`]
+/// after the recording's end is written at the end with its own time in `at`, as a live one ahead
+/// of now is; a later one is left out and counted.
 pub fn arrange(rows: impl IntoIterator<Item = Result<Checked, String>>, stamps: Stamps, on: &Timeline) -> Result<Batch, String> {
+    let end = i64::try_from(on.end_ns).unwrap_or(i64::MAX);
+    let mut out = Batch::default();
+    // By the row's own time: those put at the end keep their order.
     let mut ready: Vec<(i64, Place, Vec<u8>, Link)> = Vec::new();
-    let (mut bytes, mut redacted) = (0u64, 0u64);
-    let mut opened: HashMap<String, i64> = HashMap::new();
+    let mut bytes = 0u64;
+    let mut opened: HashMap<String, (i64, bool)> = HashMap::new();
     for r in rows {
         let Checked { place, time, mut row } = r?;
         let named = |e: String| format!("{place}: {e}");
-        let mut t = on.place(time, stamps).map_err(named)?;
+        let (asked, twice) = on.place(time, stamps).map_err(named)?;
+        let mut asked = i64::try_from(asked).unwrap_or(i64::MAX);
         let link = Link::of(&row);
-        // Between two snapshots a wall clock may have been set back a little: an end isn't before its start for that.
+        // A wall clock set back may put an end before its start: it is not before it for that.
         match &link {
-            Link::Open(id) if stamps == Stamps::UnixMs => drop(opened.insert(id.clone(), t)),
+            Link::Open(id) if stamps == Stamps::UnixMs => drop(opened.insert(id.clone(), (asked, twice))),
             Link::End(id) => {
-                if let Some(start) = opened.remove(id).filter(|&s| s > t && s - t <= SLEW_NS) {
-                    t = start;
+                if let Some((start, start_twice)) = opened.remove(id)
+                    && start > asked
+                    && (start - asked <= SLEW_NS || twice || start_twice)
+                {
+                    asked = start;
                 }
             }
             _ => {}
         }
-        row.t = t;
+        if asked.saturating_sub(end) > EARLY_NS {
+            out.skipped += 1;
+            continue;
+        }
+        row.t = asked.min(end);
+        row.at = (row.t != asked).then_some(asked);
+        out.moved += u64::from(row.at.is_some());
+        out.ambiguous += u64::from(twice);
+        out.redacted += row.redacted.len() as u64;
         let line = line_of(&row).map_err(named)?;
-        redacted += row.redacted.len() as u64;
         bytes += line.len() as u64 + 1;
         // Here too, so that a long input stops at the limit and not after it was all kept.
         if ready.len() as u64 >= MAX_TRACK_ROWS || bytes > MAX_TRACK_BYTES {
             return Err(format!("a track holds at most {MAX_TRACK_ROWS} rows and {} MiB", MAX_TRACK_BYTES >> 20));
         }
-        ready.push((t, place, line, link));
+        ready.push((asked, place, line, link));
     }
-    ready.sort_by_key(|(t, ..)| *t);
-    let mut out = Batch { redacted, ..Batch::default() };
-    for (t, place, line, link) in ready {
+    ready.sort_by_key(|(asked, ..)| *asked);
+    for (asked, place, line, link) in ready {
+        let t = asked.min(end);
         out.after.add(t, line.len(), link).map_err(|e| format!("{place}: {e}"))?;
         out.lines.push((t, line));
     }

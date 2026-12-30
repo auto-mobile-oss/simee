@@ -517,6 +517,7 @@ fn host_mono_ns() -> u64 {
 #[cfg(test)]
 thread_local! {
     static SKIPPED_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static SLEPT_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Tests: the recorders' clocks (monotonic and wall) read `ns` later on this thread from now on, so
@@ -524,6 +525,12 @@ thread_local! {
 #[cfg(test)]
 fn skip_ahead(ns: u64) {
     SKIPPED_NS.set(SKIPPED_NS.get() + ns);
+}
+
+/// Tests: the wall clock alone reads `ns` later on this thread from now on, as after a sleep of the host.
+#[cfg(test)]
+fn sleep_wall(ns: u64) {
+    SLEPT_NS.set(SLEPT_NS.get() + ns);
 }
 
 #[cfg(test)]
@@ -536,7 +543,7 @@ fn wall_ns() -> u64 {
     let now =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
     #[cfg(test)]
-    return now.saturating_add(SKIPPED_NS.get());
+    return now.saturating_add(SKIPPED_NS.get() + SLEPT_NS.get());
     #[cfg(not(test))]
     now
 }
@@ -785,6 +792,8 @@ impl Recorders {
     /// and never look a device up).
     fn device_of(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<String> {
         match opt_id(p) {
+            // Called for every row a client has: it isn't looked for among all recordings each time.
+            Ok(Some(id)) if method == client_tracks::APPEND => self.client_tracks.device(&self.store, id),
             Ok(Some(id)) if method != "record_start" => self.store.locate(id).ok().flatten(),
             // `record_stop {device}` is answered (the newest take stopped, or `already`) where they run.
             Ok(None) if method == "record_stop" => lookup(p, false).ok().map(|t| t.udid),
@@ -1288,6 +1297,12 @@ impl Recorders {
                 })
                 .map_err(|e| e.to_string())?;
         }
+        // A running one's manifest is behind on these.
+        if manifest.state.is_live()
+            && let Ok(dir) = self.store.dir(&device, id)
+        {
+            client_tracks::recount(&dir, &mut manifest);
+        }
         serde_json::to_value(manifest).map_err(|e| e.to_string())
     }
 
@@ -1330,6 +1345,9 @@ impl Recorders {
             .update(device, id, |m| {
                 if m.state.is_live() {
                     m.state = sim_recording::recording::State::Partial;
+                    if let Ok(dir) = self.store.dir(device, id) {
+                        m.span.t1_ns = m.span.t1_ns.max(client_tracks::recount(&dir, m));
+                    }
                     let why = "crashed: the process writing it died".to_owned();
                     if !m.warnings.contains(&why) {
                         m.warnings.push(why);
@@ -1343,8 +1361,13 @@ impl Recorders {
     /// Recovers the recordings of `device` whose owner died (before a new one starts beside them).
     fn recover_dead(&self, device: &str) {
         let Ok(list) = self.store.list(Some(device)) else { return };
-        for m in list.iter().filter(|m| m.state.is_live()) {
-            let _ = self.read(&m.id);
+        for m in &list {
+            if m.state.is_live() {
+                let _ = self.read(&m.id);
+            }
+            if let Ok(dir) = self.store.dir(device, &m.id) {
+                client_tracks::sweep(&dir);
+            }
         }
     }
 

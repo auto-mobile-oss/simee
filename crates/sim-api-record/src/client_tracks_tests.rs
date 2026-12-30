@@ -5,14 +5,15 @@
 #![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 use sim_core::scratch::Scratch;
-use sim_recording::recording::client::{ClientRow, MAX_CALL_BYTES, MAX_CALL_ROWS, MAX_TRACKS};
+use sim_recording::recording::client::{self, ClientRow, MAX_CALL_BYTES, MAX_CALL_ROWS, MAX_TRACKS};
 use sim_recording::recording::track::{TrackReader, index_path};
-use sim_recording::recording::{Manifest, State};
+use sim_recording::recording::{ClientTrack, Manifest, State};
 
-use super::client_tracks::{APPEND, CLIENT_TRACK_METHODS, IMPORT};
+use super::client_tracks::{APPEND, CLIENT_TRACK_METHODS, IMPORT, KEPT, client_dir, recount, sweep};
 use super::stock::{Running, Screen};
 use super::tests::CountingMedia;
 use super::*;
@@ -157,7 +158,7 @@ impl Drop for NoManifest {
 }
 
 #[test]
-fn rows_are_on_disk_and_in_the_manifest_when_the_call_answers_on_both_paths() {
+fn rows_are_on_disk_and_the_track_in_the_manifest_when_the_call_answers_on_both_paths() {
     for backend in ["native", "stock"] {
         let rig = Rig::new();
         let (id, dir) = rig.start(backend);
@@ -175,7 +176,11 @@ fn rows_are_on_disk_and_in_the_manifest_when_the_call_answers_on_both_paths() {
         );
         let answer = rig.call(APPEND, json!({"id": id, "track": "agent", "rows": [{"kind": "end", "id": "s1", "ok": true}]})).unwrap();
         assert_eq!((&answer["count"], &answer["bytes"]), (&json!(3), &json!(std::fs::metadata(&file).unwrap().len())));
-        let m = rig.manifest(&id);
+        // The file's own is behind by the second call; a reader is told what is there.
+        assert_eq!(rig.manifest(&id).tracks.client[0].count, 2);
+        assert_eq!(rig.call("recording", json!({"id": id})).unwrap()["tracks"]["client"][0]["count"], 3);
+        let mut m = rig.manifest(&id);
+        recount(&dir, &mut m);
         let t = &m.tracks.client[0];
         assert_eq!((t.name.as_str(), t.file.as_str(), t.count, t.redacted_fields), ("agent", "client/agent.jsonl", 3, 1));
         assert_eq!((t.label.as_deref(), t.color.as_deref()), (Some("Agent"), Some("#ff8800")), "kept by a call without them");
@@ -265,7 +270,7 @@ fn two_clients_at_once_lose_and_repeat_nothing() {
     assert!(times.is_sorted());
     got.sort();
     got.dedup();
-    assert_eq!((got.len(), times.len(), rig.manifest(&id).tracks.client[0].count), (50, 50, 50));
+    assert_eq!((got.len(), times.len()), (50, 50));
 }
 
 #[test]
@@ -289,22 +294,68 @@ fn a_new_track_that_cannot_be_written_leaves_nothing_and_can_be_sent_again() {
 
 /// The rows are down and the manifest names the track: the call succeeded, and a retry must not write them twice.
 #[test]
-fn a_manifest_that_cannot_be_written_later_is_a_warning_and_its_counts_catch_up() {
+fn a_manifest_that_cannot_be_written_later_costs_no_rows() {
+    let rig = Rig::new();
+    let (id, dir) = rig.start("native");
+    let add = |n: &str, label: &str| {
+        let secret = json!({"kind": "text", "role": "user", "title": n, "body": SECRET, "secret": ["/body"]});
+        rig.call(APPEND, json!({"id": id, "track": "steps", "batch": n, "label": label, "rows": [secret]})).unwrap()
+    };
+    add("one", "A");
+    let block = NoManifest::of(&dir);
+    assert!(add("two", "A").get("warning").is_none(), "only its count is behind");
+    assert!(add("three", "B")["warning"].as_str().unwrap().contains("not the track's label"));
+    assert_eq!(add("three", "B")["repeated"], true);
+    drop(block);
+    assert!(add("four", "B").get("warning").is_none());
+    assert_eq!(rig.manifest(&id).tracks.client[0].label.as_deref(), Some("B"));
+    add("five", "B");
+    rig.call("record_stop", json!({"id": id})).unwrap();
+    let t = &rig.manifest(&id).tracks.client[0];
+    assert_eq!((t.count, t.redacted_fields, titles(&dir, "steps").len()), (5, 5, 5));
+}
+
+/// A row's rows and nothing else: ten calls after the first leave the manifest as it was.
+#[test]
+fn a_call_does_not_rewrite_the_manifest_for_its_count() {
     let rig = Rig::new();
     let (id, dir) = rig.start("stock");
-    let add = |n: &str| {
-        let secret = json!({"kind": "text", "role": "user", "title": n, "body": SECRET, "secret": ["/body"]});
-        rig.call(APPEND, json!({"id": id, "track": "steps", "batch": n, "rows": [secret]})).unwrap()
+    let add = |more: Value| {
+        let mut ask = json!({"id": id, "track": "steps", "rows": [point("x")]});
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        rig.call(APPEND, ask).unwrap()
     };
-    add("one");
-    let block = NoManifest::of(&dir);
-    assert!(add("two")["warning"].as_str().unwrap().contains("behind"));
-    assert_eq!(add("two")["repeated"], true);
-    assert_eq!(rig.manifest(&id).tracks.client[0].count, 1);
-    drop(block);
-    assert!(add("three").get("warning").is_none());
+    add(json!({"label": "Steps"}));
+    let first = std::fs::read(dir.join("manifest.json")).unwrap();
+    (0..10).for_each(|_| drop(add(json!({"label": "Steps"}))));
+    assert_eq!(std::fs::read(dir.join("manifest.json")).unwrap(), first);
+    add(json!({"color": "#010203"}));
     let t = &rig.manifest(&id).tracks.client[0];
-    assert_eq!((t.count, t.redacted_fields, titles(&dir, "steps").len()), (3, 3, 3));
+    assert_eq!((t.label.as_deref(), t.color.as_deref(), t.count), (Some("Steps"), Some("#010203"), 12));
+}
+
+/// Rows go in under the lock every other writer of the recording takes.
+#[test]
+fn a_call_waits_for_who_holds_the_manifest() {
+    let rig = Rig::new();
+    let (id, dir) = rig.start("stock");
+    let ask = json!({"id": id, "track": "steps", "rows": [point("x")]});
+    rig.call(APPEND, ask.clone()).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        rig.rec
+            .store
+            .update("pixel", &id, |_| {
+                scope.spawn(|| {
+                    rig.call(APPEND, ask.clone()).unwrap();
+                    done.store(true, Ordering::SeqCst);
+                });
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!done.load(Ordering::SeqCst) && titles(&dir, "steps").len() == 1);
+            })
+            .unwrap();
+    });
+    assert_eq!(titles(&dir, "steps").len(), 2);
 }
 
 /// A write that failed after some of its bytes: they are cut off, and the track goes on whole.
@@ -348,14 +399,15 @@ fn a_stopped_recording_takes_no_more_rows_and_lets_go_of_its_tracks() {
     rig.call(APPEND, ask.clone()).unwrap();
     let e = rig.call(IMPORT, json!({"id": id, "track": "more", "rows": [point("x")]})).unwrap_err();
     assert!(e.contains("still running") && e.contains(APPEND), "{e}");
+    rig.call(APPEND, ask.clone()).unwrap();
     // A stop that has begun to close the files: the take is still here, the state is not `recording`.
     rig.rec.store.update("pixel", &id, |m| m.state = State::Finalizing).unwrap();
     assert!(rig.call(APPEND, ask.clone()).unwrap_err().contains("has stopped"));
     let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
-    assert_eq!((&stopped["state"], &stopped["tracks"]["client"][0]["count"]), (&json!("complete"), &json!(1)));
+    assert_eq!((&stopped["state"], &stopped["tracks"]["client"][0]["count"]), (&json!("complete"), &json!(2)));
     let e = rig.call(APPEND, ask).unwrap_err();
     assert!(e.contains("isn't running") && e.contains(IMPORT), "{e}");
-    assert_eq!((titles(&dir, "steps").len(), rig.rec.client_tracks.len()), (1, 0));
+    assert_eq!((titles(&dir, "steps").len(), rig.rec.client_tracks.len()), (2, (1, 0)), "its files are closed");
     for bad in [json!({"track": "a"}), json!({"id": "../x", "track": "a"}), json!({"id": "rec-20990101T000000-abcd", "track": "a"})] {
         assert!(rig.call(APPEND, bad.clone()).is_err() && rig.call(IMPORT, bad.clone()).is_err(), "{bad}");
     }
@@ -370,7 +422,7 @@ fn rows_sent_from_another_process_go_to_the_owner() {
     let ask = json!({"id": id, "track": "steps", "batch": "b", "rows": [point("x")]});
     assert_eq!(other.call(APPEND, &ask, &mut pixel).unwrap()["repeated"], false);
     assert_eq!(rig.call(APPEND, ask).unwrap()["repeated"], true, "the owner knows the batch, whoever sent it");
-    assert_eq!((titles(&dir, "steps").len(), other.client_tracks.len()), (1, 0));
+    assert_eq!((titles(&dir, "steps").len(), other.client_tracks.len()), (1, (0, 0)));
 }
 
 #[test]
@@ -425,7 +477,7 @@ fn an_import_from_a_file_places_wall_times_and_leaves_the_file() {
     refused(json!({}), "one of them");
     refused(json!({"path": rig.root.join("none.jsonl")}), "none.jsonl");
     refused(json!({"path": rig.root.join("recordings")}), "a regular file");
-    refused(json!({"rows": [{"kind": "point", "title": "x", "t_ns": 9_000_000_001u64}]}), "after the recording's end");
+    refused(json!({"rows": [{"kind": "point", "title": "x", "t_ns": 10_000_000_001u64}]}), "all 1 rows are after the recording's end");
     std::fs::write(&path, " \n\n").unwrap();
     refused(json!({"path": path}), "no rows");
     std::fs::File::create(&path).unwrap().set_len((64 << 20) + 1).unwrap();
@@ -476,6 +528,101 @@ fn an_import_whose_manifest_cannot_be_written_leaves_no_file() {
     assert!(files(&dir).is_empty(), "{:?}", files(&dir));
     drop(block);
     assert_eq!(rig.call(IMPORT, ask).unwrap()["unchanged"], false);
+}
+
+/// A client whose answer was lost asks again when the recording is over: the rows were written, and it is told so.
+#[test]
+fn a_batch_repeated_after_the_stop_gets_its_answer() {
+    let rig = Rig::new();
+    let (id, _) = rig.start("native");
+    let ask = json!({"id": id, "track": "steps", "batch": "b", "label": "Steps", "rows": [point("x")]});
+    let mut first = rig.call(APPEND, ask.clone()).unwrap();
+    first["repeated"] = json!(true);
+    let with = |key: &str, value: &str| {
+        let mut other = ask.clone();
+        other[key] = json!(value);
+        rig.call(APPEND, other)
+    };
+    for stopped in [false, true] {
+        if stopped {
+            rig.call("record_stop", json!({"id": id})).unwrap();
+        }
+        assert_eq!(rig.call(APPEND, ask.clone()).unwrap(), first);
+        for (key, value) in [("label", "Other"), ("label", ""), ("color", "#000000")] {
+            assert!(with(key, value).unwrap_err().contains("used for other rows"), "{key} {value}");
+        }
+    }
+    assert!(with("batch", "new").unwrap_err().contains("isn't running"));
+    rig.call("recording_delete", json!({"id": id})).unwrap();
+    assert!(rig.call(APPEND, ask).unwrap_err().contains("no recording"));
+}
+
+#[test]
+fn only_the_last_recordings_batches_are_kept() {
+    let live = client_tracks::Live::default();
+    (10..30).for_each(|n| live.fail_after(&format!("rec-{n}"), "t", b""));
+    live.keep(|id| id == "rec-10");
+    assert_eq!(live.len().0, KEPT + 1);
+    live.keep(|_| false);
+    assert_eq!(live.len().0, KEPT, "the oldest went");
+}
+
+/// Nothing else ends such a recording: the rows are what says how many there are and how far it got.
+#[test]
+fn a_recording_whose_process_died_counts_its_rows_from_the_file() {
+    let rig = Rig::new();
+    let (id, dir) = rig.finished();
+    std::fs::create_dir(dir.join("client")).unwrap();
+    let rows = "{\"t\":5,\"kind\":\"point\"}\n{\"t\":10000000000,\"kind\":\"text\",\"redacted\":[\"/body\"]}\n{\"t\":11000000000";
+    std::fs::write(dir.join("client/steps.jsonl"), rows).unwrap();
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            m.state = State::Recording;
+            m.tracks.client.push(ClientTrack { name: "steps".into(), file: "client/steps.jsonl".into(), count: 1, ..Default::default() });
+        })
+        .unwrap();
+    let m = rig.call("recording", json!({"id": id})).unwrap();
+    let t = &m["tracks"]["client"][0];
+    assert_eq!((&m["state"], &t["count"], &t["redacted_fields"]), (&json!("partial"), &json!(2), &json!(1)));
+    let row = json!({"kind": "point", "title": "x", "t_ns": 10_000_000_000u64});
+    let answer = rig.call(IMPORT, json!({"id": id, "track": "more", "rows": [row]})).unwrap();
+    assert_eq!((&answer["moved"], &answer["skipped"]), (&json!(0), &json!(0)), "a live call had this time");
+}
+
+#[test]
+fn a_deleted_recordings_folder_is_not_made_again() {
+    let rig = Rig::new();
+    let (id, dir) = rig.finished();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(client_dir(&dir).is_err() && !dir.exists());
+    let on = client::Timeline { map: Default::default(), origin_mono_ns: 0, end_ns: 9 };
+    let row = client::check(&json!({"kind": "point", "title": "x", "t_ns": 1}), client::Stamps::Recording, client::Place::Rows(0));
+    let batch = client::arrange([row], client::Stamps::Recording, &on).unwrap();
+    let named = client_tracks::Named::parse(&json!({"track": "steps"})).unwrap();
+    assert!(client_tracks::import(&rig.rec.store, "pixel", &id, &named, &batch, false).is_err());
+    // Deleted but for its folder, as when the delete is in the middle: that goes too.
+    std::fs::create_dir(&dir).unwrap();
+    assert!(client_tracks::import(&rig.rec.store, "pixel", &id, &named, &batch, false).is_err());
+    assert!(!dir.exists());
+}
+
+#[test]
+fn what_a_crash_left_of_an_import_goes_at_the_next_start() {
+    let rig = Rig::new();
+    let (id, dir) = rig.finished();
+    rig.call(IMPORT, json!({"id": id, "track": "steps", "rows": [{"kind": "point", "title": "x", "t_ns": 1}]})).unwrap();
+    let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3601);
+    let old = std::fs::FileTimes::new().set_modified(hour_ago);
+    for name in [".0a1b2c.jsonl", ".0a1b2c.idx", ".now.jsonl", ".note", "steps.jsonl"] {
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("client").join(name)).unwrap();
+        if name != ".now.jsonl" {
+            file.set_times(old).unwrap();
+        }
+    }
+    rig.start("stock");
+    assert_eq!(files(&dir), [".note", ".now.jsonl", "steps.idx", "steps.jsonl"], "one being written now stays");
+    sweep(&rig.root.join("none"));
 }
 
 /// The next pull request puts these in the method table; until then nothing outside this crate calls them.
