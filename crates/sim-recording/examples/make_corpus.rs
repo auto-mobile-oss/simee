@@ -61,15 +61,23 @@ fn main() -> Res<()> {
 }
 
 fn short(ffmpeg: &Path, dir: &Path) -> Res<()> {
-    for (name, body, webm) in [("fold-duo", &DUO, true), ("fold-duo-segments", &DUO, false), ("fold-pixel", &PIXEL, true)] {
-        make(ffmpeg, dir, &Spec { name, body, webm, folds: SHORT, cycles: 1, span_ns: 6_500 * MS, rows: None })?;
+    for (name, id, device, body, webm) in [
+        ("fold-duo", "6295", "00000000-0000-0000-0000-000000006295", &DUO, true),
+        ("fold-duo-segments", "6296", "00000000-0000-0000-0000-000000006296", &DUO, false),
+        ("fold-pixel", "6297", "Pixel_Fold", &PIXEL, true),
+    ] {
+        make(ffmpeg, dir, &Spec { name, id, device, body, webm, folds: SHORT, cycles: 1, span_ns: 6_500 * MS, rows: None })?;
     }
     Ok(())
 }
 
 // ----- what is recorded
 
-/// A screen: its pixels on the device, and its picture's in the video (even, for 4:2:0).
+/// The longest side of any picture, as `record_start` is asked for one.
+const MAX_SIZE: usize = 480;
+
+/// A screen: its pixels on the device, and its picture's in the video: what sim-encode's `output_size` gives for
+/// [`MAX_SIZE`], so the two screens' pictures have different scales, as in a real take.
 struct Glass {
     px: (u32, u32),
     pic: (usize, usize),
@@ -82,10 +90,10 @@ struct Body {
 }
 
 const DUO: Body =
-    Body { duo: true, outer: Glass { px: (1398, 2034), pic: (234, 340) }, inner: Glass { px: (2853, 2007), pic: (476, 336) } };
+    Body { duo: true, outer: Glass { px: (1398, 2034), pic: (328, 480) }, inner: Glass { px: (2853, 2007), pic: (480, 336) } };
 /// The outer picture has the shape emu draws (949x1840 of the inner scanout); apps and touches see 1080x2092.
 const PIXEL: Body =
-    Body { duo: false, outer: Glass { px: (1080, 2092), pic: (172, 332) }, inner: Glass { px: (2208, 1840), pic: (396, 330) } };
+    Body { duo: false, outer: Glass { px: (1080, 2092), pic: (246, 480) }, inner: Glass { px: (2208, 1840), pic: (480, 400) } };
 
 impl Body {
     fn glass(&self, inner: bool) -> &Glass {
@@ -124,6 +132,9 @@ impl Folds {
 
 struct Spec {
     name: &'static str,
+    /// The end of the recording's id, and the device's: no two recordings share a place in a store.
+    id: &'static str,
+    device: &'static str,
     body: &'static Body,
     /// The WebM, else H.264 segments.
     webm: bool,
@@ -137,7 +148,17 @@ struct Spec {
 impl Spec {
     fn long() -> Spec {
         let folds = Folds { closed: 20 * SEC, opening: 2 * SEC, open: 36 * SEC, closing: 2 * SEC };
-        Spec { name: "long", body: &DUO, webm: true, folds, cycles: 30, span_ns: 1_800 * SEC, rows: Some(LONG_ROWS) }
+        Spec {
+            name: "long",
+            id: "6298",
+            device: "00000000-0000-0000-0000-000000006298",
+            body: &DUO,
+            webm: true,
+            folds,
+            cycles: 30,
+            span_ns: 1_800 * SEC,
+            rows: Some(LONG_ROWS),
+        }
     }
 
     /// A frame's time: the first is one frame after the origin, so a reader that forgets `offset_ns` is a frame off.
@@ -182,9 +203,9 @@ fn states(spec: &Spec) -> Vec<State> {
                     row(t0, from, true, false, Some("fullyClosed"));
                     row(at(5.7), 5.7, true, false, Some("closed+toOpen"));
                     row(at(85.3), 85.3, true, true, Some("partiallyOpen+toOpen"));
-                    row(t0 + d, to, false, true, Some("fullyOpen"));
+                    row(t0 + d, to, false, true, Some("openFlat"));
                 } else {
-                    row(t0, from, true, true, Some("fullyOpen"));
+                    row(t0, from, true, true, Some("openFlat"));
                     row(at(166.6), 166.6, true, true, Some("partiallyOpen+toClosed"));
                     row(at(84.3), 84.3, true, false, Some("closed+toClosed"));
                     row(at(2.2), 2.2, true, false, Some("fullyClosed"));
@@ -287,6 +308,7 @@ fn rows(spec: &Spec, states: &[State]) -> Rows {
     let mut n = Numbers(6295);
     let (mut events, mut touches) = (Vec::new(), Vec::new());
     let app = "com.example.fixture";
+    let device = spec.device;
     let px = |t: i64, x: f64| {
         let (w, h) = spec.body.glass(state_at(states, t).0.inner).px;
         [(x * f64::from(w)).round(), (TOUCH_Y * f64::from(h)).round()]
@@ -302,10 +324,10 @@ fn rows(spec: &Spec, states: &[State]) -> Rows {
     };
     let tap = |events: &mut Vec<Event>, touches: &mut Vec<Touch>, t: i64, x: f64, src: &str| {
         let at = px(t, x);
-        events.push(event(t, Some(9 * MS), "input", "tap", src, json!({"x": at[0], "y": at[1]}), Some(true)));
+        events.push(event(t, Some(9 * MS), "input", "tap", src, json!({"device": device, "x": at[0], "y": at[1]}), Some(true)));
         touches.push(Touch { t, end: t, from: at, to: at });
     };
-    events.push(event(120 * MS, Some(180 * MS), "app", "launch", "api", json!({"app": app}), Some(true)));
+    events.push(event(120 * MS, Some(180 * MS), "app", "launch", "api", json!({"device": device, "bundle_id": app}), Some(true)));
     let f = spec.folds;
     for cycle in 0..spec.cycles {
         let base = cycle * f.period();
@@ -313,17 +335,23 @@ fn rows(spec: &Spec, states: &[State]) -> Rows {
         let open = opens + f.opening;
         let closes = open + f.open;
         let closed = closes + f.closing;
-        let fold = |folded: bool| if spec.body.duo { json!({"angle": if folded { 0 } else { 180 }}) } else { json!({"folded": folded}) };
+        let fold = |folded: bool| {
+            if spec.body.duo {
+                json!({"device": device, "angle": if folded { 0 } else { 180 }})
+            } else {
+                json!({"device": device, "folded": folded})
+            }
+        };
         tap(&mut events, &mut touches, opens - 550 * MS, 0.3, "api");
         events.push(event(opens - 50 * MS, None, "marker", "marker", "api", json!({"label": "unfold"}), None));
         events.push(event(opens, Some(f.opening), "device", "fold", "api", fold(false), Some(true)));
         tap(&mut events, &mut touches, open + 100 * MS, 0.7, "mcp");
         let t = open + 250 * MS;
         let (from, to) = (px(t, 0.8), px(t, 0.2));
-        let args = json!({"x1": from[0], "y1": from[1], "x2": to[0], "y2": to[1], "duration_ms": 250});
+        let args = json!({"device": device, "x1": from[0], "y1": from[1], "x2": to[0], "y2": to[1], "duration_ms": 250});
         events.push(event(t, Some(250 * MS), "input", "swipe", "api", args, Some(true)));
         touches.push(Touch { t, end: t + 250 * MS, from, to });
-        events.push(event(open + 560 * MS, Some(60 * MS), "input", "type", "api", json!({"text": "hello"}), Some(true)));
+        events.push(event(open + 560 * MS, Some(60 * MS), "input", "type", "api", json!({"device": device, "text": "hello"}), Some(true)));
         // A finger in the desktop's window: raw samples, not a call.
         let t = open + 700 * MS;
         let (from, to) = (px(t, 0.25), px(t, 0.55));
@@ -339,12 +367,20 @@ fn rows(spec: &Spec, states: &[State]) -> Rows {
                 tap(&mut events, &mut touches, open + 2 * SEC + i * SEC, 0.1 + n.below(80) as f64 / 100.0, "api");
             }
             let (t, at) = (closes - SEC, px(closes - SEC, 0.5));
-            events.push(event(t, Some(700 * MS), "input", "tap", "api", json!({"x": at[0], "y": at[1], "hold_ms": 700}), Some(true)));
+            events.push(event(
+                t,
+                Some(700 * MS),
+                "input",
+                "tap",
+                "api",
+                json!({"device": device, "x": at[0], "y": at[1], "hold_ms": 700}),
+                Some(true),
+            ));
             touches.push(Touch { t, end: t + 700 * MS, from: at, to: at });
         }
         events.push(event(closes, Some(f.closing), "device", "fold", "api", fold(true), Some(true)));
         events.push(event(closed - 10 * MS, None, "marker", "marker", "api", json!({"label": "folded"}), None));
-        let refused = json!({"app": "com.example.missing"});
+        let refused = json!({"device": device, "bundle_id": "com.example.missing"});
         events.push(event(closed.min(spec.span_ns - 100 * MS), Some(20 * MS), "app", "launch", "api", refused, Some(false)));
     }
     events.sort_by_key(|e| e.t);
@@ -387,7 +423,8 @@ fn flows(spec: &Spec, n: &mut Numbers) -> Vec<Flow> {
                 method: method.into(),
                 url: format!("https://api.example.com{path}"),
                 status,
-                bytes_in: if status.is_some() { 200 + n.below(90_000) } else { 0 },
+                // No answer, 204 and 304 have no body.
+                bytes_in: if matches!(status, None | Some(204 | 304)) { 0 } else { 200 + n.below(90_000) },
                 bytes_out: 180 + n.below(600),
                 ttfb_ms: status.map(|_| ttfb as f64),
                 http_version: Some("h2".into()),
@@ -774,24 +811,22 @@ fn make(ffmpeg: &Path, root: &Path, spec: &Spec) -> Res<()> {
     let (w, h) = if spec.webm { body.canvas() } else { body.glass(runs[0].inner).pic };
     let mut video = json!({
         "state": if spec.webm { "webm" } else { "segments" }, "codec": if spec.webm { "vp9" } else { "h264" },
-        "width": w, "height": h, "max_size": w.max(h), "max_size_requested": w.max(h), "offset_ns": Spec::frame_ns(0), "tfdt_base_ns": 0,
+        "width": w, "height": h, "max_size": MAX_SIZE, "max_size_requested": MAX_SIZE, "offset_ns": Spec::frame_ns(0), "tfdt_base_ns": 0,
         "fps_max": FPS, "keyframe_interval_ms": 1000, "bitrate_min_bps": null, "bytes": bytes, "shared_encoder": false, "pictures": pictures,
+        // A take names its preset from the start; the transcode adds what ran.
+        "transcode": {"preset": "size", "tool": if spec.webm { "ffmpeg" } else { "" }, "seconds": 0.0},
     });
     if spec.webm {
         video["file"] = "video.webm".into();
-        video["transcode"] = json!({"preset": "size", "tool": "ffmpeg", "seconds": 0.0});
     }
-    let (id, name, platform, sub, runtime, scale) = if body.duo {
-        ("00000000-0000-0000-0000-000000006295", "iPhone Duo", "ios", "ios", "iOS 27.2", 3.0)
-    } else {
-        ("Pixel_Fold", "Pixel Fold", "android", "android", "android-36", 2.625)
-    };
+    let (name, platform, sub, runtime, scale) =
+        if body.duo { ("iPhone Duo", "ios", "ios", "iOS 27.2", 3.0) } else { ("Pixel Fold", "android", "android", "android-36", 2.625) };
     let display = |name: &str, g: &Glass| json!({"name": name, "width": g.px.0, "height": g.px.1});
     let mono = |t: i64| json!({"mono_ns": ORIGIN_MONO_NS + t, "unix_ns": ORIGIN_UNIX_NS + t});
     let manifest = json!({
-        "schema_version": 1, "id": "rec-20261201T090000-6295", "simee_version": "synthetic", "synthetic": true,
+        "schema_version": 1, "id": format!("rec-20261201T090000-{}", spec.id), "simee_version": "synthetic", "synthetic": true,
         "device": {
-            "id": id, "name": name, "platform": platform, "form_factor": "foldable", "sub_platform": sub, "runtime": runtime,
+            "id": spec.device, "name": name, "platform": platform, "form_factor": "foldable", "sub_platform": sub, "runtime": runtime,
             "screen": {"width": body.outer.px.0, "height": body.outer.px.1, "scale": scale},
             "displays": [display("outer", &body.outer), display("inner", &body.inner)],
         },

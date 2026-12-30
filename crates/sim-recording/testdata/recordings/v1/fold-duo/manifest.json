@@ -107,51 +107,51 @@
   "transcode_off": false,
   "video": {
     "bitrate_min_bps": null,
-    "bytes": 67341,
+    "bytes": 68966,
     "codec": "vp9",
     "file": "video.webm",
     "fps_max": 30,
-    "height": 340,
+    "height": 480,
     "keyframe_interval_ms": 1000,
-    "max_size": 476,
-    "max_size_requested": 476,
+    "max_size": 480,
+    "max_size_requested": 480,
     "offset_ns": 33333333,
     "pictures": [
       {
         "display": "outer",
-        "height": 340,
+        "height": 480,
         "rect": {
-          "height": 340,
-          "width": 234,
-          "x": 120,
+          "height": 480,
+          "width": 328,
+          "x": 76,
           "y": 0
         },
         "t_ns": 33333333,
-        "width": 234
+        "width": 328
       },
       {
         "display": "inner",
         "height": 336,
         "rect": {
           "height": 336,
-          "width": 476,
+          "width": 480,
           "x": 0,
-          "y": 2
+          "y": 72
         },
         "t_ns": 1966666666,
-        "width": 476
+        "width": 480
       },
       {
         "display": "outer",
-        "height": 340,
+        "height": 480,
         "rect": {
-          "height": 340,
-          "width": 234,
-          "x": 120,
+          "height": 480,
+          "width": 328,
+          "x": 76,
           "y": 0
         },
         "t_ns": 5066666666,
-        "width": 234
+        "width": 328
       }
     ],
     "shared_encoder": false,
@@ -162,7 +162,7 @@
       "seconds": 0.0,
       "tool": "ffmpeg"
     },
-    "width": 476
+    "width": 480
   },
   "warnings": []
 }

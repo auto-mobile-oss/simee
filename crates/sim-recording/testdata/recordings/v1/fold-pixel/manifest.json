@@ -50,7 +50,7 @@
     },
     "sub_platform": "android"
   },
-  "id": "rec-20261201T090000-6295",
+  "id": "rec-20261201T090000-6297",
   "keep": true,
   "label": "Synthetic: fold-pixel",
   "markers": 2,
@@ -107,51 +107,51 @@
   "transcode_off": false,
   "video": {
     "bitrate_min_bps": null,
-    "bytes": 50532,
+    "bytes": 66338,
     "codec": "vp9",
     "file": "video.webm",
     "fps_max": 30,
-    "height": 332,
+    "height": 480,
     "keyframe_interval_ms": 1000,
-    "max_size": 396,
-    "max_size_requested": 396,
+    "max_size": 480,
+    "max_size_requested": 480,
     "offset_ns": 33333333,
     "pictures": [
       {
         "display": "outer",
-        "height": 332,
+        "height": 480,
         "rect": {
-          "height": 332,
-          "width": 172,
-          "x": 112,
+          "height": 480,
+          "width": 246,
+          "x": 116,
           "y": 0
         },
         "t_ns": 33333333,
-        "width": 172
+        "width": 246
       },
       {
         "display": "inner",
-        "height": 330,
+        "height": 400,
         "rect": {
-          "height": 330,
-          "width": 396,
+          "height": 400,
+          "width": 480,
           "x": 0,
-          "y": 0
+          "y": 40
         },
         "t_ns": 1400000000,
-        "width": 396
+        "width": 480
       },
       {
         "display": "outer",
-        "height": 332,
+        "height": 480,
         "rect": {
-          "height": 332,
-          "width": 172,
-          "x": 112,
+          "height": 480,
+          "width": 246,
+          "x": 116,
           "y": 0
         },
         "t_ns": 5700000000,
-        "width": 172
+        "width": 246
       }
     ],
     "shared_encoder": false,
@@ -162,7 +162,7 @@
       "seconds": 0.0,
       "tool": "ffmpeg"
     },
-    "width": 396
+    "width": 480
   },
   "warnings": []
 }

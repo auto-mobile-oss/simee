@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use sim_core::duo;
 use sim_core::fold::pixel_fold;
 use simee_recording::recording::events::{Event, Flow, LogLine, Sample};
 use simee_recording::recording::track::{TrackReader, index_path, rebuild_index};
@@ -114,11 +115,16 @@ fn the_pictures_follow_the_device_states_display() {
             assert!(n(rect, "x") + n(rect, "width") <= video.width.into() && n(rect, "y") + n(rect, "height") <= video.height.into());
         }
         assert_eq!(pictures[0].get("rect").is_some(), name != "fold-duo-segments", "a segment holds the picture alone");
-        // Each picture has its screen's shape, to 2%.
+        // The encoder's one cap fits each picture on its own: the longest side is the cap, the other keeps the
+        // screen's shape, rounded down to even.
+        let cap = m.video.as_ref().unwrap().max_size_requested;
         for p in pictures {
             let screen = raw["device"]["displays"].as_array().unwrap().iter().find(|d| d["name"] == p["display"]).unwrap();
-            let shape = |v: &Value| v["width"].as_f64().unwrap() / v["height"].as_f64().unwrap();
-            assert!((shape(p) / shape(screen) - 1.0).abs() < 0.02, "{name}: {p} of {screen}");
+            let long = screen["width"].as_f64().unwrap().max(screen["height"].as_f64().unwrap());
+            for side in ["width", "height"] {
+                let fit = (screen[side].as_f64().unwrap() * f64::from(cap) / long) as u64 & !1;
+                assert_eq!(p[side].as_u64().unwrap(), fit, "{name}: {side} of {p} from {screen}");
+            }
         }
     }
 }
@@ -155,6 +161,32 @@ fn the_hinge_closes_opens_and_closes_again() {
             let hinge = pixel_fold().hinge;
             for s in &states {
                 assert_eq!(s["display"] == "outer", hinge.folded_at(s["angle"].as_f64().unwrap() as f32), "{s}");
+            }
+        }
+    }
+}
+
+/// What the recorder writes: an API call's own parameters, `device` among them, and the preset of a take that
+/// waits for its transcode; SpringBoard's own words for a pose; no body where HTTP has none.
+#[test]
+fn the_rows_are_what_a_recorder_writes() {
+    for name in NAMES {
+        let (m, raw) = manifest(name);
+        assert_eq!(m.video.as_ref().unwrap().transcode.as_ref().unwrap().preset, "size", "{name}");
+        for e in lines(&dir(name).join("events.jsonl")) {
+            let call = e["track"] != "marker" && e["src"] != "desktop";
+            assert_eq!(e["args"]["device"], if call { raw["device"]["id"].clone() } else { Value::Null }, "{name}: {e}");
+            assert_eq!(e["args"]["bundle_id"].is_string(), e["type"] == "launch", "{name}: {e}");
+        }
+        for f in lines(&dir(name).join("network/flows.jsonl")) {
+            let empty = matches!(f["status"].as_u64(), None | Some(204 | 304));
+            assert_eq!(f["bytes_in"] == 0, empty, "{name}: {f}");
+        }
+        if name != "fold-pixel" {
+            for s in lines(&dir(name).join("device_state.jsonl")) {
+                let (angle, said) = (s["angle"].as_f64().unwrap(), s["state"].as_str().unwrap());
+                assert_eq!(said == "openFlat", angle >= duo::OPENED_FROM, "{s}");
+                assert_eq!(said == "fullyClosed", angle < duo::CLOSED_BELOW, "{s}");
             }
         }
     }
@@ -222,20 +254,23 @@ fn a_track_reads_the_same_without_its_index_and_the_index_is_the_writers() {
 }
 
 #[test]
-fn the_store_lists_them_and_a_recovery_leaves_them_alone() {
+fn one_store_holds_them_all_and_a_recovery_leaves_them_alone() {
+    let root = temp("store");
+    let store = RecordingStore::new(root.clone());
     for name in NAMES {
         let (m, _) = manifest(name);
-        let root = temp(&format!("store-{name}"));
-        let store = RecordingStore::new(root.clone());
         let at = store.dir(&m.device.id, &m.id).unwrap();
+        assert!(!at.exists(), "{name} has another's place");
         copy(&dir(name), &at);
-        assert_eq!(store.list(None).unwrap(), std::slice::from_ref(&m), "{name}");
-        let before = fs::read(at.join("manifest.json")).unwrap();
         let report = store.recover(&m.device.id).unwrap();
         assert!(report.partial.is_empty() && report.rebuilt.is_empty() && report.unreadable.is_empty(), "{name}");
-        assert_eq!(fs::read(at.join("manifest.json")).unwrap(), before, "{name}");
-        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(fs::read(at.join("manifest.json")).unwrap(), fs::read(dir(name).join("manifest.json")).unwrap(), "{name}");
     }
+    let mut ids: Vec<String> = store.list(None).unwrap().into_iter().map(|m| m.id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), NAMES.len(), "each has an id of its own");
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// The repository is public: nothing of the host that made them is in a file, and they stay small.
