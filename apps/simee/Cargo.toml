@@ -37,6 +37,7 @@ hevc = ["sim-api/hevc"]
 vp9 = ["sim-api/vp9"]
 av1 = ["sim-api/av1"]
 aac = ["sim-api/aac"]
+vp8 = ["sim-api/vp8"]
 opus = ["sim-api/opus"]
 # HTTPS inspection (`network_inspect`, #182): the shaping proxy decrypts with a per-host simee CA.
 inspect = ["sim-api/inspect"]

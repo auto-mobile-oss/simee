@@ -34,7 +34,7 @@ pub(crate) trait VideoDecoder: Send {
 /// in it is that frame failing (the player then restarts the decoder, as after any failed
 /// frame), not the end of the capture thread or of the emulator linking this crate.
 #[cfg_attr(
-    not(all(unix, any(feature = "hevc", feature = "vp9", feature = "av1"))),
+    not(all(unix, any(feature = "hevc", feature = "vp8", feature = "vp9", feature = "av1"))),
     allow(dead_code, reason = "the hevc, vp9 and av1 decoders' (and the tests')")
 )]
 pub(crate) fn guarded<T>(codec: &str, call: impl FnOnce() -> Result<T>) -> Result<T> {
