@@ -1984,7 +1984,15 @@
         "label": "Jobs",
         "icon": "work"
        }
-      ]
+      ],
+      "safeAreaPadding": {
+       "edges": [
+        "bottom"
+       ],
+       "types": [
+        "systemBars"
+       ]
+      }
      },
      {
       "type": "bottomSheet",
@@ -2107,8 +2115,7 @@
     ],
     "safeAreaPadding": {
      "edges": [
-      "top",
-      "bottom"
+      "top"
      ],
      "types": [
       "systemBars"

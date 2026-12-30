@@ -185,29 +185,3 @@ fn el0_is_trapped_unless_let_in() {
     assert_eq!((m.cpu.x[1], m.cpu.x[2]), (id::CTR, 99));
     assert_eq!(m.ram.code, [Some(0)]);
 }
-
-#[test]
-fn floating_point_is_reported_and_changes_nothing() {
-    for code in [
-        &[
-            0x1e622820, // fadd d0, d1, d2
-        ],
-        &[
-            0x3dc00020, // ldr q0, [x1]
-        ],
-        &[
-            0x4f00e420, // movi.16b v0, #0x1
-        ],
-        &[
-            0xd53b4401, // mrs x1, FPCR
-        ],
-        &[
-            0xd51b4421, // msr FPSR, x1
-        ],
-    ] {
-        let mut m = Machine::new(code);
-        let before = m.cpu.clone();
-        assert_eq!(m.step(), Step::Unimplemented(code[0]));
-        assert_eq!(m.cpu, before);
-    }
-}

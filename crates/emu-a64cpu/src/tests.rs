@@ -77,10 +77,16 @@ fn a_trapped_register_read_names_it() {
 
 #[test]
 fn only_what_is_built_is_offered() {
-    // No floating point, SVE, EL2 or EL3; no pointer authentication, no crypto.
-    assert_eq!(id::read(reg::ID_AA64PFR0_EL1).map(|v| (v >> 16) & 0xff), Some(0xff));
+    let field = |n, at: u32| id::read(n).map(|v| (v >> at) & 0xf);
+    // Floating point and Advanced SIMD with half precision; no SVE, EL2 or EL3.
+    assert_eq!(field(reg::ID_AA64PFR0_EL1, 16), Some(1));
+    assert_eq!(field(reg::ID_AA64PFR0_EL1, 20), Some(1));
+    assert_eq!(field(reg::ID_AA64PFR0_EL1, 32), Some(0));
     assert_eq!(id::read(reg::ID_AA64PFR0_EL1).map(|v| (v >> 8) & 0xff), Some(0));
-    assert_eq!(id::read(reg::ID_AA64ISAR0_EL1).map(|v| v & 0xfff0), Some(0));
+    // AES with PMULL, and no flag manipulation; no pointer authentication.
+    assert_eq!(field(reg::ID_AA64ISAR0_EL1, 4), Some(2));
+    assert_eq!(field(reg::ID_AA64ISAR0_EL1, 52), Some(0));
+    assert_eq!(id::read(reg::ID_AA64ISAR1_EL1).map(|v| v & 0xfff), Some(0));
     assert_eq!(id::read(reg::number(3, 0, 0, 7, 3)), Some(0));
     assert_eq!(id::read(reg::MIDR_EL1), None);
 }
