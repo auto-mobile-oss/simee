@@ -89,6 +89,7 @@ emu-x86math = { package = "simee-emu-x86math", path = "crates/emu-x86math", vers
 emu-a64dec = { package = "simee-emu-a64dec", path = "crates/emu-a64dec", version = "=0.7.1" }
 emu-x86dec = { package = "simee-emu-x86dec", path = "crates/emu-x86dec", version = "=0.7.1" }
 emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.7.1" }
+emu-supervisor = { package = "simee-emu-supervisor", path = "crates/emu-supervisor", version = "=0.7.1" }
 emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.7.1" }
 emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.7.1" }
 emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.7.1" }
@@ -296,8 +297,8 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 allocation-counter = { version = "0.8", default-features = false }
 
 # unsafe is forbidden everywhere except the FFI crates, which set their own lints: sim-coresim
-# (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-whpx (the Windows
-# Hypervisor Platform), emu-gfxstream (the renderer),
+# (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-supervisor (seccomp
+# user notification), emu-whpx (the Windows Hypervisor Platform), emu-gfxstream (the renderer),
 # sim-winpipe (Windows named-pipe identity and access lists, Ctrl+Break, Job Objects),
 # sim-encode (one OpenH264 call, `deny` and allowed on that function), emu-sparse (one
 # `fcntl(F_PUNCHHOLE)` call on macOS and one `DeviceIoControl` helper on Windows, the same way), sim-hostclock (one `clock_gettime(CLOCK_UPTIME_RAW)`

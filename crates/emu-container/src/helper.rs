@@ -1,4 +1,4 @@
-//! The three things the container's launcher needs a process for that a shell script can't do, and
+//! The things the container's launcher needs a process for that a shell script can't do, and
 //! that safe Rust can through `rustix`'s wrappers (so this crate still has no `unsafe`):
 //!
 //! - `die-with-parent --parent <pid> -- <command…>`: asks the kernel to SIGKILL this process when
@@ -18,7 +18,9 @@
 //!   still the parent (the same check `die-with-parent` makes), so a launcher that died in between
 //!   can't leave an orphaned Android. It runs before the pid namespace is made (the command is the
 //!   `unshare --pid --fork` that makes it): inside a new pid namespace a process's parent reads as
-//!   0, and the check would mean nothing.
+//!   0, and the check would mean nothing. With `--supervise` it also starts the container's
+//!   supervisor (`emu_supervisor`), which has to be that same root outside the pid namespace.
+//! - `supervise`: that supervisor. `pivot` hands it the container's system calls just before `/init`.
 //! - `pivot <root> -- <init…>`: `pivot_root` into `root` and lazily unmount the old root, so no
 //!   path to the host's filesystem is left in the container's mount namespace (a `chroot` leaves
 //!   one, and root inside it can walk out). Then exec `/init` with a clean environment. It runs
@@ -30,6 +32,8 @@
 //!   the new pid namespace the parent reads as 0, so that check uses the launcher's control pipe,
 //!   which is stdin and which the launcher keeps open for the container's lifetime: a hung-up
 //!   pipe means the launcher died.
+//! - `unpack-apexes <root>`: the image's APEX packages into directories of their own
+//!   ([`crate::apex`]), as root of the container's user namespace.
 //!
 //! The helper is whichever executable the caller names ([`crate::launch::Helper`]): `emu` itself
 //! under a hidden subcommand, or this crate's `simee-container-helper` binary.
@@ -40,7 +44,9 @@ use std::process::ExitCode;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     DieWithParent { parent: u32, command: Vec<String> },
-    BecomeRoot { parent: u32, command: Vec<String> },
+    BecomeRoot { parent: u32, supervise: bool, reach: Vec<String>, command: Vec<String> },
+    Supervise,
+    UnpackApexes { root: String },
     Pivot { root: String, init: Vec<String> },
 }
 
@@ -57,9 +63,29 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         [cmd, flag, pid, sep, rest @ ..] if cmd == "die-with-parent" && flag == "--parent" && sep == "--" => {
             Ok(Request::DieWithParent { parent: pid.parse().map_err(|_| format!("--parent {pid}: not a pid"))?, command: split(rest)? })
         }
-        [cmd, flag, pid, sep, rest @ ..] if cmd == "become-root" && flag == "--parent" && sep == "--" => {
-            Ok(Request::BecomeRoot { parent: pid.parse().map_err(|_| format!("--parent {pid}: not a pid"))?, command: split(rest)? })
+        [cmd, flag, pid, rest @ ..] if cmd == "become-root" && flag == "--parent" => {
+            let parent = pid.parse().map_err(|_| format!("--parent {pid}: not a pid"))?;
+            let (supervise, mut rest) = match rest {
+                [flag, rest @ ..] if flag == "--supervise" => (true, rest),
+                _ => (false, rest),
+            };
+            let mut reach = Vec::new();
+            while let [flag, path, more @ ..] = rest
+                && flag == "--reach"
+            {
+                if !path.starts_with('/') {
+                    return Err(format!("--reach {path} must be an absolute path"));
+                }
+                reach.push(path.clone());
+                rest = more;
+            }
+            match rest {
+                [sep, command @ ..] if sep == "--" => Ok(Request::BecomeRoot { parent, supervise, reach, command: split(command)? }),
+                _ => Err("become-root: no `--` before the command".into()),
+            }
         }
+        [cmd] if cmd == "supervise" => Ok(Request::Supervise),
+        [cmd, root] if cmd == "unpack-apexes" && root.starts_with('/') => Ok(Request::UnpackApexes { root: root.clone() }),
         [cmd, root, sep, rest @ ..] if cmd == "pivot" && sep == "--" => {
             if !root.starts_with('/') {
                 return Err(format!("pivot root {root} must be an absolute path"));
@@ -67,7 +93,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             Ok(Request::Pivot { root: root.clone(), init: split(rest)? })
         }
         _ => {
-            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> -- <command…> | pivot <root> -- <init…>"
+            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> [--supervise] [--reach </path>]… -- <command…> | supervise | unpack-apexes </root> | pivot <root> -- <init…>"
                 .into())
         }
     }
@@ -92,11 +118,13 @@ fn run(req: &Request) -> Result<(), String> {
             let err = Command::new(&command[0]).args(&command[1..]).exec();
             Err(format!("running {}: {err}", command[0]))
         }
-        Request::BecomeRoot { parent, command } => {
+        Request::BecomeRoot { parent, supervise, reach, command } => {
             use rustix::process::{Gid, Uid};
             use rustix::thread::{set_thread_groups, set_thread_res_gid, set_thread_res_uid};
             wait_for_maps(MAP_DEADLINE)?;
             let at = |what: &'static str| move |e: rustix::io::Errno| format!("{what}: {e}");
+            // Still the user, who can enter what container root can't.
+            let trees = crate::reach::take(reach)?;
             // Groups, then gid, then uid: after the uid change the process may not be allowed the rest.
             set_thread_groups(&[]).map_err(at("clearing the supplementary groups"))?;
             set_thread_res_gid(Gid::ROOT, Gid::ROOT, Gid::ROOT).map_err(at("becoming gid 0"))?;
@@ -104,8 +132,26 @@ fn run(req: &Request) -> Result<(), String> {
             // The credential change cleared the parent-death signal: set it again, and make sure the
             // launcher is still there to send it.
             arm_death_signal(*parent)?;
-            let err = Command::new(&command[0]).args(&command[1..]).exec();
+            trees.put_back()?;
+            let mut next = Command::new(&command[0]);
+            if *supervise {
+                // This executable again, with the arguments that made it the helper.
+                let mut args: Vec<String> = std::env::args().skip(1).take_while(|a| a != "become-root").collect();
+                args.push("supervise".into());
+                let (name, socket) = emu_supervisor::start(&args)?;
+                next.env(name, socket);
+            }
+            let err = next.args(&command[1..]).exec();
             Err(format!("running {}: {err}", command[0]))
+        }
+        Request::Supervise => match emu_supervisor::supervise() {
+            Ok(()) => std::process::exit(0),
+            Err(e) => Err(e),
+        },
+        Request::UnpackApexes { root } => {
+            let n = crate::apex::unpack_all(std::path::Path::new(root))?;
+            println!("{n} APEX packages");
+            std::process::exit(0)
         }
         Request::Pivot { root, init } => {
             use rustix::mount::{MountPropagationFlags, UnmountFlags, mount_change, unmount};
@@ -122,6 +168,7 @@ fn run(req: &Request) -> Result<(), String> {
             if control_pipe_hung_up() {
                 return Err("the launcher is already gone".into());
             }
+            emu_supervisor::hand_over()?;
             let err = Command::new(&init[0]).args(&init[1..]).env_clear().env("PATH", INIT_PATH).exec();
             Err(format!("running {}: {err}", init[0]))
         }
@@ -192,7 +239,20 @@ mod tests {
             parse(&a("die-with-parent --parent 42 -- unshare --user -- sh")),
             Ok(Request::DieWithParent { parent: 42, command: a("unshare --user -- sh") })
         );
-        assert_eq!(parse(&a("become-root --parent 42 -- sh -c true")), Ok(Request::BecomeRoot { parent: 42, command: a("sh -c true") }));
+        assert_eq!(
+            parse(&a("become-root --parent 42 -- sh -c true")),
+            Ok(Request::BecomeRoot { parent: 42, supervise: false, reach: vec![], command: a("sh -c true") })
+        );
+        assert_eq!(
+            parse(&a("become-root --parent 42 --supervise -- sh")),
+            Ok(Request::BecomeRoot { parent: 42, supervise: true, reach: vec![], command: a("sh") })
+        );
+        assert_eq!(
+            parse(&a("become-root --parent 42 --supervise --reach /home/u/a --reach /home/u/b -- sh --reach x")),
+            Ok(Request::BecomeRoot { parent: 42, supervise: true, reach: a("/home/u/a /home/u/b"), command: a("sh --reach x") })
+        );
+        assert_eq!(parse(&a("supervise")), Ok(Request::Supervise));
+        assert_eq!(parse(&a("unpack-apexes /r")), Ok(Request::UnpackApexes { root: "/r".into() }));
         assert_eq!(parse(&a("pivot /r -- /init qemu=1")), Ok(Request::Pivot { root: "/r".into(), init: a("/init qemu=1") }));
     }
 
@@ -212,6 +272,14 @@ mod tests {
             "become-root -- sh",
             "become-root --parent x -- sh",
             "become-root --parent 1 --",
+            "become-root --parent 1 --supervise",
+            "become-root --supervise -- sh",
+            "become-root --parent 1 --reach a -- sh",
+            "become-root --parent 1 --reach -- sh",
+            "become-root --parent 1 --reach /a --supervise -- sh",
+            "supervise --",
+            "unpack-apexes",
+            "unpack-apexes r",
             "frobnicate",
         ] {
             assert!(parse(&a(bad)).is_err(), "{bad:?}");
