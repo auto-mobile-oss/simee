@@ -106,7 +106,8 @@ pub fn gpu(
     )
 }
 
-/// The host libraries simee's lavapipe links, and the Debian and Ubuntu package of each.
+/// The host libraries that simee's lavapipe linked before `lavapipe-26.2.8-13`, and the Debian and Ubuntu package of each. A host may
+/// still have such a renderer installed.
 pub const LAVAPIPE_LIBRARIES: [(&str, &str); 10] = [
     ("libX11.so.6", "libx11-6"),
     ("libX11-xcb.so.1", "libx11-xcb1"),
