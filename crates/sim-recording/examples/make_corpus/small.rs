@@ -72,7 +72,7 @@ fn picture((w, h): (usize, usize), turned: bool, n: i64) -> Picture {
 /// A square wave of 440 Hz, `ms` long, both channels.
 fn tone(rate: u32, ms: i64) -> Vec<i16> {
     let half = rate / 880;
-    (0..rate * ms as u32 / 1000).flat_map(|i| [if i / half % 2 == 0 { 3_000 } else { -3_000 }; 2]).collect()
+    (0..rate * ms as u32 / 1000).flat_map(|i| [if (i / half).is_multiple_of(2) { 3_000 } else { -3_000 }; 2]).collect()
 }
 
 fn one(ffmpeg: &Path, root: &Path, name: &'static str, id: &str) -> Res<()> {
