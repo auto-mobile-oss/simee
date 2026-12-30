@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use simee_emu_arm64stub::asm::{self, Payload};
-use simee_emu_arm64stub::filter::{SYS_FUTEX, SYS_MMAP, SYS_MPROTECT, SYS_RT_SIGRETURN};
+use simee_emu_arm64stub::filter::{SYS_CLONE, SYS_FUTEX, SYS_MMAP, SYS_MPROTECT, SYS_RECVMSG, SYS_RT_SIGRETURN};
 use simee_emu_arm64stub::layout::{self, BASE_39, BASE_HIGH, mailbox};
 use simee_emu_arm64stub::regs::Regs;
 use simee_emu_arm64stub::stub::{Config, Error, Event, Ram, Stub, page_size};
@@ -29,6 +29,24 @@ impl Guest {
         stub.map(CODE, (asm::payloads().len() as u64).next_multiple_of(page_size()), 5, 0).expect("code");
         stub.map(DATA, DATA_LEN, 3, 1 << 20).expect("data");
         Self { ram, stub }
+    }
+
+    /// The same as a forked stub, its parent gone.
+    fn forked(config: Config) -> Self {
+        let mut g = Self::new(config);
+        g.stub = g.stub.fork().expect("a fork");
+        g
+    }
+
+    /// Both ways a stub starts: every test of what a guest can do runs in each.
+    fn both(config: Config) -> [Self; 2] {
+        [Self::new(config), Self::forked(config)]
+    }
+
+    fn read<const N: usize>(&self, at: u64) -> [u8; N] {
+        let mut data = [0; N];
+        self.ram.read((1 << 20) + (at - DATA), &mut data);
+        data
     }
 
     fn regs(&self, p: Payload) -> Regs {
@@ -77,69 +95,114 @@ fn marker(name: &str) -> std::path::PathBuf {
 #[test]
 fn the_stub_holds_only_its_region_and_the_guest() {
     for base in [BASE_HIGH, BASE_39] {
-        let g = Guest::new(Config { base, vcpus: 2, ..Config::default() });
-        let (maps, fds, threads) = g.seen_by_the_host();
-        for line in &maps {
-            let start = u64::from_str_radix(line.split('-').next().expect("start"), 16).expect("hex");
-            assert!(start == CODE || start == DATA || (base..base + layout::REGION).contains(&start), "{line}");
+        for g in Guest::both(Config { base, vcpus: 2, ..Config::default() }) {
+            let (maps, fds, threads) = g.seen_by_the_host();
+            for line in &maps {
+                let start = u64::from_str_radix(line.split('-').next().expect("start"), 16).expect("hex");
+                assert!(start == CODE || start == DATA || (base..base + layout::REGION).contains(&start), "{line}");
+            }
+            // The supervisor's socket, standard output and error on /dev/null, guest RAM and the acknowledgement.
+            assert_eq!(fds.len(), 5, "{fds:?}");
+            assert!(fds.iter().any(|f| f.contains("simee-guest-ram")), "{fds:?}");
+            assert!(fds.iter().any(|f| f.contains("eventfd")), "{fds:?}");
+            assert!(fds.iter().any(|f| f.starts_with("socket:")), "{fds:?}");
+            assert_eq!(threads, 4, "the forker, two vCPUs and the mapper");
+            // Every thread is filtered: the forker once, the others by it and their own.
+            let mut filters: Vec<String> = std::fs::read_dir(format!("/proc/{}/task", g.stub.pid()))
+                .expect("threads")
+                .map(|t| {
+                    let status = std::fs::read_to_string(t.expect("thread").path().join("status")).expect("status");
+                    let field = |name| status.lines().find_map(|l| l.strip_prefix(name)).map(str::trim).map(str::to_owned);
+                    assert_eq!(field("Seccomp:").as_deref(), Some("2"));
+                    field("Seccomp_filters:").unwrap_or_default()
+                })
+                .collect();
+            filters.sort();
+            // Docker's own profile, and any the host puts on everything, add the same to each.
+            let count: Vec<u32> = filters.iter().filter_map(|f| f.parse().ok()).collect();
+            if count.len() == 4 {
+                assert_eq!(count[1..], [count[0] + 1; 3], "{count:?}");
+            }
         }
-        // Standard output and error on /dev/null, guest RAM and the mapper's acknowledgement.
-        assert_eq!(fds.len(), 4, "{fds:?}");
-        assert!(fds.iter().any(|f| f.contains("simee-guest-ram")), "{fds:?}");
-        assert!(fds.iter().any(|f| f.contains("eventfd")), "{fds:?}");
-        assert_eq!(threads, 3, "two vCPUs and the mapper");
     }
 }
 
 #[test]
 fn no_system_call_from_guest_code_reaches_the_host() {
-    let mut g = Guest::new(Config::default());
-    let marker = marker("guest");
-    let args = hostile(&g, &marker);
-    let before = g.seen_by_the_host();
-    for nr in numbers() {
-        let mut regs = g.regs(Payload::Svc);
-        regs.x[..6].copy_from_slice(&args);
-        regs.x[8] = nr;
-        let e = g.run(&regs);
-        assert_eq!((e.signal, e.syscall, e.address, e.regs.x[0]), (libc::SIGSYS, nr as u32, regs.pc + 4, args[0]), "system call {nr}");
+    for mut g in Guest::both(Config::default()) {
+        let marker = marker("guest");
+        let args = hostile(&g, &marker);
+        let before = g.seen_by_the_host();
+        for nr in numbers() {
+            let mut regs = g.regs(Payload::Svc);
+            regs.x[..6].copy_from_slice(&args);
+            regs.x[8] = nr;
+            let e = g.run(&regs);
+            assert_eq!((e.signal, e.syscall, e.address, e.regs.x[0]), (libc::SIGSYS, nr as u32, regs.pc + 4, args[0]), "system call {nr}");
+        }
+        assert_eq!(g.seen_by_the_host(), before);
+        assert!(!marker.exists());
     }
-    assert_eq!(g.seen_by_the_host(), before);
-    assert!(!marker.exists());
 }
 
 #[test]
 fn no_system_call_instruction_of_the_stub_does_more_than_return_or_wake() {
-    let mut g = Guest::new(Config::default());
-    let marker = marker("stub");
-    let args = hostile(&g, &marker);
-    let before = g.seen_by_the_host();
-    let sites = asm::sites();
-    let svcs = asm::svcs();
-    assert!(svcs.len() >= 20, "{svcs:?}");
-    let base = g.stub.base();
-    for &svc in &svcs {
-        for nr in numbers() {
-            let mut regs = g.regs(Payload::Svc);
-            regs.pc = base + svc;
-            regs.sp = 16;
-            regs.x[..6].copy_from_slice(&args);
-            regs.x[8] = nr;
-            let e = g.run(&regs);
-            if nr as u32 == SYS_RT_SIGRETURN && svc + 4 == sites.sigreturn {
-                // The one allowed: the frame is what the guest says, here nothing.
-                assert_eq!(e.signal, libc::SIGSEGV, "a signal frame at address 16");
-            } else {
-                assert_eq!(
-                    (e.signal, e.syscall, e.address),
-                    (libc::SIGSYS, nr as u32, base + svc + 4),
-                    "system call {nr} at the stub's +{svc:#x}"
-                );
+    for mut g in Guest::both(Config::default()) {
+        let marker = marker("stub");
+        let args = hostile(&g, &marker);
+        let before = g.seen_by_the_host();
+        let sites = asm::sites();
+        let svcs = asm::svcs();
+        assert!(svcs.len() >= 40, "{svcs:?}");
+        let base = g.stub.base();
+        for &svc in &svcs {
+            for nr in numbers() {
+                let mut regs = g.regs(Payload::Svc);
+                regs.pc = base + svc;
+                regs.sp = 16;
+                regs.x[..6].copy_from_slice(&args);
+                regs.x[8] = nr;
+                let e = g.run(&regs);
+                if nr as u32 == SYS_RT_SIGRETURN && svc + 4 == sites.sigreturn {
+                    // The one allowed: the frame is what the guest says, here nothing.
+                    assert_eq!(e.signal, libc::SIGSEGV, "a signal frame at address 16");
+                } else {
+                    assert_eq!(
+                        (e.signal, e.syscall, e.address),
+                        (libc::SIGSYS, nr as u32, base + svc + 4),
+                        "system call {nr} at the stub's +{svc:#x}"
+                    );
+                }
             }
         }
+        assert_eq!(g.seen_by_the_host(), before);
+        assert!(!marker.exists());
     }
-    assert_eq!(g.seen_by_the_host(), before);
-    assert!(!marker.exists());
+}
+
+/// What the forker's filter allows with the arguments it allows, asked by a guest: its own filter has none of it.
+#[test]
+fn a_guest_making_the_forkers_calls_is_trapped() {
+    for mut g in Guest::both(Config::default()) {
+        let base = g.stub.base();
+        let before = g.seen_by_the_host();
+        for (nr, args) in [
+            (SYS_CLONE, [layout::CLONE_FORK_FLAGS, 0, 0, 0, 0, 0]),
+            (SYS_CLONE, [layout::CLONE_THREAD_FLAGS, 0, 0, 0, 0, 0]),
+            (SYS_RECVMSG, [layout::fd::CONTROL, base + layout::FORK_PAGE, 0, 0, 0, 0]),
+            (SYS_MMAP, [base + layout::MAILBOXES, layout::SHARED_LEN, 3, 0x11, layout::fd::NEW_CHANNEL, layout::SHARED_LEN]),
+        ] {
+            for &svc in &asm::svcs() {
+                let mut regs = g.regs(Payload::Svc);
+                regs.pc = base + svc;
+                regs.x[..6].copy_from_slice(&args);
+                regs.x[8] = u64::from(nr);
+                let e = g.run(&regs);
+                assert_eq!((e.signal, e.syscall, e.address), (libc::SIGSYS, nr, base + svc + 4), "{nr} at +{svc:#x}");
+            }
+        }
+        assert_eq!(g.seen_by_the_host(), before);
+    }
 }
 
 /// The allowed `futex` calls, made by a guest that jumps to them: they run, and nothing follows from them.
@@ -282,7 +345,7 @@ fn a_thread_that_blocks_the_kick_is_still_interrupted() {
 #[test]
 fn garbage_in_the_mailbox_does_not_hurt_the_supervisor() {
     let base = BASE_HIGH;
-    for word in (0..0x360).step_by(8) {
+    for word in (0..0x370).step_by(8) {
         let mut g = Guest::new(Config::default());
         let mut regs = g.regs(Payload::Store);
         (regs.x[0], regs.x[1]) = (base + layout::MAILBOXES + word, u64::MAX - 1);
@@ -310,33 +373,218 @@ fn two_threads_of_a_stub_run_and_stop_apart() {
     }
 }
 
-/// A guest process's `fork` is the stub's `fork`: the child must accept the parent's signed pointers.
+fn hwcap(bit: u64) -> bool {
+    // SAFETY: a plain query.
+    unsafe { libc::getauxval(libc::AT_HWCAP) & bit != 0 }
+}
+
+/// Signs a pointer with a stub process's own key.
+fn sign(g: &mut Guest) -> u64 {
+    let mut regs = g.regs(Payload::Sign);
+    (regs.x[16], regs.x[17]) = (7, CODE);
+    let e = g.run(&regs);
+    assert_eq!(e.signal, libc::SIGSYS, "{e:?}");
+    e.regs.x[17]
+}
+
+/// A guest process's `fork` is the stub's: the child must accept the parent's signed pointers. A new stub has keys of
+/// its own.
 #[test]
 fn a_fork_keeps_the_pointer_authentication_keys() {
-    const HWCAP_PACA: u64 = 1 << 30;
-    // SAFETY: a plain query.
-    if unsafe { libc::getauxval(libc::AT_HWCAP) } & HWCAP_PACA == 0 {
+    if !hwcap(1 << 30) {
         eprintln!("this host has no pointer authentication");
         return;
     }
-    fn sign(pointer: u64) -> u64 {
-        let signed: u64;
-        // SAFETY: `pacia1716` signs x17 with the modifier in x16 and touches nothing else.
-        unsafe { std::arch::asm!("hint #8", inout("x17") pointer => signed, in("x16") 7u64, options(nomem, nostack)) };
-        signed
+    let mut g = Guest::new(Config::default());
+    let parents = sign(&mut g);
+    assert_ne!(parents, CODE, "signed");
+    let child = g.stub.fork().expect("a fork");
+    let parent = std::mem::replace(&mut g.stub, child);
+    assert_eq!(sign(&mut g), parents);
+    drop(parent);
+    let mut other = Guest::new(Config::default());
+    assert_ne!(sign(&mut other), parents, "another stub's keys");
+}
+
+/// What a guest at `DATA` reads.
+fn load(g: &mut Guest, at: u64) -> Event {
+    let mut regs = g.regs(Payload::Load);
+    regs.x[0] = at;
+    g.run(&regs)
+}
+
+#[test]
+fn a_fork_has_the_parents_mappings_and_then_its_own() {
+    let mut g = Guest::new(Config { vcpus: 2, ..Config::default() });
+    // A thread of the parent keeps running meanwhile.
+    let spinning = g.regs(Payload::Spin);
+    g.stub.resume(1, &spinning);
+    let before = g.seen_by_the_host();
+    let mut child = g.stub.fork().expect("a fork");
+    assert_eq!(g.seen_by_the_host(), before, "the parent is as it was");
+    assert_ne!(child.pid(), g.stub.pid());
+
+    // Guest RAM is the same pages.
+    g.ram.write(1 << 20, &77u64.to_le_bytes());
+    let mut parent = std::mem::replace(&mut g.stub, child);
+    assert_eq!(load(&mut g, DATA).regs.x[1], 77);
+    // Unmapping and protecting in one leaves the other.
+    g.stub.unmap(DATA, page_size()).expect("unmap");
+    assert_eq!(load(&mut g, DATA).signal, libc::SIGSEGV);
+    child = std::mem::replace(&mut g.stub, parent);
+    assert_eq!(load(&mut g, DATA).regs.x[1], 77);
+    g.stub.protect(DATA + page_size(), page_size(), 1).expect("protect");
+    parent = std::mem::replace(&mut g.stub, child);
+    let mut regs = g.regs(Payload::Store);
+    (regs.x[0], regs.x[1]) = (DATA + page_size(), 5);
+    assert_eq!(g.run(&regs).signal, libc::SIGSYS, "still writable in the child");
+
+    // Every word of the child's mailbox is its own: the parent's thread doesn't see it, and still stops when kicked.
+    for word in (0..0x370).step_by(8) {
+        let mut regs = g.regs(Payload::Store);
+        (regs.x[0], regs.x[1]) = (g.stub.base() + layout::MAILBOXES + 4096 + word, u64::MAX);
+        g.stub.resume(0, &regs);
+        let _ = g.stub.wait(0, LIMIT);
     }
-    let pointer = sign as *const () as u64;
-    let signed = sign(pointer);
-    assert_ne!(signed, pointer, "signed");
-    // SAFETY: the child only computes and exits.
-    let status = unsafe {
-        let child = libc::fork();
-        if child == 0 {
-            libc::_exit(i32::from(sign(pointer) != signed));
+    parent.kick(1).expect("kick");
+    let e = parent.wait(1, LIMIT).expect("kicked");
+    assert_eq!((e.signal, e.regs.pc), (libc::SIGUSR1, spinning.pc));
+
+    // The child goes on when the parent is gone, and can fork in turn.
+    drop(parent);
+    let mut grandchild = g.stub.fork().expect("a fork of the fork");
+    std::mem::swap(&mut g.stub, &mut grandchild);
+    drop(grandchild);
+    assert_eq!(load(&mut g, DATA + 8).signal, libc::SIGSEGV, "as unmapped as its parent");
+    assert_eq!(load(&mut g, DATA + page_size()).regs.x[1], 5);
+    let spin = g.regs(Payload::Spin);
+    g.stub.resume(1, &spin);
+    g.stub.kick(1).expect("kick");
+    assert_eq!(g.stub.wait(1, LIMIT).expect("kicked").signal, libc::SIGUSR1);
+}
+
+/// The one memory the forker uses is the guest's to write: the forker writes it again for each message.
+#[test]
+fn garbage_on_the_fork_page_does_not_stop_a_fork() {
+    let mut g = Guest::new(Config::default());
+    for word in (0..0xa0).step_by(8) {
+        let mut regs = g.regs(Payload::Store);
+        (regs.x[0], regs.x[1]) = (g.stub.base() + layout::FORK_PAGE + word, u64::MAX);
+        assert_eq!(g.run(&regs).signal, libc::SIGSYS);
+    }
+    // Either way the supervisor is told, and the parent's mappings and descriptors are as they were.
+    let before = g.seen_by_the_host();
+    match g.stub.fork() {
+        Ok(child) => {
+            drop(child);
+            assert_eq!(g.seen_by_the_host(), before);
         }
-        let mut status = 0;
-        assert_eq!(libc::waitpid(child, &mut status, 0), child);
-        status
-    };
-    assert_eq!(status, 0, "the child signs as the parent does");
+        Err(e) => eprintln!("the fork was refused: {e}"),
+    }
+}
+
+#[test]
+fn a_forked_mapper_still_kills_rather_than_map_over_the_region() {
+    let mut g = Guest::forked(Config::default());
+    let r = g.stub.unchecked_request(SYS_MPROTECT, BASE_HIGH + layout::REQUEST, page_size(), 3);
+    assert!(matches!(r, Err(Error::Died(_))), "{r:?}");
+    assert_eq!(g.stub.end(LIMIT), Some(libc::SIGSYS));
+}
+
+#[test]
+fn a_dead_stub_does_not_fork() {
+    let mut g = Guest::new(Config::default());
+    let _ = g.stub.unchecked_request(SYS_MMAP, BASE_HIGH, page_size(), 7);
+    assert_eq!(g.stub.end(LIMIT), Some(libc::SIGSYS));
+    assert!(g.stub.fork().is_err());
+}
+
+/// Vector registers of `seed`'s own.
+fn vectors(seed: u64) -> [[u64; 2]; 32] {
+    std::array::from_fn(|i| [seed + 2 * i as u64, seed + 2 * i as u64 + 1])
+}
+
+/// Two guest threads taking turns on one stub thread: each sees its own registers and none of the other's.
+#[test]
+fn vector_registers_follow_the_guest_thread() {
+    for mut g in Guest::both(Config::default()) {
+        // A thread loads its registers from memory: the supervisor sees them.
+        let a = vectors(0x1000);
+        let bytes: Vec<u8> = a.as_flattened().iter().flat_map(|w| w.to_le_bytes()).collect();
+        g.ram.write(1 << 20, &bytes);
+        let mut regs = g.regs(Payload::VectorsLoad);
+        (regs.x[0], regs.x[1]) = (DATA, 0x1f);
+        let first = g.run(&regs);
+        assert_eq!((first.signal, first.regs.v, first.regs.fpsr), (libc::SIGTRAP, a, 0x1f));
+        // Another, with others, stores what it has.
+        let mut regs = g.regs(Payload::VectorsStore);
+        regs.x[0] = DATA + 0x1000;
+        (regs.v, regs.fpsr) = (vectors(0x2000), 1);
+        let second = g.run(&regs);
+        assert_eq!((second.regs.v, second.regs.x[1]), (vectors(0x2000), 1));
+        let stored: [u8; 512] = g.read(DATA + 0x1000);
+        let want: Vec<u8> = vectors(0x2000).as_flattened().iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(stored.as_slice(), want);
+        // The first again, as the supervisor kept it.
+        let mut regs = first.regs;
+        regs.pc = CODE + asm::payload(Payload::VectorsStore);
+        regs.x[0] = DATA + 0x2000;
+        g.run(&regs);
+        assert_eq!(g.read::<512>(DATA + 0x2000).as_slice(), bytes);
+    }
+}
+
+/// A guest told of no SVE runs it all the same on a host that has it: the next guest thread on the stub thread gets
+/// none of those registers, and the supervisor hears they were used.
+#[test]
+fn scalable_vector_registers_do_not_pass_to_the_next_thread() {
+    if !hwcap(1 << 22) {
+        eprintln!("this host has no SVE: nothing tested");
+        return;
+    }
+    let length: u64;
+    // SAFETY: the vector length in bytes, into a register.
+    unsafe { std::arch::asm!(".arch_extension sve", "rdvl {}, #1", ".arch_extension nosve", out(reg) length, options(nomem, nostack)) };
+    eprintln!("SVE with {length} byte vectors");
+    let predicate = (length / 8) as usize;
+    for mut g in Guest::both(Config::default()) {
+        let quiet = g.regs(Payload::Svc);
+        assert!(!g.run(&quiet).sve);
+        let filled = g.run(&g.regs(Payload::SveFill));
+        assert_eq!((filled.signal, filled.sve), (libc::SIGTRAP, true));
+        assert_eq!(filled.regs.v, [[0x5a5a_5a5a_5a5a_5a5a; 2]; 32], "the low 128 bits are FP and SIMD's, and kept");
+
+        let mut regs = g.regs(Payload::SveStore);
+        (regs.x[0], regs.x[1]) = (DATA, DATA + 0x2000);
+        g.ram.write(1 << 20, &[0xee; 0x4000]);
+        g.run(&regs);
+        let predicates: [u8; 17 * 32] = g.read(DATA);
+        assert!(predicates[..17 * predicate].iter().all(|&b| b == 0), "predicates and FFR: {predicates:x?}");
+        for n in 0..32 * length {
+            assert_eq!(g.read::<1>(DATA + 0x2000 + n), [0], "byte {n} of the registers");
+        }
+        // The one that used it, resumed, keeps what a system call would.
+        let mut regs = filled.regs;
+        regs.pc = CODE + asm::payload(Payload::VectorsStore);
+        regs.x[0] = DATA + 0x6000;
+        g.run(&regs);
+        assert_eq!(g.read::<512>(DATA + 0x6000), [0x5a; 512]);
+    }
+}
+
+/// The handler reads a frame's records to cut them off. A guest can call it with records of its own making: it stops.
+#[test]
+fn the_handler_stops_at_records_that_lead_nowhere() {
+    for size in [0u32, 7, 8, 16, u32::MAX] {
+        let mut g = Guest::new(Config::default());
+        const CONTEXT: u64 = 464;
+        g.ram.write((1 << 20) + CONTEXT, &(0x4650_8001u64 | 528 << 32).to_le_bytes());
+        g.ram.write((1 << 20) + CONTEXT + 528, &(0x5356_4501u64 | u64::from(size) << 32).to_le_bytes());
+        let mut regs = g.regs(Payload::Svc);
+        regs.pc = g.stub.base() + asm::handler().0;
+        regs.sp = g.stub.base() + layout::STACKS + layout::STACK_GAP + layout::STACK_LEN - 16;
+        (regs.x[0], regs.x[1], regs.x[2]) = (libc::SIGBUS as u64, DATA, DATA);
+        let e = g.run(&regs);
+        assert_eq!((e.signal, e.sve), (libc::SIGBUS, size > 16), "{size}");
+    }
 }

@@ -4,6 +4,7 @@
 //! base + 0x00_0000  code, read and execute (the stub's ELF file)
 //! base + 0x01_0000  the request page, read only in the stub, written by the supervisor
 //! base + 0x02_0000  one 4 KiB mailbox for each vCPU, read and write on both sides
+//! base + 0x03_0000  the fork page: the message the forker thread receives descriptors with
 //! base + 0x10_0000  one 128 KiB slot for each vCPU: 64 KiB unmapped, 64 KiB signal stack
 //! ```
 //!
@@ -15,6 +16,8 @@ pub const CODE_MAX: u64 = 0x1_0000;
 pub const REQUEST: u64 = 0x1_0000;
 pub const MAILBOXES: u64 = 0x2_0000;
 pub const SHARED_LEN: u64 = 0x1_0000;
+/// Read and write in the stub and private to it: the forker's `msghdr`, the one memory of its own it uses.
+pub const FORK_PAGE: u64 = 0x3_0000;
 pub const MAILBOX_SHIFT: u32 = 12;
 pub const STACKS: u64 = 0x10_0000;
 pub const SLOT_SHIFT: u32 = 17;
@@ -29,13 +32,36 @@ pub const BASE_HIGH: u64 = 1 << 40;
 /// A base a 39-bit host has too. A 39-bit guest may want it: then this address space can't run natively.
 pub const BASE_39: u64 = 0x20_0000_0000;
 
+/// The descriptors of a stub process. `/dev/null` is 1 and 2. A guest thread's filter lets it use none of them.
+pub mod fd {
+    /// The socket the supervisor sends descriptors on.
+    pub const CONTROL: u64 = 0;
+    pub const RAM: u64 = 3;
+    /// The `eventfd` the mapper acknowledges on.
+    pub const ACK: u64 = 4;
+    /// The new process's channel, acknowledgement and socket while the forker forks: the lowest free numbers, so where
+    /// the message puts them. A new stub's RAM, acknowledgement and channel arrive the same way, at 3, 4 and 5.
+    pub const NEW_CHANNEL: u64 = 5;
+    pub const NEW_ACK: u64 = 6;
+    pub const NEW_CONTROL: u64 = 7;
+}
+
+/// `clone` flags the forker may use: a thread of this process (`VM | FS | FILES | SIGHAND | THREAD | SYSVSEM`), and a
+/// copy of the process that is the supervisor's child, not the stub's (`CLONE_PARENT | SIGCHLD`).
+pub const CLONE_THREAD_FLAGS: u64 = 0x5_0f00;
+pub const CLONE_FORK_FLAGS: u64 = 0x8011;
+
+/// Bits of the request page's [`request::FEATURES`]: registers a guest is not told of, which the handler clears.
+pub const FEATURE_SME: u64 = 1;
+pub const FEATURE_FPMR: u64 = 2;
+
 /// Offsets in the request page.
 pub mod request {
     pub const VCPUS: u64 = 0x000;
     pub const TASK_TOP: u64 = 0x008;
     /// Loads of a word before sleeping in `futex`. `u64::MAX` never sleeps.
     pub const SPIN: u64 = 0x010;
-    pub const RAM_FD: u64 = 0x018;
+    pub const FEATURES: u64 = 0x018;
     pub const MAPPER_SEQ: u64 = 0x020;
     pub const OP: u64 = 0x028;
     pub const ADDR: u64 = 0x030;
@@ -45,18 +71,20 @@ pub mod request {
     /// What the mapper writes to the ack `eventfd` after a request that worked, and after one that didn't.
     pub const ACK_OK: u64 = 0x050;
     pub const ACK_FAIL: u64 = 0x058;
-    pub const ACK_FD: u64 = 0x068;
+    pub const NO_SIGNALS: u64 = 0x068;
     pub const ALL_SIGNALS: u64 = 0x070;
     /// The kernel's `struct sigaction`: handler, flags, restorer, mask.
     pub const SIGACTION: u64 = 0x100;
     /// `struct sock_fprog` of each filter.
     pub const GUEST_PROG: u64 = 0x140;
     pub const MAPPER_PROG: u64 = 0x150;
+    pub const FORKER_PROG: u64 = 0x160;
     /// `stack_t` of each vCPU, 24 bytes each.
-    pub const SIGSTACKS: u64 = 0x180;
+    pub const SIGSTACKS: u64 = 0x200;
     pub const GUEST_FILTER: u64 = 0x1000;
-    pub const MAPPER_FILTER: u64 = 0x2000;
-    pub const FILTER_MAX: u64 = 0x1000;
+    pub const MAPPER_FILTER: u64 = 0x4000;
+    pub const FORKER_FILTER: u64 = 0x7000;
+    pub const FILTER_MAX: u64 = 0x3000;
 }
 
 /// Offsets in a vCPU's mailbox.
@@ -76,6 +104,10 @@ pub mod mailbox {
     pub const REGS: u64 = 0x28;
     pub const FPSR: u64 = 0x140;
     pub const VREGS: u64 = 0x150;
+    /// In the first mailbox: the process's ID, written by a forked stub before it has any guest thread.
+    pub const PID: u64 = 0x360;
+    /// Not zero if the thread ran a vector instruction beyond FP and SIMD (SVE or SME) since it was resumed.
+    pub const SVE: u64 = 0x364;
 }
 
 /// The lowest address above the guest's addresses below the region.
