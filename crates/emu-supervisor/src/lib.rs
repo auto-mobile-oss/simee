@@ -1,9 +1,9 @@
 //! The system calls Android makes at boot that a container without host root isn't allowed, answered
 //! by a process outside it through seccomp user notification (#210).
 //!
-//! [`start`] runs in the container's launcher, as root of its user namespace and before its pid
-//! namespace: it starts the supervisor, which is this executable again and calls [`supervise`].
-//! [`hand_over`] runs as the last thing before `/init`: it installs the filter ([`filter`]) and
+//! `start` runs in the container's launcher, as root of its user namespace and before its pid
+//! namespace: it starts the supervisor, which is this executable again and calls `supervise`.
+//! `hand_over` runs as the last thing before `/init`: it installs the filter ([`filter`]) and
 //! sends the supervisor its listener. From then on the calls the filter names wait for an answer:
 //!
 //! - `mount`: init's `/proc` (the launcher's stays), `/sys`, `bpf`, and a loop device's filesystem,
