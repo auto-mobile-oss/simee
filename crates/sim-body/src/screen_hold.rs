@@ -15,6 +15,9 @@
 //! view may have drawn them; a staging copy made in that moment is dropped when the verdict
 //! turns, before it is kept. Pure logic: the desktop's compositor makes the copies the
 //! generations ask for.
+//!
+//! A recording has every frame at hand, so nothing is kept: [`Replay`] says which of its frames each
+//! display's glass shows at a time, by the same rule (#6295).
 
 /// How long a posture change lasts after the last sign of it (a drawn sweep, a `fold` call out),
 /// seconds: an iPhone Duo's swap of screens ends up to about 3 s after its sweep.
@@ -167,6 +170,105 @@ impl<K: Copy + PartialEq> Hold<K> {
     }
 }
 
+/// How much earlier than a display's stretch its first frame may be, ns: a WebM's times are whole
+/// milliseconds.
+const ROUNDING_NS: u64 = 1_000_000;
+/// The most frames [`Replay::frame`] asks a verdict on: a few seconds of a posture change.
+pub const MAX_LOOKS: usize = 240;
+
+/// Which frame of a recording each display of a two-screen device shows, at any time of it. The
+/// recording has one video, which shows one display and then the other. `K` names a display.
+///
+/// The answer depends only on the time asked, so a seek shows what playing there does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replay<K> {
+    /// From when on the video shows which display, ascending.
+    shown: Vec<(u64, K)>,
+    /// The posture changes, `from..until`, ascending and apart.
+    changes: Vec<(u64, u64)>,
+}
+
+impl<K: Copy + PartialEq> Replay<K> {
+    /// `shown` is from when on the video shows which display (the manifest's `video.pictures`, or
+    /// the device-state track's `display` where the video doesn't say). `moving` is each row of
+    /// that track: its time and whether the hinge moves from it to the next one. Both ascend, in
+    /// nanoseconds on the recording clock.
+    ///
+    /// A posture change is on while the hinge moves and for [`HOLD_AFTER`] after, and for as long
+    /// on both sides of a swap of displays. A row that never comes to rest counts for [`MAX_RUN`].
+    pub fn new(shown: impl IntoIterator<Item = (u64, K)>, moving: impl IntoIterator<Item = (u64, bool)>) -> Replay<K> {
+        let ns = |s: f64| (s * 1e9) as u64;
+        let (after, run) = (ns(HOLD_AFTER), ns(MAX_RUN));
+        let mut kept: Vec<(u64, K)> = Vec::new();
+        for (t, display) in shown {
+            if kept.last().is_none_or(|(_, d)| *d != display) {
+                kept.push((t, display));
+            }
+        }
+        let mut changes: Vec<(u64, u64)> = kept.iter().skip(1).map(|(t, _)| (t.saturating_sub(after), t.saturating_add(after))).collect();
+        let rows: Vec<(u64, bool)> = moving.into_iter().collect();
+        for (i, (t, _)) in rows.iter().enumerate().filter(|(_, (_, moving))| *moving) {
+            let longest = t.saturating_add(run);
+            let rest = rows.get(i + 1).map_or(longest, |(next, _)| longest.min(*next));
+            changes.push((*t, rest.saturating_add(after)));
+        }
+        changes.sort_unstable();
+        changes.dedup_by(|next, last| {
+            let joins = next.0 <= last.1;
+            if joins {
+                last.1 = last.1.max(next.1);
+            }
+            joins
+        });
+        for (t, _) in &mut kept {
+            *t = t.saturating_sub(ROUNDING_NS);
+        }
+        Replay { shown: kept, changes }
+    }
+
+    /// The display the video shows at `t`: the live one. None when nothing says which.
+    pub fn live(&self, t: u64) -> Option<K> {
+        let next = self.shown.partition_point(|(from, _)| *from <= t);
+        self.shown.get(next.saturating_sub(1)).map(|(_, d)| *d)
+    }
+
+    /// Whether a posture change is under way at `t`.
+    pub fn changing(&self, t: u64) -> bool {
+        let next = self.changes.partition_point(|(from, _)| *from <= t);
+        next.checked_sub(1).and_then(|i| self.changes.get(i)).is_some_and(|(_, until)| t < *until)
+    }
+
+    /// The frame `display`'s glass shows at `t`, as its place in `times` (the frames' times,
+    /// ascending): its newest at or before `t`, whether it is live or that is its last. None when
+    /// it has shown nothing yet: dark glass.
+    ///
+    /// A blank frame of a posture change gives way to the one before it, as in a live view:
+    /// `blank` reads a frame's verdict (not [`sim_core::duo::lit`]) and is asked only within a
+    /// change, newest first. With nothing but blank ones among [`MAX_LOOKS`] it is the newest.
+    pub fn frame(&self, display: K, t: u64, times: &[u64], mut blank: impl FnMut(usize) -> bool) -> Option<usize> {
+        let (mut newest, mut looks) = (None, 0);
+        for (i, (from, _)) in self.shown.iter().enumerate().rev().filter(|(_, (_, d))| *d == display) {
+            let first = if i == 0 { 0 } else { times.partition_point(|f| f < from) };
+            let until = self.shown.get(i + 1).map_or(times.len(), |(next, _)| times.partition_point(|f| f < next));
+            let last = until.min(times.partition_point(|f| *f <= t));
+            for k in (first..last).rev() {
+                newest = newest.or(Some(k));
+                if looks == MAX_LOOKS {
+                    return newest;
+                }
+                if !times.get(k).is_some_and(|at| self.changing(*at)) {
+                    return Some(k);
+                }
+                looks += 1;
+                if !blank(k) {
+                    return Some(k);
+                }
+            }
+        }
+        newest
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +277,81 @@ mod tests {
     enum D {
         Outer,
         Inner,
+    }
+
+    const MS: u64 = 1_000_000;
+
+    /// A fold open and shut as `fold-duo`'s pictures and track have it, with a frame each 100 ms
+    /// for 12 s (a whole millisecond, as in a WebM).
+    fn folded() -> (Replay<D>, Vec<u64>) {
+        let shown = [(33_333_333, D::Outer), (4_966_666_666, D::Inner), (9_066_666_666, D::Outer)];
+        let moving = [(0, false), (4_000 * MS, true), (4_947 * MS, true), (6_000 * MS, false), (8_000 * MS, true), (9_500 * MS, false)];
+        (Replay::new(shown, moving), (0..120).map(|i| 33_333_333 + i * 100 * MS).collect())
+    }
+
+    #[test]
+    fn each_glass_shows_its_newest_frame_and_none_before_its_first() {
+        let (r, times) = folded();
+        let at = |d, ms: u64| r.frame(d, ms * MS, &times, |_| false);
+        assert_eq!((at(D::Outer, 2_000), at(D::Inner, 2_000)), (Some(19), None), "the inner screen has shown nothing");
+        assert_eq!((at(D::Inner, 7_000), at(D::Outer, 7_000)), (Some(69), Some(49)), "the cover keeps its last");
+        assert_eq!((at(D::Outer, 11_000), at(D::Inner, 11_000)), (Some(109), Some(90)));
+        assert_eq!([0, 2_000, 7_000, 11_000].map(|ms| r.live(ms * MS)), [D::Outer, D::Outer, D::Inner, D::Outer].map(Some));
+        // Before the first frame there is none.
+        assert_eq!(at(D::Outer, 10), None);
+    }
+
+    /// A WebM's frame time is up to a millisecond before the picture's own: it is still the new
+    /// display's first frame, never the old one's last.
+    #[test]
+    fn a_frame_rounded_to_before_the_swap_is_the_new_displays() {
+        let r = Replay::new([(0, D::Outer), (1_966_666_666, D::Inner)], []);
+        let times = [1_933_000_000, 1_966_000_000, 2_000_000_000];
+        let t = 1_966_700_000;
+        assert_eq!((r.frame(D::Inner, t, &times, |_| false), r.frame(D::Outer, t, &times, |_| false)), (Some(1), Some(0)));
+    }
+
+    /// Both screens black through the swap: each glass keeps the frame from before it.
+    #[test]
+    fn a_blank_frame_of_a_change_gives_way_to_the_one_before() {
+        let (r, times) = folded();
+        // Black from 4.4 s to 5.6 s.
+        let blank = |i: usize| (44..=55).contains(&i);
+        let at = |d, ms: u64| r.frame(d, ms * MS, &times, blank);
+        assert_eq!((at(D::Outer, 4_800), at(D::Outer, 7_000)), (Some(43), Some(43)), "the cover, live and then not");
+        assert_eq!(at(D::Inner, 5_300), Some(52), "the inner screen has only blank ones: the newest");
+        assert_eq!(at(D::Inner, 5_700), Some(56));
+    }
+
+    /// A screen that was dark long before the fold is dark: only a change's blank frames are
+    /// skipped.
+    #[test]
+    fn a_screen_dark_before_the_change_stays_dark() {
+        let (r, times) = folded();
+        let asked = std::cell::Cell::new(0);
+        let dark = r.frame(D::Outer, 7_000 * MS, &times, |_| {
+            asked.set(asked.get() + 1);
+            true
+        });
+        // The swap at 4.97 s reaches 3 s back, to frame 19 at 1.93 s.
+        assert_eq!((dark, asked.get()), (Some(19), 30));
+        let still = Replay::new([(0, D::Outer)], [(0, false)]);
+        assert_eq!(still.frame(D::Outer, 7_000 * MS, &times, |_| panic!("no change, no verdict")), Some(69));
+    }
+
+    #[test]
+    fn a_change_that_never_ends_is_bounded_and_so_are_the_looks() {
+        let r = Replay::new([(0, D::Outer)], [(0, true)]);
+        assert!(r.changing(17_900 * MS) && !r.changing(18_100 * MS), "{MAX_RUN} s and {HOLD_AFTER} after");
+        let times: Vec<u64> = (0..1000).map(|i| i * 8 * MS).collect();
+        let asked = std::cell::Cell::new(0);
+        let all_blank = |_| {
+            asked.set(asked.get() + 1);
+            true
+        };
+        assert_eq!((r.frame(D::Outer, 7_992 * MS, &times, all_blank), asked.get()), (Some(999), MAX_LOOKS));
+        let nothing = Replay::<D>::new([], []);
+        assert_eq!((nothing.live(5), nothing.frame(D::Outer, 5, &times, |_| false)), (None, None));
     }
 
     /// #907: a sign of a change that never goes down holds for [`MAX_RUN`], and no longer.

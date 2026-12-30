@@ -143,6 +143,14 @@ impl Track {
         }
     }
 
+    /// The hinge rests at `angle` from here on (none as in [`Track::new`]). A take of a recording
+    /// says the recorded angle before each edit, so a script's first `hinge` step sets off from
+    /// where the recorded hinge is; until then [`Pose::hinge`] is none and the recording moves it
+    /// ([`super::glasses::Held::hinge`]).
+    pub fn rest_at(&mut self, angle: Option<f32>) {
+        self.rest_hinge = angle;
+    }
+
     /// The scene as the edits so far leave it.
     pub fn scene(&self) -> &Scene {
         &self.scene
@@ -270,6 +278,17 @@ mod tests {
         let mut flat = Track::new(Scene::default(), "D", None);
         flat.apply(&Edit { device: dev(), hinge: Some(90.0), ..Edit::default() }, 0.0).expect("kept by the scene");
         assert_eq!(flat.pose(5.0).hinge, Some(90.0), "a body with no rest angle sets off from the target: no sweep to draw");
+    }
+
+    #[test]
+    fn a_scripted_hinge_sets_off_from_the_recorded_angle() {
+        let mut t = track();
+        t.rest_at(Some(60.0));
+        assert_eq!(t.pose(1.0).hinge, None, "the recording moves it");
+        t.apply(&Edit { device: dev(), hinge: Some(120.0), duration_ms: Some(1000), ..Edit::default() }, 1.0).expect("hinge");
+        assert_eq!((t.pose(1.0).hinge, t.pose(2.0).hinge), (Some(60.0), Some(120.0)));
+        t.rest_at(Some(10.0));
+        assert_eq!(t.pose(2.0).hinge, Some(120.0), "moved by the script, it stays the script's");
     }
 
     #[test]

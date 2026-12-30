@@ -59,8 +59,29 @@ pub struct Look<'a> {
     pub quarters: u32,
     /// The live screen's picture, upright; none draws the screen as dark glass.
     pub screen: Option<&'a Frame>,
+    /// The body's other screen, when it has a picture too; none draws it as dark glass.
+    pub other: Option<Second<'a>>,
     /// The stage's color (sRGB), or none for a transparent background.
     pub background: Option<[u8; 3]>,
+}
+
+/// The picture on the screen that isn't live ([`super::glasses`]).
+#[derive(Clone, Copy)]
+pub struct Second<'a> {
+    pub display: Display,
+    /// The quarter turns its picture was shown at.
+    pub quarters: u32,
+    /// How lit it is, 0 (dark glass) to 1.
+    pub light: f32,
+    pub picture: &'a Frame,
+}
+
+/// Which picture a part shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shows {
+    Nothing,
+    Live,
+    Other,
 }
 
 /// What a part is shaded as: a linear base color, how metallic and how rough.
@@ -69,11 +90,11 @@ struct Material {
     base: [f32; 3],
     metallic: f32,
     roughness: f32,
-    live: bool,
+    shows: Shows,
 }
 
 const fn lit(base: [f32; 3], metallic: f32, roughness: f32) -> Material {
-    Material { base, metallic, roughness, live: false }
+    Material { base, metallic, roughness, shows: Shows::Nothing }
 }
 
 // The desktop's palette (`desktop/src/scene/layout.rs`), base colors and roughness alike; the
@@ -122,7 +143,8 @@ fn surface(surface: Surface, color: [f32; 3]) -> Material {
 }
 
 /// The material of a part: the desktop's `layout::material`.
-fn material(role: Role, live: Display, finish: &Finish) -> Material {
+fn material(role: Role, look: &Look) -> Material {
+    let finish = &look.finish;
     match role {
         Role::Shell | Role::Button | Role::Crown | Role::Bump => surface(finish.frame, finish.frame_color),
         Role::Back => surface(finish.back, finish.back_color),
@@ -130,7 +152,8 @@ fn material(role: Role, live: Display, finish: &Finish) -> Material {
         Role::Satin => surface(Surface::Aluminum, finish.frame_color),
         Role::LensRing => LENS_RING,
         Role::Glass | Role::Lens => BLACK_GLASS,
-        Role::Screen(d) if d == live => Material { live: true, ..BLACK_GLASS },
+        Role::Screen(d) if d == look.live => Material { shows: Shows::Live, ..BLACK_GLASS },
+        Role::Screen(d) if look.other.is_some_and(|o| o.display == d && o.light > 0.0) => Material { shows: Shows::Other, ..BLACK_GLASS },
         Role::Screen(_) => BLACK_GLASS,
         Role::Cutout => CUTOUT,
         Role::Recess => RECESS,
@@ -231,6 +254,18 @@ fn srgb(c: f32) -> u8 {
 /// A linear color as sRGB bytes.
 pub fn to_srgb(c: [f32; 3]) -> [u8; 3] {
     c.map(srgb)
+}
+
+/// sRGB levels with `light` of their linear light (1 leaves them as they are).
+fn dimmed(c: [f32; 3], light: f32) -> [f32; 3] {
+    if light >= 1.0 {
+        return c;
+    }
+    c.map(|v| {
+        let v = v / 255.0;
+        let linear = if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        srgb_level(linear * light.max(0.0))
+    })
 }
 
 /// The frame's color at `uv` (0..1, top-left first), bilinear, as sRGB.
@@ -342,7 +377,7 @@ fn draw(out: &mut [[f32; 4]], mesh: &Mesh, shot: &Shot, (w, h): (u32, u32), look
     let lights = Lights::new(shot);
     let mut parts = Vec::with_capacity(mesh.parts.len());
     for part in &mesh.parts {
-        let m = material(part.role, look.live, &look.finish);
+        let m = material(part.role, look);
         let model = shot.models[part.panel.min(1)];
         let mvp = camera::mul(&shot.view_proj, &model);
         let first = part.vertex_first as usize;
@@ -452,13 +487,18 @@ fn fill(color: &mut [[f32; 3]], depth: &mut [f32], covered: &mut [bool], band: &
             if covered[i] && inv_w < depth[i] {
                 continue;
             }
-            let rgb = match (m.live, look.screen) {
-                (true, Some(f)) => {
+            let picture = match m.shows {
+                Shows::Nothing => None,
+                Shows::Live => look.screen.map(|f| (f, look.quarters, 1.0)),
+                Shows::Other => look.other.map(|o| (o.picture, o.quarters, o.light)),
+            };
+            let rgb = match picture {
+                Some((f, quarters, light)) => {
                     let (pa, pb, pc) = (wa * a.inv_w / inv_w, wb * b.inv_w / inv_w, wc * c.inv_w / inv_w);
                     let uv = [pa * a.uv[0] + pb * b.uv[0] + pc * c.uv[0], pa * a.uv[1] + pb * b.uv[1] + pc * c.uv[1]];
-                    sample(f, frame_uv(uv, look.quarters))
+                    dimmed(sample(f, frame_uv(uv, quarters)), light)
                 }
-                _ => std::array::from_fn(|k| srgb_level(wa * a.color[k] + wb * b.color[k] + wc * c.color[k])),
+                None => std::array::from_fn(|k| srgb_level(wa * a.color[k] + wb * b.color[k] + wc * c.color[k])),
             };
             color[i] = rgb;
             depth[i] = inv_w;
@@ -488,7 +528,7 @@ mod tests {
         let s = Subject { body: &b, mesh: &mesh, placement: p, hinge: p.hinge };
         let aspect = px.0 as f32 / px.1 as f32;
         let shot = solve_staged(&s, &Camera::preset(view), turn, (size.0 as f32, size.1 as f32), aspect);
-        let look = Look { finish: b.finish, live: p.display, quarters: p.quarters, screen, background };
+        let look = Look { finish: b.finish, live: p.display, quarters: p.quarters, screen, other: None, background };
         render(&mesh, &shot, size, &look)
     }
 
@@ -523,7 +563,7 @@ mod tests {
         let s = Subject { body: &b, mesh: &mesh, placement: p, hinge: p.hinge };
         let aspect = px.0 as f32 / px.1 as f32;
         let shot = solve_staged(&s, &Camera::preset(View::ThreeQuarter), Turn::default(), (size.0 as f32, size.1 as f32), aspect);
-        let look = Look { finish: b.finish, live: p.display, quarters: p.quarters, screen: None, background: Some(STAGE) };
+        let look = Look { finish: b.finish, live: p.display, quarters: p.quarters, screen: None, other: None, background: Some(STAGE) };
         (mesh.as_ref().clone(), shot, look)
     }
 
@@ -596,6 +636,14 @@ mod tests {
     }
 
     #[test]
+    fn half_the_light_is_half_of_it_linear() {
+        assert_eq!(dimmed([200.0, 10.0, 0.0], 1.0), [200.0, 10.0, 0.0]);
+        assert_eq!(dimmed([200.0, 10.0, 0.0], 0.0), [0.0; 3]);
+        let [white, ..] = dimmed([255.0; 3], 0.5);
+        assert!((white - 187.5).abs() < 0.5, "half of white's light is level 188: {white}");
+    }
+
+    #[test]
     fn a_triangle_seen_from_behind_is_culled() {
         let mesh = Mesh {
             positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
@@ -606,7 +654,7 @@ mod tests {
             parts: vec![body::Part { role: Role::Shell, panel: 0, first: 0, count: 3, vertex_first: 0, vertex_count: 3 }],
         };
         let framing = camera::Framing { center: [0.0; 3], half: [1.0, 1.0, 0.1], screen: [0.0; 3], screen_h: 2.0, flat: [0.0, 0.0, 10.0] };
-        let look = Look { finish: Finish::GRAPHITE, live: Display::Main, quarters: 0, screen: None, background: None };
+        let look = Look { finish: Finish::GRAPHITE, live: Display::Main, quarters: 0, screen: None, other: None, background: None };
         for (back, seen) in [(false, true), (true, false)] {
             let (view_proj, eye) = Camera::preset(View::Front).solve(&framing, (32, 32), back);
             let shot = Shot { view_proj, eye, models: [camera::IDENTITY; 2], framing, back, screen: None, focus_mm: 1.0, pupil_mm: 0.0 };
