@@ -855,6 +855,11 @@ after the rebase and commits the result.
 `cargo xtask docs` also regenerates the clients' files (`clients/methods.json`, the Python and Go wrappers;
 [Client libraries](clients.md)), which `generated_clients_are_current` checks the same way.
 
+It then writes `crates/sim-recording/testdata/format-v<N>.json`, every field of a recording as the types read it, and from
+that the tables of [recording-format.md](recording-format.md) (#6294). `sim-recording`'s `tests/schema.rs` finds the
+fields and refuses a change that a reader of the same `schema_version` couldn't take; `apps/emu`'s `recording_doc.rs`
+holds the tables to the file, there because an edit of a document then runs only that crate's tests.
+
 ## Linters
 
 Scripts, docs and workflows have their own linters, each configured by a file at the root.
