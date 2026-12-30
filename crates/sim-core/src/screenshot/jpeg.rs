@@ -157,20 +157,24 @@ mod tests {
     #[test]
     fn bands_make_the_file_one_thread_makes_and_the_same_pixels() {
         // Sizes on and off the block grid, one with a last band of a single row.
-        for (w, h) in [(600, 1300), (601, 1299), (1400, 785), (333, 1185)] {
-            let rgba = picture(w, h);
-            let (width, height) = (w as u16, h as u16);
-            for quality in [20, 80, 90, 100] {
-                let (rows, interval) = band(w, h, quality);
-                assert!(rows < h, "{w}x{h} is cut");
-                let banded = encode(&rgba, width, height, quality, 4).expect("banded");
-                assert!(banded == encode(&rgba, width, height, quality, 1).expect("one thread"), "{w}x{h} q{quality}");
-                assert!(banded == one(&rgba, width, height, quality, Some(interval)).expect("restarts"), "{w}x{h} q{quality}");
-                let plain = one(&rgba, width, height, quality, None).expect("plain");
-                assert!(decode(&banded) == decode(&plain), "{w}x{h} q{quality}");
-                assert!(banded.len() < plain.len() + 200, "{} against {}", banded.len(), plain.len());
+        std::thread::scope(|scope| {
+            for (w, h) in [(600, 1300), (601, 1299), (1400, 785), (333, 1185)] {
+                scope.spawn(move || {
+                    let rgba = picture(w, h);
+                    let (width, height) = (w as u16, h as u16);
+                    for quality in [20, 80, 90, 100] {
+                        let (rows, interval) = band(w, h, quality);
+                        assert!(rows < h, "{w}x{h} is cut");
+                        let banded = encode(&rgba, width, height, quality, 4).expect("banded");
+                        assert!(banded == encode(&rgba, width, height, quality, 1).expect("one thread"), "{w}x{h} q{quality}");
+                        assert!(banded == one(&rgba, width, height, quality, Some(interval)).expect("restarts"), "{w}x{h} q{quality}");
+                        let plain = one(&rgba, width, height, quality, None).expect("plain");
+                        assert!(decode(&banded) == decode(&plain), "{w}x{h} q{quality}");
+                        assert!(banded.len() < plain.len() + 200, "{} against {}", banded.len(), plain.len());
+                    }
+                });
             }
-        }
+        });
     }
 
     #[test]
