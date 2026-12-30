@@ -310,11 +310,11 @@ fn singles_are_what_the_cpu_makes_of_them() {
     );
 }
 
-/// SHA and AES are the CPU's own, with XMM0 as the operand that `sha256rnds2` doesn't name.
+/// SHA, AES and PCLMULQDQ are the CPU's own, with XMM0 as the operand that `sha256rnds2` doesn't name.
 #[test]
-fn sha_and_aes_are_what_the_cpu_makes_of_them() {
+fn sha_aes_and_pclmulqdq_are_what_the_cpu_makes_of_them() {
     if !sha_aes() {
-        eprintln!("skipped: this CPU has no SHA or no AES");
+        eprintln!("skipped: this CPU has no SHA, no AES or no PCLMULQDQ");
         return;
     }
     macro_rules! check {
@@ -359,7 +359,40 @@ fn sha_and_aes_are_what_the_cpu_makes_of_them() {
         "aesdec xmm1, xmm2" => [0x66, 0x0f, 0x38, 0xde, 0xca];
         "aesdeclast xmm1, xmm2" => [0x66, 0x0f, 0x38, 0xdf, 0xca];
         "aeskeygenassist xmm1, xmm2, 0x1b" => [0x66, 0x0f, 0x3a, 0xdf, 0xca, 0x1b];
+        "pclmulqdq xmm1, xmm2, 0x00" => [0x66, 0x0f, 0x3a, 0x44, 0xca, 0x00];
+        "pclmulqdq xmm1, xmm2, 0x01" => [0x66, 0x0f, 0x3a, 0x44, 0xca, 0x01];
+        "pclmulqdq xmm1, xmm2, 0x10" => [0x66, 0x0f, 0x3a, 0x44, 0xca, 0x10];
+        "pclmulqdq xmm1, xmm2, 0x11" => [0x66, 0x0f, 0x3a, 0x44, 0xca, 0x11];
+        // The bits of the constant that mean nothing.
+        "pclmulqdq xmm1, xmm2, 0xfe" => [0x66, 0x0f, 0x3a, 0x44, 0xca, 0xfe];
     );
+}
+
+/// The product of two polynomials over GF(2): SDM volume 2B, PCLMULQDQ. Bit 0 of the constant picks the first
+/// operand's half and bit 4 the second's.
+#[test]
+fn pclmulqdq_is_a_carryless_product_of_the_halves_its_constant_picks() {
+    if !sha_aes() {
+        eprintln!("skipped: this CPU has no SHA, no AES or no PCLMULQDQ");
+        return;
+    }
+    let (mut guest, mut random) = (Guest::new(), Random(4));
+    let draw = |random: &mut Random| u128::from(random.next()) << 64 | u128::from(random.next());
+    for n in 0..4000 {
+        let (a, b, constant) = (draw(&mut random), draw(&mut random), n as u8);
+        let half = |v: u128, high: bool| if high { (v >> 64) as u64 } else { v as u64 };
+        let (x, y) = (half(a, constant & 1 != 0), half(b, constant & 0x10 != 0));
+        let product = (0..64).filter(|i| y >> i & 1 != 0).fold(0, |all, i| all ^ u128::from(x) << i);
+        guest.memory[DATA as usize..][..16].copy_from_slice(&b.to_le_bytes());
+        // pclmulqdq xmm1, xmm2 and xmm1, [rbx]
+        for modrm in [0xca, 0x0b] {
+            let mut s = state();
+            set_xmm(&mut s, 1, a);
+            set_xmm(&mut s, 2, b);
+            guest.ok(&mut s, &[0x66, 0x0f, 0x3a, 0x44, modrm, constant]);
+            assert_eq!((xmm(&s, 1), xmm(&s, 2)), (product, b), "{a:x} {b:x} {constant:x}");
+        }
+    }
 }
 
 #[test]

@@ -6114,6 +6114,7 @@ class _PrototypeRunResult(TypedDict):
 
 
 class PrototypeRunResult(_PrototypeRunResult, total=False):
+    browser: str
     error: str
 
 
@@ -6147,7 +6148,9 @@ class _PrototypeRunResultStepsItem(TypedDict):
 class PrototypeRunResultStepsItem(_PrototypeRunResultStepsItem, total=False):
     error: str
     event: Dict[str, Any]
+    images_missing: List[str]
     screen: Dict[str, Any]
+    screenshot: Dict[str, Any]
 
 
 class _PrototypeStampResult(TypedDict):

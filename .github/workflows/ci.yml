@@ -1398,6 +1398,9 @@ jobs:
           -- cargo test --locked -p simee-encode -p simee-api -p simee-api-record --features simee-encode/openh264,simee-api/openh264
         env:
           CARGO_PROFILE_DEV_DEBUG: false
+          # `prototype_run`'s browser test (#4061) fails, not skips, without Chrome: the image ships it,
+          # and this is the only run of the DevTools client over Windows' WebSocket.
+          SIMEE_REQUIRE_CHROME: "1"
 
   # The simulator service and Hypervisor.framework only exist on macOS, so the iOS and Android
   # backends are linted there (the whole workspace: cfg(macos) code only compiles there) and the
