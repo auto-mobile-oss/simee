@@ -815,7 +815,11 @@ pub fn spawn_isolated(idmap: &IdMap, script: &str, helper: Option<&Helper>, stdo
 pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, stderr: Stdio) -> Result<(Child, Session)> {
     let argv = unshare_command(&plan.idmap, Some(&plan.helper), script, true)?;
     spawn_in(&plan.idmap, Role::Container, argv, Some(&plan.helper), stdout, stderr, |pid| {
-        Session::start(&plan.net, pid, dir, Some(&plan.helper))
+        let owner = match plan.idmap {
+            IdMap::Root { uid, gid } => Some((uid.0, gid.0)),
+            IdMap::Rootless { .. } => None,
+        };
+        Session::start(&plan.net, pid, dir, owner, Some(&plan.helper))
     })
 }
 

@@ -1662,7 +1662,8 @@ so far, and what it doesn't:
   `/proc/sys/net` is writable: it is the container's network namespace's, and Android's network stack
   sets `eth0` up through it. `ueventd` is asked for a 64 KB socket buffer in place of 16 MB, which only
   the host's root may have. pasta runs with `--no-netns-quit`: without it, Ubuntu 24.04's stops at
-  once, refused the namespace's directory. A rootless container still doesn't finish booting: init's
+  once, refused the namespace's directory. Root's pasta runs as the container's own user (`--runas`),
+  because the `nobody` it would become may not open the container's namespaces. A rootless container still doesn't finish booting: init's
   mounts, its loop devices and its BPF programs need host root, and nothing in simee answers them yet.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
