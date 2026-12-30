@@ -103,7 +103,7 @@ const WITHOUT_AN_INSTRUCTION: &[(u32, usize, u32)] = &[
     (EXT, EDX, 1 << 20 | 1 << 26),
 ];
 
-/// What the decoder decodes beside what CPUID says, on a host without the SHA and AES instructions, on one with them, on one with
+/// What the decoder decodes beside what CPUID says, on a host without SHA, AES and PCLMULQDQ, on one with them, on one with
 /// RDRAND, on one with RDSEED, and on one with all.
 fn models() -> [(Model, CpuModel); 5] {
     let plain = CpuModel::android(39, None);
@@ -127,9 +127,10 @@ fn an_instruction_is_decoded_when_cpuid_offers_it_and_only_then() {
 }
 
 #[test]
-fn sha_and_aes_are_offered_together_or_not_at_all() {
-    let offered = models().map(|(model, _)| [F::SHA, F::AES].map(|f| model.has(f)));
-    assert!(offered.iter().all(|[sha, aes]| sha == aes) && offered.contains(&[true, true]) && offered.contains(&[false, false]));
+fn sha_aes_and_pclmulqdq_are_offered_together_or_not_at_all() {
+    let offered = models().map(|(model, _)| [F::SHA, F::AES, F::PCLMULQDQ].map(|f| model.has(f)));
+    assert!(offered.iter().all(|[sha, aes, clmul]| sha == aes && aes == clmul));
+    assert!(offered.contains(&[true; 3]) && offered.contains(&[false; 3]));
 }
 
 #[test]

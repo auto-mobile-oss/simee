@@ -284,6 +284,7 @@ fun PrototypeSpecContent(
   interact: (PrototypeInteraction) -> Unit = {},
 ) {
   PrototypeTheme(root, theme) {
+    PrototypePage()
     PrototypeMotionSharedRoot(root) {
       val gestureTaps = remember { PrototypeGestureTaps() }
       val density = LocalDensity.current.density
@@ -1417,11 +1418,17 @@ private fun prototypeNavigationScroll(
     binding?.fraction(LocalPrototypeMotionProfile.current == PrototypeMotionProfile.FULL) ?: 0f
   if (behavior == "hide" && fraction >= 1f) return null
   val minimized = behavior == "minimize" && fraction > 0f
+  val insets =
+    if (source is PrototypeBottomNavNode)
+      prototypeSafeAreaInsets(node)?.let {
+        Modifier.background(NavigationBarDefaults.containerColor).windowInsetsPadding(it)
+      } ?: Modifier
+    else Modifier
   val barModifier =
     when {
-      behavior == "hide" -> modifier.prototypeBarSlide(fraction)
-      minimized && source is PrototypeBottomNavNode -> modifier.height(56.dp)
-      else -> modifier
+      behavior == "hide" -> modifier.prototypeBarSlide(fraction).then(insets)
+      minimized && source is PrototypeBottomNavNode -> modifier.then(insets).height(56.dp)
+      else -> modifier.then(insets)
     }
   return PrototypeNavigationScroll(minimized, barModifier)
 }
@@ -1813,33 +1820,9 @@ private fun prototypeNodeModifier(
       node.testTag?.let { testTag = it }
     }
   }
-  val insetFloor = LocalPrototypeInsetFloor.current
-  node.safeArea?.let { safeArea ->
-    var insets: WindowInsets = WindowInsets(0, 0, 0, 0)
-    for (type in safeArea.types) {
-      insets =
-        insets.union(
-          when (type) {
-            "systemBars" -> WindowInsets.systemBars.union(insetFloor.asComposeInsets())
-            "cutout" -> WindowInsets.displayCutout
-            "ime" -> WindowInsets.ime
-            else -> WindowInsets(0, 0, 0, 0)
-          },
-        )
-    }
-    val sides =
-      safeArea.edges
-        .map { edge ->
-          when (edge) {
-            "top" -> WindowInsetsSides.Top
-            "bottom" -> WindowInsetsSides.Bottom
-            "start" -> WindowInsetsSides.Start
-            "end" -> WindowInsetsSides.End
-            else -> WindowInsetsSides.Start
-          }
-        }
-        .reduce { sides, next -> sides + next }
-    modifier = modifier.windowInsetsPadding(insets.only(sides))
+  // A bar takes its insets itself, so its colour reaches the edge of the window behind them.
+  if (node.role !in PROTOTYPE_BAR_ROLES) {
+    prototypeSafeAreaInsets(node)?.let { modifier = modifier.windowInsetsPadding(it) }
   }
   style.padding?.let {
     modifier =
