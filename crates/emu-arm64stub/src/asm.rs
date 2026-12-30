@@ -93,18 +93,18 @@ simee_stub_start:
     mov x8, #167
     svc #0
     cbnz x0, 99f
-    mov x0, #1
-    mov x1, #0
-    add x2, x20, #{FORKER_PROG}
-    mov x8, #277
-    svc #0
-    cbnz x0, 99f
     // Signals reach guest threads only: a fault in the forker or the mapper kills the process.
     mov x0, #0
     add x1, x20, #{ALL_SIGNALS}
     mov x2, #0
     mov x3, #8
     mov x8, #135
+    svc #0
+    cbnz x0, 99f
+    mov x0, #1
+    mov x1, #0
+    add x2, x20, #{FORKER_PROG}
+    mov x8, #277
     svc #0
     cbnz x0, 99f
 
