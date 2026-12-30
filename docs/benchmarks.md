@@ -2856,8 +2856,10 @@ This build doesn't have copied blocks ([#5526](https://github.com/auto-mobile-os
 the larger table of pages for programs that use much memory (#4835), about the third: random loads in 64 MiB took 0.56 of the time before it
 ([run 52555752370](https://github.com/auto-mobile-oss/simee/actions/runs/52555752370), a Xeon 6975P-C, medians of 3 alternated rounds), nor
 the second line that an address has in the jump cache (#4837), about the fourth: a call to one of 8 addresses in the same 64 bytes took 15 ns in place of 109
-([run 52571411833](https://github.com/auto-mobile-oss/simee/actions/runs/52571411833), a Xeon 6975P-C, medians of 7 alternated rounds). None of them has
-been measured against QEMU by these rules.
+([run 52571411833](https://github.com/auto-mobile-oss/simee/actions/runs/52571411833), a Xeon 6975P-C, medians of 7 alternated rounds), nor the blocks
+that are copied along with one (#4837), about the first two again: starts of `true` took 0.86 and 0.89 of the time before it, and of `ls` 0.87 and 0.89
+([run 52657339422](https://github.com/auto-mobile-oss/simee/actions/runs/52657339422), two runners with an EPYC 9V74, 2026-12-29, geometric means of 6 alternated
+rounds on each; no Intel CPU). None of them has been measured against QEMU by these rules.
 
 ## Not yet measured
 

@@ -596,6 +596,21 @@ entered by the jump cache when that has it.
 
   About half of the blocks made in a boot are copies. Doing all of a copy under the lock boots as fast, but 4 vCPUs then wait 13% longer for the
   lock: 12.7 s against 11.2 s, all vCPUs together, means of 6 boots of each (Intel Xeon 6973P-C, 2026-12-25).
+- **A copy brings the blocks that its original leads to** (`Vcpu::copy_ahead`): a link shows that another program went that way. Each would be left
+  for, looked up and linked by itself otherwise. The vCPU copies them one by one with `Cache::copy_ways`, the lock taken for each, and theirs after them,
+  up to 128, and stops when somebody asks for it. The new links go with those that wait for the next `link_all`. In another page the target is a
+  guess, as this address space may have another page there: nobody finds that block, and a link to it arrives where the page's number is compared.
+  Main against it, 6 alternated rounds on each of two hosts with an EPYC 9V74 (run 52657339422, 2026-12-29), geometric means with their 95% intervals:
+
+  | | one host | the other |
+  | --- | --- | --- |
+  | a start of `true` | 0.859 (0.833 to 0.885) | 0.890 (0.824 to 0.960) |
+  | a start of `ls` | 0.875 (0.843 to 0.908) | 0.891 (0.849 to 0.935) |
+  | first boot, 4 vCPUs | 0.985 (0.960 to 1.011) | 0.983 (0.939 to 1.029) |
+  | first boot, 1 vCPU | 1.011 (0.984 to 1.040) | 0.995 (0.936 to 1.058) |
+
+  Boots don't tell the two apart. With 8 blocks instead of 128, or none from other pages, starts gained 5 to 8% (run 52648281907, one host, 3 rounds).
+  Not measured on an Intel CPU.
 - **One block for all addresses** starts programs faster than copies do, but boots with 1 vCPU got slower with it on AMD: "Tried, and left out"
   has the figures.
 - **New code, and links taken away**: a CPU may have old bytes of the code cache, fetched ahead, until it executes a serializing instruction
