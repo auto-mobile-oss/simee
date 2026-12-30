@@ -207,8 +207,12 @@ fn features(host: &support::Host, scope: Option<sim_core::platform::Platform>) -
 }
 
 /// Everything `doctor` returns. `platform` judges the host for that platform's devices alone (#6024).
-pub(crate) fn call(_: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
+pub(crate) fn call(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
     let scope = crate::params::opt_platform(p)?;
+    let recommend = crate::params::opt_bool(p, "recommend")?.unwrap_or(false);
+    if recommend && scope == Some(sim_core::platform::Platform::Ios) {
+        return Err("recommend is about Android devices: leave platform out, or use android".into());
+    }
     let m = sim_host::machine();
     let (dev, reason, tried) = developer_dir();
     let xc = dev.as_ref().and_then(|(d, _)| xcode(d));
@@ -286,9 +290,22 @@ pub(crate) fn call(_: &mut crate::methods::Session, p: &Value) -> Result<Value, 
     if let Some(scope) = scope {
         findings = core::scoped(findings, scope);
     }
+    let recommended = recommend
+        .then(|| {
+            let known = crate::recommend::Known {
+                sdk: facts.android.sdk_root.as_deref().map(Path::new),
+                images: &facts.android.images,
+                emu: emu.as_deref(),
+                kvm: host.kvm,
+                whpx: host.whpx_state.as_ref(),
+                cpus: std::thread::available_parallelism().ok().and_then(|n| u32::try_from(n.get()).ok()),
+            };
+            crate::recommend::here(s, &known)
+        })
+        .transpose()?;
     let health = sim_host::global().report(sim_host::Thresholds::default());
     let health = serde_json::to_value(health).ok();
-    Ok(json!({
+    let mut report = json!({
         "os": os,
         "arch": facts.arch,
         "chip": {"family": m.chip, "cpu": m.cpu, "model": m.model, "translated": m.translated},
@@ -328,7 +345,11 @@ pub(crate) fn call(_: &mut crate::methods::Session, p: &Value) -> Result<Value, 
         }).collect::<Vec<_>>(),
         "findings": findings,
         "summary": core::summary(&findings, scope),
-    }))
+    });
+    if let Some(r) = recommended {
+        report["recommended"] = r;
+    }
+    Ok(report)
 }
 
 /// Every directory of this process and what set it: simee's own, then where devices, the SDK and,
@@ -490,13 +511,16 @@ mod tests {
         assert_eq!(features(&host, None).len(), support::FLOORS.len());
         // Refused before anything is read.
         assert!(call(&mut crate::methods::Session::default(), &json!({"platform": "windows"})).is_err());
+        let ios = json!({"platform": "ios", "recommend": true});
+        assert!(call(&mut crate::methods::Session::default(), &ios).is_err_and(|e| e.contains("Android")));
     }
 
     /// The method on this host: the report holds every part, and each warning or failure a fix.
     #[test]
     fn the_report_on_this_host() {
         let mut s = crate::methods::Session::default();
-        let r = call(&mut s, &json!({})).expect("doctor");
+        let r = call(&mut s, &json!({"recommend": true})).expect("doctor");
+        assert!(r["recommended"]["host_class"].is_string(), "{r:#}");
         let os = r["os"].as_str().expect("os");
         assert_eq!(
             os,

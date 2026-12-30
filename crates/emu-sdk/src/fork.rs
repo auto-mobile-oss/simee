@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::SystemTime;
 
+use sim_core::host_class::HostClass;
+
 use crate::renderer::{self, BACKEND};
 use crate::{Download, Error, Host, Result, Revision, Sdk, TempDir, io, replace_dir, stage};
 
@@ -43,6 +45,8 @@ pub const LAVAPIPE_HISTORY_PACKAGE: &str = "simee;lavapipe";
 /// Where lavapipe's files sit in an overlay's `lib64`; `gfxstream` reads `lvp_icd.json` here.
 pub const LVP_LIBRARY: &str = "vulkan/libvulkan_lvp.so";
 pub const LVP_ICD: &str = "vulkan/lvp_icd.json";
+/// SwiftShader's loader manifest, relative to `lib64`.
+pub const SWIFTSHADER_ICD: &str = "vulkan/vk_swiftshader_icd.json";
 /// Installs kept: the newest and the one before it, which a running emu may still load from.
 pub const KEEP: usize = 2;
 
@@ -274,15 +278,17 @@ impl fmt::Display for Preference {
     }
 }
 
-/// What `host` loads when nothing says: the fork's on Linux, whose lavapipe draws much faster
-/// there than Google's SwiftShader (#4160), on Apple silicon Macs, for its fixes (#2102), and on
-/// arm64 Windows, where Google publishes none; Google's prebuilt elsewhere (Intel Macs and x86_64
-/// Windows; emu boots no guest on an Intel Mac).
+/// What `host` loads when nothing says ([`HostClass::prefers_own_renderer`], where the reasons are).
 pub fn default_preference(host: Host) -> Preference {
-    match (host.os, host.arch) {
-        ("linux", _) | ("macosx" | "windows", "aarch64") => Preference::Fork,
-        _ => Preference::Prebuilt,
-    }
+    let class = match (host.os, host.arch) {
+        ("linux", "aarch64") => HostClass::LinuxArm64,
+        ("linux", _) => HostClass::LinuxX86_64,
+        ("macosx", "aarch64") => HostClass::MacosArm64,
+        ("macosx", _) => HostClass::MacosX86_64,
+        ("windows", "aarch64") => HostClass::WindowsArm64,
+        _ => HostClass::WindowsX86_64,
+    };
+    if class.prefers_own_renderer() { Preference::Fork } else { Preference::Prebuilt }
 }
 
 /// The preference named by `value` (the text of [`SOURCE_ENV`]) on `host`. An empty or invalid
@@ -375,6 +381,11 @@ impl FromStr for Marker {
 pub fn lavapipe_in(lib64: &Path) -> Option<Lavapipe> {
     let marker: Marker = std::fs::read_to_string(lib64.parent()?.join(MARKER)).ok()?.parse().ok()?;
     marker.lavapipe.filter(|_| lib64.join(LVP_LIBRARY).is_file() && lib64.join(LVP_ICD).is_file())
+}
+
+/// Whether the renderer in `lib64` ships SwiftShader.
+pub fn swiftshader_in(lib64: &Path) -> bool {
+    lib64.join(SWIFTSHADER_ICD).is_file()
 }
 
 /// A fork install under `<sdk>/simee/renderer-fork`.

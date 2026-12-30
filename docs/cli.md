@@ -15,6 +15,7 @@ simee form-factors
 simee doctor                                 # this host's setup: features on or off and why, each finding with a fix (--json)
 simee doctor --fix [--yes]                   # run the fixes that need no sudo or Apple ID (Android installs), after one confirmation, then check again
 simee doctor --platform ios [--check] [--fix] # only what one platform's devices need: a Mac with no Android can be ready for iOS
+simee doctor --recommend [--json]            # and what this kind of host should run Android devices with, setting by setting (docs/host-settings.md)
 simee doctor --check [--json]                # for a script: exit 0 ready, 1 not ready (a finding is `fail`), 2 or more the check couldn't run
 ```
 
@@ -35,6 +36,10 @@ report: `findings` is `[{area, id, status, finding, fix}]`. With `--platform ios
 platform's features and findings (for iOS: `emu`, the SDK, adb, images, ports; for Android: Xcode and
 its features) are left out, so `--check` and `--fix` don't act on them; free disk, drives and volumes
 always count. `summary.platform` says what was judged: `android`, `ios`, or `all`.
+
+`--recommend` adds the settings a boot picks on this host for Android devices, each with its reason, whether that was
+measured, probed or estimated, and a fix where a better one is a command away
+([host-settings.md](host-settings.md)). With `--platform ios` it is an error.
 
 ## iOS
 

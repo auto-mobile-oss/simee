@@ -335,6 +335,10 @@ enum Cmd {
         /// run. Without it, findings don't change the exit status.
         #[arg(long)]
         check: bool,
+        /// Also say what this kind of host should run Android devices with: each setting's value, why, whether
+        /// that was measured, probed or estimated, and a fix.
+        #[arg(long)]
+        recommend: bool,
     },
     /// Open the desktop window of this simee's version: one installed beside simee or in its
     /// package's prefix, else (macOS) one in /Applications or ~/Applications, else one fetched
@@ -4584,8 +4588,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             not_missing(&r, "devices")?;
         }
-        Cmd::Doctor { platform, json, fix, yes, check } => {
-            let params = doctor::params(platform.as_deref());
+        Cmd::Doctor { platform, json, fix, yes, check, recommend } => {
+            let params = doctor::params(platform.as_deref(), recommend);
             let mut r = call("doctor", params.clone())?;
             if fix {
                 let mut ask = |q: &str| ask_a_person(q);

@@ -157,6 +157,7 @@ pub mod failure_group;
 pub mod host_app;
 pub mod host_app_ios;
 pub mod host_art;
+pub mod host_class;
 pub mod host_config;
 pub mod host_ready;
 pub mod host_service;

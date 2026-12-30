@@ -681,8 +681,8 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     let avd = opts.load(env, name)?;
     instance::unmodified_image(&avd, opts)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
-    #[cfg_attr(not(soft), allow(unused_mut))]
     let mut plan = instance::BootPlan::new(&avd, opts, renderer);
+    plan.vulkan = plan.renderer.as_deref().map(|lib64| instance::vulkan_line(&avd, opts, lib64));
     // Which board the boot would run on; where it would refuse (`-accel on` without KVM), so does this.
     #[cfg_attr(not(soft), allow(unused_mut))]
     let mut no_board = None::<String>;

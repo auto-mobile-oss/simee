@@ -2027,7 +2027,7 @@ class DisplayProfileResultPrevious(TypedDict):
     nav_mode: Optional[str]
 
 
-class DoctorResult(TypedDict):
+class _DoctorResult(TypedDict):
     arch: str
     chip: DoctorResultChip
     directories: List[DoctorResultDirectoriesItem]
@@ -2042,6 +2042,10 @@ class DoctorResult(TypedDict):
     summary: DoctorResultSummary
     volumes: List[DoctorResultVolumesItem]
     xcode: DoctorResultXcode
+
+
+class DoctorResult(_DoctorResult, total=False):
+    recommended: DoctorResultRecommended
 
 
 class DoctorResultChip(TypedDict):
@@ -2098,6 +2102,77 @@ class DoctorResultFindingsItemFix3(TypedDict):
 class DoctorResultMacos(TypedDict):
     build: Optional[str]
     version: Optional[str]
+
+
+class DoctorResultRecommended(TypedDict):
+    fix: Optional[Union[DoctorResultRecommendedFix, DoctorResultRecommendedFix2, DoctorResultRecommendedFix3]]
+    host_class: str
+    instead: Optional[str]
+    settings: List[DoctorResultRecommendedSettingsItem]
+    stock_equivalent: Optional[str]
+    supported: Optional[bool]
+    why: Optional[str]
+
+
+class DoctorResultRecommendedFix(TypedDict):
+    command: str
+    kind: Literal["command"]
+
+
+class DoctorResultRecommendedFix2(TypedDict):
+    kind: Literal["method"]
+    method: str
+    params: Dict[str, Any]
+
+
+class DoctorResultRecommendedFix3(TypedDict):
+    doc: str
+    kind: Literal["doc"]
+
+
+class DoctorResultRecommendedSettingsItem(TypedDict):
+    after_fix: Any
+    applied_by_default: bool
+    evidence: Union[DoctorResultRecommendedSettingsItemEvidence, DoctorResultRecommendedSettingsItemEvidence2, DoctorResultRecommendedSettingsItemEvidence3]
+    fix: Optional[Union[DoctorResultRecommendedSettingsItemFix, DoctorResultRecommendedSettingsItemFix2, DoctorResultRecommendedSettingsItemFix3]]
+    key: Literal["accel", "gpu", "renderer_source", "x11_libs", "external_memory", "guest_egl", "huge_pages", "memory_mb", "cores", "devices_that_fit"]
+    overridden_by: Optional[str]
+    status: Literal["ok", "info", "warn", "fail"]
+    value: Any
+    why: str
+
+
+class DoctorResultRecommendedSettingsItemEvidence(TypedDict):
+    doc: str
+    kind: Literal["measured"]
+
+
+DoctorResultRecommendedSettingsItemEvidence2 = TypedDict("DoctorResultRecommendedSettingsItemEvidence2", {
+    "from": "str",
+    "kind": "Literal[\"probe\"]",
+})
+
+
+DoctorResultRecommendedSettingsItemEvidence3 = TypedDict("DoctorResultRecommendedSettingsItemEvidence3", {
+    "from": "str",
+    "kind": "Literal[\"estimate\"]",
+})
+
+
+class DoctorResultRecommendedSettingsItemFix(TypedDict):
+    command: str
+    kind: Literal["command"]
+
+
+class DoctorResultRecommendedSettingsItemFix2(TypedDict):
+    kind: Literal["method"]
+    method: str
+    params: Dict[str, Any]
+
+
+class DoctorResultRecommendedSettingsItemFix3(TypedDict):
+    doc: str
+    kind: Literal["doc"]
 
 
 class DoctorResultSummary(TypedDict):

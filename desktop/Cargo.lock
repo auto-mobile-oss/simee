@@ -3179,6 +3179,8 @@ dependencies = [
  "lz4_flex",
  "rsa",
  "rustix",
+ "serde",
+ "serde_json",
  "simee-bundle",
  "simee-core",
  "simee-emu-ext4",

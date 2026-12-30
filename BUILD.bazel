@@ -100,6 +100,13 @@ filegroup(
     visibility = ["//crates/sim-core:__pkg__"],
 )
 
+# Files above crates/ that crates/emu-avd's tests read.
+filegroup(
+    name = "simee_emu_avd_repo_files",
+    srcs = glob(["docs/**"], exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]),
+    visibility = ["//crates/emu-avd:__pkg__"],
+)
+
 # Files above crates/ that apps/emu's tests read.
 filegroup(
     name = "simee_emu_repo_files",

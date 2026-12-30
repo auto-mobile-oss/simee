@@ -1203,6 +1203,194 @@ func (v DoctorResultOS) IsKnown() bool {
 	return false
 }
 
+// DoctorResultRecommendedFix2Kind is part of a result.
+type DoctorResultRecommendedFix2Kind string
+
+const (
+	DoctorResultRecommendedFix2KindMethod DoctorResultRecommendedFix2Kind = "method"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedFix2Kind) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedFix2KindMethod:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedFix3Kind is part of a result.
+type DoctorResultRecommendedFix3Kind string
+
+const (
+	DoctorResultRecommendedFix3KindDoc DoctorResultRecommendedFix3Kind = "doc"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedFix3Kind) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedFix3KindDoc:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedFixKind is part of a result.
+type DoctorResultRecommendedFixKind string
+
+const (
+	DoctorResultRecommendedFixKindCommand DoctorResultRecommendedFixKind = "command"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedFixKind) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedFixKindCommand:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedSettingsItemEvidence2Kind is part of a result.
+type DoctorResultRecommendedSettingsItemEvidence2Kind string
+
+const (
+	DoctorResultRecommendedSettingsItemEvidence2KindProbe DoctorResultRecommendedSettingsItemEvidence2Kind = "probe"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedSettingsItemEvidence2Kind) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedSettingsItemEvidence2KindProbe:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedSettingsItemEvidence3Kind is part of a result.
+type DoctorResultRecommendedSettingsItemEvidence3Kind string
+
+const (
+	DoctorResultRecommendedSettingsItemEvidence3KindEstimate DoctorResultRecommendedSettingsItemEvidence3Kind = "estimate"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedSettingsItemEvidence3Kind) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedSettingsItemEvidence3KindEstimate:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedSettingsItemEvidenceKind is part of a result.
+type DoctorResultRecommendedSettingsItemEvidenceKind string
+
+const (
+	DoctorResultRecommendedSettingsItemEvidenceKindMeasured DoctorResultRecommendedSettingsItemEvidenceKind = "measured"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedSettingsItemEvidenceKind) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedSettingsItemEvidenceKindMeasured:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedSettingsItemFix2Kind is part of a result.
+type DoctorResultRecommendedSettingsItemFix2Kind string
+
+const (
+	DoctorResultRecommendedSettingsItemFix2KindMethod DoctorResultRecommendedSettingsItemFix2Kind = "method"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedSettingsItemFix2Kind) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedSettingsItemFix2KindMethod:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedSettingsItemFix3Kind is part of a result.
+type DoctorResultRecommendedSettingsItemFix3Kind string
+
+const (
+	DoctorResultRecommendedSettingsItemFix3KindDoc DoctorResultRecommendedSettingsItemFix3Kind = "doc"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedSettingsItemFix3Kind) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedSettingsItemFix3KindDoc:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedSettingsItemFixKind is part of a result.
+type DoctorResultRecommendedSettingsItemFixKind string
+
+const (
+	DoctorResultRecommendedSettingsItemFixKindCommand DoctorResultRecommendedSettingsItemFixKind = "command"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedSettingsItemFixKind) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedSettingsItemFixKindCommand:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedSettingsItemKey is part of a result.
+type DoctorResultRecommendedSettingsItemKey string
+
+const (
+	DoctorResultRecommendedSettingsItemKeyAccel          DoctorResultRecommendedSettingsItemKey = "accel"
+	DoctorResultRecommendedSettingsItemKeyGPU            DoctorResultRecommendedSettingsItemKey = "gpu"
+	DoctorResultRecommendedSettingsItemKeyRendererSource DoctorResultRecommendedSettingsItemKey = "renderer_source"
+	DoctorResultRecommendedSettingsItemKeyX11Libs        DoctorResultRecommendedSettingsItemKey = "x11_libs"
+	DoctorResultRecommendedSettingsItemKeyExternalMemory DoctorResultRecommendedSettingsItemKey = "external_memory"
+	DoctorResultRecommendedSettingsItemKeyGuestEgl       DoctorResultRecommendedSettingsItemKey = "guest_egl"
+	DoctorResultRecommendedSettingsItemKeyHugePages      DoctorResultRecommendedSettingsItemKey = "huge_pages"
+	DoctorResultRecommendedSettingsItemKeyMemoryMb       DoctorResultRecommendedSettingsItemKey = "memory_mb"
+	DoctorResultRecommendedSettingsItemKeyCores          DoctorResultRecommendedSettingsItemKey = "cores"
+	DoctorResultRecommendedSettingsItemKeyDevicesThatFit DoctorResultRecommendedSettingsItemKey = "devices_that_fit"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedSettingsItemKey) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedSettingsItemKeyAccel, DoctorResultRecommendedSettingsItemKeyGPU, DoctorResultRecommendedSettingsItemKeyRendererSource, DoctorResultRecommendedSettingsItemKeyX11Libs, DoctorResultRecommendedSettingsItemKeyExternalMemory, DoctorResultRecommendedSettingsItemKeyGuestEgl, DoctorResultRecommendedSettingsItemKeyHugePages, DoctorResultRecommendedSettingsItemKeyMemoryMb, DoctorResultRecommendedSettingsItemKeyCores, DoctorResultRecommendedSettingsItemKeyDevicesThatFit:
+		return true
+	}
+	return false
+}
+
+// DoctorResultRecommendedSettingsItemStatus is part of a result.
+type DoctorResultRecommendedSettingsItemStatus string
+
+const (
+	DoctorResultRecommendedSettingsItemStatusOk   DoctorResultRecommendedSettingsItemStatus = "ok"
+	DoctorResultRecommendedSettingsItemStatusInfo DoctorResultRecommendedSettingsItemStatus = "info"
+	DoctorResultRecommendedSettingsItemStatusWarn DoctorResultRecommendedSettingsItemStatus = "warn"
+	DoctorResultRecommendedSettingsItemStatusFail DoctorResultRecommendedSettingsItemStatus = "fail"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultRecommendedSettingsItemStatus) IsKnown() bool {
+	switch v {
+	case DoctorResultRecommendedSettingsItemStatusOk, DoctorResultRecommendedSettingsItemStatusInfo, DoctorResultRecommendedSettingsItemStatusWarn, DoctorResultRecommendedSettingsItemStatusFail:
+		return true
+	}
+	return false
+}
+
 // DoctorResultSummaryPlatform is part of a result.
 type DoctorResultSummaryPlatform string
 

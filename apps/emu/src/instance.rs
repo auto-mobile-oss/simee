@@ -13,10 +13,12 @@ use std::path::{Path, PathBuf};
 #[cfg(boots)]
 use anyhow::{Context, Result, bail};
 use emu_avd::gpu::NoGl;
+use emu_avd::pick::{self, AngleImage, default_egl, own_angle_fault, pipe_gles, takes_bootconfig};
 use emu_avd::{Avd, BootConfig};
 use emu_vmm::layout::slots;
 use emu_vmm::{DiskMode, DiskPatch, DiskSpec};
 use sim_core::guest_flags;
+use sim_core::host_class::HostClass;
 use sim_core::platform::{AndroidOs, SubPlatform};
 
 use crate::args::Opts;
@@ -527,7 +529,7 @@ impl Instance {
         if let Some(lib64) = &gpu_lib64
             && let Some(emulator_dir) = lib64.parent()
         {
-            let choice = emu_avd::gpu::resolve(opts.gpu.as_deref(), avd.get("hw.gpu.mode"));
+            let (choice, _) = renderer_driver(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), Some(lib64), missing_libraries);
             if choice.guest_fallback {
                 eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
             }
@@ -587,7 +589,7 @@ impl Instance {
             && let Some(emulator_dir) = lib64.parent()
         {
             use emu_gfxstream::Icd;
-            let choice = emu_avd::gpu::resolve_lavapipe(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), Icd::SwiftShader.ships_in(lib64));
+            let (choice, _) = renderer_driver(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), Some(lib64), missing_libraries);
             if choice.guest_fallback {
                 eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
             }
@@ -679,7 +681,8 @@ impl Instance {
             verbose: opts.verbose,
             display: display.clone(),
             vulkan_only: guest_on_angle(&self.avd),
-            virtual_queue: cfg!(soft) && guest_on_angle(&self.avd) || virtual_queue(&guest_egl(&self.avd), AngleImage::of(&self.avd)),
+            virtual_queue: cfg!(soft) && guest_on_angle(&self.avd)
+                || virtual_queue(&guest_egl(&self.avd), AngleImage::of(&self.avd, HostClass::HOST)),
             // Their GLES encoder's transport (see `pipe_gles`).
             pipe_gles: pipe_gles(&self.avd),
             #[cfg(not(soft))]
@@ -709,7 +712,12 @@ impl Instance {
     /// Says on stderr when the image's videos won't play on this boot ([`video_gap`]).
     #[cfg(soft)]
     fn warn_no_video(&self, plan: &BootPlan) {
-        let gap = video_gap(self.avd.api_level(), AngleImage::of(&self.avd), software_vendor_fixed(plan), system_is_ephemeral(plan));
+        let gap = video_gap(
+            self.avd.api_level(),
+            AngleImage::of(&self.avd, HostClass::HOST),
+            software_vendor_fixed(plan),
+            system_is_ephemeral(plan),
+        );
         if let Some(gap) = gap.filter(|_| self.gpu_lib64.is_some()) {
             eprintln!("emu: {gap}");
         }
@@ -766,7 +774,7 @@ impl Instance {
             disk_waits: self.disk_waits.clone(),
             rng: true,
             balloon: self.balloon.clone(),
-            ram_advice: emu_hvf::RamAdvice::select(opts.thp, opts.ksm, opts.balloon),
+            ram_advice: emu_hvf::RamAdvice { hugepage: pick::huge_pages(opts.thp, opts.balloon), mergeable: opts.ksm },
             adb: Some(self.adb.clone()),
             gpu: self.gpu_spec(opts),
             boot_props: plan.boot_props,
@@ -865,38 +873,38 @@ impl Instance {
     }
 }
 
-/// The software board's rendering mode (#4160): simee's lavapipe for every mode but SwiftShader by
-/// name, when the renderer carries it and this host has the libraries it links; otherwise the table
-/// that keeps to SwiftShader, with a line naming what is missing when that is why.
-#[cfg(soft)]
-fn soft_gpu(
+/// The Vulkan driver a boot of `avd` draws on with the renderer in `lib64` ([`pick::gpu`]), and a line about what was passed over.
+/// `missing` names the libraries of simee's lavapipe that this host lacks.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn renderer_driver(
     flag: Option<&str>,
     config: Option<&str>,
     lib64: Option<&Path>,
-    missing: impl Fn(&Path) -> Vec<String>,
+    missing: impl FnOnce(&Path) -> Vec<String>,
 ) -> (emu_avd::gpu::GpuChoice, Option<String>) {
-    let Some(lib64) = lib64.filter(|l| emu_sdk::fork::lavapipe_in(l).is_some()) else {
-        return (emu_avd::gpu::resolve(flag, config), None);
-    };
-    let ours = emu_avd::gpu::resolve_lavapipe(flag, config, emu_gfxstream::Icd::SwiftShader.ships_in(lib64));
-    if ours.backend != emu_avd::gpu::Backend::Lavapipe {
-        return (ours, None);
+    let own = lib64.filter(|l| emu_sdk::fork::lavapipe_in(l).is_some());
+    let drivers = pick::Drivers { own_lavapipe: own.is_some(), swiftshader: lib64.is_some_and(emu_sdk::fork::swiftshader_in) };
+    pick::gpu(HostClass::HOST, flag, config, drivers, || own.map(|l| missing(&l.join(emu_sdk::fork::LVP_LIBRARY))).unwrap_or_default())
+}
+
+/// What `ldd` says this host lacks of `library`'s dependencies; nothing where it can't be asked, and the loader then says so itself.
+#[cfg_attr(not(boots), allow(dead_code))]
+fn missing_libraries(library: &Path) -> Vec<String> {
+    pick::missing_libraries(library).unwrap_or_default()
+}
+
+/// `-dry-run`'s line about the Vulkan driver the renderer in `lib64` draws on, for `opts` and the AVD's config; `doctor`'s recommended
+/// `gpu` is the same name ([`emu_avd::gpu::Backend::name`]).
+pub fn vulkan_line(avd: &Avd, opts: &Opts, lib64: &Path) -> String {
+    if let Some(manifest) = &opts.gpu_driver {
+        return manifest.display().to_string();
     }
-    let missing = missing(&lib64.join(emu_sdk::fork::LVP_LIBRARY));
-    if missing.is_empty() {
-        return (ours, None);
+    let (choice, passed_over) = renderer_driver(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), Some(lib64), missing_libraries);
+    let name = choice.backend.name();
+    match passed_over {
+        Some(why) => format!("{name} ({})", why.trim_start_matches("emu: ")),
+        None => name.to_owned(),
     }
-    // The table's own notice is about Google's lavapipe, so it isn't said here.
-    let choice = emu_avd::gpu::GpuChoice { notice: None, ..emu_avd::gpu::resolve(flag, config) };
-    let runs = if choice.backend == emu_avd::gpu::Backend::Lavapipe {
-        "install them, or run -gpu swiftshader"
-    } else {
-        "running SwiftShader, which is slower"
-    };
-    (
-        choice,
-        Some(format!("emu: lavapipe needs {}, which this host lacks; {runs} (docs/android.md, \"Rendering modes\")", missing.join(", "))),
-    )
 }
 
 /// The software board's Vulkan driver for a resolved mode: lavapipe for lavapipe; anything else,
@@ -931,11 +939,11 @@ impl Instance {
     }
 
     /// The Vulkan driver of the x86 board's renderer: simee's lavapipe where it is installed and
-    /// loads ([`soft_gpu`]), else SwiftShader; or the one `-gpu-driver` names. Says what it passed
+    /// loads ([`renderer_driver`]), else SwiftShader; or the one `-gpu-driver` names. Says what it passed
     /// over, and why.
     fn soft_driver(&self, opts: &Opts) -> Result<SoftDriver> {
-        let missing = crate::software::missing_libraries;
-        let (choice, passed_over) = soft_gpu(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"), self.gpu_lib64.as_deref(), missing);
+        let (choice, passed_over) =
+            renderer_driver(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"), self.gpu_lib64.as_deref(), missing_libraries);
         // Lavapipe by name on a host that can't load it: say so now, not from inside the renderer.
         if let Some(why) = passed_over.as_ref().filter(|_| opts.gpu_driver.is_none() && choice.backend == emu_avd::gpu::Backend::Lavapipe) {
             bail!("{}", why.trim_start_matches("emu: "));
@@ -1279,11 +1287,9 @@ fn draws_on_host_gpu(avd: &Avd, opts: &Opts) -> bool {
     cfg!(hv_hvf) && emu_avd::gpu::resolve(opts.gpu.as_deref(), avd.get("hw.gpu.mode")).backend == emu_avd::gpu::Backend::Host
 }
 
-/// Whether the guest draws with the host's GL where the renderer runs without it, so it serves only
-/// guests on ANGLE ([`guest_on_angle`]): arm64 Linux's comes without a host ANGLE. x86_64 Linux's has
-/// one, on lavapipe (#6013).
+/// Whether the guest draws with the host's GL where the renderer runs without it ([`pick::lacks_host_gl`]).
 pub fn host_gl_missing(avd: &Avd) -> bool {
-    cfg!(hv_kvm) && !guest_on_angle(avd)
+    pick::lacks_host_gl(avd, &guest_egl(avd), HostClass::HOST)
 }
 
 /// The pages the guest maps the renderer's memory in: x86_64's 16 KiB images emulate theirs, which
@@ -1347,6 +1353,8 @@ pub struct BootPlan {
     pub renderer: Option<PathBuf>,
     /// Why that `lib64` was chosen (`emu_sdk::renderer::Choice::reason`), for the plan line.
     pub renderer_why: Option<String>,
+    /// The Vulkan driver it draws on ([`vulkan_line`]). Only `-dry-run` fills it in: a boot says it as it starts the renderer.
+    pub vulkan: Option<String>,
     /// The virtio-snd card (ALSA card 0).
     pub sound: bool,
     /// Intel HDA as card 0 instead (API 29 to 31, #2269, #2094).
@@ -1534,6 +1542,7 @@ impl BootPlan {
                 (&c.lib64 == r).then(|| renderer_why(&c))
             }),
             renderer,
+            vulkan: None,
             sound: virtio_snd,
             hda: intel_hda(avd, virtio_snd, hda_override),
             xr,
@@ -2006,6 +2015,9 @@ impl std::fmt::Display for BootPlan {
             },
             None => writeln!(f, "graphics  none: no renderer installed (emu -provision-renderer); Android stops short of boot_completed")?,
         }
+        if let Some(vulkan) = &self.vulkan {
+            writeln!(f, "vulkan    {vulkan}")?;
+        }
         writeln!(f, "devices   {}", self.devices().join(", "))?;
         if let Some(seg) = &self.net_segment {
             writeln!(f, "segment   eth1 at {} on the link in {}, member {}", seg.ip(), seg.dir.display(), seg.member)?;
@@ -2270,7 +2282,7 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         // SurfaceFlinger, and API 34's own ANGLE (except google-xr's) draws a black screen, so they
         // get the GLES encoder (`emulation`), as stock runs them ([`default_egl`]).
         // EMU_GUEST_EGL overrides either default.
-        for (k, v) in guest_graphics(&guest_egl(avd), AngleImage::of(avd)) {
+        for (k, v) in guest_graphics(&guest_egl(avd), AngleImage::of(avd, HostClass::HOST)) {
             bc.set(k, v);
         }
     }
@@ -2609,24 +2621,6 @@ fn first_stage_init(avd: &Avd, ramdisk: &Path, var: Option<&str>) -> Option<std:
     Some(emu_avd::init_wait::for_boot(&ramdisk, var, avd.get(emu_avd::init_wait::CONFIG_KEY)))
 }
 
-/// Whether the image's kernel reads bootconfig: images say so with `AndroidbootProps2` (every
-/// image from API 31 on), and stock passes bootconfig only then. An image that says nothing and
-/// isn't known to be older (no `advancedFeatures.ini`, or no API level) is taken as new.
-fn takes_bootconfig(avd: &Avd) -> bool {
-    avd.image_feature("AndroidbootProps2") == Some(true) || avd.api_level().is_none_or(|api| api >= 31)
-}
-
-/// Whether the guest's GLES encoder goes over the goldfish `opengles` pipe and the board has no
-/// virtio-gpu, as stock runs every image (`gltransport=pipe`): images without bootconfig (API 30
-/// and older, whose kernels oops on virtio-gpu), and API 31 and 32. On those two the gralloc
-/// mapper inside `media.swcodec` opens the transport for its CPU reads of color buffers, and
-/// their SELinux policy denies `mediaswcodec` the render node (`gpu_device`) while it allows the
-/// goldfish pipe (`qemu_device`): over virtio-gpu, `screenrecord`'s encoder crashed (#64). API 33
-/// and newer allow the render node and keep virtio-gpu.
-fn pipe_gles(avd: &Avd) -> bool {
-    !takes_bootconfig(avd) || avd.api_level().is_some_and(|api| (31..=32).contains(&api))
-}
-
 /// The host ANGLE backend for a boot that shouldn't use Metal, if any; `ANGLE_DEFAULT_PLATFORM`
 /// overrides it either way. SwiftShader:
 /// - for an API 29 image's first boot. There a guest `glClear` reaches ANGLE's Metal clear with
@@ -2670,7 +2664,7 @@ const KOSMICKRISP_NOTICE: &str = "emu: API 35 draws its UI with Skia GL on the g
 #[cfg_attr(not(hv_hvf), allow(dead_code))]
 fn host_gpu_icd(avd: &Avd, egl: &str, kosmickrisp: bool, asked: Option<&str>) -> emu_gfxstream::Icd {
     let api_35 = avd.api_level() == Some(35);
-    let ui_gl_on_angle = api_35 && egl == "angle" && takes_bootconfig(avd) && !AngleImage::of(avd).virtual_queue;
+    let ui_gl_on_angle = api_35 && egl == "angle" && takes_bootconfig(avd) && !AngleImage::of(avd, HostClass::HOST).virtual_queue;
     emu_gfxstream::gpu_icd(ui_gl_on_angle, kosmickrisp, asked)
 }
 
@@ -2703,19 +2697,11 @@ fn guest_on_angle(avd: &Avd) -> bool {
     guest_egl(avd) == "angle" && takes_bootconfig(avd)
 }
 
-/// Why emu can't run this AVD's image yet, if it can't: images below API 29, which emu has never
-/// been brought up on. emu refuses them up front with the reason; `EMU_ALLOW_OLD_IMAGES=1` boots
-/// them anyway, to work on them. (API 29–32 guests draw through the goldfish `opengles` pipe,
-/// `emu_vmm::pipe::opengles`; API 33 guests set up address-space graphics the old way, which
-/// the GPU translates, `virtio/legacy_asg.rs`.)
+/// Why emu can't run this AVD's image yet, if it can't ([`pick::too_old`]), and what to do.
 pub fn unsupported(avd: &Avd) -> Option<String> {
-    let api = avd.api_level()?;
-    let why = match api {
-        ..=28 => "emu was brought up on API 29 and newer, and older boards differ (goldfish devices where newer ones have virtio)",
-        _ => return None,
-    };
+    let why = pick::too_old(avd.api_level())?;
     Some(format!(
-        "{}: API {api} images don't run on emu yet: {why}. emu runs API 29 and newer; create the AVD from a newer image (`emu -provision 36`), or boot this one with the SDK's emulator",
+        "{}: {why}. emu runs API 29 and newer; create the AVD from a newer image (`emu -provision 36`), or boot this one with the SDK's emulator",
         avd.name
     ))
 }
@@ -2814,50 +2800,15 @@ fn logcat_pipe_cmdline(filter: &str) -> String {
 /// NUL).
 const PROP_VALUE_MAX: usize = 91;
 
-/// The guest's GLES driver: `EMU_GUEST_EGL` if set, else [`default_egl`]. Under ANGLE no guest
+/// The guest's GLES driver: `EMU_GUEST_EGL` if set, else [`pick::guest_egl`]. Under ANGLE no guest
 /// process uses the host's GL, so the renderer runs without it
 /// (`emu_vmm::GpuSpec::vulkan_only`).
-///
-/// `-feature -GuestAngle` takes a guest off ANGLE, as it does in stock.
 fn guest_egl(avd: &Avd) -> String {
-    std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| match avd.feature_override("GuestAngle") {
-        Some(false) => "emulation".into(),
-        _ => default_egl(avd.api_level(), AngleImage::of(avd), ANGLE_34).into(),
-    })
+    std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| pick::guest_egl(avd, HostClass::HOST).into())
 }
 
-/// ANGLE on the guest's Vulkan, except where the image's ANGLE can't draw its UI there; those
-/// get the GLES encoder (`emulation`) and a renderer with GL, as stock runs them:
-/// - images below API 34: their ANGLE finds no EGL config for SurfaceFlinger on the renderer's
-///   Vulkan (API 33 aborts "no suitable EGLConfig found" and restarts forever);
-/// - API 34 images that don't ask for ANGLE (`GuestAngle`; the phone, TV and Automotive images,
-///   not google-xr 34): their ANGLE (2.1.24303, a 2024 build) feeds a float vertex format to a
-///   `uvec2` shader input, so on MoltenVK every such pipeline fails to compile, and on
-///   KosmicKrisp and lavapipe, which compile it, the input reads garbage: the screen stays
-///   black, launcher and SurfaceFlinger's own screenshots included (#1290, #412, #495). On the
-///   encoder the phone draws its launcher (boot 15.8 s against 9 to 10 s on ANGLE, no ANR).
-///   On x86-64 Linux the ones that were checked draw right on it (`angle_34`, [`ANGLE_34`]);
-/// - display glasses (`ai-glasses`): they show the paired phone's stream, which their projection
-///   client decodes into YUV buffers and draws with GL. On ANGLE binding a decoded frame fails
-///   (`bindTextureImage: clearing GL error: 0x506`, then `EGL_BAD_SURFACE` on every swap) and the
-///   display stays black; on the encoder, as stock runs them (the image doesn't ask for
-///   `GuestAngle`), the phone's projected clock shows (#1519).
-fn default_egl(api: Option<u32>, image: AngleImage, angle_34: bool) -> &'static str {
-    if image.glasses {
-        return "emulation";
-    }
-    match api {
-        Some(..34) => "emulation",
-        Some(34) if !(image.guest_angle || image.draws_34 && angle_34) => "emulation",
-        _ => "angle",
-    }
-}
-
-/// Whether API 34's phones, Wear OS and Automotive draw on their ANGLE on this host ([`AngleImage::draws_34`]): on x86-64
-/// Linux, where they were checked. What left API 34 screens black on lavapipe was the memory ANGLE
-/// writes its vertices to, which the GPU never saw (#5317), and the phones' unfinished screenshots were a fence the
-/// renderer lost (#5355). Other hosts have the encoder, or weren't checked (arm64 Linux).
-const ANGLE_34: bool = cfg!(soft);
+/// Whether API 34's phones, Wear OS and Automotive draw on their ANGLE on this host.
+const ANGLE_34: bool = pick::angle_34(HostClass::HOST);
 
 /// Why a guest can't have its graphics on this host ([`host_gl_missing`], [`emu_avd::gpu::renderer_gap`]): a
 /// setting that takes it off ANGLE, or what is wrong when its image draws on it. None when it can.
@@ -2865,7 +2816,7 @@ pub fn no_gl_for(avd: &Avd) -> Option<NoGl> {
     host_gl_missing(avd).then(|| {
         // Without `-feature`, which `AngleImage` would read as the image's own answer.
         let shipped = Avd { features: Default::default(), ..avd.clone() };
-        let image = AngleImage::of(&shipped);
+        let image = AngleImage::of(&shipped, HostClass::HOST);
         let default = default_egl(avd.api_level(), image, ANGLE_34);
         let var = std::env::var("EMU_GUEST_EGL").ok();
         asked_off_angle(var.as_deref(), avd.feature_override("GuestAngle"), default)
@@ -2902,77 +2853,6 @@ fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) 
     Some(format!("videos won't play on this boot (#5317): {why}"))
 }
 
-/// What is wrong when an image that [`default_egl`] keeps off its own ANGLE draws on it.
-fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
-    match api {
-        _ if image.glasses => "its own ANGLE can't draw the paired phone's picture",
-        Some(34) => "its own ANGLE hasn't been checked on arm64 Linux (EMU_GUEST_EGL=angle tries it)",
-        _ => "its own ANGLE can't draw Android's screen",
-    }
-}
-
-/// What an image's `advancedFeatures.ini` says about drawing its UI when its GLES is ANGLE.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct AngleImage {
-    /// `VulkanVirtualQueue` (the API 36 and newer images): its Vulkan driver takes a graphics
-    /// queue family with two queues, which HWUI on Vulkan asserts, and the image maps
-    /// RenderEngine's backend from bootconfig (API 35 hard-codes `skiaglthreaded`).
-    virtual_queue: bool,
-    /// `GuestAngle` (google-xr 34): the image asks for ANGLE itself.
-    guest_angle: bool,
-    /// Display glasses (the `ai-glasses` tag): what they show is the phone's stream, decoded
-    /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
-    glasses: bool,
-    /// A phone, Wear OS or Automotive image whose API 34 was checked on its ANGLE on x86-64 Linux ([`ANGLE_34`]): the screen,
-    /// screenshots and videos are right.
-    draws_34: bool,
-    /// A build whose guest Vulkan driver can't import BGRA_8888 by external format
-    /// ([`VK_BGRA_BROKEN_BUILDS`]), so SurfaceFlinger's RenderEngine stays on Skia GL.
-    vk_bgra_broken: bool,
-}
-
-/// [`AngleImage::draws_34`] for an API 34 image; `known` is whether its Vulkan driver is the build that was checked. The
-/// Play Store images of 2023 have an older one, and get no window surface from their ANGLE.
-fn draws_34(avd: &Avd, known: impl FnOnce() -> bool) -> bool {
-    let tags = avd.image_tags();
-    if avd.is_car() {
-        return true;
-    }
-    tags.split(',').all(|t| CHECKED_34_TAGS.contains(&t.trim())) && known()
-}
-
-/// Whether the Vulkan driver of an API 34 phone or watch is the build `emu` has a fix for.
-fn known_34_driver(avd: &Avd) -> bool {
-    matches!(emu_avd::vendor_fix::for_avd(avd), Some(Ok(p)) if p.fixed.contains(&sim_core::vendor_fix::YV12_COLORS_API34))
-}
-
-/// The tags of the phones' images, which tablets and foldables boot too, and of Wear OS's.
-const CHECKED_34_TAGS: [&str; 4] = ["default", "google_apis", "google_apis_playstore", "android-wear"];
-
-impl AngleImage {
-    fn of(avd: &Avd) -> Self {
-        AngleImage {
-            virtual_queue: avd.image_feature("VulkanVirtualQueue") == Some(true),
-            guest_angle: avd.image_feature("GuestAngle") == Some(true),
-            glasses: avd.image_tags().split(',').any(|t| t.trim() == "ai-glasses"),
-            draws_34: ANGLE_34 && avd.api_level() == Some(34) && draws_34(avd, || known_34_driver(avd)),
-            vk_bgra_broken: vk_bgra_broken(&avd.build_props()),
-        }
-    }
-}
-
-/// The build IDs (`ro.build.id` in the image's `build.prop`) whose guest Vulkan driver refuses
-/// `vkCreateImage` for a BGRA_8888 buffer imported by external format (`AR24`), which aborts
-/// SurfaceFlinger on Vulkan once Glasses Core streams (#1476): android-37.0 `google_apis` r6.
-/// r7 and r8 (`CE2A.260420.051.A3`) and the canary images import it (docs/android.md, "Glasses
-/// Core's BGRA buffers abort SurfaceFlinger on Vulkan").
-const VK_BGRA_BROKEN_BUILDS: &[&str] = &["CE2A.260420.019"];
-
-/// Whether an image's `build.prop` names a build in [`VK_BGRA_BROKEN_BUILDS`].
-fn vk_bgra_broken(build: &std::collections::BTreeMap<String, String>) -> bool {
-    ["ro.build.id", "ro.system.build.id"].iter().filter_map(|k| build.get(*k)).any(|id| VK_BGRA_BROKEN_BUILDS.contains(&id.trim()))
-}
-
 /// The bootconfig keys [`guest_graphics`] adds for ANGLE guests: what the UI draws with and the
 /// ANGLE features it hides. Images without bootconfig (the legacy command line) have no ANGLE.
 const ANGLE_UI_KEYS: [&str; 4] = [
@@ -2984,7 +2864,7 @@ const ANGLE_UI_KEYS: [&str; 4] = [
 
 /// SurfaceFlinger's RenderEngine on images whose HWUI [`guest_graphics`] moves to Vulkan: Skia on
 /// Vulkan in its own thread, as stock gives a `GuestAngle` guest, except on a build in
-/// [`VK_BGRA_BROKEN_BUILDS`], which keeps the images' default (`init.ranchu.rc`), Skia GL, since
+/// [`pick::VK_BGRA_BROKEN_BUILDS`], which keeps the images' default (`init.ranchu.rc`), Skia GL, since
 /// there on Vulkan the BGRA_8888 buffers Glasses Core posts abort it (#1476, #2232).
 fn renderengine(image: AngleImage) -> &'static str {
     if image.vk_bgra_broken { "skiaglthreaded" } else { "skiavkthreaded" }
@@ -3478,8 +3358,8 @@ mod tests {
         if std::env::var_os("EMU_GUEST_EGL").is_none() {
             assert_eq!((guest_egl(&of("").1), guest_egl(&of("-feature -GuestAngle").1)), ("angle".into(), "emulation".into()));
         }
-        assert!(!AngleImage::of(&of("-feature -VulkanVirtualQueue").1).virtual_queue);
-        assert!(AngleImage::of(&of("-feature -GuestAngle -feature GuestAngle").1).guest_angle, "the last one wins");
+        assert!(!AngleImage::of(&of("-feature -VulkanVirtualQueue").1, HostClass::HOST).virtual_queue);
+        assert!(AngleImage::of(&of("-feature -GuestAngle -feature GuestAngle").1, HostClass::HOST).guest_angle, "the last one wins");
     }
 
     #[test]
@@ -3573,7 +3453,7 @@ mod tests {
                     let _ = std::fs::remove_file(dir.join("build.prop"));
                 }
             }
-            renderengine(AngleImage::of(&s.env.load("p37").expect("load")))
+            renderengine(AngleImage::of(&s.env.load("p37").expect("load"), HostClass::HOST))
         };
         // android-37.0 google_apis r6: its guest Vulkan refuses BGRA by external format (#1476).
         assert_eq!(choice(Some("ro.system.build.id=CE2A.260420.019\nro.build.id=CE2A.260420.019\n")), "skiaglthreaded");
@@ -3677,7 +3557,7 @@ mod tests {
         // This test's own executable is an ELF whose libraries are all here.
         std::fs::copy(std::env::current_exe().expect("exe"), lib64.join(emu_sdk::fork::LVP_LIBRARY)).expect("driver");
         let all_here = |_: &Path| Vec::new();
-        let backend = |flag| soft_gpu(flag, None, Some(&lib64), all_here).0.backend;
+        let backend = |flag| renderer_driver(flag, None, Some(&lib64), all_here).0.backend;
         assert_eq!(backend(None), SwiftShader, "no marker: not simee's lavapipe");
         let marker = emu_sdk::fork::Marker {
             release: "simee-1".into(),
@@ -3691,10 +3571,10 @@ mod tests {
             assert_eq!(backend(m), Lavapipe, "{m:?}");
         }
         assert_eq!(backend(Some("swiftshader")), SwiftShader);
-        assert_eq!(soft_gpu(None, Some("swiftshader"), Some(&lib64), all_here).0.backend, SwiftShader);
-        assert_eq!(soft_gpu(None, None, None, all_here).0.backend, SwiftShader, "no renderer");
+        assert_eq!(renderer_driver(None, Some("swiftshader"), Some(&lib64), all_here).0.backend, SwiftShader);
+        assert_eq!(renderer_driver(None, None, None, all_here).0.backend, SwiftShader, "no renderer");
         // A host without a library lavapipe links runs SwiftShader and names it, with nothing about Google's lavapipe.
-        let without = |flag| soft_gpu(flag, None, Some(&lib64), |_| vec!["libxshmfence.so.1".into()]);
+        let without = |flag| renderer_driver(flag, None, Some(&lib64), |_| vec!["libxshmfence.so.1".into()]);
         for m in [None, Some("software"), Some("host")] {
             let (choice, why) = without(m);
             assert_eq!((choice.backend, choice.notice), (SwiftShader, None), "{m:?}");
@@ -3702,7 +3582,7 @@ mod tests {
         }
         let (choice, why) = without(Some("lavapipe"));
         assert!(choice.backend == Lavapipe && why.is_some_and(|w| w.contains("-gpu swiftshader")), "by name: the boot stops there");
-        assert_eq!(without(Some("swiftshader")), (soft_gpu(Some("swiftshader"), None, Some(&lib64), all_here).0, None));
+        assert_eq!(without(Some("swiftshader")), (renderer_driver(Some("swiftshader"), None, Some(&lib64), all_here).0, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3728,7 +3608,7 @@ mod tests {
         add_image(&s, "w", 36, "AndroidbootProps2 = on\nVulkanVirtualQueue = on\n");
         let icd = |name: &str, kosmickrisp: bool, asked: Option<&str>| {
             let avd = s.env.load(name).expect("load");
-            host_gpu_icd(&avd, default_egl(avd.api_level(), AngleImage::of(&avd), false), kosmickrisp, asked)
+            host_gpu_icd(&avd, default_egl(avd.api_level(), AngleImage::of(&avd, HostClass::HOST), false), kosmickrisp, asked)
         };
         // API 30 to 34 (an API 34 image without `GuestAngle`, #1290): the GLES encoder. API 35:
         // Skia GL on the guest's ANGLE, whose pipelines MoltenVK can't compile (#412), so it takes
@@ -3803,7 +3683,7 @@ mod tests {
         assert_eq!(default_egl(Some(34), xr, false), "angle", "google-xr 34 (GuestAngle) draws on ANGLE");
         // On another host and on x86-64 Linux. `known`: the image's driver is the one that was checked.
         let egls = |avd: &Avd, known: bool| {
-            let image = AngleImage { draws_34: draws_34(avd, || known), ..AngleImage::of(avd) };
+            let image = AngleImage { draws_34: pick::draws_34(avd, || known), ..AngleImage::of(avd, HostClass::HOST) };
             [false, true].map(|on| default_egl(avd.api_level(), image, on))
         };
         // From the images' own advancedFeatures.ini, at the API level a real one states.
@@ -3850,7 +3730,7 @@ mod tests {
             let on_x86_linux = if tags.contains("tv") || tags.contains("desktop") { "emulation" } else { "angle" };
             assert_eq!(egls(&u, true), ["emulation", on_x86_linux], "{tags}");
             assert_eq!(egls(&u, false), ["emulation"; 2], "{tags}, with a driver that wasn't checked");
-            assert!(!AngleImage::of(&u).draws_34, "this image has no vendor files");
+            assert!(!AngleImage::of(&u, HostClass::HOST).draws_34, "this image has no vendor files");
         }
     }
 
@@ -3895,13 +3775,13 @@ mod tests {
         // Their projection client can't draw the phone's decoded stream on ANGLE (#1519).
         let s = sdk("eglglasses");
         let glasses = s.env.load("glasses").expect("load");
-        let image = AngleImage::of(&glasses);
+        let image = AngleImage::of(&glasses, HostClass::HOST);
         assert!(image.glasses && image.virtual_queue, "{image:?}");
         assert_eq!(default_egl(glasses.api_level(), image, true), "emulation");
         assert!(!virtual_queue(default_egl(glasses.api_level(), image, false), image), "one queue on the encoder");
         let phone = s.env.load("phone").expect("load");
-        assert!(!AngleImage::of(&phone).glasses);
-        assert_eq!(default_egl(phone.api_level(), AngleImage::of(&phone), false), "angle");
+        assert!(!AngleImage::of(&phone, HostClass::HOST).glasses);
+        assert_eq!(default_egl(phone.api_level(), AngleImage::of(&phone, HostClass::HOST), false), "angle");
     }
 
     #[test]
@@ -4024,6 +3904,77 @@ mod tests {
 
     fn plan(s: &Sdk, name: &str) -> BootPlan {
         BootPlan::new(&s.env.load(name).expect("load"), &Opts::default(), None)
+    }
+
+    /// #6174: for the same facts `doctor`'s recommended driver, guest GLES and huge pages are what `-dry-run` says and a boot asks for.
+    #[test]
+    #[cfg(boots)]
+    fn the_recommended_settings_are_what_a_dry_run_resolves() {
+        use emu_avd::recommend::{self, Facts, Image, Place, Renderer, Source};
+        let class = HostClass::HOST;
+        let s = sdk("recommended");
+        let name = if class.guest_abi() == "x86_64" { "x86" } else { "phone" };
+        add_image_for(&s, "old", 33, class.guest_abi(), "");
+        let lib64 = s.root.join("renderer/lib64");
+        std::fs::create_dir_all(lib64.join("vulkan")).expect("mkdir");
+        for f in [emu_sdk::fork::LVP_ICD, emu_sdk::fork::SWIFTSHADER_ICD] {
+            std::fs::write(lib64.join(f), "{}").expect("manifest");
+        }
+        std::fs::copy(std::env::current_exe().expect("exe"), lib64.join(emu_sdk::fork::LVP_LIBRARY)).expect("driver");
+        // First a renderer with no lavapipe of simee's, then one with it.
+        for own in [false, true] {
+            if own {
+                let lavapipe = emu_sdk::fork::Lavapipe { release: "l-1".into(), asset: "l.tar.gz".into(), sha256: "cd".into() };
+                let marker = emu_sdk::fork::Marker {
+                    release: "simee-1".into(),
+                    asset: "a.tar.gz".into(),
+                    sha256: "ab".into(),
+                    base: "none".into(),
+                    lavapipe: Some(lavapipe),
+                };
+                std::fs::write(lib64.with_file_name(emu_sdk::fork::MARKER), marker.to_string()).expect("marker");
+            }
+            let own_lavapipe = emu_sdk::fork::lavapipe_in(&lib64).is_some();
+            assert_eq!(own_lavapipe, own);
+            let avd = s.env.load(name).expect("load");
+            let r = recommend::recommend(&Facts {
+                class,
+                place: Place::Headless,
+                display: false,
+                cpus: Some(8),
+                hypervisor: Some(Ok(())),
+                own_cpu: Some(Ok(())),
+                kvm: None,
+                whpx: None,
+                renderer: Ok(Some(Renderer {
+                    source: Source::Fork,
+                    drivers: pick::Drivers { own_lavapipe, swiftshader: emu_sdk::fork::swiftshader_in(&lib64) },
+                    missing: own.then(|| missing_libraries(&lib64.join(emu_sdk::fork::LVP_LIBRARY))),
+                })),
+                udmabuf: Ok(()),
+                thp: None,
+                images: [name, "old"].map(|n| Image::of(n, &s.env.load(n).expect("load"), class)).to_vec(),
+                fit: None,
+                overrides: Vec::new(),
+            });
+            let value = |key: &str| r.settings.iter().find(|s| s.key == key).map(|s| s.value.clone());
+            let mut plan = BootPlan::new(&avd, &Opts::default(), Some(lib64.clone()));
+            plan.vulkan = Some(vulkan_line(&avd, &Opts::default(), &lib64));
+            let gpu = value("gpu").and_then(|v| v.as_str().map(str::to_owned)).expect("gpu");
+            let printed = plan.to_string();
+            let line = printed.lines().find_map(|l| l.strip_prefix("vulkan    ")).expect("vulkan line");
+            assert_eq!(line.split(' ').next(), Some(gpu.as_str()), "own lavapipe {own}: {line}");
+            if std::env::var_os("EMU_GUEST_EGL").is_none() {
+                let rows = value("guest_egl").expect("guest_egl");
+                for (i, n) in [name, "old"].into_iter().enumerate() {
+                    assert_eq!(rows[i]["egl"], guest_egl(&s.env.load(n).expect("load")).as_str(), "{n}");
+                }
+            }
+            if let Some(huge) = value("huge_pages") {
+                let opts = Opts::default();
+                assert_eq!(huge == "on", pick::huge_pages(opts.thp, opts.balloon));
+            }
+        }
     }
 
     /// A CA simee declared for the AVD (#713): this boot's system disk gets the patch and the boot

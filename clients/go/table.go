@@ -9,7 +9,7 @@ var methodHashes = [...]uint64{
 	0x610956c89d8b9276, // identity
 	0xfed5f303966e4063, // host
 	0x966b3467d90e71b3, // devtools
-	0x15f776fd6d549077, // doctor
+	0x55f94cc0010d408a, // doctor
 	0x0e5e2d31c838e731, // devices_usage
 	0xb9ad6a8e7e37a9d9, // memory_sample
 	0x2850c3f778c62ac6, // form_factors

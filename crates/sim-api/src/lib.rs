@@ -172,6 +172,7 @@ mod prototype_run;
 mod prototype_stamp;
 mod reader_press;
 mod ready;
+mod recommend;
 mod record_calls;
 mod record_touches;
 mod sdk_request;

@@ -62,7 +62,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "doctor",
-        "platform?(android|ios)",
+        "platform?(android|ios), recommend?",
         "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it \
          removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode (the one in use, and `installed`: each Xcode's license_accepted, first_launch_done and needs_root, null where it can't be told), hypervisor (hv_support on a Mac; on Linux kvm \
          {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or \
@@ -75,7 +75,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
          counts the findings by status, and its `ready` is whether none is a fail. `platform` judges the host for that platform alone (#6024): \
          `features` and `findings` leave the other's out, the host's own (disk, drives, volumes) stay, and `summary.platform` says what was \
-         judged (`android`, `ios`, or `all`). `simee doctor` renders it",
+         judged (`android`, `ios`, or `all`). `recommend: true` adds `recommended` (#6174, Android only): what this kind of host should run \
+         devices with. host_class, supported (false: `why` and `instead` say what to do), and settings: rows `{key, value, after_fix, \
+         applied_by_default, why, evidence, status, fix, overridden_by}` for accel, gpu, renderer_source, x11_libs, external_memory, guest_egl \
+         (one entry per installed image), huge_pages, memory_mb, cores and devices_that_fit. `value` is what a boot does now, from the same code as the boot, \
+         `after_fix` what it would do once `fix` is done, and `evidence` whether that was `measured` (a document), a `probe` of this host or an \
+         `estimate`; stock_equivalent is the nearest command line of the SDK's emulator. `simee doctor` renders it",
     ),
     (
         "devices_usage",
