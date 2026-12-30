@@ -716,7 +716,13 @@ final class PrototypeAgent: NSObject {
                       (1 ... 3_600_000).contains(raw.doubleValue)
                 else { return result(false, "advance_prototype_clock needs an id and advanceTimeMs") }
                 let advanced = model.advanceClock(id: id, milliseconds: raw.intValue)
-                result(advanced.error == nil, advanced.error, extra: ["fired": advanced.fired])
+                guard advanced.error == nil else {
+                    return result(false, advanced.error, extra: ["fired": advanced.fired])
+                }
+                Task { @MainActor in
+                    let error = await self.model.advanceNotifications(milliseconds: raw.intValue)
+                    result(error == nil, error, extra: ["fired": advanced.fired])
+                }
             case PrototypeAgentProtocol.clearStorageRequest:
                 clearStorage(message, result: result)
             default: handleAuxiliary(type, message: message, result: result)

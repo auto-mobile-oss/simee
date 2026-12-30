@@ -11,6 +11,13 @@ final class PrototypeNotificationEventsTests: XCTestCase {
 
         func snapshot() async -> PrototypeNotificationSnapshot { .init(authorization: .granted) }
         func add(_ request: PrototypeNotificationRequest) async throws { requests.append(request) }
+        var advanced: [String] = []
+        var refusesAdvance = false
+        func advance(prototypeId: String, by milliseconds: Int) async throws {
+            if refusesAdvance { throw CocoaError(.featureUnsupported) }
+            advanced.append("\(prototypeId) \(milliseconds) after \(requests.count)")
+        }
+
         func remove(delivered _: [String], pending _: [String]) {}
         func setBadge(_: Int) async throws {}
         func setCategory(_ identifier: String, actions: [PrototypeNotificationAction]) async {
@@ -49,6 +56,24 @@ final class PrototypeNotificationEventsTests: XCTestCase {
             XCTAssertEqual(PrototypePlatformValidator.modules["notifications"]?.events.contains(name), true)
         }
         module.stop()
+    }
+
+    func testAClockStepMovesTheShownPrototypesNotificationsAfterTheCallsBeforeIt() async {
+        let module = module()
+        async let scheduled = module.call(PlatformCall(callId: "c", call: "notifications.schedule", args: [
+            "id": .string("n"), "channel": .string("news"), "title": .string("Hello"), "delaySeconds": .number(90),
+        ]))
+        _ = await scheduled
+        let moved = await module.advance(by: 60000)
+        XCTAssertNil(moved)
+        XCTAssertEqual(client.advanced, ["viewer 60000 after 1"])
+
+        client.refusesAdvance = true
+        let refused = await module.advance(by: 1)
+        XCTAssertNotNil(refused)
+        module.stop()
+        let stopped = await module.advance(by: 1)
+        XCTAssertNil(stopped)
     }
 
     func testANotificationWithoutActionsStillHasACategoryToReportItsDismissal() async throws {

@@ -89,14 +89,41 @@
                 UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval($0), repeats: false)
             }
             do {
-                try await center.add(UNNotificationRequest(
+                try await Self.submit(UNNotificationRequest(
                     identifier: request.identifier, content: content, trigger: trigger
-                ))
+                ), to: center)
             } catch {
                 records.removeAll { $0.identifier == record.identifier }
                 persistRecords()
                 throw error
             }
+        }
+
+        func advance(prototypeId: String, by milliseconds: Int) async throws {
+            guard let center else { return }
+            let mine = await center.pendingNotificationRequests()
+                .filter { $0.content.userInfo["prototypeId"] as? String == prototypeId }
+                .compactMap { request in Self.fireDate(of: request).map { (request, $0) } }
+                .sorted { $0.1 < $1.1 }
+            for (request, date) in mine {
+                guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else { continue }
+                let fireAt = date.addingTimeInterval(-TimeInterval(milliseconds) / 1000)
+                content.userInfo["fireAt"] = fireAt.timeIntervalSince1970
+                let left = fireAt.timeIntervalSinceNow
+                try await Self.submit(UNNotificationRequest(
+                    identifier: request.identifier, content: content,
+                    trigger: left > 0 ? UNTimeIntervalNotificationTrigger(timeInterval: left, repeats: false) : nil
+                ), to: center)
+            }
+        }
+
+        /// Adds `request` in place of one with its identifier. iOS replaces a pending request only by another pending
+        /// one: beside a request without a trigger, which comes at once, the old one would still come later.
+        private static func submit(_ request: UNNotificationRequest, to center: UNUserNotificationCenter) async throws {
+            if request.trigger == nil {
+                center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+            }
+            try await center.add(request)
         }
 
         func remove(delivered: [String], pending: [String]) {

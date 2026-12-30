@@ -135,6 +135,27 @@ class PrototypeNotificationScheduleTest {
   }
 
   @Test
+  fun `a clock step posts what is due by then and keeps the rest`() = runTest {
+    schedule.add(request("soon", "ff"), mapOf("photo" to byteArrayOf(1)), null, 60_000)
+    schedule.add(request("later", "ff"), emptyMap(), null, 90_000)
+    schedule.add(request("a", "another"), emptyMap(), null, 60_000)
+    // A process that starts after the one that scheduled them ended reads them from the files.
+    PrototypeNotificationSchedule(context) { now }.advance("ff", 60_000)
+
+    assertEquals(listOf("proto:ff:soon"), tags())
+    assertEquals(listOf("later" to 40_000L), schedule.list("ff").map { it.request.id to it.fireAt })
+    assertEquals(70_000L, schedule.list("another").single().fireAt)
+    assertEquals("soon", PrototypeNotificationHub.shared.responses("ff").first().notificationId)
+    // Two alarms for each that is left.
+    assertEquals(4, shadowOf(alarms).scheduledAlarms.size)
+
+    schedule.advance("ff", 30_000)
+    // Two of one group come with a summary.
+    assertEquals(setOf("proto:ff:soon", "proto:ff:later", "proto-group:ff:g"), tags().toSet())
+    assertEquals(2, shadowOf(alarms).scheduledAlarms.size)
+  }
+
+  @Test
   fun `a file that can't be read is left out`() {
     schedule.add(request("a"), emptyMap(), null, 60_000)
     val directory = File(context.noBackupFilesDir, "prototype-notifications")

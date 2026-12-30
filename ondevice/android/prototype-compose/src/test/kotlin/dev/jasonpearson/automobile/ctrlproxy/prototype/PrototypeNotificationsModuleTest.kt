@@ -72,6 +72,12 @@ class PrototypeNotificationsModuleTest {
           PrototypeNotificationPending(request.id, request.group, now + delayMs)
     }
 
+    override fun advance(prototypeId: String, ms: Long) {
+      pending = pending.map { (id, entry) ->
+        id to if (id == prototypeId) entry.copy(fireAt = entry.fireAt - ms) else entry
+      }
+    }
+
     override fun post(request: PrototypeNotificationRequest, images: Map<String, ByteArray>) {
       requests += request
       this.images = images
@@ -290,6 +296,19 @@ class PrototypeNotificationsModuleTest {
     assertEquals(success, module.run("cancel", """{"group":"g"}"""))
     assertEquals(listOf("b"), source.pending.map { it.second.id })
     assertEquals(PlatformErrorCode.INVALID_ARGS, code(module.run("schedule", post("c"))))
+  }
+
+  @Test
+  fun `a clock step brings this prototype's scheduled notifications closer`() = runTest {
+    val module = module()
+    module.run("schedule", post("a", ""","delaySeconds":90"""))
+    source.pending += "other" to PrototypeNotificationPending("x", null, 91_000)
+    module.advance(60_000)
+    assertEquals(listOf(31_000L, 91_000L), source.pending.map { it.second.fireAt })
+    assertEquals(
+      args("""{"pending":[{"id":"a","fireAt":31000}]}""")["pending"],
+      checkNotNull(module.platformReport)["pending"],
+    )
   }
 
   @Test

@@ -508,6 +508,17 @@ notification is under `pending` in `inspect`'s report, with its `fireAt`, and co
 `notifications.cancel` removes it, and a `post` with its id replaces it. When it comes, `notifications.scheduledFired`
 runs; if the prototype is closed by then, it runs when the prototype is next shown.
 
+To see tomorrow's reminder now, step the prototype's clock (#4093):
+
+```json
+{"action": "simulate", "id": "draft", "advance_time_ms": 86400000}
+```
+
+Each scheduled notification of that prototype comes closer by that much, and what is due is posted by the system at
+once, in the order it would have come. A step is at most a week. It is sent an hour at a time, so a handler of
+`notifications.scheduledFired` that schedules the next one sees that one come too, up to an hour late. The prototype
+has to be on screen: after its app was killed, show it again first.
+
 On Android (#4092):
 
 - It comes on time while the app is on screen. In the background Android may deliver it late, by up to three quarters

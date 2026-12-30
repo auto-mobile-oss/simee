@@ -544,6 +544,28 @@ fn simulate_steps_the_clock_delivers_an_event_and_queues_an_outcome() {
 }
 
 #[test]
+fn a_long_clock_step_is_sent_an_hour_at_a_time() {
+    let step = |seen: &[Value]| seen.iter().map(|r| r["advanceTimeMs"].as_u64().unwrap()).collect::<Vec<_>>();
+    let ask = |ms: u64| json!({"action": "simulate", "id": "home", "advance_time_ms": ms});
+    let (client, seen) = fake(vec![], |r| Some(vec![result(r, json!({"fired": 1}))]));
+    let mut state = state_with(client);
+    let day = call(&mut state, ask(9_000_000)).unwrap();
+    assert_eq!(day, json!({"id": "home", "advanced_ms": 9_000_000, "fired": 3, "simulated": true}));
+    drop(state);
+    assert_eq!(step(&seen.join().unwrap()), [3_600_000, 3_600_000, 1_800_000]);
+
+    let (client, seen) = fake(vec![], |r| {
+        let last = r["advanceTimeMs"] == 1;
+        Some(vec![json!({"type": "prototype_result", "requestId": r["requestId"], "success": !last, "error": last.then_some("no more")})])
+    });
+    let mut state = state_with(client);
+    let e = call(&mut state, ask(3_600_001)).unwrap_err();
+    assert!(e.contains("no more") && e.contains("3600000 of 3600001 ms"), "{e}");
+    drop(state);
+    assert_eq!(step(&seen.join().unwrap()), [3_600_000, 1]);
+}
+
+#[test]
 fn a_bad_injection_or_asset_is_refused_before_the_device() {
     let bad = |p: Value| parse(&p).unwrap_err();
     let sim = |extra: Value| {
@@ -554,7 +576,7 @@ fn a_bad_injection_or_asset_is_refused_before_the_device() {
     assert!(bad(json!({"action": "simulate", "advance_time_ms": 1})).contains("needs `id`"));
     assert!(bad(sim(json!({}))).contains("exactly one of"));
     assert!(bad(sim(json!({"advance_time_ms": 1, "event": "battery.changed", "data": {}}))).contains("exactly one of"));
-    assert!(bad(sim(json!({"advance_time_ms": 0}))).contains("1 to 3600000"));
+    assert!(bad(sim(json!({"advance_time_ms": 0}))).contains("1 to 604800000"));
     assert!(bad(sim(json!({"event": "battery.changed"}))).contains("needs `data`"));
     assert!(bad(sim(json!({"event": "battery.gone", "data": {}}))).contains("unknown platform event"));
     assert!(bad(sim(json!({"call": "share.open"}))).contains("needs `outcome`"));
