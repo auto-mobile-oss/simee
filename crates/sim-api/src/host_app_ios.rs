@@ -2,7 +2,7 @@
 //! silicon Mac, on the installed iOS runtime's own libraries, with no simulator booted. `sim-hostapp` starts and ends it; this
 //! is the call's checks and its answer, in the shape Android's has.
 //!
-//! There is no way to run one without its sandbox: `sandbox: false` is refused, and `force` lifts only the check of the iOS
+//! `sandbox: false` runs it unconfined, as this user, with the network unless `network: false`; `force` lifts only the check of the iOS
 //! version.
 
 use std::path::{Path, PathBuf};
@@ -31,6 +31,7 @@ struct Request {
     runtime: Option<String>,
     force: bool,
     network: bool,
+    sandbox: bool,
     lines: Vec<String>,
     steps: Vec<Step>,
     timeout: Duration,
@@ -57,16 +58,15 @@ impl Request {
                 return Err(format!("`{name}` is for Android: {why}"));
             }
         }
-        if opt_bool(p, "sandbox")? == Some(false) {
-            return Err("an iOS app always runs in the sandbox: `sandbox: false` (--no-sandbox) is for Android. `network: true` (--network) lets it use the network".into());
-        }
+        let sandbox = opt_bool(p, "sandbox")?.unwrap_or(true);
         let (lines, steps) = steps_of(p)?;
         pure::check_steps(&steps)?;
         Ok(Request {
             app,
             runtime: str_param(p, "runtime").map(str::to_owned),
             force: opt_bool(p, "force")?.unwrap_or(false),
-            network: opt_bool(p, "network")?.unwrap_or(false),
+            sandbox,
+            network: opt_bool(p, "network")?.unwrap_or(!sandbox),
             lines,
             steps,
             timeout: timeout_of(p)?,
@@ -143,6 +143,7 @@ fn act(req: &Request, found: &Found) -> Result<Value, String> {
         app: &found.app,
         steps: &req.steps,
         network: req.network,
+        sandbox: req.sandbox,
         work: &work.0,
         shader_cache: &shaders,
         timeout: req.timeout,
@@ -198,7 +199,7 @@ fn answer(req: &Request, found: &Found, out: &Outcome, picture: &dyn Fn(usize) -
         "stood_in": stood_in(&started.stood_in),
         // No system runs behind the app, and nobody has reviewed what that changes on iOS.
         "exact": false,
-        "sandboxed": true,
+        "sandboxed": req.sandbox,
         "network": req.network,
         "screen": {"width": pure::SCREEN.width_px, "height": pure::SCREEN.height_px, "scale": pure::SCREEN.scale},
         "runtime": {"release": found.runtime.version, "build": found.runtime.build},

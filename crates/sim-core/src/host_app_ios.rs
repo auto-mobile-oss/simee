@@ -213,7 +213,20 @@ fn quoted(path: &Path) -> Result<String, String> {
     Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
-/// The three profiles. There is no way to ask for none.
+/// What an unconfined run without the network is held by: nothing else.
+pub const OFFLINE: &str = "(version 1)\n(allow default)\n(deny network*)\n";
+
+/// The launcher's MODE: how much of the sandbox a run has.
+pub fn launch_mode(sandbox: bool, network: bool) -> &'static str {
+    match (sandbox, network) {
+        (true, false) => "0",
+        (true, true) => "1",
+        (false, true) => "open",
+        (false, false) => "offline",
+    }
+}
+
+/// The sandbox's profiles. A run without one is its caller's choice ([`launch_mode`]).
 pub fn profiles(p: &Paths<'_>, network: bool) -> Result<Profiles, String> {
     let runtime = format!("(allow file-read* (subpath {}) (subpath {}))\n", quoted(p.runtime)?, quoted(p.shared_cache)?);
     let becomes = |program: &Path| Ok::<_, String>(format!("(allow process-exec (literal {}))\n", quoted(program)?));
