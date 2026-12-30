@@ -22,7 +22,7 @@ fn an_install_names_a_release_and_a_xip_and_refuses_what_it_does_not_take() {
     for (k, v, why) in [
         ("version", json!(null), "needs `version`"),
         ("version", json!("27.2 beta 2"), "betas"),
-        ("xip", json!(null), "needs `xip`"),
+        ("timeout_ms", json!(1000), "your browser's download"),
         ("xip", json!("Downloads"), "absolute"),
         ("xip", json!("https://example.com/Xcode_26.4.xip"), "on this host"),
         ("xip_sha256", json!("abc"), "64 hex digits"),
@@ -34,6 +34,17 @@ fn an_install_names_a_release_and_a_xip_and_refuses_what_it_does_not_take() {
         let e = with(k, v).unwrap_err();
         assert!(e.contains(why), "{k}: {e}");
     }
+    // Without a .xip the browser gets it, and the wait has a bound.
+    let get = |extra: Value| {
+        let mut p = json!({"action": "install", "version": "26.4"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        options(&p)
+    };
+    assert_eq!(get(json!({})).unwrap().fetch.unwrap().wait, xcode_get::WAIT);
+    assert_eq!(get(json!({"timeout_ms": 0})).unwrap().fetch.unwrap().wait, std::time::Duration::ZERO);
+    assert!(get(json!({"timeout_ms": 99_999_999_999u64})).unwrap_err().contains("at most"));
+    assert!(get(json!({"timeout_ms": 5, "backend": "stock"})).unwrap_err().contains("backend: stock"));
+    assert!(with("backend", json!("stock")).unwrap().fetch.is_none());
     // Elsewhere an install's own parameters are refused, not ignored.
     for p in [
         json!({"xip": "/x"}),

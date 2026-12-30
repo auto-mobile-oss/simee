@@ -14,6 +14,7 @@ use sim_apple_tooling::xcode_releases::{self, Origin, Release};
 use sim_apple_tooling::xcode_remove::{self, Facts, Installed};
 use sim_apple_tooling::{project_pins, xcode_version};
 
+use super::xcode_get;
 use super::xcode_install::{self, Install};
 use crate::params::{opt_bool, opt_u64, str_param};
 
@@ -45,7 +46,7 @@ pub(crate) fn prepare(p: &Value) -> Result<Option<Request>, String> {
         return Err("`prepare` doesn't take `unpin`".into());
     }
     let xcode = str_param(p, "version").map(apple_setup::parse_xcode).transpose()?;
-    Ok(Some(Request { xcode, runtimes: Vec::new(), select: opt_bool(p, "select")?.unwrap_or(false) }))
+    Ok(Some(Request { xcode, select: opt_bool(p, "select")?.unwrap_or(false), ..Request::default() }))
 }
 
 /// What `action` asks for besides reading and pinning (#3662).
@@ -55,7 +56,7 @@ pub(crate) enum Action<'a> {
     List { refresh: bool, prerelease: bool, limit: usize },
     /// Move an installed Xcode to the Trash: named by `version` or by `developer_dir`.
     Remove { version: Option<&'a str>, developer_dir: Option<&'a str>, dry_run: bool },
-    /// Install a release from a `.xip` this host can read.
+    /// Install a release from a `.xip` this host can read, or get it first.
     Install(Install),
 }
 
@@ -191,7 +192,10 @@ impl Host for Real<'_> {
     }
 
     fn install(&self, i: &Install) -> Result<Value, String> {
-        xcode_install::here(self.state_dir, &self.installed(), i)
+        match &i.fetch {
+            Some(fetch) => xcode_get::here(self.state_dir, self.installed(), i, fetch),
+            None => xcode_install::here(self.state_dir, &self.installed(), i),
+        }
     }
 }
 

@@ -6475,7 +6475,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
-        Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
+        Cmd::Tooling { command } => {
+            use std::io::IsTerminal;
+            // An Xcode takes minutes: a person watching sees what it waits for.
+            let watched = std::io::stderr().is_terminal();
+            let status = std::rc::Rc::new(std::cell::RefCell::new(std::io::stderr())) as tooling_cli::Status;
+            let mut call = |method: &str, params: serde_json::Value| {
+                if watched && matches!(method, "tooling_setup" | "tooling_xcode") {
+                    tooling_cli::told(&status, || call(method, params))
+                } else {
+                    call(method, params)
+                }
+            };
+            tooling_cli::run(command, &mut call, out, &mut ask_a_person)?
+        }
         Cmd::Storage(a) => {
             use std::io::IsTerminal;
             // Progress only for a person watching: never with --json, never into a pipe or file.

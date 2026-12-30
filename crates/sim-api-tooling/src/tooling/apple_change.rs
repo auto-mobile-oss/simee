@@ -34,8 +34,8 @@
 //!
 //! There is no rollback copy: an add never removes the runtimes already installed, and a runtime
 //! that is no longer wanted goes through `tooling_cleanup {platform: ios}`. Xcode isn't staged or
-//! applied here: it needs an Apple ID, which simee never handles (`tooling_setup_plan` prints the
-//! `xcodes` command for the user's terminal). The commands run behind [`AppleChangeView::run`],
+//! applied here: its download needs an Apple Account, which simee never handles (`tooling_setup_plan`
+//! gets one through the user's browser). The commands run behind [`AppleChangeView::run`],
 //! so tests give a fake.
 
 use std::path::{Path, PathBuf};
@@ -278,7 +278,7 @@ fn report(method: &str, results: Vec<Value>, rules: &Rules, extra: Value) -> Val
         "done": count("staged") + count("applied") + count("installed"),
         "needs_confirmation": count("needs_confirmation") > 0,
         "results": results,
-        "note_xcode": "Xcode itself isn't staged or applied here: it needs an Apple ID, which simee never handles (`tooling_setup_plan` prints the xcodes command for your terminal)",
+        "note_xcode": "Xcode itself isn't staged or applied here: it needs an Apple ID, which simee never handles (`tooling_setup_plan` with `xcode` gets one through your browser)",
     });
     if count("needs_confirmation") > 0 {
         out["note"] =

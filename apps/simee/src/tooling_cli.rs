@@ -80,14 +80,14 @@ pub enum ToolingCmd {
     /// (`--device`), or all at once with `--all-devices --yes-all-devices`. `--platform ios` plans
     /// simulator disk instead: the caches of devices that aren't running and runtimes nothing needs.
     Clean(CleanArgs),
-    /// Set up Apple's tools on macOS with the user's own installers (nothing is bundled): plans
-    /// from what is here (Homebrew, xcodes, aria2, each Xcode's license and first launch, the
+    /// Set up Xcode on macOS: plans from what is here (each Xcode's license and first launch, the
     /// runtimes its SDKs are paired with), prints every command it would run and every license it
-    /// would accept, and asks once. Your yes runs the whole plan without further prompts: Homebrew's
-    /// installer and `brew install xcodes aria2` when an Xcode is to be installed, `xcodes install`,
-    /// `sudo xcodebuild -license accept` and `-runFirstLaunch`, `xcodebuild -downloadPlatform`.
-    /// A sudo password or an Apple ID sign-in stops the run and names the command for your
-    /// terminal; run it, then `setup` again finishes the plan. `--platform android` sets up Android
+    /// would accept, and asks once. Your yes runs the whole plan without further prompts. An Xcode that
+    /// isn't installed comes through your browser: simee opens Apple's page, you sign in there, and simee
+    /// installs the .xip it finds in Downloads. Then `sudo xcodebuild -license accept` and `-runFirstLaunch`,
+    /// and `xcodebuild -downloadPlatform`.
+    /// A sudo password, or a download that takes longer, stops the run and says what is
+    /// left; do that, then `setup` again finishes the plan. `--platform android` sets up Android
     /// on any host: the SDK packages it lacks, and on Windows the Hypervisor Platform behind one UAC
     /// prompt you approve; the run stops for a restart (simee never restarts), and `setup` again
     /// with the same token finishes it.
@@ -110,6 +110,12 @@ pub struct SetupArgs {
     /// one an administrator gave a sudo rule. Without it simee prints a script for an administrator.
     #[arg(long)]
     pub try_sudo: bool,
+    /// How an Xcode that isn't installed gets here. `auto` and `native`: your browser; `stock`: `xcodes`, when it is installed.
+    #[arg(long, value_parser = ["auto", "native", "stock"])]
+    pub backend: Option<String>,
+    /// Refuse a downloaded .xip with another SHA-256.
+    #[arg(long, value_name = "HEX")]
+    pub xip_sha256: Option<String>,
     /// `android`: set up Android instead (the SDK packages; on Windows the Hypervisor Platform,
     /// with one UAC prompt and a restart). Default `ios`.
     #[arg(long)]
@@ -403,15 +409,19 @@ pub enum XcodeAction {
         #[arg(long)]
         json: bool,
     },
-    /// Install a release from a .xip you downloaded from developer.apple.com: checks its digest (when given),
+    /// Install a release: opens Apple's download page in your browser, where you sign in, and waits for its .xip
+    /// in Downloads; or takes one you have (`--xip`). It checks the digest (when given),
     /// Apple's signature and the archive's checksums, expands it and checks the app. It replaces nothing,
     /// uses no sudo and accepts no license; it says what is left for `simee tooling xcode prepare`.
     Install {
         /// The final release (`27.2`).
         version: String,
-        /// The .xip, or a folder that holds one named for the release.
+        /// The .xip, or a folder that holds one named for the release (default: your browser gets it).
         #[arg(long, value_name = "FILE|FOLDER")]
-        xip: PathBuf,
+        xip: Option<PathBuf>,
+        /// How long to wait for your browser's download (default 30, at most 360); the same command again goes on.
+        #[arg(long, value_name = "MINUTES", conflicts_with = "xip", value_parser = clap::value_parser!(u64).range(..=360))]
+        wait_minutes: Option<u64>,
         /// Refuse a .xip with another SHA-256.
         #[arg(long, value_name = "HEX")]
         xip_sha256: Option<String>,
@@ -419,6 +429,7 @@ pub enum XcodeAction {
         #[arg(long, value_name = "FOLDER")]
         dir: Option<PathBuf>,
         /// `native`: simee's own reader; `stock`: `xip --expand`; `auto`: native, and stock for a format it doesn't read.
+        /// Without `--xip`, `stock` is xcodes, else mas (the newest release only), when one is installed.
         #[arg(long, value_parser = ["auto", "native", "stock"])]
         backend: Option<String>,
         /// Also save it as the Xcode simee uses.
@@ -534,11 +545,12 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 XcodeAction::List { refresh, prerelease, limit, json } => {
                     (call("tooling_xcode", json!({"action": "list", "refresh": refresh, "prerelease": prerelease, "limit": limit}))?, json)
                 }
-                XcodeAction::Install { version, xip, xip_sha256, dir, backend, pin, json } => {
+                XcodeAction::Install { version, xip, wait_minutes, xip_sha256, dir, backend, pin, json } => {
                     // Absolute here: a server that takes the call has another working directory.
                     let absolute = |p: PathBuf| std::path::absolute(&p).with_context(|| p.display().to_string());
                     let params = json!({
-                        "action": "install", "version": version, "xip": absolute(xip)?, "xip_sha256": xip_sha256,
+                        "action": "install", "version": version, "xip": xip.map(absolute).transpose()?,
+                        "timeout_ms": wait_minutes.map(|m| m * 60_000), "xip_sha256": xip_sha256,
                         "dir": dir.map(absolute).transpose()?, "backend": backend, "pin": pin,
                     });
                     (call("tooling_xcode", params)?, json)
@@ -705,11 +717,27 @@ fn clean(a: CleanArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
 
 /// `tooling setup`: the plan, one yes for all of it, then the run.
 fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
-    let SetupArgs { xcode, runtimes, select, try_sudo, platform, api, tag, accept_android_sdk_license, plan, plan_token, json } = a;
+    let SetupArgs {
+        xcode,
+        runtimes,
+        select,
+        try_sudo,
+        backend,
+        xip_sha256,
+        platform,
+        api,
+        tag,
+        accept_android_sdk_license,
+        plan,
+        plan_token,
+        json,
+    } = a;
     let android = platform.as_deref() == Some("android");
     let mut params = if android {
-        if xcode.is_some() || !runtimes.is_empty() || select || try_sudo {
-            anyhow::bail!("`--xcode`, `--runtime`, `--select` and `--try-sudo` are Apple's: Android's setup takes `--api` and `--tag`");
+        if xcode.is_some() || !runtimes.is_empty() || select || try_sudo || backend.is_some() || xip_sha256.is_some() {
+            anyhow::bail!(
+                "`--xcode`, `--runtime`, `--select`, `--backend`, `--xip-sha256` and `--try-sudo` are Apple's: Android's setup takes `--api` and `--tag`"
+            );
         }
         json!({"platform": "android", "api": api, "tag": tag})
     } else {
@@ -724,6 +752,11 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
     }
     if try_sudo {
         params["try_sudo"] = json!(true);
+    }
+    for (key, given) in [("backend", backend), ("xip_sha256", xip_sha256)] {
+        if let Some(v) = given {
+            params[key] = json!(v);
+        }
     }
     // The yes is asked only after the plan is on screen: JSON output either prints the plan
     // (`--plan`) or runs one already reviewed (`--plan-token`), never asks with the plan unseen.
@@ -776,6 +809,9 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
         writeln!(out, "{:<14} {}", text(&i["status"]), text(if i["command"].is_string() { &i["command"] } else { &i["what"] }))?;
         if let Some(why) = i["reason"].as_str() {
             writeln!(out, "               {why}")?;
+        }
+        if let Some(note) = i["note"].as_str() {
+            writeln!(out, "               {note}")?;
         }
     }
     for l in r["licenses_accepted"].as_array().into_iter().flatten() {
@@ -1284,7 +1320,7 @@ fn print_apple_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
         let found = match (h["path"].as_str(), h["version"].as_str()) {
             (Some(p), Some(v)) => format!("{v} at {p}"),
             (Some(p), None) => p.to_owned(),
-            _ => "not installed (`simee tooling setup` offers it)".to_owned(),
+            _ => "not installed".to_owned(),
         };
         writeln!(out, "helper {}  {found}  ({})", text(&h["name"]), text(&h["for"]))?;
     }
@@ -1400,15 +1436,43 @@ fn print_xcode_action(r: &Value, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+/// Where a person sees how far a call is: one line, rewritten in place, on a terminal's stderr.
+pub type Status = std::rc::Rc<std::cell::RefCell<dyn Write>>;
+
+/// Runs `call`, saying on `status` what it does now; the line is gone when it ends.
+pub fn told(status: &Status, call: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    fn show(status: &Status, line: &str) {
+        let mut w = status.borrow_mut();
+        let _ = write!(w, "\r\x1b[2K{line}");
+        let _ = w.flush();
+    }
+    let theirs = status.clone();
+    let hooks = sim_api::CallHooks {
+        canceled: Box::new(|| false),
+        progress: Box::new(move |p: &sim_api::Progress| show(&theirs, &p.message.chars().take(110).collect::<String>())),
+    };
+    let r = sim_api::with_call_hooks(hooks, call);
+    show(status, "");
+    r
+}
+
 fn print_install(r: &Value, out: &mut dyn Write) -> Result<()> {
+    if let Some(what) = r["status"].as_str().filter(|s| s.starts_with("needs_")) {
+        writeln!(out, "Xcode {} isn't installed yet ({}): {}", text(&r["version"]), what.replace('_', " "), text(&r["next"]))?;
+        return Ok(());
+    }
     let (app, version) = (text(&r["app"]), text(&r["version"]));
     if r["status"] == "already_installed" {
         writeln!(out, "Xcode {version} is already installed: {app}")?;
     } else {
         writeln!(out, "installed Xcode {version} ({}) in {app}", text(&r["build"]))?;
-        let digest = if r["pinned"] == true { "as given" } else { "not compared: give --xip-sha256 to pin it" };
-        writeln!(out, "sha256  {} ({digest})", text(&r["sha256"]))?;
-        writeln!(out, "reader  {}", text(&r["backend_used"]))?;
+        if let Some(by) = r["installed_by"].as_str() {
+            writeln!(out, "by      {by}")?;
+        } else {
+            let digest = if r["pinned"] == true { "as given" } else { "not compared: give --xip-sha256 to pin it" };
+            writeln!(out, "sha256  {} ({digest})", text(&r["sha256"]))?;
+            writeln!(out, "reader  {}", text(&r["backend_used"]))?;
+        }
         if let Some(why) = r["fallback_reason"].as_str() {
             writeln!(out, "        simee's own reader doesn't read it: {why}")?;
         }
@@ -1423,6 +1487,9 @@ fn print_install(r: &Value, out: &mut dyn Write) -> Result<()> {
         writeln!(out, "warning: not pinned: {e}")?;
     }
     writeln!(out, "left    {}", text(&r["next"]))?;
+    if let Some(note) = r["note"].as_str() {
+        writeln!(out, "note    {note}")?;
+    }
     Ok(())
 }
 
@@ -1628,6 +1695,8 @@ mod tests {
             runtimes: vec!["tvOS".into()],
             select: false,
             try_sudo: false,
+            backend: None,
+            xip_sha256: None,
             platform: None,
             api: None,
             tag: None,
@@ -1671,6 +1740,8 @@ mod tests {
             runtimes: Vec::new(),
             select: false,
             try_sudo: false,
+            backend: None,
+            xip_sha256: None,
             platform: None,
             api: None,
             tag: None,
@@ -1688,6 +1759,8 @@ mod tests {
             runtimes: Vec::new(),
             select: false,
             try_sudo: false,
+            backend: None,
+            xip_sha256: None,
             platform: None,
             api: None,
             tag: None,
@@ -1713,6 +1786,8 @@ mod tests {
             runtimes: Vec::new(),
             select: false,
             try_sudo: false,
+            backend: None,
+            xip_sha256: None,
             platform: Some("android".into()),
             api: Some("36".into()),
             tag: None,
@@ -1758,6 +1833,8 @@ mod tests {
             runtimes: Vec::new(),
             select: false,
             try_sudo: false,
+            backend: None,
+            xip_sha256: None,
             platform: Some("android".into()),
             api: None,
             tag: None,
@@ -1844,6 +1921,8 @@ mod tests {
             runtimes: Vec::new(),
             select: false,
             try_sudo: false,
+            backend: None,
+            xip_sha256: None,
             platform: None,
             api: None,
             tag: None,
@@ -2653,12 +2732,13 @@ mod tests {
 
     #[test]
     fn xcode_install_sends_absolute_paths_and_says_what_is_left() {
-        let cmd = |xip: &str, dir: Option<&str>| {
+        let cmd = |xip: Option<&str>, dir: Option<&str>| {
             ToolingCmd::Xcode(XcodeArgs {
                 action: Some(XcodeAction::Install {
                     version: "27.2".into(),
-                    xip: xip.into(),
+                    xip: xip.map(PathBuf::from),
                     xip_sha256: None,
+                    wait_minutes: None,
                     dir: dir.map(PathBuf::from),
                     backend: None,
                     pin: false,
@@ -2671,7 +2751,7 @@ mod tests {
         };
         let mut reply = json!({"action": "install", "status": "installed", "app": "/A/Xcode-27.2.0.app", "version": "27.2", "build": "27C5",
             "sha256": "ab12", "pinned": false, "backend_used": "native", "next": "the license needs an administrator"});
-        let (out, calls) = printed(cmd("Xcode_27.2.xip", Some("apps")), reply.clone());
+        let (out, calls) = printed(cmd(Some("Xcode_27.2.xip"), Some("apps")), reply.clone());
         let here = std::env::current_dir().expect("directory");
         assert_eq!((&calls[0].1["xip"], &calls[0].1["dir"]), (&json!(here.join("Xcode_27.2.xip")), &json!(here.join("apps"))));
         assert_eq!((&calls[0].1["action"], &calls[0].1["version"]), (&json!("install"), &json!("27.2")));
@@ -2679,9 +2759,22 @@ mod tests {
             assert!(out.contains(want), "{want}: {out}");
         }
         reply["status"] = json!("already_installed");
-        let (out, calls) = printed(cmd("Xcode_27.2.xip", None), reply);
+        let (out, calls) = printed(cmd(Some("Xcode_27.2.xip"), None), reply);
         assert!(calls[0].1["dir"].is_null());
         assert!(out.contains("already installed: /A/Xcode-27.2.0.app") && !out.contains("sha256"), "{out}");
+        // Without a .xip the server gets it; one that isn't there yet says what to do.
+        let waits = json!({"action": "install", "status": "needs_download", "version": "27.2", "next": "repeat this call"});
+        let (out, calls) = printed(cmd(None, None), waits);
+        assert!(calls[0].1["xip"].is_null());
+        assert_eq!(out, "Xcode 27.2 isn't installed yet (needs download): repeat this call\n");
+    }
+
+    #[test]
+    fn progress_is_one_line_that_is_gone_at_the_end() {
+        let screen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let status: Status = screen.clone();
+        let r = told(&status, || Ok(json!(1))).expect("ran");
+        assert_eq!((r, screen.borrow().as_slice()), (json!(1), &b"\r\x1b[2K"[..]));
     }
 
     #[test]

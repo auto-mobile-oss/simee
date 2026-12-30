@@ -144,7 +144,7 @@ pub fn not_found(candidates: &[Candidate]) -> String {
         None => "run `sudo xcode-select -s /Applications/Xcode-<version>.app`".to_owned(),
     };
     format!(
-        "no Xcode with SimulatorKit found (tried {tried}). Install Xcode ({SETUP} installs and prepares one through xcodes), or {fix}, or set DEVELOPER_DIR"
+        "no Xcode with SimulatorKit found (tried {tried}). Install Xcode ({SETUP} gets one through your browser and prepares it), or {fix}, or set DEVELOPER_DIR"
     )
 }
 
@@ -172,7 +172,7 @@ pub fn no_simulator_kit(dir: &str, source: Source, tried: &[String], installed: 
             let app = sim_core::support::xcode_app(&c.dir).unwrap_or(&c.dir);
             format!("unset it, or set it to {}; with it unset, `simee tooling xcode {app}` pins that Xcode for simee alone", c.dir)
         }
-        None => format!("unset it, and install an Xcode: {SETUP} installs and prepares one through xcodes"),
+        None => format!("unset it, and install an Xcode: {SETUP} gets one through your browser and prepares it"),
     };
     format!("DEVELOPER_DIR={dir} has no SimulatorKit{clt} (tried {tried}): {fix}")
 }
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn no_xcode_names_simee_tooling_setup() {
         let msg = not_found(&[c(CLT, Source::XcodeSelect, true, false, None)]);
-        assert!(msg.contains("`simee tooling setup` installs and prepares one through xcodes"), "{msg}");
+        assert!(msg.contains("`simee tooling setup` gets one through your browser and prepares it"), "{msg}");
         assert!(not_found(&[]).contains("`simee tooling setup`"));
     }
 
@@ -441,7 +441,7 @@ mod tests {
         let kitless = [c(X27, Source::Installed, true, false, Some((27, 2, 0)))];
         for installed in [&[][..], &kitless[..]] {
             let msg = no_simulator_kit(CLT, Source::Env, &kit_paths(CLT), installed);
-            assert!(msg.contains("unset it, and install an Xcode: `simee tooling setup` installs"), "{msg}");
+            assert!(msg.contains("unset it, and install an Xcode: `simee tooling setup` gets one"), "{msg}");
             assert!(!msg.contains("Xcode-27.2.0.app"), "{msg}");
         }
     }

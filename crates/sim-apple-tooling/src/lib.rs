@@ -18,6 +18,7 @@ pub mod runtime_catalog;
 pub mod runtime_fetch;
 pub mod tooling_apply;
 pub mod xcode;
+pub mod xcode_download;
 pub mod xcode_host;
 pub mod xcode_install;
 pub mod xcode_pkg;

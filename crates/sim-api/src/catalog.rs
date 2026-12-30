@@ -711,7 +711,7 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 /// Whether `method` reaches beyond the device and the host: `open_url` hands a URL to the device,
 /// which may fetch it from anywhere, `stream_start` sends the screen to a media server that
 /// relays it to any viewer, `tooling_check` fetches Google's SDK manifests and `tooling_stage` its
-/// archives, and `tooling_setup` downloads Homebrew, formulae, an Xcode and runtimes. Everything else stays on this machine.
+/// archives, and `tooling_setup` and `tooling_xcode` get an Xcode from Apple through the browser, and setup its runtimes. Everything else stays on this machine.
 pub fn open_world(method: &str) -> bool {
     matches!(
         method,
@@ -723,6 +723,7 @@ pub fn open_world(method: &str) -> bool {
             | "tooling_images"
             | "tooling_apply"
             | "tooling_setup"
+            | "tooling_xcode"
     )
 }
 

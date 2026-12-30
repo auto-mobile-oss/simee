@@ -4414,6 +4414,57 @@ func (v ToolingSetupPlanResultWhpxState) IsKnown() bool {
 	return false
 }
 
+// ToolingSetupResultNeedsDownloadAction is part of a result.
+type ToolingSetupResultNeedsDownloadAction string
+
+const (
+	ToolingSetupResultNeedsDownloadActionInstall ToolingSetupResultNeedsDownloadAction = "install"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingSetupResultNeedsDownloadAction) IsKnown() bool {
+	switch v {
+	case ToolingSetupResultNeedsDownloadActionInstall:
+		return true
+	}
+	return false
+}
+
+// ToolingSetupResultNeedsDownloadReason is part of a result.
+type ToolingSetupResultNeedsDownloadReason string
+
+const (
+	ToolingSetupResultNeedsDownloadReasonNoBrowser           ToolingSetupResultNeedsDownloadReason = "no_browser"
+	ToolingSetupResultNeedsDownloadReasonDownloadsUnreadable ToolingSetupResultNeedsDownloadReason = "downloads_unreadable"
+	ToolingSetupResultNeedsDownloadReasonDownloading         ToolingSetupResultNeedsDownloadReason = "downloading"
+	ToolingSetupResultNeedsDownloadReasonWaiting             ToolingSetupResultNeedsDownloadReason = "waiting"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingSetupResultNeedsDownloadReason) IsKnown() bool {
+	switch v {
+	case ToolingSetupResultNeedsDownloadReasonNoBrowser, ToolingSetupResultNeedsDownloadReasonDownloadsUnreadable, ToolingSetupResultNeedsDownloadReasonDownloading, ToolingSetupResultNeedsDownloadReasonWaiting:
+		return true
+	}
+	return false
+}
+
+// ToolingSetupResultNeedsDownloadStatus is part of a result.
+type ToolingSetupResultNeedsDownloadStatus string
+
+const (
+	ToolingSetupResultNeedsDownloadStatusNeedsDownload ToolingSetupResultNeedsDownloadStatus = "needs_download"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingSetupResultNeedsDownloadStatus) IsKnown() bool {
+	switch v {
+	case ToolingSetupResultNeedsDownloadStatusNeedsDownload:
+		return true
+	}
+	return false
+}
+
 // ToolingSetupResultResultsItemStatus is part of a result.
 type ToolingSetupResultResultsItemStatus string
 
@@ -4425,6 +4476,7 @@ const (
 	ToolingSetupResultResultsItemStatusNeedsRestart  ToolingSetupResultResultsItemStatus = "needs_restart"
 	ToolingSetupResultResultsItemStatusNeedsLicense  ToolingSetupResultResultsItemStatus = "needs_license"
 	ToolingSetupResultResultsItemStatusNeedsAdmin    ToolingSetupResultResultsItemStatus = "needs_admin"
+	ToolingSetupResultResultsItemStatusNeedsDownload ToolingSetupResultResultsItemStatus = "needs_download"
 	ToolingSetupResultResultsItemStatusDeclined      ToolingSetupResultResultsItemStatus = "declined"
 	ToolingSetupResultResultsItemStatusFailed        ToolingSetupResultResultsItemStatus = "failed"
 	ToolingSetupResultResultsItemStatusCancelled     ToolingSetupResultResultsItemStatus = "cancelled"
@@ -4434,7 +4486,7 @@ const (
 // IsKnown reports whether v is one of the constants above.
 func (v ToolingSetupResultResultsItemStatus) IsKnown() bool {
 	switch v {
-	case ToolingSetupResultResultsItemStatusDone, ToolingSetupResultResultsItemStatusAlreadyDone, ToolingSetupResultResultsItemStatusNeedsTerminal, ToolingSetupResultResultsItemStatusNeedsSignIn, ToolingSetupResultResultsItemStatusNeedsRestart, ToolingSetupResultResultsItemStatusNeedsLicense, ToolingSetupResultResultsItemStatusNeedsAdmin, ToolingSetupResultResultsItemStatusDeclined, ToolingSetupResultResultsItemStatusFailed, ToolingSetupResultResultsItemStatusCancelled, ToolingSetupResultResultsItemStatusNotRun:
+	case ToolingSetupResultResultsItemStatusDone, ToolingSetupResultResultsItemStatusAlreadyDone, ToolingSetupResultResultsItemStatusNeedsTerminal, ToolingSetupResultResultsItemStatusNeedsSignIn, ToolingSetupResultResultsItemStatusNeedsRestart, ToolingSetupResultResultsItemStatusNeedsLicense, ToolingSetupResultResultsItemStatusNeedsAdmin, ToolingSetupResultResultsItemStatusNeedsDownload, ToolingSetupResultResultsItemStatusDeclined, ToolingSetupResultResultsItemStatusFailed, ToolingSetupResultResultsItemStatusCancelled, ToolingSetupResultResultsItemStatusNotRun:
 		return true
 	}
 	return false
@@ -4444,20 +4496,21 @@ func (v ToolingSetupResultResultsItemStatus) IsKnown() bool {
 type ToolingSetupResultStatus string
 
 const (
-	ToolingSetupResultStatusReplanned    ToolingSetupResultStatus = "replanned"
-	ToolingSetupResultStatusComplete     ToolingSetupResultStatus = "complete"
-	ToolingSetupResultStatusNeedsRestart ToolingSetupResultStatus = "needs_restart"
-	ToolingSetupResultStatusNeedsLicense ToolingSetupResultStatus = "needs_license"
-	ToolingSetupResultStatusNeedsAdmin   ToolingSetupResultStatus = "needs_admin"
-	ToolingSetupResultStatusDeclined     ToolingSetupResultStatus = "declined"
-	ToolingSetupResultStatusFailed       ToolingSetupResultStatus = "failed"
-	ToolingSetupResultStatusCancelled    ToolingSetupResultStatus = "cancelled"
+	ToolingSetupResultStatusReplanned     ToolingSetupResultStatus = "replanned"
+	ToolingSetupResultStatusComplete      ToolingSetupResultStatus = "complete"
+	ToolingSetupResultStatusNeedsRestart  ToolingSetupResultStatus = "needs_restart"
+	ToolingSetupResultStatusNeedsLicense  ToolingSetupResultStatus = "needs_license"
+	ToolingSetupResultStatusNeedsAdmin    ToolingSetupResultStatus = "needs_admin"
+	ToolingSetupResultStatusNeedsDownload ToolingSetupResultStatus = "needs_download"
+	ToolingSetupResultStatusDeclined      ToolingSetupResultStatus = "declined"
+	ToolingSetupResultStatusFailed        ToolingSetupResultStatus = "failed"
+	ToolingSetupResultStatusCancelled     ToolingSetupResultStatus = "cancelled"
 )
 
 // IsKnown reports whether v is one of the constants above.
 func (v ToolingSetupResultStatus) IsKnown() bool {
 	switch v {
-	case ToolingSetupResultStatusReplanned, ToolingSetupResultStatusComplete, ToolingSetupResultStatusNeedsRestart, ToolingSetupResultStatusNeedsLicense, ToolingSetupResultStatusNeedsAdmin, ToolingSetupResultStatusDeclined, ToolingSetupResultStatusFailed, ToolingSetupResultStatusCancelled:
+	case ToolingSetupResultStatusReplanned, ToolingSetupResultStatusComplete, ToolingSetupResultStatusNeedsRestart, ToolingSetupResultStatusNeedsLicense, ToolingSetupResultStatusNeedsAdmin, ToolingSetupResultStatusNeedsDownload, ToolingSetupResultStatusDeclined, ToolingSetupResultStatusFailed, ToolingSetupResultStatusCancelled:
 		return true
 	}
 	return false
@@ -4511,6 +4564,23 @@ func (v ToolingXcodeResult5Action) IsKnown() bool {
 	return false
 }
 
+// ToolingXcodeResult5InstalledBy is part of a result.
+type ToolingXcodeResult5InstalledBy string
+
+const (
+	ToolingXcodeResult5InstalledByXcodes ToolingXcodeResult5InstalledBy = "xcodes"
+	ToolingXcodeResult5InstalledByMas    ToolingXcodeResult5InstalledBy = "mas"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult5InstalledBy) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult5InstalledByXcodes, ToolingXcodeResult5InstalledByMas:
+		return true
+	}
+	return false
+}
+
 // ToolingXcodeResult5Status is part of a result.
 type ToolingXcodeResult5Status string
 
@@ -4523,6 +4593,90 @@ const (
 func (v ToolingXcodeResult5Status) IsKnown() bool {
 	switch v {
 	case ToolingXcodeResult5StatusInstalled, ToolingXcodeResult5StatusAlreadyInstalled:
+		return true
+	}
+	return false
+}
+
+// ToolingXcodeResult6Action is part of a result.
+type ToolingXcodeResult6Action string
+
+const (
+	ToolingXcodeResult6ActionInstall ToolingXcodeResult6Action = "install"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult6Action) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult6ActionInstall:
+		return true
+	}
+	return false
+}
+
+// ToolingXcodeResult6Reason is part of a result.
+type ToolingXcodeResult6Reason string
+
+const (
+	ToolingXcodeResult6ReasonNoBrowser           ToolingXcodeResult6Reason = "no_browser"
+	ToolingXcodeResult6ReasonDownloadsUnreadable ToolingXcodeResult6Reason = "downloads_unreadable"
+	ToolingXcodeResult6ReasonDownloading         ToolingXcodeResult6Reason = "downloading"
+	ToolingXcodeResult6ReasonWaiting             ToolingXcodeResult6Reason = "waiting"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult6Reason) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult6ReasonNoBrowser, ToolingXcodeResult6ReasonDownloadsUnreadable, ToolingXcodeResult6ReasonDownloading, ToolingXcodeResult6ReasonWaiting:
+		return true
+	}
+	return false
+}
+
+// ToolingXcodeResult6Status is part of a result.
+type ToolingXcodeResult6Status string
+
+const (
+	ToolingXcodeResult6StatusNeedsDownload ToolingXcodeResult6Status = "needs_download"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult6Status) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult6StatusNeedsDownload:
+		return true
+	}
+	return false
+}
+
+// ToolingXcodeResult7Action is part of a result.
+type ToolingXcodeResult7Action string
+
+const (
+	ToolingXcodeResult7ActionInstall ToolingXcodeResult7Action = "install"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult7Action) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult7ActionInstall:
+		return true
+	}
+	return false
+}
+
+// ToolingXcodeResult7Status is part of a result.
+type ToolingXcodeResult7Status string
+
+const (
+	ToolingXcodeResult7StatusNeedsSignIn   ToolingXcodeResult7Status = "needs_sign_in"
+	ToolingXcodeResult7StatusNeedsTerminal ToolingXcodeResult7Status = "needs_terminal"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult7Status) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult7StatusNeedsSignIn, ToolingXcodeResult7StatusNeedsTerminal:
 		return true
 	}
 	return false

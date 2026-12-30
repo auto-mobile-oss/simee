@@ -1,4 +1,6 @@
 use super::*;
+use crate::xcode_download;
+use crate::xcode_releases::{Channel, Release};
 
 fn tool(path: &str, version: &str) -> Tool {
     Tool { path: Some(path.into()), version: Some(version.into()) }
@@ -30,20 +32,40 @@ fn full() -> Probe {
         xcode_select: Some("/Library/Developer/CommandLineTools".into()),
         homebrew_ask: false,
         arm64: true,
-        installer: INSTALLER.into(),
+        download: None,
         can_sudo: Some(true),
     }
 }
 
-/// A Mac with nothing: no Homebrew, no Xcode.
-fn bare() -> Probe {
-    Probe { arm64: true, installer: INSTALLER.into(), ..Probe::default() }
+/// Where Apple has `v`.
+fn download(v: Version) -> Download {
+    let name = format!("Xcode_{v}");
+    let address = format!("https://download.developer.apple.com/Developer_Tools/{name}/{name}.xip");
+    let release = Release {
+        version: v,
+        build: "17E192".into(),
+        channel: Channel::Release,
+        date: None,
+        requires: Some("15.6".into()),
+        download: Some(address),
+    };
+    xcode_download::find(&[release], v, true).expect("an address")
 }
 
-const INSTALLER: &str = "/state/tooling/setup/homebrew-install.sh";
+/// A Mac with nothing: no Homebrew, no Xcode. 26.4 is asked for.
+fn bare() -> Probe {
+    Probe { arm64: true, download: Some(Ok(download(V))), ..Probe::default() }
+}
+
+const V: Version = Version::new(26, 4, 0);
+const ADDRESS: &str = "https://developer.apple.com/services-account/download?path=/Developer_Tools/Xcode_26.4/Xcode_26.4.xip";
+
+fn new_xcode() -> Request {
+    Request { xcode: Some(V), ..ios() }
+}
 
 fn ios() -> Request {
-    Request { xcode: None, runtimes: vec![AppleOs::Ios], select: false }
+    Request { runtimes: vec![AppleOs::Ios], ..Request::default() }
 }
 
 fn ids(p: &Plan) -> Vec<&str> {
@@ -84,7 +106,7 @@ fn an_unaccepted_license_is_accepted_with_sudo_and_named() {
 
 #[test]
 fn a_named_installed_xcode_is_the_target() {
-    let req = Request { xcode: Some(Version::new(26, 6, 0)), runtimes: vec![AppleOs::TvOs], select: true };
+    let req = Request { xcode: Some(Version::new(26, 6, 0)), runtimes: vec![AppleOs::TvOs], select: true, ..Request::default() };
     let p = plan(&full(), &req);
     assert_eq!(p.target.as_ref().map(|t| t.app.as_str()), Some("/Applications/Xcode-26.6.0.app"));
     assert_eq!(ids(&p), ["select", "runtime_tvOS"]);
@@ -100,85 +122,76 @@ fn select_is_skipped_when_already_selected() {
 }
 
 #[test]
-fn a_new_xcode_on_a_bare_mac_installs_everything_in_order() {
-    let req = Request { xcode: Some(Version::new(26, 4, 0)), ..ios() };
-    let p = plan(&bare(), &req);
-    assert_eq!(ids(&p), ["homebrew_download", "homebrew", "brew_install", "xcode_install", "license", "first_launch", "runtime_iOS"]);
-    // Downloaded to a file first (curl's exit is checked), then run.
+fn a_new_xcode_on_a_bare_mac_comes_through_the_browser_and_installs_no_helper() {
+    let p = plan(&bare(), &new_xcode());
+    assert_eq!(ids(&p), ["xcode_install", "license", "first_launch", "runtime_iOS"]);
+    let get = &p.steps[0];
+    assert_eq!(get.command(), "simee tooling xcode install 26.4 --dir /Applications");
+    assert_eq!(get.line(), format!("{} # {ADDRESS}", get.command()));
+    // The address, the size and what the release needs are in what the user reads before saying yes.
+    for want in [ADDRESS, "2.0 GB", "macOS 15.6", "Downloads", "you sign in there"] {
+        assert!(get.what.contains(want), "{want}: {}", get.what);
+    }
+    assert_eq!(p.steps[1].argv[0], "/Applications/Xcode-26.4.0.app/Contents/Developer/usr/bin/xcodebuild");
+    assert_eq!(p.licenses.iter().map(|l| (l.step.as_str(), l.license_id.clone())).collect::<Vec<_>>(), [("license", None)]);
+    assert!(p.notes.iter().any(|n| n.contains("never sees your account") && n.contains("needs_download")));
+    let shown = format!("{p:?}").to_lowercase();
+    assert!(!shown.contains("brew") && !shown.contains("xcodes"), "{shown}");
+    // The same with every helper installed: they are not asked for.
+    let probe = Probe { download: bare().download, ..full() };
+    assert_eq!(plan(&probe, &new_xcode()).steps, p.steps);
+}
+
+#[test]
+fn xcodes_installs_only_when_asked_for_and_there() {
+    let stock = Request { backend: Requested::Stock, ..new_xcode() };
+    let p = plan(&full(), &stock);
+    assert_eq!(ids(&p), ["xcode_install", "license", "first_launch", "runtime_iOS"]);
     assert_eq!(
         p.steps[0].command(),
-        "/usr/bin/curl -fsSL -o /state/tooling/setup/homebrew-install.sh https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
-    );
-    assert_eq!(p.steps[1].command(), "NONINTERACTIVE=1 /bin/bash /state/tooling/setup/homebrew-install.sh");
-    assert_eq!(p.steps[2].command(), "/opt/homebrew/bin/brew install xcodes aria2");
-    assert_eq!(
-        p.steps[3].command(),
         "/opt/homebrew/bin/xcodes install 26.4 --directory /Applications --aria2 /opt/homebrew/bin/aria2c --experimental-unxip --no-superuser --no-color"
     );
-    assert_eq!(p.steps[4].argv[0], "/Applications/Xcode-26.4.0.app/Contents/Developer/usr/bin/xcodebuild");
-    // The CLT under Homebrew's installer, and the new Xcode's agreement (its version unknown until installed).
-    assert_eq!(
-        p.licenses.iter().map(|l| (l.step.as_str(), l.license_id.clone())).collect::<Vec<_>>(),
-        [("homebrew", None), ("license", None)]
-    );
-    assert!(p.notes.iter().any(|n| n.contains("xcodes signin")));
+    assert!(p.steps[0].get.is_none() && p.notes.iter().any(|n| n.contains("xcodes signin")));
+    let no_aria2 = Probe { aria2: Tool::default(), ..full() };
+    assert!(!plan(&no_aria2, &stock).steps[0].command().contains("aria2"));
+    let p = plan(&bare(), &stock);
+    assert!(p.steps.is_empty() && p.blocked.as_deref().is_some_and(|b| b.contains("isn't installed") && b.contains("browser")), "{p:?}");
+    let pinned = Request { sha256: Some("a".repeat(64)), ..stock };
+    assert!(plan(&full(), &pinned).blocked.is_some_and(|b| b.contains("xip_sha256")));
 }
 
 #[test]
-fn only_missing_formulae_are_installed_and_homebrew_ask_is_answered() {
-    let mut probe = full();
-    probe.aria2 = Tool::default();
-    probe.homebrew_ask = true;
-    probe.arm64 = false;
-    let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 1)), ..ios() });
-    assert_eq!(ids(&p)[..2], ["brew_install", "xcode_install"]);
-    assert_eq!(p.steps[0].command(), "HOMEBREW_NO_ASK=1 /opt/homebrew/bin/brew install aria2");
-    // aria2 isn't there yet: xcodes is pointed at where this brew puts it, whatever the CPU.
-    assert!(
-        p.steps[1].command().contains("install 26.4.1 --directory /Applications --aria2 /opt/homebrew/bin/aria2c"),
-        "{}",
-        p.steps[1].command()
-    );
-}
-
-#[test]
-fn helpers_go_where_the_installed_brew_is_not_where_the_cpu_suggests() {
-    // An Intel Homebrew (Rosetta) on Apple silicon: its prefix is /usr/local.
+fn without_an_address_nothing_is_planned() {
     let mut probe = bare();
-    probe.brew = tool("/usr/local/bin/brew", "4.5.2");
-    let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 0)), ..ios() });
-    assert_eq!(ids(&p)[..2], ["brew_install", "xcode_install"]);
-    assert_eq!(p.steps[0].command(), "/usr/local/bin/brew install xcodes aria2");
-    assert!(p.steps[1].command().starts_with("/usr/local/bin/xcodes install 26.4 "), "{}", p.steps[1].command());
-    assert!(p.steps[1].command().contains("--aria2 /usr/local/bin/aria2c"), "{}", p.steps[1].command());
-    // And an arm64 Homebrew on an Intel-built simee: /opt/homebrew.
-    let mut probe = bare();
-    probe.arm64 = false;
-    probe.brew = tool("/opt/homebrew/bin/brew", "4.5.2");
-    let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 0)), ..ios() });
-    assert!(p.steps[1].command().starts_with("/opt/homebrew/bin/xcodes install"), "{}", p.steps[1].command());
-    // No brew: where its installer puts it on this CPU.
-    let mut probe = bare();
-    probe.arm64 = false;
-    let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 0)), ..ios() });
-    assert_eq!(p.steps[2].command(), "/usr/local/bin/brew install xcodes aria2");
-    assert_eq!(p.steps[1].installs, ["Homebrew (in /usr/local)"]);
+    probe.download = Some(Err("the release list has no final Xcode 26.4".into()));
+    let p = plan(&probe, &new_xcode());
+    assert_eq!((p.steps.len(), p.blocked.as_deref()), (0, Some("the release list has no final Xcode 26.4")));
 }
 
 #[test]
-fn homebrew_without_a_place_for_its_installer_is_blocked() {
-    let probe = Probe { arm64: true, ..Probe::default() };
-    let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 0)), ..ios() });
-    assert!(p.blocked.is_some() && p.steps.is_empty(), "{p:?}");
-}
-
-#[test]
-fn helpers_are_not_installed_when_no_xcode_is() {
-    let mut probe = full();
-    probe.xcodes = Tool::default();
-    probe.aria2 = Tool::default();
-    probe.brew = Tool::default();
-    assert!(plan(&probe, &ios()).steps.is_empty());
+fn a_user_who_cannot_finish_is_stopped_before_the_download() {
+    let mut probe = bare();
+    let blocked = |probe: &Probe, req: &Request| {
+        let mut p = plan(probe, req);
+        stop_without_admin(&mut p, probe);
+        p.blocked
+    };
+    for can in [Some(true), None] {
+        probe.can_sudo = can;
+        assert_eq!(blocked(&probe, &new_xcode()), None);
+    }
+    probe.can_sudo = Some(false);
+    let why = blocked(&probe, &new_xcode()).expect("blocked");
+    for want in
+        ["nothing is downloaded", "simee tooling xcode install 26.4 --dir /Applications", "prepare --xcode 26.4 --print", "try_sudo"]
+    {
+        assert!(why.contains(want), "{want}: {why}");
+    }
+    // One that is installed goes on: the run hands its script to an administrator.
+    let mut here = full();
+    here.can_sudo = Some(false);
+    here.installed[1].license_accepted = Some(false);
+    assert_eq!(blocked(&here, &ios()), None);
 }
 
 #[test]
@@ -198,36 +211,58 @@ fn unreadable_pairings_download_with_a_note() {
 }
 
 #[test]
-fn the_token_binds_the_request_and_every_command() {
-    let req = Request { xcode: Some(Version::new(26, 4, 0)), ..ios() };
+fn the_token_binds_the_request_and_every_line() {
+    let req = new_xcode();
     let p = plan(&bare(), &req);
     let t = token(&req, &p.lines());
     assert!(is_token(&t), "{t}");
     assert_eq!(t, token(&req, &p.lines()));
     assert_ne!(t, token(&Request { select: true, ..req.clone() }, &p.lines()));
     assert_ne!(t, token(&req, &p.lines()[1..]));
-    let mut other = bare();
-    other.homebrew_ask = true;
-    assert_ne!(t, token(&req, &plan(&other, &req).lines()), "a changed command is a changed plan");
+    // Release, address, digest and backend each.
+    let of = |probe: &Probe, req: &Request| token(req, &plan(probe, req).lines());
+    let moved = Probe { download: Some(Ok(download(Version::new(26, 4, 1)))), ..bare() };
+    let digest = Request { sha256: Some("a".repeat(64)), ..req.clone() };
+    let native = Request { backend: Requested::Native, ..req.clone() };
+    for other in [of(&moved, &req), of(&bare(), &digest), of(&bare(), &native)] {
+        assert_ne!(t, other, "a changed line is a changed plan");
+    }
+    let command = plan(&bare(), &Request { backend: Requested::Native, ..digest }).steps[0].command();
+    assert!(command.ends_with(&format!("--backend native --xip-sha256 {}", "a".repeat(64))), "{command}");
+}
+
+#[test]
+fn a_token_from_before_the_browser_still_names_the_same_plan() {
+    let mut probe = full();
+    probe.installed[1].license_accepted = Some(false);
+    let xcodebuild = "/Applications/Xcode-27.2.0.app/Contents/Developer/usr/bin/xcodebuild";
+    let old = [format!("sudo {xcodebuild} -license accept")];
+    let req = ios();
+    assert_eq!(req.canonical(), "xcode=-;runtimes=iOS;select=false");
+    assert_eq!(plan(&probe, &req).lines(), old);
 }
 
 #[test]
 fn reconcile_runs_what_is_left_and_refuses_what_wasnt_reviewed() {
-    let req = Request { xcode: Some(Version::new(26, 4, 0)), ..ios() };
+    let req = new_xcode();
     let reviewed = plan(&bare(), &req).lines();
-    // Homebrew and the formulae are in now: only the rest runs; those were done since.
+    // The Xcode is in now, unlicensed: only the rest runs.
     let mut later = bare();
-    later.brew = tool("/opt/homebrew/bin/brew", "7.0.18");
-    later.xcodes = tool("/opt/homebrew/bin/xcodes", "2.2.1");
-    later.aria2 = tool("/opt/homebrew/bin/aria2c", "1.37.0");
+    let mut x = xcode("/Applications/Xcode-26.4.0.app", V, &[]);
+    (x.license_accepted, x.first_launch_done) = (Some(false), Some(false));
+    later.installed.push(x);
     let fresh = plan(&later, &req);
     let run = reconcile(&reviewed, &fresh).expect("a part of the reviewed plan");
-    assert_eq!(run.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["xcode_install", "license", "first_launch", "runtime_iOS"]);
-    assert_eq!(already_done(&reviewed, &fresh).len(), 3, "the download, the installer and the formulae");
+    assert_eq!(run.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["license", "first_launch", "runtime_iOS"]);
+    assert_eq!(already_done(&reviewed, &fresh), reviewed[..1]);
     // A step the reviewed plan didn't list (another runtime) refuses the whole run.
-    let more = Request { runtimes: vec![AppleOs::Ios, AppleOs::TvOs], ..req };
+    let more = Request { runtimes: vec![AppleOs::Ios, AppleOs::TvOs], ..req.clone() };
     let unreviewed = reconcile(&reviewed, &plan(&later, &more)).expect_err("a new step");
     assert_eq!(unreviewed, ["/Applications/Xcode-26.4.0.app/Contents/Developer/usr/bin/xcodebuild -downloadPlatform tvOS"]);
+    // So does a plan from when Homebrew's xcodes installed the Xcode.
+    let mut old = vec!["/opt/homebrew/bin/brew install xcodes aria2".to_owned(), "/opt/homebrew/bin/xcodes install 26.4".into()];
+    old.extend_from_slice(&reviewed[1..]);
+    assert_eq!(reconcile(&old, &plan(&bare(), &req)).expect_err("the browser wasn't reviewed"), reviewed[..1]);
 }
 
 #[test]

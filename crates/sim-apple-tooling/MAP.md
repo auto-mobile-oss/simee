@@ -5,7 +5,7 @@
 The iOS tooling and Xcode host logic, a crate above `sim-core` (#2640): the Xcode in use, the Apple tooling inventory and check, guided setup, runtime staging, iOS cleanup and goldens. Its tests read the simctl and xcodes fixtures in `crates/sim-core/testdata/`.
 
 - `apple_cleanup.rs`: `tooling_cleanup` on iOS (#864): which caches and runtimes an Apple cleanup may offer, judged from the inventory, and why anything else stays
-- `apple_setup.rs`: guided Apple setup (#1357): the plan (Homebrew, xcodes, aria2, Xcode, license, first launch, runtimes) as exact commands, its consent token and reconciling a resumed run; tests in `apple_setup_tests.rs`
+- `apple_setup.rs`: guided Apple setup (#1357): the plan (an Xcode through the browser, or an installed xcodes, its license, first launch, runtimes) as exact commands, its consent token and reconciling a resumed run; tests in `apple_setup_tests.rs`
 - `apple_setup_tests.rs`: `apple_setup`'s tests
 - `apple_tooling.rs`: `simctl runtime match list`/`list devices` and `xcodes` output: the Apple tooling inventory, SDK-to-runtime mismatches and check (the runtime list itself is `sim_core::apple_runtime`)
 - `apple_tooling/stage.rs`: what staging and adding a simulator runtime decide (#867): runtime items, the `xcodebuild`/`simctl` commands, the export's disk image, `match set` after an add, and whether a running device blocks a delete
@@ -23,6 +23,8 @@ The iOS tooling and Xcode host logic, a crate above `sim-core` (#2640): the Xcod
 - `runtime_fetch_tests.rs`: `runtime_fetch`'s tests, against a local server
 - `tooling_apply.rs`: what stage, apply and rollback decide before touching a file: disk-space estimate, the policy's answer as a gate, whether a running device uses the target, the Android golden rebuild plan; #862
 - `xcode.rs`: which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, simee's own pin (#866, `tooling_xcode`), the selection and installed apps, ties to the non-beta then the smaller path
+- `xcode_download.rs`: getting an Xcode's `.xip` through the user's browser (#3662): the fixed address and the checked path from the release list, the names a browser gives the file, which file is whole, and the bounded wait over an injected desk (browser, clock, cancel); tests in `xcode_download_tests.rs`
+- `xcode_download_tests.rs`: `xcode_download`'s tests, with a fake browser and clock
 - `xcode_host.rs`: its filesystem probe, once per process, and the pin file `<state dir>/xcode-pin` read on every call, from `sim_core::state_dir`, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source
 - `xcode_install.rs`: installing an Xcode from a local `.xip` (#3662): the request, its source (a file or a folder), the names Apple gives a `.xip`, the strict reading of `pkgutil`'s answer, and what is asked of the host; tests in `xcode_install_tests.rs`
 - `xcode_install/run.rs`: the install: private staging beside the destination under a lock, one copy, digest, signature and checksums before expanding, the native or stock reader, the app's checks, and a rename that replaces nothing; tests in `xcode_install/run_tests.rs`

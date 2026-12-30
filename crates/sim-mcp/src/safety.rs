@@ -71,7 +71,7 @@ pub const CONFIRM: &[&str] = &[
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
-    // Guided Apple setup (#1357): installs Homebrew, formulae, an Xcode and runtimes, and accepts
+    // Guided Apple setup (#1357): gets an Xcode through the browser and runtimes, and accepts
     // Apple's license, under the reviewed plan's token. An agent never accepts a license alone.
     "tooling_setup",
 ];
