@@ -94,6 +94,26 @@ pub enum ToolingCmd {
     Setup(SetupArgs),
 }
 
+/// What `--os` takes: the simulator OSes an Apple call can be limited to (#6185).
+const OSES: [&str; 4] = ["ios", "tvos", "watchos", "visionos"];
+
+/// Puts `--os` in `params` when it was given; without it the host's `SIMEE_APPLE_OSES` applies.
+fn limit(params: &mut Value, os: Vec<String>) {
+    if !os.is_empty() {
+        params["os"] = json!(os);
+    }
+}
+
+/// The simulator OSes an answer was limited to, and what limited it; nothing for a whole one.
+fn print_scope(r: &Value, out: &mut dyn Write) -> Result<()> {
+    let oses: Vec<&str> = r["scoped_to"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !oses.is_empty() {
+        let by = if r["scoped_by"] == "os" { "--os" } else { r["scoped_by"].as_str().unwrap_or("?") };
+        writeln!(out, "only {} ({by})", oses.join(", "))?;
+    }
+    Ok(())
+}
+
 /// `simee tooling setup`'s arguments.
 #[derive(clap::Args)]
 pub struct SetupArgs {
@@ -103,6 +123,10 @@ pub struct SetupArgs {
     /// A simulator runtime to have paired with it: iOS (default), watchOS, tvOS, visionOS; repeat for more.
     #[arg(long = "runtime")]
     pub runtimes: Vec<String>,
+    /// Apple: only these simulator OSes, `ios`, `tvos`, `watchos`, `visionos` (repeat it, or separate them with commas);
+    /// default `SIMEE_APPLE_OSES`, else all. A `--runtime` outside them is refused.
+    #[arg(long, value_delimiter = ',', value_parser = OSES)]
+    pub os: Vec<String>,
     /// Also point xcode-select at that Xcode (sudo).
     #[arg(long)]
     pub select: bool,
@@ -261,6 +285,10 @@ pub struct StageArgs {
     /// `android` (default): SDK packages. `ios`: simulator runtimes, named by build (`ios:24B8118`).
     #[arg(long, value_parser = ["android", "ios"], default_value = "android")]
     pub platform: String,
+    /// Apple: only these simulator OSes, `ios`, `tvos`, `watchos`, `visionos` (repeat it, or separate them with commas);
+    /// default `SIMEE_APPLE_OSES`, else all. An item outside them is refused.
+    #[arg(long, value_delimiter = ',', value_parser = OSES)]
+    pub os: Vec<String>,
     /// Answer the policy's prompt: a person already agreed. It does not accept a license.
     #[arg(long, short = 'y')]
     pub yes: bool,
@@ -271,10 +299,13 @@ pub struct StageArgs {
     /// Xcode license is accepted), then `xcodebuild`.
     #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache"])]
     pub source: Option<String>,
-    /// iOS: a shared download cache, a directory (read and filled), or an https mirror or
-    /// `s3://bucket/prefix` (read only; docs/farm.md "A shared runtime cache"); default `SIMEE_RUNTIME_CACHE`.
+    /// iOS: a shared download cache, a directory (read and filled), a read-only https mirror, or
+    /// `s3://bucket/prefix` (docs/farm.md "A shared runtime cache"); default `SIMEE_RUNTIME_CACHE`.
     #[arg(long)]
     pub cache: Option<String>,
+    /// iOS: store what this stage fetched in the `s3://` cache too, for the other hosts. It needs credentials that may write there.
+    #[arg(long)]
+    pub cache_write: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -333,6 +364,10 @@ pub struct CheckArgs {
     /// Only android or ios (default: both; ios only on macOS).
     #[arg(long)]
     pub platform: Option<String>,
+    /// Apple: only these simulator OSes, `ios`, `tvos`, `watchos`, `visionos` (repeat it, or separate them with commas);
+    /// default `SIMEE_APPLE_OSES`, else all.
+    #[arg(long, value_delimiter = ',', value_parser = OSES)]
+    pub os: Vec<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -498,6 +533,10 @@ pub struct ListArgs {
     /// Only android or ios (default: both; ios only on macOS).
     #[arg(long)]
     pub platform: Option<String>,
+    /// Apple: only these simulator OSes, `ios`, `tvos`, `watchos`, `visionos` (repeat it, or separate them with commas);
+    /// default `SIMEE_APPLE_OSES`, else all. What is installed stays listed.
+    #[arg(long, value_delimiter = ',', value_parser = OSES)]
+    pub os: Vec<String>,
     /// Skip the size walk (faster on a large SDK).
     #[arg(long)]
     pub no_sizes: bool,
@@ -518,14 +557,20 @@ pub fn gets_xcode(method: &str, params: &Value) -> bool {
     }
 }
 
+/// Whether the call stores a runtime in a shared cache, where a Ctrl-C must not leave half an upload.
+pub fn fills_a_cache(method: &str, params: &Value) -> bool {
+    method == "tooling_stage" && params["cache_write"] == true
+}
+
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     match command {
         ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
-        ToolingCmd::Check(CheckArgs { channel, refresh, offline, platform, json }) => {
+        ToolingCmd::Check(CheckArgs { channel, refresh, offline, platform, os, json }) => {
             let mut params = json!({"channel": channel, "refresh": refresh, "offline": offline});
             if let Some(p) = platform {
                 params["platform"] = json!(p);
             }
+            limit(&mut params, os);
             let r = call("tooling_check", params)?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -617,15 +662,30 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             change("tooling_install", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Images(a) => images(a, call, out, ask)?,
-        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, source, cache, json }) => {
+        ToolingCmd::Stage(StageArgs {
+            items,
+            channel,
+            platform,
+            os,
+            yes,
+            accept_android_sdk_license,
+            source,
+            cache,
+            cache_write,
+            json,
+        }) => {
             let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
             if platform == "ios" {
                 params["platform"] = json!("ios");
                 params["source"] = json!(source);
                 // A path is the caller's: the server it is forwarded to runs elsewhere.
                 params["cache"] = json!(cache.map(|c| absolute_cache(&c)).transpose()?);
-            } else if source.is_some() || cache.is_some() {
-                return Err(anyhow::anyhow!("--source and --cache are for iOS runtimes: add --platform ios"));
+                limit(&mut params, os);
+                if cache_write {
+                    params["cache_write"] = json!(true);
+                }
+            } else if source.is_some() || cache.is_some() || cache_write || !os.is_empty() {
+                return Err(anyhow::anyhow!("--source, --cache, --cache-write and --os are for iOS runtimes: add --platform ios"));
             } else {
                 license::param(&mut params, accept_android_sdk_license);
             }
@@ -648,11 +708,12 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
         }
         ToolingCmd::Clean(a) => clean(a, call, out, ask)?,
         ToolingCmd::Setup(a) => setup(a, call, out, ask)?,
-        ToolingCmd::List(ListArgs { kind, platform, no_sizes, json, missing }) => {
+        ToolingCmd::List(ListArgs { kind, platform, os, no_sizes, json, missing }) => {
             let mut params = json!({"kind": kind, "sizes": !no_sizes});
             if let Some(p) = platform {
                 params["platform"] = json!(p);
             }
+            limit(&mut params, os);
             let r = call("tooling_inventory", params)?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -740,6 +801,7 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
     let SetupArgs {
         xcode,
         runtimes,
+        os,
         select,
         try_sudo,
         backend,
@@ -754,9 +816,9 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
     } = a;
     let android = platform.as_deref() == Some("android");
     let mut params = if android {
-        if xcode.is_some() || !runtimes.is_empty() || select || try_sudo || backend.is_some() || xip_sha256.is_some() {
+        if xcode.is_some() || !runtimes.is_empty() || select || try_sudo || backend.is_some() || xip_sha256.is_some() || !os.is_empty() {
             anyhow::bail!(
-                "`--xcode`, `--runtime`, `--select`, `--backend`, `--xip-sha256` and `--try-sudo` are Apple's: Android's setup takes `--api` and `--tag`"
+                "`--xcode`, `--runtime`, `--os`, `--select`, `--backend`, `--xip-sha256` and `--try-sudo` are Apple's: Android's setup takes `--api` and `--tag`"
             );
         }
         json!({"platform": "android", "api": api, "tag": tag})
@@ -770,6 +832,7 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
     if !runtimes.is_empty() {
         params["runtimes"] = json!(runtimes);
     }
+    limit(&mut params, os);
     if try_sudo {
         params["try_sudo"] = json!(true);
     }
@@ -851,6 +914,7 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
 }
 
 fn print_setup_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
+    print_scope(r, out)?;
     for h in r["detected"]["helpers"].as_array().into_iter().flatten() {
         let found = match (h["path"].as_str(), h["version"].as_str()) {
             (Some(p), Some(v)) => format!("{v} at {p}"),
@@ -1122,6 +1186,7 @@ fn print_images(r: &Value, out: &mut dyn Write) -> Result<()> {
 }
 
 fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
+    print_scope(r, out)?;
     let results = r["results"].as_array().map(Vec::as_slice).unwrap_or_default();
     if results.is_empty() {
         writeln!(out, "{}", r["note"].as_str().unwrap_or("nothing to do"))?;
@@ -1144,6 +1209,15 @@ fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
         }
         for why in i["native_skipped"].as_array().into_iter().flatten() {
             writeln!(out, "{:<19} not used: {}", "", text(why))?;
+        }
+        // Whether it is in the shared cache now.
+        let fill = &i["cache_fill"];
+        if fill["stored"] == true {
+            let at = fill["object"].as_str().or_else(|| fill["dir"].as_str()).unwrap_or("the cache");
+            let already = if fill["was_there"] == true { " already" } else { "" };
+            writeln!(out, "{:<19} in the cache{already}: {at}", "")?;
+        } else if let Some(why) = fill["reason"].as_str() {
+            writeln!(out, "{:<19} not stored in the cache: {why}", "")?;
         }
         if let Some(by) = i["in_use_by"].as_array().filter(|b| !b.is_empty()) {
             writeln!(out, "{:<19} in use by {}", "", by.iter().map(text).collect::<Vec<_>>().join(", "))?;
@@ -1273,6 +1347,7 @@ fn print_apple_check(r: &Value, out: &mut dyn Write) -> Result<()> {
     if let Some(e) = r["error"].as_str() {
         return Ok(writeln!(out, "apple: {e}")?);
     }
+    print_scope(r, out)?;
     let empty = Vec::new();
     for i in r["items"].as_array().unwrap_or(&empty) {
         let (id, have) = (text(&i["id"]), i["installed"].as_str().unwrap_or("?"));
@@ -1314,6 +1389,7 @@ fn print_apple_inventory(r: &Value, out: &mut dyn Write) -> Result<()> {
     if let Some(e) = r["error"].as_str() {
         return Ok(writeln!(out, "apple: {e}")?);
     }
+    print_scope(r, out)?;
     let empty = Vec::new();
     for i in r["items"].as_array().unwrap_or(&empty) {
         let mut line = item_line(i);
@@ -1724,6 +1800,7 @@ mod tests {
         let args = SetupArgs {
             xcode: None,
             runtimes: vec!["tvOS".into()],
+            os: vec![],
             select: false,
             try_sudo: false,
             backend: None,
@@ -1769,6 +1846,7 @@ mod tests {
         let args = SetupArgs {
             xcode: None,
             runtimes: Vec::new(),
+            os: vec![],
             select: false,
             try_sudo: false,
             backend: None,
@@ -1788,6 +1866,7 @@ mod tests {
         let args = SetupArgs {
             xcode: None,
             runtimes: Vec::new(),
+            os: vec![],
             select: false,
             try_sudo: false,
             backend: None,
@@ -1815,6 +1894,7 @@ mod tests {
         let args = SetupArgs {
             xcode: None,
             runtimes: Vec::new(),
+            os: vec![],
             select: false,
             try_sudo: false,
             backend: None,
@@ -1862,6 +1942,7 @@ mod tests {
         let args = SetupArgs {
             xcode: None,
             runtimes: Vec::new(),
+            os: vec![],
             select: false,
             try_sudo: false,
             backend: None,
@@ -1950,6 +2031,7 @@ mod tests {
         let args = SetupArgs {
             xcode: None,
             runtimes: Vec::new(),
+            os: vec![],
             select: false,
             try_sudo: false,
             backend: None,
@@ -1985,7 +2067,7 @@ mod tests {
                     "newest": {"revision": "7", "channel": "stable", "archive_bytes": 1}},
                 {"id": "system-images;android-36;default;arm64-v8a", "installed": "2", "status": "unknown", "channel": "stable", "pinned": false,
                     "reason": "no repository manifest lists it"}]});
-        let args = CheckArgs { channel: Some("beta".into()), refresh: false, offline: true, platform: None, json: false };
+        let args = CheckArgs { channel: Some("beta".into()), refresh: false, offline: true, platform: None, os: vec![], json: false };
         let (text, calls) = printed(ToolingCmd::Check(args), reply);
         assert_eq!(calls, [("tooling_check".to_owned(), json!({"channel": "beta", "refresh": false, "offline": true}))]);
         assert!(
@@ -2047,7 +2129,7 @@ mod tests {
     fn check_does_not_call_a_stale_row_up_to_date() {
         let item =
             json!({"id": "platform-tools", "installed": "37", "status": "up_to_date", "channel": "stable", "channel_from": "setting"});
-        let args = || CheckArgs { channel: None, refresh: false, offline: true, platform: None, json: false };
+        let args = || CheckArgs { channel: None, refresh: false, offline: true, platform: None, os: vec![], json: false };
         let (fresh, _) = printed(ToolingCmd::Check(args()), json!({"updates": 0, "stale": false, "items": [item.clone()]}));
         let (old, _) = printed(ToolingCmd::Check(args()), json!({"updates": 0, "stale": true, "items": [item]}));
         assert!(fresh.contains("37  up to date (stable)"), "{fresh}");
@@ -2119,6 +2201,40 @@ mod tests {
     }
 
     #[test]
+    fn cache_write_is_sent_for_ios_only_and_only_when_given() {
+        let stage = |platform: &str, cache_write: bool| {
+            let mut sent = Vec::new();
+            let args = StageArgs {
+                items: vec!["ios:24B8118".into()],
+                channel: None,
+                platform: platform.into(),
+                os: vec![],
+                yes: true,
+                accept_android_sdk_license: false,
+                source: None,
+                cache: None,
+                cache_write,
+                json: false,
+            };
+            let ran = run(
+                ToolingCmd::Stage(args),
+                &mut |m, p| {
+                    sent.push((m.to_owned(), p));
+                    Ok(json!({"results": []}))
+                },
+                &mut Vec::new(),
+                &mut |_| Ok(None),
+            );
+            ran.map(|()| sent.remove(0))
+        };
+        let (method, params) = stage("ios", true).expect("sent");
+        assert!(params["cache_write"] == true && fills_a_cache(&method, &params), "{params}");
+        let (method, params) = stage("ios", false).expect("sent");
+        assert!(params.get("cache_write").is_none() && !fills_a_cache(&method, &params), "{params}");
+        assert!(stage("android", true).expect_err("android").to_string().contains("--platform ios"));
+    }
+
+    #[test]
     fn a_relative_cache_is_made_absolute_here_and_a_url_is_left_alone() {
         let c = absolute_cache("rtcache").expect("path");
         assert!(std::path::Path::new(&c).is_absolute() && c.ends_with("rtcache"), "{c}");
@@ -2133,7 +2249,10 @@ mod tests {
              "native_skipped": ["cache: ios-24B8118 wasn't read from s3://farm-cache/rt: no AWS credentials"]},
             {"id": "tvos:24K122", "status": "staged", "revision": "24K122", "bytes": 4_000_000_000u64, "source": "cache",
              "object": "s3://farm-cache/rt/tvos-24K122/a.dmg"},
-            {"id": "ios:23F81a", "status": "installed", "revision": "23F81a", "source": "xcodebuild"},
+            {"id": "ios:23F81a", "status": "installed", "revision": "23F81a", "source": "xcodebuild",
+             "cache_fill": {"stored": false, "reason": "no image"}},
+            {"id": "watchos:23T570", "status": "staged", "bytes": 1, "cache_fill": {"stored": true, "object": "s3://farm-cache/rt/w.dmg", "was_there": false}},
+            {"id": "xros:23N1", "status": "staged", "bytes": 1, "cache_fill": {"stored": true, "object": "s3://farm-cache/rt/x.dmg", "was_there": true}},
             {"id": "ios:22G86", "status": "failed", "revision": "22G86", "source": "cache", "reason": "cache: no entry"}]});
         let mut out = Vec::new();
         print_change(&r, &mut out).expect("printed");
@@ -2144,6 +2263,9 @@ mod tests {
             "source: cache, s3://farm-cache/rt/tvos-24K122/a.dmg\n",
             "source: xcodebuild\n",
             "cache: no entry\n",
+            "not stored in the cache: no image\n",
+            "in the cache: s3://farm-cache/rt/w.dmg\n",
+            "in the cache already: s3://farm-cache/rt/x.dmg\n",
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
@@ -2360,8 +2482,10 @@ mod tests {
             ],
             "bytes": 4_302_004_608u64
         });
-        let (out, calls) =
-            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: false, json: false, missing: false }), reply);
+        let (out, calls) = printed(
+            ToolingCmd::List(ListArgs { kind: None, platform: None, os: vec![], no_sizes: false, json: false, missing: false }),
+            reply,
+        );
         assert_eq!(calls, [("tooling_inventory".to_owned(), json!({"kind": null, "sizes": true}))]);
         assert_eq!(
             out,
@@ -2389,13 +2513,17 @@ mod tests {
             "stock_emulators_running": true,
             "unidentified_emulators_running": true
         });
-        let (out, _) =
-            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply.clone());
+        let (out, _) = printed(
+            ToolingCmd::List(ListArgs { kind: None, platform: None, os: vec![], no_sizes: true, json: false, missing: false }),
+            reply.clone(),
+        );
         assert!(out.starts_with("a stock emulator is running"), "{out}");
         assert!(out.contains("2 AVD homes recorded earlier are gone"), "{out}");
         assert!(!out.contains("(missing)"), "{out}");
-        let (out, _) =
-            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: true }), reply);
+        let (out, _) = printed(
+            ToolingCmd::List(ListArgs { kind: None, platform: None, os: vec![], no_sizes: true, json: false, missing: true }),
+            reply,
+        );
         assert!(out.contains("AVD home /a (missing)\nAVD home /b (missing)\n"), "{out}");
         assert!(!out.contains("recorded earlier"), "{out}");
     }
@@ -2408,8 +2536,10 @@ mod tests {
             "stock_emulators_running": true,
             "unidentified_emulators_running": false
         });
-        let (out, _) =
-            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply);
+        let (out, _) = printed(
+            ToolingCmd::List(ListArgs { kind: None, platform: None, os: vec![], no_sizes: true, json: false, missing: false }),
+            reply,
+        );
         assert!(!out.contains("a stock emulator is running"), "{out}");
     }
 
@@ -2417,7 +2547,14 @@ mod tests {
     fn list_passes_kind_and_no_sizes_and_prints_json() {
         let reply = json!({"items": [], "avd_homes": []});
         let (out, calls) = printed(
-            ToolingCmd::List(ListArgs { kind: Some("golden".into()), platform: None, no_sizes: true, json: true, missing: false }),
+            ToolingCmd::List(ListArgs {
+                kind: Some("golden".into()),
+                platform: None,
+                os: vec![],
+                no_sizes: true,
+                json: true,
+                missing: false,
+            }),
             reply.clone(),
         );
         assert_eq!(calls[0].1, json!({"kind": "golden", "sizes": false}));
@@ -2435,7 +2572,14 @@ mod tests {
             "device_sets": [{"path": "/d", "exists": true, "devices": 2}, {"path": "/gone", "exists": false}],
             "mismatches": [mismatch], "bytes": 3_753_865_700_u64});
         let (out, calls) = printed(
-            ToolingCmd::List(ListArgs { kind: None, platform: Some("ios".into()), no_sizes: false, json: false, missing: false }),
+            ToolingCmd::List(ListArgs {
+                kind: None,
+                platform: Some("ios".into()),
+                os: vec![],
+                no_sizes: false,
+                json: false,
+                missing: false,
+            }),
             reply,
         );
         assert_eq!(calls[0].1, json!({"kind": null, "sizes": true, "platform": "ios"}));
@@ -2452,7 +2596,7 @@ mod tests {
         let check = json!({"items": [], "updates": 0, "apple": {"platform": "ios", "updates": 1, "mismatches": 1, "matches": [
             {"xcode": "X", "sdk": "watchos27.2", "status": "match"}, {"xcode": "X", "sdk": "appletvos27.2", "status": "missing", "reason": "r"}],
             "items": [{"kind": "xcode", "id": "Xcode 26.4.0 (17E192)", "installed": "26.4.0", "status": "update", "newest": {"version": "27.2.0"}}]}});
-        let args = CheckArgs { channel: None, refresh: false, offline: false, platform: None, json: false };
+        let args = CheckArgs { channel: None, refresh: false, offline: false, platform: None, os: vec![], json: false };
         let (out, _) = printed(ToolingCmd::Check(args), check);
         assert!(out.contains("Xcode 26.4.0 (17E192)  26.4.0 -> 27.2.0  update available\n"), "{out}");
         assert!(out.contains("X appletvos27.2  missing: r\n") && !out.contains("watchos27.2"), "{out}");
@@ -2462,8 +2606,10 @@ mod tests {
     #[test]
     fn list_prints_the_registry_note_and_the_stock_emulator_warning() {
         let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true, "unidentified_emulators_running": true});
-        let (out, _) =
-            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply);
+        let (out, _) = printed(
+            ToolingCmd::List(ListArgs { kind: None, platform: None, os: vec![], no_sizes: true, json: false, missing: false }),
+            reply,
+        );
         assert!(out.contains("registry: r.json doesn't parse\n"), "{out}");
         assert!(out.contains("a stock emulator is running"), "{out}");
     }
@@ -2486,10 +2632,12 @@ mod tests {
                 items: vec![],
                 channel: None,
                 platform: "android".into(),
+                os: vec![],
                 yes: false,
                 accept_android_sdk_license: false,
                 source: None,
                 cache: None,
+                cache_write: false,
                 json: false,
             }),
             &mut |m, p| {
@@ -2522,10 +2670,12 @@ mod tests {
                 items: vec![],
                 channel: None,
                 platform: "android".into(),
+                os: vec![],
                 yes: false,
                 accept_android_sdk_license: false,
                 source: None,
                 cache: None,
+                cache_write: false,
                 json: false,
             }),
             &mut |_, _| {
@@ -2685,6 +2835,23 @@ mod tests {
         assert!(out.contains("plan token: 0123456789abcdef"), "{out}");
     }
 
+    /// The `os` the one call was given.
+    fn seen_os(calls: &std::result::Result<Vec<(String, Value)>, String>) -> Value {
+        let [(_, p)] = calls.as_deref().expect("one call") else { panic!("one call: {calls:?}") };
+        p["os"].clone()
+    }
+
+    #[test]
+    fn an_answer_says_what_it_was_limited_to() {
+        let args = || ListArgs { kind: None, platform: Some("ios".into()), os: vec![], no_sizes: true, json: false, missing: false };
+        let reply =
+            json!({"platform": "ios", "items": [], "mismatches": [], "scoped_to": ["ios", "tvos"], "scoped_by": "SIMEE_APPLE_OSES"});
+        let (out, _) = printed(ToolingCmd::List(args()), reply);
+        assert!(out.starts_with("only ios, tvos (SIMEE_APPLE_OSES)\n"), "{out}");
+        let (out, _) = printed(ToolingCmd::List(args()), json!({"platform": "ios", "items": [], "mismatches": []}));
+        assert!(!out.contains("only "), "{out}");
+    }
+
     #[test]
     fn platform_ios_and_no_prewarm_reach_the_methods_and_android_sends_neither() {
         use clap::Parser;
@@ -2721,6 +2888,15 @@ mod tests {
         assert!(seen[0].1.get("platform").is_none() && seen[0].1.get("prewarm").is_none());
         assert!(run_args(&["apply", "--no-prewarm", "-y"]).expect_err("android").contains("--platform ios"));
         assert!(run_args(&["stage", "--platform", "tvos"]).is_err());
+        // #6185: `--os`, once or several times, or with commas; left out, no parameter is sent.
+        assert!(seen_os(&run_args(&["stage", "--platform", "ios", "-y"])).is_null());
+        assert_eq!(seen_os(&run_args(&["stage", "--platform", "ios", "--os", "ios", "ios:24B8118", "-y"])), json!(["ios"]));
+        assert_eq!(seen_os(&run_args(&["list", "--os", "ios,tvos"])), json!(["ios", "tvos"]));
+        assert_eq!(seen_os(&run_args(&["check", "--os", "ios", "--os", "watchos"])), json!(["ios", "watchos"]));
+        assert_eq!(seen_os(&run_args(&["setup", "--plan", "--os", "ios"])), json!(["ios"]));
+        assert!(run_args(&["stage", "--os", "ios", "-y"]).expect_err("android").contains("--platform ios"));
+        assert!(run_args(&["setup", "--platform", "android", "--os", "ios", "--plan"]).expect_err("android").contains("`--os`"));
+        assert!(run_args(&["list", "--os", "ipados"]).is_err());
     }
 
     #[test]

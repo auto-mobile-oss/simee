@@ -230,7 +230,7 @@ runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
 - With no display, `CI` set or `-no-window`, a phone boots at 540x960 and 30 Hz, as in software mode;
   `emu -avd NAME -profile full` keeps the AVD's own screen.
 - Images need API 29 or newer ([android.md](android.md#api-29-to-33-on-x86-64-linux)). arm64 images are refused.
-- arm64 Linux with KVM is a different board that no Android image has been booted on yet
+- arm64 Linux with KVM is a different board that has booted Android only in a nested VM, not on bare metal
   ([android.md](android.md#linux-hosts-with-kvm)).
 
 ## Linux: a container image
@@ -283,7 +283,7 @@ volume lacks it. With `SIMEE_PROVISION_API=none` a start downloads nothing, for 
 
 Limits:
 
-- x86_64 (amd64) only: there is no arm64 image, and no Android image has been booted on arm64 KVM. What
+- x86_64 (amd64) only: there is no arm64 image, and arm64 KVM hasn't been tried in a container. What
   [KVM on Linux](#linux-android-with-kvm) says about images and rendering applies here.
 - The host's kernel has to be Linux 4.13 or newer, and 5.16 or newer for `clock` to move the guest's time.
 - Without `/dev/kvm`, simee's own CPU needs memory it can run code from (`memfd_create`, `vm.memfd_noexec` 0 or 1), and
@@ -348,6 +348,9 @@ What to know before you rely on it ([all of it](android.md#limits-of-simees-own-
   (`getprop`, `pm`, `dumpsys`). Boots, frames while scrolling, app starts, file transfers and installs are faster, and memory and idle
   CPU lower. The numbers are [from shared hosted machines](benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841);
   a quiet host's are [owed](benchmarks-pending.md).
+- **It takes some 440 MiB more memory a device since it keeps 512 MiB of translated code and not 256**, for apps that open sooner. The numbers above are
+  from before that. `simee boot --lower-memory yes`, or `SIMEE_LOWER_MEMORY=yes` for every start, has the
+  old size. On a terminal `simee boot` asks when another device runs already ([more](api.md#less-memory-per-android-device-without-kvm)).
 - **The console's `clock` changes and `profile start` don't work** without KVM.
 - `EMU_X86_CPU=interpreter` runs the guest without translated code. It is for finding mistakes, not for use: a test kernel took
   about 47 s to its first program's line, against 1.0 s with translated code.

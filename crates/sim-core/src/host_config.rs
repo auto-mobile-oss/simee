@@ -9,6 +9,7 @@
 //! Reading the file, `SIGHUP` and applying belong to the front ends.
 
 use crate::broker::liveness;
+use crate::lower_memory;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -16,7 +17,7 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 /// The tables and keys the file knows; anything else is an error naming it.
-const TOP: [&str; 17] = [
+const TOP: [&str; 18] = [
     "namespace",
     "state_dir",
     "cache_dir",
@@ -31,6 +32,7 @@ const TOP: [&str; 17] = [
     "ceilings",
     "pools",
     "goldens",
+    "lower_memory",
     "sessions",
     "mcp",
     "logging",
@@ -93,6 +95,8 @@ pub struct HostConfig {
     pub ceilings: Ceilings,
     pub pools: Vec<Pool>,
     pub goldens: Vec<String>,
+    /// [`lower_memory::ENV`]: `yes`, `no` or `ask`.
+    pub lower_memory: Option<lower_memory::Choice>,
     /// `[sessions]` (#5462), as [`liveness::WINDOWS_ENV`] has it.
     pub session_windows: Option<String>,
     pub mcp: Mcp,
@@ -315,6 +319,9 @@ pub fn parse(text: &str) -> R<HostConfig> {
     if let Some(v) = item("goldens") {
         c.goldens = strings(v, "goldens")?;
     }
+    if let Some(v) = item("lower_memory") {
+        c.lower_memory = lower_memory::choice("`lower_memory`", Some(&string(v, "lower_memory")?))?;
+    }
     if let Some(v) = item("sessions") {
         let t = table(v, "sessions")?;
         known(t, "sessions", &liveness::WINDOW_KEYS)?;
@@ -380,6 +387,9 @@ impl HostConfig {
         if let Some(r) = &self.emu_ports {
             all.push(("SIMEE_EMU_PORTS", format!("{}-{}", r.start(), r.end()).into()));
         }
+        if let Some(c) = self.lower_memory {
+            all.push((lower_memory::ENV, c.name().into()));
+        }
         if let Some(w) = &self.session_windows {
             all.push((liveness::WINDOWS_ENV, w.into()));
         }
@@ -438,6 +448,7 @@ impl HostConfig {
             ("xcode_dir", self.xcode_dir != running.xcode_dir),
             ("socket", self.socket != running.socket),
             ("ports.emu", self.emu_ports != running.emu_ports),
+            ("lower_memory", self.lower_memory != running.lower_memory),
             ("sessions", self.session_windows != running.session_windows),
             ("mcp.toolsets", self.mcp.toolsets != running.mcp.toolsets),
             ("mcp.read_only", self.mcp.read_only != running.mcp.read_only),

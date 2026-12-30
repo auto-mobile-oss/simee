@@ -23,9 +23,11 @@ ROOTS = [
     "simee-emu",
     "simee-aap",
     "simee-aapframe",
+    "simee-emu-a64walk",
     "simee-emu-container",
     "simee-emu-diskmath",
     "simee-emu-fdt",
+    "simee-emu-gicv3",
     "simee-emu-gpumath",
     "simee-emu-ioapic",
     "simee-emu-lapic",
@@ -49,7 +51,9 @@ ROOTS = [
 # doesn't have.
 CURL = {
     "simee-apple-tooling": [
+        "runtime_fetch::instance_role::tests::over_http::",
         "runtime_fetch::s3::tests::over_http::",
+        "runtime_fetch::s3::write::tests::over_http::",
         "runtime_fetch::tests::a_mirror_and_a_fake_are_read_through_get_from",
         "runtime_fetch::tests::a_mirrors_redirect_is_followed_only_to_https",
         "runtime_fetch::tests::a_slow_transfer_that_moves_is_not_ended",
@@ -159,7 +163,7 @@ INTEGRATION_SKIP = {
 }
 # The codecs CI's `linux` job turns on for its tests. Their crates are optional dependencies, which crate_universe leaves
 # out of @crates: they come from @codecs (bazel/codecs/Cargo.toml).
-CODECS = "simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus"
+CODECS = "simee/openh264,simee/hevc,simee/vp8,simee/vp9,simee/av1,simee/aac,simee/opus"
 # Crates whose tests check recordings with ffmpeg: they get it, and fail without it.
 FFMPEG = {"simee-api", "simee-api-record", "simee-encode", "simee-recording"}
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"

@@ -50,7 +50,8 @@ with simee.Client() as client:
   `(result, data)`.
 - A failed call raises `simee.ApiError` with the server's `error_detail`: `.code`, `.error_class` (the wire's
   `class`), `.retryable`, `.retry_after_ms` and `.same_device` ([api.md](https://github.com/auto-mobile-oss/simee/blob/main/docs/api.md) "Typed errors";
-  `simee.ERROR_CODES` is the table). `RetryableError` may succeed later, `LeaseError` is another client's lease,
+  `simee.ERROR_CODES` is the table). `RetryableError` may succeed later, `LeaseError` is another client's lease
+  (`device_undoing`, a device that a canceled call's undo still has, is a `RetryableError`),
   `ConnectError` a missing server or a broken connection, `ProtocolError` a reply that is not a
   response. All are `simee.SimeeError`.
 - A `Client` keeps one connection and serializes calls over it; use one per thread to run calls in

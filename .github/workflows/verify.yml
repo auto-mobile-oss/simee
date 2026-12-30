@@ -25,7 +25,9 @@ on:
       - crates/emu-virtq/**
       - crates/emu-ioapic/**
       - crates/emu-lapic/**
+      - crates/emu-gicv3/**
       - crates/emu-x86walk/**
+      - crates/emu-a64walk/**
       - crates/emu-vsockcredit/**
       - crates/emu-x86math/**
       - verify/**
@@ -52,7 +54,9 @@ on:
       - crates/emu-virtq/**
       - crates/emu-ioapic/**
       - crates/emu-lapic/**
+      - crates/emu-gicv3/**
       - crates/emu-x86walk/**
+      - crates/emu-a64walk/**
       - crates/emu-vsockcredit/**
       - crates/emu-x86math/**
       - verify/**

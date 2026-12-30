@@ -18,6 +18,9 @@ internal object AndroidAppAttachProcess {
   val entrance = AttachEntrance()
   private var process: AppAttachProcess? = null
 
+  /** The process's own, once an Activity has made it. */
+  fun running(): AppAttachProcess? = process
+
   // Activity lifecycle callbacks and the attach agent are confined to Main.immediate.
   fun get(context: Context): AppAttachProcess {
     process?.let {

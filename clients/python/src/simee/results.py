@@ -586,6 +586,8 @@ class AppleCheck(_AppleCheck, total=False):
     errors: List[str]
     note: str
     published_unknown: str
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     xcodes: List[XcodeFirstRun]
 
 
@@ -616,6 +618,8 @@ class AppleInventory(_AppleInventory, total=False):
     developer_dir: Dict[str, Any]
     errors: List[str]
     helpers: List[AppleInventoryHelpersItem]
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     xcode_select: Optional[str]  # None or absent: no value
 
 
@@ -922,8 +926,10 @@ class BootManyResult(_BootManyResult, total=False):
     canceled: bool
     cloned: List[BootManyResultClonedItem]
     concurrency_why: str
+    lower_memory: BootManyResultLowerMemory
     pacing: Pacing
     parked: int
+    question: BootManyResultQuestion
     warning: str
 
 
@@ -952,6 +958,23 @@ class BootManyResultDevicesItem(_BootManyResultDevicesItem, total=False):
     started_s: float
 
 
+class BootManyResultLowerMemory(TypedDict):
+    on: bool
+    why: str
+
+
+class BootManyResultQuestion(TypedDict):
+    answers: List[BootManyResultQuestionAnswersItem]
+    parameter: str
+    running: List[str]
+    text: str
+
+
+class BootManyResultQuestionAnswersItem(TypedDict):
+    lower_memory: str
+    text: str
+
+
 class BootResult(TypedDict, total=False):
     admission: Admission
     background_cpu_pct: Optional[float]  # None or absent: no value
@@ -962,9 +985,11 @@ class BootResult(TypedDict, total=False):
     cpu_s: float
     device: str
     foreground_cpu_pct: Optional[float]  # None or absent: no value
+    lower_memory: Dict[str, Any]
     pacing: Pacing
     procs: int
     profile: Dict[str, Any]
+    question: Dict[str, Any]
     settle_error: str
     settle_s: float
     settled: bool
@@ -8904,6 +8929,8 @@ class ToolingSetupPlanResult(_ToolingSetupPlanResult, total=False):
     next: str
     note: str
     prompts: int
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     target: Optional[ToolingSetupPlanResultTarget]  # None or absent: no value
     whpx: Optional[ToolingSetupPlanResultWhpx]  # None or absent: no value
 
@@ -8993,6 +9020,8 @@ class ToolingSetupResult(_ToolingSetupResult, total=False):
     note: str
     notes: List[str]
     results: List[ToolingSetupResultResultsItem]
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     status: Literal["replanned", "complete", "needs_restart", "needs_license", "needs_admin", "needs_download", "declined", "failed", "cancelled"]
     steps: List[Dict[str, Any]]
     stopped: str
@@ -9060,6 +9089,8 @@ class ToolingStageResult(_ToolingStageResult, total=False):
     note: str
     note_emulator: str
     policy_note: str
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
 
 
 class _ToolingXcodeResult(TypedDict):

@@ -1,0 +1,19 @@
+[package]
+name = "simee-emu-a64walk"
+description = "The AArch64 EL1&0 stage 1 page walk and the TLB invalidation rules, proved in Lean with Aeneas."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["paging", "arm64", "emulator", "verification"]
+categories = ["emulators", "no-std"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

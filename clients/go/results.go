@@ -579,15 +579,17 @@ type AppearanceResult struct {
 
 // AppleCheck is part of a result.
 type AppleCheck struct {
-	Errors           []string              `json:"errors,omitzero"`
-	Items            []AppleCheckItemsItem `json:"items"`
-	Matches          []SDKMatch            `json:"matches"`
-	Mismatches       int64                 `json:"mismatches"`
-	Note             *string               `json:"note,omitzero"`
-	Platform         Platform              `json:"platform"`
-	PublishedUnknown *string               `json:"published_unknown,omitzero"`
-	Updates          int64                 `json:"updates"`
-	Xcodes           []XcodeFirstRun       `json:"xcodes,omitzero"`
+	Errors           []string                 `json:"errors,omitzero"`
+	Items            []AppleCheckItemsItem    `json:"items"`
+	Matches          []SDKMatch               `json:"matches"`
+	Mismatches       int64                    `json:"mismatches"`
+	Note             *string                  `json:"note,omitzero"`
+	Platform         Platform                 `json:"platform"`
+	PublishedUnknown *string                  `json:"published_unknown,omitzero"`
+	ScopedBy         *AppleCheckScopedBy      `json:"scoped_by,omitzero"`
+	ScopedTo         []AppleCheckScopedToItem `json:"scoped_to,omitzero"`
+	Updates          int64                    `json:"updates"`
+	Xcodes           []XcodeFirstRun          `json:"xcodes,omitzero"`
 }
 
 // AppleCheckItemsItem is part of a result.
@@ -612,6 +614,8 @@ type AppleInventory struct {
 	Items        []AppleInventoryItemsItem            `json:"items"`
 	Mismatches   []SDKMatch                           `json:"mismatches"`
 	Platform     Platform                             `json:"platform"`
+	ScopedBy     *AppleInventoryScopedBy              `json:"scoped_by,omitzero"`
+	ScopedTo     []AppleInventoryScopedToItem         `json:"scoped_to,omitzero"`
 	Totals       map[string]AppleInventoryTotalsValue `json:"totals"`
 	// Nil is null or absent: both mean no value.
 	XcodeSelect *string `json:"xcode_select,omitzero"`
@@ -924,8 +928,10 @@ type BootManyResult struct {
 	ConcurrencyWhy *string                     `json:"concurrency_why,omitzero"`
 	Devices        []BootManyResultDevicesItem `json:"devices"`
 	Failed         int64                       `json:"failed"`
+	LowerMemory    *BootManyResultLowerMemory  `json:"lower_memory,omitzero"`
 	Pacing         *Pacing                     `json:"pacing,omitzero"`
 	Parked         *int64                      `json:"parked,omitzero"`
+	Question       *BootManyResultQuestion     `json:"question,omitzero"`
 	Unsettled      int64                       `json:"unsettled"`
 	Warning        *string                     `json:"warning,omitzero"`
 }
@@ -954,6 +960,26 @@ type BootManyResultDevicesItem struct {
 	StartedS    *float64 `json:"started_s,omitzero"`
 }
 
+// BootManyResultLowerMemory is part of a result.
+type BootManyResultLowerMemory struct {
+	On  bool   `json:"on"`
+	Why string `json:"why"`
+}
+
+// BootManyResultQuestion is part of a result.
+type BootManyResultQuestion struct {
+	Answers   []BootManyResultQuestionAnswersItem `json:"answers"`
+	Parameter string                              `json:"parameter"`
+	Running   []string                            `json:"running"`
+	Text      string                              `json:"text"`
+}
+
+// BootManyResultQuestionAnswersItem is part of a result.
+type BootManyResultQuestionAnswersItem struct {
+	LowerMemory string `json:"lower_memory"`
+	Text        string `json:"text"`
+}
+
 // BootResult is part of a result.
 type BootResult struct {
 	Admission *Admission `json:"admission,omitzero"`
@@ -968,9 +994,11 @@ type BootResult struct {
 	Device *string  `json:"device,omitzero"`
 	// Nil is null or absent: both mean no value.
 	ForegroundCPUPct *float64       `json:"foreground_cpu_pct,omitzero"`
+	LowerMemory      map[string]any `json:"lower_memory,omitzero"`
 	Pacing           *Pacing        `json:"pacing,omitzero"`
 	Procs            *int64         `json:"procs,omitzero"`
 	Profile          map[string]any `json:"profile,omitzero"`
+	Question         map[string]any `json:"question,omitzero"`
 	SettleError      *string        `json:"settle_error,omitzero"`
 	SettleS          *float64       `json:"settle_s,omitzero"`
 	Settled          *bool          `json:"settled,omitzero"`
@@ -8721,6 +8749,8 @@ type ToolingSetupPlanResult struct {
 	PlanToken string                               `json:"plan_token"`
 	Platform  Platform                             `json:"platform"`
 	Prompts   *int64                               `json:"prompts,omitzero"`
+	ScopedBy  *ToolingSetupPlanResultScopedBy      `json:"scoped_by,omitzero"`
+	ScopedTo  []ToolingSetupPlanResultScopedToItem `json:"scoped_to,omitzero"`
 	Steps     []ToolingSetupPlanResultStepsItem    `json:"steps"`
 	// Nil is null or absent: both mean no value.
 	Target *ToolingSetupPlanResultTarget `json:"target,omitzero"`
@@ -8814,6 +8844,8 @@ type ToolingSetupResult struct {
 	PlanToken        string                                   `json:"plan_token"`
 	Platform         Platform                                 `json:"platform"`
 	Results          []ToolingSetupResultResultsItem          `json:"results,omitzero"`
+	ScopedBy         *ToolingSetupResultScopedBy              `json:"scoped_by,omitzero"`
+	ScopedTo         []ToolingSetupResultScopedToItem         `json:"scoped_to,omitzero"`
 	Status           *ToolingSetupResultStatus                `json:"status,omitzero"`
 	Steps            []map[string]any                         `json:"steps,omitzero"`
 	Stopped          *string                                  `json:"stopped,omitzero"`
@@ -8874,14 +8906,16 @@ type ToolingSetupResultResultsItem struct {
 
 // ToolingStageResult is part of a result.
 type ToolingStageResult struct {
-	Done              int64            `json:"done"`
-	Method            string           `json:"method"`
-	NeedsConfirmation bool             `json:"needs_confirmation"`
-	Note              *string          `json:"note,omitzero"`
-	NoteEmulator      *string          `json:"note_emulator,omitzero"`
-	Platform          Platform         `json:"platform"`
-	PolicyNote        *string          `json:"policy_note,omitzero"`
-	Results           []map[string]any `json:"results"`
+	Done              int64                            `json:"done"`
+	Method            string                           `json:"method"`
+	NeedsConfirmation bool                             `json:"needs_confirmation"`
+	Note              *string                          `json:"note,omitzero"`
+	NoteEmulator      *string                          `json:"note_emulator,omitzero"`
+	Platform          Platform                         `json:"platform"`
+	PolicyNote        *string                          `json:"policy_note,omitzero"`
+	Results           []map[string]any                 `json:"results"`
+	ScopedBy          *ToolingStageResultScopedBy      `json:"scoped_by,omitzero"`
+	ScopedTo          []ToolingStageResultScopedToItem `json:"scoped_to,omitzero"`
 }
 
 // ToolingXcodeResult is part of a result.

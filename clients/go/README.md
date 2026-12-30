@@ -56,7 +56,8 @@ for answer, err := range session.FollowLogsWatch(ctx, simee.LogsWatchParams{}) {
   a feed on a connection of their own, and yield each answer that has news until the loop is left or the feed ends.
 - `client.CallBinary` asks for a result's bytes raw (`screenshot`'s PNG).
 - A failed call returns a `*simee.APIError` with the server's `error_detail`: `Code`, `Class`, `Retryable`, `RetryAfter`
-  and `SameDevice` ([api.md](../../docs/api.md) "Typed errors"; `simee.ErrorCodes` is the table). A missing server or a
+  and `SameDevice` ([api.md](../../docs/api.md) "Typed errors"; `simee.ErrorCodes` is the table). `Leased()` says
+  that another client's lease refused the call; `device_undoing` (a canceled call's undo still has the device) isn't one. A missing server or a
   broken connection is a `*simee.ConnectError`, a reply that is not a response a `*simee.ProtocolError`.
 - Canceling a call's context returns at once and drops the connection; the next call connects again. For `Boot`,
   `BootMany`, `GoldenEnsure` and `OpenSession` that cancels the call in the server too: the devices it started are shut
