@@ -2956,12 +2956,15 @@ enum Cmd {
     PrototypeRun {
         /// The spec, as a file path or JSON text.
         spec: String,
-        /// A step as JSON, such as '{"tap": "add"}' (repeat for more): tap, type, patch, advance_ms, await_event or inspect.
+        /// A step as JSON, such as '{"tap": "add"}' (repeat for more): tap, type, patch, advance_ms, await_event, inspect or screenshot. A screenshot and '{"tap": {"x": 10, "y": 20}}' need an installed Chromium or Chrome.
         #[arg(long = "step", value_name = "JSON", conflicts_with = "steps")]
         step: Vec<String>,
         /// A file with the steps, a JSON list.
         #[arg(long, value_name = "FILE")]
         steps: Option<std::path::PathBuf>,
+        /// The device frame a screenshot is drawn in (default pixel-9).
+        #[arg(long)]
+        frame: Option<String>,
     },
     /// A prototype spec as an app of its own, to install: writes a signed Android APK or an iOS simulator .app, and prints what is in it
     PrototypeStamp {
@@ -6642,7 +6645,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", r["source"].as_str().or(r["path"].as_str()).unwrap_or_default())?;
         }
-        Cmd::PrototypeRun { spec, step, steps } => {
+        Cmd::PrototypeRun { spec, step, steps, frame } => {
             let steps = match steps {
                 Some(path) => {
                     serde_json::from_str(&std::fs::read_to_string(&path).with_context(|| format!("can't read {}", path.display()))?)
@@ -6653,7 +6656,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     .map(|s| serde_json::from_str::<Value>(s).with_context(|| format!("--step isn't JSON: {s}")))
                     .collect::<Result<Value, _>>()?,
             };
-            writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype_run", json!({"spec": spec, "steps": steps}))?)?)?;
+            let mut params = json!({"spec": spec, "steps": steps});
+            put(&mut params, [("frame", json!(frame))]);
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype_run", params)?)?)?;
         }
         Cmd::PrototypeStamp { spec, output, platform, template, label, icon, icon_background, assets, overwrite } => {
             let template = template.map(std::path::absolute).transpose()?;
