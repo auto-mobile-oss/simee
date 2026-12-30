@@ -1,0 +1,2093 @@
+form	feature	kernel	modules	native	apk	oat
+Orr x shifted	Base	360749	123255	6549204	9141982	1715225
+Add x imm	Base	282769	105512	6512708	9177598	269972
+Ldr D x Offset	Base	349413	107663	6694803	7105363	1572533
+Bl	Base	270722	95927	5510557	9310870	251726
+Bcond	Base	215619	79993	3941937	3999513	253793
+B	Base	183878	54746	2672098	3704084	390357
+Movz w	Base	157119	75509	2852770	3035536	389784
+Str D x Offset	Base	110763	40514	2726042	3130683	138766
+Stp D x Offset	Base	143494	43505	2302669	3257606	221621
+Ldp D x Offset	Base	103706	36206	2213829	3032127	226312
+Adrp	Base	121985	35106	2091805	2211201	756078
+Ldr S Offset	Base	119465	33526	1190983	1814869	1689652
+Orr w shifted	Base	146024	41871	1465334	1703850	109446
+Subs x shifted	Base	72465	28274	1766098	1507854	10551
+Ret	Base	71090	16684	814579	1761445	109175
+Subs w imm	Base	71804	26231	1153308	1326809	127874
+Add x shifted	Base	49315	20849	1065604	1539762	3604
+Cbz x	Base	80005	22863	1281933	1214304	59002
+Sub x imm	Base	37721	17292	1184264	1176210	93309
+Str S Offset	Base	64667	23292	823341	1160410	368122
+Ldr B Offset	Base	50712	25592	934578	953378	82787
+Blr	Base	15018	5096	557643	447733	811768
+Subs x imm	Base	29408	13159	646671	823313	1700
+Tbz	Base	32663	12402	543358	883976	3640
+Tbnz	Base	41422	12749	508543	803584	10997
+Subs w shifted	Base	47544	14204	456707	586086	136634
+Csel x	Base	15159	7619	433665	782265	2025
+Ubfm x	Base	21689	9197	521921	682248	2667
+Cbz w	Base	40001	10320	420833	501042	259881
+Str B Offset	Base	19161	10944	531680	548620	26466
+Ldur D x Offset	Base	22658	11613	863272	223719	2149
+Ldp D x Post	Base	39636	8572	429987	588063	8081
+Sub x shifted	Base	11261	6030	512739	524506	1742
+Stp D x Pre	Base	39565	8269	370722	512534	8093
+Movk x	Base	9444	3798	732814	182444	4583
+Nop	Base	22775	4760	577463	268972	10
+And x imm	Base	19527	8509	387290	431591	2547
+Stp Q vector Offset	Simd	80	3878	607343	231332	55
+Ldr Q vector Offset	Simd	34	2273	349488	354513	88
+Adr	Base	3119	1214	496197	203751	532
+Cbnz w	Base	44708	10038	288839	241997	119211
+Cbnz x	Base	24905	6698	335213	335705	1271
+Stur D x Offset	Base	16408	7450	524774	148480	2686
+Str Q vector Offset	Simd	19	3204	378393	298830	68
+Add w imm	Base	25279	7710	190426	290416	69732
+Add w shifted	Base	15495	5833	207710	302814	17099
+Ubfm w	Base	13039	5555	229094	206249	93591
+Sbfm x	Base	10779	2707	196594	327463	6805
+And w imm	Base	19354	7687	228920	270623	17282
+Csinc w	Base	11946	4165	216893	282080	17616
+Ands w imm	Base	6342	4517	216365	302541	1963
+Str D x Pre	Base	800	403	60384	371183	88820
+Ldr D x Post	Base	1331	646	45635	464771	86
+Madd x	Base	4916	2113	177800	287785	744
+Stur Q vector Offset	Simd	1	1560	271077	198231	189
+Csel w	Base	12702	4709	160971	272367	13184
+Movz x	Base	8269	2355	275929	136932	25103
+Mrs	Base	53473	11884	274947	86367	0
+Movn w	Base	34698	8570	211175	140324	15023
+Br	Base	1480	602	281693	123887	792
+Udf	Base	31093	260	174561	7412	177835
+Orr x imm	Base	8082	3706	207942	166247	683
+Ldr D x Index	Base	12613	3384	197601	165518	5516
+Movi D imm q	Simd	9	1066	252674	129139	10
+Sub w shifted	Base	16183	5347	137539	206458	12033
+Sub w imm	Base	12282	4874	143027	188909	20468
+Add x extended	Base	5347	1412	69997	275215	902
+Ldp Q vector Offset	Simd	66	898	158625	167692	55
+Ldrs S x Offset	Base	3242	746	64695	247126	0
+Ldr H Offset	Base	21354	9870	139686	142793	952
+Movk w	Base	38668	8953	148077	108770	8206
+Ldur Q vector Offset	Simd	1	983	174471	127297	62
+Madd w	Base	2856	1058	88899	206282	1466
+Autiasp	Base	53153	10352	63749	165382	0
+Paciasp	Base	53212	10311	60406	148826	0
+Str H Offset	Base	10509	6804	138043	116184	780
+Ldr D vector Offset	Simd	52	360	79138	170641	2353
+Ldur S Offset	Base	20846	5584	112402	112447	989
+Ldr S vector Offset	Simd	40	90	59961	176164	9315
+Adds w imm	Base	6137	2872	139478	89035	4747
+Ldr B Index	Base	3283	3202	115188	117329	2355
+Ldr S Index	Base	6608	2833	74534	134498	21496
+Movn x	Base	12967	2181	125532	95796	1387
+Csinc x	Base	1154	2400	134765	88494	154
+Orr w imm	Base	7480	2731	85843	125335	5549
+Ldr D x Pre	Base	6307	1322	98196	118071	0
+Orr B q	Simd	122	201	71945	146642	58
+Str B Index	Base	1092	1194	71494	50916	80973
+Ldp S Offset	Base	6277	1600	59701	129524	810
+Adds x imm	Base	8131	3996	117389	47300	393
+Bti	Base	174	676	45397	127589	0
+Str D vector Offset	Simd	53	217	52167	110503	2010
+Stur S Offset	Base	4585	2381	102175	52935	0
+Add S q	Simd	144	298	40965	112407	6
+Stp S Offset	Base	5023	1400	58652	87056	1116
+Str D x Post	Base	321	235	82247	67965	83
+Ldur B Offset	Base	1817	1907	103610	42833	0
+And x shifted	Base	3970	1035	49570	91347	307
+Umov S	Simd	33	16	6498	139038	4
+Ands x imm	Base	3812	769	40475	99120	9
+Str D x Index	Base	2182	1051	77417	57514	489
+Eor x shifted	Base	3390	1215	60442	71147	1201
+Sbfm w	Base	836	387	49239	81358	5507
+Brk	Base	32533	5912	34138	60209	732
+Ld1 Bx1 lane Offset	Simd	0	0	7534	124653	0
+Str S vector Offset	Simd	63	32	35587	88133	7638
+Fmul S	Simd	0	25	38613	89634	1971
+Dmb	Base	7542	1048	9265	897	110649
+Fadd S	Simd	0	19	41828	80485	1093
+Smaddl x	Base	1553	295	45126	73417	1867
+Fmov S	Simd	0	7	29390	85685	2013
+Extr x	Base	1474	275	94714	14723	1
+Fcmp S	Simd	0	40	28488	79574	1314
+FmovToGeneral S w	Simd	0	153	23749	84764	201
+Umaddl x	Base	4954	1389	47374	53792	0
+Eor w shifted	Base	5836	1702	47245	48147	1529
+Ldp D vector Offset	Simd	24	88	22229	77202	4200
+Str S Index	Base	1541	1380	34470	58113	4687
+Prfm Offset	Base	13397	3072	14789	67691	0
+Fmla S element q	Simd	0	0	4988	93336	0
+Ldrs B Offset	Base	442	528	30086	65348	1489
+And w shifted	Base	4099	1318	46496	40590	3187
+And B q	Simd	25	114	33292	58523	0
+Ext B imm q	Simd	295	290	37739	50562	0
+Stp D vector Offset	Simd	52	78	20642	60269	4050
+Adds x shifted	Base	1884	497	55368	25563	168
+Lslv w	Base	3159	1133	42552	30444	3347
+Lslv x	Base	4417	1516	36973	36921	196
+Str B Post	Base	435	527	39137	38133	0
+Bic w shifted	Base	1187	374	21057	55171	338
+Clz x	Base	1954	682	19508	54610	747
+Fadd S q	Simd	1	0	25479	50853	1
+DupGeneral S q	Simd	1	50	14800	60163	29
+Movi S imm q	Simd	0	41	15451	58914	3
+Umulh x	Base	1665	390	46481	25423	0
+Fmul S q	Simd	0	0	14437	59203	2
+Stur B Offset	Base	844	928	50216	21290	0
+Sdiv x	Base	79	19	5160	67686	155
+Fmov D	Simd	0	263	20377	44075	5570
+FmovFromGeneral S w	Simd	0	31	15975	49797	893
+Fmul D	Simd	0	190	16074	49020	665
+FmovToGeneral D x	Simd	0	321	23651	41611	154
+Smlal H element	Simd	0	0	12500	49766	0
+Udiv x	Base	1371	489	27682	32398	0
+Ccmp x	Base	1089	384	20314	38227	1679
+Lsrv x	Base	5330	2210	25278	27410	1454
+Msub x	Base	310	308	28860	31772	259
+Movi D imm	Simd	0	79	15158	45526	0
+Ldr H Index	Base	713	745	29430	28091	1576
+Ldr B Pre	Base	430	547	28720	30827	0
+Str S Post	Base	232	219	21754	37211	534
+Ldr S vector Index	Simd	7	13	7740	51708	365
+FmovFromGeneral D x	Simd	33	261	22197	35911	202
+Rbit x	Base	1607	583	10364	45115	726
+Eor B q	Simd	493	47	23580	34229	3
+Tbl B imm q	Simd	49	67	23459	34647	0
+Ldr B Post	Base	807	794	28024	26653	719
+Ldr S Post	Base	548	334	17515	36357	540
+Bfm w	Base	1463	1273	34781	17498	0
+Ldr D vector Index	Simd	1	179	11115	43572	140
+Ldrs H Offset	Base	534	514	29501	23981	368
+Fadd D	Simd	0	122	12991	41202	291
+Ands w shifted	Base	3558	586	27617	19962	0
+Smlal H element q	Simd	1	0	6528	45049	0
+Uaddw B	Simd	5	2	5324	46059	0
+Fsub S	Simd	0	11	13759	36189	1116
+Stur H Offset	Base	709	937	32241	17168	0
+Ldur H Offset	Base	1171	1157	20776	26617	0
+Ands x shifted	Base	2680	698	20310	25612	0
+Ccmp w imm	Base	998	378	14853	32703	0
+Ccmp w	Base	673	441	14199	33335	0
+Ldar B	Base	205	222	19175	27234	673
+Smlal H	Simd	0	0	9755	36995	0
+Ldp S vector Offset	Simd	34	6	14106	32480	0
+Sdot B element q	DotProd	0	0	1801	44378	0
+Ushr S imm q	Simd	36	19	12235	33372	1
+Ldr D vector Post	Simd	5	149	11091	32594	0
+Fcsel S	Simd	6	3	8324	34587	252
+Ldr Q vector Index	Simd	1	12	14395	28306	46
+Subs x extended	Base	640	162	19891	22052	0
+Adds w shifted	Base	520	100	36106	5960	0
+Mul S q	Simd	0	0	12397	29720	0
+Smlal H q	Simd	0	0	7424	34488	0
+Hlt	Base	0	0	19219	22463	0
+Eor w imm	Base	1014	549	19918	17999	1254
+Urhadd H q	Simd	0	0	40373	288	0
+Ldar D	Base	638	208	20648	18564	269
+Fcmp D	Simd	0	112	12457	26146	384
+Add H q	Simd	0	0	17454	21454	1
+Bfm x	Base	1936	380	17294	18915	0
+Fdiv S	Simd	2	48	10654	26790	748
+Orn w shifted	Base	1114	326	15851	19596	1128
+Sub S q	Simd	0	28	13138	24821	2
+Extr w	Base	1781	456	18615	15923	128
+Sdiv w	Base	266	43	6134	29895	399
+Ldr Q vector Post	Simd	11	195	7266	29139	0
+Lsrv w	Base	1066	547	20545	14146	198
+Umull B	Simd	0	0	7339	28989	0
+Urshr H imm q	Simd	0	0	22178	13809	0
+Ldr S Pre	Base	848	325	8688	24658	0
+InsElement D q	Simd	19	9	16238	17660	0
+Fmul S element q	Simd	1	0	13032	20527	0
+Dup S q	Simd	0	14	7526	25805	3
+Movi B imm	Simd	1	6	4479	28550	0
+Smax S q	Simd	0	0	7424	25286	0
+Add D q	Simd	151	310	14565	16911	2
+Ld1 Sx1 lane Offset	Simd	0	2	8994	22800	0
+Fmla S q	Simd	0	0	3414	28381	0
+Msub w	Base	560	260	14121	15528	907
+Smin S q	Simd	0	0	7267	23353	0
+InsElement S q	Simd	0	1	12661	17634	0
+Ldur D vector Offset	Simd	3	34	9900	20248	82
+Fsub D	Simd	0	135	6378	23591	147
+Scvtf S q	Simd	0	0	2300	27928	0
+Stp S vector Offset	Simd	52	8	10219	19869	0
+Cmeq B	Simd	10	1	2503	27190	0
+Fcvt S to D	Simd	0	1	7207	21581	564
+Ldrs S x Index	Base	850	330	5995	21958	0
+Bic B q	Simd	0	35	4889	23365	0
+Ldar S	Base	479	66	9074	9100	9503
+Str H Index	Base	257	338	12633	14010	537
+DupScalar S	Simd	0	0	10440	16684	0
+Stur D vector Offset	Simd	2	71	11930	14862	111
+Fcmp S zero	Simd	0	0	8125	18166	657
+Adc x	Base	991	6	16831	8980	0
+Subs w extended	Base	534	290	10293	15545	0
+Addp S q	Simd	0	2	1689	24919	0
+Scvtf S w	Simd	0	0	5209	19329	2008
+Bsl B q	Simd	0	5	6475	20049	0
+InsGeneral S q	Simd	6	17	3611	22661	1
+DupGeneral H q	Simd	0	1	10454	15659	4
+Sqadd H q	Simd	0	0	5802	19974	0
+Mla H q	Simd	0	0	22545	3079	0
+Uzp1 H q	Simd	0	14	10993	14371	0
+Ushll B imm	Simd	0	15	9293	15990	7
+Clz w	Base	602	575	12115	11607	106
+Str Q vector Post	Simd	4	31	5065	19778	0
+Fmax S q	Simd	0	0	1398	23161	0
+Umlal B	Simd	0	0	8560	15871	0
+Rev w	Base	2073	817	14273	6854	39
+Mul H q	Simd	0	0	21748	2300	0
+Csneg w	Base	286	124	11984	10104	1055
+Fmin S q	Simd	0	0	1308	21899	0
+Str Q vector Index	Simd	1	22	7087	16044	48
+Shl S imm q	Simd	20	26	11614	11417	3
+Str S vector Index	Simd	0	9	3387	19471	126
+InsGeneral D q x	Simd	15	120	6791	16008	0
+Sshll B imm	Simd	0	0	2629	20181	0
+Orn x shifted	Base	332	92	9162	13098	22
+Csinv w	Base	426	130	9167	11980	774
+Ldrs B Index	Base	30	50	5595	14691	2108
+Umov B	Simd	0	59	10840	11256	0
+Movi H imm q	Simd	0	7	3284	18399	11
+Str D vector Post	Simd	1	148	6330	15220	0
+Cmhi S q	Simd	0	40	4549	17066	0
+Mla S q	Simd	0	0	9037	12612	0
+Str D vector Index	Simd	7	36	5474	16088	43
+Ldr S vector Post	Simd	4	2	2495	18741	0
+DupGeneral D q x	Simd	1	58	11495	9534	5
+Sub H q	Simd	0	0	10066	11022	0
+Ld1 Bx1 lane Post	Simd	0	0	1221	19422	0
+Ld1 Bx1 PostReg	Simd	1	0	2964	17401	0
+Eor x imm	Base	331	131	10540	9273	22
+Ldxr D	Base	7005	1476	10591	737	4
+Ldrs B x Offset	Base	46	45	6398	13164	4
+Bic x shifted	Base	3546	697	5489	9077	802
+Cnt B	Simd	0	112	9424	9816	33
+Fsub S q	Simd	0	0	4052	15289	0
+Fdiv D	Simd	0	24	5252	13673	256
+Urhadd B q	Simd	0	0	13142	5945	0
+St1 Bx1 lane Offset	Simd	0	0	3118	15898	0
+Ldrs H x Offset	Base	67	10	3179	15658	0
+Ldp Q vector Post	Simd	45	12	2320	16527	0
+Uaddlv B	Simd	0	112	9438	9321	0
+Sshl S q	Simd	0	0	5225	13619	0
+DupGeneral B	Simd	0	5	2361	15785	0
+Sqrdmulh H q	Simd	1	0	2916	14772	0
+Ccmp x imm	Base	683	117	6108	10743	0
+Umull H	Simd	0	0	4615	13019	0
+Bit B q	Simd	0	10	4005	13540	0
+Movi S imm	Simd	4	23	5643	11666	0
+Str S vector Post	Simd	2	2	2727	14554	0
+Sadalp H q	Simd	0	0	3088	14066	0
+Sshll H imm	Simd	0	0	6587	10562	0
+Sub x extended	Base	578	114	5543	10751	70
+Ushll H imm	Simd	0	19	5620	11145	0
+Ldr B vector Index	Simd	3	6	215	16527	0
+Scvtf D w	Simd	0	21	3014	13309	243
+Udiv w	Base	925	233	5847	9574	0
+Str H Post	Base	79	50	4692	11479	92
+Ldp D vector Post	Simd	37	21	3838	12302	0
+Ldpsw S x Offset	Base	82	12	3164	12880	0
+Ldrs H Index	Base	36	43	4423	11408	30
+Uadalp H q	Simd	0	1	4050	11745	0
+Ld1 Sx1 Post	Simd	0	0	174	15360	0
+Asrv w	Base	84	13	8188	6931	99
+Sdot B q	DotProd	0	0	1751	13524	0
+Saddw B	Simd	0	0	1415	13771	0
+Smull B	Simd	0	0	941	14241	0
+Ucvtf S x	Simd	0	74	6720	8332	0
+Usra S imm q	Simd	0	0	2935	12132	0
+Fmla H element q	Fp16	1	0	0	14997	0
+Bif B q	Simd	2	30	4842	10094	0
+Str D vector Pre	Simd	9	18	3497	11416	0
+Srshl S q	Simd	0	0	3522	11369	0
+Fcvt D to S	Simd	0	12	2931	11429	345
+Rshrn H imm	Simd	0	0	8048	6645	0
+Usra D imm q	Simd	0	0	4263	10313	0
+InsGeneral B q	Simd	0	0	2104	12335	0
+Csinv x	Base	261	93	6672	7344	18
+Shl D imm q	Simd	7	10	1593	12778	0
+Ldr H Post	Base	224	202	4097	8952	802
+Sqxtn H	Simd	0	0	1910	12299	0
+Adcs x	Base	6	2	5673	8296	0
+Fcmgt S q	Simd	1	0	2652	11265	0
+Sqxtun B	Simd	0	0	4360	9540	0
+Aese B q	Aes	509	0	5505	7827	0
+Stlr D	Base	1164	195	5520	6821	88
+Cmlt D imm q	Simd	0	0	3132	10547	0
+Movi B imm q	Simd	9	21	5261	8302	16
+Trn2 S q	Simd	0	0	5847	7512	0
+Not B q	Simd	1	4	2028	11293	1
+Ushl D q	Simd	0	57	9727	3521	0
+Ld1 Sx1 q Post	Simd	22	15	1309	11817	0
+Xtn H	Simd	0	14	2596	10486	0
+Smmla B q	I8mm	1	0	0	13088	0
+Sqxtn H q	Simd	0	0	1438	11472	0
+Uaddlp H q	Simd	0	4	916	11959	0
+Ldrs B Post	Base	20	44	4550	8208	5
+Umov D q x	Simd	4	91	6786	5768	0
+Stlxr D	Base	1475	318	10072	725	40
+Aesmc B q	Aes	471	0	4980	7048	0
+Scvtf S scalar	Simd	0	0	2088	10359	0
+Cmge D imm q	Simd	0	0	2962	9474	0
+Raddhn B	Simd	1	0	685	11719	0
+Uzp1 S q	Simd	2	20	4235	8045	0
+Cmgt S q	Simd	1	0	2175	10113	0
+Smull H	Simd	0	0	6298	5983	0
+Ldp D x Pre	Base	109	29	3972	8158	0
+Fcsel D	Simd	2	37	3489	8539	27
+Str Q vector Pre	Simd	3	61	5114	6844	0
+And B	Simd	0	4	3177	8833	0
+Msr	Base	9843	818	234	1093	0
+St1 Sx1 lane Offset	Simd	1	6	1369	10533	0
+Sqrdmulh S q	Simd	0	0	2170	9726	0
+Fcvtzs S w	Simd	0	0	1987	8964	716
+Ldxr S	Base	6417	953	3107	578	601
+Cmeq S q	Simd	0	19	3563	7940	0
+Sshll H imm q	Simd	0	0	4525	6983	0
+Rev64 S q	Simd	0	88	7315	4060	0
+Orr B	Simd	0	17	6348	5070	0
+Stxr D	Base	5792	1180	3775	656	0
+Smull S	Simd	0	0	5565	5744	0
+Stp D vector Pre	Simd	34	18	3430	7776	0
+Zip1 D q	Simd	14	1	1561	9613	0
+Add w extended	Base	118	53	5419	5561	8
+Rev16 w	Base	120	199	7406	3331	19
+Add S	Simd	17	29	2513	8343	0
+Ldur S vector Offset	Simd	4	1	4051	6778	0
+Trn1 S q	Simd	4	0	4794	5966	0
+Bic S imm q	Simd	0	3	2930	7778	0
+Fcmp D zero	Simd	0	23	2584	7925	100
+Umov H	Simd	0	49	4910	5654	0
+Uabd B q	Simd	0	0	7199	3395	0
+Fmla D element q	Simd	0	0	431	10143	0
+Ucvtf S q	Simd	0	0	1517	8935	0
+Ldrs S x Post	Base	17	7	1538	8880	0
+Fcvtzs S q	Simd	0	0	1217	9200	0
+Ld1r Sx1 q Offset	Simd	0	9	1469	8936	0
+Stp Q vector Post	Simd	54	41	3512	6768	0
+Sqrshl S q	Simd	0	0	908	9345	0
+Fadd D q	Simd	0	1	3632	6563	2
+Stlr S	Base	167	6	1251	2417	6282
+Cmlt S imm q	Simd	0	0	3418	6695	0
+Ld1 Hx1 lane Offset	Simd	0	7	2705	7240	0
+Rshrn H imm q	Simd	0	0	5107	4843	0
+Fccmp S	Simd	0	0	2072	7812	0
+Csneg x	Base	205	252	4079	5065	39
+Ldurs B Offset	Base	24	8	2816	6742	0
+Ext B imm	Simd	14	0	3305	6117	0
+Usubl B	Simd	0	0	931	8437	0
+Str B Pre	Base	44	74	6148	3062	0
+Smulh x	Base	202	98	6298	2006	586
+Bics w shifted	Base	628	279	4708	3545	0
+Mul S element q	Simd	1	0	1326	7825	0
+Smull H element	Simd	0	0	4255	4773	0
+DupGeneral B q	Simd	0	76	2623	6299	5
+Rshrn B imm	Simd	0	0	5082	3779	0
+Fdiv S q	Simd	0	0	1481	7342	0
+Fmul D element q	Simd	0	0	2966	5856	0
+Fmul S element	Simd	0	0	3402	5405	0
+Zip2 D q	Simd	15	0	4010	4733	0
+Ushll S imm	Simd	1	97	4410	4152	0
+Ldurs S x Offset	Base	87	54	3052	5435	0
+Ushl S q	Simd	0	33	3814	4629	0
+Shrn S imm	Simd	4	2	2640	5635	0
+Ld1 Bx1 q Post	Simd	24	9	1619	6622	0
+Xtn B	Simd	0	2	2393	5878	0
+DupScalar D	Simd	4	0	1663	6519	0
+Stlxr S	Base	3203	496	2919	730	837
+Shrn S imm q	Simd	0	2	2566	5571	0
+Fcvt H to S	Simd	0	0	2353	5533	0
+Ld1 Sx1 lane Post	Simd	0	0	434	7429	0
+Ssra S imm q	Simd	0	0	3417	4391	0
+Mul S	Simd	0	0	1694	6089	0
+Fcvtpu S x	Simd	0	48	4055	3572	0
+Sshr S imm q	Simd	0	0	4192	3475	0
+Ld1 Bx1 Post	Simd	0	0	904	6741	6
+Cmeq H imm q	Simd	0	4	1187	6437	0
+Fabs S	Simd	0	0	1991	5357	174
+Ushll B imm q	Simd	0	9	2959	4526	0
+Ld2 Sx2 q Offset	Simd	0	0	5528	1949	0
+Stxr S	Base	3386	475	2558	438	601
+DupGeneral S	Simd	0	12	2243	5194	0
+Rshrn S imm	Simd	0	0	4140	3302	0
+Ushll H imm q	Simd	0	17	3626	3765	0
+Saddw H	Simd	0	0	1126	6259	0
+Umlal H	Simd	0	8	4877	2479	0
+Smlal B	Simd	0	0	90	7265	0
+Ld1 Bx1 Offset	Simd	0	0	1191	6089	0
+Uabd H q	Simd	0	0	6419	833	0
+Smlal S	Simd	0	0	3058	4188	0
+Srshr S imm q	Simd	1	0	5184	2049	0
+Trn1 H q	Simd	0	0	2710	4499	0
+Uaddw H	Simd	0	4	2321	4812	0
+Fmul D q	Simd	0	0	2103	5024	0
+Smlal B q	Simd	0	0	713	6413	0
+Sqsub H q	Simd	0	0	3192	3928	0
+Uzp1 B q	Simd	0	10	3403	3639	0
+Smull H q	Simd	0	0	3184	3833	0
+Uaddw H q	Simd	0	4	2170	4843	0
+Fneg S	Simd	0	0	2108	4716	166
+Addv S q	Simd	0	12	2663	4213	4
+Sli S imm q	Simd	24	0	2608	4251	0
+Str S Pre	Base	300	58	1823	4593	0
+Stur S vector Offset	Simd	0	9	3573	3181	0
+Smull S q	Simd	0	0	2530	4078	0
+St1 Sx1 lane Post	Simd	0	0	539	5978	0
+Uaddl B	Simd	0	0	3445	3032	0
+Zip1 B q	Simd	0	0	1636	4770	0
+Smax H q	Simd	0	0	2712	3660	0
+Dup S	Simd	0	5	1883	4478	0
+DupGeneral H	Simd	0	0	1755	4528	0
+Ld1 Bx1 q PostReg	Simd	16	0	1175	5054	0
+Ld1 Sx1 q Offset	Simd	3	1	912	5321	0
+Ushll S imm q	Simd	0	54	3131	3028	0
+InsGeneral H q	Simd	0	0	1549	4640	0
+Stp D x Post	Base	241	36	1694	4209	6
+Sqadd S q	Simd	1	0	2653	3530	0
+Dup D q	Simd	6	2	3075	3069	1
+Umlal H element	Simd	0	0	1970	4164	0
+St1 Bx1 PostReg	Simd	2	0	2144	3959	0
+Ld1 Hx1 lane Post	Simd	0	0	62	6004	0
+Cmgt D q	Simd	6	0	1887	4155	0
+Rev x	Base	556	176	3405	1842	10
+Sqrshrn H imm	Simd	0	0	2907	3065	0
+Sqrdmulh S element q	Simd	0	0	1420	4496	0
+Smin H q	Simd	0	0	1823	3994	0
+Cmlt H imm q	Simd	0	0	2232	3553	0
+Zip1 B	Simd	0	0	1209	4465	0
+Umlal H element q	Simd	1	0	1540	4125	0
+Fcvt S to H	Simd	0	0	1026	4529	0
+Smull H element q	Simd	1	0	2522	3030	0
+Fcvtzs D w	Simd	0	17	1630	3635	222
+Ucvtf S w	Simd	0	1	1945	3537	0
+Mla H element q	Simd	0	0	2500	2919	0
+Umlal B q	Simd	0	0	2857	2547	0
+Zip1 S q	Simd	8	3	3376	1971	0
+Sbc x	Base	247	14	3165	1931	0
+Ucvtf S scalar	Simd	0	3	995	4340	0
+Sshll S imm	Simd	0	0	1130	4157	0
+Saddw H q	Simd	1	0	771	4486	0
+Trn2 H q	Simd	1	0	2621	2628	0
+Udot B q	DotProd	0	0	5170	68	0
+Rev64 B q	Simd	20	47	3118	1972	0
+Fneg D	Simd	0	5	1017	4094	36
+Scvtf D x	Simd	0	0	1127	3789	218
+Zip2 B	Simd	0	0	944	4138	0
+Srshr H imm q	Simd	0	0	1806	3261	0
+Xtn S	Simd	5	7	2704	2315	0
+Ccmn w imm	Base	20	26	1397	3568	0
+Smlsl H	Simd	0	0	2785	2107	0
+Fmaxnm S	Simd	0	0	2146	2719	0
+Ldr H Pre	Base	418	85	1929	2418	0
+Umull H q	Simd	0	0	2294	2520	0
+Neg S q	Simd	0	5	1596	3203	0
+St1 Hx1 lane Offset	Simd	0	0	621	4177	0
+Shl H imm q	Simd	0	0	2491	2275	0
+Bics x shifted	Base	427	26	2387	1920	2
+Sub S	Simd	0	11	1632	3105	0
+Sqxtn B	Simd	0	0	600	4147	0
+Stlr B	Base	56	20	2162	2142	341
+Rshrn S imm q	Simd	0	0	2663	2048	0
+Dup H q	Simd	0	0	2263	2421	0
+Fmax H q	Fp16	2	0	0	4659	0
+Sqshl H imm q	Simd	0	0	644	4002	0
+Fabs D	Simd	0	2	817	3760	35
+Rev32 H q	Simd	10	0	1262	3336	0
+Umax B q	Simd	0	0	555	3999	0
+Smlal S q	Simd	0	0	1627	2924	0
+Fcmlt S imm q	Simd	0	0	230	4274	0
+Fmov S imm q	Simd	0	0	1064	3427	2
+Eor B	Simd	0	6	1823	2652	0
+Shl B imm q	Simd	1	5	759	3667	0
+St1 Sx1 q Post	Simd	9	0	595	3825	0
+Umull B q	Simd	0	0	2523	1879	0
+Rev64 S	Simd	0	1	1416	2973	0
+Sub w extended	Base	35	7	1737	1154	1452
+Umlal H q	Simd	0	0	2500	1885	0
+Shrn B imm	Simd	0	77	2551	1718	0
+Ldurs H Offset	Base	60	12	2512	1761	0
+Uadalp B q	Simd	0	1	2552	1753	0
+Sbcs x	Base	3	10	2811	1461	0
+Ldaxr D	Base	295	27	3272	645	36
+Sub D q	Simd	0	12	2477	1738	0
+Ld1 Bx1 lane PostReg	Simd	1	0	167	4058	0
+Rshrn B imm q	Simd	0	1	2365	1859	0
+Cmeq B q	Simd	1	128	3314	746	0
+Fmin H q	Fp16	0	0	0	4165	0
+Fmla S element	Simd	0	0	575	3588	0
+St1 Hx1 q PostReg	Simd	0	0	1130	3021	0
+Isb	Base	3290	268	565	21	0
+Zip2 S q	Simd	8	0	2514	1606	0
+Ldaxr S	Base	248	11	2379	590	837
+Pmull D	Pmull	74	13	1672	2272	0
+Fcvtl S	Simd	0	0	964	3056	0
+Ucvtf D x	Simd	0	78	1463	2469	0
+Uzp1 B	Simd	0	3	1856	2119	0
+Clrex	Base	0	8	3552	392	0
+Fcvtzu S q	Simd	0	0	354	3572	0
+Ldr H vector Offset	Simd	69	7	1322	2513	0
+Ldr B vector Offset	Simd	36	1	781	3048	15
+Ushr D imm q	Simd	19	8	926	2922	0
+Scvtf D q	Simd	0	0	315	3554	0
+Fminnm S	Simd	0	0	1793	2071	0
+Srsra H imm q	Simd	5	0	1093	2766	0
+Sqrshrun B imm	Simd	0	0	2401	1431	0
+Ldrs H Post	Base	5	1	806	3009	0
+Ld1r Sx1 q Post	Simd	0	0	197	3605	0
+St1 Sx4 Post	Simd	0	0	0	3765	0
+Dup B q	Simd	0	0	2241	1516	0
+Sqrshrn H imm q	Simd	1	0	1623	2095	0
+Sshll B imm q	Simd	0	0	625	3046	0
+Fcvtns S q	Simd	0	0	24	3627	0
+Frinta S q	Simd	0	0	463	3165	0
+Fcvtzs S x	Simd	0	0	142	3425	50
+Str H vector Offset	Simd	50	5	444	3107	0
+Fcvtzs D x	Simd	0	0	506	3038	58
+Mvni S imm q	Simd	0	13	1380	2199	0
+Ldadd S	Lse	2949	419	113	101	0
+Ld1r Hx1 q Offset	Simd	0	0	748	2833	0
+Sqrdmulh H element q	Simd	1	0	1099	2458	0
+Ucvtf D scalar	Simd	0	4	1219	2332	0
+Orr S imm q	Simd	0	13	1467	2030	0
+Fsqrt S	Simd	0	0	678	2822	0
+Uqshrn B imm	Simd	0	0	2321	1167	0
+Shl H imm	Simd	0	0	562	2912	0
+Ucvtf D w	Simd	0	97	1879	1456	0
+Zip1 H q	Simd	1	0	1136	2290	0
+Smlsl H q	Simd	0	0	1970	1454	0
+MsrImm	Base	3115	273	0	0	0
+Dup B	Simd	0	0	1572	1808	0
+Urhadd B	Simd	3	0	835	2533	0
+Ldurs H x Offset	Base	9	3	511	2838	0
+Sub H	Simd	0	0	1789	1555	0
+Sshll S imm q	Simd	0	0	771	2559	0
+Mla S element q	Simd	1	0	1005	2323	0
+Smax B q	Simd	0	0	218	3066	0
+Add H	Simd	0	0	1630	1628	0
+Sqdmulh S q	Simd	0	0	253	3004	0
+Trn1 D q	Simd	6	0	516	2712	0
+DupScalar H	Simd	0	0	252	2980	0
+Ushr B imm q	Simd	0	2	1002	2228	0
+Add B q	Simd	1	17	1275	1936	0
+Ldrs B x Post	Base	55	14	1897	1254	0
+Ld1r Bx1 Offset	Simd	0	0	1001	2218	0
+Neg H q	Simd	0	0	1084	2135	0
+Uqadd B	Simd	0	0	2133	1083	0
+Xpaclri	Base	1184	414	1583	32	0
+Bic H imm q	Simd	0	2	784	2425	0
+Umin B	Simd	0	0	1148	2061	0
+Ldr S vector Pre	Simd	57	1	801	2317	0
+Fmadd S	Simd	10	0	1206	1954	1
+Fcvtzs D q	Simd	0	0	428	2726	0
+Uzp2 S q	Simd	0	0	1730	1419	0
+Zip2 H q	Simd	0	0	858	2271	0
+Umin B q	Simd	0	0	526	2600	0
+Fmla H q	Fp16	1	0	0	3117	0
+Frintx S	Simd	0	0	58	3059	0
+Uaddw B q	Simd	0	2	951	2158	0
+Urshr H imm	Simd	0	0	1156	1954	0
+St4 Bx4 lane Offset	Simd	0	0	1030	2056	0
+Ldrs S x Pre	Base	22	2	347	2699	0
+Zip1 S	Simd	0	0	1016	2038	0
+Umin S q	Simd	0	5	2110	916	0
+Ldr Q vector Pre	Simd	2	15	2319	692	2
+Fsub D q	Simd	0	0	708	2314	1
+Ld1 Dx1 lane Offset	Simd	0	0	1129	1847	0
+Trn2 D q	Simd	6	0	447	2505	0
+Fcmge S imm q	Simd	0	0	104	2850	0
+Shrn H imm	Simd	0	0	1645	1302	0
+Umlsl B	Simd	1	0	2319	597	0
+Ldset D	Lse	2222	646	1	17	0
+Fcvtn S	Simd	0	0	657	2228	0
+Ld1 Dx4 q Offset	Simd	1	1	553	2312	0
+Smull S element q	Simd	0	0	376	2488	0
+Fabd S scalar	Simd	0	0	962	1884	0
+Smlal S element q	Simd	2	0	376	2458	0
+Smlsl H element	Simd	0	0	1931	882	0
+Faddp S scalar	Simd	0	0	612	2192	0
+Fccmp D	Simd	4	1	764	2031	0
+St1 Sx1 Post	Simd	0	0	30	2756	0
+Ldr H vector Index	Simd	2	0	584	2174	0
+Fcmeq S imm q	Simd	0	0	338	2421	0
+Smull S element	Simd	0	0	376	2368	0
+Adds x extended	Base	163	21	1887	645	0
+Smlal S element	Simd	0	0	376	2338	0
+Frinta S	Simd	0	0	186	2313	209
+Addp D scalar	Simd	0	20	1452	1234	0
+Umin H q	Simd	1	0	1652	1049	0
+Smin S	Simd	0	0	368	2326	0
+St1 Bx1 lane Post	Simd	0	0	331	2305	0
+Cmhi D q	Simd	0	0	1397	1234	0
+Fcvtn H	Simd	0	0	453	2166	0
+Fsqrt D	Simd	0	0	569	1976	73
+Sqxtun B q	Simd	0	0	405	2213	0
+Ldadd D	Lse	1913	140	460	100	0
+Scvtf S imm q	Simd	0	0	296	2314	0
+Fmla H element	Fp16	0	0	0	2600	0
+Fabs S q	Simd	0	0	335	2245	0
+Ld1 Sx1 lane PostReg	Simd	0	0	854	1717	0
+Fcvtms S q	Simd	0	0	188	2376	0
+Uzp1 H	Simd	0	0	1867	696	0
+Ld2 Bx2 Offset	Simd	0	0	399	2153	0
+Ldadd S release	Lse	1869	466	119	94	0
+Smin B q	Simd	0	0	188	2333	0
+Add B	Simd	0	4	1464	1051	0
+Asrv x	Base	138	14	1071	1171	123
+Zip2 B q	Simd	0	0	417	2088	0
+Svc	Base	4	228	2257	12	0
+Ld1 Hx1 q PostReg	Simd	0	0	705	1791	0
+InsElement H q	Simd	1	3	706	1785	0
+Addp H q	Simd	0	0	760	1734	0
+Sqdmulh S element q	Simd	0	0	277	2210	0
+Umax B	Simd	0	0	431	2056	0
+St1 Sx1 lane PostReg	Simd	0	0	1100	1372	0
+Fmov D imm q	Simd	0	0	724	1745	0
+Mvni H imm q	Simd	0	0	1229	1216	0
+Cmeq D imm q	Simd	0	12	1195	1219	0
+St1 Hx1 lane Post	Simd	0	0	258	2167	0
+Shl S imm	Simd	0	18	726	1680	0
+Cmge S q	Simd	0	0	191	2230	0
+Mls S element q	Simd	0	0	387	2027	0
+Mul H	Simd	0	2	1640	760	0
+Sshr S imm	Simd	0	0	415	1987	0
+Tbl B imm	Simd	11	0	1515	875	0
+Fdiv D q	Simd	0	0	380	1995	0
+Uzp2 H q	Simd	0	2	689	1657	0
+Fcvtn H q	Simd	0	0	377	1966	0
+St1 Bx1 q Post	Simd	11	0	1119	1199	0
+Scvtf S w fixed	Simd	0	0	1601	720	0
+Sqxtn B q	Simd	0	0	170	2150	0
+Fmla S	Simd	0	0	496	1817	0
+Not B	Simd	0	0	340	1965	0
+Shll H	Simd	0	0	63	2240	0
+Ldrs H x Index	Base	2	3	726	1567	0
+Faddp S q	Simd	0	0	227	2067	0
+Fmaxnm S q	Simd	0	0	1793	497	0
+Ld1r Bx1 q Offset	Simd	0	0	381	1908	0
+Uaddw S	Simd	0	29	1308	913	0
+Smax S	Simd	0	0	324	1923	0
+Fcvtas S w	Simd	0	0	982	1054	209
+Bic H imm	Simd	0	0	236	1995	0
+Umull S	Simd	0	0	1085	1142	0
+Uaddlp B q	Simd	0	5	1204	1013	0
+Sqadd B q	Simd	0	0	249	1970	0
+St1 Bx1 q PostReg	Simd	12	0	844	1348	0
+Saddw S	Simd	0	0	524	1674	0
+Cmeq S imm q	Simd	0	17	961	1193	0
+Umull S q	Simd	5	0	1085	1081	0
+Shrn H imm q	Simd	0	0	1215	955	0
+Raddhn B q	Simd	0	0	370	1782	0
+Sabd H q	Simd	0	0	1027	1120	0
+Pmull D q	Pmull	42	8	894	1196	0
+Sshr H imm	Simd	0	0	155	1984	0
+Uaddw S q	Simd	0	22	1223	883	0
+Mla H	Simd	0	0	1546	572	0
+Sshr H imm q	Simd	0	0	1145	958	0
+St1 Sx1 q Offset	Simd	2	0	57	2020	0
+Uaddl B q	Simd	0	0	787	1292	0
+Movi H imm	Simd	0	1	1351	712	0
+Smlsl S	Simd	0	0	1300	760	0
+Ldrs B Pre	Base	1	16	1223	810	0
+Saddw S q	Simd	0	0	403	1624	0
+Sqrshrun H imm	Simd	0	0	1408	614	0
+St3 Bx3 lane Offset	Simd	0	0	831	1189	0
+Aesd B q	Aes	214	0	644	1150	0
+Zip2 S	Simd	0	0	760	1241	0
+Str H Pre	Base	20	14	942	1020	0
+Ld1 Hx2 q Post	Simd	0	0	508	1484	0
+Fcvtl H	Simd	0	0	1021	944	0
+Fcmeq S q	Simd	0	0	372	1588	0
+Fmov S imm	Simd	0	0	446	1497	0
+Str H vector Post	Simd	0	0	272	1657	0
+Fminnm S q	Simd	0	0	1611	304	0
+Neg S	Simd	0	2	513	1398	0
+Prfum Offset	Base	2	0	17	1894	0
+St1 Sx2 Post	Simd	0	0	0	1905	0
+Ld1 Dx1 q Post	Simd	40	40	740	1082	0
+Uqsub H q	Simd	1	4	853	1039	0
+Shl B imm	Simd	0	1	193	1695	0
+Sqdmulh H element q	Simd	4	0	233	1652	0
+Saddlp B q	Simd	0	0	227	1656	0
+Ldr D vector Pre	Simd	5	0	915	953	0
+Trn1 H	Simd	0	0	997	870	0
+Aesimc B q	Aes	199	0	587	1071	0
+Urshr S imm q	Simd	0	0	504	1346	0
+Frintm S q	Simd	0	0	313	1532	0
+Fadd H q	Fp16	0	0	0	1843	0
+Fcvtzu D x	Simd	0	4	467	1370	0
+Smax B	Simd	0	0	163	1672	0
+Cmhi B q	Simd	0	0	963	852	0
+Fcmgt S	Simd	0	0	820	994	0
+Frintm S	Simd	0	0	597	1211	0
+Srsra S imm q	Simd	0	0	1058	744	0
+Bit B	Simd	0	2	649	1142	0
+Ld1 Hx1 q Offset	Simd	0	0	474	1315	0
+Sqshlu H imm q	Simd	0	0	840	928	0
+St2 Sx2 q Offset	Simd	0	4	563	1197	0
+Mvni S imm	Simd	0	2	573	1184	0
+Ushr H imm q	Simd	0	0	921	835	0
+Fcvtn S q	Simd	0	0	295	1452	0
+Fcvtzs S	Simd	0	0	284	1462	0
+Sqshl S q	Simd	0	0	44	1690	0
+Ld1 Bx1 q Offset	Simd	50	7	764	905	0
+Sqdmulh H q	Simd	1	3	400	1321	0
+Trn2 H	Simd	0	0	993	721	0
+St1 Dx4 q Offset	Simd	1	1	421	1287	0
+Scvtf S x	Simd	0	0	479	1120	105
+Bsl B	Simd	0	8	620	1058	0
+Uabal B	Simd	0	0	1145	541	0
+Sqsub S q	Simd	0	0	829	853	0
+Ldclr D	Lse	1311	359	1	9	0
+Frinta D q	Simd	0	0	123	1552	0
+Dup H	Simd	0	0	720	952	0
+Smin B	Simd	0	0	137	1510	0
+Fmul H q	Fp16	0	0	0	1639	0
+Ldr H vector Post	Simd	80	0	357	1178	0
+Smov H	Simd	0	0	677	925	0
+Uqsub B	Simd	4	0	1078	517	0
+St1 Sx2 q Offset	Simd	4	1	50	1537	0
+Ldadd S acquire release	Lse	1170	149	149	122	0
+St1 Dx1 lane Post	Simd	0	0	39	1542	0
+St1 Sx1 q PostReg	Simd	0	0	423	1148	0
+Rbit w	Base	116	21	957	439	17
+Ucvtf D q	Simd	0	0	461	1076	0
+Ld4 Sx4 q Offset	Simd	0	0	1253	277	0
+St1 Bx2 q PostReg	Simd	0	0	49	1473	0
+Fmul S element scalar	Simd	0	0	710	809	0
+St1 Dx1 lane PostReg	Simd	0	0	424	1095	0
+Faddp D scalar	Simd	0	0	299	1217	0
+Ld1 Dx1 lane Post	Simd	0	0	122	1383	0
+Sha512h D q	Sha512	40	40	600	800	0
+Sha512h2 D q	Sha512	40	40	600	800	0
+Trn1 S	Simd	0	0	644	813	0
+Umax S q	Simd	0	15	542	884	0
+Srhadd H q	Simd	0	0	285	1143	0
+Sqshrun B imm	Simd	0	0	217	1206	0
+Ushl H q	Simd	1	1	708	709	0
+Cmeq D q	Simd	0	2	274	1141	0
+St2 Bx2 Offset	Simd	0	0	95	1304	0
+Ld1 Bx4 q Post	Simd	23	3	469	895	0
+Ld2 Hx2 q Offset	Simd	0	15	781	592	0
+Mul H element q	Simd	2	0	612	768	0
+St1 Bx1 Post	Simd	0	0	700	679	0
+Cmlt B imm	Simd	0	0	1182	196	0
+Sqsub B q	Simd	0	0	212	1148	0
+Fmax S	Simd	0	0	1	1257	96
+Bif B	Simd	0	1	531	816	0
+Cmhi H q	Simd	0	0	942	397	0
+Ccmn x imm	Base	8	9	690	629	0
+Cmge B imm	Simd	0	0	1261	73	0
+Fmin S	Simd	4	0	0	1213	111
+Ld1 Sx2 q Post	Simd	42	0	220	1063	0
+Frintm D	Simd	0	0	614	670	40
+Ldr S vector Literal	Simd	256	11	1	0	1054
+Uqadd B q	Simd	0	0	397	922	0
+Sqadd H	Simd	0	0	452	865	0
+St1 Sx2 q Post	Simd	1	0	151	1164	0
+Adc w	Base	39	3	659	610	0
+Ld4 Bx4 lane Offset	Simd	0	0	46	1262	0
+Uqxtn B	Simd	0	0	789	512	0
+Rev64 B	Simd	0	11	1114	175	0
+Srshl H q	Simd	0	0	354	932	0
+Ld1 Sx4 Post	Simd	0	0	0	1280	0
+Shll H q	Simd	0	0	53	1214	0
+Ld1 Hx1 lane PostReg	Simd	3	2	224	1037	0
+Ld1 Hx1 PostReg	Simd	0	0	895	360	0
+Abs H q	Simd	0	0	996	258	0
+St1 Hx1 q Post	Simd	0	0	436	807	6
+Cmge S imm q	Simd	0	0	306	941	0
+Bic B	Simd	0	2	549	694	0
+Sub B q	Simd	0	1	653	580	0
+Ld1 Sx1 PostReg	Simd	0	0	1064	160	0
+Ldrs H x Post	Base	7	2	215	999	0
+Ld1 Sx2 q Offset	Simd	8	1	206	1005	0
+Ushl S	Simd	0	3	556	658	0
+Umlsl H	Simd	0	0	768	447	0
+Umlsl H q	Simd	0	0	768	447	0
+Scvtf D scalar	Simd	0	0	381	830	0
+Smsubl x	Base	14	2	457	736	0
+Raddhn H	Simd	0	1	465	734	0
+Scvtf S	Simd	0	0	376	824	0
+Ld1 Dx2 q Offset	Simd	0	0	230	961	0
+Ldrs H x Pre	Base	3	0	25	1163	0
+Sha512su0 D q	Sha512	32	32	480	640	0
+Sha512su1 D q	Sha512	32	32	480	640	0
+Rev64 H q	Simd	0	0	610	573	0
+Ldrs H Pre	Base	12	0	668	496	0
+Ld2 Bx2 q Offset	Simd	0	5	499	664	0
+Fcmge S q	Simd	0	0	383	773	0
+Ld1r Hx1 q Post	Simd	0	0	73	1051	0
+Raddhn H q	Simd	0	0	389	734	0
+Uzp2 B q	Simd	0	1	311	808	0
+Uqrshrn B imm	Simd	0	0	503	613	0
+Sub B	Simd	0	1	837	275	0
+Uabd B	Simd	0	0	581	525	0
+Str B vector Offset	Simd	51	5	0	1040	3
+St1 Bx1 Offset	Simd	0	0	155	938	0
+Usqadd H q	Simd	0	0	264	828	0
+Rorv x	Base	15	46	606	420	2
+Cmhs D q	Simd	0	0	857	222	0
+Sqrshrun H imm q	Simd	0	0	685	388	0
+Fcvtl S q	Simd	0	0	148	915	0
+Trn1 B	Simd	0	0	525	530	0
+Ld1 Bx4 q Offset	Simd	10	0	95	949	0
+Shadd S q	Simd	0	0	420	633	0
+Ssra H imm q	Simd	0	0	556	496	0
+St2 Bx2 lane Offset	Simd	0	0	22	1030	0
+FmovFromGeneral D x top	Simd	0	0	455	595	0
+St1 Sx2 q PostReg	Simd	0	0	118	919	0
+Ld1r Sx1 Offset	Simd	0	0	448	585	0
+Trn2 B	Simd	0	0	517	512	0
+Umaxv B	Simd	0	0	799	220	0
+Ld2 Dx2 q Offset	Simd	0	0	560	457	0
+Ldadd D acquire release	Lse	361	20	489	143	0
+Ld1 Sx2 Post	Simd	0	0	36	976	0
+Umax H q	Simd	3	0	453	555	0
+Uhadd H q	Simd	0	0	502	507	0
+Smov S q x	Simd	0	0	349	659	0
+Fneg S q	Simd	0	0	297	709	0
+Uaddlp B	Simd	0	0	548	458	0
+Fabd D scalar	Simd	0	0	285	720	0
+Ldrs B x Index	Base	13	0	309	674	0
+Ssubl H	Simd	0	0	370	624	0
+Cmgt H q	Simd	0	0	299	680	0
+Frintx D	Simd	0	0	43	934	0
+Ld2 Sx2 q Post	Simd	0	1	474	502	0
+Frintp S	Simd	0	0	410	566	0
+Cmeq H q	Simd	0	0	312	663	0
+Fmls S q	Simd	1	0	158	808	0
+Trn1 B q	Simd	0	0	321	637	0
+Umaxv H	Simd	0	2	418	537	0
+Trn2 B q	Simd	0	0	319	629	0
+Saddlp H q	Simd	0	0	464	477	0
+Sri B imm q	Simd	4	60	631	236	0
+Orr H imm q	Simd	0	0	173	757	0
+Cmeq B imm q	Simd	0	33	406	490	0
+Ldr D vector Literal	Simd	167	20	2	0	736
+Sshr B imm q	Simd	2	0	112	810	0
+Saddl H	Simd	0	0	571	352	0
+Ld1 Dx1 lane PostReg	Simd	0	0	176	746	0
+St1 Bx4 q Post	Simd	13	0	389	520	0
+Ldr D x Literal	Base	244	25	3	0	643
+Uqsub B q	Simd	0	0	287	623	0
+St2 Dx2 q Offset	Simd	0	19	737	153	0
+Cmhi B	Simd	0	0	551	349	0
+Sqsub H	Simd	0	0	276	610	0
+Str H vector Index	Simd	6	112	200	568	0
+Ld1 Hx1 q Post	Simd	0	0	443	440	0
+Fmla D q	Simd	0	0	64	818	0
+Fcvtl H q	Simd	0	0	724	157	0
+St4 Bx4 Post	Simd	0	2	536	331	0
+Smlsl S q	Simd	0	0	516	352	0
+Stp Q vector Pre	Simd	195	20	257	395	0
+Addv H q	Simd	0	0	278	588	0
+Pmull B	Simd	17	0	312	528	0
+Rev32 B q	Simd	24	7	572	254	0
+Srhadd S q	Simd	2	0	267	586	0
+Ldp S vector Post	Simd	19	4	58	771	0
+Fcvtzu S x	Simd	0	1	153	684	0
+Addhn H	Simd	0	0	256	576	0
+Fcvtms S w	Simd	0	0	381	445	0
+St1 Bx1 q Offset	Simd	27	0	259	537	0
+Addp S	Simd	0	1	157	664	0
+Fneg D q	Simd	0	0	328	490	0
+Ldurs B x Offset	Base	10	0	430	377	0
+Sha256h2 S scalar	Sha256	48	17	352	400	0
+Sha256h S scalar	Sha256	48	16	352	400	0
+Usdot B q	I8mm	0	0	799	4	0
+Ld1 Dx1 q Offset	Simd	10	0	273	518	0
+Fmul D element scalar	Simd	0	0	215	577	0
+Dsb	Base	759	16	8	6	0
+Usra H imm q	Simd	0	0	267	517	0
+Uaddl H	Simd	0	0	537	245	0
+Addhn H q	Simd	0	0	235	543	0
+Mls S q	Simd	0	0	310	464	0
+Fsqrt S q	Simd	0	0	159	609	0
+Cmhs B q	Simd	0	6	250	510	0
+Fmaxnm D	Simd	0	0	206	559	0
+Fnmul S	Simd	0	0	130	633	0
+Neg D q	Simd	0	2	552	209	0
+Cmlt B imm q	Simd	0	2	271	488	0
+Ssubl H q	Simd	0	0	268	493	0
+Uhadd B q	Simd	1	0	120	637	0
+St1 Dx2 q Offset	Simd	0	0	133	622	0
+Fcmgt D q	Simd	0	0	153	600	0
+Ushr S imm	Simd	2	2	239	510	0
+Umin H	Simd	1	0	533	218	0
+Shll B	Simd	0	0	349	398	0
+St2 Sx2 q Post	Simd	0	2	350	395	0
+Ld1r Hx1 Offset	Simd	0	0	591	153	0
+Ldp S Post	Base	42	24	243	431	4
+Ld4 Bx4 q Offset	Simd	0	15	474	253	0
+Fcvtzs S scalar	Simd	0	0	178	558	0
+Ld4 Bx4 q Post	Simd	0	0	470	258	0
+Usdot B element q	I8mm	0	0	206	522	0
+Fnmul D	Simd	1	2	98	625	0
+Ld4 Bx4 Post	Simd	0	0	592	126	0
+Sqshrun H imm	Simd	0	0	272	444	0
+Fcvtzu D w	Simd	0	1	346	365	0
+Uaddl H q	Simd	0	0	492	219	0
+Ld2r Sx2 q Offset	Simd	0	0	7	703	0
+Fcvtas D x	Simd	0	0	126	560	22
+Fcvtms D w	Simd	0	0	321	387	0
+St2 Bx2 Post	Simd	0	2	259	441	0
+Ldp S Pre	Base	53	4	256	385	0
+Addp D q	Simd	5	1	691	0	0
+Mls H q	Simd	0	0	658	33	0
+Faddp S	Simd	0	0	300	385	0
+Addhn B	Simd	0	2	593	88	0
+Sqxtun H	Simd	0	0	439	244	0
+Urhadd S q	Simd	0	0	446	236	0
+Stp S Post	Base	47	24	224	382	0
+Ldur B vector Offset	Simd	5	0	58	607	0
+Rev64 H	Simd	0	0	416	249	0
+St1 Hx4 q Post	Simd	0	0	190	474	0
+Cas S acquire release	Lse	445	16	105	95	0
+Bic S imm	Simd	6	0	152	499	0
+St2 Bx2 q Offset	Simd	0	4	320	330	0
+Cmlt H imm	Simd	0	0	71	580	0
+Ld2 Dx2 lane Post	Simd	0	0	0	650	0
+Ld1 Bx2 q Post	Simd	6	6	195	442	0
+Sqshrun H imm q	Simd	0	0	214	432	0
+Str S vector Pre	Simd	8	2	17	617	0
+Ld1r Dx1 q Offset	Simd	0	3	224	413	0
+Sha1h S scalar	Sha1	0	0	260	380	0
+Cmgt S	Simd	0	2	201	433	0
+Addv H	Simd	0	0	127	508	0
+Cmeq S	Simd	0	0	297	336	0
+Cmge D q	Simd	8	1	104	516	0
+Saddl H q	Simd	0	0	397	228	0
+Sha256su0 S scalar	Sha256	36	12	264	300	0
+Sha256su1 S scalar	Sha256	36	12	264	300	0
+Ld2 Bx2 q Post	Simd	0	0	275	331	0
+Saddw B q	Simd	0	0	224	379	0
+St4 Bx4 q Post	Simd	0	1	262	339	0
+Mla S	Simd	0	0	190	411	0
+Fcvtzu S w	Simd	0	0	294	305	0
+St2 Hx2 q Offset	Simd	0	0	436	163	0
+Uabdl B	Simd	0	0	374	221	0
+Frintm D q	Simd	0	0	210	384	0
+Udot B element q	DotProd	0	0	0	592	0
+Umaxv B q	Simd	0	1	216	374	0
+Uaddlv H q	Simd	0	0	337	253	0
+Trn2 S	Simd	0	0	427	162	0
+Umlal S	Simd	25	8	111	439	0
+Sys	Base	449	17	94	19	0
+Cmlt S imm	Simd	0	6	224	345	0
+Fmadd D	Simd	3	18	343	204	1
+Fsub H q	Fp16	0	0	0	568	0
+Ld4 Hx4 lane Post	Simd	0	0	0	559	0
+Umlal S q	Simd	20	8	103	424	0
+Sqrshrun B imm q	Simd	0	0	147	407	0
+St1 Hx2 q Post	Simd	0	0	158	392	0
+Ld4 Hx4 q Offset	Simd	0	0	200	347	0
+Smov B	Simd	1	0	92	451	0
+Uaba H q	Simd	0	0	542	0	0
+St3 Bx3 q Post	Simd	0	0	187	347	0
+Shl D imm scalar	Simd	1	0	177	354	0
+Scvtf D w fixed	Simd	0	0	60	470	0
+Ucvtf S	Simd	0	0	144	385	0
+Mla H element	Simd	1	0	150	373	0
+St4 Bx4 Offset	Simd	3	0	97	420	0
+Sha1su0 S scalar	Sha1	1	0	208	304	0
+Sha1su1 S scalar	Sha1	0	0	208	304	0
+Sqrshrn B imm	Simd	0	0	111	400	0
+St4 Bx4 q Offset	Simd	0	2	248	261	0
+Addv B	Simd	0	0	46	425	33
+Cas D acquire release	Lse	313	2	89	99	0
+Sshl H q	Simd	0	0	205	298	0
+Cmhi S	Simd	0	2	153	347	0
+Zip1 H	Simd	0	0	214	286	0
+Ldaxr B	Base	19	1	196	276	6
+Ssra S imm	Simd	0	0	92	406	0
+Frecps S q	Simd	0	0	56	437	0
+Uzp1 D q	Simd	6	0	0	484	0
+Uzp2 D q	Simd	6	0	0	484	0
+Fcmeq S	Simd	0	0	253	232	0
+Orn B q	Simd	0	16	261	208	0
+Smlsl H element q	Simd	0	0	126	357	0
+Fcvtas D w	Simd	0	0	115	362	0
+Umull H element	Simd	3	0	240	233	0
+St1 Dx1 lane Offset	Simd	0	0	191	282	0
+Cmhs S	Simd	0	0	144	324	0
+Smaxv S q	Simd	0	0	153	311	0
+Ursra S imm q	Simd	0	0	458	0	0
+Ld1r Dx1 q Post	Simd	0	0	11	446	0
+Fcvtps S w	Simd	0	0	96	360	0
+Stlxr B	Base	7	1	182	260	6
+Uqsub S q	Simd	0	1	291	164	0
+Ld4 Hx4 lane PostReg	Simd	1	0	48	403	0
+Cmtst S q	Simd	0	6	254	191	0
+Ldp Q vector Pre	Simd	113	10	20	308	0
+Sabd S q	Simd	0	0	443	6	0
+Fcmeq D imm q	Simd	0	0	0	447	0
+Ld1 Hx2 q Offset	Simd	0	0	146	298	0
+Ld2 Sx2 lane PostReg	Simd	3	0	52	388	0
+Yield	Base	342	22	6	71	0
+Sshr D imm q	Simd	12	0	256	170	0
+St3 Bx3 Post	Simd	0	0	191	247	0
+Ld2 Hx2 lane Offset	Simd	0	0	14	423	0
+Sminv S q	Simd	0	0	63	372	0
+Ssubl B	Simd	0	0	0	432	0
+Sshl D q	Simd	0	0	172	258	0
+Raddhn S q	Simd	1	0	8	419	0
+Raddhn S	Simd	0	0	8	419	0
+Ld3 Hx3 lane Offset	Simd	0	0	8	414	0
+Ld1r Bx1 q Post	Simd	0	0	17	404	0
+Ushr H imm	Simd	1	4	311	105	0
+Usubw B	Simd	0	0	260	160	0
+Ld1 Sx1 q PostReg	Simd	0	0	83	336	0
+Smull B q	Simd	0	0	122	297	0
+St1 Bx2 PostReg	Simd	0	0	407	12	0
+Ld2 Sx2 lane Offset	Simd	0	0	28	390	0
+Stp D vector Post	Simd	49	0	93	272	0
+Neg B q	Simd	0	0	159	254	0
+Stnp D x Offset	Base	96	36	281	0	0
+Fabs D q	Simd	0	0	50	362	0
+Ld4 Bx4 Offset	Simd	0	0	196	213	0
+St2 Bx2 q Post	Simd	0	0	162	247	0
+St1 Hx1 lane PostReg	Simd	3	0	189	216	0
+Sttr S Offset	Base	359	49	0	0	0
+Urhadd H	Simd	0	0	315	92	0
+Usubl H	Simd	0	0	366	38	0
+Umsubl x	Base	9	6	123	265	0
+St2 Sx2 lane PostReg	Simd	0	0	42	358	0
+Shsub S q	Simd	0	0	388	10	0
+Umaxp B q	Simd	1	18	361	18	0
+Ld3 Sx3 q Offset	Simd	0	0	67	327	0
+Ld4 Sx4 q Post	Simd	0	0	197	196	0
+Ld1 Bx2 PostReg	Simd	0	0	327	63	0
+St1 Sx3 Post	Simd	0	0	0	390	0
+Uhadd B	Simd	0	0	93	296	0
+Fminnm D	Simd	0	0	97	291	0
+Sshl D scalar	Simd	0	0	34	350	0
+St4 Sx4 q Offset	Simd	0	0	290	94	0
+Cas S	Lse	206	39	39	96	0
+Usubl B q	Simd	0	0	206	174	0
+St3 Bx3 lane PostReg	Simd	1	0	70	308	0
+Ld3 Sx3 lane Offset	Simd	0	0	0	377	0
+Ldset D acquire release	Lse	248	113	9	7	0
+Uqxtn H q	Simd	0	4	125	247	0
+Fcmgt S imm q	Simd	0	0	35	338	0
+Saddlp S q	Simd	0	0	283	87	0
+Ld4 Bx4 lane PostReg	Simd	0	28	114	226	0
+Uaddlp H	Simd	0	0	117	248	0
+St1 Bx2 q Post	Simd	0	0	121	243	0
+Uqxtn H	Simd	0	2	114	248	0
+Stxr B	Base	121	5	39	198	0
+Tbx B imm q	Simd	8	0	30	324	0
+Stlr H	Base	142	1	208	10	0
+Sqshl H q	Simd	0	0	40	320	0
+St4 Bx4 lane PostReg	Simd	1	1	142	216	0
+St2 Bx2 lane PostReg	Simd	1	0	122	234	0
+Ushr D imm scalar	Simd	0	0	109	248	0
+Usubl H q	Simd	1	0	323	32	0
+Ucvtf D x fixed	Simd	0	0	43	312	0
+Ld1 Sx2 PostReg	Simd	0	0	352	0	0
+Ld1 Hx2 q PostReg	Simd	0	0	93	258	0
+Ld2 Bx2 Post	Simd	0	1	225	125	0
+Stp S vector Post	Simd	48	18	69	215	0
+Ushr B imm	Simd	0	1	275	71	0
+Abs S q	Simd	0	0	244	102	0
+Cmle S imm q	Simd	0	0	64	281	0
+Usmmla B q	I8mm	2	0	246	96	0
+Ld1 Hx1 Offset	Simd	0	0	97	246	0
+Fcvtzs S w fixed	Simd	0	0	70	271	0
+Shll B q	Simd	0	0	140	199	0
+Fmaxv S q	Simd	0	0	18	320	0
+Ld3 Bx3 q Post	Simd	0	0	188	149	0
+St1 Hx4 q PostReg	Simd	0	0	91	246	0
+Uabal H	Simd	0	0	337	0	0
+Ld1 Bx4 Post	Simd	0	0	6	329	0
+Sli B imm	Simd	0	15	184	135	0
+Umull H element q	Simd	3	0	137	190	0
+InsElement B q	Simd	0	0	186	143	0
+Ldclr D acquire release	Lse	178	144	1	6	0
+Swp D acquire release	Lse	243	1	53	32	0
+Sqxtun H q	Simd	0	0	122	205	0
+Ld1r Bx1 Post	Simd	0	0	92	231	0
+Uqrshrn B imm q	Simd	0	0	110	212	0
+Sha1p S scalar	Sha1	0	0	130	190	0
+Uqadd H q	Simd	0	0	80	240	0
+Fmax H	Fp16	5	0	0	313	0
+Cmtst B q	Simd	0	0	75	242	0
+Ld1r Sx1 q PostReg	Simd	0	0	38	279	0
+Frecpe S q	Simd	0	0	44	272	0
+Uadalp B	Simd	0	0	241	75	0
+Cmeq B imm	Simd	0	3	114	191	0
+Ldtr S Offset	Base	279	29	0	0	0
+Ld4 Hx4 lane Offset	Simd	0	0	15	292	0
+Zip2 H	Simd	0	0	160	146	0
+Frintp D	Simd	0	0	40	158	107
+Ld1 Sx3 Post	Simd	0	0	0	304	0
+Sqneg H q	Simd	0	0	128	176	0
+St1 Dx1 q Offset	Simd	4	0	106	192	0
+St3 Sx3 q Offset	Simd	0	0	50	248	0
+Ldur H vector Offset	Simd	40	1	106	150	0
+Ld4 Hx4 q Post	Simd	0	0	137	159	0
+Fcvtnu S q	Simd	0	0	136	158	0
+St4 Sx4 lane Post	Simd	1	0	61	227	0
+Cmtst H q	Simd	6	0	69	213	0
+Ldnp D x Offset	Base	18	32	236	0	0
+Rev32 B	Simd	0	12	227	47	0
+Srshr H imm	Simd	0	0	129	157	0
+Addp B	Simd	0	0	217	68	0
+Cmhs H q	Simd	0	0	84	201	0
+Crc32x x	Crc32	16	13	158	94	3
+Xtn B q	Simd	0	0	196	88	0
+Fabs H q	Fp16	0	0	0	283	0
+Cmgt D imm q	Simd	0	0	201	80	0
+Uminv S q	Simd	0	0	209	72	0
+Fcvtas S q	Simd	0	0	18	262	0
+Orr S imm	Simd	0	0	35	245	0
+Fcmlt S imm	Simd	0	0	49	230	0
+Adds w extended	Base	9	0	241	28	0
+Cmgt S imm q	Simd	0	0	134	144	0
+Frintx S q	Simd	0	0	24	252	0
+Sri H imm q	Simd	0	0	210	66	0
+Ursra H imm q	Simd	0	0	276	0	0
+Ldrsw S x Literal	Base	262	12	1	0	0
+Addp H	Simd	0	0	131	142	0
+Frintp S q	Simd	0	0	36	236	0
+Ld1 Dx4 q Post	Simd	3	0	91	178	0
+Shrn B imm q	Simd	0	0	169	102	0
+Neg B	Simd	0	0	92	178	0
+St2 Hx2 q Post	Simd	0	0	166	104	0
+St4 Dx4 q Offset	Simd	0	10	209	51	0
+Ld2 Hx2 q Post	Simd	0	0	105	164	0
+Ldr S Literal	Base	221	46	1	0	0
+St1 Hx2 q PostReg	Simd	0	0	76	192	0
+Usra S imm	Simd	1	4	111	151	0
+Uaddlp S q	Simd	0	4	216	45	0
+Eon x shifted	Base	96	6	146	14	0
+Fmin H	Fp16	1	0	0	261	0
+Ldset D acquire	Lse	238	21	0	3	0
+St3 Bx3 Offset	Simd	0	0	60	202	0
+Csdb	Base	247	14	0	0	0
+Uqxtn B q	Simd	0	0	92	169	0
+Ldar H	Base	39	8	181	32	0
+Rev32 x	Base	0	0	107	152	0
+Sqadd B	Simd	0	0	108	151	0
+St4 Hx4 lane Offset	Simd	0	0	108	150	0
+Cnt B q	Simd	0	4	167	85	0
+Sqshl S imm q	Simd	0	0	184	72	0
+Crc32b w	Crc32	4	11	128	104	8
+Ld1 Dx3 q Offset	Simd	3	0	67	184	0
+Umaxv S q	Simd	0	5	97	151	0
+Frinta D	Simd	0	0	63	165	22
+St4 Sx4 q Post	Simd	0	0	146	103	0
+Uaddlv B q	Simd	0	0	82	166	0
+Sqshrn H imm	Simd	0	0	168	78	0
+Ucvtf S w fixed	Simd	0	0	107	139	0
+Mvni H imm	Simd	0	0	190	54	0
+St1 Hx1 PostReg	Simd	0	0	76	168	0
+Abs B	Simd	0	0	130	113	0
+Ld2r Hx2 q Offset	Simd	0	0	2	240	0
+Sqrshrn B imm q	Simd	0	0	19	222	0
+Urshr S imm	Simd	0	0	86	155	0
+Ld3 Hx3 q Offset	Simd	0	0	28	212	0
+Smax H	Simd	0	1	157	81	0
+Sqrdmulh H element	Simd	0	0	84	155	0
+Ld4 Sx4 lane PostReg	Simd	0	6	24	208	0
+Fmls H q	Fp16	0	0	0	237	0
+Addp B q	Simd	0	18	207	11	0
+Ld1 Hx4 q PostReg	Simd	0	0	59	177	0
+Uaddlv S q	Simd	0	0	209	27	0
+Sadalp S q	Simd	0	0	188	46	0
+Ld1 Bx2 q Offset	Simd	2	1	110	120	0
+Usra B imm q	Simd	0	0	216	17	0
+Fabd S q	Simd	0	0	14	218	0
+St1 Dx4 Offset	Simd	0	0	52	178	0
+Mul S element	Simd	0	0	57	172	0
+Smin H	Simd	0	0	149	78	0
+Ldxr B	Base	16	3	25	182	0
+Fcvtzs S imm q	Simd	0	0	45	180	0
+Ssubl S	Simd	0	0	212	13	0
+Fmax D q	Simd	0	0	12	209	0
+Ld1 Bx2 q PostReg	Simd	0	0	55	165	0
+Mul B q	Simd	0	0	41	179	0
+St1 Bx2 Post	Simd	0	0	167	52	0
+Uadalp S q	Simd	0	0	170	48	0
+Ld2 Bx2 PostReg	Simd	1	0	202	11	0
+Fdiv H q	Fp16	0	0	0	212	0
+Ldp S vector Pre	Simd	27	6	22	157	0
+Ld1 Dx4 Post	Simd	0	0	54	156	0
+Cmgt H imm q	Simd	0	0	32	177	0
+Umlsl H element	Simd	0	0	65	144	0
+Fcvtas S x	Simd	0	0	70	138	0
+Ucvtf D w fixed	Simd	0	0	81	127	0
+Sri B imm	Simd	0	0	47	160	0
+Sshr B imm	Simd	0	0	59	148	0
+Ld4 Sx4 lane Offset	Simd	0	0	6	200	0
+St1 Sx1 PostReg	Simd	0	0	205	0	0
+Xtn S q	Simd	0	0	6	199	0
+Fminv S q	Simd	0	0	12	190	0
+Sqrshl H q	Simd	0	0	105	97	0
+Ld3 Dx3 q Offset	Simd	0	0	162	39	0
+Ld3 Bx3 q Offset	Simd	0	0	116	84	0
+Sqsub S	Simd	0	0	3	196	0
+Ld1r Hx1 Post	Simd	0	0	87	111	0
+Ld1r Sx1 Post	Simd	0	0	14	184	0
+Ld4r Hx4 q Offset	Simd	0	0	136	62	0
+Cmhs B	Simd	0	0	93	103	0
+Uqrshrn H imm	Simd	0	0	71	125	0
+Prfm Literal	Base	185	10	0	0	0
+Ld4r Bx4 q Offset	Simd	0	0	135	59	0
+Shll S	Simd	0	0	69	123	0
+Srshr D imm q	Simd	0	0	24	168	0
+St2 Bx2 PostReg	Simd	0	0	178	14	0
+Umaxp S	Simd	1	0	15	176	0
+Cmge H q	Simd	0	0	35	156	0
+Ld3 Bx3 Post	Simd	0	0	117	74	0
+Fcmle S imm q	Simd	0	0	14	176	0
+Sqsub B	Simd	0	0	76	114	0
+Uqrshrn H imm q	Simd	0	0	68	122	0
+Rorv w	Base	15	0	143	28	3
+Fnmsub S	Simd	8	4	15	161	0
+Ldaxr H	Base	110	2	28	46	0
+Uqsub D q	Simd	0	0	12	174	0
+St1 Sx1 Offset	Simd	0	0	28	156	0
+Cas S acquire	Lse	62	1	24	96	0
+Uqshrn H imm	Simd	0	0	145	38	0
+Uqshrn H imm q	Simd	0	0	145	38	0
+Wfe	Base	183	0	0	0	0
+Crc32cx x	Crc32	8	24	149	0	0
+Abs D q	Simd	0	8	156	16	0
+Ld3 Sx3 q Post	Simd	0	0	40	140	0
+Sli B imm q	Simd	1	0	149	30	0
+Ssra H imm	Simd	0	0	65	115	0
+Ld4r Sx4 q Offset	Simd	3	0	74	102	0
+Mul H element	Simd	1	0	58	119	0
+Smaxv H q	Simd	0	0	73	104	0
+Cmtst B	Simd	0	0	28	145	0
+Fcmeq S imm	Simd	0	0	47	126	0
+Ld4r Sx4 q Post	Simd	5	0	72	96	0
+St4 Hx4 Offset	Simd	0	0	74	99	0
+Scvtf S x fixed	Simd	0	0	41	131	0
+Autia1716	Base	0	1	11	157	0
+Autib1716	Base	0	1	11	157	0
+Ld2r Dx2 q Offset	Simd	0	0	0	168	0
+Ldrs B x Pre	Base	8	0	57	103	0
+St2 Sx2 Offset	Simd	0	0	46	121	0
+Xtn H q	Simd	0	0	15	152	0
+Urshl H q	Simd	0	0	50	116	0
+Cmgt H	Simd	0	0	82	83	0
+Ldr Q vector Literal	Simd	138	27	0	0	0
+Fcmge S	Simd	0	0	58	106	0
+Ld1 Hx1 Post	Simd	0	0	124	39	0
+Shadd H q	Simd	0	0	124	39	0
+Umlsl H element q	Simd	2	0	53	108	0
+Ummla B q	I8mm	0	0	0	162	0
+Abs S	Simd	0	0	31	130	0
+Fcvtps D w	Simd	0	0	28	132	0
+Sha1c S scalar	Sha1	0	0	65	95	0
+Sha1m S scalar	Sha1	0	0	65	95	0
+Smaxv B q	Simd	0	0	16	144	0
+Swp S acquire release	Lse	88	31	27	11	0
+Fcmeq D q	Simd	0	0	27	128	0
+Ldpsw S x Post	Base	24	5	0	126	0
+Ld1 Bx3 q Offset	Simd	0	0	89	65	0
+Ld4 Bx4 lane Post	Simd	0	0	49	105	0
+Rev16 B	Simd	0	0	94	60	0
+St2 Dx2 q Post	Simd	0	4	101	46	0
+Umin S	Simd	0	1	55	95	0
+Clz S q	Simd	0	0	106	44	0
+Eon w shifted	Base	72	3	39	36	0
+Cmgt B q	Simd	0	0	12	137	0
+Adcs w	Base	0	0	146	2	0
+Fcvtzs D w fixed	Simd	0	0	54	94	0
+Fmsub S	Simd	5	1	51	91	0
+St4 Bx4 lane Post	Simd	0	0	42	105	0
+Sttr D x Offset	Base	142	5	0	0	0
+Cas D release	Lse	23	1	27	95	0
+Ld1 Sx4 q Offset	Simd	12	0	31	103	0
+Stp S Pre	Base	34	3	22	87	0
+Cmeq S imm	Simd	0	2	86	56	0
+Sqneg S q	Simd	0	0	72	72	0
+St1 Sx2 PostReg	Simd	0	0	144	0	0
+Fcmlt D imm q	Simd	0	0	8	135	0
+St3 Bx3 q Offset	Simd	0	0	57	86	0
+Cas D	Lse	43	0	9	90	0
+Fcvtzs D scalar	Simd	0	0	55	87	0
+Ld2 Hx2 Offset	Simd	0	0	91	51	0
+Sevl	Base	141	0	0	0	0
+Ld4 Hx4 q PostReg	Simd	0	0	134	6	0
+St1 Bx4 q PostReg	Simd	0	0	35	105	0
+Mul B	Simd	1	0	12	126	0
+Sshr D imm scalar	Simd	0	7	102	30	0
+Sqshrn B imm	Simd	0	0	76	62	0
+Usubw H	Simd	0	0	94	44	0
+Srshr B imm q	Simd	0	0	29	108	0
+St4 Hx4 lane PostReg	Simd	0	1	76	56	0
+Cas S release	Lse	7	1	32	92	0
+Frintn S	Simd	0	0	8	124	0
+Ld1 Hx4 q Offset	Simd	0	0	57	75	0
+St1 Hx1 Post	Simd	0	0	36	96	0
+Fmla H	Fp16	0	0	1	130	0
+Ldadd S acquire	Lse	117	0	3	11	0
+Sqdmulh H element	Simd	1	0	50	80	0
+Swp B acquire release	Lse	0	1	41	89	0
+Umax S	Simd	0	0	22	109	0
+Ssubw H q	Simd	0	0	92	38	0
+Udot B	DotProd	0	0	78	52	0
+Cas D acquire	Lse	30	0	5	94	0
+Hint	Base	51	3	24	51	0
+Ldclr D release	Lse	102	26	0	1	0
+Saddlv H q	Simd	0	0	96	33	0
+Saddlv S q	Simd	0	0	123	6	0
+Ld1 Hx4 q Post	Simd	0	0	38	90	0
+Shsub H q	Simd	0	0	93	35	0
+St1 Dx3 q Offset	Simd	0	0	42	86	0
+Uzp2 B	Simd	0	0	81	46	0
+Smc	Base	126	0	0	0	0
+Ld1 Sx4 q Post	Simd	47	0	6	72	0
+Sqrdmulh H	Simd	0	0	85	40	0
+Subhn H q	Simd	0	0	37	88	0
+Usra B imm	Simd	0	0	101	24	0
+Cmge S	Simd	0	0	23	101	0
+Sshl S	Simd	0	0	55	69	0
+Uzp2 H	Simd	0	0	70	54	0
+Hvc	Base	122	0	0	0	0
+Sqsub S scalar	Simd	0	0	0	122	0
+Cmhi H	Simd	0	0	95	26	0
+Fmls S element q	Simd	3	0	4	114	0
+St1 Hx1 q Offset	Simd	0	0	30	91	0
+Ushl B q	Simd	0	0	31	90	0
+Frintz S	Simd	0	0	35	85	0
+Ldxp D	Base	21	5	76	17	0
+Ldadd H release	Lse	118	0	0	0	0
+Esb	Base	116	0	0	0	0
+Ld2 Hx2 q PostReg	Simd	1	0	115	0	0
+Swp S release	Lse	6	1	14	95	0
+Uabd S q	Simd	0	0	109	6	0
+Fmls S element	Simd	1	0	106	7	0
+Sqrshrun S imm scalar	Simd	110	4	0	0	0
+Fcvtzu D q	Simd	0	0	5	108	0
+Fcvtzu D scalar	Simd	0	0	31	82	0
+Ld1 Dx2 q Post	Simd	0	0	39	74	0
+Ssubw B	Simd	0	0	9	104	0
+St2 Dx2 lane PostReg	Simd	1	0	4	108	0
+Uabd H	Simd	1	0	112	0	0
+Cmge S imm	Simd	0	0	90	22	0
+Ld1 Hx2 Post	Simd	0	0	112	0	0
+Ucvtf S x fixed	Simd	11	0	16	85	0
+Ld1 Sx1 Offset	Simd	0	0	51	60	0
+Abs H	Simd	0	0	88	22	0
+Cmhs S q	Simd	0	0	28	82	0
+Rev16 B q	Simd	0	0	100	10	0
+St4 Hx4 q Offset	Simd	0	0	92	18	0
+Ld1 Dx1 q PostReg	Simd	0	0	42	66	0
+Ld2 Hx2 lane PostReg	Simd	3	0	42	63	0
+St1 Bx4 q Offset	Simd	13	0	41	54	0
+St3 Hx3 lane Offset	Simd	0	0	54	54	0
+Stxp D	Base	16	0	77	15	0
+Uabal B q	Simd	0	0	108	0	0
+Fcmge S imm	Simd	2	0	5	100	0
+Uminv H	Simd	0	0	59	48	0
+Ushl H	Simd	0	0	39	68	0
+Ld2 Bx2 lane PostReg	Simd	1	0	42	63	0
+Srhadd H	Simd	0	0	24	80	0
+Subhn B	Simd	0	0	6	98	0
+Usubw H q	Simd	0	0	81	23	0
+Clz S	Simd	0	5	60	38	0
+Orn B	Simd	0	6	59	38	0
+Ld1 Bx3 PostReg	Simd	0	0	86	15	0
+Cas B acquire release	Lse	1	0	42	57	0
+Frintz D	Simd	0	0	35	65	0
+Sqshrn B imm q	Simd	0	0	44	56	0
+St1 Hx2 Post	Simd	0	0	100	0	0
+Uhadd H	Simd	0	0	39	61	0
+Fabd S	Simd	0	0	29	69	0
+Neg H	Simd	0	0	58	40	0
+Facgt S q	Simd	0	0	12	85	0
+Ld3 Hx3 q Post	Simd	0	0	24	73	0
+Cmle D imm q	Simd	0	0	96	0	0
+Fnmsub D	Simd	13	3	12	68	0
+Mla B q	Simd	0	0	24	72	0
+Sqneg H	Simd	0	0	24	72	0
+St1 Sx4 q Post	Simd	0	0	8	88	0
+St4 Dx4 q Post	Simd	0	2	70	24	0
+Ld2 Bx2 lane Offset	Simd	0	0	78	17	0
+Ldapur H Offset	Lrcpc2	28	1	28	38	0
+Shadd S	Simd	0	0	2	93	0
+Cmgt B	Simd	0	0	13	81	0
+Frinti S q	Simd	0	0	0	94	0
+Rev16 x	Base	0	0	88	6	0
+Ssubw H	Simd	0	0	75	19	0
+Ld1 Hx3 Offset	Simd	0	0	37	56	0
+Ld4 Bx4 PostReg	Simd	0	0	81	12	0
+Cmtst S	Simd	0	0	46	46	0
+Fcmge D imm q	Simd	0	0	6	86	0
+Fcvtzu D x fixed	Simd	0	0	2	90	0
+Fcvtzu S w fixed	Simd	0	0	28	64	0
+Fmaxp D scalar	Simd	0	0	0	91	0
+Ldtr D x Offset	Base	89	1	0	0	0
+Frintn S q	Simd	0	0	0	89	0
+Ld1 Sx3 q Post	Simd	0	0	22	66	0
+Smlsl B	Simd	0	0	44	44	0
+Sqadd D q	Simd	0	0	50	38	0
+Uaddl S	Simd	0	0	56	32	0
+Usqadd B q	Simd	0	0	22	66	0
+Addhn B q	Simd	0	0	79	8	0
+Ld1r Sx1 PostReg	Simd	0	0	39	48	0
+Smaxv B	Simd	0	0	12	75	0
+St4 Hx4 q Post	Simd	0	0	86	1	0
+Stnp S vector Offset	Simd	13	8	28	38	0
+Add D scalar	Simd	0	0	45	41	0
+Subhn H	Simd	0	0	22	64	0
+Uaddlp S	Simd	0	0	48	38	0
+Stxr H	Base	25	8	38	14	0
+Cas B	Lse	2	0	3	79	0
+Ld1 Hx2 PostReg	Simd	0	0	84	0	0
+Ld3 Bx3 Offset	Simd	0	0	37	47	0
+Sqshrn H imm q	Simd	0	0	30	54	0
+Sri S imm q	Simd	20	0	64	0	0
+St3 Hx3 lane PostReg	Simd	0	0	42	42	0
+Stnp S Offset	Base	81	3	0	0	0
+Uaddl S q	Simd	0	0	54	30	0
+Cmgt D scalar	Simd	0	0	38	45	0
+Fcvtzu S scalar	Simd	0	0	72	11	0
+Ldp D vector Pre	Simd	18	22	8	35	0
+St2 Hx2 Offset	Simd	0	0	3	80	0
+Saddl S	Simd	0	0	58	24	0
+Facgt H q	Fp16	0	0	0	81	0
+Fcmlt H imm q	Fp16	0	0	0	81	0
+Frecpe H q	Fp16	0	0	0	81	0
+Sminv H q	Simd	0	0	34	47	0
+Saddlp B	Simd	0	0	48	32	0
+Srshl H	Simd	4	0	19	57	0
+Stp S vector Pre	Simd	30	9	10	31	0
+Fcmgt H q	Fp16	0	0	0	79	0
+Fmla S element scalar	Simd	0	0	24	55	0
+Fcvtns H q	Fp16	0	0	0	78	0
+Ld2 Dx2 q Post	Simd	0	0	70	8	0
+Scvtf H q	Fp16	0	0	0	78	0
+Cmge H imm q	Simd	0	0	25	52	0
+Ldpsw S x Pre	Base	63	4	6	4	0
+Frinti S	Simd	0	0	0	76	0
+Umlal S element	Simd	45	0	2	28	0
+St2 Sx2 Post	Simd	0	0	40	33	0
+Stlxr H	Base	6	2	19	46	0
+Uabdl H	Simd	2	0	71	0	0
+Fcvtmu S w	Simd	0	0	68	4	0
+Sadalp B q	Simd	0	0	0	72	0
+Stur H vector Offset	Simd	5	0	51	16	0
+Fcvtau D w	Simd	0	0	28	43	0
+Fcvtzu S	Simd	0	0	24	47	0
+Uhsub B q	Simd	0	0	7	64	0
+Fcvtzs S imm	Simd	0	0	39	31	0
+Ld1 Dx1 Offset	Simd	0	0	26	44	0
+Ld1 Dx1 Post	Simd	0	0	26	44	0
+Smov H q x	Simd	0	0	56	14	0
+Uminv B q	Simd	0	0	18	52	0
+Tbx B imm	Simd	0	0	47	21	0
+Fcvtns D x	Simd	0	0	0	67	0
+Scvtf D x fixed	Simd	1	0	3	63	0
+Str B vector Index	Simd	1	0	28	38	0
+Frsqrts S q	Simd	0	0	20	46	0
+Ldnp S vector Offset	Simd	57	9	0	0	0
+Ldxr H	Base	19	4	29	14	0
+Fsub H	Fp16	0	0	0	65	0
+Ldset S	Lse	20	1	33	11	0
+Fneg H q	Fp16	0	0	0	64	0
+Ld1 Bx2 Offset	Simd	0	0	51	13	0
+Ld1 Bx2 Post	Simd	0	0	40	24	0
+Uminv B	Simd	0	0	14	50	0
+Cmge B imm q	Simd	0	0	26	37	0
+Fcvtpu S w	Simd	1	0	48	14	0
+Usra H imm	Simd	0	0	51	11	0
+Cmeq H	Simd	0	0	46	15	0
+Ld4 Hx4 Offset	Simd	0	0	43	18	0
+Srshr B imm	Simd	0	0	27	34	0
+Fcvtms D x	Simd	0	0	22	38	0
+Ldnp S Offset	Base	47	13	0	0	0
+Sqadd S scalar	Simd	0	0	0	60	0
+Srshl D q	Simd	0	0	0	60	0
+Urshr B imm	Simd	0	0	38	22	0
+Usubw B q	Simd	0	0	4	56	0
+Fabd D q	Simd	0	0	6	53	0
+Rev32 H	Simd	0	0	47	12	0
+Sb	Sb	59	0	0	0	0
+Ld2 Dx2 q PostReg	Simd	3	0	55	0	0
+St2 Hx2 Post	Simd	0	0	41	17	0
+Frsqrte S q	Simd	0	0	20	37	0
+Ldnp D vector Offset	Simd	52	5	0	0	0
+Swp D	Lse	31	0	7	19	0
+Clz H q	Simd	0	0	40	16	0
+Ld2 Hx2 PostReg	Simd	0	0	56	0	0
+Ld2r Dx2 q Post	Simd	0	0	0	56	0
+St3 Sx3 q Post	Simd	0	0	20	36	0
+Fcvt H to D	Simd	0	0	16	39	0
+St1 Bx1 lane PostReg	Simd	2	1	40	12	0
+Stlxp D	Base	19	0	7	29	0
+Fadd H	Fp16	2	0	0	52	0
+Ushl B	Simd	0	0	20	34	0
+Cas B acquire	Lse	0	0	3	50	0
+Clz H	Simd	0	0	13	39	0
+Fcvtau S w	Simd	0	0	31	21	0
+Frintm H q	Fp16	0	0	0	52	0
+Frintn H q	Fp16	0	0	0	52	0
+Frintp H q	Fp16	0	0	0	52	0
+Ssubw B q	Simd	0	0	0	52	0
+St2 Hx2 lane Offset	Simd	0	0	20	32	0
+Fcmge D q	Simd	0	0	43	8	0
+Ld2 Sx2 lane Post	Simd	0	0	3	48	0
+St1 Hx2 q Offset	Simd	0	0	15	36	0
+St3 Hx3 q Post	Simd	0	0	45	6	0
+Fmul H	Fp16	1	0	0	49	0
+Ld4 Dx4 q Offset	Simd	0	0	40	10	0
+Ssra B imm q	Simd	0	0	0	50	0
+Ssra D imm q	Simd	0	0	28	22	0
+Fcmgt D imm q	Simd	0	0	6	43	0
+Ld1 Dx4 Offset	Simd	0	0	0	48	0
+Ldr H vector Pre	Simd	4	1	43	0	0
+Uqsub H	Simd	0	0	12	36	0
+Ldaxp D	Base	11	2	7	27	0
+Ldset S acquire release	Lse	13	0	17	17	0
+Sttr H Offset	Base	44	3	0	0	0
+Ldnp Q vector Offset	Simd	40	6	0	0	0
+Srsra H imm	Simd	0	0	19	27	0
+Cas B release	Lse	1	0	0	44	0
+Fcvtzu D imm scalar	Simd	0	0	0	0	45
+Sqdmulh H	Simd	1	0	11	33	0
+Stnp Q vector Offset	Simd	38	7	0	0	0
+Sttr B Offset	Base	41	4	0	0	0
+Uadalp H	Simd	0	0	34	11	0
+Swp B	Lse	2	0	13	29	0
+Uaba H	Simd	0	0	44	0	0
+Uadalp S	Simd	0	0	44	0	0
+Umull S element	Simd	5	0	8	31	0
+Urshl S q	Simd	0	0	23	21	0
+Ld3 Bx3 lane Offset	Simd	0	0	34	9	0
+St1 Bx3 q Post	Simd	0	0	14	29	0
+Uhsub B	Simd	1	0	12	30	0
+Ld4r Bx4 Post	Simd	0	0	11	31	0
+Sysl	Base	1	2	13	26	0
+Addv B q	Simd	0	0	14	27	0
+Ld1 Bx3 Post	Simd	0	0	17	24	0
+Cmle H imm q	Simd	0	0	20	20	0
+Ld1r Hx1 PostReg	Simd	0	0	23	17	0
+Smlsl B q	Simd	0	0	20	20	0
+Swp D acquire	Lse	7	0	1	32	0
+Swp S	Lse	4	1	27	8	0
+Fcvtns S w	Simd	0	0	0	39	0
+Ld2r Sx2 Offset	Simd	0	0	0	39	0
+Fmax D	Simd	0	0	0	15	23
+Fmaxp S	Simd	0	0	0	38	0
+Fmsub D	Simd	10	1	10	17	0
+Ld1r Hx1 q PostReg	Simd	0	0	17	21	0
+Ldadd D release	Lse	3	0	6	29	0
+Saddl B	Simd	0	0	4	34	0
+Sli D imm q	Simd	3	0	29	6	0
+Uaddlv H	Simd	0	0	21	17	0
+Urshr B imm q	Simd	0	0	20	18	0
+Ldtr H Offset	Base	35	2	0	0	0
+Fcmle D imm q	Simd	0	0	34	2	0
+Frsqrte H q	Fp16	0	0	0	36	0
+Frsqrts H q	Fp16	0	0	0	36	0
+Ld1 Dx3 q Post	Simd	0	0	14	22	0
+Ld1 Hx2 Offset	Simd	0	0	15	21	0
+Ld1 Hx3 q Offset	Simd	0	0	18	18	0
+Ld4r Bx4 PostReg	Simd	0	0	9	27	0
+Ld4r Hx4 q PostReg	Simd	0	0	9	27	0
+St1 Dx1 q Post	Simd	0	0	14	22	0
+St1 Dx2 q Post	Simd	0	0	14	22	0
+Umaxv H q	Simd	0	0	27	9	0
+Uqadd H	Simd	0	0	16	20	0
+Ldlar H	Lor	35	0	0	0	0
+Prfm Index	Base	0	0	0	35	0
+Sqadd S	Simd	0	0	35	0	0
+St1 Hx4 q Offset	Simd	0	0	11	24	0
+Umull S element q	Simd	0	0	4	31	0
+Usubw S	Simd	0	0	27	8	0
+Fcvtps S x	Simd	0	0	4	30	0
+Fmls D element q	Simd	0	0	0	34	0
+Ld2 Sx2 q PostReg	Simd	0	0	29	5	0
+Ssubw S	Simd	0	0	32	2	0
+Mla S element	Simd	0	0	0	33	0
+St3 Hx3 q Offset	Simd	0	0	12	21	0
+Uminp S	Simd	0	0	18	15	0
+Uqshl D imm q	Simd	3	0	14	16	0
+Ld2r Bx2 Post	Simd	0	0	8	24	0
+Sabd S	Simd	0	0	9	23	0
+Sqshl H imm	Simd	0	0	8	24	0
+Uhadd S q	Simd	0	0	8	24	0
+Ursra H imm	Simd	0	0	0	32	0
+Saddlv B q	Simd	0	0	4	27	0
+St1 Sx4 q Offset	Simd	1	0	3	27	0
+Str H vector Pre	Simd	0	31	0	0	0
+Cmeq D scalar	Simd	0	0	2	28	0
+Fcvtms S x	Simd	0	0	29	1	0
+Swp B acquire	Lse	0	0	10	20	0
+Uminp B q	Simd	0	3	27	0	0
+Umlal S element q	Simd	0	0	2	28	0
+Faddp H	Fp16	0	0	0	29	0
+Fcvtzs D x fixed	Simd	0	0	17	12	0
+Ld1 Sx2 q PostReg	Simd	0	0	29	0	0
+Ld2 Hx2 Post	Simd	0	0	3	26	0
+Ld3 Dx3 q Post	Simd	0	0	18	11	0
+Ldapurs S x Offset	Lrcpc2	29	0	0	0	0
+Sminv B q	Simd	1	0	4	24	0
+Cmhs H	Simd	0	0	11	17	0
+Ld1 Sx4 q PostReg	Simd	0	20	2	6	0
+Ldclr S acquire release	Lse	2	0	17	9	0
+Saddlp S	Simd	0	0	8	20	0
+Sminv B	Simd	0	0	4	24	0
+Sshl B q	Simd	0	0	4	24	0
+St3 Dx3 q Offset	Simd	0	0	13	15	0
+Urhadd S	Simd	4	0	6	18	0
+Cmeq H imm	Simd	0	1	24	2	0
+Fcvtzu D w fixed	Simd	0	0	17	10	0
+Ld2 Bx2 q PostReg	Simd	0	0	12	15	0
+Ldtr B Offset	Base	27	0	0	0	0
+Rbit B	Simd	0	0	27	0	0
+Stnp D vector Offset	Simd	24	2	0	0	1
+Fcmgt S imm	Simd	0	0	14	12	0
+Fmaxv H	Fp16	0	0	0	26	0
+Fmls S	Simd	0	0	0	26	0
+Fsqrt H	Fp16	0	0	0	26	0
+Ldadd H	Lse	12	1	10	3	0
+Ldclr S	Lse	5	1	11	9	0
+Urshl H	Simd	0	0	8	18	0
+Fminnm D q	Simd	0	0	9	16	0
+Orr H imm	Simd	0	0	8	17	0
+Swp B release	Lse	0	0	1	24	0
+Clz B	Simd	0	0	6	18	0
+Eret	Base	24	0	0	0	0
+Fcvtpu D w	Simd	0	0	0	24	0
+Frsqrte H	Fp16	0	0	0	24	0
+Frsqrts H	Fp16	0	0	0	24	0
+Sabd H	Simd	0	0	20	4	0
+Shadd B q	Simd	0	0	6	18	0
+Sqshrun B imm q	Simd	0	0	6	18	0
+Srhadd B q	Simd	0	0	6	18	0
+St1 Hx1 Offset	Simd	0	0	9	15	0
+Fmaxnm D q	Simd	0	0	13	10	0
+Ld2 Sx2 Post	Simd	0	0	10	13	0
+Ld4 Sx4 Offset	Simd	0	0	20	3	0
+Ldset S release	Lse	0	0	17	6	0
+Ld1 Dx3 Offset	Simd	0	0	0	22	0
+Ldclr S release	Lse	0	1	13	8	0
+Sshl B	Simd	0	0	4	18	0
+Xar D imm q	Sha3	15	7	0	0	0
+Eor3 B q	Sha3	21	0	0	0	0
+Fcvtau D x	Simd	0	0	5	16	0
+Ld1 Hx4 Offset	Simd	0	0	9	12	0
+Ldxp S	Base	18	3	0	0	0
+Rbit B q	Simd	0	0	21	0	0
+Saddl S q	Simd	0	0	13	8	0
+Shadd H	Simd	0	0	14	7	0
+Sshl H	Simd	0	0	10	11	0
+St2 Hx2 PostReg	Simd	0	0	0	21	0
+St3 Dx3 q Post	Simd	0	0	13	8	0
+Usubl S	Simd	0	2	18	1	0
+Bcax B q	Sha3	13	7	0	0	0
+Fsqrt D q	Simd	0	0	0	20	0
+Ld1 Hx3 q Post	Simd	0	0	5	15	0
+Ld1 Sx3 q Offset	Simd	20	0	0	0	0
+St1 Dx3 Offset	Simd	0	0	0	20	0
+Usubl S q	Simd	0	2	18	0	0
+Cmgt S imm	Simd	0	0	13	6	0
+Fcvt D to H	Simd	0	0	8	11	0
+Fcvtmu S x	Simd	0	0	12	7	0
+Fmin D q	Simd	0	0	0	19	0
+Fnmadd S	Simd	5	2	2	10	0
+Ldeor D	Lse	8	11	0	0	0
+Shll S q	Simd	0	0	18	1	0
+Stllr S	Lor	17	1	1	0	0
+Mls H	Simd	0	0	18	0	0
+Abs B q	Simd	0	0	11	6	0
+Fmin D	Simd	0	0	0	8	9
+Frintp D q	Simd	0	0	7	10	0
+Ld2 Sx2 Offset	Simd	0	0	14	3	0
+Ld3 Bx3 PostReg	Simd	0	0	0	17	0
+Fcvtmu D w	Simd	0	0	10	6	0
+Fcvtps D x	Simd	0	0	1	15	0
+Fmls S element scalar	Simd	0	0	0	16	0
+Ld4r Bx4 q PostReg	Simd	0	0	4	12	0
+Sadalp B	Simd	0	0	0	16	0
+Shsub H	Simd	0	0	8	8	0
+Sm3ss1 S q	Sm3	8	8	0	0	0
+Sqadd D scalar	Simd	0	0	8	8	0
+Srshl S	Simd	0	0	4	12	0
+Ssubw S q	Simd	1	0	13	2	0
+St1 Bx2 q Offset	Simd	0	0	4	12	0
+St3 Hx3 q PostReg	Simd	2	0	0	14	0
+St4 Dx4 lane Post	Simd	0	0	4	12	0
+St4 Hx4 lane Post	Simd	0	0	9	7	0
+Urshl S	Simd	0	0	4	12	0
+Usubw S q	Simd	0	0	8	8	0
+Cmhi D scalar	Simd	0	0	13	2	0
+Fcmla S imm q	Fcma	15	0	0	0	0
+Fcvtmu D x	Simd	0	0	9	6	0
+Frintn D	Simd	0	0	0	14	1
+Ld1 Bx3 Offset	Simd	0	0	6	9	0
+Ld4 Sx4 q PostReg	Simd	0	0	1	14	0
+Ldaxp S	Base	14	1	0	0	0
+Ldrab D x Pre	PAuth	14	1	0	0	0
+Ldumax B acquire release	Lse	15	0	0	0	0
+Stur B vector Offset	Simd	15	0	0	0	0
+Swp H release	Lse	5	1	9	0	0
+Uqshrn B imm q	Simd	0	0	2	13	0
+Cmtst D q	Simd	0	0	12	2	0
+Ld1 Sx3 q PostReg	Simd	0	0	14	0	0
+Ld3 Sx3 q PostReg	Simd	0	0	0	14	0
+St2 Hx2 q PostReg	Simd	0	0	0	14	0
+St2 Sx2 PostReg	Simd	0	0	8	6	0
+St2 Sx2 q PostReg	Simd	0	0	0	14	0
+St3 Bx3 PostReg	Simd	0	0	0	14	0
+St3 Sx3 q PostReg	Simd	0	0	0	14	0
+St4 Bx4 PostReg	Simd	0	0	0	14	0
+St4 Hx4 q PostReg	Simd	0	0	0	14	0
+St4 Sx4 q PostReg	Simd	0	0	0	14	0
+Stllr D	Lor	12	2	0	0	0
+Usdot B	I8mm	14	0	0	0	0
+Cas H	Lse	0	1	9	3	0
+Facgt S	Simd	0	0	6	7	0
+Fcmla H element q	Fcma	13	0	0	0	0
+Fmadd H	Fp16	12	1	0	0	0
+Fminp S	Simd	0	0	0	13	0
+Fminv H	Fp16	0	0	0	13	0
+Frintz S q	Simd	0	0	1	12	0
+Fsqrt H q	Fp16	0	0	0	13	0
+Ld2 Hx2 lane Post	Simd	0	0	0	13	0
+Ld3 Hx3 lane Post	Simd	0	0	0	13	0
+Ld3 Sx3 lane Post	Simd	0	0	0	13	0
+Sminv H	Simd	0	0	7	6	0
+St3 Hx3 Offset	Simd	0	0	6	7	0
+St4 Sx4 Offset	Simd	0	0	1	12	0
+Swp S acquire	Lse	0	1	10	2	0
+Cas H acquire	Lse	0	1	9	2	0
+Cmtst H	Simd	0	0	9	3	0
+Fmsub H	Fp16	11	1	0	0	0
+Ld2r Bx2 q Post	Simd	0	0	3	9	0
+Ld3 Hx3 Offset	Simd	0	0	6	6	0
+Ld4 Dx4 q Post	Simd	0	0	12	0	0
+Ld4 Sx4 lane Post	Simd	0	0	3	9	0
+Ld4r Hx4 PostReg	Simd	0	0	3	9	0
+Ldadd B acquire release	Lse	0	0	4	8	0
+St1 Bx4 PostReg	Simd	0	0	9	3	0
+St1 Dx1 PostReg	Simd	0	0	12	0	0
+St2 Sx2 lane Post	Simd	0	0	3	9	0
+St4 Sx4 Post	Simd	0	0	1	11	0
+Stlur H Offset	Lrcpc2	10	2	0	0	0
+Uqadd S q	Simd	0	0	0	12	0
+Ccmn x	Base	3	0	8	0	0
+Cmgt H imm	Simd	0	0	11	0	0
+Ld4 Sx4 Post	Simd	0	0	0	11	0
+Ldapur D x Offset	Lrcpc2	11	0	0	0	0
+Ldapurs B Offset	Lrcpc2	10	1	0	0	0
+Ldlar B	Lor	11	0	0	0	0
+Sabal H	Simd	0	0	11	0	0
+Sqrdmlah H element q	Rdm	11	0	0	0	0
+Sqrdmulh S	Simd	0	0	11	0	0
+Crc32h w	Crc32	4	0	0	0	6
+Crc32w w	Crc32	4	0	0	0	6
+Fcvtpu D x	Simd	0	0	5	5	0
+Ld4r Bx4 Offset	Simd	0	0	4	6	0
+Srshr D imm scalar	Simd	0	0	0	10	0
+Stllr B	Lor	9	1	0	0	0
+Stllr H	Lor	9	1	0	0	0
+Stxp S	Base	9	1	0	0	0
+Swp H acquire	Lse	0	1	9	0	0
+Urshr D imm q	Simd	0	0	0	10	0
+Wfi	Base	10	0	0	0	0
+Fcmle S imm	Simd	0	0	5	4	0
+Fcvtau S x	Simd	0	0	2	7	0
+Fmlsl H element	Fhm	9	0	0	0	0
+Fnmadd H	Fp16	9	0	0	0	0
+Fnmsub H	Fp16	5	4	0	0	0
+Frintx D q	Simd	0	0	9	0	0
+Ld3 Bx3 q PostReg	Simd	0	0	7	2	0
+Ldapur S Offset	Lrcpc2	9	0	0	0	0
+Ldlar D	Lor	8	1	0	0	0
+Ldtrs H Offset	Base	9	0	0	0	0
+Sabal H q	Simd	1	0	8	0	0
+Sli H imm q	Simd	0	0	9	0	0
+Sqshlu D imm q	Simd	8	1	0	0	0
+St1 Dx1 Offset	Simd	0	0	9	0	0
+St4 Hx4 Post	Simd	0	0	5	4	0
+Cmge H imm	Simd	0	0	0	8	0
+Cmle S imm	Simd	0	0	5	3	0
+Fmls H element q	Fp16	0	0	0	8	0
+Ldlar S	Lor	3	5	0	0	0
+Ldr B vector Post	Simd	8	0	0	0	0
+Ldset D release	Lse	0	0	1	7	0
+Ldset S acquire	Lse	1	0	1	6	0
+Pmull B q	Simd	8	0	0	0	0
+Sadalp H	Simd	0	0	4	4	0
+Sbc w	Base	4	0	1	3	0
+Sqabs H q	Simd	0	0	4	4	0
+St1 Dx4 Post	Simd	0	0	2	6	0
+St1 Hx3 q PostReg	Simd	0	0	2	6	0
+St1 Hx4 Post	Simd	0	0	2	6	0
+St3 Hx3 Post	Simd	0	0	4	4	0
+St3 Sx3 Offset	Simd	0	0	0	8	0
+Swp H	Lse	1	0	1	6	0
+Uaba S q	Simd	0	0	8	0	0
+Uabdl B q	Simd	0	0	8	0	0
+Uqshl H q	Simd	0	0	4	4	0
+Casp D	Lse	7	0	0	0	0
+Fcvtzu S imm	Simd	0	0	1	6	0
+Fcvtzu S x fixed	Simd	0	0	3	4	0
+Fmul H element	Fp16	1	6	0	0	0
+Fmulx D element scalar	Simd	7	0	0	0	0
+Ld1r Dx1 q PostReg	Simd	0	0	0	7	0
+Ld3r Sx3 q Offset	Simd	0	0	7	0	0
+Ldadd H acquire release	Lse	2	0	3	2	0
+Ldclr S acquire	Lse	0	0	1	6	0
+Sabdl H	Simd	0	0	6	1	0
+Scvtf D imm q	Simd	7	0	0	0	0
+Smaxv H	Simd	0	0	7	0	0
+Uhadd S	Simd	0	0	2	5	0
+Ccmn w	Base	2	2	2	0	0
+Fcmge D scalar	Simd	0	0	0	6	0
+Fcmgt D scalar	Simd	0	0	0	6	0
+Frinti D	Simd	0	0	0	6	0
+Ld1 Sx2 Offset	Simd	0	0	6	0	0
+Ld3 Hx3 q PostReg	Simd	0	0	0	6	0
+Ldclr B acquire release	Lse	0	0	2	4	0
+Ldeor D acquire release	Lse	0	1	1	4	0
+Ldset B	Lse	2	0	1	3	0
+Ldset B acquire release	Lse	0	0	2	4	0
+Sqshl D imm q	Simd	6	0	0	0	0
+Srshr S imm	Simd	0	0	3	3	0
+St1 Bx3 Post	Simd	0	0	6	0	0
+Stlur B Offset	Lrcpc2	6	0	0	0	0
+Stlxp S	Base	6	0	0	0	0
+Cas H acquire release	Lse	0	0	1	4	0
+Casp D acquire release	Lse	5	0	0	0	0
+Crc32cb w	Crc32	4	0	1	0	0
+Fcmeq D scalar	Simd	0	5	0	0	0
+Ld2r Hx2 q PostReg	Simd	0	1	1	3	0
+Ld3 Bx3 lane Post	Simd	0	0	2	3	0
+Ldclr H acquire release	Lse	1	0	1	3	0
+Ldraa D x Offset	PAuth	1	2	0	0	2
+Ldraa D x Pre	PAuth	5	0	0	0	0
+Sli H imm	Simd	0	0	5	0	0
+Sqrdmlah S element	Rdm	5	0	0	0	0
+Sqrshrn S imm	Simd	5	0	0	0	0
+Sqshl D imm scalar	Simd	5	0	0	0	0
+St1 Hx4 Offset	Simd	0	0	5	0	0
+St3 Bx3 lane Post	Simd	0	0	2	3	0
+Stlur D x Offset	Lrcpc2	4	1	0	0	0
+Uabd S	Simd	0	0	1	4	0
+Casp D release	Lse	2	0	0	2	0
+Cmge B q	Simd	0	0	2	2	0
+Facge S q	Simd	4	0	0	0	0
+Fcmla S element q	Fcma	4	0	0	0	0
+Fcvtzs S x fixed	Simd	0	0	1	3	0
+Fmls D q	Simd	0	0	0	4	0
+Fmulx S element q	Simd	0	4	0	0	0
+Fnmadd D	Simd	0	0	0	4	0
+Ld1 Hx3 q PostReg	Simd	0	0	1	3	0
+Ld1 Hx4 Post	Simd	0	0	4	0	0
+Ld1r Bx1 PostReg	Simd	4	0	0	0	0
+Ld2r Bx2 PostReg	Simd	0	0	1	3	0
+Ld2r Bx2 q PostReg	Simd	4	0	0	0	0
+Ld3r Bx3 Offset	Simd	0	0	4	0	0
+Ldadd B	Lse	2	0	0	2	0
+Ldeor B acquire release	Lse	0	0	2	2	0
+Ldr B vector Pre	Simd	4	0	0	0	0
+Ldrab D x Offset	PAuth	4	0	0	0	0
+Ldset H acquire release	Lse	0	0	1	3	0
+Ldsmin D	Lse	3	1	0	0	0
+Ldtrs S x Offset	Base	4	0	0	0	0
+Saba S q	Simd	0	0	4	0	0
+Sli S imm	Simd	0	0	2	2	0
+Sqdmlal S element q	Simd	4	0	0	0	0
+Sqdmlsl H element scalar	Simd	4	0	0	0	0
+Sqdmull S element	Simd	4	0	0	0	0
+Sqrdmlsh H element scalar	Rdm	4	0	0	0	0
+Sqshl S imm	Simd	0	4	0	0	0
+Sqxtn S	Simd	0	0	4	0	0
+Sqxtn S q	Simd	0	0	4	0	0
+Ssubl B q	Simd	4	0	0	0	0
+St1 Bx2 Offset	Simd	0	0	2	2	0
+St1 Bx3 q Offset	Simd	0	0	1	3	0
+St1 Hx2 Offset	Simd	0	0	1	3	0
+St1 Sx2 Offset	Simd	0	0	4	0	0
+Uhsub H	Simd	0	0	2	2	0
+Uhsub H q	Simd	0	0	2	2	0
+Umax H	Simd	0	0	0	4	0
+Uminv H q	Simd	0	0	3	1	0
+Ushl D scalar	Simd	0	0	1	3	0
+Crc32ch w	Crc32	2	0	1	0	0
+Crc32cw w	Crc32	2	0	1	0	0
+Facge H q	Fp16	3	0	0	0	0
+Faddp D q	Simd	0	0	3	0	0
+Fmaxp S scalar	Simd	0	0	0	3	0
+Fmla D element scalar	Simd	0	0	1	2	0
+Fmlal2 H element	Fhm	3	0	0	0	0
+Frsqrte D q	Simd	0	0	0	3	0
+Ld3 Sx3 Offset	Simd	0	0	3	0	0
+Ld4 Dx4 q PostReg	Simd	3	0	0	0	0
+Ldadd D acquire	Lse	1	0	0	2	0
+Ldapur B Offset	Lrcpc2	3	0	0	0	0
+Ldeor B release	Lse	3	0	0	0	0
+Ldeor H acquire release	Lse	0	0	1	2	0
+Ldeor S acquire release	Lse	0	0	1	2	0
+Saba S	Simd	0	0	0	3	0
+Saddlp H	Simd	0	0	3	0	0
+Sqrdmlah S scalar	Rdm	3	0	0	0	0
+Sqrdmlsh S element	Rdm	2	1	0	0	0
+Sqrdmulh S element scalar	Simd	3	0	0	0	0
+St1 Bx4 Post	Simd	0	0	3	0	0
+St1 Dx4 PostReg	Simd	3	0	0	0	0
+Stlur S Offset	Lrcpc2	3	0	0	0	0
+Str B vector Pre	Simd	3	0	0	0	0
+Swp D release	Lse	2	0	0	1	0
+Swp H acquire release	Lse	0	0	1	2	0
+Uminp H q	Simd	3	0	0	0	0
+Uqshl H imm q	Simd	0	0	0	3	0
+Uqshrn S imm	Simd	3	0	0	0	0
+Cas H release	Lse	0	0	0	2	0
+Fccmpe D	Simd	2	0	0	0	0
+Fmaxnm H	Fp16	0	2	0	0	0
+Fmaxnmv S q	Simd	0	0	2	0	0
+Fminnmp S q	Simd	2	0	0	0	0
+Fmlal H element	Fhm	2	0	0	0	0
+Fmlsl H element q	Fhm	1	1	0	0	0
+Fmulx H element	Fp16	2	0	0	0	0
+Frintn D q	Simd	0	0	0	2	0
+Ld1 Bx3 q Post	Simd	2	0	0	0	0
+Ld1 Dx4 PostReg	Simd	2	0	0	0	0
+Ld3r Dx3 q Post	Simd	2	0	0	0	0
+Ldapurs H x Offset	Lrcpc2	2	0	0	0	0
+Ldclr B release	Lse	0	0	2	0	0
+Ldset B release	Lse	0	0	2	0	0
+Ldsmax D	Lse	0	2	0	0	0
+Ldsmin S	Lse	1	1	0	0	0
+Ldtrs H x Offset	Base	2	0	0	0	0
+Ldumax H acquire	Lse	2	0	0	0	0
+Scvtf H w fixed	Fp16	2	0	0	0	0
+Sev	Base	2	0	0	0	0
+Shadd B	Simd	2	0	0	0	0
+Smlsl S element q	Simd	2	0	0	0	0
+Sqrdmlsh S element scalar	Rdm	2	0	0	0	0
+Sqrshl H	Simd	0	0	1	1	0
+Srhadd B	Simd	0	0	2	0	0
+Sri D imm scalar	Simd	2	0	0	0	0
+Ssubl S q	Simd	0	0	2	0	0
+St1 Bx3 PostReg	Simd	2	0	0	0	0
+St3 Dx3 lane Offset	Simd	0	0	0	2	0
+St3 Dx3 q PostReg	Simd	2	0	0	0	0
+St3 Hx3 PostReg	Simd	2	0	0	0	0
+St3 Sx3 lane Offset	Simd	0	0	0	2	0
+St3 Sx3 lane PostReg	Simd	2	0	0	0	0
+St4 Dx4 lane Offset	Simd	0	0	0	2	0
+St4 Sx4 lane Offset	Simd	0	0	0	2	0
+Str B vector Post	Simd	2	0	0	0	0
+Sudot B element	I8mm	2	0	0	0	0
+Ucvtf D imm q	Simd	2	0	0	0	0
+Umaxp H q	Simd	0	2	0	0	0
+Umlsl S element	Simd	0	2	0	0	0
+Umlsl S element q	Simd	1	1	0	0	0
+Uqadd S	Simd	0	0	2	0	0
+Uqrshrn B imm scalar	Simd	2	0	0	0	0
+Uqrshrn S imm scalar	Simd	2	0	0	0	0
+Addhn S q	Simd	1	0	0	0	0
+Bfdot H element	Bf16	1	0	0	0	0
+Cmge H	Simd	0	0	1	0	0
+Cmgt B imm	Simd	0	0	1	0	0
+Cmgt B imm q	Simd	0	0	1	0	0
+Dcps3	Base	1	0	0	0	0
+Facge H	Fp16	1	0	0	0	0
+Fccmp H	Fp16	1	0	0	0	0
+Fccmpe H	Fp16	1	0	0	0	0
+Fcmeq S scalar	Simd	1	0	0	0	0
+Fcmge H	Fp16	1	0	0	0	0
+Fcmla D imm q	Fcma	1	0	0	0	0
+Fcsel H	Fp16	0	1	0	0	0
+Fcvtmu S q	Simd	1	0	0	0	0
+Fcvtzs D imm q	Simd	1	0	0	0	0
+Fcvtzs H w	Fp16	1	0	0	0	0
+Fcvtzs H x fixed	Fp16	1	0	0	0	0
+Fcvtzu D imm q	Simd	1	0	0	0	0
+Fcvtzu H x fixed	Fp16	1	0	0	0	0
+Fmlal2 H element q	Fhm	1	0	0	0	0
+Fmls H element	Fp16	0	1	0	0	0
+Fmlsl2 H element q	Fhm	1	0	0	0	0
+Fmul H element q	Fp16	1	0	0	0	0
+Fmul H element scalar	Fp16	1	0	0	0	0
+Fmulx D q	Simd	1	0	0	0	0
+Fmulx H scalar	Fp16	1	0	0	0	0
+Fmulx S element	Simd	0	1	0	0	0
+Ld2r Dx2 q PostReg	Simd	1	0	0	0	0
+Ld3 Bx3 lane PostReg	Simd	1	0	0	0	0
+Ld3 Dx3 q PostReg	Simd	0	0	0	1	0
+Ld3 Hx3 Post	Simd	0	0	0	1	0
+Ld3 Hx3 lane PostReg	Simd	1	0	0	0	0
+Ld3 Sx3 Post	Simd	0	0	1	0	0
+Ld3r Sx3 q PostReg	Simd	1	0	0	0	0
+Ld4 Dx4 lane PostReg	Simd	1	0	0	0	0
+Ld4 Hx4 Post	Simd	0	0	0	1	0
+Ldapurs B x Offset	Lrcpc2	1	0	0	0	0
+Ldapurs H Offset	Lrcpc2	1	0	0	0	0
+Ldclr B acquire	Lse	1	0	0	0	0
+Ldeor B	Lse	1	0	0	0	0
+Ldeor B acquire	Lse	1	0	0	0	0
+Ldsmax D release	Lse	1	0	0	0	0
+Ldsmin B release	Lse	1	0	0	0	0
+Ldsmin H acquire	Lse	1	0	0	0	0
+Ldtrs B Offset	Base	1	0	0	0	0
+Ldtrs B x Offset	Base	1	0	0	0	0
+Ldumax D	Lse	0	0	1	0	0
+Ldumin D acquire	Lse	1	0	0	0	0
+Ldumin D acquire release	Lse	1	0	0	0	0
+Ldumin D release	Lse	1	0	0	0	0
+Mls B	Simd	0	0	1	0	0
+Mls B q	Simd	0	0	1	0	0
+Mls H element	Simd	1	0	0	0	0
+Mls H element q	Simd	0	1	0	0	0
+Mls S element	Simd	1	0	0	0	0
+Rsubhn H	Simd	1	0	0	0	0
+Sabal S q	Simd	0	1	0	0	0
+Sabd B	Simd	1	0	0	0	0
+Sabdl S	Simd	1	0	0	0	0
+Scvtf D imm scalar	Simd	1	0	0	0	0
+Sdot B element	DotProd	1	0	0	0	0
+Sm3tt1a S imm q	Sm3	0	1	0	0	0
+Sm4ekey S q	Sm4	1	0	0	0	0
+Sqdmlal S	Simd	1	0	0	0	0
+Sqdmlal S element scalar	Simd	1	0	0	0	0
+Sqdmlsl S	Simd	0	0	1	0	0
+Sqdmlsl S element	Simd	1	0	0	0	0
+Sqdmull H element q	Simd	0	1	0	0	0
+Sqdmull H scalar	Simd	1	0	0	0	0
+Sqdmull S element scalar	Simd	1	0	0	0	0
+Sqdmull S scalar	Simd	1	0	0	0	0
+Sqrdmlah H element	Rdm	1	0	0	0	0
+Sqrdmlah H scalar	Rdm	1	0	0	0	0
+Sqrdmlsh H q	Rdm	1	0	0	0	0
+Sqshlu B imm	Simd	1	0	0	0	0
+Sqshlu D imm scalar	Simd	1	0	0	0	0
+Sqshlu H imm	Simd	1	0	0	0	0
+Srshl B q	Simd	1	0	0	0	0
+Srsra D imm q	Simd	1	0	0	0	0
+St1 Bx4 Offset	Simd	0	0	1	0	0
+St1 Dx1 q PostReg	Simd	1	0	0	0	0
+St1 Dx2 PostReg	Simd	1	0	0	0	0
+St1 Sx4 PostReg	Simd	1	0	0	0	0
+St2 Bx2 lane Post	Simd	1	0	0	0	0
+St2 Dx2 lane Offset	Simd	0	0	0	1	0
+St2 Hx2 lane PostReg	Simd	1	0	0	0	0
+St2 Sx2 lane Offset	Simd	0	0	0	1	0
+St3 Bx3 q PostReg	Simd	0	1	0	0	0
+St4 Dx4 lane PostReg	Simd	1	0	0	0	0
+St4 Dx4 q PostReg	Simd	1	0	0	0	0
+Sub D scalar	Simd	1	0	0	0	0
+Subhn S	Simd	0	0	1	0	0
+Sudot B element q	I8mm	1	0	0	0	0
+Udot B element	DotProd	1	0	0	0	0
+Umlsl B q	Simd	1	0	0	0	0
+Uqrshl H q	Simd	1	0	0	0	0
+Uqrshrn H imm scalar	Simd	1	0	0	0	0
+Uqshl B	Simd	1	0	0	0	0
+Uqshl H	Simd	0	1	0	0	0
+Uqshl S scalar	Simd	1	0	0	0	0
+Uqsub S	Simd	0	0	1	0	0

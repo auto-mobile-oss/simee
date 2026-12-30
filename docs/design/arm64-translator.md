@@ -129,7 +129,8 @@ blocks the kick; and fills the mailbox with garbage. The filters' decisions are 
 Epic simee#6227; each piece is an issue under it (#6228 to #6235). Pure code a guest controls goes in dependency-free crates with proofs in `verify/`.
 
 1. Stage 1 page walk (`emu-a64walk`, proved).
-2. Decoder, measured against what an Android boot executes.
+2. Decoder (`emu-a64dec`), measured against what an Android image holds
+   ([research/arm64-coverage.md](../research/arm64-coverage.md)); what a boot executes is still to be counted.
 3. Interpreter: integer, system, exceptions; then floating point and Advanced SIMD.
 4. Comparison of the interpreter with the host CPU on random instructions.
 5. GICv3 and the generic timer (register state proved where pure).

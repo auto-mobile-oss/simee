@@ -96,6 +96,7 @@ host CPU for each side that waits; with more stubs than CPUs, the asleep figures
   in stub processes and traps system calls with seccomp. It is the same method for the user half; it has no guest kernel.
 - User-Mode Linux has no arm64 port upstream (an RFC of August 2026).
 - Arm64 has no Syscall User Dispatch upstream (a series is open).
-- Permissively licensed A64 decoders in Rust: `disarm64` (Unlicense or MIT), `yaxpeax-arm` (0BSD). `dynarmic` (0BSD,
+- Permissively licensed A64 decoders in Rust: `yaxpeax-arm` (0BSD);
+  `disarm64` says Unlicense or MIT but its tables come from GPL code ([arm64-coverage.md](arm64-coverage.md)). `dynarmic` (0BSD,
   C++) translates user mode only.
 - `a64box` (GPL-3.0) and `Vetro` (AGPL-3.0) emulate whole arm64 systems. Nobody working on this reads their source.
