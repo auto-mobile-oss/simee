@@ -11,7 +11,7 @@
 # client's own reads and writes. That client also times `devices`; it is left out here, because it
 # lists this host's AVDs and simulators, not the API. Nine rounds after an unrecorded one, about 3 s
 # each. --quick: one round.
-# Reproduces docs/benchmarks.md "One API call".
+# Not published yet: docs/benchmarks-pending.md (#202).
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 BENCH_ROUNDS=9
