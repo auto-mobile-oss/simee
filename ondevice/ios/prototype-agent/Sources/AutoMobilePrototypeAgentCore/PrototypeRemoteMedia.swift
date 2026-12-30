@@ -117,6 +117,7 @@ final class PrototypeRemoteVideoPlayer: PrototypeVideoPlayer {
     private var volume = 1.0
     private var loop = false
     private var surface: AnyObject?
+    private var smallOnLeave = false
 
     init(
         engine: any PrototypeVideoEngine, remote: any PrototypeRemoteMediaFetching,
@@ -159,6 +160,7 @@ final class PrototypeRemoteVideoPlayer: PrototypeVideoPlayer {
         loaded.setRate(rate)
         loaded.setLoop(loop)
         loaded.show(surface)
+        loaded.followPictureInPicture(smallOnLeave)
         loaded.load(file, startMs: startMs)
         if wantsPlay { loaded.play() }
         listener.playerChanged()
@@ -197,6 +199,15 @@ final class PrototypeRemoteVideoPlayer: PrototypeVideoPlayer {
     func show(_ surface: AnyObject?) {
         self.surface = surface
         player?.show(surface)
+    }
+
+    func startPictureInPicture() -> Bool { player?.startPictureInPicture() ?? false }
+
+    func stopPictureInPicture() { player?.stopPictureInPicture() }
+
+    func followPictureInPicture(_ onLeave: Bool) {
+        smallOnLeave = onLeave
+        player?.followPictureInPicture(onLeave)
     }
 
     func close() {

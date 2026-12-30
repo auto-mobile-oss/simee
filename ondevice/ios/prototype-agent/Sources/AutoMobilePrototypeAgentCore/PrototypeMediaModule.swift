@@ -41,7 +41,8 @@ final class PrototypeVideoSlot {
 
 /// The `media` module (#4078), the twin of Kotlin's `PrototypeMediaSession`: players on a
 /// `PrototypeVideoEngine`, for the spec's `media.players` and for `videoPlayer` nodes with a source of
-/// their own. A video over the whole window is another capability, which it has; a queue is one it doesn't.
+/// their own. A video over the whole window is another capability, which it has, and one in the system's small
+/// window is a third, which the engine's host decides; a queue is one it doesn't.
 ///
 /// At most `PrototypeMediaPool.maxActiveDecoders` players exist in the engine at once: another one takes
 /// the place of the one used longest ago, a paused one first. A player that lost its place keeps its
@@ -54,8 +55,15 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     let supportsSimulation = true
     nonisolated static let fullscreenCapability = "prototype_platform_media_fullscreen_v1"
 
-    /// No host here has it: the overlay never may, and an app of its own doesn't yet.
+    /// Only an app of its own has it: the agent's overlay would need the background mode of the app it is in.
     nonisolated static let pictureInPictureCapability = "prototype_platform_media_pip_v1"
+
+    /// What it can do beside `capability`.
+    var moreCapabilities: [String] {
+        [Self.fullscreenCapability] + (engine.offersPictureInPicture ? [Self.pictureInPictureCapability] : [])
+    }
+
+    var hasPictureInPicture: Bool { engine.offersPictureInPicture && engine.hasPictureInPicture }
 
     /// Whether a node asks for the button that `pictureInPictureCapability` gates.
     nonisolated static func asksForPictureInPicture(_ node: [String: JSONValue]) -> Bool {
@@ -71,6 +79,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     var onFullscreen: ((PrototypeVideoSlot?) -> Void)?
     /// The one player over the whole window, as long as a node draws it.
     private var full: Entry?
+    /// The one player in the system's small window.
+    private var small: Entry?
 
     private let engine: any PrototypeVideoEngine
     private let library: PrototypeMediaLibrary
@@ -194,6 +204,12 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             module.fail(entry, code, note)
             module.settle()
         }
+
+        func playerPictureInPicture(_ active: Bool, restoring: Bool) {
+            guard let (module, entry) = current else { return }
+            module.windowChanged(entry, active, restoring: restoring)
+            module.settle()
+        }
     }
 
     func stop() { configure(nil, fresh: false) }
@@ -204,7 +220,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     /// every player goes, whatever is still on screen. `fresh` is a show rather than a change of what is
     /// shown, and gives a player whose file was missing another try. Returns whether the state changed.
     @discardableResult
-    func configure(_ spec: PrototypeSpec?, fresh: Bool) -> Bool {
+    func configure(_ spec: PrototypeSpec?, fresh: Bool, startsOver: Bool = false) -> Bool {
         let before = state
         guard let spec else {
             entries.forEach(remove)
@@ -215,7 +231,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         }
         data = spec.data
         let declared = spec.media?.objectFields?["players"]?.objectFields ?? [:]
-        for entry in entries where entry.owner == nil && entry.source != declared[entry.id]?.objectFields?["source"] {
+        for entry in entries where entry.owner == nil
+            && (startsOver || entry.source != declared[entry.id]?.objectFields?["source"])
+        {
             if let slot = entry.slot { waiting.append(slot) }
             remove(entry)
         }
@@ -312,6 +330,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         slot.fullSurface = nil
         for entry in entries where entry.slot === slot {
             if full === entry { fill(nil) }
+            if small === entry { shrink(nil) }
             if entry.owner != nil { remove(entry) }
             else {
                 entry.slot = nil
@@ -406,7 +425,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         }
         while held >= Self.decoders {
             let other = entries.filter { $0.player != nil }.min {
-                ($0.picture.playing ? 1 : 0, $0.used) < ($1.picture.playing ? 1 : 0, $1.used)
+                (self.rank($0), $0.used) < (self.rank($1), $1.used)
             }
             guard let other else { break }
             drop(other)
@@ -426,6 +445,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         return entry.player
     }
 
+    /// The small window's player is the last to lose its place, and a playing one goes after a paused one.
+    private func rank(_ entry: Entry) -> Int { small === entry ? 2 : entry.picture.playing ? 1 : 0 }
+
     /// Takes over what the engine says of `entry`'s player.
     private func read(_ entry: Entry) {
         guard let now = entry.player else { return }
@@ -443,6 +465,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     private func drop(_ entry: Entry) {
         guard let player = entry.player else { return }
         read(entry)
+        if small === entry { shrink(nil) }
         entry.listener = nil
         entry.player = nil
         player.close()
@@ -478,8 +501,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             entry.player?.seek(0)
         }
         guard let player = hold(entry) else { return }
-        entry.interrupted = !foreground
-        if foreground { player.play() }
+        let shown = foreground || small === entry
+        entry.interrupted = !shown
+        if shown { player.play() }
         read(entry)
     }
 
@@ -510,15 +534,68 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         if let entry { emit("media.fullscreenChanged", entry, ["fullscreen": .bool(true)]) }
     }
 
+    /// Notes that `entry` has the small window now, in place of any other; nil that none has, which closes it.
+    private func shrink(_ entry: Entry?) {
+        let before = small
+        guard before !== entry else { return }
+        small = entry
+        if let before {
+            before.player?.stopPictureInPicture()
+            emit("media.pictureInPictureChanged", before, ["pictureInPicture": .bool(false)])
+        }
+        if let entry { emit("media.pictureInPictureChanged", entry, ["pictureInPicture": .bool(true)]) }
+    }
+
+    /// The system opened or closed `entry`'s small window.
+    private func windowChanged(_ entry: Entry, _ active: Bool, restoring: Bool) {
+        read(entry)
+        if active {
+            // The person has the window's own pause button from here on.
+            entry.interrupted = false
+            shrink(entry)
+        } else if small === entry {
+            shrink(nil)
+            if !foreground {
+                // Closed: it stays paused. Back to the app: it goes on there.
+                let goesOn = restoring && entry.picture.playing
+                pause(entry)
+                entry.interrupted = goesOn
+            }
+        }
+    }
+
+    /// The player that goes on in the small window when the person leaves the app.
+    private func leaving() -> Entry? {
+        func stays(_ entry: Entry) -> Bool { entry.picture.playing && entry.slot?.video.pictureInPicture == true }
+        guard hasPictureInPicture else { return nil }
+        if let small { return small }
+        if let full, stays(full) { return full }
+        return entries.last(where: stays)
+    }
+
+    /// Why `entry` can't have the small window, or nil when it does or soon will.
+    private func enterPictureInPicture(_ entry: Entry) -> PlatformCallResult? {
+        if let refusal = stuck(entry) { return refusal }
+        if small === entry { return nil }
+        if hasPictureInPicture, hold(entry)?.startPictureInPicture() == true { return nil }
+        return .failure(.unavailable, "the system refused picture-in-picture")
+    }
+
     /// Why `entry` can't fill the window, or nil when it now does.
     private func enterFullscreen(_ entry: Entry) -> PlatformCallResult? {
+        if let refusal = stuck(entry) { return refusal }
+        fill(entry)
+        return nil
+    }
+
+    /// Why `entry`'s picture can't leave its place, or nil.
+    private func stuck(_ entry: Entry) -> PlatformCallResult? {
         if let code = entry.error {
             return .failure(.unavailable, "\(code.rawValue): \(entry.picture.note ?? "")")
         }
         guard entry.slot != nil else {
             return .failure(.unavailable, "no videoPlayer on screen shows '\(entry.id)'")
         }
-        fill(entry)
         return nil
     }
 
@@ -599,6 +676,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             entry.picture.caption = PrototypeCaptions.shown(entry.cues, at: entry.picture.positionMs)
             if let slot = entry.slot, slot.picture != entry.picture { slot.picture = entry.picture }
         }
+        let next = leaving()
+        entries.forEach { $0.player?.followPictureInPicture($0 === next) }
         guard ticker == nil, let interval, entries.contains(where: \.picture.playing) else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -641,7 +720,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
                 "status": .string(entry.picture.status),
                 "captionTrack": .string(entry.picture.captionTrack),
                 "fullscreen": .bool(full === entry),
-                "pictureInPicture": .bool(false),
+                "pictureInPicture": .bool(small === entry),
                 "rate": .number(entry.rate),
             ]
             if let error = entry.error { fields["error"] = .string(error.rawValue) }
@@ -672,6 +751,13 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     func toggleFullscreen(_ slot: PrototypeVideoSlot) {
         guard let entry = entries.first(where: { $0.slot === slot }) else { return }
         if full === entry { fill(nil) } else { _ = enterFullscreen(entry) }
+        settle()
+    }
+
+    /// The picture-in-picture button of the node, and of the layer that covers it.
+    func startPictureInPicture(_ slot: PrototypeVideoSlot) {
+        guard let entry = entries.first(where: { $0.slot === slot }) else { return }
+        _ = enterPictureInPicture(entry)
         settle()
     }
 
@@ -744,6 +830,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             if let refusal = enterFullscreen(entry) { return refusal }
         case "media.exitFullscreen":
             if full === entry { fill(nil) }
+        case "media.enterPictureInPicture":
+            if let refusal = enterPictureInPicture(entry) { return refusal }
         default: return .failure(.unsupported, "\(call) isn't supported here yet")
         }
         entry.player?.setVolume(entry.loudness)
@@ -776,15 +864,18 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         return true
     }
 
-    /// Off screen nothing plays; what did goes on when the app is back.
+    /// Off screen nothing plays but the small window, which being back closes; what did play goes on then.
     func setForeground(_ foreground: Bool) {
         guard self.foreground != foreground else { return }
         self.foreground = foreground
         if foreground {
             entries.filter(\.interrupted).forEach(play)
+            shrink(nil)
         } else {
-            for entry in entries where entry.picture.playing {
-                pause(entry)
+            let next = leaving()
+            for entry in entries where entry.picture.playing && small !== entry {
+                // The system opens the window for a playing one only, and pauses it itself when it opens none.
+                if entry !== next { pause(entry) }
                 entry.interrupted = true
             }
         }

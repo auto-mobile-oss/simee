@@ -89,6 +89,13 @@ internal class FakeVideoEngine(private val durationMs: Long = 10_000) : Prototyp
       }
     }
 
+    /** Reports the end, as a player does that was loaded there. */
+    fun ended() {
+      phase = PrototypeVideoPlayer.Phase.ENDED
+      listener.onChanged()
+      listener.onEnded()
+    }
+
     fun fail(code: String, note: String) = listener.onError(code, note)
 
     /** What a library still says after its release, on a message already queued. */

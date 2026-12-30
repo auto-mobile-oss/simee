@@ -674,6 +674,7 @@ impl Reader for IosReader {
             if automation.asserts() && h.retake(server, Some(&o), "observe") {
                 o = server.observe().map_err(ios_error)?;
             }
+            note_reader(o.voiceover);
             Ok(Ok(h.frame(server, &o)))
         })
     }
@@ -728,12 +729,23 @@ impl Reader for IosReader {
             if shown.turning {
                 return Ok(Err(coded(code::STALE, "the interface turned while it was read; nothing was sent: observe again")));
             }
+            // VoiceOver's press reads the node again after this, and needs it as it is now.
+            let holds = matches!(act.plan, Plan::Hold(_)) && o.voiceover != Some(false);
+            let frame = holds.then(|| h.frame(server, &o));
             h.arrange(&mut o, &shown);
             let (rotation, screen) = (shown.rotation, shown.screen(server.screen()));
             let mut acted = match act_on(server, &o, act, screen, rotation) {
                 Ok(acted) => acted,
                 Err(e) => return Ok(Err(e)),
             };
+            let identity = |o: &Observation, acted: &IosActed| {
+                let node = ios_wire::locate(o, act.window, act.press_key(acted.owner.as_ref())).map(|(_, n)| n);
+                node.and_then(|n| Some(n.native.get("ax_id")?.as_str()?.to_owned()))
+            };
+            if matches!(act.plan, Plan::Hold(_)) {
+                acted.voiceover = o.voiceover;
+                acted.refused_in = frame.map(|f| (f, identity(&o, &acted)));
+            }
             // A refused `click` or `focus` is tapped only where the node is still as it was and on
             // top, in a read after the refusal. A failed read is the answer's, never retried here:
             // the action was sent.
@@ -745,13 +757,16 @@ impl Reader for IosReader {
                         h.arrange(&mut again, &shown);
                         let key = act.press_key(acted.owner.as_ref());
                         let node = ios_wire::locate(&again, act.window, key).map(|(_, n)| n);
-                        let identity = node.and_then(|n| Some(n.native.get("ax_id")?.as_str()?.to_owned()));
-                        acted.refused_in = frame.map(|f| (f, identity));
+                        acted.refused_in = frame.map(|f| (f, identity(&again, &acted)));
                         let activation = node.and_then(|n| activation_point(server, n));
                         ios_act::fallback_point(&o, &again, act.window, key, activation, screen, rotation)
                     }
-                    Err(e) => Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e))),
+                    Err(e) => {
+                        acted.may_have_run = true;
+                        Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e)))
+                    }
                 });
+                acted.may_have_run |= matches!(&acted.press, Some(Err(why)) if why == ios_act::CHANGED);
             }
             Ok(Ok(acted))
         })
@@ -766,6 +781,16 @@ impl Reader for IosReader {
         // The helper stops as the last handle on it goes, here: the feed let go of it first.
         Ok(IOS_CONNS.close_with(device, || ()).0)
     }
+}
+
+/// What a read says of VoiceOver, for a tap that follows it.
+fn note_reader(voiceover: Option<bool>) {
+    use crate::reader_press::{Takes, note};
+    note(match voiceover {
+        Some(true) => Takes::Yes,
+        Some(false) => Takes::No,
+        None => Takes::Unknown,
+    });
 }
 
 /// Where the app wants `node`, of `server`'s last read, pressed (`ios_act::press_point_at`).
@@ -830,6 +855,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
         custom_actions: acted.custom_actions.map(|names| names.iter().map(|n| ios_act::custom_name(n).to_owned()).collect()),
         press: None,
         voiceover: None,
+        may_have_run: false,
         refused_in: None,
         link,
         owner,

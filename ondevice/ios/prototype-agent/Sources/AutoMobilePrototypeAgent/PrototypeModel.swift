@@ -574,6 +574,7 @@
                     previousLocationBlock: session.spec?.locationBlock,
                     previousSensorsBlock: session.spec?.sensorsBlock,
                     previousSpec: session.spec,
+                    reset: reset,
                     previousSessionID: showRevision,
                     sessionID: showRevision + 1
                 ) {

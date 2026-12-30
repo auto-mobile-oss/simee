@@ -15,12 +15,19 @@ struct PrototypeViewerApp: App {
         Bundle.main.url(forResource: PrototypeViewerLayoutLoader.documentsDirectoryName, withExtension: nil)
     }
 
+    /// The stamper adds this mode for a prototype with picture-in-picture.
+    private static var playsInBackground: Bool {
+        (Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("audio") == true
+    }
+
     init() {
         let notifications = UNUserNotificationCenterClient()
         let registry = PrototypePlatformRegistry.makeSystemRegistry(
             notifications: notifications,
             // simee's (#4052): only an app made from a prototype has the player, for the files it carries.
-            media: Self.own == nil ? nil : PrototypeMediaModule(engine: AVPlayerPrototypeVideoEngine(), library: .shared)
+            media: Self.own == nil ? nil : PrototypeMediaModule(
+                engine: AVPlayerPrototypeVideoEngine(offersPictureInPicture: Self.playsInBackground), library: .shared
+            )
         )
         notifications.installDelegate()
         self.init(registry: registry)

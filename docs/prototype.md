@@ -937,6 +937,9 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   shows most. `/platform/media/players/<id>` has the status, position and length, and `media.statusChanged`,
   `media.ended` and `media.error` fire as the contract says. `positionKey` follows the player; a value written to
   it, by a slider for one, seeks once it has rested for 250 ms.
+- **Shown again.** A `show` of the prototype on screen keeps the players in `media.players` whose source stays the same:
+  each keeps its position, rate, volume and captions, and goes on playing if it was. `reset: true` on `show` (`simee prototype <device> show --reset`), or another prototype in
+  between, starts them over. A node with a `source` of its own starts over at every show.
 - **What it plays.** Uploads, picked and captured videos, voice notes, and the media saved with a prototype that
   CtrlProxy opens from its shortcut: a source is `{asset}`, or `{data}` that names one, loaded again when a write
   to `/data` names another. A picture among the picks is `source_not_found`. Media3 is linked without an HTTP client and gets files and packaged assets only.
@@ -971,9 +974,12 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   since Android gives an app none: the person opens the app again or closes the window. The small window is the
   picture alone, without the prototype's captions or controls. `pictureInPicture` in the player's state and
   `media.pictureInPictureChanged {player, pictureInPicture}` tell the mode. A host needs
-  `prototype_platform_media_pip_v1`, which only a stamped Android app has: CtrlProxy's overlay is no window that
-  could shrink, and stamped iOS apps don't have it yet. A device without such windows, such as Android 7,
-  draws no button and answers the call with `unavailable`.
+  `prototype_platform_media_pip_v1`, which only a stamped app has: CtrlProxy's overlay is no window that
+  could shrink, and the prototype agent is a guest in another app. A device without such windows, such as Android 7
+  or an iPhone simulator (an iPad one has them), draws no button and answers the call with `unavailable`. On iOS the
+  stamper adds the `audio` background mode to an app whose spec has picture-in-picture, and only such an app
+  advertises the capability; its videos play with the silent switch on. The page stays usable beside the small
+  window there, and a window the person closes leaves the video paused.
 - **Decoders.** At most three players hold a decoder at once; another one takes the place of the one unused
   longest, which keeps its position and loads again when it is played. A player gives up its decoder and its
   surface when its node leaves the screen (a declared one when the spec drops it), when the prototype is

@@ -2039,6 +2039,7 @@ case "$2" in
     # Scheduled work (#2513): the dumps are `dumpsys.jobscheduler` and `dumpsys.alarm` beside the
     # script (empty when absent); a job run prints what AOSP does: started, or why not.
     "dumpsys jobscheduler"*) if [ -e "$d/dumpsys.jobscheduler" ]; then cat "$d/dumpsys.jobscheduler"; fi;;
+    "dumpsys accessibility") if [ -e "$d/dumpsys.accessibility" ]; then cat "$d/dumpsys.accessibility"; fi;;
     "dumpsys alarm") if [ -e "$d/dumpsys.alarm" ]; then cat "$d/dumpsys.alarm"; fi;;
     # The displays an app made (#4101): `dumpsys.display` and `dumpsys.sf-displays` beside the script.
     "dumpsys display") if [ -e "$d/dumpsys.display" ]; then cat "$d/dumpsys.display"; fi;;
@@ -3394,6 +3395,10 @@ exec-out)
     # there, a read of a range ends after 20 bytes, with exit code 0, as when adb loses the device (#5894).
     "tail -c "*"/data/app/"*"| head -c "*) if [ -e "$d/apk-cut" ]; then n=20; else n=1000000000; fi; sh -c "$(printf '%s' "$2" | sed "s#'/data/app/[^']*/base.apk'#'$d/base.apk'#g")" | head -c "$n";;
     "tail -c "*"/data/app/"*) sh -c "$(printf '%s' "$2" | sed "s#'/data/app/[^']*/base.apk'#'$d/base.apk'#g")";;
+    # `observe`'s stock read (sim_a11y::uiautomator_wire::READ), only with a `uiautomator.xml` there.
+    "cat /proc/uptime; wm size; "*)
+      if [ ! -e "$d/uiautomator.xml" ]; then echo "fake adb: unhandled: $*" >&2; exit 2; fi
+      printf '75.24 100.00\nPhysical size: 1080x1920\nPhysical density: 320\n'; cat "$d/uiautomator.xml";;
     "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
     *) echo "fake adb: unhandled: $*" >&2; exit 2;;
   esac;;

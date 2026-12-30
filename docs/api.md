@@ -1177,11 +1177,17 @@ Turning `talkback` on for the first time (API 33+) raises Android's "Allow Andro
 notifications?" over the app. The answer names it as `blocking_prompt: {package, activity}` when it comes within 4 s, and
 nothing is tapped: it stays, TalkBack on or off, until `tap {selector}` or `act` presses one of its buttons.
 With either reader on, drive it as its user does with [`screen_reader_nav`](api/methods/screen_reader_nav.md) (below): a `tap`
-only moves the reader to what is under the finger. `observe`'s `a11y_focus` is the
+in pixels only moves the reader to what is under the finger. `observe`'s `a11y_focus` is the
 element TalkBack is on, and `act` works on a node whatever the reader does: `accessibility_focus` moves TalkBack there, `click`
 presses. On iOS, when the app refuses the click action, `act` presses the element itself (`via: hid` in its answer): one tap, or with
 VoiceOver on its double tap (`gesture: double_tap`), its focus put on the element first. Where that can't be sent the answer is
-`accepted: false` with `no_tap` saying why. `tap {selector}` still sends one tap, which with either reader on only selects. `accessibility_reset` turns either reader off.
+`accepted: false` with `no_tap` saying why. A tap by `selector` (`tap`, `ensure_checked`, `type`, a plan's `tapOn`) presses its
+element as `act click` does, or as a long press with `hold_ms` of 500 or more: on Android the element's own action, then TalkBack's
+focus and double tap for one that refuses it, on iOS as above. The answer's `screen_reader {reader, via, gesture?}` says which. It is
+sent once: `retry_if_no_change` sends nothing again, `ambiguous` means that it may have pressed (an app can refuse an action and run
+it all the same, so a node that changed after the refusal is that too), and `not sent` that nothing was. Where simee has no touch input
+of its own (a stock emulator, a phone) the tap is adb's `input tap` as ever, which goes past TalkBack and presses. A
+plan's `doubleTap` stays two taps, which a reader takes as its own double tap. `accessibility_reset` turns either reader off.
 `EnhancedTextLegibilityEnabled` showed no clear effect, and the simulator's color filter keys aren't
 known (#677), so those fields answer unavailable with that reason. `accessibility_reset` deletes the
 Android settings above (API-gated ones only where the API has them), takes TalkBack out of the services and writes
@@ -1223,8 +1229,17 @@ afterwards.
   with no other saying it has the focus, makes it one that can't be read.
 - The focused element isn't outlined on the device. `highlight` draws boxes, not elements: give it `focused.bounds` to outline
   one in screenshots and streams.
-- Native only: on Android simee's emulator, on iOS a simulator with a touch screen. `simctl` sends no input, and nothing shows that
-  events adb's `input` injects reach TalkBack.
+- `backend: native` needs simee's emulator, or a simulator with a touch screen. `backend: stock` (Android emulators; what `auto` runs
+  where there is no touch input of simee's) makes the swipes with the device's own `uinput` command, a virtual touch screen for the time of the call.
+  No stock command says which element has the focus (`dumpsys accessibility` names its window only), so `moves`, `moved` and
+  `focused` are null, `focus_error` says why, and a `count` is sent whole. `first` and `activate` are `unsupported` there: the one is
+  an accessibility action, and TalkBack didn't take the other's double tap from `uinput` on Android 16 (use `backend: native`, with
+  `via: action` where simee has no touch input). adb's `input` is no path: on Android 16 its events go past TalkBack to the app (a swipe moved no focus, a tap
+  pressed). A `tap` or `type` with `selector` and an explicit `backend: stock` is `unsupported` while TalkBack is on, and `not sent` when
+  whether it is on can't be read: its `uiautomator dump` restarts TalkBack, and while Android's notifications prompt for it is
+  unanswered, that comes over the page before the tap. Use native or auto, which read without the dump. Where simee's reader
+  can't run, `auto` falls back to the dump, and its tap can miss that way without saying so. iOS has no stock path: `simctl` has no touch
+  input and no accessibility readback.
 
 The order a reader walks the screen in needs no reader: every node of `observe` and `a11y_tree` has `order`, its place in its
 window's reading order, and `a11y_tree {flat: true}` lists them in it.
