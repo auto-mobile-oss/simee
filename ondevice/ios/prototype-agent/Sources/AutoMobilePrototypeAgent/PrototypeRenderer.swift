@@ -1549,7 +1549,7 @@
 
         func body(content: Content) -> some View {
             labelled(identified(content))
-                .accessibilityAddTraits(traits)
+                .prototypeAccessibilityTraits(traits)
                 .onChange(of: accessibleText) { old, new in
                     guard let announcement = PrototypeAnnouncement.change(
                         previous: old,
@@ -1656,7 +1656,7 @@
             let axes: Axis.Set = layout.vertical ? .vertical : .horizontal
             let content = NodeView(node: page, model: model)
                 .environment(\.pagerContext, PagerContext(page: index, count: pages.count))
-                .accessibilityHidden(!visiblePages.contains(index))
+                .prototypeAccessibilityHidden(!visiblePages.contains(index))
                 .accessibilityAddTraits(index == selection.wrappedValue ? .isSelected : [])
             switch layout.pageSize {
             case .fill:
