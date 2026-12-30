@@ -352,7 +352,10 @@ puts back only the labels no other applied profile holds (undoing `automobile` l
 and chronod off while `slim` is applied, and the reverse) and leaves a label that was disabled
 before disabled; those are returned as `kept`. On a shut-down device it undoes a `create`
 preset in the overrides file itself, before any boot. A profile simee has no record of (applied by
-an older simee or by AutoMobile) is undone by enabling its labels, as before. `slim` keeps
+an older simee or by AutoMobile) is undone by enabling its labels, as before. `profile`
+without a `name` lists the recorded ones, on a device that runs or not: `applied: {"slim": true}` while
+launchd's overrides hold any of its jobs off, `false` when they hold none (iOS 18.0 after a plain
+boot), `null` where it isn't known which file the runtime reads. `slim` keeps
 liveactivitiesd (`SLIM_KEPT`). [research/automobile-ios-defaults.md](research/automobile-ios-defaults.md)
 has AutoMobile's defaults, the comparison and the device check.
 

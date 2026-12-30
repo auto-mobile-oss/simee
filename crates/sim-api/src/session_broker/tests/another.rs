@@ -268,6 +268,7 @@ impl Methods for Shared {
         };
         match method {
             "golden_list" if platform == "ios" => Ok(json!([{"udid": "GOLD", "name": "golden-17", "valid": true, "profile": null}])),
+            "profile" => Ok(json!({"applied": {}})),
             "golden_list" | "apps" => Ok(json!([])),
             "device_snapshot" => Ok(json!({"snapshots": []})),
             "devices" => Ok(w.devices.iter().map(|(id, on)| row(id, *on)).collect()),

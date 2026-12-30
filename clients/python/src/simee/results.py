@@ -5895,15 +5895,13 @@ class ProfileFold(TypedDict):
     folded_width: float
 
 
-class _ProfileResult(TypedDict):
-    failed: List[str]
-    name: str
-
-
-class ProfileResult(_ProfileResult, total=False):
+class ProfileResult(TypedDict, total=False):
     already: int
+    applied: Dict[str, Optional[bool]]
     disabled: int
     enabled: int
+    failed: List[str]
+    name: str
     not_loaded: List[str]
     posters_stopped: int
 
@@ -6274,6 +6272,7 @@ class ReceiptAcquisition(_ReceiptAcquisition, total=False):
     completed_at_ms: int
     create_ms: int
     device_type: str
+    earlier_profiles: ReceiptAcquisitionEarlierProfiles
     profile: ReceiptAcquisitionProfile
     queue_ms: int
     ready_ms: int
@@ -6292,6 +6291,14 @@ class _ReceiptAcquisitionBaseline(TypedDict):
 
 class ReceiptAcquisitionBaseline(_ReceiptAcquisitionBaseline, total=False):
     golden: str
+
+
+class _ReceiptAcquisitionEarlierProfiles(TypedDict):
+    names: List[Literal["slim", "slim-wallpaper", "automobile"]]
+
+
+class ReceiptAcquisitionEarlierProfiles(_ReceiptAcquisitionEarlierProfiles, total=False):
+    error: str
 
 
 _ReceiptAcquisitionProfile = TypedDict("_ReceiptAcquisitionProfile", {

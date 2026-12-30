@@ -687,17 +687,20 @@ As built (#6186): the launchd profile of a boot.
   one that makes the clone, and any later one that finds it off, in any process. A golden's UDID never changes its
   profile, since a rebuild with another makes another device.
 - **`session_open {profile}`** wins over it, and is used for any simulator the open boots; `none` is a plain boot
-  (AutoMobile's word for it too). It is refused for Android. With neither a golden nor a `profile`, `boot` is called as
-  before. Pools make no clones of goldens (their `requirements` have no `state`), so nothing changes there.
-- **Not guessed**: a golden whose record doesn't say what it was built with, or names a profile this simee
-  doesn't have, is refused (`state_unavailable`) before the clone is made, unless the open names a `profile`. A
-  recorded `null` is a golden built without one. A registry that can't be read refuses the open, as before.
+  (AutoMobile's word for it too). It is refused for Android. Pools make no clones of goldens (their `requirements`
+  have no `state`), so nothing changes there. A running device is still preferred, whatever its profile.
+- **Not guessed**: a golden built with a profile this simee doesn't have (a newer one made it) is refused
+  (`state_unavailable`) before the clone is made, unless the open names a `profile`. A record with none is of a golden
+  built without one. A registry that can't be read refuses the open, as before.
 - **`acquisition.profile`** {name, from: golden | request, error?} is what the open's boot used, by `boot`'s own
-  answer; `error` says what isn't in force. A device that was running is left as it is, and has none.
+  answer; `error` says why that isn't exactly what is in force. A device that was running has none.
+- **`acquisition.earlier_profiles`** {names, error?} are those that were on the device before the open and still are.
+  They come from simee's ledger beside the device's launchd overrides (`simee-profiles`, listed
+  by `profile` without a `name`), which `boot`, `create` and `profile` write, so a failed open, a pruned session and a call
+  outside any session count too. What somebody turned off with other tools is in no ledger and isn't told.
 - **Jobs stay off across boots** on iOS 18.6 and newer, so a plain boot of a clone that ran `slim` would still be
-  slim. The session's record says what its boot used; an open that boots the device with another profile, or
-  `none`, first undoes that one (`profile {undo}`). Only on devices sessions made: on any other the
-  profile may be its owner's.
+  slim. An open that boots a device a session made first undoes the profiles it doesn't use itself (`profile
+  {undo}`), also when it names none. On any other device they may be the owner's: they stay, and are told.
 
 As built (#4283): `session_open {artifacts: {dir, capture}}` is one folder for what a session produces.
 

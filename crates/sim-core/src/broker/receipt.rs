@@ -107,7 +107,18 @@ pub struct BootProfile {
     /// The profile's name, or [`NO_PROFILE`] for a boot with none.
     pub name: String,
     pub from: ProfileFrom,
-    /// Why the device doesn't run as the profile says: it, or an earlier session's, is on or off in part.
+    /// Why the device doesn't run as the profile says: it isn't all in force, or an earlier one is too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The profiles that were on the device before the open and still are, whoever applied them (#6186): never this
+/// open's doing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierProfiles {
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// What couldn't be read or turned on again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -169,6 +180,9 @@ pub struct Acquisition {
     /// Absent when the open booted nothing, or neither a golden nor the open named a profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<BootProfile>,
+    /// Absent when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_profiles: Option<EarlierProfiles>,
     /// The device type or AVD profile the device is of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_type: Option<String>,
@@ -460,6 +474,7 @@ mod tests {
             phases: AcquisitionPhases { create_ms: create, total_ms: Some(total), ..Default::default() },
             baseline: None,
             profile: None,
+            earlier_profiles: None,
             device_type: None,
             api_level: None,
             reset_baseline: None,

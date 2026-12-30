@@ -507,7 +507,7 @@ fn a_canceled_open_gives_back_what_its_boot_still_undoes_once_that_is_over() {
             owner: "session:1",
             booted: false,
             created: true,
-            left_on: None,
+            ours: true,
             device_type: None,
             api_level: None,
             pools: None,

@@ -3035,6 +3035,24 @@ func (v ReceiptAcquisitionBaselineKind) IsKnown() bool {
 	return false
 }
 
+// ReceiptAcquisitionEarlierProfilesNamesItem is part of a result.
+type ReceiptAcquisitionEarlierProfilesNamesItem string
+
+const (
+	ReceiptAcquisitionEarlierProfilesNamesItemSlim          ReceiptAcquisitionEarlierProfilesNamesItem = "slim"
+	ReceiptAcquisitionEarlierProfilesNamesItemSlimWallpaper ReceiptAcquisitionEarlierProfilesNamesItem = "slim-wallpaper"
+	ReceiptAcquisitionEarlierProfilesNamesItemAutomobile    ReceiptAcquisitionEarlierProfilesNamesItem = "automobile"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ReceiptAcquisitionEarlierProfilesNamesItem) IsKnown() bool {
+	switch v {
+	case ReceiptAcquisitionEarlierProfilesNamesItemSlim, ReceiptAcquisitionEarlierProfilesNamesItemSlimWallpaper, ReceiptAcquisitionEarlierProfilesNamesItemAutomobile:
+		return true
+	}
+	return false
+}
+
 // ReceiptAcquisitionOutcome is part of a result.
 type ReceiptAcquisitionOutcome string
 

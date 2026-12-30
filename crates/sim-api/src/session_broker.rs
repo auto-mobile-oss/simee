@@ -49,7 +49,7 @@
 //! requirement matches the device rows as `devices` lists them (hardware by device type, never by the
 //! device's name or id, `os` against the release of the row's runtime).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -754,10 +754,10 @@ struct Look {
     /// The golden its `state` names.
     golden: Option<Baseline>,
     golden_form_factor: Option<FormFactor>,
-    /// The profile that golden was built with, or the refusal when its record doesn't say.
+    /// The profile that golden was built with, or the refusal when this simee doesn't have it.
     golden_profile: Option<Result<BootProfile, String>>,
-    /// The profiles earlier sessions left on their devices.
-    left_on: BTreeMap<String, String>,
+    /// The devices sessions made.
+    made: BTreeSet<String>,
     /// How each match can be put at its `state`.
     baselines: BTreeMap<String, Baseline>,
     /// The devices open sessions have.
@@ -838,8 +838,8 @@ fn look(t: &mut dyn Methods, store: &Store, req: &Requirement, within: Within<'_
         .and_then(|g| kept.iter().find(|d| g.golden.as_ref() == Some(&d.id)))
         .and_then(|d| d.row["form_factor"].as_str().and_then(FormFactor::parse));
     let golden_profile = golden.as_ref().map(|g| state::golden_profile(&goldens, g));
-    let left_on = state::left_on(&records);
-    Ok(Look { want, runtimes, matches, golden, golden_form_factor, golden_profile, left_on, baselines, open_devices, in_places })
+    let made = state::made(&records);
+    Ok(Look { want, runtimes, matches, golden, golden_form_factor, golden_profile, made, baselines, open_devices, in_places })
 }
 
 /// The order an open takes devices in: a pool's idle ones, the longest idle first, then the booted
@@ -932,7 +932,7 @@ fn make(
 ) -> Result<Value, NotMade> {
     let deadline = open.deadline;
     let failed = |refusal: String| NotMade { refusal, device: deadline.left_ms() > 0 && !crate::progress::call_canceled() };
-    // Before the clone is made: a golden whose profile isn't known gives none.
+    // Before the clone is made: a golden whose profile this simee doesn't have gives none.
     let profile = look
         .profile(open.asked.profile.as_deref(), matches!(what, Another::Clone(_)))
         .map_err(|refusal| NotMade { refusal, device: false })?;
@@ -1031,7 +1031,7 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         if let Err(e) = crate::pool_runner::assign(t, &open.store.state, &d.id, owner) {
             reasons.push(e);
         }
-        let target = Target { left_on: look.left_on.get(&d.id).map(String::as_str), ..target_of(d, open, false) };
+        let target = Target { ours: look.made.contains(&d.id), ..target_of(d, open, false) };
         let mut ready = Ready { baseline: baselines.remove(&d.id), profile, ..Ready::default() };
         ready.phases.admission_wait_ms = wait_ms(turn);
         turn.took(Some(&d.id), !d.booted);
@@ -1132,7 +1132,7 @@ fn target_of<'a>(d: &'a Listed, open: &Opening<'a>, created: bool) -> Target<'a>
         owner: open.owner,
         booted: d.booted,
         created,
-        left_on: None,
+        ours: created,
         device_type: d.row["device_type_id"].as_str(),
         api_level: d.row["runtime_id"].as_str().and_then(requirement::api_of),
         pools: Some(&open.store.state),
@@ -1217,6 +1217,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
                 phases: ready.phases,
                 baseline: ready.baseline,
                 profile: ready.profile,
+                earlier_profiles: ready.earlier_profiles,
                 device_type: target.device_type.map(str::to_owned),
                 api_level: target.api_level,
                 reset_baseline: ready.reset_baseline,
@@ -1292,7 +1293,7 @@ fn open_remote(
         owner: &owner,
         booted: true,
         created: false,
-        left_on: None,
+        ours: false,
         device_type: None,
         api_level: None,
         pools: None,

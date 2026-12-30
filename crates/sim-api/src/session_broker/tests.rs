@@ -64,6 +64,11 @@ struct Fake {
     log: Vec<&'static str>,
     /// What `profile` answers.
     profile_answer: Value,
+    /// The profiles in each simulator's ledger, and whether a read says launchd holds them.
+    ledger: BTreeMap<String, Vec<String>>,
+    held_on: Value,
+    /// Why the ledgers can't be read.
+    ledger_error: Option<&'static str>,
     /// What `boot` answers under `profile`, instead of having applied the one it was given.
     boot_profile: Option<Value>,
     calls: Vec<(String, Value)>,
@@ -99,6 +104,9 @@ impl Fake {
             failures: json!([]),
             log: Vec::new(),
             profile_answer: json!({"failed": [], "kept": []}),
+            ledger: BTreeMap::new(),
+            held_on: json!(true),
+            ledger_error: None,
             boot_profile: None,
             calls: Vec::new(),
         }
@@ -108,6 +116,13 @@ impl Fake {
     fn open(&mut self, dir: &Path, p: &Value) -> Result<Value, String> {
         let clock = self.clock.clone();
         open_clocked(self, dir, &mut FakeProviders(None), p, &|| clock.get())
+    }
+
+    fn apply_profile(&mut self, device: &str, p: &Value) {
+        let on = self.ledger.entry(device.to_owned()).or_default();
+        if let Some(name) = p["profile"].as_str().filter(|n| !on.iter().any(|o| o == n)) {
+            on.push(name.to_owned());
+        }
     }
 
     fn methods(&self) -> Vec<&str> {
@@ -244,6 +259,11 @@ impl Methods for Fake {
                 self.devices.remove(&device);
                 Ok(Value::Null)
             }
+            // Before the boot, as the real one writes them.
+            "boot" if self.boot_fails.contains(&device) && params["profile"].is_string() => {
+                self.apply_profile(&device, params);
+                Err("the simulator didn't come up".into())
+            }
             "boot" if self.boot_fails.contains(&device) => Err("the emulator exited".into()),
             "boot_many" => {
                 let ids: Vec<&str> = params["devices"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -254,6 +274,7 @@ impl Methods for Fake {
             }
             "boot" => {
                 self.clock.set(self.clock.get() + self.boot_ms);
+                self.apply_profile(&device, params);
                 self.devices.insert(device, "Booted");
                 let mut out = json!({"boot_s": 1.0, "was_booted": false});
                 if let Some(name) = params["profile"].as_str() {
@@ -261,8 +282,16 @@ impl Methods for Fake {
                 }
                 Ok(out)
             }
+            "profile" if params["name"].is_null() && self.ledger_error.is_some() => Err(self.ledger_error.unwrap_or_default().into()),
+            "profile" if params["name"].is_null() => {
+                let on = self.ledger.get(&device).into_iter().flatten();
+                Ok(json!({"applied": on.map(|p| (p.clone(), self.held_on.clone())).collect::<serde_json::Map<_, _>>()}))
+            }
             "profile" if self.devices.get(&device) != Some(&"Shutdown") => Err(format!("{device} isn't shut down")),
-            "profile" => Ok(self.profile_answer.clone()),
+            "profile" => {
+                self.ledger.entry(device).or_default().retain(|p| params["name"] != p.as_str());
+                Ok(self.profile_answer.clone())
+            }
             "reset" if self.reset_fails.contains(&device) => Err(self.reset_error.clone()),
             "reset" => {
                 let record = self.records.as_ref().map(|d| d.join("baselines").join(self.platform).join(format!("{device}.json")));
