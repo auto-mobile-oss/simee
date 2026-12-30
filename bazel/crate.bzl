@@ -152,7 +152,8 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
         rust_binary(
             name = program,
             srcs = [root],
-            aliases = aliases() | {":" + name: crate_name},
+            # As in `_integration`: Cargo names the library by its package here.
+            aliases = aliases() | {":" + name: name.replace("-", "_")},
             compile_data = files,
             crate_features = crate_features,
             crate_name = program.replace("-", "_"),

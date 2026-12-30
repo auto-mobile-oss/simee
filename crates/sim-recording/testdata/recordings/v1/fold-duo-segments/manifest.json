@@ -107,7 +107,7 @@
   "transcode_off": false,
   "video": {
     "bitrate_min_bps": null,
-    "bytes": 71607,
+    "bytes": 72055,
     "codec": "h264",
     "fps_max": 30,
     "height": 480,
@@ -131,7 +131,7 @@
       {
         "display": "outer",
         "height": 480,
-        "t_ns": 5066666666,
+        "t_ns": 6000000000,
         "width": 328
       }
     ],

@@ -12,6 +12,7 @@ simee_library(
         "//crates/sim-api:testdata",
         "//crates/sim-core:testdata",
         "//crates/sim-prototype:testdata",
+        "//crates/sim-recording:testdata",
     ],
     tags = ["no-remote-exec"],
 )

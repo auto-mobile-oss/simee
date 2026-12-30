@@ -460,6 +460,30 @@ fn echo(tls: u16) -> u16 {
     port
 }
 
+/// A name server on this host that knows one name, at 10.1.2.3, and says of every other that there is none.
+fn name_server(name: &str) -> String {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a port");
+    let at = socket.local_addr().expect("bound").to_string();
+    let wire: Vec<u8> = name.split('.').flat_map(|l| [&[l.len() as u8][..], l.as_bytes()].concat()).chain([0]).collect();
+    std::thread::spawn(move || {
+        let mut q = [0; 512];
+        while let Ok((n, from)) = socket.recv_from(&mut q) {
+            if n < 12 + 4 {
+                continue;
+            }
+            let mut a = q[..n].to_vec();
+            let known = q[12..n - 4] == wire[..];
+            a[2..4].copy_from_slice(&[0x81, if known { 0x80 } else { 0x83 }]);
+            if known && q[n - 3] == 1 {
+                a[7] = 1;
+                a.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 1, 2, 3]);
+            }
+            let _ = socket.send_to(&a, from);
+        }
+    });
+    at
+}
+
 /// What the fixture says of a phone on Wi-Fi, as an Android 16 emulator does, but for its datagram, which `adb reverse` brings no server.
 const ONLINE: &[&str] = &[
     "active true",
@@ -494,7 +518,12 @@ const ONLINE: &[&str] = &[
     "http IOException: Cleartext HTTP traffic to 127.0.0.1 not permitted",
     "https 200 hello",
     "https of nobody trusted SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.",
-    "library tcp got tcp; udp got udp; refused errno 111; localhost 0; no such name 7; certificates many 1, reads 1; of conscrypt many 1, reads 1",
+    "named UnknownHostException: Unable to resolve host \"api.simee.invalid\"",
+    "tcp by name UnknownHostException",
+    "resolver ",
+    "asked UnknownHostException",
+    "resolver asked ",
+    "library tcp got tcp; udp got udp; refused errno 111; localhost 0; named 7; no such name 7; certificates many 1, reads 1; of conscrypt many 1, reads 1",
     "trusts many true, all of them the system's true, the same true",
 ];
 
@@ -561,6 +590,19 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
     }
     let outside = v.to_string();
     assert!(!outside.contains("the network: "), "using it is nothing that stands in: {v:#}");
+    // The run's own names: one listed, and one that only its own server knows.
+    let dns = json!({"hosts": {"api.simee.invalid": "127.0.0.1"}, "servers": [name_server("other.simee.invalid")]}).to_string();
+    let (v, said) = run(&["--dns", &dns], 3);
+    for line in [
+        "named api.simee.invalid 127.0.0.1",
+        "tcp by name got tcp",
+        "resolver rcode 0 127.0.0.1",
+        "asked 10.1.2.3",
+        "resolver asked rcode 0 10.1.2.3",
+        "named 0; no such name 7",
+    ] {
+        assert!(said.contains(line), "{line}: {said}\n{v:#}");
+    }
     let (v, said) = run(&["--no-network"], 3);
     assert_eq!(v["network"], false);
     assert!(said.contains("active false") && said.contains("metered true") && !said.contains("got tcp"), "flight mode: {said}");

@@ -1,0 +1,12 @@
+{"t":90000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 0)","pid":4242,"src_t":1000090000000,"tag":"Fixture"}
+{"t":300000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 1)","pid":4242,"src_t":1000300000000,"tag":"Fixture"}
+{"t":510000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 2)","pid":4242,"src_t":1000510000000,"tag":"Fixture"}
+{"t":720000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 3)","pid":4242,"src_t":1000720000000,"tag":"Fixture"}
+{"t":930000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 4)","pid":4242,"src_t":1000930000000,"tag":"Fixture"}
+{"t":1140000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 5)","pid":4242,"src_t":1001140000000,"tag":"Fixture"}
+{"t":1350000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 6)","pid":4242,"src_t":1001350000000,"tag":"Fixture"}
+{"t":1560000000,"future":{"n":1},"lvl":"E","msg":"PUT /v1/settings answered 500 (line 7)","pid":4242,"src_t":1001560000000,"tag":"Fixture"}
+{"t":1770000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 8)","pid":4242,"src_t":1001770000000,"tag":"Fixture"}
+{"t":1980000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 9)","pid":4242,"src_t":1001980000000,"tag":"Fixture"}
+{"t":2190000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 10)","pid":4242,"src_t":1002190000000,"tag":"Fixture"}
+{"t":2400000000,"future":{"n":1},"lvl":"I","msg":"timer fired (line 11)","pid":4242,"src_t":1002400000000,"tag":"Fixture"}

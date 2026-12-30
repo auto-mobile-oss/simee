@@ -49,6 +49,8 @@ struct Request {
     sandbox: bool,
     /// Whether the phone is on Wi-Fi and the app's connections are this host's; else it is in flight mode.
     network: bool,
+    /// `dns` as the app's process reads it (`host_app::dns`).
+    dns: Option<String>,
     timeout: Duration,
     install: bool,
     system_image: Option<PathBuf>,
@@ -70,6 +72,10 @@ impl Request {
         if network && sandbox {
             return Err("`network: true` needs `sandbox: false`: a confined Android app has no network. Do that for an app of your own only, since it then runs as you".into());
         }
+        let dns = host_app::dns(&p["dns"])?;
+        if dns.is_some() && !network {
+            return Err("`dns` needs a network: with `sandbox: false`, and without `network: false`".into());
+        }
         let (lines, steps) = steps_of(p)?;
         let grant: Vec<String> = match p.get("grant") {
             None | Some(Value::Null) => Vec::new(),
@@ -86,6 +92,7 @@ impl Request {
             strict: opt_bool(p, "strict")?.unwrap_or(false),
             sandbox,
             network,
+            dns,
             timeout: timeout_of(p)?,
             install: opt_bool(p, "install")?.unwrap_or(false),
             system_image: optional_path(p, "system_image")?,
@@ -334,6 +341,7 @@ impl Staying {
             grant: &[],
             animations: true,
             online: None,
+            dns: None,
             strict: None,
             live: Some(live),
             code: self.ready.code.as_deref(),
@@ -500,6 +508,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         grant: &req.grant,
         animations: req.animations,
         online: with.certificates.as_deref(),
+        dns: req.dns.as_deref(),
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
         code: with.code.as_deref(),
