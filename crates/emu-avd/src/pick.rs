@@ -419,7 +419,6 @@ mod tests {
         assert_eq!(lib(&["libX11.so.6", "libxcb.so.1"]).as_deref(), Some("apt-get install -y libx11-6 libxcb1"));
         assert_eq!(lib(&["libxshmfence.so.1", "GLIBC_2.38"]), None);
         assert_eq!(lib(&[]), None);
-        // apps/emu's tests compare the whole line with docs/android.md: read from here, a docs edit would run every job.
         assert!(lib(&LAVAPIPE_LIBRARIES.map(|(l, _)| l)).is_some(), "each has a package");
     }
 
