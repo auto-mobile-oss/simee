@@ -1012,6 +1012,16 @@ rust-cache restores the dependencies, and the workspace crates a pull request ch
 either way. The self-hosted Mac runners could share a local cache, but nothing here measures CI
 jobs; revisit only if a job's log shows dependency rebuilds that rust-cache misses.
 
+## Incremental caches on a Mac
+
+`scripts/check.sh`, `scripts/check-merge.sh` and `cargo xtask check` set `CARGO_INCREMENTAL=0` on a Mac. On 30 December 2026,
+cargo's incremental caches were 145 of the 192 GB in one Mac's 32 simee `target` folders. `CARGO_INCREMENTAL=1 scripts/check.sh` keeps them.
+
+- An edit loop's `cargo c` and `cargo t` still use the caches. Set `CARGO_INCREMENTAL=0` yourself for any other build of the whole workspace.
+- Cargo stores the two kinds of build apart. So the first check after an edit loop compiles the workspace's crates once more, and
+  the next `cargo c` finds its caches as they were.
+- When you stop editing in a worktree, and no build runs there, run `scripts/low-disk.sh prune`. It deletes the caches; the next build makes them again.
+
 ## Cloud and Hive workers
 
 Hive and Claude cloud workers run on 4-vCPU x86_64 VMs with 3.8 GiB of RAM and about 10 GB of disk

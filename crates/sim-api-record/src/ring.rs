@@ -642,9 +642,9 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
-            extra: Default::default(),
+            ..Default::default()
         };
-        let origin = Origin { kind: OriginKind::RingSave, reason: label.map(str::to_owned) };
+        let origin = Origin { kind: OriginKind::RingSave, reason: label.map(str::to_owned), ..Default::default() };
         let (recording, live) = self.store.create_with(device, origin, clock, take::hold_live).map_err(|e| format!("recording: {e}"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let written = (|| -> Result<Value, String> {
@@ -706,9 +706,10 @@ impl Recorders {
                         bytes: video.bytes,
                         shared_encoder: ring.shared_encoder.is_shared(),
                         transcode: Some(Transcode { preset: Preset::Size.as_str().into(), ..Transcode::default() }),
-                        extra: Default::default(),
+                        ..Default::default()
                     });
-                    m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: counts[Track::Events as usize] });
+                    m.tracks.events =
+                        Some(EventsTrack { file: "events.jsonl".into(), count: counts[Track::Events as usize], ..Default::default() });
                     if counts[Track::Network as usize] > 0 {
                         m.tracks.network = Some(NetworkTrack {
                             file: "network/flows.jsonl".into(),
@@ -718,12 +719,12 @@ impl Recorders {
                         });
                     }
                     if counts[Track::Perf as usize] > 0 {
-                        m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics: Vec::new() });
+                        m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics: Vec::new(), ..Default::default() });
                     }
                     m.tracks.logs = log_tracks;
-                    for note in log_notes {
-                        if !m.warnings.contains(note) {
-                            m.warnings.push(note.clone());
+                    for note in log_notes.iter().map(|n| crate::transcode::masked(n, Some(&dir))) {
+                        if !m.warnings.contains(&note) {
+                            m.warnings.push(note);
                         }
                     }
                     m.state = State::Complete;
@@ -937,7 +938,7 @@ fn write_logs(
         if let Some(e) = sink.error() {
             return Err(format!("{file}: {e}"));
         }
-        out.push(LogTrack { source: name.clone(), file, count: sink.lines(), clock: clock.clone() });
+        out.push(LogTrack { source: name.clone(), file, count: sink.lines(), clock: clock.clone(), ..Default::default() });
     }
     Ok(out)
 }

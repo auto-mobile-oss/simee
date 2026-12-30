@@ -611,11 +611,12 @@ mod tests {
                 let mean = total as f64 / (3.0 * compared as f64);
                 // The window's target is 8-bit sRGB and the take's half floats, so a pixel where
                 // geometry meets the stage (mostly the body's silhouette) resolves its MSAA samples
-                // a little differently: 340 of 245,180 pixels differ by more than 1 of 255, by 30 at
-                // the worst, 0.12 on average (lavapipe, 2026-12-12). Everywhere else they agree.
+                // a little differently, most where a highlight brighter than white is one of them:
+                // 314 of 245,180 pixels differ by more than 1 of 255, by 40 at the worst, 0.10 on
+                // average (Metal, 2026-12-30). Everywhere else they agree.
                 // A backdrop that holds encoded values is also filtered in the encoded space, where
                 // a stripe's edge mixes differently: 6,737 pixels, 47 at the worst, 0.44 on average.
-                let (worst_max, mean_max, apart_max) = if srgb { (64, 1.0, 0.04) } else { (32, 0.2, 0.003) };
+                let (worst_max, mean_max, apart_max) = if srgb { (64, 1.0, 0.04) } else { (44, 0.2, 0.002) };
                 assert!(
                     worst <= worst_max && mean <= mean_max && apart_n as f64 <= apart_max * compared as f64,
                     "env {} srgb {srgb}: worst {worst} mean {mean:.4}, {apart_n} of {compared} pixels differ by more than 1",

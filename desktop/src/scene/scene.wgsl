@@ -60,7 +60,9 @@ struct Draw {
 struct V {
     @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
-    @location(1) n: vec3f,
+    // At the covered part of the pixel: a rounded edge's triangles are thinner than a pixel, and past
+    // their edge the normal runs on to one the body has nowhere.
+    @location(1) @interpolate(perspective, centroid) n: vec3f,
     @location(2) uv: vec2f,
     // The body's own frame (mm), where procedural textures are drawn, and its normal there.
     @location(3) local: vec3f,
@@ -665,6 +667,10 @@ fn film(x: vec3f) -> vec3f {
         base += vec3f(0.02) * (1.0 - smoothstep(0.0, 0.035, abs(r - 0.66)));
         reflectance = mix(0.04, dr.params.z, element);
     }
+    // A surface that turns within the pixel mirrors a spread of directions: blur what it mirrors.
+    let turn_x = (dr.model * vec4f(dpdx(v.nloc), 0.0)).xyz;
+    let turn_y = (dr.model * vec4f(dpdy(v.nloc), 0.0)).xyz;
+    rough = min(rough + 0.3 * sqrt(max(dot(turn_x, turn_x), dot(turn_y, turn_y))), 1.0);
     let nv = max(dot(n, e), 0.0);
     let r_world = reflect(-e, n);
     let mirrored = to_camera(r_world);
