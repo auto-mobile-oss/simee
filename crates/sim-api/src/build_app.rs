@@ -315,8 +315,9 @@ impl Host {
         let mut c = Command::new(&plan.program);
         c.args(args).current_dir(&plan.cwd);
         if self.macos() {
-            // The Xcode simee uses, for Bazel's Apple rules and Gradle's too.
-            xcode_host::apply(&mut c);
+            // The Xcode simee uses, for Bazel's Apple rules and Gradle's too: the one the project being built names,
+            // whichever directory this process runs in (a server's is not the caller's).
+            xcode_host::apply_in(&mut c, &plan.cwd);
         }
         if plan.tool == Tool::Gradle && !["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().any(|v| std::env::var_os(v).is_some()) {
             let sdk = emu_avd::Env::from_env().sdk_or_default();

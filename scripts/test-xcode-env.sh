@@ -131,6 +131,85 @@ printf '%s\n' "$work/Applications/Xcode-bare.app/Contents/Developer" >"$work/sta
 got=$(SIMEE_STATE_DIR="$work/state" run "$work/Applications/Xcode-27.2.0.app/Contents/Developer")
 check "a pin without SimulatorKit is passed over" "$(is test "$got" = "")"
 
+# 10. A project's file comes before simee's pin and the selection, as sim_apple_tooling::project_xcode.
+#     in_dir <dir> <selection>: `run` from that directory. The stub's home is $work/home.
+in_dir() { (cd "$1" && run "$2" 2>/dev/null); }
+reset
+app Xcode-26.5.0.app 26.5 shared
+app Xcode-26.6.app 26.6 shared
+app Xcode-27.2.0.app 27.2 shared
+app Xcode-26.9.app 26.9 none
+sel="$work/Applications/Xcode-27.2.0.app/Contents/Developer"
+p="$work/home/project"
+mkdir -p "$p/app/src" "$p/.git" "$p/.simee"
+check "no project file: the selection is kept" "$(is test "$(in_dir "$p/app/src" "$sel")" = "")"
+printf '# pinned\n\n 26.5 \r\n' >"$p/.xcode-version"
+check "a .xcode-version above selects its release" \
+  "$(is test "$(in_dir "$p/app/src" "$sel")" = "Applications/Xcode-26.5.0.app/Contents/Developer")"
+printf '%s\n' "$sel" >"$work/state/xcode-pin"
+got=$(SIMEE_STATE_DIR="$work/state" in_dir "$p" "$sel")
+check "it comes before simee's pin" "$(is test "$got" = "Applications/Xcode-26.5.0.app/Contents/Developer")"
+got=$(cd "$p" && DEVELOPER_DIR=/pinned run "$sel")
+check "DEVELOPER_DIR comes before it" "$(is test "$got" = /pinned)"
+printf '26.4\n' >"$p/.xcode-version"
+check "a release that isn't installed takes the newest newer one of its major" \
+  "$(is test "$(in_dir "$p" "$sel")" = "Applications/Xcode-26.6.app/Contents/Developer")"
+for v in 26.7 25.0 28 latest ""; do
+  printf '%s\n' "$v" >"$p/.xcode-version"
+  check "'$v' is passed over" "$(is test "$(in_dir "$p" "$sel")" = "")"
+done
+printf 'runtimes = ["ios 18.6"]\nxcode = "26.6" # why\n[later]\nxcode = "26.5"\n' >"$p/.simee/tooling.toml"
+printf '27.2\n' >"$p/.xcode-version"
+check "in one directory .xcode-version decides" "$(is test "$(in_dir "$p" "")" = "Applications/Xcode-27.2.0.app/Contents/Developer")"
+rm "$p/.xcode-version"
+check "a tooling.toml's xcode selects too" "$(is test "$(in_dir "$p/app" "$sel")" = "Applications/Xcode-26.6.app/Contents/Developer")"
+printf 'runtimes = ["ios 18.6"]\n' >"$p/.simee/tooling.toml"
+printf '26.5\n' >"$work/home/.xcode-version"
+check "the repository's root ends the walk" "$(is test "$(in_dir "$p/app" "$sel")" = "")"
+rm -r "$p/.git"
+check "a tooling.toml without xcode doesn't" "$(is test "$(in_dir "$p/app" "$sel")" = "Applications/Xcode-26.5.0.app/Contents/Developer")"
+rm "$work/home/.xcode-version"
+printf '26.5\n' >"$work/.xcode-version"
+check "the home folder ends the walk" "$(is test "$(in_dir "$p/app" "$sel")" = "")"
+rm "$work/.xcode-version"
+reset
+app Xcode-27.2-beta.app 27.2 shared
+app Xcode-a.app 27.2 shared
+app Xcode-b.app 27.2 shared
+printf '27.2\n' >"$p/.xcode-version"
+check "of equal releases the selection comes first" \
+  "$(is test "$(in_dir "$p" "$work/Applications/Xcode-b.app/Contents/Developer")" = "Applications/Xcode-b.app/Contents/Developer")"
+check "then the smaller path that isn't a beta" "$(is test "$(in_dir "$p" "")" = "Applications/Xcode-a.app/Contents/Developer")"
+printf '27.2 Beta 1\n' >"$p/.xcode-version"
+check "a project that asks for a beta gets it" "$(is test "$(in_dir "$p" "")" = "Applications/Xcode-27.2-beta.app/Contents/Developer")"
+printf '27.2\n' >"$p/.xcode-version"
+# shellcheck disable=SC2016 # the script text expands in the child shell
+got=$(cd "$p" && FAKE_SELECTION="" HOME="$work/home" bash -c 'set -euo pipefail; . "$1"; simee_xcode_env 2>/dev/null; printf %s "$DEVELOPER_DIR"' bash "$work/xcode-env.sh" | sed "s#$work/##")
+check "it works in a set -euo pipefail caller" "$(is test "$got" = "Applications/Xcode-a.app/Contents/Developer")"
+check "a beta for a final release is warned of, the release itself isn't" "$(
+  # shellcheck disable=SC2016 # the script text expands in the child shell
+  said() { (cd "$p" && FAKE_SELECTION="" HOME="$work/home" bash -c '. "$1"; simee_xcode_env 2>&1 >/dev/null' bash "$work/xcode-env.sh"); }
+  quiet=$(said)
+  rm -r "$work/Applications/Xcode-a.app" "$work/Applications/Xcode-b.app"
+  loud=$(said)
+  case "$quiet|$loud" in *warning*\|*) echo no ;; *\|*warning*beta*) echo ok ;; *) echo no ;; esac
+)"
+reset
+app Xcode-26.6.app 26.6 shared
+app Xcode-26.7-beta.app 26.7 shared
+printf '26.5\n' >"$p/.xcode-version"
+check "a final release stands in before a newer beta" "$(is test "$(in_dir "$p" "")" = "Applications/Xcode-26.6.app/Contents/Developer")"
+printf '26.6.1\n' >"$p/.xcode-version"
+check "a beta stands in when no final one can" "$(is test "$(in_dir "$p" "")" = "Applications/Xcode-26.7-beta.app/Contents/Developer")"
+{
+  printf '26.6\n'
+  head -c 65536 /dev/zero | tr '\0' '#'
+} >"$p/.xcode-version"
+sel="$work/Applications/Xcode-26.7-beta.app/Contents/Developer"
+check "a file over 64 KB is passed over" "$(is test "$(in_dir "$p" "$sel")" = "")"
+rm "$p/.xcode-version" && mkfifo "$p/.xcode-version"
+check "a pipe is passed over, not waited for" "$(is test "$(in_dir "$p" "$sel")" = "")"
+
 [ "$fails" = 0 ] || {
   echo "$fails failed"
   exit 1

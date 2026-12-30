@@ -39,7 +39,7 @@ pub enum ToolingCmd {
     /// the Xcode in use and why, and the installed Xcodes. A path (an Xcode app or its
     /// `Contents/Developer`) pins it: simee and every process it starts use that Xcode through
     /// `DEVELOPER_DIR`, with no `sudo` and no change to `xcode-select`. An explicit `DEVELOPER_DIR`
-    /// still wins. `--unpin` releases the pin.
+    /// still wins, and so does the release a project's `.xcode-version` names, in that project. `--unpin` releases the pin.
     Xcode(XcodeArgs),
     /// The Android SDK location every front end shares. With no path it prints the saved folder,
     /// the SDK in use and what chose it. A path (an existing directory) saves it: `ANDROID_HOME`
@@ -432,7 +432,7 @@ pub enum XcodeAction {
         /// Without `--xip`, `stock` is xcodes, else mas (the newest release only), when one is installed.
         #[arg(long, value_parser = ["auto", "native", "stock"])]
         backend: Option<String>,
-        /// Also save it as the Xcode simee uses.
+        /// Also save it as simee's pin. A project's own file still decides in that project.
         #[arg(long)]
         pin: bool,
         #[arg(long)]
