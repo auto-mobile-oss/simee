@@ -65,8 +65,8 @@ impl Device {
         let asked = features.split(',').filter_map(|f| f.strip_prefix("VulkanExternalMemoryMode:")).next_back();
         Some(match asked {
             Some(mode) => format!(
-                "{} can't share its memory as {mode}, which EMU_RENDERER_FEATURES asks for, and Android would boot to a black screen: \
-                 leave VulkanExternalMemoryMode out",
+                "{} can't share its memory as {mode}, which EMU_RENDERER_FEATURES or the project's external_memory asks for, and Android would boot to a black \
+                 screen: leave it out",
                 self.name
             ),
             None => format!(

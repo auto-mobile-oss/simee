@@ -114,6 +114,18 @@ pub fn carried_flags(argv: &[String]) -> Vec<String> {
     out
 }
 
+/// `flags` ([`carried_flags`]) with the project file whose pins the instance was started with (`file`, a full path from its
+/// advertisement): the relaunch looks for none by itself, and one named on the instance's own command line may be relative to a
+/// directory that isn't this process's.
+pub fn with_project_file(mut flags: Vec<String>, file: Option<&str>) -> Vec<String> {
+    let Some(file) = file else { return flags };
+    while let Some(at) = flags.iter().position(|w| flag_name(w) == Some("project-file")) {
+        flags.drain(at..(at + 2).min(flags.len()));
+    }
+    flags.extend(["-project-file".to_owned(), file.to_owned()]);
+    flags
+}
+
 /// The value `argv` gives the flag `name` (`cores` for `-cores 4`): the last one before `-qemu`, as
 /// emu's parser takes it.
 pub fn flag_value<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
@@ -198,6 +210,15 @@ mod tests {
         assert!(e.contains("): unexpected argument '300'. It was left running"), "{e}");
         let e = unparsed("pixel", &[], Source::Advertised, "missing /x/kernel");
         assert!(e.contains("(none; as its running-instance advertisement gives them): missing /x/kernel"), "{e}");
+    }
+
+    #[test]
+    fn the_project_file_an_instance_used_is_carried_by_its_full_path() {
+        let file = Some("/p/a b/simee.toml");
+        let with = ["-cores", "2", "-project-file", "/p/a b/simee.toml"];
+        assert_eq!(with_project_file(words("-cores 2"), file), with, "it found the file by itself");
+        assert_eq!(with_project_file(words("-project-file simee.toml -cores 2"), file), with);
+        assert_eq!(with_project_file(words("-cores 2"), None), words("-cores 2"));
     }
 
     #[test]

@@ -1122,12 +1122,6 @@ pub struct RamAdvice {
 }
 
 impl RamAdvice {
-    /// The hints for `-thp` (`None`: auto), `-ksm` and `-balloon`. Auto turns huge pages on unless a
-    /// balloon is on, since huge pages work against its fine-grained discard; an explicit choice wins.
-    pub fn select(thp: Option<bool>, ksm: bool, balloon: bool) -> RamAdvice {
-        RamAdvice { hugepage: thp.unwrap_or(!balloon), mergeable: ksm }
-    }
-
     /// The `(name, madvise value)` pairs to apply.
     #[cfg(target_os = "linux")]
     fn flags(self) -> Vec<(&'static str, libc::c_int)> {
@@ -1883,14 +1877,6 @@ mod tests {
             },
             |r, at| r.read_u64(at).expect("r"),
         );
-    }
-
-    #[test]
-    fn advice_selection() {
-        assert_eq!(RamAdvice::select(None, false, false), RamAdvice { hugepage: true, mergeable: false });
-        assert_eq!(RamAdvice::select(None, false, true), RamAdvice::default(), "auto: no THP with a balloon");
-        assert_eq!(RamAdvice::select(Some(false), true, false), RamAdvice { hugepage: false, mergeable: true });
-        assert!(RamAdvice::select(Some(true), false, true).hugepage, "an explicit -thp on wins");
     }
 
     #[cfg(target_os = "linux")]

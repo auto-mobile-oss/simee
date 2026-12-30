@@ -472,8 +472,8 @@ Host requirements:
   and `emu -provision-renderer` install it with simee's lavapipe ("The fork's renderer release"
   below). Rendering is software Vulkan on lavapipe for every `-gpu` mode; `-gpu swiftshader` runs
   SwiftShader only where the renderer's `lib64/vulkan` has it, and there is no host GPU backend.
-  The overlay has no Vulkan loader, so the host needs `libvulkan1`, and lavapipe needs the X11
-  and xcb libraries listed there. Without a renderer `emu` refuses the boot and names
+  The overlay has no Vulkan loader, so the host needs `libvulkan1`; lavapipe needs
+  nothing beyond glibc and the C++ runtime. Without a renderer `emu` refuses the boot and names
   `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
   ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
 - **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`
@@ -675,9 +675,9 @@ drawing runs on its lavapipe:
 | `software`, `guest`, `off`, `none` | simee's lavapipe | stock's in-guest notice (the flag; `off` and `none` in `config.ini` are ignored) |
 | `swiftshader`, `swiftshader_indirect` | SwiftShader (x86_64; the arm64 renderer has none and runs lavapipe) | on arm64 |
 
-lavapipe links the host's X11 and xcb libraries and `libxshmfence`. On x86_64, when `ldd` can't find one,
-`emu` names it and runs SwiftShader, which is slower. On Debian and Ubuntu:
-`apt-get install -y libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1`.
+lavapipe needs no X11 packages: it links glibc and the C++ runtime, and loads the X11 client libraries only for
+a program that draws into an X11 window, which `emu` doesn't. On x86_64, when `ldd` can't resolve something it
+links (a glibc older than 2.35), `emu` names it and runs SwiftShader, which is slower.
 
 lavapipe trades memory for speed. Four API 35 or 36 phones at once on a 4-CPU GitHub runner (one run
 each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 GB on SwiftShader.
@@ -711,8 +711,8 @@ doesn't offer what is asked stops the boot with the reason (#4159): Android woul
 The Vulkan-only renderer (see "Vulkan-only renderer" under the performance notes) applies only to
 guests whose GLES is ANGLE on their own Vulkan. Every other image keeps the GLES encoder over a
 renderer with GL, so it still pays the readback and retiling the Vulkan-only renderer removes. The
-choice is `default_egl` in [`apps/emu/src/instance.rs`](../apps/emu/src/instance.rs); `EMU_GUEST_EGL`
-overrides it. A guest also needs bootconfig for the Vulkan-only renderer (`guest_on_angle`).
+choice is `default_egl` in [`crates/emu-avd/src/pick.rs`](../crates/emu-avd/src/pick.rs); `EMU_GUEST_EGL`
+overrides it, and `simee doctor --recommend` lists it per installed image ([host-settings.md](host-settings.md)). A guest also needs bootconfig for the Vulkan-only renderer (`guest_on_angle`).
 
 | Image | Guest GLES | Renderer | Why |
 |---|---|---|---|
@@ -1204,9 +1204,9 @@ A renderer named by `-renderer`, `SIMEE_RENDERER` or `SIMEE_RENDERER_SOURCE` is 
 Google's lavapipe crashes or draws a black screen, and arm64 Linux has no software driver at all,
 so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 22.1.8 linked
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
-which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
-`libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-12`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+which gfxstream's native swapchain needs, but the host's `libX11`, `libxcb*` and `libxshmfence` are
+loaded at the first X11 call, not linked), released from
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-13`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1751,7 +1751,9 @@ rootcanal, as stock emulators on one host do (#435, #1454).
   devices of other groups and stock emulators never see it. One runs per device, one central connects
   at a time, and it doesn't advertise meanwhile. It has no pairing or encryption. It ends with `stop` or with the
   emu process that runs it, not with the API session that started it, and it keeps the group's netsimd running
-  while it is there. Not yet checked with an app on a booted AVD.
+  while it is there. Checked with an app on a booted AVD (2026-12-30, API 36 `google_apis`, this branch's debug emu,
+  `-bt-netsim`): a stamped prototype app (#4095) scanned it by service and name, connected, discovered, read, wrote,
+  was notified of `ble set`, and was told of the lost link when the peripheral stopped. netsim reports an RSSI of 20.
 
 ### What stock does (evidence, 2026-12-01)
 

@@ -96,6 +96,7 @@ pub fn warm_renderer(lib64: PathBuf, vulkan_only: bool, virtual_queue: bool) -> 
         pipe_gles: false,
         image_features: Vec::new(),
         features_off: Vec::new(),
+        pinned_features: None,
         vulkan_maps: Default::default(),
         metal_present: false,
         vsync_hz: 60,
@@ -113,6 +114,12 @@ fn settle_renderer() {
     if let Some(rx) = pending {
         let _ = rx.recv();
     }
+}
+
+/// The features added last, where the last entry for a name counts: the project's, then the environment's.
+fn with_pinned(pinned: Option<&str>, env: Option<String>) -> Option<String> {
+    let all: Vec<&str> = [pinned, env.as_deref()].into_iter().flatten().filter(|f| !f.is_empty()).collect();
+    (!all.is_empty()).then(|| all.join(","))
 }
 
 /// The renderer features emu turns on (see [`init_renderer`]), with VulkanVirtualQueue when
@@ -288,7 +295,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     // - the YUV cache, for images that list `YUVCache` (`GpuSpec::image_features`): the mapper
     //   reads YUV buffers back only through it and aborts without (#1519).
     // EMU_RENDERER_FEATURES adds overrides, e.g. "HostComposition:disabled".
-    let extra = std::env::var("EMU_RENDERER_FEATURES").ok();
+    let extra = with_pinned(spec.pinned_features.as_deref(), std::env::var("EMU_RENDERER_FEATURES").ok());
     let features = |off: &[&str]| renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, off, extra.as_deref());
     let mut off = spec.features_off.clone();
     let wanted = features(&off);
@@ -891,11 +898,20 @@ mod tests {
             pipe_gles: false,
             image_features: Vec::new(),
             features_off: Vec::new(),
+            pinned_features: None,
             vulkan_maps: Default::default(),
             metal_present: false,
             vsync_hz: 60,
             pages: Default::default(),
         }
+    }
+
+    #[test]
+    fn the_projects_features_come_before_the_environments() {
+        let all = |pinned, env: Option<&str>| with_pinned(pinned, env.map(str::to_owned));
+        assert_eq!(all(Some("a:1"), Some("a:2")).as_deref(), Some("a:1,a:2"));
+        assert_eq!((all(Some("a:1"), None).as_deref(), all(None, Some("a:2")).as_deref()), (Some("a:1"), Some("a:2")));
+        assert_eq!((all(None, None), all(None, Some(""))), (None, None));
     }
 
     /// A display that notes, when it is blanked, whether the ticker was already holding.
