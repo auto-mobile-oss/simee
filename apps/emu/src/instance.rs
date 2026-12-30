@@ -250,8 +250,19 @@ fn timeouts_var() -> Option<String> {
     std::env::var_os(emu_avd::slow_guest::MULTIPLIER_ENV).map(|v| v.to_string_lossy().into_owned())
 }
 
+/// Whether simee's own arm64 CPU runs the guest (`EMU_ARM_CPU=interpreter`), which needs Android's timeouts stretched.
+fn arm_cpu_is_emulated() -> anyhow::Result<bool> {
+    #[cfg(hv)]
+    return Ok(emu_vmm::hv::arm::cpu()? == emu_vmm::hv::arm::Cpu::Interpreter);
+    #[cfg(not(hv))]
+    Ok(false)
+}
+
 /// How many times a boot would stretch Android's timeouts, and when, for `-dry-run`; a value the boot refuses is an error.
 pub fn dry_run_timeouts(opts: &Opts) -> anyhow::Result<(u32, &'static str)> {
+    if arm_cpu_is_emulated()? {
+        return timeouts_of(timeouts_var().as_deref(), true, Some(false));
+    }
     timeouts_of(timeouts_var().as_deref(), cfg!(soft), opts.accel)
 }
 
@@ -701,7 +712,7 @@ impl Instance {
     /// `launched`: when the process started, for `-verbose` launch timings.
     #[cfg(hv)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
-        self.config_on(false, opts, launched)
+        self.config_on(arm_cpu_is_emulated()?, opts, launched)
     }
 
     /// The same for simee's own x86 board, on `cpu`.
