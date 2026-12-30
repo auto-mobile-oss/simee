@@ -154,7 +154,7 @@ Three kinds of operand, chosen when the block is translated:
 | Kind | When | Cost over native |
 |---|---|---|
 | **Group** | several accesses in a block off one unchanged register, at constant distances inside 512 bytes | one check, then nothing measurable for each |
-| **Stack** | the base is rsp: a third of all accesses hit it (measured) | one kept entry at a fixed place in GS: 2 cycles on a dependent load |
+| **Stack** | the base is rsp, less than 4 KiB from it: a third of all accesses hit it (measured) | one kept entry at a fixed place in GS: 2 cycles on a dependent load |
 | **Table** | everything else | the check above |
 
 - A group's rules are below, in "One check for several accesses".
