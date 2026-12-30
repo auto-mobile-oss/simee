@@ -416,19 +416,44 @@ fn pause(delay: Duration, canceled: &dyn Fn() -> bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Under this many bytes a second for [`STALL_SECS`] a transfer has stalled: curl ends it, and it is
+/// tried again from where it stopped. This is to find a server that sends nothing, not a slow line: at
+/// 1 KB/s a runtime of several GB would take months, and a full minute outlasts a busy server's pause.
+const STALL_BYTES: u32 = 1000;
+
+/// How long a transfer may stay under [`STALL_BYTES`] a second.
+const STALL_SECS: u32 = 60;
+
+/// A try that brought this much makes the count of retries start again: a runtime of several GB takes
+/// hours on a slow line, and a few breaks in that time are no reason to drop what is there. It is far
+/// more than a server that is failing sends, and every new count costs one, so a download still ends.
+const PROGRESS_BYTES: u64 = 64 * 1024 * 1024;
+
 /// `curl`: the system's, as `emu-sdk` uses.
 pub struct Curl {
     pub program: PathBuf,
+    /// After how many seconds of (almost) nothing a transfer has stalled: a minute, except in tests.
+    pub stall_secs: u32,
+    /// The longest wait between two tries: no limit, except in tests.
+    pub longest_wait: Duration,
+    /// How much a try must bring for the retries to be counted anew: 64 MB, except in tests.
+    pub progress_bytes: u64,
 }
 
 impl Default for Curl {
     fn default() -> Curl {
         let system = Path::new("/usr/bin/curl");
-        Curl { program: if system.exists() { system.to_owned() } else { PathBuf::from("curl") } }
+        let program = if system.exists() { system.to_owned() } else { PathBuf::from("curl") };
+        Curl { program, stall_secs: STALL_SECS, longest_wait: Duration::MAX, progress_bytes: PROGRESS_BYTES }
     }
 }
 
 impl Curl {
+    /// How many retries count, after `retried` of them and a try that took the file from `had` to `has` bytes.
+    fn counted(&self, retried: u32, had: u64, has: u64) -> u32 {
+        if has.saturating_sub(had) >= self.progress_bytes { 0 } else { retried }
+    }
+
     /// The command for one try, without the address and the headers. `names` are the environment's
     /// variables, of which curl gets no `AWS_*`.
     fn command(
@@ -457,6 +482,7 @@ impl Curl {
         curl.args(["--silent", "--show-error"]);
         // `--max-filesize` stops a server that announces too much; the watch in `once` stops one that doesn't.
         curl.args(http1.then_some("--http1.1"))
+            .args(["--speed-limit", &STALL_BYTES.to_string(), "--speed-time", &self.stall_secs.to_string()])
             .args(["--connect-timeout", "30", "--continue-at", "-", "--max-filesize", &max.to_string(), "--config", "-", "--output"])
             .arg(dest);
         for key in names {
@@ -540,18 +566,21 @@ impl Fetch for Curl {
         url_allowed(url)?;
         let request = Request { url: url.to_owned(), shown: address_shown(url), headers: Vec::new(), direct: false };
         let (mut retried, mut http1) = (0, false);
+        let length = || std::fs::metadata(dest).map_or(0, |m| m.len());
         loop {
+            let had = length();
             let tried = self.once(&request, dest, max, http1, canceled, progress)?;
             // The caller checks what is in the file: curl's exit code is no proof that it is whole (#5645).
             if tried.exit.success() {
                 return if dest.is_file() { Ok(()) } else { Err(format!("fetching {}: curl saved nothing", request.shown)) };
             }
+            retried = self.counted(retried, had, length());
             let Some(again) = curl_retry::retry(tried.exit.code(), curl_retry::http_status(&tried.said), retried) else {
                 return Err(format!("fetching {}: {}: {}", request.shown, tried.exit, said_of(&tried.said, url)));
             };
             retried += 1;
             http1 |= again.http1;
-            pause(again.delay, canceled)?;
+            pause(again.delay.min(self.longest_wait), canceled)?;
         }
     }
 

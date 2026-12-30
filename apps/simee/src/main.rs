@@ -7890,10 +7890,13 @@ struct PrototypeMore {
     /// save: ask the launcher for a home-screen shortcut too.
     #[arg(long)]
     pin: bool,
+    /// show: start over when the prototype is on screen already, instead of keeping its pages and videos' positions.
+    #[arg(long)]
+    reset: bool,
 }
 
 impl PrototypeMore {
-    fn params(&self) -> Result<[(&'static str, Value); 9]> {
+    fn params(&self) -> Result<[(&'static str, Value); 10]> {
         let read = |name: &str, v: &Option<String>| -> Result<Value> {
             v.as_deref().map_or(Ok(Value::Null), |t| serde_json::from_str(t).with_context(|| format!("--{name} isn't JSON")))
         };
@@ -7907,6 +7910,7 @@ impl PrototypeMore {
             ("label", json!(self.label)),
             ("icon", json!(self.icon)),
             ("pin", json!(self.pin.then_some(true))),
+            ("reset", json!(self.reset.then_some(true))),
         ])
     }
 }

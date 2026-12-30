@@ -2184,6 +2184,18 @@ class PrototypeRuntime(
     }
   }
 
+  /**
+   * Hands the players of the spec's `media.players` to [replacement], as [handOverRequests] does the
+   * requests: they go on from where they were. Call before [close], which releases them.
+   */
+  @InternalAutoMobilePrototypeApi
+  fun handOverMedia(replacement: PrototypeRuntime) {
+    val session = platformRegistry.modules.firstNotNullOfOrNull { it as? PrototypeMediaSession }
+    val next =
+      replacement.platformRegistry.modules.firstNotNullOfOrNull { it as? PrototypeMediaSession }
+    if (session != null) next?.takeOver(session)
+  }
+
   private fun adoptRequest(request: RequestInFlight) {
     request.owner = this
     requestLimiter.acquire()

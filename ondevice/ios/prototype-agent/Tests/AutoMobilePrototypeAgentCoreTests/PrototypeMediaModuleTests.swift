@@ -593,6 +593,23 @@ final class PrototypeMediaModuleTests: XCTestCase {
         XCTAssertNil(player(module)?["error"])
     }
 
+    func testAnotherShowKeepsAPlayersPositionAndAResetStartsItOver() async throws {
+        let module = try module()
+        let first = try XCTUnwrap(engine.players.first)
+        first.ready()
+        await call(module, "play")
+        first.advance(700)
+        XCTAssertTrue(module.tick())
+        try module.configure(spec(Self.clip), fresh: true)
+        XCTAssertEqual(engine.players.count, 1)
+        XCTAssertEqual(player(module)?["positionMs"], .number(700))
+        try module.configure(spec(Self.clip), fresh: true, startsOver: true)
+        XCTAssertEqual(engine.players.count, 2)
+        XCTAssertEqual(engine.live.count, 1)
+        XCTAssertEqual(player(module)?["positionMs"], .number(0))
+        XCTAssertEqual(player(module)?["playing"], .bool(false))
+    }
+
     func testDismissReleasesEveryPlayerOnceAndNothingLateIsHeard() async throws {
         let module = try module()
         let view = NSObject()
