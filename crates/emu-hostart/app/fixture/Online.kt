@@ -25,6 +25,9 @@ import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 
 class Online : Activity() {
+  /** What the app's own library has of it (network.c); only an APK with the library has this. */
+  private external fun library(port: Int): String
+
   private val net by lazy { getSystemService(ConnectivityManager::class.java) }
 
   /** What [ask] answers, or how it fails. */
@@ -120,6 +123,7 @@ class Online : Activity() {
       "http " + said { hello("http://127.0.0.1:$port") },
       "https " + said { hello("https://localhost:$port") },
       "https of nobody trusted " + said { hello("https://127.0.0.1:$port") },
+      "library " + said { System.loadLibrary("network"); library(port) },
       "trusts " + said {
         val all = java.security.KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         val one = all.getCertificate(all.aliases().nextElement()) as java.security.cert.X509Certificate

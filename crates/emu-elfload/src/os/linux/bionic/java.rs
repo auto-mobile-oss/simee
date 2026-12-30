@@ -27,6 +27,6 @@ pub extern "C" fn Java_simee_host_Natives_proc(_e: Env, _class: Object, _path: O
 #[allow(non_snake_case)]
 pub extern "C" fn Java_simee_host_Natives_systemFonts(e: Env, _class: Object, folder: Object) {
     if let Some(folder) = e.text(folder) {
-        crate::phone_fonts::set_folder(folder);
+        crate::phone_files::set_folder(folder);
     }
 }

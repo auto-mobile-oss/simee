@@ -14,7 +14,12 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
+use crate::network::{self, Network};
+
 unsafe extern "C" {
+    #[link_name = "socket"]
+    fn glibc_socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+    fn __errno_location() -> *mut c_int;
     #[link_name = "getaddrinfo"]
     fn glibc_getaddrinfo(node: *const c_char, service: *const c_char, hints: *const Glibc, to: *mut *mut Glibc) -> c_int;
     #[link_name = "freeaddrinfo"]
@@ -123,6 +128,18 @@ fn error(glibc: c_int) -> c_int {
 const AF_UNIX: u16 = 1;
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
+
+/// `socket(domain, type, protocol)`: glibc's, whose numbers are Android's. On a network, an app without the permission
+/// gets no internet socket, as from a phone's kernel; what a confined app gets, the filter says.
+pub unsafe extern "C" fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int {
+    if (domain == c_int::from(AF_INET) || domain == c_int::from(AF_INET6)) && network::get() == Network::Refused {
+        // SAFETY: the address of this thread's `errno`. EPERM
+        unsafe { *__errno_location() = 1 };
+        return -1;
+    }
+    // SAFETY: numbers alone.
+    unsafe { glibc_socket(domain, kind, protocol) }
+}
 
 /// `getaddrinfo(node, service, hints, result)`.
 pub unsafe extern "C" fn getaddrinfo(node: *const c_char, service: *const c_char, hints: *const Found, to: *mut *mut Found) -> c_int {
