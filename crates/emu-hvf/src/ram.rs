@@ -827,6 +827,16 @@ impl GuestRam {
         }
         self.write(addr, &v.to_le_bytes())
     }
+
+    pub fn write_u64(&self, addr: u64, v: u64) -> std::result::Result<(), MemError> {
+        if let Some(p) = self.aligned::<AtomicU64>(addr)? {
+            // SAFETY: as in `read_u16`.
+            unsafe { &*p }.store(v.to_le(), Ordering::Relaxed);
+            self.wrote(addr, 8);
+            return Ok(());
+        }
+        self.write(addr, &v.to_le_bytes())
+    }
 }
 
 impl GuestRam {
