@@ -10,4 +10,8 @@ simee_library(
     deps = [
         "//crates/sim-core:simee-core",
     ],
+    integration = {
+        "corpus": "tests/corpus.rs",
+        "schema": "tests/schema.rs",
+    },
 )

@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_core::clock::{ClockMap, GuestClock, Snapshot};
+use sim_core::clock::{ClockMap, GuestClock, SNAPSHOT_EVERY_NS, Snapshot};
 use sim_encode::stream::AccessUnit;
 use sim_recording::fmp4_read;
 use sim_recording::recording::events::Event;
@@ -457,24 +457,38 @@ impl StockTake {
         }
     }
 
-    /// Ends the log sources and writes their last lines: the tracks with their counts, and the clock's snapshots.
-    fn close_logs(&self) -> (Vec<sim_recording::recording::LogTrack>, Vec<Snapshot>) {
+    /// Reads the clocks together, as a native take's tick does: whether the map has a new snapshot
+    /// (the host slept, its clock was set, or a minute passed). `end` always takes one.
+    fn read_clocks(&self, end: bool) -> bool {
+        let (mono, unix) = ((self.mono)(), (self.wall)());
+        let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
+        if map.observe(unix, mono).is_some() {
+            return true;
+        }
+        let due = end || map.due(mono, SNAPSHOT_EVERY_NS);
+        if due {
+            map.add_snapshot(Snapshot { mono_ns: mono, unix_ns: unix });
+        }
+        due
+    }
+
+    fn snapshots(&self) -> Vec<Snapshot> {
+        self.clock.lock().unwrap_or_else(|p| p.into_inner()).snapshots.clone()
+    }
+
+    /// Ends the log sources and writes their last lines: the tracks with their counts.
+    fn close_logs(&self) -> Vec<sim_recording::recording::LogTrack> {
         for (tap, _) in self.logs.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
             tap.stop(logs::STOP_WAIT);
         }
         self.drain_logs();
-        let tracks = {
-            let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
-            taps.iter_mut()
-                .map(|(tap, sink)| {
-                    sink.flush();
-                    tap.track(sink.lines())
-                })
-                .collect()
-        };
-        let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
-        map.add_snapshot(Snapshot { mono_ns: (self.mono)(), unix_ns: (self.wall)() });
-        (tracks, map.snapshots.clone())
+        let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        taps.iter_mut()
+            .map(|(tap, sink)| {
+                sink.flush();
+                tap.track(sink.lines())
+            })
+            .collect()
     }
 
     fn events(&self) -> std::sync::MutexGuard<'_, DiskSink> {
@@ -610,11 +624,11 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
-            extra: Default::default(),
+            ..Default::default()
         };
         let (recording, live) = self
             .store
-            .create_with(device, Origin { kind: OriginKind::Manual, reason: None }, clock, take::hold_live)
+            .create_with(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, clock, take::hold_live)
             .map_err(|e| format!("recording: {e}"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let discard = |why: String| {
@@ -712,6 +726,15 @@ impl Recorders {
             if take.lapsing.load(Ordering::SeqCst) {
                 continue;
             }
+            if take.read_clocks(false) {
+                let snapshots = take.snapshots();
+                let _ = self.store.update(&take.device, &take.id, |m| {
+                    // A stop that got in before has written them all.
+                    if m.state == State::Recording {
+                        m.clock.snapshots = snapshots;
+                    }
+                });
+            }
             take.tick(now);
             let past = |at: Option<Instant>| at.is_some_and(|at| at <= now);
             if (past(take.ends_at()) || past(take.lease_until())) && !take.lapsing.swap(true, Ordering::SeqCst) {
@@ -767,7 +790,7 @@ impl Recorders {
         self.store
             .update(&take.device, &take.id, |m| {
                 m.markers += 1;
-                m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: lines });
+                m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: lines, ..Default::default() });
             })
             .map_err(|e| format!("manifest: {e}"))?;
         Ok(t)
@@ -805,6 +828,8 @@ impl Recorders {
     /// The stop of a take already out of the map.
     fn stop_taken(&self, take: &StockTake) -> Result<Value, String> {
         let id = take.id.as_str();
+        // Before the pull, which can take minutes: this is where the recording ends.
+        take.read_clocks(true);
         let (files, failed) = take.chain.lock().unwrap_or_else(|p| p.into_inner()).finish();
         let finished = self.finish_stock(take, &files, failed);
         // Dropped last: a reader that finds the manifest finished never finds it held.
@@ -826,28 +851,28 @@ impl Recorders {
     fn finish_stock(&self, take: &StockTake, files: &[PathBuf], failed: Option<String>) -> Result<(), String> {
         let (id, device) = (&take.id, &take.device);
         let count = take.close_events();
-        let (log_tracks, snapshots) = take.close_logs();
+        let log_tracks = take.close_logs();
+        let snapshots = take.snapshots();
         let notes = take.warnings.lock().unwrap_or_else(|p| p.into_inner()).clone();
         // What the take itself found, beside the events and logs: in the manifest however it ended.
         let common = |m: &mut sim_recording::recording::Manifest| {
-            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count, ..Default::default() });
             for track in &log_tracks {
                 m.tracks.logs.retain(|l| l.source != track.source);
                 m.tracks.logs.push(track.clone());
             }
-            if !log_tracks.is_empty() {
-                m.clock.snapshots = snapshots.clone();
-            }
-            for w in &notes {
-                if !m.warnings.contains(w) {
-                    m.warnings.push(w.clone());
+            m.clock.snapshots = snapshots.clone();
+            crate::client_tracks::recount(&take.dir, m);
+            for w in notes.iter().map(|w| crate::transcode::masked(w, Some(&take.dir))) {
+                if !m.warnings.contains(&w) {
+                    m.warnings.push(w);
                 }
             }
         };
         let warn = |why: &str| {
             let _ = self.store.update(device, id, |m| {
                 m.state = State::Partial;
-                m.warnings.push(format!("error: {why}"));
+                m.warnings.push(format!("error: {}", crate::transcode::masked(why, Some(&take.dir))));
                 common(m);
             });
         };
@@ -886,7 +911,7 @@ impl Recorders {
             common(m);
             m.keep = take.keep;
             if let Some(why) = &failed {
-                m.warnings.push(format!("error: the chain ended early: {why}"));
+                m.warnings.push(format!("error: the chain ended early: {}", crate::transcode::masked(why, Some(&take.dir))));
             }
             m.state = if failed.is_some() { State::Partial } else { State::Complete };
         });

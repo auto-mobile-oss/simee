@@ -119,6 +119,54 @@ impl Step {
 }
 
 /// The steps of a call.
+/// `dns`: `{hosts?: {NAME: ADDRESS}, servers?: [ADDRESS or ADDRESS:PORT]}`, as the lines `host NAME ADDRESS` and
+/// `server ADDRESS:PORT` that the app's process reads; `None` when it says nothing.
+pub fn dns(value: &Value) -> Result<Option<String>, String> {
+    let shape = "`dns` is {hosts?: {NAME: ADDRESS}, servers?: [ADDRESS or ADDRESS:PORT]}";
+    let object = match value {
+        Value::Null => return Ok(None),
+        Value::Object(o) => o,
+        v => return Err(format!("{shape}, not {v}")),
+    };
+    if let Some(key) = object.keys().find(|k| !matches!(k.as_str(), "hosts" | "servers")) {
+        return Err(format!("{shape}: there is no `{key}`"));
+    }
+    let mut lines = String::new();
+    match value.get("hosts") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(hosts)) => {
+            for (name, address) in hosts {
+                let label = |l: &str| (1..64).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                if name.len() > 253 || !name.strip_suffix('.').unwrap_or(name).split('.').all(label) {
+                    return Err(format!("`dns.hosts`: {name:?} isn't a name (write one that isn't ASCII in its xn-- form)"));
+                }
+                let address: std::net::IpAddr = address
+                    .as_str()
+                    .and_then(|a| a.parse().ok())
+                    .ok_or_else(|| format!("`dns.hosts`: {name} has {address}, not an IP address"))?;
+                lines.push_str(&format!("host {name} {address}\n"));
+            }
+        }
+        Some(v) => return Err(format!("`dns.hosts` maps names to addresses, not {v}")),
+    }
+    match value.get("servers") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(servers)) => {
+            for server in servers {
+                use std::net::{IpAddr, SocketAddr};
+                let at = server
+                    .as_str()
+                    .and_then(|s| s.parse::<SocketAddr>().ok().or_else(|| s.parse::<IpAddr>().ok().map(|a| SocketAddr::new(a, 53))))
+                    .filter(|a| a.port() != 0)
+                    .ok_or_else(|| format!("`dns.servers` holds addresses such as 192.0.2.1 or 127.0.0.1:5353, not {server}"))?;
+                lines.push_str(&format!("server {at}\n"));
+            }
+        }
+        Some(v) => return Err(format!("`dns.servers` is a list of addresses, not {v}")),
+    }
+    Ok((!lines.is_empty()).then_some(lines))
+}
+
 pub fn parse_steps(lines: &[String]) -> Result<Vec<Step>, String> {
     if lines.len() > MAX_STEPS {
         return Err(format!("{} steps, and a run does {MAX_STEPS} at most", lines.len()));

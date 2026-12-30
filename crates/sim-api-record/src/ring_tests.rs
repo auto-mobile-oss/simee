@@ -152,6 +152,8 @@ fn check_saved(rig: &Rig, saved: &Value) -> (Manifest, Vec<Value>) {
         assert!(pair[0]["end_ns"].as_u64() <= pair[1]["t_ns"].as_u64(), "in order: {pair:?}");
     }
     assert_eq!(init.timescale, TIMESCALE);
+    crate::format_tests::check_file(&dir, crate::format_tests::MANIFEST);
+    crate::format_tests::check_file(&dir, crate::format_tests::SEGMENTS);
     assert_eq!(video.bytes, bytes);
     assert_eq!(m.span.t1_ns, lines.last().unwrap()["end_ns"].as_u64().unwrap());
     (m, lines)
@@ -567,7 +569,7 @@ impl Rig {
     fn seed(&self, bytes: usize, video: VideoState) -> String {
         let device = Device { id: "pixel".into(), name: "pixel".into(), platform: Some(Platform::Android), ..Default::default() };
         let clock = RecordingClock::start("CLOCK_MONOTONIC", 1_000, 1_795_000_000_000_000_000);
-        let r = self.rec.store.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock).unwrap();
+        let r = self.rec.store.create(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, clock).unwrap();
         std::fs::create_dir_all(r.dir.join("video")).unwrap();
         std::fs::write(r.dir.join("video/seg-0.m4s"), vec![0u8; bytes]).unwrap();
         let id = r.manifest.id.clone();
@@ -700,6 +702,18 @@ fn a_ring_whose_guest_pair_cannot_be_read_says_so_and_a_pair_is_read_when_logs_s
     let armed = rig.arm_logs(10);
     assert_eq!(asked.load(Ordering::SeqCst), 1, "read as the logs start");
     assert!(armed["note"].as_str().unwrap().contains("error: guest clock: adb: no device"), "{armed}");
+}
+
+/// #6294: a clip's manifest keeps the ring's notes without this host's paths.
+#[test]
+fn a_saved_clips_warnings_name_no_host_path() {
+    let rig = Rig::new();
+    rig.rec.set_guest_pairs(Arc::new(|_, _| Err("/Users/somebody/adb: no device".into())));
+    rig.arm_idle(json!({"seconds": 10, "logs": true}));
+    rig.run_until_segments(2);
+    let saved = rig.call("record_save", json!({"device": "pixel"})).unwrap();
+    let warnings = rig.manifest(saved["id"].as_str().unwrap()).warnings;
+    assert!(warnings.contains(&"error: guest clock: <path>/adb: no device".to_owned()), "{warnings:?}");
 }
 
 #[cfg(unix)]

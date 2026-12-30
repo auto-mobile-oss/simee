@@ -28,7 +28,7 @@ pub fn usage() -> String {
      check            what the change needs (the pre-push hook runs this)\n  \
      check --quick    linters, fmt, host clippy and tests only\n  \
      check --all      every step, whatever changed\n  \
-     docs             rewrite the generated docs (docs/api/methods/, a block of docs/mcp.md), and the clients' method file and wrappers, from the method table\n{}\n{}",
+     docs             rewrite the generated docs (docs/api/methods/, a block of docs/mcp.md), and the clients' method file and wrappers, from the method table, and docs/recording-format.md's tables from the types\n{}\n{}",
         desktop_app::USAGE,
         prototype_models::USAGE
     )
@@ -52,16 +52,26 @@ pub fn parse(args: &[String]) -> Result<Mode, Failure> {
     }
 }
 
-/// The command behind `cargo xtask docs`: the tests that render the generated doc blocks and the clients' files, told to
-/// rewrite them (`SIMEE_BLESS=1`) instead of failing on a stale one (#1764).
-pub fn docs_command() -> (&'static str, Vec<&'static str>) {
-    ("cargo", vec!["test", "--package", "simee-mcp", "--lib", "--", "generated_docs_are_current", "generated_clients_are_current"])
+/// The `cargo test` runs behind `cargo xtask docs`, in order: which target, and its tests that render the generated files,
+/// told to rewrite them (`SIMEE_BLESS=1`) instead of failing on a stale one (#1764). The recording format's snapshot
+/// comes before the document made from it (#6294).
+const GENERATORS: [(&[&str], &[&str]); 3] = [
+    (&["--package", "simee-mcp", "--lib"], &["generated_docs_are_current", "generated_clients_are_current"]),
+    (&["--package", "simee-recording", "--test", "schema"], &["the_recording_format_is_the_committed_one"]),
+    (&["--package", "simee-emu", "--bin", "emu"], &["recording_format_tables_are_current"]),
+];
+
+pub fn docs_commands() -> Vec<Vec<&'static str>> {
+    GENERATORS.iter().map(|(target, tests)| [&["test"], *target, &["--"], tests].concat()).collect()
 }
 
 /// The generated doc files `cargo xtask docs` may rewrite, under the repository root.
-const DOC_FILES: [&str; 7] = [
+const DOC_FILES: [&str; 9] = [
     "docs/api/methods",
     "docs/mcp.md",
+    "crates/sim-recording/testdata/format-v1.json",
+    // In two parts, or scripts/ci-scope.py takes it for a document the Mac jobs read.
+    concat!("docs/", "recording-format.md"),
     "clients/methods.json",
     "clients/python/src/simee/_methods.py",
     "clients/python/src/simee/results.py",
@@ -76,10 +86,10 @@ pub fn docs_env(root: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
     vec![("SIMEE_BLESS", "1".into()), ("SIMEE_REPO_ROOT", root.as_os_str().to_owned())]
 }
 
-/// Whether `cargo test` output says the generator test ran: a filter that matches nothing exits 0
+/// Whether `cargo test` output says each of the generator `tests` ran: a filter that matches nothing exits 0
 /// with `running 0 tests`, which must not read as "the blocks are current".
-pub fn generator_ran(output: &str) -> bool {
-    output.contains("generated_docs_are_current ... ok") && output.contains("generated_clients_are_current ... ok")
+pub fn generator_ran(output: &str, tests: &[&str]) -> bool {
+    tests.iter().all(|test| output.contains(&format!("{test} ... ok")))
 }
 
 /// The files whose text differs between two snapshots taken in `DOC_FILES` order.
@@ -103,20 +113,21 @@ fn read_docs(root: &Path) -> Vec<Option<String>> {
 }
 
 fn regenerate_docs(root: &Path) -> Result<(), Failure> {
-    let (program, args) = docs_command();
     let before = read_docs(root);
-    let out = Command::new(program).args(&args).envs(docs_env(root)).current_dir(root).output();
-    let Ok(out) = out else { return Err(Failure::Check) };
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    if !out.status.success() || !generator_ran(&text) {
-        eprint!("{text}");
-        if out.status.success() {
-            eprintln!("cargo xtask docs: the generator test did not run, so no block was checked");
+    for (args, (_, tests)) in docs_commands().iter().zip(GENERATORS) {
+        let out = Command::new("cargo").args(args).envs(docs_env(root)).current_dir(root).output();
+        let Ok(out) = out else { return Err(Failure::Check) };
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() || !generator_ran(&text, tests) {
+            eprint!("{text}");
+            if out.status.success() {
+                eprintln!("cargo xtask docs: {} did not run, so nothing was checked", tests.join(", "));
+            }
+            return Err(Failure::Check);
         }
-        return Err(Failure::Check);
     }
     match changed_docs(&before, &read_docs(root), &DOC_FILES).as_slice() {
-        [] => println!("docs/api/methods/, docs/mcp.md and clients/: generated files are current"),
+        [] => println!("docs/api/methods/, docs/mcp.md, docs/recording-format.md and clients/: generated files are current"),
         files => println!("rewrote the generated docs in {}", files.join(", ")),
     }
     Ok(())
@@ -871,6 +882,11 @@ struct Finished {
     elapsed: Duration,
 }
 
+/// No incremental caches on a Mac, as in `scripts/check.sh`, unless the caller set the variable.
+fn no_incremental(mac: bool, set: bool) -> Option<(&'static str, &'static str)> {
+    (mac && !set).then_some(("CARGO_INCREMENTAL", "0"))
+}
+
 /// Runs one step and prints its start, its end and (when it failed) what it said, each as one
 /// write so lines from steps on other threads don't interleave.
 fn run_step(root: &Path, step: &Step) -> Finished {
@@ -879,7 +895,10 @@ fn run_step(root: &Path, step: &Step) -> Finished {
     let start = Instant::now();
     let dir = step.dir.map_or_else(|| root.to_path_buf(), |d| root.join(d));
     let mut command = Command::new(&step.program);
-    command.args(&step.args).current_dir(&dir);
+    command
+        .args(&step.args)
+        .current_dir(&dir)
+        .envs(no_incremental(std::env::consts::OS == "macos", std::env::var_os("CARGO_INCREMENTAL").is_some()));
     let budget = bound::budget(&step.label, std::env::var(bound::OVERRIDE_VAR).ok().as_deref());
     let (status, captured) = match bound::run_bounded(&mut command, budget, step.stream) {
         Ok(bound::Ended::Exited { status, output }) => (Ok(status.success()), output),
@@ -1220,10 +1239,11 @@ mod tests {
 
     #[test]
     fn the_docs_task_runs_the_generator_test_and_is_not_a_check_mode() {
-        let (program, args) = docs_command();
-        assert_eq!(program, "cargo");
-        assert!(args.contains(&"generated_docs_are_current"), "{args:?}");
-        assert!(args.contains(&"generated_clients_are_current"), "the clients' files are regenerated with the docs: {args:?}");
+        let commands = docs_commands();
+        assert!(commands[0].contains(&"generated_docs_are_current"), "{commands:?}");
+        assert!(commands[0].contains(&"generated_clients_are_current"), "the clients' files are regenerated with the docs: {commands:?}");
+        let last = ["--bin", "emu", "--", "recording_format_tables_are_current"];
+        assert!(commands[1].contains(&"schema") && commands[2].ends_with(&last), "the types' snapshot, then the tables: {commands:?}");
         assert!(parse(&["docs".to_owned()]).is_err(), "`docs` is a task of its own, not a check mode");
     }
 
@@ -1233,12 +1253,19 @@ mod tests {
         assert!(env.contains(&("SIMEE_BLESS", "1".into())));
         assert!(env.contains(&("SIMEE_REPO_ROOT", "/work/tree".into())), "{env:?}");
         let both = "test docs_gen::generated_docs_are_current ... ok\ntest client_gen::generated_clients_are_current ... ok\n";
-        assert!(generator_ran(both));
-        assert!(!generator_ran("test docs_gen::generated_docs_are_current ... ok\n"), "a run that skipped the clients' test");
-        assert!(!generator_ran("running 0 tests\n\ntest result: ok. 0 passed"));
+        let tests = GENERATORS[0].1;
+        assert!(generator_ran(both, tests));
+        assert!(!generator_ran("test docs_gen::generated_docs_are_current ... ok\n", tests), "a run that skipped the clients' test");
+        assert!(!generator_ran("running 0 tests\n\ntest result: ok. 0 passed", tests));
         let (a, b) = (Some("a".to_owned()), Some("b".to_owned()));
         assert_eq!(changed_docs(&[a.clone(), a.clone()], &[a.clone(), b], &DOC_FILES), ["docs/mcp.md"]);
         assert!(changed_docs(&[a.clone(), None], &[a, None], &DOC_FILES).is_empty());
+    }
+
+    #[test]
+    fn a_mac_keeps_no_incremental_caches_unless_asked() {
+        assert_eq!(no_incremental(true, false), Some(("CARGO_INCREMENTAL", "0")));
+        assert_eq!((no_incremental(true, true), no_incremental(false, false)), (None, None));
     }
 
     #[test]

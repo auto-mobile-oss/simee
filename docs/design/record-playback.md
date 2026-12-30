@@ -2,7 +2,9 @@
 
 Epic [#1031](https://github.com/auto-mobile-oss/simee/issues/1031). Research:
 [research/record-playback.md](../research/record-playback.md) (what simee captures today, prior
-art, the open questions). This is the design that research leads to. Nothing here is built.
+art, the open questions). This is the design that research led to, kept as it was decided. What a
+recording's files hold today is in [recording-format.md](../recording-format.md), and where the two
+differ that page is right.
 
 Statements about simee's code come from reading it at `5f7b40e`. A number marked *(unmeasured)* is
 arithmetic or an estimate; AGENTS.md's rule applies: it is not published, and
@@ -135,6 +137,8 @@ it is not requeued.
 
 ## 1. Directory layout
 
+The files as they are written now, field by field, are in [recording-format.md](../recording-format.md).
+
 A recording lives next to the perf store's `records/` and `series/`, under
 `recordings/<device>/<id>/`, made by the same `private_dir` / `private_file` helpers (0700 / 0600;
 `sim_core::perf::mod.rs`). `<device>` is the udid or AVD name as in the perf store (`valid_device`);
@@ -160,6 +164,8 @@ recordings/<device>/<id>/
   network/bodies/<flow>.bin   only when the recording asked for bodies
   perf/samples.jsonl       {"t","m":"cpu.pct","v":12.5}: the perf store's window, copied in
   perf/samples.idx
+  device_state.jsonl       how the device was held: one full state per change (below)
+  device_state.idx
   attachments/<file>       a Perfetto trace, an xctrace bundle, an hprof; one entry each in the manifest
 ```
 
@@ -172,6 +178,20 @@ recordings/<device>/<id>/
   is an *export*) and over the perf store's Gorilla blocks (numeric series only).
   `perf/samples.jsonl` is a copy, not a replacement: the perf store keeps its own retention, and a
   recording must outlive it.
+- **Device state** (`device_state.jsonl`, #6295; no platform reads it yet). Each line is the whole
+  state, so one row answers "how was it at `t`":
+  `{"t":1100000000,"angle":9.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}`.
+  - `angle` is the hinge in degrees, 0 closed and 180 flat. `posture` is `closed`, `half_open`,
+    `open`, `flipped`, `tent` or `unknown`, and `state` the device's own name for it. `display` is
+    `outer`, `inner` or `both`, `rotation` is in degrees, `screen` is `on`, `off` or `locked`.
+  - `src` says where the angle and the display were read. An angle from `lit` is inferred from the
+    lit screen, so it is only closed or open. A field the device doesn't say is absent.
+  - A row is written on a change, and at most ten a second when only the angle changes. A row with
+    `moving` holds until the hinge rests: a reader draws the angle to the next row as a straight line.
+    A reading is not claimed for the times between.
+  - A row of `{"t":…,"unknown":true}` says the device couldn't be read from there to the next row.
+    The recording then warns `gap:device_state`.
+  - The first row may come a moment after `t` 0. A ring's save starts with the state in force.
 - **Seek index** (`*.idx`): fixed 16-byte little-endian entries `(t_ns: i64, byte_offset: u64)`,
   appended every 256 lines or 1 s of recording time, whichever comes first. A reader binary-searches
   `t_ns`, seeks, and reads forward. A torn tail entry is ignored, and the index is rebuilt by one

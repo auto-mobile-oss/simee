@@ -241,6 +241,9 @@ fn record_stock_stop_sends_sigint_then_pulls_and_reads_back() {
     assert_eq!(tail, [format!("interrupt {}", remote(&id, 1)), format!("pull {}", remote(&id, 1)), format!("rm {}", remote(&id, 1))]);
     let m: Manifest = serde_json::from_value(stopped).unwrap();
     assert_eq!(m.state, sim_recording::recording::State::Complete);
+    let dir = rig.rec.store.dir(&m.device.id, &m.id).unwrap();
+    crate::format_tests::check(&dir);
+    assert!(crate::format_tests::check_file(&dir, crate::format_tests::MANIFEST).contains("video.backend"));
     let video = m.video.unwrap();
     assert_eq!((video.width, video.height, video.codec.as_str()), (64, 48, "h264"));
     // Two clips on one timeline.
@@ -420,6 +423,20 @@ fn record_stock_take_ends_when_its_lease_lapses() {
     assert!(rig.adb.log().contains(&format!("interrupt {}", remote(&id, 0))), "{:?}", rig.adb.log());
     let (_, m) = rig.rec.read(&id).unwrap();
     assert!(m.warnings.iter().any(|w| w.starts_with("lease_lapsed:")), "{:?}", m.warnings);
+}
+
+/// #6294: a manifest's warnings name no path of this host.
+#[test]
+fn record_stock_warnings_name_no_host_path_in_the_manifest() {
+    let rig = Rig::new();
+    rig.rec.set_log_sources(std::sync::Arc::new(|_, _| Err("/Users/somebody/sdk/adb: not found".into())));
+    let (started, from) = rig.start(json!({"backend": "stock", "max_duration_s": 40}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    rig.at(41, from);
+    wait_stopped(&rig, &id);
+    let (_, m) = rig.rec.read(&id).unwrap();
+    assert!(m.warnings.contains(&"error: logs: <path>/adb: not found".to_owned()), "{:?}", m.warnings);
+    assert!(m.warnings.iter().all(|w| !w.contains("somebody")), "{:?}", m.warnings);
 }
 
 #[test]
@@ -696,4 +713,49 @@ fn record_stock_stop_all_returns_promptly_when_one_stop_panics() {
     assert!(!rig.rec.is_stock_take(&bad) && !rig.rec.is_stock_take(&good), "no take is left stopping");
     assert!(!rig.rec.read(&good).unwrap().1.state.is_live(), "the normal take was finished");
     assert!(rig.rec.read(&good).is_ok(), "and kept");
+}
+
+/// A stock take without logs keeps its clock readings too (#6296): a row a live call would have taken
+/// is taken after the stop, though the video is shorter, and one that is too late refuses no other.
+#[test]
+fn a_stock_takes_end_is_where_its_clock_stopped() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let (started, _) = rig.start(json!({"backend": "stock", "lease_s": 0, "logs": false}));
+    let id = started["id"].as_str().unwrap();
+    crate::skip_ahead(60_000_000_000);
+    let row = |t_ns: Value| json!({"kind": "point", "title": "x", "t_ns": t_ns});
+    let live = rig.call("record_track_append", json!({"id": id, "track": "live", "rows": [row(Value::Null)]})).unwrap();
+    assert_eq!((&live["written"], &live["moved"]), (&json!(1), &json!(0)));
+    rig.call("record_stop", json!({"id": id})).unwrap();
+    let (dir, m) = rig.rec.open(id).unwrap();
+    let text = fs::read_to_string(dir.join("client/live.jsonl")).unwrap();
+    let t = serde_json::from_str::<Value>(&text).unwrap()["t"].as_u64().unwrap();
+    assert!(m.span.t1_ns < t, "the clip is shorter than the take");
+    let ask = json!({"id": id, "track": "later", "rows": [row(json!(t)), row(json!(t + 3_600_000_000_000))]});
+    let later = rig.call("recording_track_import", ask).unwrap();
+    assert_eq!((&later["written"], &later["moved"], &later["skipped"]), (&json!(1), &json!(0), &json!(1)));
+    // The same wall time, on the same clock.
+    let unix_ms = m.clock.map().mono_to_wall(m.clock.origin_mono_ns + t).unwrap() / 1_000_000;
+    let ask = json!({"id": id, "track": "wall", "clock": "unix_ms", "rows": [{"kind": "point", "title": "x", "t_ms": unix_ms}]});
+    assert_eq!(rig.call("recording_track_import", ask).unwrap()["skipped"], 0);
+}
+
+/// The host sleeps: its monotonic clock stops and the wall clock goes on (#6296).
+#[test]
+fn a_stock_take_reads_its_clocks_again_after_a_sleep() {
+    let rig = Rig::new();
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 0, "logs": false}));
+    let id = started["id"].as_str().unwrap();
+    let read = || rig.rec.open(id).unwrap().1.clock.snapshots;
+    rig.at(1, from);
+    assert_eq!(read().len(), 1, "nothing to say");
+    crate::sleep_wall(3_600_000_000_000);
+    rig.at(2, from);
+    let s = read();
+    assert_eq!(s.len(), 2);
+    let gap = |i: usize| s[i].unix_ns - s[i].mono_ns;
+    assert!((gap(1) - gap(0)).abs_diff(3_600_000_000_000) < 1_000_000_000);
+    crate::skip_ahead(SNAPSHOT_EVERY_NS);
+    rig.at(3, from);
+    assert_eq!(read().len(), 3, "and one a minute");
 }

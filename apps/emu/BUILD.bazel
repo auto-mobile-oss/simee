@@ -30,6 +30,7 @@ simee_binary(
         "//:simee_emu_repo_files",
         "//crates/emu-container:testdata",
         "//crates/emu-sdk:testdata",
+        "//crates/sim-recording:testdata",
     ],
     test_skip = [
         "args::tests::gpu_driver_names_an_existing_manifest_made_absolute",
