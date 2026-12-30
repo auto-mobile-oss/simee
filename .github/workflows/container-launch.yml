@@ -9,6 +9,7 @@ on:
       - .github/workflows/container-launch.yml
       - crates/emu-container/**
       - crates/emu-supervisor/**
+      - crates/emu-ext4/src/read.rs
 
 concurrency:
   group: container-launch-${{ github.ref }}

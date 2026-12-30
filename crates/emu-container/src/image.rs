@@ -226,13 +226,19 @@ pub fn unpack_command(layer: &Path, rootfs: &Path) -> Vec<String> {
 pub struct Paths {
     pub layout: PathBuf,
     pub rootfs: PathBuf,
-    /// Written after a successful unpack; holds the layer digest that was unpacked.
+    /// Written after a successful unpack; holds [`unpacked_marker`].
     pub unpacked: PathBuf,
 }
 
 pub fn paths(cache: &Path, image: &Pinned, pin: &ArchPin) -> Paths {
     let dir = cache.join(format!("redroid-{}-{}", image.android, pin.arch));
     Paths { layout: dir.join("oci"), rootfs: dir.join("rootfs"), unpacked: dir.join("rootfs.unpacked") }
+}
+
+/// What [`Paths::unpacked`] says of a rootfs unpacked from `pin` as this version does it: the
+/// layer's digest and the APEX packages ([`crate::apex`]). One without them is unpacked again.
+pub fn unpacked_marker(pin: &ArchPin) -> String {
+    format!("{} +apex", pin.layer)
 }
 
 /// What [`crate::ensure_image`] has to do next.
@@ -248,7 +254,7 @@ pub enum Step {
 
 /// What to do given what is on disk. A missing layout with downloads denied is the opt-in error.
 pub fn next_step(paths: &Paths, pin: &ArchPin, fetch: Fetch) -> Result<Step> {
-    if std::fs::read_to_string(&paths.unpacked).is_ok_and(|s| s.trim() == pin.layer) && paths.rootfs.is_dir() {
+    if std::fs::read_to_string(&paths.unpacked).is_ok_and(|s| s.trim() == unpacked_marker(pin)) && paths.rootfs.is_dir() {
         return Ok(Step::Ready);
     }
     if paths.layout.join("index.json").is_file() {
@@ -526,6 +532,8 @@ mod tests {
         std::fs::write(&p.unpacked, "sha256:something-else\n").expect("marker");
         assert_eq!(next_step(&p, pin, Fetch::Denied).expect("stale marker"), Step::Unpack, "a marker for another layer doesn't count");
         std::fs::write(&p.unpacked, format!("{}\n", pin.layer)).expect("marker");
+        assert_eq!(next_step(&p, pin, Fetch::Denied).expect("step"), Step::Unpack, "from before the APEXes were unpacked too");
+        std::fs::write(&p.unpacked, format!("{}\n", unpacked_marker(pin))).expect("marker");
         assert_eq!(next_step(&p, pin, Fetch::Denied).expect("ready"), Step::Ready);
     }
 }
