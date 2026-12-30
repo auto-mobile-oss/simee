@@ -7,7 +7,7 @@
 //!
 //! The package manager writes that file about ten seconds after a change (a debounce), so a device
 //! stopped sooner loses the change (#551). A profile therefore returns only once the guest has
-//! written the file: see [`flush_line`]. `flushPackageRestrictionsAsUser` writes it at once, so
+//! written the file. `flushPackageRestrictionsAsUser` writes it at once, so
 //! simee's guest agent is asked for that first ([`flush_request`], #4440); where the agent can't run
 //! or refuses, the wait is the debounce's.
 //!
@@ -148,7 +148,7 @@ impl Adb {
     /// Turns `profile`'s packages off (or with `undo`, on), then reads back what the package
     /// manager says: three adb calls, one when nothing needs changing. `write_now` asks the guest to
     /// write the package manager's state ([`flush_request`]); its failure costs only the wait. The
-    /// last call returns when the guest has written it (up to 25 s; see [`flush_line`]), and `flush`
+    /// last call returns when the guest has written it (up to 25 s), and `flush`
     /// says whether it did.
     pub fn apply_profile(
         &self,
@@ -239,6 +239,7 @@ pub fn outcome(wanted: &[&str], installed: &[String], disabled: &[String], after
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn no_agent(_: &Adb) -> Result<(), String> {
         Err("no agent".into())
     }
