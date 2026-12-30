@@ -1597,6 +1597,14 @@ mod tests {
     }
 
     #[test]
+    fn the_docs_install_every_library_lavapipe_needs() {
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/android.md")).expect("the docs file");
+        let names: Vec<String> = emu_avd::pick::LAVAPIPE_LIBRARIES.iter().map(|(l, _)| (*l).to_owned()).collect();
+        let all = emu_avd::pick::install_libraries(&names).expect("each has a package");
+        assert!(docs.contains(&all), "docs/android.md \"Rendering modes\" lacks `{all}`");
+    }
+
+    #[test]
     fn the_docs_table_names_every_flag_of_the_tables() {
         // Read at run time, not include_str!ed: an include would make a docs edit scope CI's jobs.
         let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/android.md")).expect("the docs file");
