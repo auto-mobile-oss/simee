@@ -20,6 +20,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManagerGlobal
 import android.view.WindowRelayoutResult
+import android.view.accessibility.AccessibilityManager
 import java.io.File
 import java.util.Locale
 
@@ -391,7 +392,22 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       .associateWith { _ -> { _: Array<out Any?> -> -1 } },
     // On no network, which is in no country: empty, as Android promises text.
     "phone" to mapOf("getNetworkCountryIsoForPhone" to { _ -> "" }),
-    "audio" to mapOf("startWatchingRoutes" to { _ -> android.media.AudioRoutesInfo() }),
+    "audio" to mapOf(
+      "startWatchingRoutes" to { _ -> android.media.AudioRoutesInfo() },
+      "trackPlayer" to { _ -> Sounds.player() },
+      // Nobody else plays, so an app gets the sound when it asks: one that doesn't, waits.
+      "requestAudioFocus" to { _ -> android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED },
+      "abandonAudioFocus" to { _ -> android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED },
+      "getStreamMinVolume" to { _ -> 0 },
+      "getStreamMaxVolume" to { _ -> 15 },
+      "getStreamVolume" to { _ -> 5 },
+    ),
+    // Sound has one way out, the speaker, and every app's is on it.
+    "media_router" to mapOf(
+      "getSystemRoutes" to { _ -> listOf(speaker()) },
+      "getSystemSessionInfo" to { _ -> onSpeaker(app.name) },
+      "getSystemSessionInfoForPackage" to { a -> onSpeaker(a.last() as String) },
+    ),
     // In flight mode it is off, and that is a state it tells.
     "wifi" to mapOf(
       "getWifiEnabledState" to { _ -> android.net.wifi.WifiManager.WIFI_STATE_DISABLED },
@@ -405,9 +421,10 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       "getCacheQuotaBytes" to { _ -> 64L shl 20 },
       "getAllocatableBytes" to { _ -> File(app.info.dataDir).usableSpace },
     ),
-    // An accessibility service is on, as simee's is on a device: Compose keeps its nodes current only then.
+    // An accessibility service is on, as simee's is on a device: Compose and Flutter keep their nodes current only then.
     "accessibility" to mapOf(
-      "addClient" to { _ -> 1L },
+      // Two numbers in one: that one is on, and which events it wants, which is all.
+      "addClient" to { _ -> (AccessibilityManager.STATE_FLAG_ACCESSIBILITY_ENABLED.toLong() shl 32) or 0xffff_ffffL },
       "getEnabledAccessibilityServiceList" to { _ -> listOf(service()) },
       "getInstalledAccessibilityServiceList" to { _ -> ParceledListSlice(listOf(service())) },
       "getRecommendedTimeoutMillis" to { _ -> 0L },
@@ -459,6 +476,20 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       ),
   )
 }
+
+private const val SPEAKER = "ROUTE_ID_BUILTIN_SPEAKER"
+private const val ROUTES = "com.android.server.media/.SystemMediaRoute2Provider"
+
+private fun speaker() =
+  android.media.MediaRoute2Info.Builder(SPEAKER, "Phone")
+    .addFeatures(listOf("LIVE_AUDIO", "LIVE_VIDEO", "LOCAL_PLAYBACK").map { "android.media.route.feature.$it" })
+    .setType(android.media.MediaRoute2Info.TYPE_BUILTIN_SPEAKER).setSystemRoute(true).setProviderId(ROUTES)
+    .setConnectionState(android.media.MediaRoute2Info.CONNECTION_STATE_CONNECTED)
+    .setVolumeHandling(android.media.MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE).setVolumeMax(15).setVolume(5).build()
+
+private fun onSpeaker(app: String) =
+  android.media.RoutingSessionInfo.Builder("SYSTEM_SESSION", app).setProviderId(ROUTES).setSystemSession(true)
+    .addSelectedRoute(SPEAKER).setVolumeHandling(android.media.MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE).setVolumeMax(15).setVolume(5).build()
 
 /** Whether animations take their time. Off, they are at their end at once, as with a phone's developer options. */
 var animations = true

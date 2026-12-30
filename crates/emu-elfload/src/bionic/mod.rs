@@ -178,7 +178,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"__pread_chk" => c::pread, b"__pread64_chk" => c::pread, b"__pwrite_chk" => c::pwrite, b"__pwrite64_chk" => c::pwrite,
         b"__vsprintf_chk" => c::vsprintf, b"__write_chk" => c::write,
         // Memory and a file's locks and settings.
-        b"dup" => m::dup, b"dup2" => m::dup2, b"fcntl" => m::fcntl, b"fsync" => m::fsync, b"getpagesize" => m::getpagesize,
+        b"dup" => m::dup, b"dup2" => m::dup2, b"dup3" => m::dup3, b"fcntl" => m::fcntl, b"fsync" => m::fsync, b"getpagesize" => m::getpagesize,
         b"madvise" => m::madvise, b"mmap" => m::mmap, b"mprotect" => m::mprotect, b"mremap" => m::mremap,
         b"munmap" => m::munmap, b"poll" => m::poll, b"pread" => m::pread, b"pwrite" => m::pwrite, b"rand" => m::rand, b"srand" => sys::srand,
         b"fdatasync" => m::fsync, b"mmap64" => m::mmap, b"pread64" => m::pread, b"pwrite64" => m::pwrite,

@@ -80,7 +80,7 @@ const { rust, desktop, ondevice, reach } = await plan({
 // when a crate they cover is reached.
 const crates = reach.crates;
 const has = (name) => crates.includes(name);
-const codecs = ["simee/openh264", "simee/hevc", "simee/vp9", "simee/av1"];
+const codecs = ["simee/openh264", "simee/hevc", "simee/vp8", "simee/vp9", "simee/av1", "simee/aac", "simee/opus"];
 const emuCodecs = ["simee-emu/openh264", "simee-emu/hevc", "simee-emu/vp9", "simee-emu/av1"];
 // The macOS cross-lint's options: AGENTS.md's command, with no Apple SDK.
 const mac = {
@@ -198,6 +198,13 @@ const onMac = MAC_CRATES.filter(has);
 const macos = reach.platforms?.macos;
 const macCrates = !macos || macos.everything ? onMac : onMac.filter((c) => macos.crates.includes(c));
 const macTerms = macCrates.map((c) => (macos && !macos.everything && macos.tests?.[c]) || `package(=${c})`);
+// mek refuses a filter over 8192 bytes, even of a job whose `when` is false, and then no job of the run gets an answer. So the
+// longest terms give way to their whole crates until it fits: more tests, never fewer.
+const longestFirst = macTerms.map((_, i) => i).sort((a, b) => macTerms[b].length - macTerms[a].length);
+for (const i of longestFirst) {
+  if (macTerms.join(" | ").length <= 8192) break;
+  macTerms[i] = `package(=${macCrates[i]})`;
+}
 
 await Promise.all([
   // Needs no machine, so its check comes first: `mek-route` reads any check as the sign that mek is at work.

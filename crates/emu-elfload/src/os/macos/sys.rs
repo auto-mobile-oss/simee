@@ -445,6 +445,7 @@ unsafe extern "C" {
     pub fn setrlimit(n: c_int, new: *const [u64; 2]) -> c_int;
     pub fn getrusage(who: c_int, to: *mut [i64; 18]) -> c_int;
     pub fn msync(at: P, size: usize, flags: c_int) -> c_int;
+    pub fn mincore(at: P, size: usize, to: *mut c_char) -> c_int;
     pub fn ftruncate(file: c_int, size: i64) -> c_int;
     pub fn rewinddir(d: P);
     pub fn cosh(a: f64) -> f64;
@@ -677,4 +678,34 @@ pub fn now() -> i128 {
     // SAFETY: room for one. CLOCK_MONOTONIC is 6 here.
     unsafe { clock_gettime(6, &mut t) };
     i128::from(t.seconds) * 1_000_000_000 + i128::from(t.nanoseconds)
+}
+
+/// This process's threads, one after another, until `f` has an answer. One that ends meanwhile is still a pointer that
+/// `pthread_threadid_np` and `pthread_kill` look up first.
+pub fn threads<T>(mut f: impl FnMut(P) -> Option<T>) -> Option<T> {
+    #[allow(clashing_extern_declarations)]
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_threads(task: u32, to: &mut *mut u32, n: &mut u32) -> c_int;
+        fn pthread_from_mach_thread_np(thread: u32) -> P;
+        fn mach_port_deallocate(task: u32, port: u32) -> c_int;
+        fn vm_deallocate(task: u32, at: usize, size: usize) -> c_int;
+    }
+    let (mut list, mut n) = (std::ptr::null_mut(), 0);
+    // SAFETY: this process's own threads: the list and a right to each are ours, and given back below.
+    unsafe {
+        if task_threads(mach_task_self_, &mut list, &mut n) != 0 {
+            return None;
+        }
+        let mut found = None;
+        for &port in std::slice::from_raw_parts(list, n as usize) {
+            let thread = pthread_from_mach_thread_np(port);
+            if found.is_none() && !thread.is_null() {
+                found = f(thread);
+            }
+            mach_port_deallocate(mach_task_self_, port);
+        }
+        vm_deallocate(mach_task_self_, list as usize, n as usize * size_of::<u32>());
+        found
+    }
 }

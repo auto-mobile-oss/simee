@@ -111,6 +111,7 @@ class PrototypeCapabilityAdvertisementTest {
         "prototype_platform_notifications_scheduled_v1",
         "prototype_platform_notifications_v1",
         "prototype_platform_power_v1",
+        "prototype_platform_push_v1",
         "prototype_platform_sensors_v1",
         "prototype_platform_settings_v1",
         "prototype_platform_share_v1",

@@ -12,6 +12,7 @@ import dev.jasonpearson.automobile.prototype.PlatformError
 import dev.jasonpearson.automobile.prototype.PlatformErrorCode
 import dev.jasonpearson.automobile.prototype.PlatformEvent
 import dev.jasonpearson.automobile.prototype.PrototypePlatformModule
+import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -49,6 +51,7 @@ internal constructor(
   private val scope: CoroutineScope?,
   private val clock: () -> Long,
   private val io: CoroutineDispatcher,
+  private val takesPushes: Boolean = false,
 ) :
   PrototypePlatformModule,
   PrototypePerRuntimeModule,
@@ -56,20 +59,24 @@ internal constructor(
   PrototypeAssetAwareModule,
   PrototypePlatformModeSource,
   PrototypePlatformReportSource {
+  /** [takesPushes] is whether a host can send this app a simulated push (#4093). */
   constructor(
     source: PrototypeNotificationSource,
-  ) : this(source, null, { System.nanoTime() / 1_000_000L }, Dispatchers.IO)
+    takesPushes: Boolean = false,
+  ) : this(source, null, { System.nanoTime() / 1_000_000L }, Dispatchers.IO, takesPushes)
 
   companion object {
     const val CAPABILITY = "prototype_platform_notifications_v1"
     const val SCHEDULED_CAPABILITY = "prototype_platform_notifications_scheduled_v1"
+    const val PUSH_CAPABILITY = "prototype_platform_push_v1"
     private const val EVENT_BUFFER = 64
     private const val SETTLE_MS = 300L
   }
 
   override val name = "notifications"
   override val capability = CAPABILITY
-  override val callCapabilities = setOf(SCHEDULED_CAPABILITY)
+  override val callCapabilities =
+    if (takesPushes) setOf(SCHEDULED_CAPABILITY, PUSH_CAPABILITY) else setOf(SCHEDULED_CAPABILITY)
   override val supportsSimulation = true
   override val platformMode = PrototypePlatformReport.Mode.REAL
 
@@ -87,7 +94,7 @@ internal constructor(
   private val updates = mutableMapOf<String, List<Long>>()
 
   override fun session(scope: CoroutineScope): PrototypePlatformModule =
-    PrototypeNotificationsModule(source, scope, clock, io)
+    PrototypeNotificationsModule(source, scope, clock, io, takesPushes)
 
   override fun useAssets(source: PrototypeAssetSource?) {
     assets = source
@@ -157,6 +164,31 @@ internal constructor(
   /** The contract has checked that `delaySeconds` is a whole number in range. */
   private fun delayMs(args: JsonObject): Long =
     (args.getValue("delaySeconds") as JsonPrimitive).double.toLong() * 1000
+
+  /** The host stepped the prototype's clock (#4093). */
+  internal suspend fun advance(ms: Long) = mutex.withLock {
+    val id = prototypeId ?: return@withLock
+    if (channels.isEmpty()) return@withLock
+    withContext(io) { source.advance(id, ms) }
+    settle()
+  }
+
+  /**
+   * Posts the [alert] of a push no handler took (#4093), on its channel or the first declared one. A
+   * tap on it reads the push's [data] as any notification's. Throws when it can't be posted.
+   */
+  internal suspend fun postPushed(alert: JsonObject, data: JsonElement?) = mutex.withLock {
+    val id = checkNotNull(prototypeId) { "No prototype is shown" }
+    val args = buildJsonObject {
+      put("id", "push-${UUID.randomUUID()}")
+      channels.keys.firstOrNull()?.let { put("channel", it) }
+      alert.forEach { (name, value) -> put(name, value) }
+      data?.let { put("data", it) }
+    }
+    val result = post(id, args)
+    if (result is PlatformCallResult.Failure)
+      error("the push's notification can't be posted: ${result.error.message}")
+  }
 
   /** Posts now, or in [delayMs]. */
   private suspend fun post(

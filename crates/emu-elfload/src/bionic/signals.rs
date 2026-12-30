@@ -474,7 +474,13 @@ pub extern "C" fn tgkill(process: c_int, thread: c_int, n: c_int) -> c_int {
         unsupported("tgkill", "the process", i64::from(process));
     }
     if thread != super::threads::gettid() {
-        unsupported("tgkill", "another thread,", i64::from(thread));
+        // SAFETY: `gettid_of` looks the thread up first. ESRCH when there is none of that number.
+        let e = sys::threads(|t| (unsafe { super::threads::gettid_of(t) } == thread).then(|| pthread_kill(t, n))).unwrap_or(3);
+        if e != 0 {
+            set_errno(e);
+            return -1;
+        }
+        return 0;
     }
     raise(n)
 }

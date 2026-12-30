@@ -193,7 +193,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?, cache_write?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -210,8 +210,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
          through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
          its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
-         filled by a stage, or a read-only https mirror or bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment or its AWS CLI; \
-         the item names the `object`; docs/farm.md). simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
+         filled by a stage, a read-only https mirror, or a bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment or its AWS CLI; \
+         the item names the `object`; docs/farm.md), which a stage fills only with `cache_write: true` (#6104; `false` leaves a directory alone too). \
+         `cache_fill` says whether the runtime was `stored`, or the `reason` it wasn't: it is staged all the same, and an entry with \
+         another image is never replaced. simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
          runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, no cache entry, a line in \
          `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`. Each result says its `source`. Xcode itself isn't \
          staged: it needs an Apple ID, which simee never handles",
@@ -2506,8 +2508,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          its event counts, and whether a connection is open. inspect: inspect_prototypes, the device's own list. await_event: id, \
          waits up to timeout_ms (10000; at most 300000) for the prototype's next pushed event (a tap's emit, a change) that matches \
          name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or \
-         {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-3600000: the prototype's clock steps on without waiting; returns fired), \
-         event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec) and call with outcome (what the next such platform call \
+         {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-604800000, a week: the prototype's timers, its fake store's subscriptions and its scheduled notifications come that much closer without waiting; returns fired, the timers' runs), \
+         event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec; notifications.push with {type, data?, notification?: {title, body?, channel?, group?, badge?}} is a push: the spec's handler gets it or its notification is posted; returns handled and delivery) and call with outcome (what the next such platform call \
          answers: {result} or {error: {code, message?}}; for mediaLibrary.pick and camera.capture result is {files: [absolute host paths]}, 1 to 64 and exactly one, .png, .jpg, .webp, .mp4 or .webm, and for audioRecorder.stop exactly one .m4a, .mp3 or .ogg; they are put on the device first as media items: returns items). battery, power, audio and connectivity.changed take the values \
          to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, \
          and location.request answers with it. ble.adapter (#4095) describes simulated Bluetooth Low Energy peripherals ({state?: on|off|unauthorized, peripherals?: [{id, name, rssi?, connectable?, services?: \

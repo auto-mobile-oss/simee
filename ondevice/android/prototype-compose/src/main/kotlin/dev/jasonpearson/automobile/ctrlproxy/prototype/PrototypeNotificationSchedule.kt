@@ -119,6 +119,23 @@ internal class PrototypeNotificationSchedule(
     }
   }
 
+  /** Brings what [prototypeId] scheduled closer by [ms] and posts what is due by then, in order. */
+  fun advance(prototypeId: String, ms: Long) {
+    val (due, later) =
+      synchronized(lock) {
+        val (due, later) =
+          list(prototypeId).map { it.copy(fireAt = it.fireAt - ms) }.partition { it.fireAt <= now() }
+        later.forEach {
+          val file = File(directory, key(prototypeId, it.request.id) + REQUEST)
+          write(file, PrototypeScheduledNotificationJson.write(it))
+          arm(it)
+        }
+        due to later
+      }
+    due.forEach { fire(context, prototypeId, it.request.id, it.token) }
+    if (later.isNotEmpty()) PrototypeNotificationHub.shared.changed()
+  }
+
   private fun arm(scheduled: PrototypeScheduledNotification) {
     val (prototypeId, id) = scheduled.request
     val at = SystemClock.elapsedRealtime() + (scheduled.fireAt - now()).coerceAtLeast(0)

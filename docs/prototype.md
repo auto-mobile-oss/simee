@@ -508,6 +508,17 @@ notification is under `pending` in `inspect`'s report, with its `fireAt`, and co
 `notifications.cancel` removes it, and a `post` with its id replaces it. When it comes, `notifications.scheduledFired`
 runs; if the prototype is closed by then, it runs when the prototype is next shown.
 
+To see tomorrow's reminder now, step the prototype's clock (#4093):
+
+```json
+{"action": "simulate", "id": "draft", "advance_time_ms": 86400000}
+```
+
+Each scheduled notification of that prototype comes closer by that much, and what is due is posted by the system at
+once, in the order it would have come. A step is at most a week. It is sent an hour at a time, so a handler of
+`notifications.scheduledFired` that schedules the next one sees that one come too, up to an hour late. The prototype
+has to be on screen: after its app was killed, show it again first.
+
 On Android (#4092):
 
 - It comes on time while the app is on screen. In the background Android may deliver it late, by up to three quarters
@@ -515,6 +526,31 @@ On Android (#4092):
 - It comes even if Android has ended the app's process. After a restart of the device, or after "Force stop", it comes
   when the prototype is next shown.
 - Its text and pictures wait in the app's private files, outside backups, and are deleted when it comes or is canceled.
+
+## Simulated push
+
+A prototype can be sent a push without a push service (#4093):
+
+```json
+{"action": "simulate", "id": "chat", "event": "notifications.push",
+ "data": {"type": "message", "data": {"id": "m2", "sender": "Grace"},
+          "notification": {"title": "Grace", "body": "Lunch?", "channel": "chat"}}}
+```
+
+`type` is a name of your choice. `data` is any object, and `notification` an alert: `title`, `body`, `channel`, `group`
+and `badge`. The whole push is at most 4096 bytes, as with APNs.
+
+- A spec with a `notifications.push` handler (`prototype_platform_push_v1`) gets the push, and nothing is posted. The
+  handler reads `{"event": "/type"}` and `{"event": "/data/sender"}`.
+- Without a handler the `notification` is posted by the system, on its `channel` or else the first declared one. A tap
+  on it runs `notifications.opened` with the push's `data`, so it can open a screen. Each push posts one of its own.
+  CtrlProxy draws a full-screen prototype above Android's notification shade: dismiss it to reach the notification, and
+  the handler runs when the prototype is next shown.
+
+The answer has `handled`, whether a handler took it, and `delivery`: `foreground`, or `background` while the app is
+behind another. A notification that can't be posted, for example without the permission, is an error, and the prototype
+gets no event. The prototype has to be shown: a push to an app that isn't running is not supported yet. On iOS this
+needs the viewer or a stamped app, as every notification does.
 
 ## Live updates on Android
 

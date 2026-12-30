@@ -825,12 +825,26 @@ fn simulate(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut
     let id = plan.id;
     match plan.inject.ok_or("prototype: `simulate` has nothing to send")? {
         Injection::Clock(ms) => {
-            let body = send(state, device, connect, "advance_prototype_clock", json!({"id": id, "advanceTimeMs": ms}))?;
-            Ok(json!({"id": id, "advanced_ms": ms, "fired": body.get("fired"), "simulated": true}))
+            let (mut advanced, mut fired) = (0, None);
+            for step in sim_prototype::simulate::advance_steps(ms) {
+                let body = send(state, device, &mut connect, "advance_prototype_clock", json!({"id": id, "advanceTimeMs": step}))
+                    .map_err(|e| if advanced == 0 { e } else { format!("{e} (the clock had stepped {advanced} of {ms} ms by then)") })?;
+                advanced += step;
+                if let Some(n) = body.get("fired").and_then(Value::as_u64) {
+                    fired = Some(fired.unwrap_or(0) + n);
+                }
+            }
+            Ok(json!({"id": id, "advanced_ms": ms, "fired": fired, "simulated": true}))
         }
         Injection::Event(event, data) => {
-            send(state, device, connect, "simulate_prototype_platform", json!({"id": id, "event": event, "data": data}))?;
-            Ok(json!({"id": id, "delivered": event, "simulated": true}))
+            let push = event == sim_prototype::simulate::PUSH_EVENT;
+            let body = send(state, device, connect, "simulate_prototype_platform", json!({"id": id, "event": event, "data": data}))?;
+            let mut out = json!({"id": id, "delivered": event, "simulated": true});
+            if push {
+                out["handled"] = body.get("pushHandled").cloned().unwrap_or(Value::Null);
+                out["delivery"] = body.get("pushDelivery").cloned().unwrap_or(Value::Null);
+            }
+            Ok(out)
         }
         Injection::Outcome(call, outcome) => {
             send(state, device, connect, "queue_prototype_call_outcome", json!({"id": id, "call": call, "outcome": outcome}))?;

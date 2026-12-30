@@ -289,10 +289,15 @@ on the network and a native library that doesn't load here always make a run ine
   that is required fails with `SL_RESULT_FEATURE_UNSUPPORTED`). `SetPlayState(STOPPED)` keeps the queued buffers and starts the first
   again, `SL_PLAYEVENT_HEADATEND` is never sent, the engine lists only the interfaces it has, and an object
   gives them before it is realized. At most 32 players are alive at once.
-- Video plays in H.264, VP9 and AV1, 8 bits a color, through `MediaCodec` and what is built on it, as ExoPlayer is: onto a surface or into the
-  app's buffers. simee decodes it on the CPU in a process of its own, which starts with the first video, is in a sandbox like the app's and
-  sees nothing but that video. A `simee` you build yourself needs `--features openh264,vp9,av1`; the released ones have them. There is no
-  HEVC or VP8, no decoder for sound, no encoder, no `MediaExtractor` or `MediaPlayer`, and none of this on Windows.
+- Video plays in H.264, VP8, VP9 and AV1, 8 bits a color, and sound in AAC and Opus, through `MediaCodec` and what is built on it, as ExoPlayer is:
+  video onto a surface or into the app's buffers, sound as 16-bit samples. simee decodes both on the CPU in a process of its own, which starts
+  with the first of them, is in a sandbox like the app's and sees nothing but what it decodes. A `simee` you build yourself needs
+  `--features openh264,vp8,vp9,av1,aac,opus`; the released ones have them. There is no HEVC, no encoder, no `MediaExtractor` or
+  `MediaPlayer`, and none of this on Windows.
+- `AudioTrack` is silent, as the C audio interfaces are: a track takes sound at the speed a speaker plays it, tells its position and time,
+  repeats, changes speed and calls back at its markers, so a player that keeps time by its sound runs at the right speed. It takes 8, 16, 24 and
+  32-bit and float samples; compressed sound straight to the speaker is refused. An app that asks for audio focus gets it, and the volume
+  stays as it is. There is no recording.
 - With simee's Android renderer installed (`emu -provision-renderer` does that), an app's native library can draw with OpenGL ES 3.1 on a Mac
   and on Linux x86_64, as Flutter apps do ([OpenGL ES](#opengl-es)). The renderer's ANGLE and SwiftShader draw it on the CPU, so the app reaches no
   GPU, and a heavy scene is slower than on a phone. Java's own OpenGL classes (`GLES10` to `GLES32`, `EGL14`, `GLSurfaceView`) use the same one.
@@ -348,7 +353,7 @@ The Mac's cells are from runs on Apple silicon (Android 16 runtime) on 2026-12-2
 | A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
 | The APK's native libraries | load (arm64-v8a), with simee's own loader | load (x86_64), with simee's own loader; windows, loopers, assets and bitmaps as on a Mac. Tried on 2026-12-29 with `--no-sandbox` (that kernel had no Landlock): the 15 tests of `e2e_host_app` pass | #5573 |
 | OpenGL ES and EGL for an app: its library, Java's classes with `GLSurfaceView` and a `TextureView`, `SurfaceTexture` pictures (`e2e_host_app`, three tests, with simee's renderer) | pass | pass, the same lines as the Mac's (the Android 16 emulator's), tried on 2026-12-29 with `--no-sandbox` on a kernel with no Landlock; in the sandbox in the `host-app` CI job ([OpenGL ES](#opengl-es)) | #5841 |
-| Shaders, glass, video | the Playground's Glass Effects screen (Haze, Compose's blur, an AGSL shader) draws as on an Android 16 emulator to within 8 of 255 a color, text's edges aside; ExoPlayer plays a VP9 video, without sound, and `MediaCodec` answers a test screen for H.264, VP9 and AV1 as Android 16's own software decoders do (`e2e_host_app`; 2026-12-29) | not tried | #5702 |
+| Shaders, glass, video | the Playground's Glass Effects screen (Haze, Compose's blur, an AGSL shader) draws as on an Android 16 emulator to within 8 of 255 a color, text's edges aside; ExoPlayer plays a VP8 and a VP9 video, and `MediaCodec` answers test screens for H.264, VP8, VP9, AV1, AAC and Opus as Android 16's own software decoders do (`e2e_host_app`; 2026-12-30) | not tried | #5702 |
 | Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |
 
 ## iOS apps

@@ -623,6 +623,9 @@ mod handshake_tests {
     fn a_matching_server_is_used() {
         let path = socket("match");
         crate::serve_in_background(path.clone()).expect("serve");
+        // The server's first answer builds every schema for its `table_hash`. An unoptimized build on a busy
+        // machine takes longer for that than the handshake waits, so it is done before.
+        crate::table_hash::table_hash();
         let mut client = Client::handshake(&path, HANDSHAKE_TIMEOUT).expect("same build");
         assert_eq!(client.call("identity", &Value::Null), Ok(crate::table_hash::identity()));
         std::fs::remove_file(path).ok();
