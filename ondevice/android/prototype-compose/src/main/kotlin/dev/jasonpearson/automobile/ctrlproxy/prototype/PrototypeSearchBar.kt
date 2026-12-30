@@ -13,6 +13,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -33,6 +34,17 @@ internal fun RenderPrototypeSearchBar(
   val docked = source.variant == "docked"
   Surface(
     modifier = if (expanded && !docked) modifier.fillMaxSize() else modifier,
+    shape =
+      when {
+        !expanded -> SearchBarDefaults.inputFieldShape
+        docked -> SearchBarDefaults.dockedShape
+        else -> SearchBarDefaults.fullScreenShape
+      },
+    // An authored background is painted by `modifier` and shows through.
+    color =
+      if (node.style.source.background == null && node.style.source.gradient == null)
+        SearchBarDefaults.colors().containerColor
+      else Color.Transparent,
     tonalElevation = if (expanded && docked) SearchBarDefaults.TonalElevation else 0.dp,
     shadowElevation = if (expanded && docked) SearchBarDefaults.ShadowElevation else 0.dp,
   ) {

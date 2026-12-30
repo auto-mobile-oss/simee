@@ -561,7 +561,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
                     if let Ok(Some(r)) = now {
                         return r;
                     }
-                    let mut fields = json!({"reason": why, "dir": dir, "commands": ran, "revision": item.build});
+                    let mut fields = json!({"reason": why, "dir": dir, "commands": ran, "revision": item.build, "native_skipped": skipped});
                     if let Err(e) = now {
                         fields["installed_unknown"] = json!(e);
                     }

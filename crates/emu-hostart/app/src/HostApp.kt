@@ -124,6 +124,7 @@ object HostApp {
     val permissions = Spans.of("permissions") { Permissions(File(resources)) }
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
     fun signers(of: String) = File(work, "$of.txt").readLines().filter { it.isNotBlank() }.map(::Signature)
+    Spans.of("sandbox_tested") { awaitSandbox(File(work, "sandbox-tested")) }
     val platform = Platform(File(resources), signers("platform-signers"), permissions)
     val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers("signers"), platform) }
     permissions.app = app
@@ -156,6 +157,14 @@ object HostApp {
     val session = Session(screen)
     for (step in steps) if (!Spans.of("step") { perform(step, session, stack, screen) }) return
     live?.serve(screen) { crash?.let { error("the app crashed $it") } }
+  }
+
+  /**
+   * Waits until the host has seen that the sandbox holds, which it tests while this process starts. Nothing of the app's
+   * is opened before. The host ends this process when the test fails.
+   */
+  private fun awaitSandbox(tested: File) {
+    while (!tested.exists()) Thread.sleep(1)
   }
 
   /** Does one step and tells it; false when no other can follow. */
