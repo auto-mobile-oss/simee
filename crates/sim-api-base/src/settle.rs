@@ -135,7 +135,7 @@ impl Settled {
 
     /// What a boot canceled while its device settled answers: the wait's last load and the timings
     /// so far, the device up `boot_s` into the call and the call now `at_s` old.
-    #[cfg(any(target_os = "macos", all(test, unix)))]
+    #[cfg(any(target_os = "macos", all(unix, any(test, feature = "testing"))))]
     pub fn canceled_after(&self, rule: Rule, boot_s: f64, at_s: f64) -> String {
         format!("{}; it had booted in {} s and settled for {} s", self.error(rule, Duration::ZERO), round(boot_s), round(at_s - boot_s))
     }
