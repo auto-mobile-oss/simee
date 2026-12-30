@@ -70,9 +70,15 @@ mod errno;
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 #[forbid(unsafe_code)]
 mod exports;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[cfg_attr(not(in_process), allow(dead_code))]
+mod network;
 #[cfg(any(in_process, test))]
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
-mod phone_fonts;
+mod phone_files;
 #[cfg(any(in_process, test))]
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 #[forbid(unsafe_code)]

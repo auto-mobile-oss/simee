@@ -308,6 +308,10 @@ pub(crate) trait Io {
     fn just_launched(&mut self) -> bool {
         false
     }
+    /// Whether a screen reader runs, asked of the device where a read couldn't say.
+    fn reader_runs(&mut self) -> Result<bool, String> {
+        Err("the device can't be asked".into())
+    }
 }
 
 /// The session's device, through `route`: the method table past the lease and the unpark.
@@ -354,6 +358,11 @@ impl Io for Live<'_> {
     fn just_launched(&mut self) -> bool {
         self.platform == Platform::Ios
             && crate::lease::device_key(self.session, self.params).is_ok_and(|udid| take_launch(&udid, Instant::now()))
+    }
+
+    fn reader_runs(&mut self) -> Result<bool, String> {
+        let (platform, udid) = crate::methods::resolve(self.session, self.params)?;
+        reader_press::runs(self.session, platform, &udid, self.params)
     }
 }
 
