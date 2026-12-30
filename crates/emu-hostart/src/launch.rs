@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,8 +23,19 @@ use crate::{Error, Result, runner};
 /// How often the wait looks at the child, the clock and the caller's cancel, at the least.
 const POLL: Duration = Duration::from_millis(20);
 
-/// The command to start in place of the one it is given.
-pub type Confine<'a> = dyn Fn(&Command) -> Result<Command> + 'a;
+/// What makes of a command the one that is started in its place.
+pub type Confine<'a> = dyn Fn(&Command) -> Result<Confined<'a>> + 'a;
+
+/// A test that runs beside the process, on a thread of its own. It is given what says that the run was canceled.
+pub type Beside<'a> = Box<dyn FnOnce(&(dyn Fn() -> bool + Sync)) -> Result<()> + Send + 'a>;
+
+/// The command to start, and what is still to be seen to hold for it.
+pub struct Confined<'a> {
+    pub command: Command,
+    /// Runs while the process starts. When it fails the process is killed, and its error is the run's. What starts has
+    /// to wait for it by itself ([`crate::app`] has a file for that).
+    pub test: Option<Beside<'a>>,
+}
 
 /// One process to run.
 pub struct Request<'a> {
@@ -258,7 +270,14 @@ fn supervise_reading(
     command.process_group(0);
     let program = PathBuf::from(command.get_program());
     let started = Instant::now();
-    let mut child = span("spawn", || command.spawn()).map_err(Error::io(&program))?;
+    let mut child = span("spawn", || {
+        // On a Mac a pipe is made and then marked as not for children: another start in between would give its process
+        // this one's output, which ends only once both have closed it.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        command.spawn()
+    })
+    .map_err(Error::io(&program))?;
     let pid = child.id();
     on_start(pid);
     let tail = Arc::new(Mutex::new(Tail { buf: VecDeque::new(), cap: output_limit, dropped: false }));
@@ -349,15 +368,39 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     if let Some(cwd) = req.cwd {
         command.current_dir(cwd);
     }
+    let mut test = None;
     if let Some(confine) = req.confine {
-        command = span("start.sandbox", || confine(&command))?;
+        Confined { command, test } = span("start.sandbox", || confine(&command))?;
     }
     command.stdin(match req.stdin {
         Some(socket) => Stdio::from(socket.try_clone().map_err(Error::io(req.work))?),
         None => Stdio::null(),
     });
-    let seen =
-        span("process", || supervise_reading(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled))?;
+    let mut supervised = |canceled: &(dyn Fn() -> bool + Sync)| {
+        span("process", || supervise_reading(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, canceled))
+    };
+    let seen = match test {
+        None => supervised(req.canceled)?,
+        Some(test) => {
+            let failed = AtomicBool::new(false);
+            let (seen, tested) = at_once(
+                |canceled| supervised(&|| failed.load(Ordering::Relaxed) || canceled()),
+                |canceled| {
+                    // Also when it panics.
+                    let mut unless = OnDrop(&failed, true);
+                    let tested = test(canceled);
+                    unless.1 = tested.is_err();
+                    tested
+                },
+                req.canceled,
+            );
+            // A cancel ends the test too, which then says that it failed.
+            if !(req.canceled)() {
+                tested?;
+            }
+            seen?
+        }
+    };
     Ok(Outcome {
         ending: seen.ending,
         results: read_text(&results, MAX_RESULTS)?,
@@ -366,6 +409,41 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
         pid: seen.pid,
         elapsed: seen.elapsed,
         canceled: seen.canceled,
+    })
+}
+
+/// Sets the flag to what it holds when it goes.
+struct OnDrop<'a>(&'a AtomicBool, bool);
+
+impl Drop for OnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(self.1, Ordering::Relaxed);
+    }
+}
+
+/// Both answers, the second made on another thread. `canceled` is only asked on this one, as a call's cancel is known only
+/// on its own thread; each is told what it said.
+pub(crate) fn at_once<A, B: Send>(
+    here: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> A,
+    there: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> B + Send,
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> (A, B) {
+    let told = AtomicBool::new(false);
+    let ask = || {
+        if canceled() {
+            told.store(true, Ordering::Relaxed);
+        }
+        told.load(Ordering::Relaxed)
+    };
+    std::thread::scope(|s| {
+        let there = s.spawn(|| there(&|| told.load(Ordering::Relaxed)));
+        let here = here(&ask);
+        let pace = Pace::new(Duration::from_millis(5));
+        while !there.is_finished() {
+            ask();
+            pace.rest();
+        }
+        (here, there.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     })
 }
 
@@ -414,7 +492,7 @@ pub fn read_text(path: &Path, most: u64) -> Result<String> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
 
     use sim_core::host_test::{self, Status};
 
