@@ -77,7 +77,7 @@ JNIEXPORT jstring JNICALL Java_simee_fixture_broadcasts_Online_library(JNIEnv *e
     ask(refused, sizeof refused, SOCK_STREAM, 1, "tcp");
     trusted(before, sizeof before, "/system/etc/security/cacerts");
     trusted(after, sizeof after, "/apex/com.android.conscrypt/cacerts");
-    snprintf(all, sizeof all, "tcp %s; udp %s; refused %s; localhost %d; no such name %d; certificates %s; of conscrypt %s", tcp, udp,
-             refused, looked_up("localhost"), looked_up("nobody.invalid"), before, after);
+    snprintf(all, sizeof all, "tcp %s; udp %s; refused %s; localhost %d; named %d; no such name %d; certificates %s; of conscrypt %s", tcp, udp,
+             refused, looked_up("localhost"), looked_up("api.simee.invalid"), looked_up("nobody.invalid"), before, after);
     return (*env)->NewStringUTF(env, all);
 }

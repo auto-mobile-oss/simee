@@ -885,6 +885,7 @@ impl Take {
             m.tracks.device_state = device_state;
             name_pictures(&self.dir, m);
             m.clock.snapshots = snapshots;
+            crate::client_tracks::recount(&self.dir, m);
             if let Some((rate, _)) = audio.as_ref().and_then(|a| a.track) {
                 m.audio = Some(pcm_track(rate, m.device.platform));
             }

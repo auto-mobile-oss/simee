@@ -23,6 +23,7 @@ pub mod image;
 pub mod launch;
 pub mod net;
 pub mod probe;
+pub mod reach;
 pub mod select;
 
 pub use select::{Availability, Backend, Facts, Selection, choose};
@@ -108,7 +109,8 @@ fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, 
         let tar = words(image::unpack_command(&layer, &paths.rootfs));
         let apexes = words(req.helper.argv(&["unpack-apexes".into(), paths.rootfs.display().to_string()]));
         let script = format!("set -eu\nread -r _go\n{tar}\nexec {apexes}\n");
-        let child = launch::spawn_isolated(req.idmap, &script, helper, Stdio::null(), Stdio::piped())?;
+        let reach = [layer.as_path(), &paths.rootfs, &req.helper.program];
+        let child = launch::spawn_isolated(req.idmap, &script, helper, &reach, Stdio::null(), Stdio::piped())?;
         let out = child.wait_with_output().map_err(|err| Error::Spawn { command: "unshare tar".into(), err })?;
         if !out.status.success() {
             launch::remove_tree(req.idmap, helper, &paths.rootfs)?;
@@ -212,8 +214,10 @@ mod tests {
             "set -eu\nread -r _go\nmkdir -p {0}/x\ntouch {0}/x/f\nchown -R 1:1 {0}/x\n",
             launch::quote(&paths.rootfs.display().to_string())
         );
-        let out =
-            launch::spawn_isolated(&idmap, &mk, helper, Stdio::null(), Stdio::piped()).expect("spawn").wait_with_output().expect("wait");
+        let out = launch::spawn_isolated(&idmap, &mk, helper, &[&paths.rootfs], Stdio::null(), Stdio::piped())
+            .expect("spawn")
+            .wait_with_output()
+            .expect("wait");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         std::fs::remove_file(&paths.unpacked).expect("forget the marker");
         let again = ensure_pinned(&img, &pin, &req, helper).expect("re-unpacked over a tree with foreign owners");
