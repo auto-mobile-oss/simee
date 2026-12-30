@@ -1061,6 +1061,24 @@ fn plan_rows(m: &Tooling, side: Side, mut c: El, t: Theme) -> El {
     ))
 }
 
+/// What the SDK pairings of `inv` are limited to, and by what (#6185); `None`: every OS's are there.
+fn scope_note(inv: &Value) -> Option<String> {
+    let oses: Vec<&str> = inv["scoped_to"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|os| match os {
+            "ios" => "iOS",
+            "tvos" => "tvOS",
+            "watchos" => "watchOS",
+            "visionos" => "visionOS",
+            other => other,
+        })
+        .collect();
+    let by = inv["scoped_by"].as_str().map_or(String::new(), |by| format!(" ({by})"));
+    Some(format!("Limited to {}{by}", oses.join(", ")))
+}
+
 /// The Apple half (#1371): Xcodes, runtimes, SDK mismatches and the simulator cleanup plan.
 fn apple(m: &Tooling, dark: bool, t: Theme) -> El {
     let mut c = col().key("tooling-apple").w_full().gap(4.0);
@@ -1123,8 +1141,12 @@ fn apple(m: &Tooling, dark: bool, t: Theme) -> El {
     }
 
     let mismatches = inv["mismatches"].as_array().map(Vec::as_slice).unwrap_or_default();
-    if !mismatches.is_empty() {
+    let limit = scope_note(inv);
+    if !mismatches.is_empty() || limit.is_some() {
         c = c.child(section("SDK mismatches", t));
+        if let Some(limit) = limit {
+            c = c.child(note("tooling-apple-scope", limit, t));
+        }
         for (i, mm) in mismatches.iter().enumerate() {
             let s = |k: &str| mm[k].as_str().unwrap_or("?");
             let line = format!("{} {}: runtime {} {}", s("xcode"), s("sdk"), s("runtime"), s("status"));
@@ -1557,6 +1579,24 @@ mod tests {
         m.check_now();
         m.plan_cleanup();
         assert!(m.queued.is_empty(), "a running job isn't joined by reads");
+    }
+
+    /// #6185: a host limited to some OSes hides the others' pairings, so the pane says so, with or without rows.
+    #[test]
+    fn the_sdk_mismatches_say_what_the_host_limits_them_to() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        assert!(info(&rt, "tooling-apple-scope").is_none(), "nothing is limited");
+        for rows in [json!([]), json!([{"xcode": "Xcode 27.1", "sdk": "iphoneos27.1", "runtime": "24A94232", "status": "missing"}])] {
+            let some = rows.as_array().is_some_and(|r| !r.is_empty());
+            rt.update(|s, _| {
+                s.tooling.apple.inventory = Some(Ok(json!({"platform": "ios", "items": [], "mismatches": rows,
+                    "scoped_to": ["ios", "tvos"], "scoped_by": "SIMEE_APPLE_OSES"})));
+            });
+            show_apple(&mut rt);
+            assert_eq!(texts(&rt, "tooling-apple-scope"), "Limited to iOS, tvOS (SIMEE_APPLE_OSES)");
+            assert_eq!(info(&rt, "tooling-mismatch-0").is_some(), some);
+        }
     }
 
     /// #1371: Apple's half under its own heading: the Xcode, each runtime by OS and version with

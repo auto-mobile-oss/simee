@@ -115,6 +115,8 @@ internal class AppAttachProcess(
     target?.patch(id, baseRevision, ops)
       ?: PrototypeResult(0, success = false, error = "Prototype Activity is not attached")
 
+  override suspend fun push(id: String, push: JsonObject) = target?.push(id, push)
+
   override suspend fun status(): JsonObject =
     target?.status()
       ?: buildJsonObject {

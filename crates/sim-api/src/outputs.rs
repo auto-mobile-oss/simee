@@ -88,14 +88,15 @@ const DEFS: &[(&str, &str)] = &[
             items: [{kind: "xcode"|"sim_runtime"|"sim_device"|"ios_golden", id: string, path: string|null, revision?: string|null, bytes?: integer,
                 last_used_unix?: integer, referenced_by: [object], in_use: boolean|null, in_use_by: [string], managed: boolean, device_specific?: boolean|null,
                 image_kind?: string|null, image_path?: string|null, note?: string}],
-            mismatches: [@sdk_match], totals: {*: {count: integer, bytes?: integer}}, bytes?: integer, errors?: [string]}"#,
+            mismatches: [@sdk_match], totals: {*: {count: integer, bytes?: integer}}, bytes?: integer, errors?: [string],
+            scoped_to?: ["ios"|"tvos"|"watchos"|"visionos"], scoped_by?: "os"|"SIMEE_APPLE_OSES"}"#,
     ),
     (
         "apple_check",
         r#"{platform: "ios", updates: integer, mismatches: integer, matches: [@sdk_match],
             items: [{kind: "xcode"|"sim_runtime", id: string, installed: string|null, status: "up_to_date"|"update"|"ahead"|"unknown",
                 newest?: object, channel?: string, reason?: string, fix?: string}], note?: string, published_unknown?: string, errors?: [string],
-            xcodes?: [@xcode_first_run]}"#,
+            xcodes?: [@xcode_first_run], scoped_to?: ["ios"|"tvos"|"watchos"|"visionos"], scoped_by?: "os"|"SIMEE_APPLE_OSES"}"#,
     ),
     // An installed Xcode and what of its setup needs root (#6016), null where it couldn't be asked.
     (
@@ -397,7 +398,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "tooling_stage",
-        r#"{platform: "android", method: string, done: integer, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
+        r#"{platform: "android", method: string, done: integer, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string,
+            scoped_to?: ["ios"|"tvos"|"watchos"|"visionos"], scoped_by?: "os"|"SIMEE_APPLE_OSES"}"#,
     ),
     (
         "tooling_apply",
@@ -462,7 +464,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             steps: [{id: string, what: string, command?: string, sudo?: boolean, installs?: [string], accepts?: string|null,
                 elevated?: boolean, action?: object, download?: {url: string, file: string, requires_macos: string|null}}],
             licenses?: [{name: string, covers: string, license_id: string|null, step: string}],
-            plan_token: string, notes: [string], blocked?: string, next?: string}"#,
+            plan_token: string, notes: [string], blocked?: string, next?: string,
+            scoped_to?: ["ios"|"tvos"|"watchos"|"visionos"], scoped_by?: "os"|"SIMEE_APPLE_OSES"}"#,
     ),
     (
         "tooling_xcode",
@@ -497,7 +500,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             needs_download?: {action: "install", status: "needs_download", version: string, reason: "no_browser"|"downloads_unreadable"|"expanded_app"|"downloading"|"waiting",
                 url: string, file: string, folder: string, opened_browser: boolean, next: string},
             licenses_accepted?: [{name: string, license_id: string|null, xcode: string, version: string|null, build: string|null, accepted_at: integer}],
-            detected?: object, target?: object|null, steps?: [object], licenses?: [object], notes?: [string], blocked?: string, next?: string}"#,
+            detected?: object, target?: object|null, steps?: [object], licenses?: [object], notes?: [string], blocked?: string, next?: string,
+            scoped_to?: ["ios"|"tvos"|"watchos"|"visionos"], scoped_by?: "os"|"SIMEE_APPLE_OSES"}"#,
     ),
     (
         "device_types",

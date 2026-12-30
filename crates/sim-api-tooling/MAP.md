@@ -33,6 +33,8 @@
 - `tooling/images_tests.rs` (`images`' tests over a temporary SDK and AVD home, and fake install lookups)
 - `tooling/install.rs` (`tooling_install`: the first install of a system image, platform-tools or the renderer through the download policy and the space check, with fake lookups in `install_tests.rs`)
 - `tooling/install_tests.rs` (`install`'s tests over fake lookups)
+- `tooling/os_scope.rs` (`os` and `SIMEE_APPLE_OSES`, #6185: the simulator OSes an Apple stage, inventory, check or setup is limited to, taken out of the answer's pairings, with names outside them refused)
+- `tooling/os_scope_tests.rs` (`os_scope`'s tests over a fake host with four Xcodes)
 - `tooling/policy.rs` (`tooling_policy` and `tooling_pin`: `<state dir>/tooling.json`, the lock file)
 - `tooling/registry.rs` (the AVD homes and device sets simee has used, #834, and the quarantine of what a scan can't read)
 - `tooling/sdk.rs` (`tooling_sdk`: the SDK root simee uses, set and cleared in the state directory)
