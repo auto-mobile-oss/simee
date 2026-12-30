@@ -110,6 +110,26 @@ fn the_callers_project_selects_its_xcode_also_beside_a_server_that_runs_elsewher
 }
 
 #[test]
+fn a_removal_is_refused_for_the_projects_stand_in_and_for_the_xcode_used_outside_it() {
+    let home = Home::new("simee-pxr");
+    let (exact, older) = (home.project("exact", Some("990.1\n")), home.project("older", Some("990.2\n")));
+    // A dry run in every case: nothing is moved whatever the answer is.
+    let refused = |cwd: &Path| {
+        let out = home.simee(cwd, &["--in-process", "tooling", "xcode", "remove", "990.3", "--dry-run"]).output().expect("simee");
+        assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let err = refused(&older);
+    assert!(err.contains("the release ") && err.contains("older/.xcode-version names"), "{err}");
+    // simee's pin is what counts outside the project, whose file picks 990.1.
+    let pinned = home.app("990.3").join("Contents/Developer");
+    std::fs::create_dir_all(home.dir.join("state")).expect("state");
+    std::fs::write(home.dir.join("state/xcode-pin"), pinned.to_str().expect("utf-8")).expect("pin");
+    let err = refused(&exact);
+    assert!(err.contains("outside this project"), "{err}");
+}
+
+#[test]
 fn a_build_uses_the_xcode_of_the_project_it_builds() {
     let home = Home::new("simee-pxb");
     let (built, caller) = (home.project("built", Some("990.1\n")), home.project("caller", Some("990.3\n")));

@@ -120,7 +120,7 @@ xcode = "27.2"
 xcode_xip_sha256 = "<64 hex digits>" # optional: the SHA-256 of that release's .xip
 ```
 
-simee checks that the digest is 64 hex digits, and does not compare it with a download yet.
+simee reads the digest and checks only that it is 64 hex digits: no command compares it with a `.xip` yet.
 
 simee takes the first of these that works: `DEVELOPER_DIR`, the project's file, simee's own pin
 (`simee tooling xcode <path>`), the `xcode-select` selection, the newest installed Xcode. `simee tooling xcode`
@@ -130,11 +130,13 @@ says which one decided and names the file. Without a project file nothing is dif
   root (the directory with `.git`) or the home folder. In one directory `.xcode-version` decides; a
   `.simee/tooling.toml` that names another release gets a warning.
 - **A release that isn't installed.** The newest installed Xcode of the same major stands in when it is newer
-  (`26.6` for `26.5`), with a warning. An older one or another major never does: the file is passed over,
+  (`26.6` for `26.5`), with a warning; a beta does so only when no final release can. An older one or another major never does: the file is passed over,
   the reason says so, and simee goes on with the next in the order.
 - **Several apps of that release.** The one simee's pin names, then `xcode-select`'s, then the smaller path. An
   app with "beta" in its name comes last, or first when the file asks for a beta; which beta isn't checked.
-- **A file that doesn't read or parse** selects nothing and gives a warning. No command fails over it.
+  A beta for a final release, or the reverse, gives a warning.
+- **A file that doesn't read or parse**, or is larger than 64 KB, selects nothing and gives a warning. Only
+  `simee tooling xcode remove` fails over it, since it may pin the Xcode to remove.
 - **Warnings** go to stderr, or to the server's log, once per process for each message.
 - **`build_app`** uses the file of the project it builds, wherever it is called from.
 - **Through a server.** The working directory is that of the process that does the work. `simee tooling xcode` always
@@ -164,7 +166,7 @@ deleting it. It refuses, naming every reason at once:
 | --- | --- |
 | The Xcode in use, here and outside this project | `DEVELOPER_DIR`, a project's file, simee's pin, `xcode-select` or the newest installed: the reason `tooling_xcode` reports |
 | simee's own pin | `<state dir>/xcode-pin` |
-| A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version |
+| A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version. A file that can't be read or doesn't parse holds every Xcode until it is fixed |
 | A booted device | any booted device in the default device set while the running CoreSimulatorService executes from that Xcode, or while it can't be told which Xcode that is |
 
 `--dry-run` checks and moves nothing. Installing an Xcode is not part of these actions; setup's

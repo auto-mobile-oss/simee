@@ -92,10 +92,10 @@ pub(crate) trait Host {
     fn installed(&self) -> Vec<Installed>;
     /// The Xcode in use and why.
     fn in_use(&self) -> Option<(String, String)>;
+    /// The project's file, when it decides the Xcode in use.
+    fn in_use_file(&self) -> Option<PathBuf>;
     /// The one in use outside the working directory's project, and why.
-    fn in_use_elsewhere(&self) -> Option<(String, String)> {
-        None
-    }
+    fn in_use_elsewhere(&self) -> Option<(String, String)>;
     fn simee_pin(&self) -> Option<String>;
     fn xcode_version_file(&self) -> Option<xcode_version::FoundPin>;
     fn tooling_file(&self) -> Option<project_pins::FoundPins>;
@@ -117,6 +117,11 @@ impl Host for Real<'_> {
 
     fn in_use(&self) -> Option<(String, String)> {
         xcode_host::resolve().chosen.ok().map(|c| (c.dir, c.reason))
+    }
+
+    fn in_use_file(&self) -> Option<PathBuf> {
+        xcode_host::resolve().chosen.ok().filter(|c| c.source == sim_apple_tooling::xcode::Source::Project)?;
+        sim_apple_tooling::project_xcode::read_up(&std::env::current_dir().ok()?).map(|w| w.file)
     }
 
     fn in_use_elsewhere(&self) -> Option<(String, String)> {
@@ -190,6 +195,7 @@ impl Host for Real<'_> {
 fn facts(host: &dyn Host) -> Facts {
     Facts {
         in_use: host.in_use(),
+        in_use_file: host.in_use_file(),
         in_use_elsewhere: host.in_use_elsewhere(),
         simee_pin: host.simee_pin(),
         xcode_version_file: host.xcode_version_file(),
@@ -410,6 +416,8 @@ mod tests {
     /// A host with two Xcodes installed, 27.2 in use, and nothing else in the way.
     struct Fake {
         in_use: Option<(String, String)>,
+        in_use_file: Option<PathBuf>,
+        in_use_elsewhere: Option<(String, String)>,
         simee_pin: Option<String>,
         version_file: Option<&'static str>,
         booted: Vec<String>,
@@ -422,6 +430,8 @@ mod tests {
         fn new() -> Self {
             Fake {
                 in_use: Some((format!("{NEW}/Contents/Developer"), "the newest installed Xcode".into())),
+                in_use_file: None,
+                in_use_elsewhere: None,
                 simee_pin: None,
                 version_file: None,
                 booted: Vec::new(),
@@ -446,11 +456,17 @@ mod tests {
         fn in_use(&self) -> Option<(String, String)> {
             self.in_use.clone()
         }
+        fn in_use_file(&self) -> Option<PathBuf> {
+            self.in_use_file.clone()
+        }
+        fn in_use_elsewhere(&self) -> Option<(String, String)> {
+            self.in_use_elsewhere.clone()
+        }
         fn simee_pin(&self) -> Option<String> {
             self.simee_pin.clone()
         }
         fn xcode_version_file(&self) -> Option<xcode_version::FoundPin> {
-            self.version_file.and_then(|t| xcode_version::find(Path::new("/proj"), |_| Some(t.to_owned())))
+            self.version_file.and_then(|t| xcode_version::find(Path::new("/proj"), |_| Ok(t.to_owned())))
         }
         fn tooling_file(&self) -> Option<project_pins::FoundPins> {
             None
@@ -554,6 +570,23 @@ mod tests {
         assert!(host.trashed.borrow().is_empty());
         // The other Xcode is free of all of it.
         assert!(run(&host, &Action::Remove { version: Some("27.2"), developer_dir: None, dry_run: true }).is_ok());
+    }
+
+    #[test]
+    fn remove_refuses_the_xcode_used_outside_the_project_and_names_a_file_that_chose_a_stand_in() {
+        let act = |version| Action::Remove { version: Some(version), developer_dir: None, dry_run: false };
+        let mut host = Fake::new();
+        host.in_use_elsewhere = Some((format!("{APP}/Contents/Developer"), "xcode-select names it".into()));
+        let err = run(&host, &act("16.2")).unwrap_err();
+        assert!(err.contains("outside this project"), "{err}");
+        host.in_use_file = Some("/proj/.xcode-version".into());
+        let err = run(&host, &act("27.2")).unwrap_err();
+        assert!(err.contains("the release /proj/.xcode-version names"), "{err}");
+        // A file that says nothing readable may pin any of them.
+        host = Fake::new();
+        host.version_file = Some("soon");
+        assert!(run(&host, &act("16.2")).unwrap_err().contains(".xcode-version"));
+        assert!(host.trashed.borrow().is_empty());
     }
 
     #[test]

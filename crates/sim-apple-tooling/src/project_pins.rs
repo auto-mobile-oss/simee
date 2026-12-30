@@ -9,7 +9,8 @@
 //! ```
 //!
 //! `xcode` also selects the Xcode simee uses in the project ([`crate::project_xcode`]), and
-//! `xcode_xip_sha256` is the digest the pinned release's `.xip` must have.
+//! `xcode_xip_sha256` records the digest of the pinned release's `.xip`; it is checked for its form, and
+//! nothing compares it with a file yet.
 //!
 //! Pure parsing plus a walk over a caller-supplied reader; `read_up` is the one file read. A
 //! runtime a pin names is never offered to `tooling_cleanup` or `reclaim` ([`ProjectPins::keeps`]).
@@ -168,7 +169,7 @@ pub fn find(start: &Path, read: impl Fn(&Path) -> std::io::Result<String>) -> Op
         let file = dir.join(DIR_NAME).join(FILE_NAME);
         match read(&file) {
             Ok(text) => Some(FoundPins { file, pins: parse(&text) }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if xcode_version::is_absent(&e) => None,
             Err(e) => Some(FoundPins { file, pins: Err(PinsError(format!("couldn't be read: {e}"))) }),
         }
     })
@@ -176,7 +177,7 @@ pub fn find(start: &Path, read: impl Fn(&Path) -> std::io::Result<String>) -> Op
 
 /// [`find`] over the real filesystem.
 pub fn read_up(start: &Path) -> Option<FoundPins> {
-    find(start, |p| std::fs::read_to_string(p))
+    find(start, xcode_version::read_small)
 }
 
 impl RuntimePin {

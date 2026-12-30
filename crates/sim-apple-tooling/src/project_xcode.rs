@@ -11,11 +11,12 @@
 //! a parent's file would select the wrong Xcode quietly.
 //!
 //! [`pick`] follows AutoMobile's rule for a release that isn't installed: the newest installed Xcode
-//! of the same major that is newer than the release, never an older one and never another major.
+//! of the same major that is newer than the release, never an older one and never another major. A beta
+//! stands in only when no final one can.
 //! `scripts/xcode-env.sh` does the same for scripts.
 
 use std::cmp::Reverse;
-use std::io::{Error, ErrorKind, Read, Result as IoResult};
+use std::io::Result as IoResult;
 use std::path::{Path, PathBuf};
 
 use sim_core::support::xcode_app;
@@ -23,9 +24,6 @@ use sim_core::support::xcode_app;
 use crate::project_pins;
 use crate::xcode::{Candidate, Choice, Source, is_beta};
 use crate::xcode_version::{self, XcodePin};
-
-/// The most of a project file that is read: both name a few releases.
-const MAX_FILE: u64 = 64 * 1024;
 
 /// A project's file and the release it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,9 +43,8 @@ pub fn find(
     read: impl Fn(&Path) -> IoResult<String>,
     is_repo: impl Fn(&Path) -> bool,
 ) -> Option<Wanted> {
-    // `NotADirectory`: `.simee` is a file here.
     let text = |file: &Path| match read(file) {
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => None,
+        Err(e) if xcode_version::is_absent(&e) => None,
         other => Some(other.map_err(|e| format!("it couldn't be read: {e}"))),
     };
     for dir in start.ancestors() {
@@ -81,20 +78,7 @@ pub fn read_up(start: &Path) -> Option<Wanted> {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
     let home = home.map(|h| h.canonicalize().unwrap_or(h));
     // `.git` is a directory in a clone and a file in a worktree or a submodule.
-    find(start, home.as_deref(), read_small, |dir| dir.join(".git").symlink_metadata().is_ok())
-}
-
-/// The text of a regular file of at most [`MAX_FILE`] bytes: a pipe by that name would block.
-fn read_small(file: &Path) -> IoResult<String> {
-    if !std::fs::metadata(file)?.is_file() {
-        return Err(Error::new(ErrorKind::InvalidInput, "it isn't a file"));
-    }
-    let mut text = String::new();
-    std::fs::File::open(file)?.take(MAX_FILE + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_FILE {
-        return Err(Error::new(ErrorKind::InvalidData, format!("it is larger than {MAX_FILE} bytes")));
-    }
-    Ok(text)
+    find(start, home.as_deref(), xcode_version::read_small, |dir| dir.join(".git").symlink_metadata().is_ok())
 }
 
 /// What a project's file selects.
@@ -126,7 +110,7 @@ pub fn pick(wanted: &Wanted, pool: &[Candidate]) -> Pick {
     let newer = || {
         usable()
             .filter(|(v, _)| v.major == pin.version.major && *v > pin.version)
-            .min_by_key(|(v, c)| (Reverse(*v), is_beta(&c.dir), rank(c), c.dir.clone()))
+            .min_by_key(|(v, c)| (is_beta(&c.dir), Reverse(*v), rank(c), c.dir.clone()))
     };
     let names = format!("{file} pins Xcode {}", pin.raw);
     let Some((version, c)) = exact.or_else(newer) else {
@@ -139,7 +123,11 @@ pub fn pick(wanted: &Wanted, pool: &[Candidate]) -> Pick {
     };
     let mut warnings = Vec::new();
     if version != pin.version {
-        warnings.push(format!("it isn't installed, so this is the newest installed {}.x, {version}", pin.version.major));
+        let beta = if is_beta(&c.dir) { ", a beta by its name" } else { "" };
+        warnings.push(format!("it isn't installed, so {version} stands in{beta}"));
+    } else if is_beta(&c.dir) != wants_beta {
+        let is = if wants_beta { "isn't a beta" } else { "is a beta" };
+        warnings.push(format!("the {version} installed at {} {is} by its name", xcode_app(&c.dir).unwrap_or(&c.dir)));
     }
     if let Some((other, release)) = &wanted.other {
         warnings.push(format!("{} names {release} and is passed over", other.display()));

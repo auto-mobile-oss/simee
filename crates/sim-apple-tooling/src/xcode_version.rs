@@ -2,12 +2,16 @@
 //! name, `15.4`, `16.0 Beta 3` or `16.1 Release Candidate`, found by walking up from the working
 //! directory. Pure parsing plus a walk over a caller-supplied reader; `read_up` is the one file read.
 
+use std::io::{Error, ErrorKind, Read, Result as IoResult};
 use std::path::{Path, PathBuf};
 
 use sim_core::support::Version;
 
 /// The file's name.
 pub const FILE_NAME: &str = ".xcode-version";
+
+/// The most of a project file that is read: they name a few releases.
+pub(crate) const MAX_FILE: u64 = 64 * 1024;
 
 /// The release a `.xcode-version` names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,11 +30,14 @@ pub enum PinError {
     Empty,
     /// The first word is not `major[.minor[.patch]]`.
     NotAVersion(String),
+    /// The file is there and couldn't be read.
+    Unreadable(String),
 }
 
 impl std::fmt::Display for PinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            PinError::Unreadable(e) => write!(f, "{FILE_NAME} couldn't be read: {e}"),
             PinError::Empty => write!(f, "{FILE_NAME} is empty"),
             PinError::NotAVersion(w) => write!(f, "{FILE_NAME} names {w:?}, which is not a version like 16.2"),
         }
@@ -60,19 +67,41 @@ pub struct FoundPin {
     pub pin: Result<XcodePin, PinError>,
 }
 
-/// The nearest `.xcode-version` at or above `start`; `read` gives a file's text, `None` when it
-/// doesn't exist. A file that exists but doesn't parse stops the walk: it is the project's pin,
+/// The nearest `.xcode-version` at or above `start`; `read` gives a file's text, `NotFound` when it
+/// doesn't exist. A file that exists but can't be read or doesn't parse stops the walk: it is the project's pin,
 /// and falling through to a parent's would select the wrong Xcode quietly.
-pub fn find(start: &Path, read: impl Fn(&Path) -> Option<String>) -> Option<FoundPin> {
+pub fn find(start: &Path, read: impl Fn(&Path) -> IoResult<String>) -> Option<FoundPin> {
     start.ancestors().find_map(|dir| {
         let file = dir.join(FILE_NAME);
-        read(&file).map(|text| FoundPin { file, pin: parse(&text) })
+        match read(&file) {
+            Ok(text) => Some(FoundPin { file, pin: parse(&text) }),
+            Err(e) if is_absent(&e) => None,
+            Err(e) => Some(FoundPin { file, pin: Err(PinError::Unreadable(e.to_string())) }),
+        }
     })
+}
+
+/// Whether a read failed because there is no such file (`NotADirectory`: a folder on its path is a file).
+pub(crate) fn is_absent(e: &Error) -> bool {
+    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// The text of a regular file of at most [`MAX_FILE`] bytes: a pipe by that name would block.
+pub(crate) fn read_small(file: &Path) -> IoResult<String> {
+    if !std::fs::metadata(file)?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "it isn't a file"));
+    }
+    let mut text = String::new();
+    std::fs::File::open(file)?.take(MAX_FILE + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_FILE {
+        return Err(Error::new(ErrorKind::InvalidData, format!("it is larger than {MAX_FILE} bytes")));
+    }
+    Ok(text)
 }
 
 /// [`find`] over the real filesystem.
 pub fn read_up(start: &Path) -> Option<FoundPin> {
-    find(start, |p| std::fs::read_to_string(p).ok())
+    find(start, read_small)
 }
 
 impl FoundPin {
@@ -109,8 +138,8 @@ mod tests {
         assert_eq!(parse("1.2.3.4"), Err(PinError::NotAVersion("1.2.3.4".into())));
     }
 
-    fn files<'a>(list: &'a [(&'a str, &'a str)]) -> impl Fn(&Path) -> Option<String> + 'a {
-        move |p| list.iter().find(|(f, _)| Path::new(f) == p).map(|(_, t)| t.to_string())
+    fn files<'a>(list: &'a [(&'a str, &'a str)]) -> impl Fn(&Path) -> IoResult<String> + 'a {
+        move |p| list.iter().find(|(f, _)| Path::new(f) == p).map(|(_, t)| t.to_string()).ok_or_else(|| ErrorKind::NotFound.into())
     }
 
     #[test]
@@ -148,6 +177,13 @@ mod tests {
         let f = read_up(&d.join("a/b")).unwrap();
         assert_eq!(f.file, d.join(FILE_NAME));
         assert_eq!(f.pin.unwrap().version, Version::new(26, 2, 0));
+        // One that is there and can't be read is reported, never taken for absent.
+        std::fs::create_dir_all(d.join("a").join(FILE_NAME)).unwrap();
+        let f = read_up(&d.join("a/b")).unwrap();
+        assert_eq!(f.file, d.join("a").join(FILE_NAME));
+        assert!(f.explain().contains("couldn't be read: it isn't a file"), "{}", f.explain());
+        std::fs::write(d.join("a/b").join(FILE_NAME), "#".repeat(MAX_FILE as usize + 1)).unwrap();
+        assert!(read_up(&d.join("a/b")).unwrap().explain().contains("larger than"));
         std::fs::remove_dir_all(&d).ok();
     }
 }

@@ -186,6 +186,29 @@ printf '27.2\n' >"$p/.xcode-version"
 # shellcheck disable=SC2016 # the script text expands in the child shell
 got=$(cd "$p" && FAKE_SELECTION="" HOME="$work/home" bash -c 'set -euo pipefail; . "$1"; simee_xcode_env 2>/dev/null; printf %s "$DEVELOPER_DIR"' bash "$work/xcode-env.sh" | sed "s#$work/##")
 check "it works in a set -euo pipefail caller" "$(is test "$got" = "Applications/Xcode-a.app/Contents/Developer")"
+check "a beta for a final release is warned of, the release itself isn't" "$(
+  # shellcheck disable=SC2016 # the script text expands in the child shell
+  said() { (cd "$p" && FAKE_SELECTION="" HOME="$work/home" bash -c '. "$1"; simee_xcode_env 2>&1 >/dev/null' bash "$work/xcode-env.sh"); }
+  quiet=$(said)
+  rm -r "$work/Applications/Xcode-a.app" "$work/Applications/Xcode-b.app"
+  loud=$(said)
+  case "$quiet|$loud" in *warning*\|*) echo no ;; *\|*warning*beta*) echo ok ;; *) echo no ;; esac
+)"
+reset
+app Xcode-26.6.app 26.6 shared
+app Xcode-26.7-beta.app 26.7 shared
+printf '26.5\n' >"$p/.xcode-version"
+check "a final release stands in before a newer beta" "$(is test "$(in_dir "$p" "")" = "Applications/Xcode-26.6.app/Contents/Developer")"
+printf '26.6.1\n' >"$p/.xcode-version"
+check "a beta stands in when no final one can" "$(is test "$(in_dir "$p" "")" = "Applications/Xcode-26.7-beta.app/Contents/Developer")"
+{
+  printf '26.6\n'
+  head -c 65536 /dev/zero | tr '\0' '#'
+} >"$p/.xcode-version"
+sel="$work/Applications/Xcode-26.7-beta.app/Contents/Developer"
+check "a file over 64 KB is passed over" "$(is test "$(in_dir "$p" "$sel")" = "")"
+rm "$p/.xcode-version" && mkfifo "$p/.xcode-version"
+check "a pipe is passed over, not waited for" "$(is test "$(in_dir "$p" "$sel")" = "")"
 
 [ "$fails" = 0 ] || {
   echo "$fails failed"

@@ -1,7 +1,10 @@
 #![allow(clippy::unwrap_used)]
+use std::io::ErrorKind;
+
 use sim_core::support::Version;
 
 use super::*;
+use crate::xcode_version::MAX_FILE;
 
 /// [`find`] over a list of files, `/home/u` being the home folder.
 fn look(start: &str, files: &[(&str, &str)], repos: &[&str]) -> Option<Wanted> {
@@ -161,7 +164,28 @@ fn of_several_apps_of_one_release_the_users_own_choice_comes_first_and_a_beta_la
     let beta = app("/A/Xcode-27.2.0-Beta.3.app", Source::Link, v);
     let pool = [beta, small];
     assert_eq!(picked("27.2", &pool).0.as_deref(), Some("/A/Xcode-27.2.app"));
-    assert_eq!(picked("27.2 Beta 3", &pool).0.as_deref(), Some("/A/Xcode-27.2.0-Beta.3.app"));
+    assert_eq!(picked("27.2 Beta 3", &pool), (Some("/A/Xcode-27.2.0-Beta.3.app".into()), None));
+}
+
+#[test]
+fn a_beta_stands_in_for_a_missing_release_only_when_no_final_one_can() {
+    let beta = app("/A/Xcode-26.7-beta.app", Source::Link, (26, 7, 0));
+    let pool = [beta.clone(), app("/A/Xcode-26.6.app", Source::Installed, (26, 6, 0))];
+    assert_eq!(picked("26.5", &pool).0.as_deref(), Some("/A/Xcode-26.6.app"));
+    let (got, warning) = picked("26.6.1", &pool);
+    assert_eq!(got.as_deref(), Some("/A/Xcode-26.7-beta.app"), "the final one is older");
+    assert!(warning.unwrap().contains("a beta"));
+}
+
+#[test]
+fn a_beta_for_a_final_release_and_the_reverse_are_warned_of() {
+    let beta = [app("/A/Xcode-27.2-beta.app", Source::Installed, (27, 2, 0))];
+    let (got, warning) = picked("27.2", &beta);
+    let warning = warning.unwrap();
+    assert!(got.is_some() && warning.contains("/A/Xcode-27.2-beta.app is a beta"), "{warning}");
+    let (got, warning) = picked("27.2 Beta 3", &[app("/A/Xcode.app", Source::Installed, (27, 2, 0))]);
+    let warning = warning.unwrap();
+    assert!(got.is_some() && warning.contains("/A/Xcode.app isn't a beta"), "{warning}");
 }
 
 #[test]
