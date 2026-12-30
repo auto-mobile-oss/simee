@@ -300,6 +300,10 @@ fn real_host_a_user_starts_a_container_from_a_private_directory() {
     std::fs::copy(helper().program, &program).expect("copy");
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).expect("chmod");
     let (mut p, _, net) = plan_in(&home, rootfs);
+    // As in an AVD in a home directory: the log and its pipe are in a closed directory, inside another, that also
+    // holds the device's.
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    std::fs::write(home.join("kmsg"), "").expect("the pipe's place");
     // The plan names the helper once more, in its last line.
     p.helper.program = program;
     if !probe(&FsView).get(simee_emu_container::probe::Feature::Binder).is_some_and(|c| c.ok()) {
