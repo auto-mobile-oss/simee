@@ -3688,6 +3688,13 @@ name = "simee-emu-adbframe"
 version = "0.7.1"
 
 [[package]]
+name = "simee-emu-arm64stub"
+version = "0.7.1"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "simee-emu-avd"
 version = "0.7.1"
 dependencies = [
