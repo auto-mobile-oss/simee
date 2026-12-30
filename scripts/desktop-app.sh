@@ -69,6 +69,12 @@ cp "$root/assets/brand/macos/simee.icns" "$app/Contents/Resources/simee.icns"
 # The template carries the privacy usage strings macOS requires before it will show a prompt (a
 # process asking for the camera without NSCameraUsageDescription is killed by TCC).
 sed "s/@VERSION@/$version/g" "$root/assets/macos/Info.plist.in" >"$app/Contents/Info.plist"
+# A release's bundle (it alone names its target) carries the notices of what it links; the `.dmg` is this bundle.
+if [[ -n $triple ]]; then
+  cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
+  python3 "$root/scripts/release/licenses.py" "$app/Contents/Resources/THIRD_PARTY_LICENSES.txt" \
+    --target "$triple" --manifest "$root/desktop/Cargo.toml" >&2
+fi
 # One ad-hoc signature over the bundle seals the shim (signed by its build) and Info.plist with
 # the executable.
 codesign -f -s - "$app"

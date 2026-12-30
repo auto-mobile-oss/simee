@@ -5,8 +5,8 @@
      Disposable apps replace inherited NS*UsageDescription keys with declared usage
      descriptions and replace UIBackgroundModes, omitting it when no modes are declared.
      With a custom icon background, omit UILaunchScreen.UIColorName (a named asset).
-     Overwrite loose PrototypeViewerIcon60x60@2x.png (120x120) and
-     PrototypeViewerIcon60x60@3x.png (180x180) in place.
+     Overwrite the loose icons in place: PrototypeViewerIcon60x60@2x.png (120x120) and
+     60x60@3x (180x180), and an iPad's 76x76@2x~ipad (152x152) and 83.5x83.5@2x~ipad (167x167).
      Write the saved layout to Documents/prototype/ in the data container:
      manifest.json, spec.json, assets/<sha256>.<ext>, fonts/<sha256>.<ext> (formatVersion 1).
      Disposable apps replace the bundled prototype.json demo with the spec before signing.
@@ -73,6 +73,18 @@
         <dict>
             <key>CFBundleIconFiles</key>
             <array><string>PrototypeViewerIcon60x60</string></array>
+        </dict>
+    </dict>
+    <key>CFBundleIcons~ipad</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+                <string>PrototypeViewerIcon60x60</string>
+                <string>PrototypeViewerIcon76x76</string>
+                <string>PrototypeViewerIcon83.5x83.5</string>
+            </array>
         </dict>
     </dict>
     <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>

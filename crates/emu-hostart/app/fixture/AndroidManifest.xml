@@ -44,6 +44,7 @@
     <activity android:name=".Playing" android:exported="true" />
     <activity android:name=".Sharing" android:exported="true" />
     <activity android:name=".Forwarding" android:exported="true" />
+    <activity android:name=".Sounding" android:exported="true" />
     <activity android:name=".Turning" android:exported="true" />
     <activity android:name=".TurningItself" android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize" android:exported="true" />
     <activity android:name=".Wide" android:exported="true" android:screenOrientation="landscape" />

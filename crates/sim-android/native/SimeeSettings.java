@@ -122,6 +122,12 @@
 // ActivityManager.getCurrentUser. Replies {"ok":true,"users":[{"id","name","flags","running"},..],
 // "current":<id>}.
 //
+// And `profile`'s wait (#4440), the package manager's per-user state (which packages are off) written to
+// `package-restrictions.xml` now instead of about ten seconds after a change:
+//   {"v","op":"flush_packages","user":<id>}
+// IPackageManager's flushPackageRestrictionsAsUser. Replies {"ok":true}; the file is written on a thread of the
+// package manager's from Android 13 or so, so the host still looks at the file's time.
+//
 // And `apps`' native path (#4770), every app installed for the current user, with the name its launcher shows:
 //   {"v","op":"apps"}
 // IPackageManager's getInstalledPackages, and queryIntentActivities for MAIN with LAUNCHER and with
@@ -548,6 +554,9 @@ public final class SimeeSettings {
         if (op.equals("users")) {
             return Users.list();
         }
+        if (op.equals("flush_packages")) {
+            return flushPackages(req.getInt("user"));
+        }
         if (op.equals("apps")) {
             return Apps.list();
         }
@@ -694,6 +703,21 @@ public final class SimeeSettings {
             Throwable cause = e.getCause();
             throw cause instanceof Exception ? (Exception) cause : e;
         }
+    }
+
+    /** Has the package manager write `user`'s package state now, not at the end of its ten second wait. */
+    static JSONObject flushPackages(int user) throws Exception {
+        Object pm = systemService("package", "android.content.pm.IPackageManager$Stub");
+        Method m = method(pm, "flushPackageRestrictionsAsUser", 1);
+        if (m == null) {
+            return error("failed", "flush_packages: this Android has no flushPackageRestrictionsAsUser");
+        }
+        try {
+            invoke(m, pm, user);
+        } catch (Exception e) {
+            return thrown("flush_packages", e);
+        }
+        return new JSONObject().put("ok", true);
     }
 
     /** What a refused call threw, as `am` and `pm` print it: `java.lang.SecurityException: why`. */

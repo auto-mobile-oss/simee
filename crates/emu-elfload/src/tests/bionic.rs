@@ -920,6 +920,100 @@ fn a_process_asks_about_itself() {
 }
 
 #[test]
+fn the_size_of_a_page_shows_in_what_the_kernel_refuses() {
+    let syscall = f!(c"syscall", fn(i64, *mut c_void, usize, *mut u8) -> i64);
+    // SAFETY: two pages of this test's own, and a byte for each.
+    unsafe {
+        let page = f!(c"getpagesize", fn() -> c_int)() as usize;
+        let at = f!(c"memalign", fn(usize, usize) -> *mut c_void)(page, 2 * page);
+        at.cast::<u8>().write_bytes(1, 2 * page);
+        let mut there = [0xff; 2];
+        assert_eq!(syscall(232, at, 2 * page, there.as_mut_ptr()), 0);
+        assert_eq!(there, [1, 1]);
+        assert_eq!((syscall(232, at.byte_add(page / 2), 1, there.as_mut_ptr()), errno()), (-1, 22));
+        f!(c"free", fn(*mut c_void))(at);
+    }
+}
+
+/// What a library in Go asks as it starts, without the C library.
+#[test]
+fn the_kernel_says_how_many_processors_there_are_and_sleeps() {
+    let syscall = f!(c"syscall", fn(i64, i64, usize, *mut u8, *const u8) -> i64);
+    let many = std::thread::available_parallelism().map_or(1, usize::from);
+    // SAFETY: a set of 1024 processors, and times, all of this test's own.
+    unsafe {
+        let mut set = [0_u8; 128];
+        assert_eq!(syscall(123, 0, 128, set.as_mut_ptr(), std::ptr::null()), 8);
+        assert_eq!(set.iter().map(|b| b.count_ones() as usize).sum::<usize>(), many);
+        assert_eq!((syscall(123, 0, 7, set.as_mut_ptr(), std::ptr::null()), errno()), (-1, 22));
+        let time = TimeSpec { seconds: 0, nanoseconds: 2_000_000 };
+        let began = std::time::Instant::now();
+        assert_eq!(syscall(115, 1, 0, std::ptr::from_ref(&time).cast_mut().cast(), std::ptr::null()), 0);
+        assert!(began.elapsed() >= std::time::Duration::from_millis(2));
+        // RLIMIT_NOFILE, read, and set to what it is.
+        let mut files = [0_u64; 2];
+        assert_eq!(syscall(261, 0, 7, std::ptr::null_mut(), files.as_mut_ptr().cast()), 0);
+        assert!(files[0] > 0 && files[0] <= files[1], "{files:?}");
+        assert_eq!(syscall(261, 0, 7, files.as_mut_ptr().cast(), std::ptr::null()), 0);
+        let none = TimeSpec { seconds: 0, nanoseconds: -1 };
+        assert_eq!((syscall(115, 1, 0, std::ptr::from_ref(&none).cast_mut().cast(), std::ptr::null()), errno()), (-1, 22));
+    }
+}
+
+#[test]
+fn a_descriptor_is_copied_onto_another_number_only() {
+    let dup3 = f!(c"dup3", fn(c_int, c_int, c_int) -> c_int);
+    // SAFETY: descriptors of this test's own.
+    unsafe {
+        let (one, two) = (f!(c"dup", fn(c_int) -> c_int)(2), f!(c"dup", fn(c_int) -> c_int)(2));
+        assert_eq!((dup3(one, one, 0), errno()), (-1, 22));
+        assert_eq!((dup3(one, two, 1), errno()), (-1, 22));
+        assert_eq!(dup3(one, two, 0x8_0000), two);
+        let fcntl = f!(c"fcntl", fn(c_int, c_int, i64) -> c_int);
+        assert_eq!(fcntl(two, 1, 0), 1, "FD_CLOEXEC");
+        assert_eq!(dup3(one, two, 0), two);
+        assert_eq!(fcntl(two, 1, 0), 0);
+        for file in [one, two] {
+            f!(c"close", fn(c_int) -> c_int)(file);
+        }
+    }
+}
+
+/// How Go's runtime interrupts its own threads.
+#[test]
+fn a_signal_goes_to_the_thread_it_names() {
+    static CAME: AtomicU32 = AtomicU32::new(0);
+    extern "C" fn came(_n: c_int) {
+        // SAFETY: takes nothing.
+        CAME.store(unsafe { f!(c"gettid", fn() -> u32)() }, Ordering::SeqCst);
+    }
+    let gettid = f!(c"gettid", fn() -> c_int);
+    let tgkill = f!(c"tgkill", fn(c_int, c_int, c_int) -> c_int);
+    let process = std::process::id() as c_int;
+    // SAFETY: a handler that stores a number, for SIGURG, which nothing else here has.
+    unsafe {
+        f!(c"signal", fn(c_int, usize) -> usize)(23, came as *const () as usize);
+        let (say, hear) = std::sync::mpsc::channel();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            say.send(gettid()).unwrap();
+            let _ = wait.recv();
+        });
+        let id = hear.recv().unwrap();
+        assert_ne!(id, gettid());
+        assert_eq!(tgkill(process, id, 23), 0);
+        let began = std::time::Instant::now();
+        while CAME.load(Ordering::SeqCst) == 0 && began.elapsed().as_secs() < 10 {
+            std::thread::yield_now();
+        }
+        assert_eq!(CAME.load(Ordering::SeqCst), id as u32);
+        drop(done);
+        other.join().unwrap();
+        assert_eq!((tgkill(process, id, 23), errno()), (-1, 3), "it ended");
+    }
+}
+
+#[test]
 fn a_file_is_made_longer_never_shorter() {
     let path = std::env::temp_dir().join("simee-elfload-longer-XXXXXX");
     let path = CString::new(path.to_str().unwrap()).unwrap().into_raw();

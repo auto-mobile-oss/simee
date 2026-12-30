@@ -296,7 +296,7 @@ fn a_media_session_opens() {
     let (passed, v) = host_app(&args);
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"].as_array().expect("texts");
-    assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
+    assert!(texts.iter().any(|t| t == "SESSION: true [Phone true]"), "{v:#}");
 }
 
 /// Video in each format this build decodes, into buffers and on a surface: what the fixture says is what it says on an
@@ -335,6 +335,85 @@ fn an_app_decodes_video() {
     if formats.iter().any(|(_, here)| *here) {
         assert!(shows(&png, (200, 500), [0, 0, 255]), "the last picture is blue");
     }
+}
+
+/// What the fixture's screen with sound says, as an Android 16 emulator does: of a decoder what comes out, and again after
+/// the end and after a seek.
+const DECODED: [(&str, bool, [&str; 4]); 2] = [
+    (
+        "mp4a-latm",
+        cfg!(feature = "aac"),
+        [
+            "c2.android.aac.decoder 8 10 [8000, 510000]",
+            "[audio/raw 44100 2 -1] [4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096]",
+            "flushed  [4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096]",
+            "sought  [4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096]",
+        ],
+    ),
+    (
+        "opus",
+        cfg!(feature = "opus"),
+        [
+            "c2.android.opus.decoder 8 5 [6000, 510000]",
+            "[audio/raw 48000 2 -1] [2592, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840]",
+            "flushed  [2592, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840]",
+            "sought  [2592, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840, 3840]",
+        ],
+    ),
+];
+/// When each sample comes, and how loud the tones of 440 and 1000 Hz are on either side.
+const HEARD: &str = "[0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220] [[0.4, 0.0], [0.0, 0.4]]";
+
+/// Sound in each format this build decodes, and tracks that nobody hears and that keep a speaker's time.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn an_app_decodes_and_plays_sound() {
+    let Some(_) = sdk() else { return };
+    let dir = sim_core::scratch::Scratch::new("e2e-host-app-sound");
+    let apk = dir.join("fixture.apk");
+    if broadcasts(&apk).is_none() {
+        return;
+    }
+    // The screen says all of it once the last track has played, which a swipe on nothing gives time for.
+    let args = [
+        apk.to_str().expect("a path"),
+        "--activity",
+        "simee.fixture.broadcasts.Sounding",
+        "--step",
+        "swipe 900,2000 900,1990 7000",
+        "--step",
+        "observe",
+    ];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let said = v["steps"][1]["texts"][0].as_str().unwrap_or_default();
+    let mut lines = said.lines().skip(1).map(str::trim);
+    let mut next = || lines.next().unwrap_or_else(|| panic!("all of it: {said}"));
+    for (format, here, says) in DECODED {
+        if !here {
+            assert!(next().contains("NoSuchElement"), "{format}: {said}");
+            continue;
+        }
+        assert_eq!(next(), format!("{format} {}", says[0]));
+        for s in &says[1..] {
+            assert_eq!(next(), format!("{s} {HEARD}"));
+        }
+    }
+    // How long writing took and where a track is depend on how busy the machine is, but it is never early.
+    let ms = |line: &str, before: &str| -> u32 {
+        line.split_once(before).and_then(|(_, l)| l.split(' ').next()?.parse().ok()).unwrap_or_else(|| panic!("{before}: {line}"))
+    };
+    assert_eq!(next(), "least 1296 3544 7072 7680 15376 mono 3840 float 15360 5.1 23040 wrong -2 native 48000");
+    let stream = next();
+    assert!(stream.starts_with("stream 1 1 48000 2 2 3 24000 24000 session true before 48000 0 0 a second "), "{stream}");
+    assert!(ms(stream, "a second ") >= 900 && ms(stream, "twice as fast 2.0 ") >= 700, "{stream}");
+    for s in [" ms 96000 at ", " time true true gaps ", " paused 2 true flushed 0 ran out ~24000 ", " stopped 1 0 "] {
+        assert!(stream.contains(s), "{s}: {stream}");
+    }
+    assert!(stream.ends_with(" ms released 0 play() called on uninitialized AudioTrack."), "{stream}");
+    assert_eq!(next(), "fixed 2 24000 1 loop 0 at ~24000 3 again 0 0 -2");
+    assert_eq!(next(), "marks 0 0 true true");
+    assert_eq!(next(), "focus 1 1 15 48000 960");
 }
 
 /// What the fixture's screen with a WebView says, as an Android 16 emulator without a network does.

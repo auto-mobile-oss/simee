@@ -5,7 +5,7 @@
 #
 #   scripts/release/windows-msi.sh <dir> <version> <out.msi>
 #
-# <dir> holds simee.exe, emu.exe and simee-desktop.exe. The MSI is not signed here:
+# <dir> holds simee.exe, emu.exe, simee-desktop.exe and their license files. The MSI is not signed here:
 # scripts/release/windows-sign.sh signs it afterwards when its secrets exist.
 set -euo pipefail
 
@@ -14,7 +14,7 @@ if [[ $# -ne 3 ]]; then
   exit 2
 fi
 dir=$1 version=$2 out=$3
-for f in simee.exe emu.exe simee-desktop.exe; do
+for f in simee.exe emu.exe simee-desktop.exe LICENSE THIRD_PARTY_LICENSES.txt THIRD_PARTY_LICENSES-desktop.txt; do
   [[ -f "$dir/$f" ]] || {
     echo "windows-msi: $dir/$f is missing" >&2
     exit 1

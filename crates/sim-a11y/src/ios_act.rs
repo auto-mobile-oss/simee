@@ -808,6 +808,12 @@ fn stand_in(n: &A11yNode) -> bool {
     n.native.get("class").and_then(Value::as_str) == Some("_UIRemoteKeyboardPlaceholderView")
 }
 
+/// The shade SpringBoard's home screen draws behind the status bar. A folded iPhone Duo's home screen window
+/// keeps it, 300 pixels tall across the screen, while an app is in front (iOS 27.2, #4052).
+fn shade(n: &A11yNode) -> bool {
+    n.native.get("class").and_then(Value::as_str) == Some("SBStatusBarLegibilityGradientView")
+}
+
 /// Whether `n` holds the keyboard and (`x`, `y`) is outside it: nothing inside takes a touch there,
 /// whatever its box says. A keyboard slid off the screen keeps its elements below it, and the one behind
 /// its predictions is taller than the screen (iOS 27.2: 3630 pixels, from 1800 above the keyboard).
@@ -897,8 +903,9 @@ fn above(
     }
     let switcher = is_switcher(w);
     let framed = |n: &A11yNode| switcher && ios_windows::frames(n, o);
-    let passes =
-        |n: &A11yNode| stand_in(n) || if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
+    let passes = |n: &A11yNode| {
+        stand_in(n) || shade(n) || if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) }
+    };
     if top(&w.root, x, y, &|n| beside_keyboard(n, x, y), &passes, &mut path) {
         return path.last().map(|n| cover(w, id, n, (x, y)));
     }
@@ -985,7 +992,8 @@ fn twice(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
 }
 
 /// Whether the topmost element, at the end of `path`, is SwiftUI's echo of the node at the end of
-/// `lineage`: a SwiftUI element beside it, in its exact box and without children, of one of two kinds.
+/// `lineage`: a SwiftUI element beside it, without children, of one of three kinds. The first two are in
+/// its exact box.
 ///
 /// A nameless one (#5847): SwiftUI lists what a button's label is made of inside the button, each part
 /// several times in one box: iOS 27.2 has a nameless button before and after the one named like the text
@@ -995,6 +1003,10 @@ fn twice(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
 /// The node's container: SwiftUI lists the view around a button as a group before and after it, with the
 /// button's own label and identifier (an icon button of a prototype on iOS 27.2). It has no value and
 /// nothing to press.
+///
+/// A part of the node (#4052): SwiftUI lists what a text field is made of as groups after it (its line, the
+/// box around its text), and a button that is alone in a row has the row's box, with the button's own box
+/// beside it. Such a group is inside the node's box and has the node's identifier, no name and nothing to press.
 fn echoed(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
     let ([.., holder, node], [.., beside, echo]) = (lineage, path) else { return false };
     let swiftui = |n: &A11yNode| n.native.get("class").and_then(Value::as_str) == Some("SwiftUI.AccessibilityNode");
@@ -1007,14 +1019,22 @@ fn echoed(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
             && node.label == echo.label
             && node.identifier == echo.identifier
     };
+    let part = || {
+        echo.role == Role::Group
+            && !echo.is_interactive()
+            && nothing(&echo.label)
+            && !nothing(&echo.identifier)
+            && node.identifier == echo.identifier
+            && node.bounds.zip(echo.bounds).is_some_and(|(n, e)| intersect(n, e) == Some(e))
+    };
+    // A text field is UIKit's own view, listed among SwiftUI's elements.
+    let field = || is(node, "SwiftUI.UIKitTextField") || is(node, "UITextField") || is(node, "UITextView");
     std::ptr::eq(*holder, *beside)
-        && swiftui(node)
         && swiftui(echo)
-        && node.bounds.is_some()
-        && node.bounds == echo.bounds
         && nothing(&echo.value)
         && echo.children.is_empty()
-        && (nameless() || container())
+        && (swiftui(node) && node.bounds.is_some() && node.bounds == echo.bounds && (nameless() || container())
+            || (swiftui(node) || field()) && part())
 }
 
 /// Whether `copy`, a path down from a copy of `of`, reads element for element like `of`'s own
