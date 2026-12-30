@@ -280,6 +280,7 @@ unsafe extern "C" {
     pub fn iswcntrl_l(c: c_int, l: P) -> c_int;
     pub fn iswdigit_l(c: c_int, l: P) -> c_int;
     pub fn iswlower_l(c: c_int, l: P) -> c_int;
+    pub fn iswgraph_l(c: c_int, l: P) -> c_int;
     pub fn iswprint_l(c: c_int, l: P) -> c_int;
     pub fn iswpunct_l(c: c_int, l: P) -> c_int;
     pub fn iswspace_l(c: c_int, l: P) -> c_int;
@@ -294,6 +295,11 @@ unsafe extern "C" {
     pub fn vsscanf_l(text: S, l: P, format: S, list: P) -> c_int;
     pub fn vfscanf_l(f: P, l: P, format: S, list: P) -> c_int;
     pub fn freopen(path: S, mode: S, f: P) -> P;
+    // The Mac's regex is the BSD one bionic's comes from: the same `regex_t` and `regmatch_t`, flags and error numbers.
+    pub fn regcomp(preg: P, pattern: S, flags: c_int) -> c_int;
+    pub fn regexec(preg: *const c_void, text: S, nmatch: usize, pmatch: P, flags: c_int) -> c_int;
+    pub fn regerror(code: c_int, preg: *const c_void, to: *mut c_char, size: usize) -> usize;
+    pub fn regfree(preg: P);
     // Streams.
     pub static __stdinp: P;
     pub static __stdoutp: P;

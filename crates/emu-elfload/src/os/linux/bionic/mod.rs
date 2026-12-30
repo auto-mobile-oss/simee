@@ -26,11 +26,13 @@ mod jump;
 mod log;
 mod net;
 mod printf;
+mod regex;
 mod scan;
 mod sem;
 mod signal;
 mod stdio;
 mod sysconf;
+mod text;
 pub(crate) mod threads;
 
 /// What a name is on this host, as `abi/names.tsv` says.
@@ -91,6 +93,10 @@ pub fn find(name: &CStr) -> Option<u64> {
     if let Some(at) = crate::gl::find(name) {
         return Some(at);
     }
+    // OpenSL ES's interface identifiers: data, which no table row names one by one.
+    if let Some(at) = name.to_bytes().strip_prefix(b"SL_IID_").and_then(crate::opensl_ids::symbol) {
+        return Some(at);
+    }
     match class(text)? {
         Class::Same => sys::symbol(name).map(|at| at as u64),
         Class::Missing => None,
@@ -106,7 +112,7 @@ fn written(name: &[u8]) -> Option<u64> {
             match name { $($name => $what as *const () as u64,)* _ => return crate::ndk::find(name) }
         };
     }
-    use {checked as k, crate::dl as d, files as o, jump as j, log as l, net as w, printf as f, scan as n, sem as m, signal as g, stdio as s, sysconf as c, threads as p};
+    use {regex as r, text as x, checked as k, crate::dl as d, files as o, jump as j, log as l, net as w, printf as f, scan as n, sem as m, signal as g, stdio as s, sysconf as c, threads as p};
     // glibc's `__errno_location` answers what `__errno` does: the address of the thread's `errno`.
     if name == b"__errno" {
         return sys::symbol(c"__errno_location").map(|at| at as u64);
@@ -163,7 +169,10 @@ fn written(name: &[u8]) -> Option<u64> {
         b"__fread_chk" => k::fread_chk, b"__fwrite_chk" => k::fwrite_chk, b"__umask_chk" => k::umask_chk,
         b"__FD_SET_chk" => k::fd_set_chk, b"__FD_CLR_chk" => k::fd_clr_chk, b"__FD_ISSET_chk" => k::fd_isset_chk,
         b"getaddrinfo" => w::getaddrinfo, b"freeaddrinfo" => w::freeaddrinfo, b"gai_strerror" => w::gai_strerror,
-        b"getnameinfo" => w::getnameinfo,
+        b"getnameinfo" => w::getnameinfo, b"gethostbyname_r" => w::gethostbyname_r,
+        b"regcomp" => r::regcomp, b"regerror" => r::regerror, b"regexec" => r::regexec, b"regfree" => r::regfree,
+        b"iswgraph" => x::iswgraph, b"iswgraph_l" => x::iswgraph, b"wcstombs" => x::wcstombs,
+        b"creat" => o::creat, b"tmpnam" => o::tmpnam,
         b"sigsetjmp" => j::sigsetjmp, b"siglongjmp" => j::siglongjmp, b"setjmp" => j::setjmp, b"_setjmp" => j::_setjmp,
         b"longjmp" => j::longjmp, b"_longjmp" => j::longjmp,
         b"sigaction" => g::sigaction, b"signal" => g::signal, b"sigprocmask" => g::sigprocmask, b"pthread_sigmask" => g::pthread_sigmask,

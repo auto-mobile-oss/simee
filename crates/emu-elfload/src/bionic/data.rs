@@ -40,22 +40,7 @@ pub fn media(name: &[u8]) -> Option<u64> {
     })
 }
 
-/// OpenSL ES's identifiers (`SL_IID_`): each its own, which is all that can be told of them without OpenSL ES.
-#[rustfmt::skip]
+/// OpenSL ES's identifiers (`SL_IID_`): each its own (`opensl_ids.rs`).
 pub fn sound(name: &[u8]) -> Option<u64> {
-    macro_rules! ids {
-        ($($id:literal => $n:literal,)*) => {
-            match name { $($id => {
-                static ID: [u32; 4] = [$n, 0, 0, 0];
-                static AT: Pointer<[u32; 4]> = Pointer(&raw const ID);
-                &raw const AT as u64
-            })* _ => return None }
-        };
-    }
-    Some(ids! {
-        b"ANDROIDCONFIGURATION" => 1, b"ANDROIDSIMPLEBUFFERQUEUE" => 2, b"BUFFERQUEUE" => 3, b"EFFECTSEND" => 4,
-        b"ENGINE" => 5, b"PLAY" => 6, b"RECORD" => 7, b"VOLUME" => 8, b"ANDROIDEFFECT" => 9, b"OBJECT" => 10,
-        b"PLAYBACKRATE" => 11, b"SEEK" => 12, b"METADATAEXTRACTION" => 13, b"PREFETCHSTATUS" => 14,
-        b"ENVIRONMENTALREVERB" => 15, b"MUTESOLO" => 16, b"BASSBOOST" => 17, b"EQUALIZER" => 18,
-    })
+    crate::opensl_ids::symbol(name)
 }

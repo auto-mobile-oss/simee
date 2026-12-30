@@ -91,6 +91,12 @@ pub unsafe extern "C" fn open(path: Path, flags: c_int, mode: c_uint) -> c_int {
     put(unsafe { sys::open(own.as_deref().map_or(path, CStr::as_ptr), open_flags(flags), mode) })
 }
 
+/// `open` with `O_WRONLY | O_CREAT | O_TRUNC`, which are 1, 0o100 and 0o1000 on Android.
+pub unsafe extern "C" fn creat(path: Path, mode: c_uint) -> c_int {
+    // SAFETY: as `open`.
+    unsafe { open(path, 0o1101, mode) }
+}
+
 pub unsafe extern "C" fn openat(directory: c_int, path: Path, flags: c_int, mode: c_uint) -> c_int {
     if let Some(file) = unsafe { super::proc::open(path, flags) } {
         return file;

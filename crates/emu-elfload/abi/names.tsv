@@ -829,7 +829,7 @@ wmemcpy	same	yes	-	read
 wmemmove	same	yes	-	read	
 wmemset	same	yes	-	read	
 AMEDIAFORMAT_KEY_*	ours	no	-	read	data.rs: names of NDK media keys, strings only
-SL_IID_*	ours	no	-	read	data.rs: OpenSL ES interface ids, data only
+SL_IID_*	ours	no	-	read	opensl_ids.rs: OpenSL ES interface ids, data only
 zlib:*	missing	no	-	read	libz.so: the Mac links its own zlib; on Linux the host may have none, and nothing here is bundled
 gl:*	missing	no	-	read	libEGL.so, libGLESv2.so: ANGLE from simee's renderer (src/gl.rs), whose Linux package has the same files
 ctime	same	yes	-	read	
@@ -915,6 +915,17 @@ mbstowcs	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask w
 setitimer	same	yes	-	read	
 tmpfile	shim	yes	-	read	in TMPDIR, the app's cache folder; glibc uses /tmp
 pthread_exit	shim	yes	-	read	bionic's cleanup blocks run first, while the caller's stack is there (threads.rs)
+wcstombs	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: the bytes are wide.rs's (text.rs), -1 with EILSEQ for a character that has none
+iswgraph	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswgraph_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+tmpnam	shim	yes	-	read	in TMPDIR, the app's cache folder, as tmpfile; glibc uses /tmp and links a warning (tmpname.rs)
+creat	shim	yes	#open #file	measured	is open with O_WRONLY|O_CREAT|O_TRUNC, so it answers a phone's font paths as open does (files.rs)
+gethostbyname_r	shim	yes	hostent	measured	hostent is the same in both: the arguments are checked, then glibc's own looks the name up (net.rs)
+regcomp	struct	yes	regex_t regmatch_t	measured	differs: regex_t (32 bytes) and regmatch_t (16): regex.rs keeps glibc's regex_t in a box behind bionic's, with bionic's flags and error numbers
+regexec	struct	yes	regex_t regmatch_t	measured	differs: regex_t and regmatch_t (regoff_t is 8 bytes): the matches are converted, REG_STARTEND is done on a copy of the text (regex.rs)
+regerror	struct	yes	regex_t	measured	differs: regex_t; bionic's codes and texts (regex.rs)
+regfree	struct	yes	regex_t	measured	differs: regex_t; frees the box behind bionic's object (regex.rs)
+pthread_attr_setguardsize	same	yes	pthread_attr_t:opaque #pthread	measured	
 AAudioStreamBuilder_delete	ours	no	-	read	audio.rs
 AAudioStreamBuilder_openStream	ours	no	-	read	audio.rs
 AAudioStreamBuilder_setAllowedCapturePolicy	ours	no	-	read	audio.rs
@@ -993,3 +1004,6 @@ ACameraManager_registerAvailabilityCallback	ours	no	-	read	camera.rs
 ACameraManager_registerExtendedAvailabilityCallback	ours	no	-	read	camera.rs
 ACameraManager_unregisterAvailabilityCallback	ours	no	-	read	camera.rs
 ACameraManager_unregisterExtendedAvailabilityCallback	ours	no	-	read	camera.rs
+slCreateEngine	ours	no	-	read	opensl.rs
+slQueryNumSupportedEngineInterfaces	ours	no	-	read	opensl.rs
+slQuerySupportedEngineInterfaces	ours	no	-	read	opensl.rs

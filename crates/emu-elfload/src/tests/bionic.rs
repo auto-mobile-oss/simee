@@ -1601,3 +1601,122 @@ fn the_images_fonts_are_the_phones() {
     let differs: Vec<_> = phone.iter().zip(&lines).filter(|(a, b)| *a != b).take(5).collect();
     assert!(differs.is_empty() && phone.len() == lines.len(), "{} and {}: {differs:#?}", phone.len(), lines.len());
 }
+
+/// Android's `regex_t`, with a word on each side that nobody may write.
+#[repr(C)]
+struct Regex {
+    before: u64,
+    magic: c_int,
+    groups: usize,
+    end: *const c_char,
+    compiled: *mut c_void,
+    after: u64,
+}
+
+/// A pattern's answer for a text: what `regcomp` or else `regexec` says, the number of groups, and five matches.
+fn matched(pattern: &CStr, flags: c_int, text: &CStr, how: c_int, first: [i64; 2]) -> (c_int, usize, [[i64; 2]; 5]) {
+    let mut own = Regex { before: 7, magic: 0, groups: 0, end: std::ptr::null(), compiled: std::ptr::null_mut(), after: 7 };
+    let preg: *mut c_void = (&raw mut own.magic).cast();
+    let mut found = [[9i64; 2]; 5];
+    found[0] = first;
+    // SAFETY: Android's functions, with its structures and strings that end.
+    let answer = unsafe {
+        let mut answer = f!(c"regcomp", fn(*mut c_void, *const c_char, c_int) -> c_int)(preg, pattern.as_ptr(), flags);
+        if answer == 0 {
+            answer = f!(c"regexec", fn(*const c_void, *const c_char, usize, *mut [i64; 2], c_int) -> c_int)(
+                preg,
+                text.as_ptr(),
+                5,
+                found.as_mut_ptr(),
+                how,
+            );
+            f!(c"regfree", fn(*mut c_void))(preg);
+        }
+        answer
+    };
+    assert_eq!((own.before, own.after), (7, 7), "only its own 32 bytes are written");
+    (answer, own.groups, found)
+}
+
+#[test]
+fn regular_expressions_have_androids_structures_flags_and_errors() {
+    const NONE: [i64; 2] = [-1, -1];
+    let start = [0, 0];
+    assert_eq!(matched(c"(b+)(x)?c", 1, c"aabbcd", 0, start), (0, 2, [[2, 5], [2, 4], NONE, NONE, NONE]));
+    assert_eq!(matched(c"^B", 1, c"b", 0, start).0, 1, "REG_NOMATCH");
+    assert_eq!(matched(c"^B", 1 | 2, c"b", 0, start).0, 0, "REG_ICASE");
+    assert_eq!(matched(c"^b", 1, c"a\nb", 0, start).0, 1);
+    assert_eq!(matched(c"^b", 1 | 8, c"a\nb", 0, start).0, 0, "REG_NEWLINE is 8");
+    assert_eq!(matched(c"b", 1 | 4, c"ab", 0, start).2[1], [9, 9], "REG_NOSUB is 4: no match is written");
+    assert_eq!(matched(c"^a", 1, c"a", 1, start).0, 1, "REG_NOTBOL");
+    assert_eq!(matched(c"b", 1, c"abab", 4, [2, 4]).2[0], [3, 4], "REG_STARTEND counts from the string's start");
+    assert_eq!(matched(c"(a", 1, c"", 0, start).0, 8, "REG_EPAREN");
+    assert_eq!(matched(c"[a", 1, c"", 0, start).0, 7, "REG_EBRACK");
+    assert_eq!(matched(c"a", 1 | 0x10, c"a", 0, start).0, 16, "REG_NOSPEC is for basic patterns");
+    // SAFETY: as above; the nulls are the point, and the last buffer has three bytes.
+    unsafe {
+        let compile = f!(c"regcomp", fn(*mut c_void, *const c_char, c_int) -> c_int);
+        assert_eq!(compile(std::ptr::null_mut(), c"a".as_ptr(), 1), 16);
+        f!(c"regfree", fn(*mut c_void))(std::ptr::null_mut());
+        let error = f!(c"regerror", fn(c_int, *const c_void, *mut u8, usize) -> usize);
+        let mut to = [0xaau8; 100];
+        let n = error(8, std::ptr::null(), to.as_mut_ptr(), 100);
+        assert_eq!((text(&to), n), ("parentheses not balanced", 25));
+        let mut small = [0xaau8; 4];
+        assert_eq!((error(8, std::ptr::null(), small.as_mut_ptr(), 3), small), (25, *b"pa\0\xaa"));
+    }
+}
+
+#[test]
+fn wide_text_names_files_hosts_and_guards_are_androids() {
+    // SAFETY: Android's functions, with strings that end and places as large as they are said to be.
+    unsafe {
+        let narrow = f!(c"wcstombs", fn(*mut u8, *const u32, usize) -> usize);
+        let wide = [0x61u32, 0x20ac, 0x1f600, 0];
+        let mut to = [0xaau8; 12];
+        assert_eq!((narrow(to.as_mut_ptr(), wide.as_ptr(), 12), text(&to)), (8, "a€😀"));
+        assert_eq!(narrow(std::ptr::null_mut(), wide.as_ptr(), 0), 8);
+        let mut to = [0xaau8; 4];
+        assert_eq!((narrow(to.as_mut_ptr(), wide.as_ptr(), 3), to), (1, [0x61, 0xaa, 0xaa, 0xaa]), "a character is whole or not there");
+        // Android looks only at a character's size: half of a pair has bytes, and what is past four bytes hasn't.
+        assert_eq!((narrow(to.as_mut_ptr(), [0xd800u32, 0].as_ptr(), 4), to), (3, [0xed, 0xa0, 0x80, 0]));
+        assert_eq!((narrow(to.as_mut_ptr(), [0x20_0000u32, 0].as_ptr(), 4), errno()), (usize::MAX, 84));
+        let graph = f!(c"iswgraph", fn(u32) -> c_int);
+        assert_eq!([0x20, 0x21, 0x7f, 0xe9, 0x20ac, 0x3000].map(|c| graph(c) != 0), [false, true, false, true, true, false]);
+
+        let name = f!(c"tmpnam", fn(*mut u8) -> *mut c_char);
+        let mut own = [0u8; 1024];
+        assert_eq!(name(own.as_mut_ptr()), own.as_mut_ptr().cast());
+        let kept = CStr::from_ptr(name(std::ptr::null_mut())).to_str().unwrap().to_owned();
+        assert_ne!(text(&own), kept);
+        let folder = std::env::var("TMPDIR").unwrap_or("/data/local/tmp".into());
+        assert!(kept.starts_with(&format!("{}/tmp.", folder.trim_end_matches('/'))), "{kept}");
+        let path = CString::new(kept.clone()).unwrap();
+        let file = f!(c"creat", fn(*const c_char, u32) -> c_int)(path.as_ptr(), 0o600);
+        assert!(file >= 0);
+        assert_eq!(f!(c"write", fn(c_int, *const c_void, usize) -> isize)(file, c"ab".as_ptr().cast(), 2), 2);
+        assert_eq!(f!(c"close", fn(c_int) -> c_int)(file), 0);
+        assert_eq!(std::fs::read(&kept).unwrap(), b"ab");
+        std::fs::remove_file(&kept).unwrap();
+
+        type Found = [*const c_void; 4];
+        let host = f!(c"gethostbyname_r", fn(*const c_char, *mut Found, *mut u8, usize, *mut *const Found, *mut c_int) -> c_int);
+        let (mut entry, mut buffer, mut to, mut why) = ([std::ptr::null(); 4], [0u8; 65], std::ptr::null(), 0);
+        // From an odd address: what is in the buffer is aligned all the same.
+        assert_eq!(host(c"10.1.2.3".as_ptr(), &mut entry, buffer.as_mut_ptr().add(1), 64, &mut to, &mut why), 0);
+        assert!(std::ptr::eq(to, &entry));
+        let addresses = entry[3].cast::<*const [u8; 4]>();
+        assert!(addresses.is_aligned());
+        assert_eq!((*addresses.read(), addresses.add(1).read().is_null()), ([10, 1, 2, 3], true));
+        assert_eq!(CStr::from_ptr(entry[0].cast()), c"10.1.2.3");
+        assert_eq!((host(c"10.1.2.3".as_ptr(), &mut entry, buffer.as_mut_ptr(), 8, &mut to, &mut why), to.is_null(), why), (34, true, -1));
+        assert_eq!(host(std::ptr::null(), &mut entry, buffer.as_mut_ptr(), 64, &mut to, &mut why), 22);
+
+        let mut attributes = [0u64; 7];
+        let mut size = 0usize;
+        assert_eq!(f!(c"pthread_attr_init", fn(*mut u64) -> c_int)(attributes.as_mut_ptr()), 0);
+        assert_eq!(f!(c"pthread_attr_setguardsize", fn(*mut u64, usize) -> c_int)(attributes.as_mut_ptr(), 12345), 0);
+        assert_eq!(f!(c"pthread_attr_getguardsize", fn(*const u64, *mut usize) -> c_int)(attributes.as_ptr(), &mut size), 0);
+        assert_eq!(size, 12345);
+    }
+}

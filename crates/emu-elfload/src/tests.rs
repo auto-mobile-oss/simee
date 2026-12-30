@@ -18,6 +18,8 @@ mod c_functions;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod c_host;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod c_libc;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod c_text;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod fonts;
@@ -33,6 +35,8 @@ mod loaded;
 mod made;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod many;
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+mod opensl;
 mod pure;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod registers;

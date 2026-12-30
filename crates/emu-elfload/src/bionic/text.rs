@@ -131,7 +131,7 @@ macro_rules! of_a_character {
 }
 of_a_character! {
     iswalnum, iswalnum_l; iswalpha, iswalpha_l; iswblank, iswblank_l; iswcntrl, iswcntrl_l; iswdigit, iswdigit_l; iswlower, iswlower_l;
-    iswprint, iswprint_l; iswpunct, iswpunct_l; iswspace, iswspace_l; iswupper, iswupper_l; iswxdigit, iswxdigit_l;
+    iswgraph, iswgraph_l; iswprint, iswprint_l; iswpunct, iswpunct_l; iswspace, iswspace_l; iswupper, iswupper_l; iswxdigit, iswxdigit_l;
     towlower, towlower_l; towupper, towupper_l;
 }
 pub extern "C" fn toupper(c: c_int, _: Locale) -> c_int {
@@ -353,6 +353,10 @@ pub unsafe extern "C" fn wcsnrtombs(to: *mut u8, from: *mut *const u32, characte
         }
         n
     })
+}
+/// With a state of its own, so the string is a whole one.
+pub unsafe extern "C" fn wcstombs(to: *mut u8, mut from: *const u32, room: usize) -> usize {
+    unsafe { wcsrtombs(to, &mut from, room, &mut State::default()) }
 }
 pub unsafe extern "C" fn wcsrtombs(to: *mut u8, from: *mut *const u32, room: usize, state: *mut State) -> usize {
     with_state!(state, |s: &mut State| unsafe { wcsnrtombs(to, from, usize::MAX, room, s) })

@@ -126,7 +126,7 @@ pub struct Stream {
 }
 
 /// CLOCK_MONOTONIC as a library here gets it.
-fn time() -> i64 {
+pub fn time() -> i64 {
     #[cfg(target_os = "linux")]
     use crate::sys::{TimeSpec, clock_gettime};
     #[cfg(target_os = "macos")]

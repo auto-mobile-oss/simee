@@ -12,13 +12,22 @@
 //! which refuses the same pairs with its own error; `getnameinfo` leaves the choice of the numeric form for a
 //! multicast or reserved address to glibc.
 
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
 unsafe extern "C" {
     #[link_name = "getaddrinfo"]
     fn glibc_getaddrinfo(node: *const c_char, service: *const c_char, hints: *const Glibc, to: *mut *mut Glibc) -> c_int;
     #[link_name = "freeaddrinfo"]
     fn glibc_freeaddrinfo(list: *mut Glibc);
+    #[link_name = "gethostbyname_r"]
+    fn glibc_gethostbyname_r(
+        name: *const c_char,
+        entry: *mut c_void,
+        buffer: *mut c_char,
+        size: usize,
+        result: *mut *mut c_void,
+        error: *mut c_int,
+    ) -> c_int;
     #[link_name = "getnameinfo"]
     fn glibc_getnameinfo(
         sa: *const u8,
@@ -333,3 +342,30 @@ const _: () = {
     assert!(size_of::<Found>() == 48 && size_of::<Glibc>() == 48);
     assert!(std::mem::offset_of!(Found, name) == 24 && std::mem::offset_of!(Found, address) == 32);
 };
+
+/// `gethostbyname_r(name, entry, buffer, size, result, error)`: glibc's own, whose `struct hostent` is Android's, with the
+/// arguments checked first. It answers `0` and fills `*result`, or the error number (`ERANGE` when `buffer` is too small,
+/// `EINVAL` for a null name, entry or result) with `*result` null, and `*error` says why a name has no address
+/// (`HOST_NOT_FOUND`, `TRY_AGAIN`, ...: the same numbers on both). The name is looked up by the host's own resolver, as
+/// `getaddrinfo` does here.
+pub unsafe extern "C" fn gethostbyname_r(
+    name: *const c_char,
+    entry: *mut c_void,
+    buffer: *mut c_char,
+    size: usize,
+    result: *mut *mut c_void,
+    error: *mut c_int,
+) -> c_int {
+    const EINVAL: c_int = 22;
+    if result.is_null() {
+        return EINVAL;
+    }
+    // SAFETY: the caller's place for the answer.
+    unsafe { result.write(std::ptr::null_mut()) };
+    if name.is_null() || entry.is_null() || buffer.is_null() && size != 0 {
+        return EINVAL;
+    }
+    let mut ignored = 0;
+    // SAFETY: glibc's function, with the caller's own places; one for the reason, which glibc always writes.
+    unsafe { glibc_gethostbyname_r(name, entry, buffer, size, result, if error.is_null() { &raw mut ignored } else { error }) }
+}

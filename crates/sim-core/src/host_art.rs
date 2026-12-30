@@ -4,9 +4,8 @@
 //!
 //! Each host has its own runtime, a [`Build`], and all of them are simee's own build of Android 16's from
 //! source (auto-mobile-oss/host-art): [`LINUX_X86_64`] and [`MACOS_ARM64`] share everything but their files,
-//! their native library's name and layoutlib's library, and neither has `android.*`. A Mac's comes with the
-//! compiler `dex2oat`, so that a boot image of the framework is made once on the user's machine; Linux's
-//! archive has none yet, so it starts from the boot jars alone. A test that touches the framework needs a
+//! their native library's name and layoutlib's library, and neither has `android.*`. Both come with the
+//! compiler `dex2oat`, so that a boot image of the framework is made once on the user's machine. A test that touches the framework needs a
 //! [`Framework`], the boot jars of a system image plus layoutlib's host `libandroid_runtime`, all of the
 //! runtime's own Android release (section 9): API 36 on both. A test that doesn't runs with the runtime's
 //! own libcore alone, the `jvm` profile.
