@@ -296,8 +296,9 @@ pub struct StageArgs {
     #[arg(long)]
     pub accept_android_sdk_license: bool,
     /// iOS: where a runtime comes from. `auto` (default): the cache, then Apple's public catalog (once the
-    /// Xcode license is accepted), then `xcodebuild`.
-    #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache"])]
+    /// Xcode license is accepted), then `xcodebuild`. `installed` downloads and stages nothing: it stores the image of a
+    /// runtime this Mac has installed in the cache.
+    #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache", "installed"])]
     pub source: Option<String>,
     /// iOS: a shared download cache, a directory (read and filled), a read-only https mirror, or
     /// `s3://bucket/prefix` (docs/farm.md "A shared runtime cache"); default `SIMEE_RUNTIME_CACHE`.
@@ -557,9 +558,9 @@ pub fn gets_xcode(method: &str, params: &Value) -> bool {
     }
 }
 
-/// Whether the call stores a runtime in a shared cache, where a Ctrl-C must not leave half an upload.
+/// Whether the call may store a runtime in a shared cache, where a Ctrl-C must not leave half a copy or upload.
 pub fn fills_a_cache(method: &str, params: &Value) -> bool {
-    method == "tooling_stage" && params["cache_write"] == true
+    sim_api::stores_runtime(method, params)
 }
 
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
@@ -1194,6 +1195,7 @@ fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
     for i in results {
         let detail = match i["status"].as_str() {
             Some("staged") => format!("r{} staged ({})", text(&i["revision"]), size(i["bytes"].as_u64().unwrap_or(0))),
+            Some("stored") => format!("r{}, nothing downloaded", text(&i["revision"])),
             Some("applied" | "rolled_back") => format!("{} -> {}", text(&i["from"]), text(&i["to"])),
             _ => i["reason"].as_str().unwrap_or_default().to_owned(),
         };
@@ -1215,8 +1217,12 @@ fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
         if fill["stored"] == true {
             let at = fill["object"].as_str().or_else(|| fill["dir"].as_str()).unwrap_or("the cache");
             let already = if fill["was_there"] == true { " already" } else { "" };
-            writeln!(out, "{:<19} in the cache{already}: {at}", "")?;
-        } else if let Some(why) = fill["reason"].as_str() {
+            let from = fill["from"].as_str().map(|f| format!(" (from the {f})")).unwrap_or_default();
+            writeln!(out, "{:<19} in the cache{already}: {at}{from}", "")?;
+            if let Some(n) = fill["note"].as_str() {
+                writeln!(out, "{:<19} note: {n}", "")?;
+            }
+        } else if let Some(why) = fill["reason"].as_str().filter(|_| fill["reason"] != i["reason"]) {
             writeln!(out, "{:<19} not stored in the cache: {why}", "")?;
         }
         if let Some(by) = i["in_use_by"].as_array().filter(|b| !b.is_empty()) {
@@ -2231,6 +2237,11 @@ mod tests {
         assert!(params["cache_write"] == true && fills_a_cache(&method, &params), "{params}");
         let (method, params) = stage("ios", false).expect("sent");
         assert!(params.get("cache_write").is_none() && !fills_a_cache(&method, &params), "{params}");
+        assert!(
+            fills_a_cache("tooling_stage", &json!({"source": "installed"})) && !fills_a_cache("tooling_stage", &json!({"source": "auto"}))
+        );
+        let dir = json!({"platform": "ios", "cache": "/srv/runtimes"});
+        assert!(fills_a_cache("tooling_stage", &dir) && !fills_a_cache("tooling_apply", &dir), "a directory is filled unasked");
         assert!(stage("android", true).expect_err("android").to_string().contains("--platform ios"));
     }
 
@@ -2253,6 +2264,10 @@ mod tests {
              "cache_fill": {"stored": false, "reason": "no image"}},
             {"id": "watchos:23T570", "status": "staged", "bytes": 1, "cache_fill": {"stored": true, "object": "s3://farm-cache/rt/w.dmg", "was_there": false}},
             {"id": "xros:23N1", "status": "staged", "bytes": 1, "cache_fill": {"stored": true, "object": "s3://farm-cache/rt/x.dmg", "was_there": true}},
+            {"id": "ios:23E244", "status": "stored", "revision": "23E244", "source": "installed",
+             "cache_fill": {"stored": true, "dir": "/srv/rt/ios-23E244", "was_there": false, "from": "installed image"}},
+            {"id": "ios:23C54", "status": "failed", "revision": "23C54", "source": "installed", "reason": "two .dmg files",
+             "cache_fill": {"stored": false, "reason": "two .dmg files"}},
             {"id": "ios:22G86", "status": "failed", "revision": "22G86", "source": "cache", "reason": "cache: no entry"}]});
         let mut out = Vec::new();
         print_change(&r, &mut out).expect("printed");
@@ -2266,10 +2281,13 @@ mod tests {
             "not stored in the cache: no image\n",
             "in the cache: s3://farm-cache/rt/w.dmg\n",
             "in the cache already: s3://farm-cache/rt/x.dmg\n",
+            "stored              ios:23E244  r23E244, nothing downloaded\n",
+            "in the cache: /srv/rt/ios-23E244 (from the installed image)\n",
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
         assert_eq!(text.matches("source: ").count(), 3, "nothing served the failed one: {text}");
+        assert_eq!(text.matches("two .dmg files").count(), 1, "a reason is said once: {text}");
     }
 
     #[test]

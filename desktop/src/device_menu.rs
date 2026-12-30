@@ -1535,7 +1535,7 @@ mod tests {
         let (mut rt, _g) = window();
         WINDOW_BOOTS.lock().unwrap_or_else(PoisonError::into_inner).clear();
         rt.state.admission = crate::admission::Gate::with_call(admit);
-        rt.state.booter = Some(std::sync::Arc::new(|d: &DeviceInfo| {
+        rt.state.booter = Some(std::sync::Arc::new(|d: &DeviceInfo, _: &str| {
             WINDOW_BOOTS.lock().unwrap_or_else(PoisonError::into_inner).push(d.udid.clone());
             Some(Box::new(|| Ok(())))
         }));

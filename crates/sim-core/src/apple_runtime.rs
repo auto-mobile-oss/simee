@@ -72,6 +72,10 @@ pub struct Runtime {
     pub mount_path: Option<String>,
     /// Where a bundle-backed image's parent is mounted.
     pub parent_mount_path: Option<String>,
+    /// `Disk Image`, `Patchable Cryptex Disk Image`, ...
+    pub kind: Option<String>,
+    /// Where the image is: a `.dmg`, or a MobileAsset's `AssetData` folder.
+    pub path: Option<String>,
 }
 
 impl Runtime {
@@ -119,6 +123,8 @@ pub fn parse_runtimes(json: &str) -> Result<Vec<Runtime>, String> {
                 .collect(),
             mount_path: text(r, "mountPath"),
             parent_mount_path: text(r, "parentMountPath"),
+            kind: text(r, "kind"),
+            path: text(r, "path"),
         })
         .collect();
     out.sort_by(|a, b| {

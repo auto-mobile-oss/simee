@@ -1363,6 +1363,15 @@ fn what_it_does(
                 "download and install {what} into the Android SDK (gigabytes for a system image); installed packages are never replaced"
             )
         }
+        "tooling_stage" if args.get("source").and_then(Value::as_str) == Some("installed") => {
+            let cache = args.get("cache").and_then(Value::as_str).map(sim_core::dirs::address_shown);
+            format!(
+                "copy the disk images of the installed simulator runtimes {} (4 to 11 GB each) into {}, for a bucket with this Mac's AWS \
+                 credentials; nothing is downloaded, and the installed runtimes stay as they are",
+                text("items"),
+                cache.map_or_else(|| "this Mac's shared runtime cache".to_owned(), |c| format!("the shared cache `{c}`"))
+            )
+        }
         "tooling_stage" => {
             let items = if args.get("items").is_some_and(|v| !v.is_null()) {
                 text("items")

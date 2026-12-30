@@ -14,6 +14,7 @@ mod another;
 mod boots;
 mod feed;
 mod liveness;
+mod profiles;
 mod requests;
 
 /// A table with a few devices, a farm, leases and a log of the calls it was made.
@@ -61,6 +62,15 @@ struct Fake {
     /// What `failures_watch` and `logs_watch` have after the open.
     failures: Value,
     log: Vec<&'static str>,
+    /// What `profile` answers.
+    profile_answer: Value,
+    /// The profiles in each simulator's ledger, and whether a read says launchd holds them.
+    ledger: BTreeMap<String, Vec<String>>,
+    held_on: Value,
+    /// Why the ledgers can't be read.
+    ledger_error: Option<&'static str>,
+    /// What `boot` answers under `profile`, instead of having applied the one it was given.
+    boot_profile: Option<Value>,
     calls: Vec<(String, Value)>,
 }
 
@@ -93,6 +103,11 @@ impl Fake {
             hardware: BTreeMap::new(),
             failures: json!([]),
             log: Vec::new(),
+            profile_answer: json!({"failed": [], "kept": []}),
+            ledger: BTreeMap::new(),
+            held_on: json!(true),
+            ledger_error: None,
+            boot_profile: None,
             calls: Vec::new(),
         }
     }
@@ -101,6 +116,13 @@ impl Fake {
     fn open(&mut self, dir: &Path, p: &Value) -> Result<Value, String> {
         let clock = self.clock.clone();
         open_clocked(self, dir, &mut FakeProviders(None), p, &|| clock.get())
+    }
+
+    fn apply_profile(&mut self, device: &str, p: &Value) {
+        let on = self.ledger.entry(device.to_owned()).or_default();
+        if let Some(name) = p["profile"].as_str().filter(|n| !on.iter().any(|o| o == n)) {
+            on.push(name.to_owned());
+        }
     }
 
     fn methods(&self) -> Vec<&str> {
@@ -237,6 +259,11 @@ impl Methods for Fake {
                 self.devices.remove(&device);
                 Ok(Value::Null)
             }
+            // Before the boot, as the real one writes them.
+            "boot" if self.boot_fails.contains(&device) && params["profile"].is_string() => {
+                self.apply_profile(&device, params);
+                Err("the simulator didn't come up".into())
+            }
             "boot" if self.boot_fails.contains(&device) => Err("the emulator exited".into()),
             "boot_many" => {
                 let ids: Vec<&str> = params["devices"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -247,8 +274,23 @@ impl Methods for Fake {
             }
             "boot" => {
                 self.clock.set(self.clock.get() + self.boot_ms);
+                self.apply_profile(&device, params);
                 self.devices.insert(device, "Booted");
-                Ok(json!({"boot_s": 1.0}))
+                let mut out = json!({"boot_s": 1.0, "was_booted": false});
+                if let Some(name) = params["profile"].as_str() {
+                    out["profile"] = self.boot_profile.clone().unwrap_or_else(|| json!({"name": name, "disabled": 60, "failed": []}));
+                }
+                Ok(out)
+            }
+            "profile" if params["name"].is_null() && self.ledger_error.is_some() => Err(self.ledger_error.unwrap_or_default().into()),
+            "profile" if params["name"].is_null() => {
+                let on = self.ledger.get(&device).into_iter().flatten();
+                Ok(json!({"applied": on.map(|p| (p.clone(), self.held_on.clone())).collect::<serde_json::Map<_, _>>()}))
+            }
+            "profile" if self.devices.get(&device) != Some(&"Shutdown") => Err(format!("{device} isn't shut down")),
+            "profile" => {
+                self.ledger.entry(device).or_default().retain(|p| params["name"] != p.as_str());
+                Ok(self.profile_answer.clone())
             }
             "reset" if self.reset_fails.contains(&device) => Err(self.reset_error.clone()),
             "reset" => {
@@ -1625,7 +1667,7 @@ fn a_session_held_to_some_devices_takes_or_makes_no_other() {
     // A golden that isn't in the list is none.
     let mut t = Fake::new(&[("GOLD", "Shutdown")]);
     t.platform = "ios";
-    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": true}]);
+    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": true, "profile": null}]);
     let mut p = json!({"requirements": {"platform": "ios", "state": "golden-17"}});
     p[crate::WITHIN] = json!({"devices": [], "create": true});
     assert!(t.open(&state_dir("within-golden"), &p).expect_err("another's").starts_with("state_unavailable:"));
@@ -1637,7 +1679,7 @@ fn a_golden_is_cloned_once_and_reset_after() {
     let dir = state_dir("state-golden");
     let mut t = Fake::new(&[("GOLD", "Shutdown"), ("other", "Booted")]);
     t.platform = "ios";
-    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": true}]);
+    t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": true, "profile": null}]);
     let p = json!({"requirements": {"platform": "ios", "state": "golden-17"}});
     let first = t.open(&dir, &p).expect("opens");
     assert_eq!((&t.called("clone")[0]["device"], &first["created"]), (&json!("GOLD"), &json!(true)));

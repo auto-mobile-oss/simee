@@ -12,8 +12,8 @@ use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
 use super::{
-    Another, Halt, Listed, Store, Within, another, check, first_of, held, host_busy, look, makes, may_make, no_room, order, place, prepare,
-    refuse, requirement_of, undone_soon,
+    Another, Halt, Listed, Look, Store, Within, another, check, first_of, held, host_busy, look, makes, may_make, no_room, order, place,
+    prepare, refuse, requirement_of, undone_soon,
 };
 
 /// `no_set`: the iOS device set the call uses is the namespace's own, and nothing has made it yet.
@@ -72,7 +72,7 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, (within, make): (With
     if matches.is_empty() {
         may_make(within, make)?;
         let what = first_of(t, &look)?;
-        out["create"] = create_json(&what);
+        out["create"] = create_json(&look, &what)?;
         return admitted(t, state, want.platform, what.form_factor(&look), None);
     }
     let Some(first) = free.first() else {
@@ -87,7 +87,7 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, (within, make): (With
         let what = another(t, &look, within, make).map_err(every)?;
         let kind = place::Kind { platform: want.platform, form_factor: what.form_factor(&look) };
         place::look(t, state, kind, None).map_err(|held| every(no_room(held)))?;
-        out["create"] = create_json(&what);
+        out["create"] = create_json(&look, &what)?;
         return Ok(());
     };
     // A running device is reused whatever the host's verdict; any other needs a boot.
@@ -103,7 +103,9 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, (within, make): (With
     Ok(())
 }
 
-fn create_json(what: &Another) -> Value {
+/// `create`; the refusal of an open without a `profile` when the golden's isn't known.
+fn create_json(look: &Look, what: &Another) -> Result<Value, String> {
+    look.profile(None, matches!(what, Another::Clone(_)))?;
     let mut create = match what {
         Another::Clone(golden) => json!({"clone_of": golden}),
         Another::New(plan) => {
@@ -111,7 +113,7 @@ fn create_json(what: &Another) -> Value {
         }
     };
     drop_nulls(&mut create);
-    create
+    Ok(create)
 }
 
 /// Whether the host admits a boot now.
