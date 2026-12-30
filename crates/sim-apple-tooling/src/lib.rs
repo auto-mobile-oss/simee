@@ -10,6 +10,8 @@ pub mod apple_tooling;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake_http;
 #[cfg(any(test, feature = "testing"))]
+pub mod fake_s3;
+#[cfg(any(test, feature = "testing"))]
 pub mod fake_xip;
 pub mod ios_golden;
 pub mod prebuilt;

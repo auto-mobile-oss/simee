@@ -20,6 +20,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManagerGlobal
 import android.view.WindowRelayoutResult
+import android.view.accessibility.AccessibilityManager
 import java.io.File
 import java.util.Locale
 
@@ -40,6 +41,11 @@ fun screen() = if (isWide) Rect(0, 0, HEIGHT, WIDTH) else Rect(0, 0, WIDTH, HEIG
 private fun rootOf(window: Any?) = (WindowManagerGlobal.getInstance().get("mRoots") as List<*>).firstOrNull { it?.get("mWindow") === window }
 
 private val requests = java.util.concurrent.atomic.AtomicInteger()
+
+/** One an app made, with a number of its own. */
+fun request(wanted: android.net.NetworkCapabilities, type: Any): android.net.NetworkRequest =
+  android.net.NetworkRequest::class.java.declaredConstructors.first { it.parameterCount == 4 }.apply { isAccessible = true }.newInstance(wanted, -1, requests.incrementAndGet(), type)
+    as android.net.NetworkRequest
 
 /** The one volume a phone has: its emulated shared storage, in a folder of the run's. */
 private fun sharedStorage(at: File): android.os.storage.StorageVolume {
@@ -81,11 +87,8 @@ object Fonts {
     }
 }
 
-/**
- * No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. And /data, which SQLite
- * libraries ask the block size of and apps the free space of, is the disk the app's files are on.
- */
-class Offline(os: libcore.io.Os, private val data: String) : libcore.io.ForwardingOs(os) {
+/** Files as a phone has them: /data, which SQLite libraries ask the block size of and apps the free space of, is the disk the app's files are on. */
+open class Files(os: libcore.io.Os, private val data: String) : libcore.io.ForwardingOs(os) {
   override fun statvfs(path: String?): android.system.StructStatVfs = super.statvfs(if (path == "/data") data else path)
 
   override fun open(path: String?, flags: Int, mode: Int): java.io.FileDescriptor {
@@ -107,6 +110,16 @@ class Offline(os: libcore.io.Os, private val data: String) : libcore.io.Forwardi
 
   override fun gettid(): Int = if (Natives.hasLoader) Natives.threadId() else super.gettid()
 
+  /** Each datagram socket asks to get what is sent to its own groups only, which a Mac has no option for. */
+  override fun setsockoptInt(fd: java.io.FileDescriptor?, level: Int, option: Int, value: Int) {
+    val own = field(android.system.OsConstants::class.java, "IP_MULTICAST_ALL").getInt(null)
+    if (level == android.system.OsConstants.IPPROTO_IP && option == own && value == 0 && super.uname().sysname != "Linux") return
+    super.setsockoptInt(fd, level, option, value)
+  }
+}
+
+/** No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. */
+class Offline(os: libcore.io.Os, data: String) : Files(os, data) {
   override fun android_getaddrinfo(node: String?, hints: android.system.StructAddrinfo?, netId: Int): Array<java.net.InetAddress> {
     // An address in numbers, which nobody has to be asked for, and this phone itself.
     if (hints != null && hints.ai_flags and android.system.OsConstants.AI_NUMERICHOST != 0) return super.android_getaddrinfo(node, hints, netId)
@@ -151,11 +164,8 @@ class Offline(os: libcore.io.Os, private val data: String) : libcore.io.Forwardi
     if (deaf(fd) == null) super.setsockoptGroupReq(fd, level, option, value)
   }
 
-  /** Each datagram socket asks to get what is sent to its own groups only. A Mac has no such option, and here nothing is sent. */
   override fun setsockoptInt(fd: java.io.FileDescriptor?, level: Int, option: Int, value: Int) {
     deaf(fd)?.let { d -> return synchronized(d) { d.options[level to option] = value } }
-    val own = field(android.system.OsConstants::class.java, "IP_MULTICAST_ALL").getInt(null)
-    if (level == android.system.OsConstants.IPPROTO_IP && option == own && value == 0 && super.uname().sysname != "Linux") return
     super.setsockoptInt(fd, level, option, value)
   }
 
@@ -310,6 +320,7 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       if (a[2] == "GET_secure" && a[3] == android.provider.Settings.Secure.ANDROID_ID) putString("value", number)
       // The keyboard every phone has one of. Launchers and fields look at its name.
       if (a[2] == "GET_secure" && a[3] == android.provider.Settings.Secure.DEFAULT_INPUT_METHOD) putString("value", "com.android.inputmethod.latin/.LatinIME")
+      if (WiFi.on && a[2] == "GET_global") WiFi.settings[a[3]]?.let { putString("value", it) }
       if (!animations && a[2] == "GET_global" && a[3] in ANIMATION_SCALES) putString("value", "0")
     }
   })
@@ -377,13 +388,13 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
     "input_method" to inputMethod,
     "autofill" to autofill,
     // A phone in flight mode: no network, and none to come. A request is taken, and never fulfilled.
-    "connectivity" to listOf("requestNetwork", "listenForNetwork", "pendingRequestForNetwork", "getDefaultRequest").associateWith { _ -> { a: Array<out Any?> ->
-      val wanted = a.firstNotNullOfOrNull { it as? android.net.NetworkCapabilities } ?: android.net.NetworkCapabilities()
-      val kind = Class.forName("android.net.NetworkRequest\$Type")
-      android.net.NetworkRequest::class.java.declaredConstructors.first { it.parameterCount == 4 }.apply { isAccessible = true }
-        .newInstance(wanted, -1, requests.incrementAndGet(), field(kind, "LISTEN").get(null))
-    } } + listOf("getActiveNetwork", "getActiveNetworkInfo", "getNetworkCapabilities", "getProxyForNetwork").associateWith { _ -> { _: Array<out Any?> -> null } } +
-      mapOf("isActiveNetworkMetered" to { _ -> true }),
+    "connectivity" to
+      if (WiFi.on) WiFi.connectivity
+      else
+        listOf("requestNetwork", "listenForNetwork", "pendingRequestForNetwork", "getDefaultRequest").associateWith { _ -> { a: Array<out Any?> ->
+          request(a.firstNotNullOfOrNull { it as? android.net.NetworkCapabilities } ?: android.net.NetworkCapabilities(), field(Class.forName("android.net.NetworkRequest\$Type"), "LISTEN").get(null)!!)
+        } } + listOf("getActiveNetwork", "getActiveNetworkInfo", "getNetworkCapabilities", "getProxyForNetwork").associateWith { _ -> { _: Array<out Any?> -> null } } +
+          mapOf("isActiveNetworkMetered" to { _ -> true }),
     // Someone is looking at the screen.
     "power" to listOf("isInteractive", "isDisplayInteractive").associateWith { _ -> { _: Array<out Any?> -> true } },
     // No SIM: none of its numbers is one.
@@ -408,7 +419,7 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       "getSystemSessionInfoForPackage" to { a -> onSpeaker(a.last() as String) },
     ),
     // In flight mode it is off, and that is a state it tells.
-    "wifi" to mapOf(
+    "wifi" to if (WiFi.on) WiFi.wifi else mapOf(
       "getWifiEnabledState" to { _ -> android.net.wifi.WifiManager.WIFI_STATE_DISABLED },
       "getConnectionInfo" to { _ -> android.net.wifi.WifiInfo::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance() },
     ),
@@ -420,9 +431,10 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       "getCacheQuotaBytes" to { _ -> 64L shl 20 },
       "getAllocatableBytes" to { _ -> File(app.info.dataDir).usableSpace },
     ),
-    // An accessibility service is on, as simee's is on a device: Compose keeps its nodes current only then.
+    // An accessibility service is on, as simee's is on a device: Compose and Flutter keep their nodes current only then.
     "accessibility" to mapOf(
-      "addClient" to { _ -> 1L },
+      // Two numbers in one: that one is on, and which events it wants, which is all.
+      "addClient" to { _ -> (AccessibilityManager.STATE_FLAG_ACCESSIBILITY_ENABLED.toLong() shl 32) or 0xffff_ffffL },
       "getEnabledAccessibilityServiceList" to { _ -> listOf(service()) },
       "getInstalledAccessibilityServiceList" to { _ -> ParceledListSlice(listOf(service())) },
       "getRecommendedTimeoutMillis" to { _ -> 0L },

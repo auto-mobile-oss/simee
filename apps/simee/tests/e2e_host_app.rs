@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Each step and a text its screen has to show.
 const STEPS: [(&str, &str); 18] = [
@@ -43,7 +43,7 @@ fn host_app(args: &[&str]) -> (bool, Value) {
         let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
         simee.arg("host-app").args(args).arg("--json");
         if unconfined {
-            simee.arg("--no-sandbox");
+            simee.args(["--no-sandbox", "--no-network"]);
         }
         simee.output().expect("simee runs")
     };
@@ -150,11 +150,35 @@ fn opengl_runs() -> Option<&'static [&'static str]> {
 
 /// An APK of a manifest and files.
 fn pack(manifest: &Path, files: &[(&str, PathBuf)], to: &Path) -> Option<()> {
+    pack_with(manifest, None, files, to)
+}
+
+fn aapt2() -> Option<PathBuf> {
+    let tools = std::fs::read_dir(sdk_root()?.join("build-tools")).ok()?;
+    tools.flatten().map(|d| d.path().join("aapt2")).filter(|p| p.is_file()).max()
+}
+
+/// The same with a folder of resources.
+fn pack_with(manifest: &Path, resources: Option<&Path>, files: &[(&str, PathBuf)], to: &Path) -> Option<()> {
     let sdk = sdk_root()?;
-    let aapt2 = std::fs::read_dir(sdk.join("build-tools")).ok()?.flatten().map(|d| d.path().join("aapt2")).filter(|p| p.is_file()).max()?;
+    let aapt2 = aapt2()?;
+    let compiled = to.with_extension("res.zip");
+    if let Some(dir) = resources {
+        let out = Command::new(&aapt2).args(["compile", "--dir"]).arg(dir).arg("-o").arg(&compiled).output().expect("aapt2 runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
     let platform =
         std::fs::read_dir(sdk.join("platforms")).ok()?.flatten().map(|d| d.path().join("android.jar")).filter(|p| p.is_file()).max()?;
-    let out = Command::new(aapt2).arg("link").arg("--manifest").arg(manifest).arg("-I").arg(platform).arg("-o").arg(to).output();
+    let out = Command::new(aapt2)
+        .arg("link")
+        .arg("--manifest")
+        .arg(manifest)
+        .arg("-I")
+        .arg(platform)
+        .arg("-o")
+        .arg(to)
+        .args(resources.map(|_| &compiled))
+        .output();
     let out = out.expect("aapt2 runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let apk = std::fs::OpenOptions::new().read(true).write(true).open(to).expect("the APK");
@@ -283,7 +307,8 @@ fn a_screen_is_looked_at_once_it_has_loaded() {
     assert!(v["start_ms"].as_u64().expect("a time") < 8_000, "{v:#}");
 }
 
-/// A media session finds its service through a module of the framework, which only a started process has set up.
+/// A media session finds its service through a module of the framework, which only a started process has set up. An
+/// accessibility service is on, without which Flutter tells no texts.
 #[test]
 #[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
 fn a_media_session_opens() {
@@ -296,7 +321,7 @@ fn a_media_session_opens() {
     let (passed, v) = host_app(&args);
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"].as_array().expect("texts");
-    assert!(texts.iter().any(|t| t == "SESSION: true [Phone true]"), "{v:#}");
+    assert!(texts.iter().any(|t| t == "SESSION: true [Phone true], accessible true"), "{v:#}");
 }
 
 /// Video in each format this build decodes, into buffers and on a surface: what the fixture says is what it says on an
@@ -326,8 +351,12 @@ fn an_app_decodes_video() {
     let (passed, v) = host_app(&args);
     assert!(passed, "{v:#}");
     let texts = v["steps"][1]["texts"].to_string();
-    let formats =
-        [("video/avc", cfg!(feature = "openh264")), ("video/x-vnd.on2.vp9", cfg!(feature = "vp9")), ("video/av01", cfg!(feature = "av1"))];
+    let formats = [
+        ("video/avc", cfg!(feature = "openh264")),
+        ("video/x-vnd.on2.vp8", cfg!(feature = "vp8")),
+        ("video/x-vnd.on2.vp9", cfg!(feature = "vp9")),
+        ("video/av01", cfg!(feature = "av1")),
+    ];
     for (format, here) in formats {
         let said = if here { "64x64, red at 0, blue at 500, stopped: IllegalStateException; shown 2" } else { "no decoder" };
         assert!(texts.contains(&format!("{format}: {said}")), "{format}: {texts}");
@@ -335,6 +364,201 @@ fn an_app_decodes_video() {
     if formats.iter().any(|(_, here)| *here) {
         assert!(shows(&png, (200, 500), [0, 0, 255]), "the last picture is blue");
     }
+}
+
+/// A web server over TLS on 127.0.0.1 that answers each request with "hello", with a certificate of an authority made for
+/// this run, which nobody else trusts. The tests have no TLS of their own: aws-lc's C would come with it.
+struct Tls {
+    server: std::process::Child,
+    port: u16,
+    /// The authority's certificate.
+    authority: PathBuf,
+}
+
+impl Drop for Tls {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+const HELLO: &str = "
+import socket, ssl, sys
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain(sys.argv[1], sys.argv[2])
+server = socket.create_server(('127.0.0.1', 0))
+print(server.getsockname()[1], flush=True)
+while True:
+    try:
+        with tls.wrap_socket(server.accept()[0], server_side=True) as c:
+            f = c.makefile('rwb')
+            while f.readline().strip():
+                pass
+            f.write(b'HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\nConnection: close\\r\\n\\r\\nhello')
+            f.flush()
+    except OSError:
+        pass
+";
+
+impl Tls {
+    fn start(dir: &Path) -> Tls {
+        use std::io::{BufRead as _, BufReader};
+        let openssl = |args: &str| {
+            let out = Command::new("openssl").current_dir(dir).args(args.split(' ')).output().expect("openssl runs");
+            assert!(out.status.success(), "openssl {args}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        std::fs::write(dir.join("names"), "subjectAltName=DNS:localhost,IP:127.0.0.1\n").expect("written");
+        openssl("req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj /CN=simee-fixture");
+        openssl("req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj /CN=localhost");
+        openssl("x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile names -out server.pem");
+        let mut python = Command::new("python3");
+        python.args(["-I", "-c", HELLO]).arg(dir.join("server.pem")).arg(dir.join("server.key"));
+        let mut server = python.stdout(std::process::Stdio::piped()).spawn().expect("python3 runs");
+        let mut line = String::new();
+        let said = BufReader::new(server.stdout.take().expect("piped")).read_line(&mut line);
+        let mut tls = Tls { server, port: 0, authority: dir.join("ca.pem") };
+        said.expect("its port");
+        tls.port = line.trim().parse().expect("a port");
+        tls
+    }
+}
+
+/// A server on 127.0.0.1 that sends each line and datagram back with "got " before it. What begins as TLS does goes to `tls`.
+fn echo(tls: u16) -> u16 {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = tcp.local_addr().expect("bound").port();
+    let udp = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("the same port");
+    std::thread::spawn(move || {
+        let mut b = [0; 64];
+        while let Ok((n, from)) = udp.recv_from(&mut b) {
+            let _ = udp.send_to(&[b"got ", &b[..n]].concat(), from);
+        }
+    });
+    std::thread::spawn(move || {
+        for one in tcp.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut first = [0];
+                if one.peek(&mut first).is_ok_and(|n| n == 1) && first == [0x16] {
+                    let to = std::net::TcpStream::connect(("127.0.0.1", tls)).expect("the TLS server");
+                    let (from, back) = (one.try_clone().expect("cloned"), to.try_clone().expect("cloned"));
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut &from, &mut &back);
+                        let _ = back.shutdown(std::net::Shutdown::Write);
+                    });
+                    let _ = std::io::copy(&mut &to, &mut &one);
+                    let _ = one.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+                let mut line = String::new();
+                if BufReader::new(&one).read_line(&mut line).is_ok() && !line.is_empty() {
+                    let _ = (&one).write_all(format!("got {line}").as_bytes());
+                }
+            });
+        }
+    });
+    port
+}
+
+/// What the fixture says of a phone on Wi-Fi, as an Android 16 emulator does, but for its datagram, which `adb reverse` brings no server.
+const ONLINE: &[&str] = &[
+    "active true",
+    "all true",
+    "can wifi internet true, validated true, unmetered true, no vpn true, unrestricted true, trusted true, foreground true, awake true",
+    "link interface wlan0, addresses true, default route true, servers true, proxy null, private false",
+    "info WIFI, connected true, available true, state CONNECTED/CONNECTED, roaming false, extra",
+    "info of wifi true",
+    "metered false",
+    "default active true",
+    "restricted background 1",
+    "proxy null",
+    "wifi 3 true",
+    "wifi network <unknown ssid> 02:00:00:00:00:00 COMPLETED, address true, speed true",
+    "flight mode 0",
+    "default callback available, capabilities, link, blocked false",
+    "callback available, capabilities, link, blocked false",
+    "requested available, capabilities, link, blocked false",
+    "cellular",
+    "changed 1 gone false",
+    "wifi changed 3",
+    "tcp got tcp, no delay true, keep alive false, to true 127.0.0.1",
+    "tcp of the network got tcp, no delay true, keep alive false, to true 127.0.0.1",
+    "udp got udp from true, bound true",
+    "refused ConnectException: failed to connect to /127.0.0.1 (port N)",
+    "refused at once ConnectException: failed to connect to /127.0.0.1 (port N)",
+    "too late SocketTimeoutException: Read timed out",
+    "no such name UnknownHostException: Unable to resolve host \"nobody.invalid\"",
+    "bound true true true null",
+    "localhost true",
+    "of the network true",
+    "http IOException: Cleartext HTTP traffic to 127.0.0.1 not permitted",
+    "https 200 hello",
+    "https of nobody trusted SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.",
+    "trusts many true, all of them the system's true, the same true",
+];
+
+/// The only test that runs an app without the sandbox on purpose: simee's own fixture, with a server on this host. It asks for one name, which
+/// is nobody's.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's build tools"]
+fn without_the_sandbox_the_phone_is_on_wifi() {
+    let Some(_) = sdk() else { return };
+    let dir = sim_core::scratch::Scratch::new("e2e-host-app-online");
+    let apk = dir.join("fixture.apk");
+    if aapt2().is_none() {
+        return eprintln!("skipped: no aapt2 in the SDK");
+    }
+    let tls = Tls::start(&dir);
+    // The app has rules for its network: for localhost, and for no other name, it trusts the authority of that server.
+    let res = dir.join("res");
+    std::fs::create_dir_all(res.join("raw")).expect("a folder");
+    std::fs::create_dir_all(res.join("xml")).expect("a folder");
+    std::fs::copy(&tls.authority, res.join("raw/authority.pem")).expect("copied");
+    let rules = r#"<network-security-config><domain-config><domain>localhost</domain><trust-anchors><certificates src="@raw/authority" /></trust-anchors></domain-config></network-security-config>"#;
+    std::fs::write(res.join("xml/network.xml"), rules).expect("written");
+    let manifest = std::fs::read_to_string(fixture().join("AndroidManifest.xml")).expect("the manifest");
+    let ruled = manifest.replace("<application ", "<application android:networkSecurityConfig=\"@xml/network\" ");
+    assert_ne!(ruled, manifest);
+    std::fs::write(dir.join("AndroidManifest.xml"), ruled).expect("written");
+    let dex = [("classes.dex", fixture().join("Broadcasts.dex"))];
+    pack_with(&dir.join("AndroidManifest.xml"), Some(&res), &dex, &apk).expect("an APK");
+    let port = format!("text {}", echo(tls.port));
+    let run = |network: &[&str], waits: usize| {
+        let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+        simee.arg("host-app").arg(&apk).args(["--activity", "simee.fixture.broadcasts.Online", "--json", "--no-sandbox"]).args(network);
+        simee.args(["--step", "tap port", "--step", &port, "--step", "tap Go"]);
+        for _ in 0..waits {
+            simee.args(["--step", "swipe 900,2300 900,2290 2500"]);
+        }
+        let out = simee.args(["--step", "observe"]).output().expect("simee runs");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        assert!(out.status.success(), "{v:#}");
+        let texts = v["steps"].as_array().and_then(|s| s.last()).map(|s| s["texts"].clone()).unwrap_or_default();
+        let said = texts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|t| t.starts_with("ONLINE"))
+            .unwrap_or_default()
+            .to_owned();
+        (v, said)
+    };
+    let (v, said) = run(&[], 3);
+    assert_eq!((&v["sandboxed"], &v["network"]), (&json!(false), &json!(true)));
+    let lines: Vec<&str> = said.lines().skip(1).map(str::trim).collect();
+    assert_eq!(lines.len(), ONLINE.len(), "{said}");
+    for (line, want) in lines.iter().zip(ONLINE) {
+        assert!(
+            line.starts_with(want) && (!want.starts_with("refused") || line.ends_with("ECONNREFUSED (Connection refused)")),
+            "{line}\n{want}"
+        );
+    }
+    let outside = v.to_string();
+    assert!(!outside.contains("the network: "), "using it is nothing that stands in: {v:#}");
+    let (v, said) = run(&["--no-network"], 3);
+    assert_eq!(v["network"], false);
+    assert!(said.contains("active false") && said.contains("metered true") && !said.contains("got tcp"), "flight mode: {said}");
 }
 
 /// What the fixture's screen with sound says, as an Android 16 emulator does: of a decoder what comes out, and again after

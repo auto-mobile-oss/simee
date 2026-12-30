@@ -16,10 +16,12 @@ include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
 doctest = false
 
 [features]
-# `fake_http`, a local HTTP server for other crates' tests of the runtime download.
+# `fake_http` and `fake_s3`, a local HTTP server and S3 store for other crates' tests of the runtime download.
 testing = []
 
 [dependencies]
+# `xip`: files with file system compression.
+emu-sparse.workspace = true
 # `xcode_pkg` and `xip`: the xar table of contents is zlib.
 flate2.workspace = true
 # `runtime_fetch::sigv4`: signed requests to an S3 store.

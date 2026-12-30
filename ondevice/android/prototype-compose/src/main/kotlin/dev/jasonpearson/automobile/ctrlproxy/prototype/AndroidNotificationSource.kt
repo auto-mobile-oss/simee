@@ -157,6 +157,8 @@ internal constructor(
     delayMs: Long,
   ) = schedule.add(request, images, window, delayMs)
 
+  override fun advance(prototypeId: String, ms: Long) = schedule.advance(prototypeId, ms)
+
   override fun cancel(prototypeId: String, ids: Set<String>) {
     ids.forEach { schedule.remove(prototypeId, it) }
     ids.forEach { manager.cancel(PrototypeNotificationTags.of(prototypeId, it), NOTIFICATION_ID) }

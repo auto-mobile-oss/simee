@@ -457,7 +457,7 @@ mod over_http {
 
     #[test]
     fn curl_gets_none_of_the_aws_variables() {
-        let request = Request { url: "https://m.example/x".into(), shown: String::new(), headers: Vec::new(), direct: true };
+        let request = Request { url: "https://m.example/x".into(), shown: String::new(), headers: Vec::new(), direct: true, send: None };
         let names = ["AWS_SECRET_ACCESS_KEY", "PATH", "AWS_SESSION_TOKEN", "HTTPS_PROXY", "AWS_X"].map(OsString::from);
         let command = Curl::default().command(&request, Path::new("x"), 1, false, names);
         // What a command removes, it lists without a value.

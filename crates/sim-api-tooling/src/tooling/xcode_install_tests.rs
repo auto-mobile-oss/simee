@@ -347,7 +347,7 @@ mod tools {
 }
 
 /// The real thing: Apple's own `.xip` through Apple's own tools. It needs the file, a few minutes and
-/// about 25 GB, and reads the file only:
+/// about 10 GB, and reads the file only:
 ///
 /// ```text
 /// SIMEE_XIP=<Xcode_27.2.xip> cargo test --release -p simee-api-tooling --lib real_xip -- --ignored --nocapture --test-threads 1
@@ -392,7 +392,8 @@ mod real_xip {
         (m.ino(), m.len(), m.mode(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
     }
 
-    /// One path of an app. Size on disk and quarantine are left out: the readers differ there by design.
+    /// One path of an app. Quarantine is left out, where the readers differ by design, and the size on disk, which
+    /// [`on_disk`] compares.
     #[derive(Debug, PartialEq)]
     struct Entry {
         mode: u32,
@@ -429,13 +430,30 @@ mod real_xip {
         out
     }
 
+    /// The space an app takes, each file once, and how many files are compressed.
+    fn on_disk(root: &Path) -> (u64, usize) {
+        use std::os::macos::fs::MetadataExt as _;
+        let (mut seen, mut folders, mut out) = (BTreeSet::new(), vec![root.to_owned()], (0, 0));
+        while let Some(dir) = folders.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().map(Result::unwrap) {
+                let m = e.metadata().unwrap();
+                if m.is_dir() {
+                    folders.push(e.path());
+                } else if m.is_file() && seen.insert(m.ino()) {
+                    out = (out.0 + m.blocks() * 512, out.1 + usize::from(m.st_flags() & 0x20 != 0));
+                }
+            }
+        }
+        out
+    }
+
     #[test]
-    #[ignore = "needs SIMEE_XIP, a real Xcode .xip, and about 25 GB"]
+    #[ignore = "needs SIMEE_XIP, a real Xcode .xip, and about 10 GB"]
     fn both_backends_install_the_same_xcode() {
         let scratch = Scratch::new("simee-real-xip");
         let base = std::env::var_os("SIMEE_XIP_DIR").map_or_else(|| scratch.path().to_owned(), PathBuf::from);
         let before = stamp();
-        let (mut trees, mut digests) = (Vec::new(), Vec::new());
+        let (mut trees, mut digests, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
         for backend in ["native", "stock"] {
             let dir = base.join(backend);
             let t = Instant::now();
@@ -445,6 +463,9 @@ mod real_xip {
             // Only the app: staging is gone.
             let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
             assert_eq!(names, [PathBuf::from(r["app"].as_str().unwrap())]);
+            let (bytes, compressed) = on_disk(&names[0]);
+            println!("{backend}: {bytes} bytes on disk, {compressed} files compressed");
+            sizes.push(bytes);
             trees.push(tree(&names[0]));
             digests.push((r["sha256"].clone(), r["build"].clone(), r["version"].clone()));
         }
@@ -474,6 +495,7 @@ mod real_xip {
             println!("{what}: {} differ, such as {:#?}", paths.len(), &paths[..paths.len().min(5)]);
         }
         assert!(odd.is_empty(), "the two apps differ");
+        assert!(sizes[0] <= sizes[1] / 20 * 21, "the native app takes more space: {sizes:?}");
     }
 
     #[test]

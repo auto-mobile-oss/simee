@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use sim_core::error_detail::coded;
 use sim_prototype::events::EventFilter;
 use sim_prototype::runtime::{Runtime, Snapshot};
-use sim_prototype::simulate::MAX_ADVANCE_MS;
+use sim_prototype::simulate::ADVANCE_STEP_MS;
 
 pub(crate) const METHODS: &[&str] = &["prototype_run"];
 
@@ -123,8 +123,8 @@ fn step(value: &Value) -> Result<(String, Step), String> {
     let (Some((name, arg)), None) = (keys.next(), keys.next()) else { return Err(KINDS.into()) };
     let ms = |v: &Value, key: &str| {
         v.as_u64()
-            .filter(|ms| *ms <= MAX_ADVANCE_MS)
-            .ok_or_else(|| format!("`{key}` is a whole number of milliseconds, at most {MAX_ADVANCE_MS}"))
+            .filter(|ms| *ms <= ADVANCE_STEP_MS)
+            .ok_or_else(|| format!("`{key}` is a whole number of milliseconds, at most {ADVANCE_STEP_MS}"))
     };
     let step = match name.as_str() {
         "tap" => Step::Tap(arg.as_str().ok_or("`tap` is a node's id or testTag")?.to_owned()),

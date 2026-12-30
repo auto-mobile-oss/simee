@@ -48,6 +48,7 @@ use sim_prototype::media_upload::Refusal;
 use sim_prototype::mock::MockBackendDefinition;
 use sim_prototype::patch::{PatchOptions, apply_patch, patch_touches_state};
 use sim_prototype::revisions::{Operation, Patched, Platform as ShownOn, Revision, Shown};
+use sim_prototype::simulate::PUSH_EVENT;
 use sim_prototype::{ValidationOptions, validate_spec, validate_value};
 
 use crate::params::{need_str, str_param};
@@ -174,6 +175,23 @@ struct Plan {
     /// The mock backend an action is on, and what is asked of it.
     mocked: Option<(String, Mocked)>,
     media: Option<media::Ask>,
+    /// The app of its own a push goes to, running or not (#4093).
+    app: Option<String>,
+}
+
+impl Plan {
+    /// The app, the prototype and the push of a `simulate` that names an app.
+    fn app_push(&self) -> Option<(&str, &str, &Value)> {
+        match (&self.app, &self.id, &self.inject) {
+            (Some(app), Some(id), Some(Injection::Event(_, push))) => Some((app, id, push)),
+            _ => None,
+        }
+    }
+}
+
+/// What a push to an app of the prototype's own answers.
+fn pushed(app: &str, id: &str, answer: &Value) -> Value {
+    json!({"id": id, "bundle_id": app, "delivered": PUSH_EVENT, "simulated": true, "handled": answer["handled"], "delivery": answer["delivery"]})
 }
 
 /// How often a connection that shows a prototype is read between calls, and for how long. CtrlProxy pings
@@ -268,7 +286,16 @@ pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, St
         p,
         &mut (),
         |_| None,
-        (|_: &mut ()| Ok(plan), |_: &mut (), plan: Plan| run_shared(&shared, &d.info.udid, &plan, || connect(android, d))),
+        (
+            |_: &mut ()| Ok(plan),
+            |_: &mut (), plan: Plan| match plan.app_push() {
+                Some((app, id, push)) => {
+                    let answer = d.adb(android)?.prototype_push(app, id, &push.to_string()).map_err(|e| format!("prototype: {e}"))?;
+                    Ok(pushed(app, id, &answer))
+                }
+                None => run_shared(&shared, &d.info.udid, &plan, || connect(android, d)),
+            },
+        ),
         (|_: &mut ()| Ok(()), |_: &mut (), ()| Err::<Value, String>(STOCK_UNSUPPORTED.into())),
     )
 }
@@ -300,9 +327,9 @@ pub(crate) fn launched(udid: &str, app: Launched) {
     state.host = None;
 }
 
-/// `prototype` on an iOS simulator.
+/// `prototype` on an iOS simulator. `push` sends an app an APNs payload.
 #[cfg(target_os = "macos")]
-pub(crate) fn call_ios(udid: &str, p: &Value) -> Result<Value, String> {
+pub(crate) fn call_ios(udid: &str, p: &Value, push: impl Fn(&str, &Value) -> Result<(), String>) -> Result<Value, String> {
     let plan = parse(p)?;
     if str_param(p, "backend") == Some("stock") {
         return Err(IOS_STOCK_UNSUPPORTED.into());
@@ -315,9 +342,39 @@ pub(crate) fn call_ios(udid: &str, p: &Value) -> Result<Value, String> {
         p,
         &mut (),
         |_| None,
-        (|_: &mut ()| Ok(plan), |_: &mut (), plan: Plan| run_shared(&shared, udid, &plan, || connect_agent(udid))),
+        (
+            |_: &mut ()| Ok(plan),
+            |_: &mut (), plan: Plan| match plan.app_push() {
+                Some((app, id, data)) if !reaches(&shared, udid, app) => {
+                    let payload = sim_prototype::simulate::apns(id, data, &push_id()).map_err(|e| format!("prototype: {e}"))?;
+                    push(app, &payload).map_err(|e| format!("prototype: {e}"))?;
+                    Ok(pushed(app, id, &json!({"handled": false, "delivery": "notification"})))
+                }
+                _ => run_shared(&shared, udid, &plan, || connect_agent(udid)),
+            },
+        ),
         (|_: &mut ()| Ok(()), |_: &mut (), ()| Err::<Value, String>(IOS_STOCK_UNSUPPORTED.into())),
     )
+}
+
+/// Whether the agent of the last app launched on `udid` is `app`'s and answers.
+#[cfg(target_os = "macos")]
+fn reaches(shared: &Mutex<State>, udid: &str, app: &str) -> bool {
+    if !lock(&AGENTS).get(udid).is_some_and(|a| a.bundle == app) {
+        return false;
+    }
+    // A kept connection may be one to an app that has quit: ask over a fresh one.
+    let Ok(client) = connect_agent(udid) else { return false };
+    lock(shared).clients.insert(udid.to_owned(), client);
+    true
+}
+
+/// A name for one push's notification.
+#[cfg(target_os = "macos")]
+fn push_id() -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("push-{:x}-{:x}-{n}", now_ms(), std::process::id())
 }
 
 /// An iOS prototype lives in the app the agent is in: there is no home for one that is kept.
@@ -378,6 +435,7 @@ fn parse(p: &Value) -> Result<Plan, String> {
         ("data", &[Action::Simulate]),
         ("call", &[Action::Simulate]),
         ("outcome", &[Action::Simulate]),
+        ("bundle_id", &[Action::Simulate]),
         ("assets", &[Action::Show, Action::Save]),
         ("label", &[Action::Save]),
         ("icon", &[Action::Save]),
@@ -420,6 +478,7 @@ fn parse(p: &Value) -> Result<Plan, String> {
         backends: Vec::new(),
         mocked: None,
         media: None,
+        app: None,
     };
     match action {
         Action::Show | Action::Save => {
@@ -503,6 +562,11 @@ fn parse(p: &Value) -> Result<Plan, String> {
         Action::Simulate => {
             plan.id.as_ref().ok_or("prototype: `simulate` needs `id`, the prototype it reaches")?;
             plan.inject = Some(injection(p)?);
+            plan.app = str_param(p, "bundle_id").map(str::to_owned);
+            let push = matches!(&plan.inject, Some(Injection::Event(event, _)) if event == PUSH_EVENT);
+            if plan.app.is_some() && !push {
+                return Err(format!("prototype: `bundle_id`, an app of the prototype's own, goes with `event: {PUSH_EVENT}` only"));
+            }
         }
         Action::Media => {
             plan.id.as_ref().ok_or("prototype: `media` needs `id`, the prototype whose items these are")?;
@@ -825,12 +889,26 @@ fn simulate(state: &mut State, device: &str, plan: Plan, mut connect: impl FnMut
     let id = plan.id;
     match plan.inject.ok_or("prototype: `simulate` has nothing to send")? {
         Injection::Clock(ms) => {
-            let body = send(state, device, connect, "advance_prototype_clock", json!({"id": id, "advanceTimeMs": ms}))?;
-            Ok(json!({"id": id, "advanced_ms": ms, "fired": body.get("fired"), "simulated": true}))
+            let (mut advanced, mut fired) = (0, None);
+            for step in sim_prototype::simulate::advance_steps(ms) {
+                let body = send(state, device, &mut connect, "advance_prototype_clock", json!({"id": id, "advanceTimeMs": step}))
+                    .map_err(|e| if advanced == 0 { e } else { format!("{e} (the clock had stepped {advanced} of {ms} ms by then)") })?;
+                advanced += step;
+                if let Some(n) = body.get("fired").and_then(Value::as_u64) {
+                    fired = Some(fired.unwrap_or(0) + n);
+                }
+            }
+            Ok(json!({"id": id, "advanced_ms": ms, "fired": fired, "simulated": true}))
         }
         Injection::Event(event, data) => {
-            send(state, device, connect, "simulate_prototype_platform", json!({"id": id, "event": event, "data": data}))?;
-            Ok(json!({"id": id, "delivered": event, "simulated": true}))
+            let push = event == PUSH_EVENT;
+            let body = send(state, device, connect, "simulate_prototype_platform", json!({"id": id, "event": event, "data": data}))?;
+            let mut out = json!({"id": id, "delivered": event, "simulated": true});
+            if push {
+                out["handled"] = body.get("pushHandled").cloned().unwrap_or(Value::Null);
+                out["delivery"] = body.get("pushDelivery").cloned().unwrap_or(Value::Null);
+            }
+            Ok(out)
         }
         Injection::Outcome(call, outcome) => {
             send(state, device, connect, "queue_prototype_call_outcome", json!({"id": id, "call": call, "outcome": outcome}))?;

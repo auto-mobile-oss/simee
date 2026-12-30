@@ -681,6 +681,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "cold" | "wipe_data" => Bool,
         "gpu" | "lcd" => Str,
         "memory_mb" | "ram_mb" | "heap_mb" | "cores" | "disk_mb" => Int,
+        // boot and boot_many on Android without KVM (#4837): yes, no or ask.
+        "lower_memory" => Str,
         "intensity" => Num,
         // environment (#1378)
         "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,
@@ -736,6 +738,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "images" => Strings,
         // tooling_stage on iOS (#3663): a shared runtime cache, a directory, an https mirror or `s3://bucket/prefix`
         "cache" => Str,
+        // tooling_stage on iOS (#6104): store what was fetched in that cache
+        "cache_write" => Bool,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
         "api" => Doc,
         "abi" => Str,
