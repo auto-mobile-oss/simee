@@ -1097,8 +1097,6 @@ jobs:
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       - name: Compile host_app's tests in the background
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if false target
           scripts/ci/host-app.sh start
