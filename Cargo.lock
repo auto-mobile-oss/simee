@@ -3789,12 +3789,15 @@ version = "0.7.1"
 name = "simee-emu-container"
 version = "0.7.1"
 dependencies = [
+ "flate2",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "simee-emu-ext4",
  "simee-emu-supervisor",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]

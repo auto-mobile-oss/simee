@@ -12,6 +12,7 @@
   No FFI.
 - `recording/` (recordings on disk, #1035: `listing.rs`: a `recordings` answer as the Recordings pane lists it, #1065: order (running first, then newest), titles (a `label` before the device's name), lengths, sizes, ages, video state words, search and totals
   - `attach.rs` (what `recording_attach` and the perf window decide: an attachment's kind and checked name, a perf record's range on the recording clock, filling a sample gap from the store, #1045);
+  - `client.rs` (tracks a client adds, #6296: the row kinds, `check` with its limits and the secrets taken out before anything is written, live order and open spans in `Ledger`, `arrange` for an import, `Batches` for a repeated call, `join` for a reader; no file I/O);
   - `device_state.rs` (the device-state track, #6295: hinge angle, posture, lit screen, rotation; `Coalescer` makes rows of a source's readings, `DeviceStates::at` says how the device was at a time, with the angle drawn between rows while the hinge moves);
   - `queue.rs` (the host's transcode queue as the directories, `transcode.lock`, the quota and backlog limits and their refusals, #1064)
   - and `feed.rs` (the bounded drop-oldest queue behind `record_feed`);

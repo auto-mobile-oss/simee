@@ -50,6 +50,8 @@ pub enum Feature {
     Memfd,
     /// The unified cgroup hierarchy Android's init mounts its controllers on.
     CgroupsV2,
+    /// A control group the container's root may own ([`crate::cgroup`]): init starts no service without.
+    ControlGroup,
     /// Memory, CPU and pid controllers, to cap what the container may take from the host.
     CgroupLimits,
     /// User namespaces: the container's root is not the host's.
@@ -73,6 +75,7 @@ impl Feature {
             Feature::Binder => "binder",
             Feature::Memfd => "memfd",
             Feature::CgroupsV2 => "cgroups v2",
+            Feature::ControlGroup => "control group",
             Feature::CgroupLimits => "cgroup limits",
             Feature::UserNamespaces => "user namespaces",
             Feature::SubordinateIds => "subordinate ids",
@@ -184,6 +187,7 @@ pub fn probe(view: &dyn HostView) -> Report {
             binder(view, &filesystems, &release),
             memfd(view),
             cgroups_v2(view),
+            control_group(view),
             cgroup_limits(view),
             user_namespaces(view),
             subordinate_ids(view),
@@ -279,6 +283,14 @@ fn cgroups_v2(view: &dyn HostView) -> Check {
 
 /// The controllers a container is capped with (hw.ramSize, hw.cpu.ncore, a pid limit).
 const LIMIT_CONTROLLERS: [&str; 3] = ["memory", "cpu", "pids"];
+
+fn control_group(view: &dyn HostView) -> Check {
+    match crate::cgroup::Scope::for_host(view) {
+        Ok(crate::cgroup::Scope::System) => ok(Feature::ControlGroup, "systemd gives the container a scope"),
+        Ok(crate::cgroup::Scope::User { .. }) => ok(Feature::ControlGroup, "the user's systemd gives the container a scope"),
+        Err(m) => missing(Feature::ControlGroup, m.why, m.fix),
+    }
+}
 
 fn cgroup_limits(view: &dyn HostView) -> Check {
     let Some(have) = view.read(&format!("{CGROUP_ROOT}/cgroup.controllers")) else {
@@ -630,6 +642,10 @@ pub(crate) mod fake {
             .file("/proc/filesystems", "nodev\tsysfs\nnodev\tproc\nnodev\tcgroup2\nnodev\toverlay\nnodev\tbinder\n\text4\n")
             .file("/proc/sys/kernel/osrelease", "6.8.0-147-generic\n")
             .file("/sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory hugetlb pids rdma misc\n")
+            .path("/run/systemd/system")
+            .path("/run/user/1000/systemd/private")
+            .tool("systemd-run")
+            .tool("setpriv")
             .path("/proc/self/ns/user")
             .file("/proc/sys/user/max_user_namespaces", "63704\n")
             .path("/dev/dma_heap")

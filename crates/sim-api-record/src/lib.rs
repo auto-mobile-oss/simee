@@ -27,6 +27,9 @@ mod attach;
 #[cfg(test)]
 mod attach_tests;
 pub mod audio;
+mod client_tracks;
+#[cfg(test)]
+mod client_tracks_tests;
 mod decoder;
 #[cfg(test)]
 mod decoder_tests;
@@ -130,6 +133,12 @@ pub fn is_method(method: &str) -> bool {
 pub const OWNER_ROUTED: [&str; 7] =
     ["record_start", "record_stop", "record_status", "record_mark", "record_ring", "record_save", "recording_delete"];
 
+/// Whether the device's recorder owner runs `method`. `record_track_append` isn't in [`OWNER_ROUTED`] yet: every method
+/// there is in the method table, which gets it next (#6296).
+fn owner_routed(method: &str) -> bool {
+    OWNER_ROUTED.contains(&method) || method == client_tracks::APPEND
+}
+
 /// The internal call one process sends an owner for what it saw: not in `METHODS`, not in `help`, not a tool.
 pub const FEED: &str = "record_feed";
 
@@ -153,6 +162,7 @@ pub fn stop_all() {
 }
 
 pub use attach::auto_attach;
+pub use client_tracks::CLIENT_TRACK_METHODS;
 pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, VideoStream, host_codec};
 pub use events::{as_source, note_input};
 pub use logs::{Format as LogFormat, LogSource, LogSources};
@@ -443,6 +453,8 @@ pub(crate) struct Recorders {
     feeders: Mutex<HashMap<(String, String), Arc<feed::Feeder>>>,
     /// The always-on rings, by device (#1049).
     rings: Mutex<HashMap<String, Arc<ring::DeviceRing>>>,
+    /// The tracks clients add to this process's takes, by recording (#6296).
+    client_tracks: client_tracks::Live,
     /// What starts a device's log sources for a take that wants its logs (#1042): the host's
     /// (#1043); none under test unless a test gives fakes.
     log_sources: std::sync::RwLock<Arc<logs::LogSources>>,
@@ -508,6 +520,7 @@ fn host_mono_ns() -> u64 {
 #[cfg(test)]
 thread_local! {
     static SKIPPED_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static SLEPT_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Tests: the recorders' clocks (monotonic and wall) read `ns` later on this thread from now on, so
@@ -515,6 +528,12 @@ thread_local! {
 #[cfg(test)]
 fn skip_ahead(ns: u64) {
     SKIPPED_NS.set(SKIPPED_NS.get() + ns);
+}
+
+/// Tests: the wall clock alone reads `ns` later on this thread from now on, as after a sleep of the host.
+#[cfg(test)]
+fn sleep_wall(ns: u64) {
+    SLEPT_NS.set(SLEPT_NS.get() + ns);
 }
 
 #[cfg(test)]
@@ -527,7 +546,7 @@ fn wall_ns() -> u64 {
     let now =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
     #[cfg(test)]
-    return now.saturating_add(SKIPPED_NS.get());
+    return now.saturating_add(SKIPPED_NS.get() + SLEPT_NS.get());
     #[cfg(not(test))]
     now
 }
@@ -583,6 +602,7 @@ impl Recorders {
             owners: OwnerCache::new(OWNER_TTL),
             feeders: Mutex::default(),
             rings: Mutex::default(),
+            client_tracks: Default::default(),
             log_sources: std::sync::RwLock::new(Arc::new(if hermetic { logs::no_sources } else { live::host_sources })),
             guest_pairs: std::sync::RwLock::new(Arc::new(if hermetic { live::no_guest_pair } else { live::host_guest_pair })),
             audio_sources: std::sync::RwLock::new(Arc::new(audio::host_sources)),
@@ -740,7 +760,7 @@ impl Recorders {
     /// Runs `method`: here when this process owns the device or no one does (and `record_start`
     /// makes it the owner), else on the owner's socket.
     pub(crate) fn call(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
-        if !OWNER_ROUTED.contains(&method) {
+        if !owner_routed(method) {
             return self.call_local(method, p, lookup);
         }
         let Some(device) = self.device_of(method, p, lookup) else {
@@ -780,6 +800,8 @@ impl Recorders {
     /// and never look a device up).
     fn device_of(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<String> {
         match opt_id(p) {
+            // Called for every row a client has: it isn't looked for among all recordings each time.
+            Ok(Some(id)) if method == client_tracks::APPEND => self.client_tracks.device(&self.store, id),
             Ok(Some(id)) if method != "record_start" => self.store.locate(id).ok().flatten(),
             // `record_stop {device}` is answered (the newest take stopped, or `already`) where they run.
             Ok(None) if method == "record_stop" => lookup(p, false).ok().map(|t| t.udid),
@@ -797,7 +819,7 @@ impl Recorders {
             match method {
                 FEED => rec.feed_in(p),
                 owner::IDENTITY => Ok(json!({"build": rec.host.build()})),
-                m if OWNER_ROUTED.contains(&m) => {
+                m if owner_routed(m) => {
                     let mut find = |p: &Value, screen: bool| lookup(p, screen);
                     let owned = rec.device_of(m, p, &mut find).and_then(|device| rec.in_owner(&device, m, p, &mut find));
                     match owned {
@@ -867,6 +889,8 @@ impl Recorders {
             "recording_events" => self.events(p),
             "recording_frame" => self.frame(p),
             "recording_attach" => self.attach(p),
+            client_tracks::APPEND => self.track_append(p),
+            client_tracks::IMPORT => self.track_import(p),
             "recording_export" => self.export(p),
             "recording_delete" => self.delete(need_id(p)?),
             other => Err(format!("unknown record method `{other}`")),
@@ -1283,6 +1307,12 @@ impl Recorders {
                 })
                 .map_err(|e| e.to_string())?;
         }
+        // A running one's manifest is behind on these.
+        if manifest.state.is_live()
+            && let Ok(dir) = self.store.dir(&device, id)
+        {
+            client_tracks::recount(&dir, &mut manifest);
+        }
         serde_json::to_value(manifest).map_err(|e| e.to_string())
     }
 
@@ -1325,6 +1355,9 @@ impl Recorders {
             .update(device, id, |m| {
                 if m.state.is_live() {
                     m.state = sim_recording::recording::State::Partial;
+                    if let Ok(dir) = self.store.dir(device, id) {
+                        m.span.t1_ns = m.span.t1_ns.max(client_tracks::recount(&dir, m));
+                    }
                     let why = "crashed: the process writing it died".to_owned();
                     if !m.warnings.contains(&why) {
                         m.warnings.push(why);
@@ -1338,8 +1371,13 @@ impl Recorders {
     /// Recovers the recordings of `device` whose owner died (before a new one starts beside them).
     fn recover_dead(&self, device: &str) {
         let Ok(list) = self.store.list(Some(device)) else { return };
-        for m in list.iter().filter(|m| m.state.is_live()) {
-            let _ = self.read(&m.id);
+        for m in &list {
+            if m.state.is_live() {
+                let _ = self.read(&m.id);
+            }
+            if let Ok(dir) = self.store.dir(device, &m.id) {
+                client_tracks::sweep(&dir);
+            }
         }
     }
 
@@ -1355,6 +1393,7 @@ impl Recorders {
     /// Ends the takes whose lease lapsed or whose `max_duration_s` is up, each marked with why.
     pub(crate) fn reap(&self) {
         self.tick_stock();
+        self.client_tracks.keep(|id| self.take(id).is_some() || self.is_stock_take(id));
         let now = self.clock.now();
         let past = |at: Option<Instant>| at.is_some_and(|at| at <= now);
         let ended: Vec<Arc<Take>> = self.takes().values().filter(|t| past(t.ends_at()) || past(t.lease_until())).cloned().collect();

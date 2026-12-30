@@ -1683,12 +1683,16 @@ so far, and what it doesn't:
   supervisor process answers them through seccomp user notification (`crates/emu-supervisor`, Linux
   5.11): it is root of the container's user namespace and outside its pid namespace, and `become-root`
   starts it, for a user's container and for root's. An APEX's loop device mounts as the directory its
-  image was unpacked to under `/simee/apex`, which nothing in simee does yet, so a container still
-  doesn't finish booting. BPF maps and programs live in the supervisor and no program ever runs:
+  image was unpacked to under `/simee/apex`: the helper's `unpack-apexes` reads each package's ext4
+  itself while the image is unpacked, so nothing is mounted and no host root is needed. BPF maps and programs live in the supervisor and no program ever runs:
   Android's per-app firewall rules and data usage do nothing in a container. Raised limits and socket
   buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Every
   other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
   container's root can't, and the user namespace is what holds.
+- **Control group (`cgroup.rs`).** init starts no service without a control group that belongs to the
+  container's root, so the container starts in a systemd scope of its own with `Delegate=yes`, handed to
+  container root: the user's systemd for a user (a host without login sessions needs
+  `loginctl enable-linger`), the host's for root. A host without systemd can't run the container.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
   the overlay, `/dev`, devpts, `/proc` and its masks, `/sys` read-only throughout, and the pivot:

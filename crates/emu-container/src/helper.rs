@@ -32,6 +32,8 @@
 //!   the new pid namespace the parent reads as 0, so that check uses the launcher's control pipe,
 //!   which is stdin and which the launcher keeps open for the container's lifetime: a hung-up
 //!   pipe means the launcher died.
+//! - `unpack-apexes <root>`: the image's APEX packages into directories of their own
+//!   ([`crate::apex`]), as root of the container's user namespace.
 //!
 //! The helper is whichever executable the caller names ([`crate::launch::Helper`]): `emu` itself
 //! under a hidden subcommand, or this crate's `simee-container-helper` binary.
@@ -44,6 +46,7 @@ pub enum Request {
     DieWithParent { parent: u32, command: Vec<String> },
     BecomeRoot { parent: u32, supervise: bool, command: Vec<String> },
     Supervise,
+    UnpackApexes { root: String },
     Pivot { root: String, init: Vec<String> },
 }
 
@@ -67,6 +70,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             Ok(Request::BecomeRoot { parent: pid.parse().map_err(|_| format!("--parent {pid}: not a pid"))?, supervise: true, command: split(rest)? })
         }
         [cmd] if cmd == "supervise" => Ok(Request::Supervise),
+        [cmd, root] if cmd == "unpack-apexes" && root.starts_with('/') => Ok(Request::UnpackApexes { root: root.clone() }),
         [cmd, root, sep, rest @ ..] if cmd == "pivot" && sep == "--" => {
             if !root.starts_with('/') {
                 return Err(format!("pivot root {root} must be an absolute path"));
@@ -74,7 +78,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             Ok(Request::Pivot { root: root.clone(), init: split(rest)? })
         }
         _ => {
-            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> [--supervise] -- <command…> | supervise | pivot <root> -- <init…>"
+            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> [--supervise] -- <command…> | supervise | unpack-apexes </root> | pivot <root> -- <init…>"
                 .into())
         }
     }
@@ -126,6 +130,11 @@ fn run(req: &Request) -> Result<(), String> {
             Ok(()) => std::process::exit(0),
             Err(e) => Err(e),
         },
+        Request::UnpackApexes { root } => {
+            let n = crate::apex::unpack_all(std::path::Path::new(root))?;
+            println!("{n} APEX packages");
+            std::process::exit(0)
+        }
         Request::Pivot { root, init } => {
             use rustix::mount::{MountPropagationFlags, UnmountFlags, mount_change, unmount};
             let at = |what: &'static str| move |e: rustix::io::Errno| format!("{what}: {e}");
@@ -221,6 +230,7 @@ mod tests {
             Ok(Request::BecomeRoot { parent: 42, supervise: true, command: a("sh") })
         );
         assert_eq!(parse(&a("supervise")), Ok(Request::Supervise));
+        assert_eq!(parse(&a("unpack-apexes /r")), Ok(Request::UnpackApexes { root: "/r".into() }));
         assert_eq!(parse(&a("pivot /r -- /init qemu=1")), Ok(Request::Pivot { root: "/r".into(), init: a("/init qemu=1") }));
     }
 
@@ -243,6 +253,8 @@ mod tests {
             "become-root --parent 1 --supervise",
             "become-root --supervise -- sh",
             "supervise --",
+            "unpack-apexes",
+            "unpack-apexes r",
             "frobnicate",
         ] {
             assert!(parse(&a(bad)).is_err(), "{bad:?}");
