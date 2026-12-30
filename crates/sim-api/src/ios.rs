@@ -6022,25 +6022,57 @@ fn preset_profile(udid: &str, profile: &Profile) -> Result<usize, String> {
 /// as they were before simee's first profile (by the ledger beside it), except those another
 /// applied profile holds, so a create-time preset is undone before the first boot.
 fn undo_preset(udid: &str, profile: &Profile) -> Result<Value, String> {
-    undo_preset_at(&sim_core::launchd::disabled_plist_path(udid), profile)
+    undo_preset_at(&sim_core::launchd::disabled_plist_path(udid), &sim_core::launchd::boot_plist_path(udid), profile)
 }
 
-fn undo_preset_at(path: &Path, profile: &Profile) -> Result<Value, String> {
+/// [`undo_preset`] in the overrides file at `path`, and in CoreSimulator's own at `boot`: iOS 18.0's launchd
+/// has them there, and the next boot with a profile starts from it ([`boot_jobs`]).
+fn undo_preset_at(path: &Path, boot: &Path, profile: &Profile) -> Result<Value, String> {
     let ledger = path.with_file_name(sim_core::launchd::LEDGER_FILE);
     let _lock = lock_ledger(&ledger)?;
     let entries = read_overrides(path)?;
     let mut record = read_ledger(&ledger)?;
     let plan = record.undo(profile.name, profile.disabled, &profile_table());
-    let restored = sim_core::launchd::restore(&entries, &plan.restore);
-    if restored != entries {
-        replace_file(path, sim_core::launchd::render_entries(&restored).as_bytes())?;
+    let booted = read_overrides(boot)?;
+    // CoreSimulator's file is only there after a boot with `disabled_jobs`.
+    for (path, entries) in [(path, &entries), (boot, &booted)].into_iter().filter(|(p, _)| *p != boot || !booted.is_empty()) {
+        let restored = sim_core::launchd::restore(entries, &plan.restore);
+        if restored != *entries {
+            replace_file(path, sim_core::launchd::render_entries(&restored).as_bytes())?;
+        }
     }
     write_ledger(&ledger, &record)?;
-    // Only the labels that were disabled in the file and now aren't.
-    let off: std::collections::HashSet<&str> = sim_core::launchd::disabled(&entries).collect();
+    // Only the labels that were disabled in a file and now aren't.
+    let off: std::collections::HashSet<&str> = sim_core::launchd::disabled(&entries).chain(sim_core::launchd::disabled(&booted)).collect();
     let enabled = plan.enable().filter(|l| off.contains(l)).count();
     Ok(json!({"name": profile.name, "enabled": enabled, "failed": [], "kept": plan.kept,
               "path": path.display().to_string()}))
+}
+
+/// `profile` without a `name`: the profiles simee's ledger has on the simulator, from whoever applied them
+/// and whether it runs or not, and whether launchd's overrides hold them off; null where it isn't known which
+/// file this runtime reads. Jobs somebody else turned off are in no ledger.
+fn profiles_on(udid: &str, runtime_id: &str) -> Result<Value, String> {
+    use sim_core::launchd::{PresetRead, boot_plist_path, disabled_plist_path, ledger_path, preset_read};
+    let file = match preset_read(runtime_id) {
+        PresetRead::Read => Some(disabled_plist_path(udid)),
+        PresetRead::Ignored(_) => Some(boot_plist_path(udid)),
+        PresetRead::Unknown => None,
+    };
+    profiles_on_at(&ledger_path(udid), file.as_deref())
+}
+
+fn profiles_on_at(ledger: &Path, file: Option<&Path>) -> Result<Value, String> {
+    let applied = read_ledger(ledger)?.applied;
+    // `device_resources` keeps its groups there too.
+    let applied: Vec<&Profile> = PROFILES.iter().filter(|p| applied.iter().any(|a| a == p.name)).collect();
+    if applied.is_empty() {
+        return Ok(json!({}));
+    }
+    let entries = file.map(read_overrides).transpose()?;
+    // The system turns a few back on at each boot (nanoregistrylaunchd), so not all need to be off.
+    let on = |p: &Profile| entries.as_ref().map(|e| sim_core::launchd::disabled(e).any(|l| p.disabled.contains(&l)));
+    Ok(applied.into_iter().map(|p| (p.name.to_owned(), json!(on(p)))).collect::<serde_json::Map<_, _>>().into())
 }
 
 /// The launchd overrides in the file at `path`: XML as launchd writes it, or a binary plist as
@@ -6690,8 +6722,15 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "profile" => {
             let d = s.device(p)?;
-            let profile = profile(need_str(p, "name")?)?;
             let undo = p.get("undo").and_then(Value::as_bool).unwrap_or(false);
+            let Some(name) = p.get("name").filter(|n| !n.is_null()) else {
+                if undo {
+                    return Err("`undo` needs the `name` of the profile to undo".into());
+                }
+                let info = d.info();
+                return Ok(json!({"applied": profiles_on(&info.udid, &info.runtime_id)?}));
+            };
+            let profile = profile(name.as_str().ok_or("`name` must be a string")?)?;
             // A shut-down device's preset (`create {profile}`) is undone in its overrides file.
             if undo && d.state() == DeviceState::Shutdown {
                 return undo_preset(&d.info().udid, profile);
@@ -10307,12 +10346,12 @@ mod tests {
         let automobile = profile("automobile").expect("automobile");
         let (dir, path) = scratch_overrides("undo-count");
         // A device that never had a profile: nothing to change.
-        let undone = undo_preset_at(&path, automobile).expect("undone");
+        let undone = undo_preset_at(&path, &dir.join("boot.plist"), automobile).expect("undone");
         assert_eq!(undone["enabled"], 0, "{undone}");
         assert!(!path.exists(), "nothing written");
         // One label disabled by hand and recorded as applied, the rest never were.
         std::fs::write(&path, sim_core::launchd::render_entries(&[("com.apple.chronod".to_owned(), true)])).expect("write");
-        let undone = undo_preset_at(&path, automobile).expect("undone");
+        let undone = undo_preset_at(&path, &dir.join("boot.plist"), automobile).expect("undone");
         assert_eq!(undone["enabled"], 1, "{undone}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10356,9 +10395,51 @@ mod tests {
         let before = vec![("com.apple.chronod".to_owned(), false), ("com.apple.mine".to_owned(), true)];
         std::fs::write(&path, sim_core::launchd::render_entries(&before)).expect("write");
         assert_eq!(created_profile_at(&path, "com.apple.CoreSimulator.SimRuntime.iOS-26-2", automobile)["preset"], 3);
-        let undone = undo_preset_at(&path, automobile).expect("undone");
+        let undone = undo_preset_at(&path, &dir.join("boot.plist"), automobile).expect("undone");
         assert_eq!(undone["enabled"], 3, "{undone}");
         assert_eq!(overrides(&path), before, "the plist is the one from before the preset");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_undo_clears_the_file_ios_18_0_boots_from_too() {
+        let (slim, automobile) = (profile("slim").expect("slim"), profile("automobile").expect("automobile"));
+        let (dir, path) = scratch_overrides("undo-boot-file");
+        let boot = dir.join("boot").join("disabled.plist");
+        preset_disables(&path, slim.name, slim.disabled).expect("slim");
+        std::fs::create_dir_all(boot.parent().expect("dir")).expect("dir");
+        let mut left = boot_jobs_from(&boot, slim.disabled);
+        left.push(("com.apple.mine".to_owned(), true));
+        std::fs::write(&boot, sim_core::launchd::render_entries(&left)).expect("write");
+        let undone = undo_preset_at(&path, &boot, slim).expect("undone");
+        assert_eq!(undone["enabled"], slim.disabled.len());
+        // The next boot with another profile starts from that file: only the owner's own job is left in it.
+        let next = boot_jobs_from(&boot, automobile.disabled);
+        assert_eq!(next.len(), 1 + automobile.disabled.len(), "{next:?}");
+        assert!(next.contains(&("com.apple.mine".to_owned(), true)));
+        // One that can't be read is an error, and the ledger still has the profile.
+        preset_disables(&path, slim.name, slim.disabled).expect("slim");
+        std::fs::write(&boot, "bad").expect("write");
+        assert!(undo_preset_at(&path, &boot, slim).is_err());
+        let ledger = path.with_file_name(sim_core::launchd::LEDGER_FILE);
+        assert_eq!(read_ledger(&ledger).expect("ledger").applied, ["slim"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_read_names_the_profiles_the_ledger_has_and_whether_launchd_holds_them() {
+        let slim = profile("slim").expect("slim");
+        let (dir, path) = scratch_overrides("profiles-on");
+        let (ledger, boot) = (path.with_file_name(sim_core::launchd::LEDGER_FILE), dir.join("boot.plist"));
+        assert_eq!(profiles_on_at(&ledger, Some(&path)), Ok(json!({})));
+        preset_disables(&path, slim.name, slim.disabled).expect("slim");
+        preset_disables(&path, "widgets", &["com.apple.chronod"]).expect("a resource's entry");
+        assert_eq!(profiles_on_at(&ledger, Some(&path)), Ok(json!({"slim": true})));
+        // iOS 18.0 after a plain boot, which deletes the file it reads; and a runtime nobody measured.
+        assert_eq!(profiles_on_at(&ledger, Some(&boot)), Ok(json!({"slim": false})));
+        assert_eq!(profiles_on_at(&ledger, None), Ok(json!({"slim": null})));
+        std::fs::write(&path, "bad").expect("write");
+        assert!(profiles_on_at(&ledger, Some(&path)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10369,7 +10450,7 @@ mod tests {
         let (dir, path) = scratch_overrides("undo-layered");
         preset_disables(&path, slim.name, slim.disabled).expect("slim");
         preset_disables(&path, automobile.name, automobile.disabled).expect("automobile");
-        let undone = undo_preset_at(&path, automobile).expect("undone");
+        let undone = undo_preset_at(&path, &dir.join("boot.plist"), automobile).expect("undone");
         assert_eq!(undone["kept"], json!(["com.apple.PosterBoard", "com.apple.chronod"]), "{undone}");
         let after = overrides(&path);
         assert!(sim_core::launchd::all_disabled(&after, slim.disabled), "slim's jobs stay off");
@@ -10433,6 +10514,10 @@ mod tests {
     fn the_ios_profile_names_are_the_ones_android_knows_of() {
         let names: Vec<&str> = PROFILES.iter().map(|p| p.name).collect();
         assert_eq!(names, sim_trace::launchd_profiles::IOS_PROFILES);
+        for p in PROFILES {
+            let jobs: Vec<&str> = sim_trace::launchd_profiles::jobs(p.name).iter().map(|j| j.label).collect();
+            assert_eq!(jobs, p.disabled, "{}", p.name);
+        }
     }
 
     #[test]

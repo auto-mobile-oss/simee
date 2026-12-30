@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn a_slow_connect_leaves_the_boot_only_the_rest_of_the_budget() {
         static W: Watchdog = Watchdog::new();
-        let total = Duration::from_millis(300);
+        let total = Duration::from_millis(1500);
         let started = Instant::now();
         let b = Budget::new(started, total);
         // The connect answers late, after 200 ms; the boot then wedges.

@@ -82,6 +82,28 @@ With the V3 figures for a call and a fault, the estimate above becomes about 36%
 for compiling, where the in-process figures gave 23% and 6% (the same arithmetic, still an estimate). Spinning costs a
 host CPU for each side that waits; with more stubs than CPUs, the asleep figures apply.
 
+### A forked stub
+
+Run [52796467694](https://github.com/auto-mobile-oss/simee/actions/runs/52796467694) on the same runner image
+(Neoverse-V3, 128-bit SVE, 4 KiB pages), medians of 9 rounds; `fork` is the mean of 20 in each. The same job ran
+`main`'s costs beside them.
+
+| | µs |
+|---|---|
+| A new stub, no guest mappings | 398 |
+| Fork of a stub with 1 guest mapping | 147 |
+| Fork of a stub with 500 one-page mappings | 305 |
+| Fork of a stub with 4,000 one-page mappings | 1,269 |
+| Trapped call in a new stub, spinning, then asleep | 1.82 |
+| The same in a forked stub | 1.71 |
+| The same on `main`, before forks and carried vector registers | 1.86 |
+
+A fork costs about 0.28 µs for each mapping (the host copies the mapping list; the pages of a shared mapping fault in
+again in the child, in the host's kernel, not to the supervisor). Neither the second filter in every thread nor carrying
+`V0` to `V31` shows in a call. In a container with Docker's default seccomp profile every test passed and the call and fork figures
+were within 10%. The SVE test failed with the frame's truncation removed (run
+[52797008557](https://github.com/auto-mobile-oss/simee/actions/runs/52797008557)).
+
 ## Not measured
 
 - The translated kernel's slowdown (there is no translator yet).
