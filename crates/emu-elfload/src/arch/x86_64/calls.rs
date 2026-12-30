@@ -4,7 +4,8 @@
 
 use std::arch::naked_asm;
 
-use crate::thunk;
+use crate::calls::kinds;
+use crate::thunk::{self, Moved};
 
 /// The size of the area that [`Registers`] begin with, the six general registers: `gp_offset` counts in it.
 const GENERAL: u32 = 48;
@@ -85,7 +86,56 @@ pub struct Registers {
     real: u64,
 }
 
+/// How many whole arguments (or pointers) and floating ones a call brings in registers.
+pub const WHOLE: usize = 6;
+pub const REAL: usize = 8;
+
+/// The arguments of a native method that are on the stack: the whole ones past the six registers, counting the environment
+/// and the class or the object (which a critical one doesn't get), and the floating ones past the eight. The convention
+/// is the same on Android's x86-64 and on this host's, and each takes eight bytes there, in the order they come.
+pub fn on_stack(signature: &[u8], critical: bool) -> Option<Vec<Moved>> {
+    let (mut whole, mut real) = (if critical { 0 } else { 2 }, 0);
+    let mut moved = Vec::new();
+    for (kind, _) in kinds(signature)? {
+        let (taken, registers) = if matches!(kind, b'F' | b'D') { (&mut real, REAL) } else { (&mut whole, WHOLE) };
+        *taken += 1;
+        if *taken > registers {
+            moved.push(Moved { kind, at: moved.len() as u32 });
+        }
+    }
+    Some(moved)
+}
+
+/// An argument that [`on_stack`] says is at `stack`, widened: it is in the low bytes of its eight, and the rest are not its.
+///
+/// # Safety
+/// `stack` is where the native method's arguments past its registers begin, and `moved` is one of those that `on_stack` made.
+pub unsafe fn stacked(stack: *const u8, moved: &Moved) -> i64 {
+    // SAFETY: the caller's word, and eight bytes for each.
+    unsafe {
+        let at = stack.add(moved.at as usize * 8);
+        match moved.kind {
+            b'Z' => i64::from(at.read()),
+            b'B' => i64::from(at.cast::<i8>().read()),
+            b'C' => i64::from(at.cast::<u16>().read_unaligned()),
+            b'S' => i64::from(at.cast::<i16>().read_unaligned()),
+            b'I' | b'F' => i64::from(at.cast::<i32>().read_unaligned()),
+            _ => at.cast::<i64>().read_unaligned(),
+        }
+    }
+}
+
 impl Registers {
+    /// The whole number or pointer in register `n` of the six.
+    pub fn whole(&self, n: usize) -> u64 {
+        self.general[n]
+    }
+
+    /// The bits of the `float` in register `n` of the eight.
+    pub fn real(&self, n: usize) -> u32 {
+        self.vectors[n] as u32
+    }
+
     /// The first `N` arguments, which are whole numbers or pointers.
     pub fn first<const N: usize>(&self) -> [u64; N] {
         std::array::from_fn(|i| self.general[i])

@@ -1,10 +1,13 @@
 //! What gl.rs works out by itself; `apps/simee/tests/e2e_host_app.rs` draws with it.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use super::super::bionic::{
     sockets::old_address,
     text::{ilogb, ilogbf},
 };
-use super::super::gl::{bytes, configuration, find, turned, visual};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use super::super::gl::bytes;
+use super::super::gl::{configuration, find, turned, visual};
 
 #[test]
 fn a_window_is_asked_for_off_screen() {
@@ -34,6 +37,7 @@ fn a_picture_is_turned_upside_down() {
     turned(&mut [], 4);
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn a_byte_is_extended_in_the_register_it_comes_in() {
     assert_eq!(bytes(b"glColorMask"), [0, 1, 2, 3]);
@@ -51,6 +55,7 @@ fn without_the_renderer_there_is_no_function() {
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 /// As bionic's: `FP_ILOGB0` is `-INT_MAX`, and `FP_ILOGBNAN` `INT_MAX`.
 #[test]
 fn what_has_no_exponent_gets_androids_numbers() {
@@ -59,6 +64,7 @@ fn what_has_no_exponent_gets_androids_numbers() {
     assert_eq!([8.0, f32::MIN_POSITIVE / 2.0, 0.0].map(|a| ilogbf(a)), [3, -127, -i32::MAX]);
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn an_address_may_be_written_in_the_forms_of_old() {
     for (text, address) in [
