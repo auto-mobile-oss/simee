@@ -23,7 +23,7 @@ filter+=" + (package(=simee-mcp) & test(/^app::tests::/))"
 # The packages of the filter above, and those of scripts/check-volumes.sh, which `linux-host` runs next on this build:
 # 47 of the workspace's 176 test programs with `simee`, which is there for its features. With it the dependencies
 # get the features a build of the whole workspace gives them, so they come from `linux`'s cache entry.
-select=(--tests --features "simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus" -p simee)
+select=(--tests --features "simee/openh264,simee/hevc,simee/vp8,simee/vp9,simee/av1,simee/aac,simee/opus" -p simee)
 for package in simee-emu-x86diff simee-whep-tests simee-android simee-api simee-mcp \
   simee-emu simee-emu-avd simee-emu-sdk simee-emu-vmm simee-recording; do
   select+=(-p "$package")

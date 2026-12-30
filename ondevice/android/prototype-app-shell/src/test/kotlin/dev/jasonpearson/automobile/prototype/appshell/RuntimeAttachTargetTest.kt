@@ -226,4 +226,24 @@ class RuntimeAttachTargetTest {
     assertEquals(PrototypeScalar.Text("new-private-token"), runtime.current.state["secret"])
     runtime.close()
   }
+
+  @Test
+  fun `a push without a running prototype is left to the system and errors reach the host`() =
+    runTest {
+      val target = target(backgroundScope)
+      val push = buildJsonObject { put("type", "message") }
+      assertNull(target.push("panel", push))
+      val runtime = runtime(backgroundScope)
+      target.runtime = runtime
+      val other = appShellPushAnswer { checkNotNull(target.push("other", push)) }
+      assertEquals("the app's prototype is panel, not other", other["error"]?.jsonPrimitive?.content)
+      val answer = appShellPushAnswer {
+        PrototypePushDelivery.deliver(false, push, "background", PrototypePushRoute.SYSTEM)
+      }
+      assertEquals(
+        attachJson.parseToJsonElement("""{"handled":false,"delivery":"notification"}"""),
+        answer,
+      )
+      runtime.close()
+    }
 }

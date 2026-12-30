@@ -234,6 +234,9 @@ options:
                     DeviceSkinOverlay, DeviceStateOnBoot, GuestAngle, VirtioDualModeMouse,
                     VirtioSndCard, VirtioWifi, VulkanVirtualQueue, YUV420888toNV21, YUVCache; also
                     ANDROID_EMULATOR_FEATURES. Any other name is ignored with a warning
+  -code-cache-mb N  MiB of translated code to keep where simee's own x86-64 CPU runs the guest, 64 to
+                    1024 (512): fewer take less memory, and apps open slower. It wins over
+                    EMU_X86_CODE_CACHE_MB, and changes nothing on KVM
   -sensors-on-change
                     send a sensor's value once when the guest enables it and then only when it
                     changes (console `sensor set`, rotation, the hinge), at most once per the
@@ -377,6 +380,8 @@ pub struct Opts {
     pub camera_front: Option<String>,
     /// `-prop NAME=VALUE`, in order: boot properties handed to the guest's `qemu-props`.
     pub props: Vec<(String, String)>,
+    /// `-code-cache-mb N`: MiB of translated code that simee's own x86-64 CPU keeps.
+    pub code_cache_mb: Option<u32>,
     /// `-sensors-on-change`: the sensor feed sends on enable and change, not every tick.
     pub sensors_on_change: bool,
     /// `-ports <console>,<adb>`: the adb port; `port` holds the console one.
@@ -641,6 +646,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "unmodified-image" => o.unmodified_image = true,
             "allow-suspend" => o.allow_suspend = true,
             "no-window" => o.no_window = true,
+            "code-cache-mb" => {
+                let v = value(flag)?;
+                o.code_cache_mb = Some(v.parse().with_context(|| format!("-code-cache-mb {v}: expected a number of MiB"))?);
+                if !SOFTWARE_MODE {
+                    o.ignored.push(format!("-code-cache-mb {v}"));
+                }
+            }
             "sensors-on-change" => o.sensors_on_change = true,
             "report-console" => {
                 o.report_console = Some(emu_proto::report_console::parse(&value(flag)?).map_err(anyhow::Error::msg)?);
@@ -1064,6 +1076,15 @@ mod tests {
         assert_eq!(p("-avd x -accel on").ignored, ignored);
         assert_eq!(p("-avd x -no-accel").ignored.is_empty(), SOFTWARE_MODE);
         assert!(parse("-avd x -accel hvf".split_whitespace().map(String::from)).is_err());
+    }
+
+    #[test]
+    fn the_translated_code_kept_is_a_number_of_mib() {
+        assert_eq!(p("-avd x").code_cache_mb, None);
+        let o = p("-avd x -code-cache-mb 256 -port 5570");
+        assert_eq!((o.code_cache_mb, o.port, o.ignored.is_empty()), (Some(256), Some(5570), SOFTWARE_MODE));
+        assert!(parse("-avd x -code-cache-mb some".split_whitespace().map(String::from)).is_err());
+        assert!(USAGE.contains("-code-cache-mb"));
     }
 
     #[test]

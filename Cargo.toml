@@ -67,6 +67,7 @@ emu-lapic = { package = "simee-emu-lapic", path = "crates/emu-lapic", version = 
 emu-pciaddr = { package = "simee-emu-pciaddr", path = "crates/emu-pciaddr", version = "=0.7.1" }
 emu-rammap = { package = "simee-emu-rammap", path = "crates/emu-rammap", version = "=0.7.1" }
 emu-ticks = { package = "simee-emu-ticks", path = "crates/emu-ticks", version = "=0.7.1" }
+emu-a64walk = { package = "simee-emu-a64walk", path = "crates/emu-a64walk", version = "=0.7.1" }
 emu-x86walk = { package = "simee-emu-x86walk", path = "crates/emu-x86walk", version = "=0.7.1" }
 emu-vsockcredit = { package = "simee-emu-vsockcredit", path = "crates/emu-vsockcredit", version = "=0.7.1" }
 emu-netpkt = { package = "simee-emu-netpkt", path = "crates/emu-netpkt", version = "=0.7.1" }
@@ -239,6 +240,8 @@ re_rav1d = { version = "0.1", default-features = false, features = ["bitdepth_8"
 # has next to no `unsafe` and is still hundreds of times faster than the sound plays. opus-pure is a port of libopus (BSD-3-Clause).
 rusty_aac = { version = "2.3", default-features = false }
 opus-pure = { version = "0.2.7", default-features = false }
+# VP8 for an app on host ART (sim-camera's `vp8` feature): pure Rust, no dependencies, `unsafe` in its NEON and SSE2 loop filters only.
+vp8-decoder = { version = "0.1.3", default-features = false }
 # WebRTC for the WHIP publisher (sim-rtc): sans-IO, no async runtime (webrtc-rs needs tokio). No
 # crypto backend here: sim-rtc picks CryptoKit on Apple targets and opts into RustCrypto on Linux
 # (whose certificate generation builds aws-lc's C, which would break cross-target clippy).
@@ -400,6 +403,8 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.simee-emu-x86walk]
 opt-level = 2
+[profile.dev.package.simee-emu-a64walk]
+opt-level = 2
 
 # Tests don't run guests: build the VMM crates unoptimized there, which takes the incremental
 # test build after a sim-core change from ~17 s to ~10 s (opt-level 1 is for running `emu`).
@@ -425,10 +430,12 @@ opt-level = 3
 # own Rust (the frame conversion and the rate loops around the encoder) is most of that time.
 [profile.dev.package.simee-encode]
 opt-level = 2
-# The VP9 and AV1 decoders, and what turns their pictures into pixels: unoptimized they are slower than the video plays.
+# The VP8, VP9 and AV1 decoders, and what turns their pictures into pixels: unoptimized they are slower than the video plays.
 [profile.dev.package.rusty_vp9]
 opt-level = 3
 [profile.dev.package.re_rav1d]
+opt-level = 3
+[profile.dev.package.vp8-decoder]
 opt-level = 3
 [profile.dev.package.rusty_aac]
 opt-level = 3

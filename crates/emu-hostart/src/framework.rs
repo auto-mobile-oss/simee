@@ -184,6 +184,51 @@ pub fn resources(image: &Path, cache: &Path, profile: &ApiProfile, canceled: &dy
     Ok(apk)
 }
 
+/// Whose certificates a phone trusts: a folder in the APEX that has its TLS.
+const CERTIFICATES: &str = "com.android.conscrypt";
+
+/// The folder of the certificates the image trusts, beside the boot jars [`prepare`] keeps: only an app with a network needs them.
+pub fn certificates(image: &Path, cache: &Path, profile: &ApiProfile, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    let apexes = cache_dir(cache, image, profile.api)?.join("apex");
+    let dir = apexes.join(CERTIFICATES).join("cacerts");
+    if dir.is_dir() {
+        return Ok(dir);
+    }
+    let _lock = lock::take(&apexes.join(".certificates.lock"), EXTRACT_WAIT, &|| {}, canceled)?;
+    if dir.is_dir() {
+        return Ok(dir);
+    }
+    // What a killed call left goes: a folder in place is a whole one.
+    let tmp = apexes.join(".certificates");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(Error::io(&tmp))?;
+    let file = File::open(image).map_err(Error::io(image))?;
+    let name = image.display().to_string();
+    let made = with_fs(&file, &name, |fs| copy_certificates(fs, &name, &tmp))
+        .and_then(|()| std::fs::rename(tmp.join("cacerts"), &dir).map_err(Error::io(&dir)));
+    let _ = std::fs::remove_dir_all(&tmp);
+    made.map(|()| dir)
+}
+
+fn copy_certificates(fs: &Fs<'_>, name: &str, tmp: &Path) -> Result<()> {
+    let to = tmp.join("cacerts");
+    let apexes = fs.list("/system/apex").map_err(|e| Error::Setup(format!("{name}: no /system/apex: {e}")))?;
+    // A vendor's APEX has another file name than the package it is.
+    for entry in apexes.iter().filter(|e| e.contains("conscrypt")) {
+        let path = format!("/system/apex/{entry}");
+        if entry.ends_with(".apex") || entry.ends_with(".capex") {
+            let bytes = fs.read(&path).map_err(|e| Error::Setup(format!("{name}: {path}: {e}")))?;
+            with_payload(&bytes, tmp, entry, |fs, _| fs.copy_files("/cacerts", ".0", &to))?;
+        } else {
+            fs.copy_files(&format!("{path}/cacerts"), ".0", &to)?;
+        }
+    }
+    match std::fs::read_dir(&to).map(Iterator::count) {
+        Ok(1..) => Ok(()),
+        _ => Err(Error::Setup(format!("{name}: no certificates in {CERTIFICATES}"))),
+    }
+}
+
 /// How long a call waits for another to finish an extraction, which takes seconds.
 const EXTRACT_WAIT: Duration = Duration::from_secs(600);
 
@@ -273,10 +318,15 @@ fn copy_payload(fs: &Fs<'_>, root: &str, manifest: &[u8], apexes: &Path, file: &
     fs.copy_files(&format!("{root}/etc/classpaths"), ".pb", &dest.join("etc/classpaths"))
 }
 
-/// Copies an APEX's `javalib` and `etc/classpaths` under `apexes`. An APEX is a zip with its payload
+/// Copies an APEX's `javalib` and `etc/classpaths` under `apexes`.
+fn copy_apex(bytes: &[u8], apexes: &Path, file: &str) -> Result<()> {
+    with_payload(bytes, apexes, file, |fs, manifest| copy_payload(fs, "", manifest, apexes, file))
+}
+
+/// Gives `f` an APEX's payload and its manifest; the payload is a file in `scratch` meanwhile. An APEX is a zip with its payload
 /// filesystem as `apex_payload.img` and its manifest beside it; a compressed one holds the APEX as
 /// `original_apex`.
-fn copy_apex(bytes: &[u8], apexes: &Path, file: &str) -> Result<()> {
+fn with_payload(bytes: &[u8], scratch: &Path, file: &str, f: impl FnOnce(&Fs<'_>, &[u8]) -> Result<()>) -> Result<()> {
     let setup = |e: String| Error::Setup(format!("{file}: {e}"));
     let open = |b| zip::ZipArchive::new(Cursor::new(b)).map_err(|e| setup(format!("not a zip: {e}")));
     let original: Vec<u8>;
@@ -288,14 +338,13 @@ fn copy_apex(bytes: &[u8], apexes: &Path, file: &str) -> Result<()> {
     let manifest = read_entry(&mut zip, "apex_manifest.pb").map_err(setup)?;
     let payload = read_entry(&mut zip, "apex_payload.img").map_err(setup)?;
     // The payload is a filesystem image: write it where the partition reader can map it.
-    std::fs::create_dir_all(apexes).map_err(Error::io(apexes))?;
-    let img = apexes.join(".payload.img");
+    std::fs::create_dir_all(scratch).map_err(Error::io(scratch))?;
+    let img = scratch.join(".payload.img");
     std::fs::write(&img, &payload).map_err(Error::io(&img))?;
     drop(payload);
-    let copied =
-        File::open(&img).map_err(Error::io(&img)).and_then(|f| with_fs(&f, file, |fs| copy_payload(fs, "", &manifest, apexes, file)));
+    let done = File::open(&img).map_err(Error::io(&img)).and_then(|image| with_fs(&image, file, |fs| f(fs, &manifest)));
     let _ = std::fs::remove_file(&img);
-    copied
+    done
 }
 
 /// The jars of `bootclasspath.txt` the runtime doesn't bring, as (device path, file). One the

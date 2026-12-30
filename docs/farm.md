@@ -942,6 +942,21 @@ Not yet measured: how much a pre-warmed cache or a rebuilt golden shortens the f
 settle time of the next device. Until a quiet-host run (`scripts/bench/`, 3 or more rounds) puts
 a row in `docs/benchmarks.md`, nothing above claims a speedup.
 
+## Only the OSes a host serves
+
+Every Xcode pairs an SDK with a runtime for iOS, tvOS, watchOS and visionOS, and `tooling_stage {platform: "ios"}` with no
+`items` stages every pairing that is missing one. On a host that serves only iPhones and iPads, name what it serves:
+
+- for one call, `os: ["ios"]` (`--os ios`), one or more of `ios`, `tvos`, `watchos` and `visionos`;
+- for the host, `SIMEE_APPLE_OSES=ios` (`ios,tvos` for two) in the environment of every simee there. A call's `os` wins over it.
+
+`tooling_stage`, `tooling_inventory`, `tooling_check`, `tooling_setup_plan` and `tooling_setup` read both, and the answer says
+`scoped_to` (the OSes) and `scoped_by` (`os` or `SIMEE_APPLE_OSES`). The other OSes' pairings are left out of the inventory's
+`mismatches` and the check's counts; what is installed stays in the inventory whatever its OS. An `items` entry or a setup
+runtime outside the scope is refused. With neither set, nothing is limited. The desktop's
+Tooling pane says when its SDK mismatches are limited. The other methods, such as `tooling_apply` and
+`tooling_cleanup`, don't read it.
+
 ## A shared runtime cache
 
 A simulator runtime is 4 to 11 GB, and `tooling_stage {platform: "ios"}` can take it from a cache the
@@ -1160,6 +1175,7 @@ One file sets a host up, with no environment (#4280):
 # /etc/simee/host.toml
 state_dir = "/var/lib/simee"        # and cache_dir, download_dir, run_dir, avd_dir, android_sdk_dir, ios_device_set, xcode_dir, socket, namespace, [ports] emu = "6000-6511"
 goldens = ["android-36"]            # `ready` is false while one is missing
+lower_memory = "yes"                # Android without KVM: less memory a device, slower app starts (docs/api.md); no, or ask
 
 [ceilings]                          # farm_ceiling
 total = 8                           # also android, ios, android_vcpus, android_boots, ios_boots
