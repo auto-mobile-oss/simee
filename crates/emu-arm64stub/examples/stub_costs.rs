@@ -35,8 +35,11 @@ mod lab {
         (ram, stub)
     }
 
-    fn calls(spin: u64, n: u64) -> f64 {
+    fn calls(spin: u64, n: u64, forked: bool) -> f64 {
         let (_ram, mut stub) = guest(spin, 1 << 20);
+        if forked {
+            stub = stub.fork().expect("fork");
+        }
         let mut regs = Regs { pc: CODE + asm::payload(Payload::Calls), ..Regs::default() };
         (regs.x[19], regs.x[20]) = (n, ANSWER);
         let start = Instant::now();
@@ -112,6 +115,38 @@ mod lab {
         }
     }
 
+    /// What `fork` costs, in ns, with `pages` separate guest mappings to copy.
+    fn forks(pages: u64) -> f64 {
+        let page = page_size();
+        let (_ram, mut stub) = guest(20_000, (pages + 16) * page);
+        for i in 0..pages {
+            // A page apart, so that no two merge.
+            stub.map(TOUCH + 2 * i * page, page, 3, (i + 8) * page).expect("map");
+        }
+        let mut ns = 0;
+        const N: u32 = 20;
+        for _ in 0..N {
+            let start = Instant::now();
+            let child = stub.fork().expect("fork");
+            ns += start.elapsed().as_nanos();
+            drop(child);
+        }
+        ns as f64 / f64::from(N)
+    }
+
+    fn spawns() -> f64 {
+        let ram = Ram::new(1 << 20).expect("ram");
+        let mut ns = 0;
+        const N: u32 = 20;
+        for _ in 0..N {
+            let start = Instant::now();
+            let stub = Stub::spawn(&ram, Config::default()).expect("a stub");
+            ns += start.elapsed().as_nanos();
+            drop(stub);
+        }
+        ns as f64 / f64::from(N)
+    }
+
     fn report(name: &str, mut arm: impl FnMut() -> f64) {
         arm();
         let mut v: Vec<f64> = (0..ROUNDS).map(|_| arm()).collect();
@@ -137,12 +172,17 @@ mod lab {
         println!("# page size {}", page_size());
         println!("arm\tmedian_ns\tmin_ns\tmax_ns");
         for (how, spin, n) in [("spinning", u64::MAX, 50_000), ("spinning, then asleep", 20_000, 50_000), ("asleep", 0, 10_000)] {
-            report(&format!("trapped call answered by the supervisor, {how}"), || calls(spin, n));
+            report(&format!("trapped call answered by the supervisor, {how}"), || calls(spin, n, false));
             report(&format!("page fault filled through the supervisor and the mapper, {how}"), || faults(spin, 1000));
         }
         report("trapped call answered by ptrace (PTRACE_SYSEMU)", || traced(10_000));
+        report("trapped call in a forked stub, spinning, then asleep", || calls(20_000, 50_000, true));
+        report("a new stub", spawns);
+        for pages in [1, 500, 4000] {
+            report(&format!("fork of a stub with {pages} guest mappings"), || forks(pages));
+        }
         let all = pin(None);
-        report("trapped call answered by the supervisor, asleep, one CPU", || calls(0, 10_000));
+        report("trapped call answered by the supervisor, asleep, one CPU", || calls(0, 10_000, false));
         report("page fault filled through the supervisor and the mapper, asleep, one CPU", || faults(0, 1000));
         report("trapped call answered by ptrace (PTRACE_SYSEMU), one CPU", || traced(10_000));
         pin(Some(&all));
