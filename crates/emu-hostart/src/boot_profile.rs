@@ -155,6 +155,8 @@ pub(crate) fn run_compiler(compiler: &Command, canceled: &(dyn Fn() -> bool + Sy
     let mut command = Command::new("/usr/bin/nice");
     command.args([OsStr::new("-n"), OsStr::new("15"), compiler.get_program()]).args(compiler.get_args());
     command.env_clear().envs(compiler.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    // Errors, not only fatal ones: what a failed compile says is the message of its error.
+    command.env("ANDROID_LOG_TAGS", "*:e");
     command.current_dir(compiler.get_current_dir().unwrap_or(Path::new("/")));
     let seen = launch::supervise(&mut command, Leftovers::Kill, TIMEOUT, 16 << 10, &|_| {}, canceled)?;
     match seen.ending {
