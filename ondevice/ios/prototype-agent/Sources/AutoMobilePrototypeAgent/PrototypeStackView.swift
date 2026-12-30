@@ -135,7 +135,7 @@
                             .opacity(opacity(entry))
                             .zIndex(zIndex(entry))
                             .allowsHitTesting(active && drag?.settling != true)
-                            .accessibilityHidden(!active)
+                            .prototypeAccessibilityHidden(!active)
                             .environment(\.prototypeStackActive, active)
                             .environment(\.prototypeStackEntryID, entry.id)
                             .layoutValue(key: PrototypeStackTopKey.self, value: entry.id == current.last?.id)

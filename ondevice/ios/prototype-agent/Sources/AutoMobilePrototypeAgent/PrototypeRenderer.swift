@@ -1656,7 +1656,7 @@
             let axes: Axis.Set = layout.vertical ? .vertical : .horizontal
             let content = NodeView(node: page, model: model)
                 .environment(\.pagerContext, PagerContext(page: index, count: pages.count))
-                .accessibilityHidden(!visiblePages.contains(index))
+                .prototypeAccessibilityHidden(!visiblePages.contains(index))
                 .accessibilityAddTraits(index == selection.wrappedValue ? .isSelected : [])
             switch layout.pageSize {
             case .fill:
