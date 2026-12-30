@@ -8,6 +8,14 @@ little over half of what it does on QEMU, and nothing in it ticks for emu's sake
 API 36 `default`, 4 vCPUs, hosted GitHub runners (4 CPUs, kernel 7.0, KVM itself in a VM), arms taking turns,
 medians of 3 rounds. These aren't quiet hosts, so none of this is a [benchmark](../benchmarks.md).
 
+## KSM with four devices
+
+Measured 2026-12-30 ([run 52771145566](https://github.com/auto-mobile-oss/simee/actions/runs/52771145566), the figures are
+in [simee#2723](https://github.com/auto-mobile-oss/simee/issues/2723)): four API 36 `google_apis` devices on 16 GB GitHub
+runners, `-ksm` against the default, four machines. **`-ksm` stays off.** It saved about 30 % of the host memory the four
+took, but on two of the four machines the idle devices then kept nearly every CPU busy and Settings took seconds to start.
+Why is not known. `-ksm -thp off` saved no more.
+
 ## Huge pages and halt polling
 
 One minute after boot: idle over 30 s, then 30 swipes through Settings. Huge pages are `-thp on`, which
