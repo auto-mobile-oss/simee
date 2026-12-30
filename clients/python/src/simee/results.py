@@ -146,6 +146,7 @@ class ActResult(_ActResult, total=False):
     custom_actions: List[str]
     gesture: str
     link: Optional[str]  # None or absent: no value
+    may_have_run: bool
     no_tap: str
     note: str
     secure: bool
@@ -266,6 +267,59 @@ class AlarmsResultAlarmsItem(_AlarmsResultAlarmsItem, total=False):
     tag: str
     trigger_in_ms: int
     window_ms: int
+
+
+class _AndroidTestResult(TypedDict):
+    assumption_failures: int
+    backend_used: Literal["native", "stock"]
+    devices: List[AndroidTestResultDevicesItem]
+    duration_ms: int
+    ending: AndroidTestResultEnding
+    errors: int
+    failures: int
+    ignored: int
+    install_ms: int
+    instrumentation: str
+    list_ms: int
+    ok: int
+    passed: bool
+    results: List[AndroidTestResultResultsItem]
+    status: Literal["passed", "failed", "no_tests"]
+    summary: str
+    tests: int
+
+
+class AndroidTestResult(_AndroidTestResult, total=False):
+    fallback_reason: str
+    notes: List[str]
+
+
+class _AndroidTestResultDevicesItem(TypedDict):
+    device: str
+    runs: int
+    tests: int
+
+
+class AndroidTestResultDevicesItem(_AndroidTestResultDevicesItem, total=False):
+    lost: str
+
+
+class AndroidTestResultEnding(TypedDict):
+    kind: Literal["completed"]
+
+
+_AndroidTestResultResultsItem = TypedDict("_AndroidTestResultResultsItem", {
+    "class": "str",
+    "code": "int",
+    "current": "int",
+    "duration_ms": "int",
+    "status": "Literal[\"ok\", \"failure\", \"error\", \"ignored\", \"assumption_failure\"]",
+    "test": "str",
+})
+
+
+class AndroidTestResultResultsItem(_AndroidTestResultResultsItem, total=False):
+    stack: str
 
 
 class ApkCheckResult(TypedDict):
@@ -7231,18 +7285,20 @@ class ScreenLockResult(_ScreenLockResult, total=False):
 
 class _ScreenReaderNavResult(TypedDict):
     action: str
+    backend_used: Literal["native", "stock"]
     count: int
     focused: Optional[Dict[str, Any]]
     gesture: Optional[str]
     moved: Optional[bool]
-    moves: int
+    moves: Optional[int]
     reader: Literal["talkback", "voiceover"]
     sent: int
     via: Literal["gesture", "action"]
 
 
 class ScreenReaderNavResult(_ScreenReaderNavResult, total=False):
-    changed: bool
+    changed: Optional[bool]  # None or absent: no value
+    fallback_reason: str
     focus_error: str
     note: str
     visited: List[Dict[str, Any]]
@@ -8376,6 +8432,7 @@ class TapResult(TypedDict, total=False):
     backend_used: str
     checked: bool
     fallback_reason: str
+    screen_reader: Dict[str, Any]
     skipped: Literal["already-checked"]
     target: Dict[str, Any]
 

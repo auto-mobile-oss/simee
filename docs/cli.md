@@ -170,6 +170,12 @@ simee host-test --tests t.jar --classpath c.jar --framework --filter 'dev.x.*Tes
 simee host-test --project ondevice/android --module :protoviewer --jobs 2   # Robolectric tests, through Bazel
 ```
 
+`simee android-test` runs an androidTest suite on several running devices at once, with one report ([android-test.md](android-test.md)):
+
+```bash
+simee android-test Pixel_9 Pixel_8 --app app-debug.apk --test app-debug-androidTest.apk
+```
+
 Experimental: an APK's activity with no emulator, some steps in it and what each showed ([host-app.md](host-app.md)). It lists
 what only got a default answer in place of a system, and exits non-zero unless every step was done.
 

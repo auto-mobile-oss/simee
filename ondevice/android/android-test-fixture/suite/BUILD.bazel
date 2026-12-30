@@ -1,0 +1,16 @@
+load("//bazel/android:defs.bzl", "android_app_module")
+
+# An androidTest APK as Gradle would build one: a package of its own that instruments the app in the
+# parent directory. It compiles its own copy of the app's code, which
+# the app's hides at run time.
+android_app_module(
+    name = "suite",
+    package = "dev.jasonpearson.automobile.androidtestfixture.suite",
+    application_id = "dev.jasonpearson.automobile.androidtestfixture.test",
+    extra_srcs = ["//ondevice/android/android-test-fixture:total"],
+    deps = [
+        "@maven//:androidx_test_ext_junit",
+        "@maven//:androidx_test_runner",
+        "@maven//:junit_junit",
+    ],
+)

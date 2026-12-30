@@ -9,6 +9,14 @@ pub type Unit = u8;
 /// The room each piece of code takes at most: 42 bytes, rounded up to the 16 that code is aligned to.
 pub const EACH: usize = 48;
 
+/// An argument of a native method that is on the stack: its first letter in the signature, and its place there, counted in
+/// the eight bytes that each takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub kind: u8,
+    pub at: u32,
+}
+
 /// `movabs reg, value` for the 64-bit register with this number (0 to 15).
 fn movabs(register: u8, value: u64) -> [u8; 10] {
     let mut code = [0; 10];

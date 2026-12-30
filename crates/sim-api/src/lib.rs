@@ -63,6 +63,7 @@ mod android_settings_provider;
 mod android_stand_ins;
 mod android_state;
 mod android_system;
+mod android_test;
 mod android_transfer;
 mod android_ui_updates;
 mod android_vm_profile;
@@ -168,12 +169,14 @@ mod prototype;
 mod prototype_export;
 mod prototype_run;
 mod prototype_stamp;
+mod reader_press;
 mod ready;
 mod record_calls;
 mod record_touches;
 mod sdk_request;
 mod session_broker;
 mod share_sheet;
+mod talkback_stock;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 mod ios_failures;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

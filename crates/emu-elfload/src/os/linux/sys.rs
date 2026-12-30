@@ -42,10 +42,15 @@ unsafe extern "C" {
     pub fn write(file: c_int, from: *const c_void, size: usize) -> isize;
     pub fn dup2(from: c_int, to: c_int) -> c_int;
     pub fn _exit(code: c_int) -> !;
+    pub fn dlopen(path: *const std::ffi::c_char, mode: c_int) -> *mut c_void;
     pub fn dlsym(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+    pub fn dlerror() -> *const std::ffi::c_char;
     pub fn dladdr(address: *const c_void, to: *mut c_void) -> c_int;
     fn readlink(path: *const c_char, to: *mut c_char, size: usize) -> isize;
 }
+
+/// `dlopen`'s mode for a library of the host's own that the process keeps to itself: `RTLD_NOW`, and `RTLD_LOCAL` (glibc's 0).
+pub const NOW_LOCAL: c_int = 0x2;
 
 /// `dlsym`'s handle for "the first object that has it, in the order the process searched".
 pub const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();

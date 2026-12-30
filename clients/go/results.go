@@ -141,6 +141,7 @@ type ActResult struct {
 	Key           string       `json:"key"`
 	// Nil is null or absent: both mean no value.
 	Link         *string        `json:"link,omitzero"`
+	MayHaveRun   *bool          `json:"may_have_run,omitzero"`
 	NoTap        *string        `json:"no_tap,omitzero"`
 	Note         *string        `json:"note,omitzero"`
 	Offered      *bool          `json:"offered"`
@@ -261,6 +262,53 @@ type AlarmsResultAlarmsItem struct {
 	TriggerInMs      *int64  `json:"trigger_in_ms,omitzero"`
 	Wakeup           bool    `json:"wakeup"`
 	WindowMs         *int64  `json:"window_ms,omitzero"`
+}
+
+// AndroidTestResult is part of a result.
+type AndroidTestResult struct {
+	AssumptionFailures int64                          `json:"assumption_failures"`
+	BackendUsed        Backend                        `json:"backend_used"`
+	Devices            []AndroidTestResultDevicesItem `json:"devices"`
+	DurationMs         int64                          `json:"duration_ms"`
+	Ending             AndroidTestResultEnding        `json:"ending"`
+	Errors             int64                          `json:"errors"`
+	Failures           int64                          `json:"failures"`
+	FallbackReason     *string                        `json:"fallback_reason,omitzero"`
+	Ignored            int64                          `json:"ignored"`
+	InstallMs          int64                          `json:"install_ms"`
+	Instrumentation    string                         `json:"instrumentation"`
+	ListMs             int64                          `json:"list_ms"`
+	Notes              []string                       `json:"notes,omitzero"`
+	Ok                 int64                          `json:"ok"`
+	Passed             bool                           `json:"passed"`
+	Results            []AndroidTestResultResultsItem `json:"results"`
+	Status             AndroidTestResultStatus        `json:"status"`
+	Summary            string                         `json:"summary"`
+	Tests              int64                          `json:"tests"`
+}
+
+// AndroidTestResultDevicesItem is part of a result.
+type AndroidTestResultDevicesItem struct {
+	Device string  `json:"device"`
+	Lost   *string `json:"lost,omitzero"`
+	Runs   int64   `json:"runs"`
+	Tests  int64   `json:"tests"`
+}
+
+// AndroidTestResultEnding is part of a result.
+type AndroidTestResultEnding struct {
+	Kind AndroidTestResultEndingKind `json:"kind"`
+}
+
+// AndroidTestResultResultsItem is part of a result.
+type AndroidTestResultResultsItem struct {
+	Class      string                             `json:"class"`
+	Code       int64                              `json:"code"`
+	Current    int64                              `json:"current"`
+	DurationMs int64                              `json:"duration_ms"`
+	Stack      *string                            `json:"stack,omitzero"`
+	Status     AndroidTestResultResultsItemStatus `json:"status"`
+	Test       string                             `json:"test"`
 }
 
 // ApkCheckResult is part of a result.
@@ -7120,19 +7168,22 @@ type ScreenLockResult struct {
 
 // ScreenReaderNavResult is part of a result.
 type ScreenReaderNavResult struct {
-	Action     string                      `json:"action"`
-	Changed    *bool                       `json:"changed,omitzero"`
-	Count      int64                       `json:"count"`
-	FocusError *string                     `json:"focus_error,omitzero"`
-	Focused    map[string]any              `json:"focused"`
-	Gesture    *string                     `json:"gesture"`
-	Moved      *bool                       `json:"moved"`
-	Moves      int64                       `json:"moves"`
-	Note       *string                     `json:"note,omitzero"`
-	Reader     ScreenReaderNavResultReader `json:"reader"`
-	Sent       int64                       `json:"sent"`
-	Via        ScreenReaderNavResultVia    `json:"via"`
-	Visited    []map[string]any            `json:"visited,omitzero"`
+	Action      string  `json:"action"`
+	BackendUsed Backend `json:"backend_used"`
+	// Nil is null or absent: both mean no value.
+	Changed        *bool                       `json:"changed,omitzero"`
+	Count          int64                       `json:"count"`
+	FallbackReason *string                     `json:"fallback_reason,omitzero"`
+	FocusError     *string                     `json:"focus_error,omitzero"`
+	Focused        map[string]any              `json:"focused"`
+	Gesture        *string                     `json:"gesture"`
+	Moved          *bool                       `json:"moved"`
+	Moves          *int64                      `json:"moves"`
+	Note           *string                     `json:"note,omitzero"`
+	Reader         ScreenReaderNavResultReader `json:"reader"`
+	Sent           int64                       `json:"sent"`
+	Via            ScreenReaderNavResultVia    `json:"via"`
+	Visited        []map[string]any            `json:"visited,omitzero"`
 }
 
 // ScreenResult is part of a result.
@@ -8224,6 +8275,7 @@ type TapResult struct {
 	BackendUsed    *string           `json:"backend_used,omitzero"`
 	Checked        *bool             `json:"checked,omitzero"`
 	FallbackReason *string           `json:"fallback_reason,omitzero"`
+	ScreenReader   map[string]any    `json:"screen_reader,omitzero"`
 	Skipped        *TapResultSkipped `json:"skipped,omitzero"`
 	Target         map[string]any    `json:"target,omitzero"`
 }

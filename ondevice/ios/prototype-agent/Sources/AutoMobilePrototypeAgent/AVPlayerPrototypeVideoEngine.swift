@@ -1,12 +1,17 @@
 #if canImport(UIKit)
     import AVFoundation
+    import AVKit
     import UIKit
 
     /// Plays uploaded video and audio with `AVPlayer`, from files only (#4078).
     @MainActor
     struct AVPlayerPrototypeVideoEngine: PrototypeVideoEngine {
+        /// An app may keep a small window only with the `audio` background mode.
+        var offersPictureInPicture = false
+        var hasPictureInPicture: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+
         func makePlayer(_ listener: any PrototypeVideoPlayerListener) -> any PrototypeVideoPlayer {
-            AVPrototypeVideoPlayer(listener)
+            AVPrototypeVideoPlayer(listener, small: offersPictureInPicture && hasPictureInPicture)
         }
     }
 
@@ -33,9 +38,15 @@
         /// Where a seek still under way goes: `currentTime` says the old place until it is there.
         private var seeking: (id: Int, target: Int)?
         private var seeks = 0
+        /// Whether the picture may go to the system's small window, and what takes it there from the surface.
+        private let small: Bool
+        private var window: AVPictureInPictureController?
+        private var smallOnLeave = false
+        fileprivate var restoring = false
 
-        init(_ listener: any PrototypeVideoPlayerListener) {
+        init(_ listener: any PrototypeVideoPlayerListener, small: Bool) {
             self.listener = listener
+            self.small = small
             super.init()
             player.automaticallyWaitsToMinimizeStalling = false
             // The end is handled here, so that a loop never pauses.
@@ -112,6 +123,8 @@
 
         func setRate(_ rate: Double) {
             self.rate = rate
+            // What the small window's own play button uses.
+            player.defaultRate = Float(rate)
             if wantsPlay { player.rate = Float(rate) }
         }
 
@@ -131,7 +144,43 @@
             let moved = next != nil && self.surface !== next
             self.surface = next
             next?.playerLayer?.player = player
+            if moved || next == nil { followSurface(next) }
             if moved, ended { drawLast() }
+        }
+
+        /// A small window belongs to one layer, so a new surface closes it and can open another.
+        private func followSurface(_ surface: PrototypeVideoSurfaceView?) {
+            guard small else { return }
+            stopPictureInPicture()
+            window = nil
+            guard let layer = surface?.playerLayer else { return }
+            // No other category may go on in the background. It also plays with the silent switch on.
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            window = AVPictureInPictureController(playerLayer: layer)
+            window?.delegate = self
+            window?.canStartPictureInPictureAutomaticallyFromInline = smallOnLeave
+        }
+
+        func startPictureInPicture() -> Bool {
+            guard let window, window.isPictureInPicturePossible else { return false }
+            window.startPictureInPicture()
+            return true
+        }
+
+        func stopPictureInPicture() {
+            if window?.isPictureInPictureActive == true { window?.stopPictureInPicture() }
+        }
+
+        func followPictureInPicture(_ onLeave: Bool) {
+            guard smallOnLeave != onLeave else { return }
+            smallOnLeave = onLeave
+            window?.canStartPictureInPictureAutomaticallyFromInline = onLeave
+        }
+
+        fileprivate func windowChanged(_ active: Bool) {
+            guard !released else { return }
+            listener.playerPictureInPicture(active, restoring: restoring)
+            restoring = false
         }
 
         /// A new layer gets no picture from an item at its very end, so the item goes back to its last one.
@@ -167,9 +216,14 @@
             else { listener.playerChanged() }
         }
 
-        /// A pause nobody here asked for is the system's: a call came in, or another app took the sound.
+        /// A pause nobody here asked for is the system's: a call came in, or another app took the sound. The
+        /// small window has buttons of its own, so a start may be the person's.
         private func flowChanged() {
             guard !released else { return }
+            if !wantsPlay, window?.isPictureInPictureActive == true, player.timeControlStatus != .paused {
+                if ended { seek(0) }
+                wantsPlay = true
+            }
             if wantsPlay, player.timeControlStatus == .paused, phase == .ready { wantsPlay = false }
             listener.playerChanged()
         }
@@ -214,7 +268,7 @@
             }
         }
 
-        private nonisolated static func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
+        fileprivate nonisolated static func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
             Task { @MainActor in work() }
         }
 
@@ -233,6 +287,31 @@
                 return .unsupportedFormat
             default: return .decode
             }
+        }
+    }
+
+    extension AVPrototypeVideoPlayer: AVPictureInPictureControllerDelegate {
+        nonisolated func pictureInPictureControllerDidStartPictureInPicture(_: AVPictureInPictureController) {
+            Self.onMain { [weak self] in self?.windowChanged(true) }
+        }
+
+        nonisolated func pictureInPictureControllerDidStopPictureInPicture(_: AVPictureInPictureController) {
+            Self.onMain { [weak self] in self?.windowChanged(false) }
+        }
+
+        nonisolated func pictureInPictureController(
+            _: AVPictureInPictureController, failedToStartPictureInPictureWithError error: any Error
+        ) {
+            NSLog("Prototype picture-in-picture didn't start: %@", String(describing: error))
+        }
+
+        /// The page is still there under the window, so there is nothing to rebuild.
+        nonisolated func pictureInPictureController(
+            _: AVPictureInPictureController,
+            restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+        ) {
+            Self.onMain { [weak self] in self?.restoring = true }
+            completionHandler(true)
         }
     }
 #endif

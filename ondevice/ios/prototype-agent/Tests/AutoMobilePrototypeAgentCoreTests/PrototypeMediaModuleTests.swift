@@ -5,6 +5,8 @@ import XCTest
 @MainActor
 private final class FakeVideoEngine: PrototypeVideoEngine {
     static let durationMs = 10000
+    var offersPictureInPicture = false
+    var hasPictureInPicture = true
     private(set) var players: [FakeVideoPlayer] = []
     /// The most players that were ever live at once.
     private(set) var peak = 0
@@ -52,6 +54,10 @@ private final class FakeVideoPlayer: PrototypeVideoPlayer {
     private(set) var positionMs = 0
     private(set) var aspect: Double?
     let buffering = false
+    /// The system refuses its small window.
+    var refusesSmall = false
+    private(set) var small = false
+    private(set) var smallOnLeave = false
     var durationMs: Int { phase == .loading ? -1 : FakeVideoEngine.durationMs }
 
     init(_ listener: any PrototypeVideoPlayerListener) { self.listener = listener }
@@ -127,6 +133,30 @@ private final class FakeVideoPlayer: PrototypeVideoPlayer {
     func show(_ surface: AnyObject?) {
         used()
         self.surface = surface
+    }
+
+    func startPictureInPicture() -> Bool {
+        used()
+        if refusesSmall { return false }
+        window(true)
+        return true
+    }
+
+    func stopPictureInPicture() {
+        used()
+        small = false
+    }
+
+    func followPictureInPicture(_ onLeave: Bool) {
+        used()
+        smallOnLeave = onLeave
+    }
+
+    /// The system opened the small window, or closed it; its close button pauses first.
+    func window(_ active: Bool, restoring: Bool = false) {
+        small = active
+        if !active, !restoring { playing = false }
+        listener.playerPictureInPicture(active, restoring: restoring)
     }
 
     func close() {
@@ -316,6 +346,92 @@ final class PrototypeMediaModuleTests: XCTestCase {
         ])
     }
 
+    private func small(_ module: PrototypeMediaModule) -> JSONValue? { player(module)?["pictureInPicture"] }
+
+    func testOnlyAHostWithASmallWindowAdvertisesIt() async throws {
+        let module = try module()
+        let pip = PrototypeMediaModule.pictureInPictureCapability
+        XCTAssertFalse(PrototypePlatformRegistry(modules: [module]).capabilities.contains(pip))
+        try module.enter(slot("a"))
+        XCTAssertFalse(module.hasPictureInPicture)
+        engine.offersPictureInPicture = true
+        XCTAssertTrue(PrototypePlatformRegistry(modules: [module]).capabilities.contains(pip))
+        engine.hasPictureInPicture = false
+        XCTAssertFalse(module.hasPictureInPicture, "as on the iPhone simulator")
+        let refused = await call(module, "enterPictureInPicture", player: "a")
+        XCTAssertEqual(refused, .failure(.unavailable, "the system refused picture-in-picture"))
+    }
+
+    func testAPlayerTakesTheSmallWindowAndGoesBack() async throws {
+        let module = try module()
+        engine.offersPictureInPicture = true
+        let events = module.events
+        let undrawn = await call(module, "enterPictureInPicture")
+        XCTAssertEqual(undrawn, .failure(.unavailable, "no videoPlayer on screen shows 'main'"))
+        let main = try PrototypeVideoSlot(
+            playerId: "main", video: JSONDecoder().decode(PrototypeVideoNode.self, from: Data("{}".utf8))
+        )
+        module.enter(main)
+        let clip = try XCTUnwrap(engine.players.first)
+        clip.refusesSmall = true
+        let refused = await call(module, "enterPictureInPicture")
+        XCTAssertEqual(refused, .failure(.unavailable, "the system refused picture-in-picture"))
+        clip.refusesSmall = false
+
+        await call(module, "enterFullscreen")
+        module.startPictureInPicture(main)
+        XCTAssertEqual(small(module), .bool(true))
+        XCTAssertEqual(player(module)?["fullscreen"], .bool(true), "it fills the window again afterwards")
+        clip.window(false)
+        XCTAssertEqual(small(module), .bool(false))
+        module.startPictureInPicture(main)
+        module.leave(main)
+        XCTAssertFalse(clip.small, "a node that goes gives the window up")
+        let modes = try await drain(events, module, keeping: Self.clip + ",")
+            .filter { $0.event == "media.pictureInPictureChanged" }
+            .map { $0.data.objectFields?["pictureInPicture"] }
+        XCTAssertEqual(modes, [.bool(true), .bool(false), .bool(true), .bool(false)])
+    }
+
+    func testLeavingTheAppKeepsThePlayingVideoOfANodeThatAsksForIt() async throws {
+        let module = try module()
+        engine.offersPictureInPicture = true
+        let main = try PrototypeVideoSlot(playerId: "main", video: JSONDecoder().decode(
+            PrototypeVideoNode.self, from: Data(#"{"pictureInPicture":true}"#.utf8)
+        ))
+        let other = try slot("a")
+        module.enter(main)
+        module.enter(other)
+        let clip = try XCTUnwrap(engine.players.first), plain = try XCTUnwrap(engine.players.last)
+        module.toggle(other)
+        XCTAssertFalse(clip.smallOnLeave || plain.smallOnLeave, "a paused one has nothing to go on with")
+        await call(module, "play")
+        XCTAssertTrue(clip.smallOnLeave && !plain.smallOnLeave)
+
+        module.setForeground(false)
+        XCTAssertTrue(clip.playing && !plain.playing)
+        clip.window(true)
+        await call(module, "pause")
+        await call(module, "play")
+        XCTAssertTrue(clip.playing, "the small window plays without the app")
+        module.setForeground(true)
+        XCTAssertFalse(clip.small, "being back closes it")
+        XCTAssertTrue(clip.playing && plain.playing)
+
+        module.setForeground(false)
+        clip.window(true)
+        clip.window(false, restoring: true)
+        XCTAssertFalse(clip.playing)
+        module.setForeground(true)
+        XCTAssertTrue(clip.playing, "it goes on in the app")
+
+        module.setForeground(false)
+        clip.window(true)
+        clip.window(false)
+        module.setForeground(true)
+        XCTAssertFalse(clip.playing, "the person closed it")
+    }
+
     func testTrackIdsAreToldApartByTheirCodeUnits() async throws {
         let module = try module("", data: #"{"one":[{"startMs":0,"endMs":9,"text":"1"}],"#
             + #""two":[{"startMs":0,"endMs":9,"text":"2"}]}"#)
@@ -475,6 +591,23 @@ final class PrototypeMediaModuleTests: XCTestCase {
         try module.configure(spec(Self.clip), fresh: true)
         XCTAssertEqual(engine.live.count, 1)
         XCTAssertNil(player(module)?["error"])
+    }
+
+    func testAnotherShowKeepsAPlayersPositionAndAResetStartsItOver() async throws {
+        let module = try module()
+        let first = try XCTUnwrap(engine.players.first)
+        first.ready()
+        await call(module, "play")
+        first.advance(700)
+        XCTAssertTrue(module.tick())
+        try module.configure(spec(Self.clip), fresh: true)
+        XCTAssertEqual(engine.players.count, 1)
+        XCTAssertEqual(player(module)?["positionMs"], .number(700))
+        try module.configure(spec(Self.clip), fresh: true, startsOver: true)
+        XCTAssertEqual(engine.players.count, 2)
+        XCTAssertEqual(engine.live.count, 1)
+        XCTAssertEqual(player(module)?["positionMs"], .number(0))
+        XCTAssertEqual(player(module)?["playing"], .bool(false))
     }
 
     func testDismissReleasesEveryPlayerOnceAndNothingLateIsHeard() async throws {
