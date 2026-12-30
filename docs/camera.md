@@ -246,14 +246,13 @@ file, its movie fragments; `src/movie.rs` decodes the frames:
   needs a C++ compiler, the [streaming.md](streaming.md#linux-openh264) notes on `nasm` and
   patents apply). Without the feature an H.264 file is refused at open with the flag to build
   with, and the catalog (`camera_sources`) lists `video` as not supported on Linux, with a
-  description saying what to build and that Motion JPEG and uncompressed movies still play:
-  release builds leave the feature off, so a shipped binary doesn't offer `video:` for the
-  files people have (turning it on is a license and size decision). HEVC (`hvc1`, `hev1`; Main
+  description saying what to build and that Motion JPEG and uncompressed movies still play.
+  Release builds of `simee` have it, VP9 and AV1, but not HEVC; those of `emu` on Linux have H.264 only. HEVC (`hvc1`, `hev1`; Main
   and Main 10), VP9 (`vp09`; profiles 0 to 3) and AV1 (`av01`) play with the `hevc`, `vp9` and
   `av1` features, each a pure-Rust decoder with no C and no system library, forwarded like
   `openh264` (`cargo build -p simee --features openh264,hevc,vp9,av1`): `rust_h265`, `rusty_vp9`
   and `re_rav1d` (Rerun's fork of the rav1d port of dav1d, the one with a safe Rust API; built
-  without its assembly, so no `nasm`). Off by default like `openh264`: each adds to the binary,
+  without its assembly, so no `nasm`). Off by default in a build of your own, like `openh264`: each adds to the binary,
   and HEVC carries patent terms of its own. Without its feature a file of that codec is refused
   at open, naming the feature. Pictures deeper than 8 bits are cut to their top 8, and 4:2:2 and
   4:4:4 chroma is sampled down to 4:2:0; monochrome AV1 is refused as it is decoded. ProRes, VP8,
@@ -653,7 +652,7 @@ decode and seek accuracy are unchecked. The feed to a device waits for #250's tr
 Left of #335, each in an issue of its own:
 
 - `video:` on Linux plays H.264, HEVC, VP9 and AV1 only in a build with their features (release
-  builds leave them off), Motion JPEG and uncompressed movies always, in MP4, M4V and MOV,
+  builds of `simee` have all but HEVC), Motion JPEG and uncompressed movies always, in MP4, M4V and MOV,
   fragmented or not, decoded in software; other codecs (ProRes, VP8), WebM, Matroska and AVI,
   and edit lists that splice or change the rate are refused by name ([above](#capture-details),
   #682). macOS doesn't apply a mirrored track's flip. A `video:` link hasn't been run on a device yet (a guest's

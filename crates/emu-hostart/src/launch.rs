@@ -188,7 +188,7 @@ fn kill_group(group: rustix::process::Pid) {
 
 /// Kills the child's whole process group on unix (the child led it when it started), and the child itself, which may have
 /// joined another. The child must not have been reaped.
-fn kill(child: &mut Child) {
+pub(crate) fn kill(child: &mut Child) {
     #[cfg(unix)]
     if let Some(group) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
         kill_group(group);

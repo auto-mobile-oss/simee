@@ -251,6 +251,7 @@ fn ready(host: &Host, compiler: Compiler<'_>, found: Found) -> Result<Ready, Str
         stubs: PathBuf::new(),
         apk: found.apk,
         opengl: opengl(&host.sdk_root),
+        codecs: crate::host_codecs::program(),
         image: None,
         code: None,
     };
@@ -432,6 +433,8 @@ struct Ready {
     stubs: PathBuf,
     apk: PathBuf,
     opengl: Option<PathBuf>,
+    /// What decodes video.
+    codecs: Option<PathBuf>,
     /// The boot image it starts from, if one was made, and the session it was made in.
     image: Option<(PathBuf, String)>,
     /// The app's own compiled code, for one with a template's.
@@ -446,6 +449,11 @@ impl Ready {
             resources: &self.resources,
             native: &self.native,
             opengl: self.opengl.as_deref(),
+            codecs: self.codecs.as_deref().map(|program| app::Codecs {
+                program,
+                args: &[crate::host_codecs::COMMAND],
+                formats: crate::host_codecs::FORMATS,
+            }),
             image: self.image.as_ref().map(|(at, _)| at.as_path()),
             sandbox: self.sandbox.as_ref(),
             canceled: &crate::progress::call_canceled,

@@ -516,6 +516,99 @@ EXPORT uint8_t Java_simee_host_Natives_surfaces(env e, object c, object surface,
   return answer(e, surface, s, sizeof s / sizeof *s) && answer(e, queue, q, 3);
 }
 
+// MediaCodec's natives and MediaCodecList's, which app/src/Codecs.kt answers: each passes on what it was given.
+static object codecs, codec_answers[28];
+#define ASK_CODECS(e, slot, result, which, ...) \
+  (((result(*)(env, object, object, ...))(*(e))[slot])(e, codecs, codec_answers[which], ##__VA_ARGS__))
+static void codec_0(env e, object c, object a0, uint8_t a1, uint8_t a2, int32_t a3, int32_t a4) { ASK_CODECS(e, 141, void, 0, c, a0, a1, a2); }
+static void codec_1(env e, object c, object a0, object a1, object a2, object a3, object a4, int32_t a5) { ASK_CODECS(e, 141, void, 1, c, a0, a1, a2, a5); }
+static void codec_2(env e, object c, object a0) { ASK_CODECS(e, 141, void, 2, c, a0); }
+static void codec_3(env e, object c) { ASK_CODECS(e, 141, void, 3, c); }
+static void codec_4(env e, object c) { ASK_CODECS(e, 141, void, 4, c); }
+static void codec_5(env e, object c) { ASK_CODECS(e, 141, void, 5, c); }
+static void codec_6(env e, object c) { ASK_CODECS(e, 141, void, 6, c); }
+static void codec_7(env e, object c) { ASK_CODECS(e, 141, void, 7, c); }
+static void codec_8(env e, object c) { ASK_CODECS(e, 141, void, 7, c); }
+static void codec_9(env e, object c, int32_t a0, int32_t a1, int32_t a2, int64_t a3, int32_t a4) { ASK_CODECS(e, 141, void, 8, c, a0, a1, a2, a3, a4); }
+static int32_t codec_10(env e, object c, int64_t a0) { return ASK_CODECS(e, 129, int32_t, 9, c, a0); }
+static int32_t codec_11(env e, object c, object a0, int64_t a1) { return ASK_CODECS(e, 129, int32_t, 10, c, a0, a1); }
+static void codec_12(env e, object c, int32_t a0, uint8_t a1, uint8_t a2, int64_t a3) { ASK_CODECS(e, 141, void, 11, c, a0, a1, a2, a3); }
+static object codec_13(env e, object c, uint8_t a0) { return ASK_CODECS(e, 114, object, 12, c, a0); }
+static object codec_14(env e, object c, int32_t a0) { return ASK_CODECS(e, 114, object, 13, c, a0); }
+static object codec_15(env e, object c, uint8_t a0, int32_t a1) { return ASK_CODECS(e, 114, object, 14, c, a0, a1); }
+static object codec_16(env e, object c, uint8_t a0) { return ASK_CODECS(e, 114, object, 15, c, a0); }
+static object codec_17(env e, object c) { return ASK_CODECS(e, 114, object, 16, c); }
+static object codec_18(env e, object c) { return ASK_CODECS(e, 114, object, 17, c); }
+static void codec_19(env e, object c, object a0) { ASK_CODECS(e, 141, void, 18, c, a0); }
+static void codec_20(env e, object c, uint8_t a0) { ASK_CODECS(e, 141, void, 19, c, a0); }
+static void codec_21(env e, object c, object a0, object a1) { ASK_CODECS(e, 141, void, 20, c); }
+static void codec_22(env e, object c, int32_t a0) { ASK_CODECS(e, 141, void, 20, c); }
+static int32_t codecs_0(env e, object c) { return ASK_CODECS(e, 129, int32_t, 21); }
+static object codecs_1(env e, object c, int32_t a0) { return ASK_CODECS(e, 114, object, 22, a0); }
+static object codecs_2(env e, object c, int32_t a0) { return ASK_CODECS(e, 114, object, 22, a0); }
+static int32_t codecs_3(env e, object c, int32_t a0) { return ASK_CODECS(e, 129, int32_t, 23, a0); }
+static object codecs_4(env e, object c, int32_t a0) { return ASK_CODECS(e, 114, object, 24, a0); }
+static object codecs_5(env e, object c, int32_t a0, object a1) { return ASK_CODECS(e, 114, object, 25, a0, a1); }
+static object codecs_6(env e, object c) { return ASK_CODECS(e, 114, object, 26); }
+static int32_t codecs_7(env e, object c, object a0) { return ASK_CODECS(e, 129, int32_t, 27, a0); }
+
+EXPORT uint8_t Java_simee_host_Natives_codecs(env e, object c, object codec, object list, object answers) {
+  static const char *const asked[][2] = {
+    {"setup", "(Landroid/media/MediaCodec;Ljava/lang/String;ZZ)V"},
+    {"configure", "(Landroid/media/MediaCodec;[Ljava/lang/String;[Ljava/lang/Object;Landroid/view/Surface;I)V"},
+    {"surface", "(Landroid/media/MediaCodec;Landroid/view/Surface;)V"}, {"start", "(Landroid/media/MediaCodec;)V"},
+    {"stop", "(Landroid/media/MediaCodec;)V"}, {"reset", "(Landroid/media/MediaCodec;)V"},
+    {"flush", "(Landroid/media/MediaCodec;)V"}, {"release", "(Landroid/media/MediaCodec;)V"},
+    {"queue", "(Landroid/media/MediaCodec;IIIJI)V"}, {"input", "(Landroid/media/MediaCodec;J)I"},
+    {"output", "(Landroid/media/MediaCodec;Landroid/media/MediaCodec$BufferInfo;J)I"},
+    {"show", "(Landroid/media/MediaCodec;IZZJ)V"}, {"format", "(Landroid/media/MediaCodec;Z)Ljava/util/Map;"},
+    {"formatOf", "(Landroid/media/MediaCodec;I)Ljava/util/Map;"},
+    {"buffer", "(Landroid/media/MediaCodec;ZI)Ljava/nio/ByteBuffer;"},
+    {"buffers", "(Landroid/media/MediaCodec;Z)[Ljava/nio/ByteBuffer;"},
+    {"name", "(Landroid/media/MediaCodec;)Ljava/lang/String;"},
+    {"info", "(Landroid/media/MediaCodec;)Landroid/media/MediaCodecInfo;"},
+    {"callback", "(Landroid/media/MediaCodec;Landroid/media/MediaCodec$Callback;)V"},
+    {"rendered", "(Landroid/media/MediaCodec;Z)V"}, {"parameters", "(Landroid/media/MediaCodec;)V"},
+    {"count", "()I"}, {"nameAt", "(I)Ljava/lang/String;"}, {"attributes", "(I)I"},
+    {"types", "(I)[Ljava/lang/String;"},
+    {"capabilities", "(ILjava/lang/String;)Landroid/media/MediaCodecInfo$CodecCapabilities;"},
+    {"settings", "()Ljava/util/Map;"}, {"find", "(Ljava/lang/String;)I"},
+  };
+  codecs = JNI(e, 21, object, object)(e, answers);
+  for (size_t i = 0; i < sizeof asked / sizeof *asked; i++)
+    if (!(codec_answers[i] = JNI(e, 113, object, object, const char *, const char *)(e, answers, asked[i][0], asked[i][1]))) return 0;
+  method one[] = {
+    {"native_setup", "(Ljava/lang/String;ZZII)V", (void *)codec_0},
+    {"native_configure", "([Ljava/lang/String;[Ljava/lang/Object;Landroid/view/Surface;Landroid/media/MediaCrypto;Landroid/os/IHwBinder;I)V", (void *)codec_1},
+    {"native_setSurface", "(Landroid/view/Surface;)V", (void *)codec_2}, {"native_start", "()V", (void *)codec_3},
+    {"native_stop", "()V", (void *)codec_4}, {"native_reset", "()V", (void *)codec_5},
+    {"native_flush", "()V", (void *)codec_6}, {"native_release", "()V", (void *)codec_7},
+    {"native_finalize", "()V", (void *)codec_8}, {"native_queueInputBuffer", "(IIIJI)V", (void *)codec_9},
+    {"native_dequeueInputBuffer", "(J)I", (void *)codec_10},
+    {"native_dequeueOutputBuffer", "(Landroid/media/MediaCodec$BufferInfo;J)I", (void *)codec_11},
+    {"releaseOutputBuffer", "(IZZJ)V", (void *)codec_12},
+    {"getFormatNative", "(Z)Ljava/util/Map;", (void *)codec_13},
+    {"getOutputFormatNative", "(I)Ljava/util/Map;", (void *)codec_14},
+    {"getBuffer", "(ZI)Ljava/nio/ByteBuffer;", (void *)codec_15},
+    {"getBuffers", "(Z)[Ljava/nio/ByteBuffer;", (void *)codec_16},
+    {"getCanonicalName", "()Ljava/lang/String;", (void *)codec_17},
+    {"getOwnCodecInfo", "()Landroid/media/MediaCodecInfo;", (void *)codec_18},
+    {"native_setCallback", "(Landroid/media/MediaCodec$Callback;)V", (void *)codec_19},
+    {"native_enableOnFrameRenderedListener", "(Z)V", (void *)codec_20},
+    {"setParameters", "([Ljava/lang/String;[Ljava/lang/Object;)V", (void *)codec_21},
+    {"setVideoScalingMode", "(I)V", (void *)codec_22},
+  };
+  method all[] = {
+    {"native_getCodecCount", "()I", (void *)codecs_0}, {"getCodecName", "(I)Ljava/lang/String;", (void *)codecs_1},
+    {"getCanonicalName", "(I)Ljava/lang/String;", (void *)codecs_2}, {"getAttributes", "(I)I", (void *)codecs_3},
+    {"getSupportedTypes", "(I)[Ljava/lang/String;", (void *)codecs_4},
+    {"getCodecCapabilities", "(ILjava/lang/String;)Landroid/media/MediaCodecInfo$CodecCapabilities;", (void *)codecs_5},
+    {"native_getGlobalSettings", "()Ljava/util/Map;", (void *)codecs_6},
+    {"findCodecByName", "(Ljava/lang/String;)I", (void *)codecs_7},
+  };
+  return answer(e, codec, one, sizeof one / sizeof *one) && answer(e, list, all, sizeof all / sizeof *all);
+}
+
 // Where a start's time goes (app/src/Spans.kt): each section's begin and end as it happens, matched when they are
 // written. Taken from the first call of spans(), so a run nobody measures has none of this.
 struct event {

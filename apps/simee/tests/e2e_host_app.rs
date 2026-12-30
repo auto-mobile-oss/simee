@@ -300,6 +300,44 @@ fn a_media_session_opens() {
     assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
 }
 
+/// Video in each format this build decodes, into buffers and on a surface: what the fixture says is what it says on an
+/// Android 16 emulator.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn an_app_decodes_video() {
+    let Some(_) = sdk() else { return };
+    let dir = sim_core::scratch::Scratch::new("e2e-host-app-video");
+    let (apk, png) = (dir.join("fixture.apk"), dir.join("video.png"));
+    if broadcasts(&apk).is_none() {
+        return;
+    }
+    let picture = format!("screenshot {}", png.display());
+    // The screen says all of it once the last is decoded, which a swipe on nothing gives time for.
+    let args = [
+        apk.to_str().expect("a path"),
+        "--activity",
+        "simee.fixture.broadcasts.Showing",
+        "--step",
+        "swipe 900,2000 900,1990 1500",
+        "--step",
+        "observe",
+        "--step",
+        &picture,
+    ];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][1]["texts"].to_string();
+    let formats =
+        [("video/avc", cfg!(feature = "openh264")), ("video/x-vnd.on2.vp9", cfg!(feature = "vp9")), ("video/av01", cfg!(feature = "av1"))];
+    for (format, here) in formats {
+        let said = if here { "64x64, red at 0, blue at 500, stopped: IllegalStateException; shown 2" } else { "no decoder" };
+        assert!(texts.contains(&format!("{format}: {said}")), "{format}: {texts}");
+    }
+    if formats.iter().any(|(_, here)| *here) {
+        assert!(shows(&png, (200, 500), [0, 0, 255]), "the last picture is blue");
+    }
+}
+
 /// What the fixture's screen with a WebView says, as an Android 16 emulator without a network does.
 const BROWSED: &[&str] = &[
     "package: com.google.android.webview 133.0.6943.137 694313732",
