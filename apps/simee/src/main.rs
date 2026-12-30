@@ -3726,6 +3726,18 @@ mod exec_exit_tests {
     }
 
     #[test]
+    fn a_canceled_command_exits_as_its_signal_says_and_a_failed_one_as_any() {
+        let ended = |ran: anyhow::Result<()>, signal| {
+            let mut err = Vec::new();
+            let code = super::ended_by(ran, signal, &mut err).map_err(|e| e.downcast::<super::ProgramExit>().map(|p| p.0).ok());
+            (code, String::from_utf8(err).expect("text"))
+        };
+        assert_eq!(ended(Err(anyhow::anyhow!("canceled: x")), Some(2)), (Err(Some(130)), "Error: canceled: x\n".to_owned()));
+        assert_eq!(ended(Err(anyhow::anyhow!("refused")), None), (Err(None), String::new()));
+        assert_eq!(ended(Ok(()), Some(2)), (Ok(()), String::new()));
+    }
+
+    #[test]
     fn the_programs_failure_is_the_commands() {
         assert_eq!(exec_exit_code(&json!({"exit_code": 1})), Some(1));
         assert_eq!(exec_exit_code(&json!({"exit_code": 0})), None);
@@ -3746,6 +3758,14 @@ impl std::fmt::Display for ProgramExit {
 }
 
 impl std::error::Error for ProgramExit {}
+
+/// What `ran` came to; when it failed after `signal` stopped it, its message goes to `err` and the command
+/// exits as one a signal ended (130 for Ctrl-C), so a script can tell a cancel from a failure.
+fn ended_by(ran: Result<()>, signal: Option<i32>, err: &mut dyn Write) -> Result<()> {
+    let (Err(e), Some(signal)) = (&ran, signal) else { return ran };
+    writeln!(err, "Error: {e:#}")?;
+    Err(ProgramExit(sim_api::shutdown::exit_code(signal)).into())
+}
 
 /// Exit status of a command whose reader closed the pipe (`simee ... | head -1`): 128 + SIGPIPE,
 /// as other Unix tools end (#4423).
@@ -6497,7 +6517,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 canceled |= r["stopped"] == "cancelled";
                 Ok(r)
             };
-            tooling_cli::run(command, &mut call, out, &mut ask_a_person)?;
+            let ran = tooling_cli::run(command, &mut call, out, &mut ask_a_person);
+            ended_by(ran, if signals { sim_api::shutdown::signal() } else { None }, err)?;
             // A canceled setup answers with what it did, and `setup && build` must not go on.
             if canceled && let Some(sig) = sim_api::shutdown::signal() {
                 return Err(perf_cli::CheckExit { code: sim_api::shutdown::exit_code(sig), message: "setup was canceled".into() }.into());

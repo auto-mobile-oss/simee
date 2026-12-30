@@ -20,7 +20,7 @@
 //! bounded number of chunks in flight; a few more threads fill the small ones. It checks neither the
 //! checksums ([`check`]) nor the signature (`pkgutil`'s job): `xcode_install` does both first.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -51,6 +51,9 @@ const S_IFLNK: u32 = 0o120_000;
 
 /// The longest symlink target taken: it is held in memory, and no system resolves a longer one.
 const MAX_LINK: u64 = 4096;
+
+/// What the filler under a later name of a file begins with; the rest of it is zeros.
+const FILLER: &[u8] = b"NULLcanary";
 
 /// Why an xip could not be read or expanded.
 #[derive(Debug)]
@@ -674,6 +677,8 @@ enum Sink {
     /// A file of at most [`SMALL`] bytes, collected here and written by a helper thread.
     Small(File, Vec<u8>),
     Link(Vec<u8>),
+    /// The filler under a later name of a file, and how much of it came.
+    Filler(u64),
     Skip,
 }
 
@@ -774,8 +779,11 @@ struct CpioWriter {
     /// Bytes of a header or name split across feeds.
     buf: Vec<u8>,
     stats: ExpandStats,
-    /// Files with several links, by (device, inode): where the first was written, and whether its bytes came.
-    links: HashMap<(u64, u64), (PathBuf, bool)>,
+    /// Files with several links, by (device, inode): where the first was written, and how many bytes.
+    links: HashMap<(u64, u64), (PathBuf, u64)>,
+    /// Every entry's name in lower case: an archive that names a path twice would expand differently on a
+    /// volume that tells case apart than on one that doesn't.
+    names: HashSet<String>,
     /// Directories whose mode is applied at the end (a read-only one would block its children).
     dir_modes: Vec<(PathBuf, u32)>,
     /// The last parent directory checked for symlinks.
@@ -793,6 +801,7 @@ impl CpioWriter {
             buf: Vec::new(),
             stats: ExpandStats::default(),
             links: HashMap::new(),
+            names: HashSet::new(),
             dir_modes: Vec::new(),
             checked_parent: None,
             helpers: Helpers::new(),
@@ -837,6 +846,13 @@ impl CpioWriter {
                             *written += take as u64;
                         }
                         Sink::Small(_, bytes) | Sink::Link(bytes) => bytes.extend_from_slice(&data[..take]),
+                        Sink::Filler(at) => {
+                            if !is_filler(*at, &data[..take]) {
+                                let path = entry.path.display();
+                                return Err(XipError::Unsupported(format!("{path}: another name of a file, with bytes of its own")));
+                            }
+                            *at += take as u64;
+                        }
                         Sink::Skip => {}
                     }
                     *left -= take as u64;
@@ -871,6 +887,11 @@ impl CpioWriter {
             }
             None => return Err(XipError::UnsafePath(name.to_string())),
         };
+        // By its parts: `./a` and `a` are one path.
+        let known = path.strip_prefix(&self.dest).unwrap_or(&path).to_string_lossy().to_lowercase();
+        if !self.names.insert(known) {
+            return Err(twice(name));
+        }
         if let Some(parent) = path.parent() {
             self.ensure_parent(parent, name)?;
         }
@@ -896,25 +917,28 @@ impl CpioWriter {
                     // A later name of a file already written: link it. Apple's archives have a file's bytes under
                     // its first name, and as many of filler (`NULLcanary`, then zeros) under each later one,
                     // so those are passed over; only a file whose first name came empty takes them here.
-                    Some((first, written)) if written || h.size == 0 => {
+                    Some((first, written)) if written > 0 || h.size == 0 => {
+                        if h.size != 0 && h.size != written {
+                            return Err(XipError::Unsupported(format!("{name}: another name of a file, with another size")));
+                        }
                         self.check_link_source(&first, name)?;
-                        self.replace(&path)?;
+                        Self::unused(&path, name)?;
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
-                        Sink::Skip
+                        Sink::Filler(0)
                     }
                     Some((first, _)) => {
                         self.check_link_source(&first, name)?;
-                        self.replace(&path)?;
+                        Self::unused(&path, name)?;
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
-                        self.links.insert(key, (path.clone(), true));
+                        self.links.insert(key, (path.clone(), h.size));
                         Sink::File(open_existing(&path)?, 0)
                     }
                     None => {
-                        self.replace(&path)?;
+                        Self::unused(&path, name)?;
                         if h.nlink > 1 {
-                            self.links.insert(key, (path.clone(), h.size > 0));
+                            self.links.insert(key, (path.clone(), h.size));
                         }
                         self.stats.files += 1;
                         let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
@@ -951,27 +975,19 @@ impl CpioWriter {
             }
             Sink::Link(target) => {
                 let target = String::from_utf8(target).map_err(|_| XipError::Cpio("a symlink target is not UTF-8".into()))?;
-                self.replace(&entry.path)?;
+                Self::unused(&entry.path, &target)?;
                 make_symlink(&target, &entry.path)?;
                 self.stats.symlinks += 1;
             }
-            Sink::Skip => {}
+            Sink::Filler(_) | Sink::Skip => {}
         }
         Ok(())
     }
 
-    /// Remove whatever is at `path` and forget what was recorded at or under it: a hard-link
-    /// source, a directory mode to apply at the end, the verified parent. Everything recorded exists,
-    /// so where nothing was there is nothing to forget: a fresh expansion never searches the records
-    /// (Xcode has 126,000 files and 11,000 directories).
-    fn replace(&mut self, path: &Path) -> io::Result<()> {
-        if !remove_if_exists(path)? {
-            return Ok(());
-        }
-        self.links.retain(|_, (p, _)| !p.starts_with(path));
-        self.dir_modes.retain(|(p, _)| !p.starts_with(path));
-        self.checked_parent = None;
-        Ok(())
+    /// Refuses a `path` that is there already: the destination starts empty, so an entry put it there under a
+    /// name this volume takes for the same.
+    fn unused(path: &Path, name: &str) -> Result<(), XipError> {
+        if fs::symlink_metadata(path).is_ok() { Err(twice(name)) } else { Ok(()) }
     }
 
     /// A hard link's source must still be a regular file with no symlink on its way.
@@ -1046,14 +1062,15 @@ fn at_entry(e: XipError, raw_name: &[u8]) -> XipError {
     XipError::Io(io::Error::new(e.kind(), format!("{}: {e}", name.trim_end_matches('\0'))))
 }
 
-/// Removes what is at `path`; whether anything was.
-fn remove_if_exists(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(path)?,
-        Ok(_) => fs::remove_file(path)?,
-        Err(_) => return Ok(false),
-    }
-    Ok(true)
+fn twice(name: &str) -> XipError {
+    XipError::Cpio(format!("{name} is in the archive twice"))
+}
+
+/// Whether `data`, from byte `at` on, is what Apple's archives have under a file's later names.
+fn is_filler(at: u64, data: &[u8]) -> bool {
+    let mark = FILLER.get(usize::try_from(at).unwrap_or(usize::MAX)..).unwrap_or_default();
+    let (head, rest) = data.split_at(mark.len().min(data.len()));
+    (mark.starts_with(head) || head.iter().all(|b| *b == 0)) && rest.iter().all(|b| *b == 0)
 }
 
 /// `name` under `dest` when every component is a plain name; `None` for `.`, `..` or an absolute path.
