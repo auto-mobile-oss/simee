@@ -178,8 +178,12 @@ impl<'a> Reader<'a> {
     }
 
     fn contents(&self, inode: &Inode) -> io::Result<Vec<u8>> {
-        if inode.size > MAX_FILE {
-            return Err(bad(format!("{} bytes is more than the {MAX_FILE} this reads", inode.size)));
+        self.contents_up_to(inode, MAX_FILE)
+    }
+
+    fn contents_up_to(&self, inode: &Inode, limit: u64) -> io::Result<Vec<u8>> {
+        if inode.size > limit {
+            return Err(bad(format!("{} bytes is more than the {limit} this reads", inode.size)));
         }
         let size = inode.size as usize;
         if inode.flags & INLINE_DATA_FL != 0 {
@@ -263,6 +267,11 @@ impl<'a> Reader<'a> {
     /// The contents of regular file `path` (absolute, `/`-separated; symbolic links aren't followed).
     pub fn read(&self, path: &str) -> io::Result<Vec<u8>> {
         self.contents(&self.regular(path)?)
+    }
+
+    /// [`Reader::read`] for a file that may be larger than [`MAX_FILE`], up to `limit` bytes.
+    pub fn read_up_to(&self, path: &str, limit: u64) -> io::Result<Vec<u8>> {
+        self.contents_up_to(&self.regular(path)?, limit)
     }
 
     /// Where `len` bytes of regular file `path` from byte `at` lie in the filesystem: (offset from
@@ -595,6 +604,18 @@ pub(crate) mod tests {
         let data = sample(3 * BS as usize);
         add_file(&file, &data, true);
         assert_eq!(Reader::open(&file, 0, SIZE).expect("open").read("/etc/plat.cil").expect("read"), data);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn read_up_to_holds_a_file_to_the_callers_limit() {
+        let (path, file) = image("limit");
+        let data = sample(BS as usize + 1);
+        add_file(&file, &data, false);
+        let r = Reader::open(&file, 0, SIZE).expect("open");
+        assert_eq!(r.read_up_to("/etc/plat.cil", BS + 1).expect("read"), data);
+        let over = r.read_up_to("/etc/plat.cil", BS).expect_err("over");
+        assert!(over.to_string().contains("more than"), "{over}");
         let _ = std::fs::remove_file(path);
     }
 

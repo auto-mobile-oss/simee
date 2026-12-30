@@ -82,6 +82,7 @@ emu-erofsmath = { package = "simee-emu-erofsmath", path = "crates/emu-erofsmath"
 emu-libset = { package = "simee-emu-libset", path = "crates/emu-libset", version = "=0.7.1" }
 emu-virtq = { package = "simee-emu-virtq", path = "crates/emu-virtq", version = "=0.7.1" }
 emu-x86math = { package = "simee-emu-x86math", path = "crates/emu-x86math", version = "=0.7.1" }
+emu-a64dec = { package = "simee-emu-a64dec", path = "crates/emu-a64dec", version = "=0.7.1" }
 emu-x86dec = { package = "simee-emu-x86dec", path = "crates/emu-x86dec", version = "=0.7.1" }
 emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.7.1" }
 emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.7.1" }
@@ -190,6 +191,8 @@ iced-x86 = { version = "1.22", default-features = false, features = ["std", "dec
 # Tests only: a second decoder, written apart from iced-x86, that emu-x86dec is compared with (0BSD).
 yaxpeax-arch = { version = "0.3", default-features = false }
 yaxpeax-x86 = { version = "2.2", default-features = false, features = ["std", "fmt"] }
+# Tests only: the second A64 decoder emu-a64dec is compared with (0BSD; docs/research/arm64-coverage.md).
+yaxpeax-arm = { version = "0.5", default-features = false, features = ["std", "fmt"] }
 # The GDB remote protocol (emu-vmm's `gdb/`): protocol only, no_std-capable; `std` for the
 # `Connection` impls over TCP and Unix sockets. `gdbstub_arch` is the AArch64 register layout.
 gdbstub = { version = "0.7", default-features = false, features = ["std"] }
