@@ -942,6 +942,49 @@ Not yet measured: how much a pre-warmed cache or a rebuilt golden shortens the f
 settle time of the next device. Until a quiet-host run (`scripts/bench/`, 3 or more rounds) puts
 a row in `docs/benchmarks.md`, nothing above claims a speedup.
 
+## A shared runtime cache
+
+A simulator runtime is 4 to 11 GB, and `tooling_stage {platform: "ios"}` can take it from a cache the
+whole farm shares before it asks Apple. `cache` (`--cache`), or `SIMEE_RUNTIME_CACHE` on the host, names one of:
+
+- a directory, which simee reads and fills;
+- `https://mirror.example/runtimes`, the same files on a web server, read only;
+- `s3://bucket/prefix`, the same files in a bucket on AWS or a compatible store, read only (#6014).
+
+A cache holds `<os>-<build>/manifest.json` and the disk image it names. **simee doesn't write to a
+bucket yet** (#6104): stage with a directory as the cache on one host, then copy that directory to the bucket with your own tool.
+
+**Credentials for a bucket.** simee uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with
+`AWS_SESSION_TOKEN` for temporary ones) when they are set. Otherwise it asks the AWS CLI, version 2,
+with `aws configure export-credentials --format process`, for up to 30 s, so a profile, a sign-in or
+a machine's role works as far as the CLI knows it. simee reads no AWS file and calls no metadata
+endpoint itself. The CLI can't ask you anything then, such as a one-time code: sign in with it first. When simee finds no credentials, the message says what is missing. Each try is signed anew, so a long
+download that breaks off goes on where it stopped; when the store answers 400 or 403, simee asks for the credentials once more.
+
+**Region.** `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `aws configure get region`, then `us-east-1`
+when the CLI is missing or names none; a CLI that doesn't answer in time is an error.
+simee doesn't follow a store's redirect to another region: it says to check the region.
+
+**A compatible store.** Set `SIMEE_RUNTIME_CACHE_ENDPOINT=https://store.example:9000` on the host. It
+is a host's setting and not a call's parameter, so a caller can't choose where signed requests go. It is a scheme, a
+host and a port: `https`, or `http` for this host only (reached without a proxy), and no link-local address. The bucket goes in the path there; on AWS it goes in the host name, unless it has a dot.
+
+**What the check covers.** The image must have the size and the SHA-256 the cache's own manifest
+gives, because Apple's catalog states no hash. That catches a damaged image or one swapped alone, not someone
+who can write to the cache and replaces both files. Give the hosts a read-only role (`s3:GetObject` on the
+prefix) and let one trusted job fill the bucket.
+
+A 403 can mean that the object isn't there or that the credentials may not read it: S3 answers the same for
+both when the role can't list the bucket. The message says both.
+
+simee downloads with the system's `curl`. For a bucket it ignores a `.curlrc`: set a proxy with `HTTPS_PROXY`. A mirror
+and Apple's catalog are read with the `.curlrc` as before. Addresses go to curl on its standard input, and messages show them without the query.
+
+**What a stage answers.** `cache` is the cache's address and each item's `source` says what served it. From a bucket the
+item also has `object`, `s3://bucket/key`. When the bucket has no entry, refuses the credentials, or holds an image that
+fails the check, `native_skipped` says why (the CLI prints it as `not used:`) and `source: auto` goes on to Apple's catalog and then `xcodebuild`;
+`source: cache` fails with the same reason. A bad entry is never used and stays in the bucket until someone replaces it there.
+
 ## Queued boots and the ceiling
 
 Both platforms (#207). Admission ([api.md](api.md#admission)) judges each boot by measured
@@ -1286,7 +1329,7 @@ A namespace's iOS device set is named `.noindex` so that Spotlight skips it (#60
 and one that is there stays in use under that name: simee never renames it, since the simulator service may have it open.
 With both there, simee uses the one that has devices, and `ios-set.noindex` when neither or both do. Both do only when
 an older simee and a newer one created devices in turn; each command then names the other set on stderr, `doctor` lists
-it as `another set`, and `--set <state dir>/ios-set` reaches its devices. `SIMEE_IOS_DEVICE_SET` overrides all of this. To
+it as `another set`, and `--set <state dir>/ios-set` reaches its devices. Sessions and pools look after their devices in whichever set they are in. `SIMEE_IOS_DEVICE_SET` overrides all of this. To
 move an old set out of the index, delete its devices, then remove the `ios-set` directory (an empty one stays in use):
 the next `create` makes `ios-set.noindex`.
 

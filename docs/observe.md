@@ -332,8 +332,8 @@ The last three run on an iPhone or iPad. iOS has no `back` or other global actio
 and later, `dumpsys window displays` cut by `grep` to the lines the insets read (#4568; the same call, no
 second adb round trip: a read that has no such dump is a read as before) (an uncompressed dump, so the
 views accessibility ignores are in it, as the reader reads them), converted on the host
-(`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (the JVM
-starting); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
+(`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (half of
+it `uiautomator` starting, half the wait for a still screen and the read); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
 still and simee tries three times, so a screen that keeps moving fails after about 34 s.
 `stock_timeout_ms` on `observe` bounds that, all tries together (#4913): the device's own `timeout`
 ends the dump, and the error says the limit was reached. Under 2 to 3 s even a still screen may not be read. The frame has the shape above; what a dump can't
@@ -385,6 +385,20 @@ over: `observe`, `act` and `system_alert` with `backend: "stock"` stop the reade
 the hand-off and answers its next poll with `reset: true` and the restarted reader's frame, then
 streams diffs as before; a feed in another process ends, as at an `observe_stop`. A hand-off costs
 the reader's restart, about 1 to 2 s on top of the dump.
+
+`a11y_tree`, `a11y_element` and `a11y_audit` take `backend` too. By default (`auto`, native first)
+they read through the reader whether or not one runs: with none, they start one, read, and stop it,
+so `uiautomator` and instrumentation can connect afterwards; one that ran is left running. An
+`observe` or a new `watch` in the same process waits for such a read; one in another process that
+connects during it loses its connection when the reader stops (`observe` starts another). When the
+reader can't be started or read, `auto` dumps and says why (`fallback_reason`); a test that holds
+UiAutomation is left alone, and both reads then fail and name it. `stock` is the dump, with the
+hand-off above. The reader reads at once, where the dump first waits for the screen to be still: call
+`wait_idle` before a read that must not catch an animation halfway.
+
+Until simee 0.7.0 `auto` dumped unless a reader ran. The two trees differ (below), so element ids
+from a dump don't fit the reader's tree, and an `a11y_audit` baseline recorded from a dump may
+report new findings: record it again, or audit with `backend: "stock"`.
 
 ### The tree read through the reader
 
@@ -996,7 +1010,7 @@ On iOS (`sim_core::a11y::ios_wire`) the helper's window decides it: a window sho
 SpringBoard's: `sim_core::a11y::ios_ax::springboard_hosted`), and an app's are `app`. A window's `id` is FNV-1a of
 its key (`<bundle>/<class>[n]`, the n-th window of that class in its process) in 31 bits, so it is
 the same on every read while the window lives; a clash within one frame takes the next free id.
-The helper doesn't read window levels yet, so windows are ordered by kind (alerts, a notification banner, Control Center, which
+The helper doesn't read window levels yet, so windows are ordered by kind (alerts, each with its own app's keyboard over it, a notification banner, Control Center, which
 SpringBoard has a window for only while it is open, the keyboard, the cover sheet while it shows Notification Center or the lock screen, apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
 `focused` are both the window that holds the focus (open Control Center or cover sheet with no alert up and no field edited in it, else the edited field's, else an alert, else the
 first app window, else SpringBoard's first window: the home screen or the lock screen). `title` is null and `pip` false.
@@ -1475,7 +1489,8 @@ Ending a feed closes its connection to the reader; on Android the UiAutomation s
 running, and holding the device's one UiAutomation connection, until `observe_stop` (or a reboot)
 stops it, so `uiautomator dump` and instrumentation tests can't connect meanwhile.
 
-A framework restart (`locale` restarts it; so does `am restart`) ends the framework that server's
+A framework restart (`locale` with `backend: stock`, or where the guest agent can't change the
+language, restarts it; so does `am restart`) ends the framework that server's
 UiAutomation connection is to, and the process, started from the shell, would otherwise outlive it
 and read nothing (#4524). The server holds a binder death notification on a system_server service
 and exits at once when it fires (a healthy read pays nothing). A read that finds no window checks

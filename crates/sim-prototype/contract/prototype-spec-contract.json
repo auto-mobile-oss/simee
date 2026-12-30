@@ -17123,6 +17123,12 @@
                 "kind": "boolean"
               },
               "optional": true
+            },
+            "pictureInPicture": {
+              "rule": {
+                "kind": "boolean"
+              },
+              "optional": true
             }
           }
         },
@@ -27010,6 +27016,20 @@
           "sensitive": false,
           "capability": "prototype_platform_media_fullscreen_v1"
         },
+        "enterPictureInPicture": {
+          "args": {
+            "player": {
+              "optional": false,
+              "value": {
+                "kind": "key"
+              }
+            }
+          },
+          "permissions": [],
+          "background": [],
+          "sensitive": false,
+          "capability": "prototype_platform_media_pip_v1"
+        },
         "next": {
           "args": {
             "player": {
@@ -27165,6 +27185,10 @@
         "fullscreenChanged": {
           "sensitive": false,
           "capability": "prototype_platform_media_fullscreen_v1"
+        },
+        "pictureInPictureChanged": {
+          "sensitive": false,
+          "capability": "prototype_platform_media_pip_v1"
         }
       },
       "state": {
@@ -27219,6 +27243,12 @@
           }
         },
         "fullscreen": {
+          "platforms": ["android", "ios"],
+          "value": {
+            "kind": "boolean"
+          }
+        },
+        "pictureInPicture": {
           "platforms": ["android", "ios"],
           "value": {
             "kind": "boolean"

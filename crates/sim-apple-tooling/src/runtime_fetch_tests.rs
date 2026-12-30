@@ -36,7 +36,7 @@ fn a_mirrors_query_is_kept_for_requests_and_never_echoed() {
     assert_eq!(c.url_of("ios-22G86/manifest.json").as_deref(), Some("https://mirror.example/rt/ios-22G86/manifest.json?token=s3cret"));
     assert_eq!(Cache::parse("https://m.example/rt").expect("cache").url_of("a").as_deref(), Some("https://m.example/rt/a"));
     assert!(Cache::parse("https://m.example/rt#frag").is_err());
-    assert_eq!(redact("https://m.example/x?token=s3cret#f"), "https://m.example/x");
+    assert!(!format!("{c:?}").contains("s3cret"));
 }
 
 #[test]
@@ -45,6 +45,49 @@ fn a_failed_fetch_does_not_echo_the_query() {
     let d = dir("redact");
     let err = Curl::default().get(&srv.url("/nope?token=s3cret"), &d.join("x.part"), 10, &never, &|_| {}).expect_err("404");
     assert!(!err.contains("s3cret"), "{err}");
+    for bad in ["https://m.example/a b?token=s3cret", "https://user:s3cret@m.example/x", "ftp://m.example/x?token=s3cret"] {
+        let err = url_allowed(bad).expect_err("refused");
+        assert!(err.contains("m.example") && !err.contains("s3cret"), "{err}");
+    }
+    let err = Cache::parse("m.example/rt?token=s3cret").expect_err("relative");
+    assert!(!err.contains("s3cret"), "{err}");
+    let said = "curl: (3) bad https://m.example/x?token=s3cret or token=s3cret";
+    assert_eq!(said_of(said, "https://m.example/x?token=s3cret"), "curl: (3) bad https://m.example/x or ...");
+}
+
+#[test]
+fn a_mirrors_redirect_is_followed_only_to_https() {
+    let srv = Server::start(vec![("/b".into(), b"body".to_vec())]);
+    srv.answer("/a", 302, &[("Location", &srv.url("/b"))], "");
+    let d = dir("redirect");
+    Curl::default().get(&srv.url("/a"), &d.join("a.part"), 10, &never, &|_| {}).expect_err("plain http");
+    assert_eq!(srv.requests(), ["/a"]);
+}
+
+#[test]
+fn curls_settings_are_quoted_by_its_rules() {
+    assert_eq!(setting("url", r#"https://m.example/a"b\c"#), Ok("url = \"https://m.example/a\\\"b\\\\c\"\n".into()));
+    for bad in ["a\nb", "a\rb", "a\0b", "a\tb"] {
+        assert!(setting("header", bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_mirror_and_a_fake_are_read_through_get_from() {
+    let srv = Server::start(vec![("/rt/ios-1/manifest.json".into(), b"{}".to_vec())]);
+    let d = dir("from");
+    let cache = Cache::parse(&format!("{}/rt?token=t", srv.base)).expect("cache");
+    assert_eq!(fetch_text_from(&Curl::default(), &cache, "ios-1/manifest.json", &d.join("t"), 100, &never), Ok("{}".to_owned()));
+    assert_eq!(srv.requests(), ["/rt/ios-1/manifest.json?token=t"]);
+    struct Plain;
+    impl Fetch for Plain {
+        fn get(&self, url: &str, _: &Path, _: u64, _: &dyn Fn() -> bool, _: &dyn Fn(u64)) -> Result<(), String> {
+            Err(url.to_owned())
+        }
+    }
+    assert_eq!(Plain.get_from(&cache, "a", &d.join("t"), 1, &never, &|_| {}), Err(srv.url("/rt/a?token=t")));
+    let bucket = Cache::parse_with("s3://farm-cache/rt", &|_| None).expect("bucket");
+    assert!(Plain.get_from(&bucket, "a", &d.join("t"), 1, &never, &|_| {}).expect_err("no signer").contains("s3://farm-cache/rt"));
 }
 
 #[test]
@@ -169,11 +212,13 @@ fn a_curl_that_only_says_it_is_done_is_an_error() {
     let d = dir("lying");
     let args = d.join("args");
     let curl = Curl { program: d.join("curl") };
-    sim_core::script::write_script(&curl.program, &format!("echo \"$@\" >> '{}'\nexit 0\n", args.display()));
-    let err = curl.get("https://x/r.dmg?token=s3cret", &d.join("r.part"), 10, &never, &|_| {}).expect_err("nothing was saved");
-    assert!(err.contains("saved nothing") && !err.contains("s3cret"), "{err}");
+    sim_core::script::write_script(&curl.program, &format!("echo \"$@\" >> '{0}'\ncat >> '{0}'\nexit 0\n", args.display()));
+    let err = curl.get("https://x/r.dmg?part=1", &d.join("r.part"), 10, &never, &|_| {}).expect_err("nothing was saved");
+    assert!(err.contains("saved nothing") && !err.contains("part=1"), "{err}");
     let args = std::fs::read_to_string(&args).expect("args");
-    assert!(!args.contains("--retry"), "{args}");
+    let (line, input) = args.split_once('\n').expect("a line and the input");
+    assert!(!line.contains("-q ") && !line.contains("--retry") && !line.contains("https://"), "{line}");
+    assert_eq!(input, "url = \"https://x/r.dmg?part=1\"\n");
 }
 
 #[test]

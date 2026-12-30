@@ -11,10 +11,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.IntSize
 import androidx.core.view.WindowInsetsCompat
+import dev.jasonpearson.automobile.ctrlproxy.prototype.FakePictureInPicture
 import dev.jasonpearson.automobile.ctrlproxy.prototype.FakeVideoEngine
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaUris
 import dev.jasonpearson.automobile.ctrlproxy.prototype.mediaTime
+import dev.jasonpearson.automobile.ctrlproxy.prototype.pictureInPictureRatio
 import dev.jasonpearson.automobile.ctrlproxy.prototype.shownFraction
 import dev.jasonpearson.automobile.ctrlproxy.prototype.shownSystemBars
 import dev.jasonpearson.automobile.ctrlproxy.prototype.videoFrameSize
@@ -37,6 +39,7 @@ class AutoMobilePrototypeVideoTest {
   @get:Rule val compose = createComposeRule()
   private val host = EmbeddedPrototypeTestHost()
   private val engine = FakeVideoEngine()
+  private val smallWindow = FakePictureInPicture()
   private val events = mutableListOf<PrototypeEvent>()
   private val platform =
     PrototypePlatform(
@@ -45,6 +48,7 @@ class AutoMobilePrototypeVideoTest {
           engine,
           PrototypeMediaUris { "file:///$it.mp4" },
           UnconfinedTestDispatcher(host.scope.testScheduler),
+          smallWindow,
         ),
       ),
     )
@@ -162,8 +166,36 @@ class AutoMobilePrototypeVideoTest {
   }
 
   @Test
+  fun `the small window has the picture alone, and the page comes back as it was`() {
+    show(spec(video(""","pictureInPicture":true""")))
+    val player = engine.live.single()
+    compose.runOnIdle { player.ready() }
+    val inline = player.view
+    compose.onNodeWithContentDescription("Picture in picture").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/fullscreenVideo").assertIsDisplayed()
+    compose.onNodeWithTag("clip/play").assertDoesNotExist()
+    assertTrue(player.view != null && player.view !== inline)
+    compose.runOnIdle { smallWindow.active.value = false }
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/play").assertIsDisplayed()
+    assertTrue("the node never left", player.view === inline)
+    assertEquals(listOf(player), engine.players)
+  }
+
+  @Test
+  fun `the small window's ratio stays within what the system takes`() {
+    assertEquals(1.777f, pictureInPictureRatio(16f / 9)?.toFloat())
+    assertEquals(2.38f, pictureInPictureRatio(9f)?.toFloat())
+    assertEquals(0.42f, pictureInPictureRatio(0.1f)?.toFloat())
+    assertEquals(null, pictureInPictureRatio(null))
+    assertEquals(null, pictureInPictureRatio(0f))
+  }
+
+  @Test
   fun `a node without the field has no full-screen button`() {
     show(spec())
+    compose.onNodeWithTag("clip/pictureInPicture").assertDoesNotExist()
     compose.onNodeWithTag("clip/fullscreen").assertDoesNotExist()
   }
 
@@ -180,7 +212,7 @@ class AutoMobilePrototypeVideoTest {
     compose.onNodeWithTag("clip/error").assertIsDisplayed()
     compose
       .onNodeWithTag("clip/error")
-      .assertTextEquals("Video unavailable: media from a URL isn't played yet, only uploads")
+      .assertTextEquals("Video unavailable: this app plays no media from a URL")
     assertTrue(engine.players.isEmpty())
   }
 

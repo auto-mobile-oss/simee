@@ -138,10 +138,7 @@ class RetrofitPrototypeHttpClient(
   private val policy: PrototypeDestinationPolicy = PrototypeEgressPolicy(),
 ) :
   PrototypeHttpClient,
-  PrototypeRemoteImageTransport by PrototypeRemoteImageHttpTransport(
-    policy,
-    { policy -> createService(client, policy, image = true) },
-  ) {
+  PrototypeRemoteImageTransport by remoteTransport(client, policy) {
   internal var uploadBodies = PrototypeUploadRequestBodies(clock)
 
   private val service = createService(client, policy)
@@ -391,6 +388,10 @@ class RetrofitPrototypeHttpClient(
   }
 
   internal companion object {
+    /** The checked way to a public URL that images and media share. */
+    fun remoteTransport(client: OkHttpClient, policy: PrototypeDestinationPolicy) =
+      PrototypeRemoteImageHttpTransport(policy) { createService(client, it, image = true) }
+
     private fun createService(
       client: OkHttpClient,
       destinationPolicy: PrototypeDestinationPolicy,

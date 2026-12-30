@@ -9,7 +9,7 @@ var methodHashes = [...]uint64{
 	0x610956c89d8b9276, // identity
 	0xfed5f303966e4063, // host
 	0x966b3467d90e71b3, // devtools
-	0xf9500d23bd1f361d, // doctor
+	0x15f776fd6d549077, // doctor
 	0x0e5e2d31c838e731, // devices_usage
 	0xb9ad6a8e7e37a9d9, // memory_sample
 	0x2850c3f778c62ac6, // form_factors
@@ -17,8 +17,8 @@ var methodHashes = [...]uint64{
 	0xd25a0a8a9f9a6222, // runtimes
 	0x514484e24accdf1d, // devices_partial
 	0xea7d8589f8e5c1b3, // runtimes_partial
-	0xacbb39003fd5b261, // tooling_inventory
-	0x6d1d38ec9bd55c32, // tooling_check
+	0x6c832e8f69797e14, // tooling_inventory
+	0x104d3de96609203a, // tooling_check
 	0xaccc4b476735ee02, // tooling_sdk
 	0x1797cf1976057430, // tooling_install
 	0x316846b012011f3f, // tooling_images
@@ -29,9 +29,9 @@ var methodHashes = [...]uint64{
 	0xfe500d8a63904f91, // storage
 	0x71bc8da69603ea35, // reclaim
 	0x31f502df627db2fb, // storage_mark
-	0x69e66784e04ce562, // tooling_setup_plan
-	0x67fe84e15a74125a, // tooling_xcode
-	0x1539efcc270c841a, // tooling_setup
+	0x383872a816ddfd86, // tooling_setup_plan
+	0xacafeacec686705e, // tooling_xcode
+	0xbc10e9c3f67d713f, // tooling_setup
 	0xb10f3ac58c84c09e, // tooling_policy
 	0xdfd26c0ff1c4f0cd, // tooling_pin
 	0x9cceb53c564ac5fb, // device_types
@@ -127,12 +127,12 @@ var methodHashes = [...]uint64{
 	0x1a98cfe97339f6e4, // screenshot_compare
 	0x3490c19137b3076c, // screen_compare
 	0x3984f2a0f936cf69, // gym_check
-	0x8bf3639c3e070507, // plan_run
+	0x5577fb03155bfc6f, // plan_run
 	0x4f0372fdf58b4c82, // plan_suite
 	0xe07c74368fb793fd, // plan_list
 	0x24ff6d9841ffd8f8, // plan_status
 	0xcf5e3a65ee496af9, // plan_runs
-	0x6dd07827f2d0eb8e, // record_calls
+	0x68e4eccc9ae1a9b1, // record_calls
 	0xadc81aaf2e51f4db, // plan_cancel
 	0x90a76beaac983bb6, // sdk_capabilities
 	0xe4faea32f747e099, // sdk_request
@@ -226,7 +226,7 @@ var methodHashes = [...]uint64{
 	0x0cb0ad49c937068a, // prototype
 	0xe46949fa364637e3, // clipboard_get
 	0xdf0b1508e107428c, // clipboard_set
-	0x89674e592ebe3fc9, // locale
+	0xee7d90ffaf9df623, // locale
 	0x689575250b7365f0, // add_media
 	0xafd32a448673c69b, // add_files
 	0x33120443b8847e3c, // increase_contrast

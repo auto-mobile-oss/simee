@@ -7030,7 +7030,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             clipboard(s, method, p, &|board| clipboard_set(board, text))
         }
         // Language, locale, an app's language, time zone and right-to-left (#164).
-        "locale" => locale(s.set()?.as_deref(), &s.device(p)?, p),
+        "locale" => {
+            crate::backend::refuse_on_bypass("locale", p, "on iOS")?;
+            locale(s.set()?.as_deref(), &s.device(p)?, p)
+        }
         // Photos and videos into the Photos library (#163).
         "add_media" => add_media(&s.device(p)?, p),
         // Documents into the Files app's "On My iPhone" (#3047): a copy into the local File

@@ -1078,6 +1078,89 @@ fn a_session_on_a_device_in_the_namespaces_other_set_is_not_lost() {
     assert_eq!(state(3_000), "failed", "in neither set");
 }
 
+/// A host whose device [`OTHER`] is in the device set `.1`: a call for it that names another set, or none, can't find it.
+struct Elsewhere(Fake, String);
+
+const OTHER: &str = "607060A0-0000-4000-8000-000000000002";
+
+impl Methods for Elsewhere {
+    fn call(&mut self, method: &str, p: &Value) -> Result<Value, String> {
+        if p["device"] == OTHER && p["set"] != self.1.as_str() {
+            return Err(format!("no device matches {OTHER}"));
+        }
+        self.0.call(method, p)
+    }
+    fn resolve(&mut self, p: &Value) -> Result<(DevicePlatform, String), String> {
+        self.0.resolve(p)
+    }
+}
+
+/// #6070: the reset at a timeout looked for the device in the set of the command that found the time was up.
+#[test]
+fn an_expired_session_is_reset_in_the_set_its_device_is_in() {
+    // In a set of the namespace, or one a command named: the record says which.
+    for (at, set) in ["ios-set", "elsewhere"].into_iter().enumerate() {
+        let dir = state_dir(&format!("reset-in-{at}"));
+        let set = dir.join(set);
+        std::fs::create_dir_all(set.join(OTHER)).expect("device");
+        std::fs::write(set.join(OTHER).join("device.plist"), "").expect("plist");
+        let set = set.to_str().expect("utf-8").to_owned();
+        let mut t = Fake::new(&[(OTHER, "Booted")]);
+        t.platform = "ios";
+        let id = t.open(&dir, &json!({"requirements": {"platform": "ios"}})).expect("opens")["session"].clone();
+        let record = |set: Option<&str>| {
+            let set = set.map(str::to_owned);
+            Store::new(&dir).update(|rs| rs[0].device_set = set).expect("stored");
+        };
+        // The command that looks lists no device: its own set is empty.
+        t.devices.clear();
+        t.calls.clear();
+        let mut t = Elsewhere(t, set.clone());
+        record(Some(&set));
+        assert_eq!(list(&mut t, &dir, &json!({"session": id}), 2_000).expect("lists")["sessions"][0]["state"], "open");
+        let ended = list(&mut t, &dir, &json!({"session": id}), 1_000 + IDLE_MS).expect("lists")["sessions"][0].clone();
+        assert_eq!((&ended["close_reason"], &ended["clean"]), (&json!("idle_timeout"), &json!(true)), "{ended}");
+        assert_eq!(t.0.called("reset").len(), 1);
+        assert!(t.0.leases.is_empty(), "{:?}", t.0.leases);
+    }
+}
+
+/// While a canceled call is undone nobody may reset its device (#6042), so the session ends once that is over.
+#[cfg(unix)]
+#[test]
+fn a_session_ends_only_once_the_undo_on_its_device_is_over() {
+    const ID: &str = "session-undone";
+    let dir = state_dir("undone");
+    let mut t = Fake::new(&[(ID, "Booted")]);
+    let id = t.open(&dir, &want()).expect("opens")["session"].clone();
+    let state = |t: &mut Fake| list(t, &dir, &json!({"session": id}), 1_000 + IDLE_MS).expect("lists")["sessions"][0].clone();
+    let undo = crate::undo::hold(Platform::Android, ID).map_err(drop).expect("free");
+    let refused = close(&mut t, &dir, &json!({"session": id}), 2_000).expect_err("refused");
+    assert!(refused.contains("try again in a few seconds"), "{refused}");
+    assert_eq!(state(&mut t)["state"], "open");
+    assert!(t.resets("apply") == 0 && t.leases.contains_key(ID));
+    drop(undo);
+    let ended = state(&mut t);
+    assert_eq!((&ended["close_reason"], &ended["clean"]), (&json!("idle_timeout"), &json!(true)), "{ended}");
+}
+
+/// One stored before sessions named their set ends as it did: closed, its reset failed.
+#[test]
+fn an_expired_session_without_a_set_still_closes() {
+    let dir = state_dir("reset-no-set");
+    let device = dir.join("ios-set").join(OTHER);
+    std::fs::create_dir_all(&device).expect("device");
+    std::fs::write(device.join("device.plist"), "").expect("plist");
+    let mut t = Fake::new(&[(OTHER, "Booted")]);
+    t.platform = "ios";
+    t.open(&dir, &json!({"requirements": {"platform": "ios"}})).expect("opens");
+    let stored = std::fs::read_dir(dir.join("broker")).expect("store").flatten().filter_map(|e| std::fs::read_to_string(e.path()).ok());
+    assert!(stored.collect::<String>().find("device_set").is_none(), "the default set isn't written");
+    let mut t = Elsewhere(t, "/a/set".into());
+    let ended = list(&mut t, &dir, &json!({"all": true}), 1_000 + IDLE_MS).expect("lists")["sessions"][0].clone();
+    assert_eq!((&ended["state"], &ended["clean"]), (&json!("closed"), &json!(false)), "{ended}");
+}
+
 #[test]
 fn session_recovery_fails_a_lapsed_session_whose_device_is_gone_without_a_reset() {
     let dir = state_dir("lapsed-gone");

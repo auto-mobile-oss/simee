@@ -54,6 +54,14 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     let supportsSimulation = true
     nonisolated static let fullscreenCapability = "prototype_platform_media_fullscreen_v1"
 
+    /// No host here has it: the overlay never may, and an app of its own has no video player yet.
+    nonisolated static let pictureInPictureCapability = "prototype_platform_media_pip_v1"
+
+    /// Whether a node asks for the button that `pictureInPictureCapability` gates.
+    nonisolated static func asksForPictureInPicture(_ node: [String: JSONValue]) -> Bool {
+        node["type"] == .string("videoPlayer") && node["pictureInPicture"] == .bool(true)
+    }
+
     /// Whether a node asks for the button that `fullscreenCapability` gates.
     nonisolated static func asksForFullscreen(_ node: [String: JSONValue]) -> Bool {
         node["type"] == .string("videoPlayer") && node["fullscreen"] == .bool(true)
@@ -66,6 +74,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
 
     private let engine: any PrototypeVideoEngine
     private let library: PrototypeMediaLibrary
+    /// What downloads media from a URL; without it a player refuses one.
+    private let remote: (any PrototypeRemoteMediaFetching)?
     /// How often a playing player's position is read; nil leaves it to `tick()`.
     private let interval: Duration?
     private var entries: [Entry] = []
@@ -83,16 +93,17 @@ final class PrototypeMediaModule: PrototypePlatformModule {
 
     init(
         engine: any PrototypeVideoEngine, library: PrototypeMediaLibrary,
-        interval: Duration? = .milliseconds(250)
+        remote: (any PrototypeRemoteMediaFetching)? = nil, interval: Duration? = .milliseconds(250)
     ) {
         self.engine = engine
         self.library = library
+        self.remote = remote
         self.interval = interval
     }
 
     /// A fresh copy: the players of one presentation are its own.
     func forPresentation() -> PrototypeMediaModule {
-        PrototypeMediaModule(engine: engine, library: library, interval: interval)
+        PrototypeMediaModule(engine: engine, library: library, remote: remote, interval: interval)
     }
 
     func availability() -> PlatformAvailability { .ready }
@@ -119,6 +130,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         var slot: PrototypeVideoSlot?
         var player: (any PrototypeVideoPlayer)?
         var listener: Listener?
+        /// What its source named when it was last looked up.
+        var found: PrototypePlayableMedia?
         var used = 0
         var picture = PrototypeVideoPicture()
         var buffering = false
@@ -206,6 +219,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             if let slot = entry.slot { waiting.append(slot) }
             remove(entry)
         }
+        followData()
         for (id, value) in declared.sorted(by: { $0.key < $1.key }) {
             guard let declaration = value.objectFields else { continue }
             let known = entries.first { $0.owner == nil && $0.id == id }
@@ -230,6 +244,27 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         nodes.forEach(admit)
         publish()
         return state != before
+    }
+
+    /// A player whose source is in `/data` loads again when it names another file, as when a video was
+    /// just picked; one whose value stays keeps playing.
+    private func followData() {
+        for entry in entries where entry.source?.objectFields?["data"] != nil {
+            guard let found = entry.found,
+                  resolve(entry) != found
+            else { continue }
+            drop(entry)
+            entry.found = nil
+            entry.error = nil
+            entry.interrupted = false
+            entry.picture.status = "idle"
+            entry.picture.note = nil
+            entry.picture.positionMs = 0
+            entry.picture.durationMs = -1
+            entry.picture.aspect = nil
+            if entry.slot?.video.autoplay == .on { play(entry) }
+            else if held < Self.decoders { _ = hold(entry) }
+        }
     }
 
     /// A node came on screen: its player loads, and plays when the node says so. Idempotent.
@@ -350,6 +385,10 @@ final class PrototypeMediaModule: PrototypePlatformModule {
 
     private var held: Int { entries.count { $0.player != nil } }
 
+    private func resolve(_ entry: Entry) -> PrototypePlayableMedia {
+        PrototypePlayableMedia.resolve(entry.source, data: data, urls: remote != nil, library: library)
+    }
+
     /// `entry`'s player, loaded at its position when it had none; nil when it can't play.
     private func hold(_ entry: Entry) -> (any PrototypeVideoPlayer)? {
         uses += 1
@@ -357,7 +396,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         if let player = entry.player { return player }
         guard entry.error == nil else { return nil }
         let file: PrototypeMediaFile
-        switch PrototypePlayableMedia.resolve(entry.source, data: data, library: library) {
+        let found = resolve(entry)
+        entry.found = found
+        switch found {
         case let .refused(code, note):
             fail(entry, code, note)
             return nil
@@ -371,7 +412,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             drop(other)
         }
         let listener = Listener(self, entry)
-        let player = engine.makePlayer(listener)
+        let player: any PrototypeVideoPlayer = if let remote, !file.url.isFileURL {
+            PrototypeRemoteVideoPlayer(engine: engine, remote: remote, listener: listener)
+        } else { engine.makePlayer(listener) }
         entry.listener = listener
         entry.player = player
         player.setVolume(entry.loudness)
@@ -598,6 +641,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
                 "status": .string(entry.picture.status),
                 "captionTrack": .string(entry.picture.captionTrack),
                 "fullscreen": .bool(full === entry),
+                "pictureInPicture": .bool(false),
                 "rate": .number(entry.rate),
             ]
             if let error = entry.error { fields["error"] = .string(error.rawValue) }

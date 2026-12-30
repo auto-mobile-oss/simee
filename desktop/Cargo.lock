@@ -2960,9 +2960,11 @@ name = "simee-apple-tooling"
 version = "0.7.0"
 dependencies = [
  "flate2",
+ "hmac",
  "libc",
  "lzma-rust2",
  "roxmltree",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

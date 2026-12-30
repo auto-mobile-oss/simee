@@ -160,8 +160,17 @@
           ],
           "type": "string"
         },
+        "published_unknown": {
+          "type": "string"
+        },
         "updates": {
           "type": "integer"
+        },
+        "xcodes": {
+          "items": {
+            "$ref": "#/defs/xcode_first_run"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -262,6 +271,12 @@
             "properties": {
               "bytes": {
                 "type": "integer"
+              },
+              "device_specific": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               },
               "id": {
                 "type": "string"
@@ -2324,10 +2339,39 @@
       ],
       "type": "object"
     },
+    "screen_element": {
+      "properties": {
+        "checked": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
     "sdk_match": {
       "properties": {
         "fix": {
           "type": "string"
+        },
+        "fix_unverified": {
+          "type": "boolean"
         },
         "installed": {
           "items": {
@@ -2340,6 +2384,9 @@
             "string",
             "null"
           ]
+        },
+        "published": {
+          "type": "boolean"
         },
         "reason": {
           "type": "string"
@@ -2354,6 +2401,9 @@
           "type": "string"
         },
         "sdk_build": {
+          "type": "string"
+        },
+        "served_by": {
           "type": "string"
         },
         "status": {
@@ -2943,6 +2993,45 @@
         "opcode",
         "size",
         "fragments"
+      ],
+      "type": "object"
+    },
+    "xcode_first_run": {
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "first_launch_done": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "license_accepted": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "needs_root": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "app",
+        "version",
+        "license_accepted",
+        "first_launch_done",
+        "needs_root"
       ],
       "type": "object"
     }
@@ -3763,9 +3852,17 @@
     },
     {
       "deprecated": null,
-      "description": "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
+      "description": "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode (the one in use, and `installed`: each Xcode's license_accepted, first_launch_done and needs_root, null where it can't be told), hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status, and its `ready` is whether none is a fail. `platform` judges the host for that platform alone (#6024): `features` and `findings` leave the other's out, the host's own (disk, drives, volumes) stay, and `summary.platform` says what was judged (`android`, `ios`, or `all`). `simee doctor` renders it",
       "input_schema": {
-        "properties": {},
+        "properties": {
+          "platform": {
+            "enum": [
+              "android",
+              "ios"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "name": "doctor",
@@ -4042,6 +4139,14 @@
               "ok": {
                 "type": "integer"
               },
+              "platform": {
+                "enum": [
+                  "android",
+                  "ios",
+                  "all"
+                ],
+                "type": "string"
+              },
               "ready": {
                 "type": "boolean"
               },
@@ -4054,7 +4159,8 @@
               "info",
               "warn",
               "fail",
-              "ready"
+              "ready",
+              "platform"
             ],
             "type": "object"
           },
@@ -4242,6 +4348,15 @@
                   "null"
                 ]
               },
+              "installed": {
+                "items": {
+                  "$ref": "#/defs/xcode_first_run"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
               "reason": {
                 "type": [
                   "string",
@@ -4276,7 +4391,8 @@
               "developer_dir",
               "selected_by",
               "reason",
-              "tried"
+              "tried",
+              "installed"
             ],
             "type": "object"
           }
@@ -4299,7 +4415,7 @@
         ],
         "type": "object"
       },
-      "parameters": "",
+      "parameters": "platform?(android|ios)",
       "platforms": [
         "Android",
         "iOS"
@@ -5563,7 +5679,7 @@
     },
     {
       "deprecated": null,
-      "description": "Which installed tools have a newer release, changing nothing but caches. Android: system images, platform-tools and simee's renderer against Google's SDK manifests, each in the channel it was installed from (`channel`, default stable, when unrecorded), never a downgrade (`ahead`); the SDK's own `emulator` is sdkmanager's. Reads the day's manifest cache, fetching older ones (never an archive); `refresh` fetches all, `offline` none; `unknown` is never up to date, `stale` says the manifests are old. iOS (macOS; `apple` unless platform is ios): each Xcode and each OS's newest runtime against what `xcodes` lists (when installed and not offline), and every SDK's runtime pairing (`missing` when its build isn't installed)",
+      "description": "Which installed tools have a newer release, changing nothing but caches. Android: system images, platform-tools and simee's renderer against Google's SDK manifests, each in the channel it was installed from (`channel`, default stable, when unrecorded), never a downgrade (`ahead`); the SDK's own `emulator` is sdkmanager's. Reads the day's manifest cache, fetching older ones (never an archive); `refresh` fetches all, `offline` none; `unknown` is never up to date, `stale` says the manifests are old. iOS (macOS; `apple` unless platform is ios): each Xcode and each OS's newest runtime against what `xcodes` lists (when installed and not offline), and every SDK's runtime pairing (`missing` when its build isn't installed and no runtime of its major.minor serves it; a download `fix` only for a build Apple's catalog lists, which is asked unless offline). `xcodes` says of each installed Xcode whether its license is accepted, its first launch done and `needs_root`",
       "input_schema": {
         "properties": {
           "channel": {
@@ -6216,7 +6332,7 @@
     },
     {
       "deprecated": null,
-      "description": "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class (a pin or `never` refuses; `ask` needs `confirm: true`, which the CLI prompt and MCP confirmation supply after a person says yes; `auto` runs only for a revision the lock file names) and refuses with the numbers when the SDK's volume lacks room (the archive, its unpacked copy and a margin). Android downloads also need the package's license accepted, as `tooling_install` says (#3029): without `accept_android_sdk_license: true`, `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` or an acceptance remembered for the SDK root an item is `needs_license`, naming the license and its URL, and nothing is downloaded. A complete stage is reused and a partial download resumes. Per item `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download), each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, filled by a stage, or a read-only https mirror; nothing is installed. Each result says its `source`. Xcode itself isn't staged: it needs an Apple ID, which simee never handles",
+      "description": "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class (a pin or `never` refuses; `ask` needs `confirm: true`, which the CLI prompt and MCP confirmation supply after a person says yes; `auto` runs only for a revision the lock file names) and refuses with the numbers when the SDK's volume lacks room (the archive, its unpacked copy and a margin). Android downloads also need the package's license accepted, as `tooling_install` says (#3029): without `accept_android_sdk_license: true`, `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` or an acceptance remembered for the SDK root an item is `needs_license`, naming the license and its URL, and nothing is downloaded. A complete stage is reused and a partial download resumes. Per item `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download, `skipped` when Apple's catalog doesn't list the build), each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, filled by a stage, or a read-only https mirror or bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment or its AWS CLI; the item names the `object`; docs/farm.md). simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, no cache entry, a line in `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`. Each result says its `source`. Xcode itself isn't staged: it needs an Apple ID, which simee never handles",
       "input_schema": {
         "properties": {
           "accept_android_sdk_license": {
@@ -7233,7 +7349,7 @@
     },
     {
       "deprecated": null,
-      "description": "Plan a guided setup. `platform: android` (#3671; every host): the SDK packages the host lacks (platform-tools, the system image `api` (default 36) and `tag` (default google_apis) for this host's ABI, and simee's renderer off Windows), each as a `tooling_install` step; on Windows the Windows Hypervisor Platform's state from `doctor`'s probe (`whpx`: `enabled`, `restart_pending`, `feature_off`, `firmware_off`) adds, when the feature is off, exactly one elevated step (`Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart` behind one UAC prompt the person approves) and, when off or pending, a final `restart` stop; firmware virtualization off and arm64 Windows are `blocked` with why. Returns `steps` (`id`, `what`, `command`, `elevated`, `action`), `prompts`, `notes` and a `plan_token`, saved like Apple's. Apple (`platform: ios`, the default; #1357; macOS only): reads what the host has (Homebrew, `xcodes` and `aria2c` with their versions and what each is for; every Xcode with its license and first-launch state and the runtimes its SDKs are paired with; the `xcode-select` path) and returns the exact commands that would run, in order, in `steps` (`id`, `what`, `command`, `sudo`, `installs`, `accepts`), every license they accept by name in `licenses` (the Xcode and Apple SDKs Agreement, with its version when known), `notes` and a `plan_token`. Installs, accepts and runs nothing; it saves the plan under its token in `<state dir>/tooling/setup/plans/` (0700; the newest 20, none older than a day), which a run checks its token against. `xcode` names a release to set up (`26.4`; installed with `xcodes install --experimental-unxip --no-superuser`, aria2 when present); without it, the Xcode simee uses, or the newest installed (`blocked` when there is none). Homebrew, xcodes and aria2 are planned only when an Xcode is to be installed: `brew install` of what is missing (homebrew/core only, into the detected brew's prefix), and when brew is missing Homebrew's official installer from the default branch of github.com/Homebrew/install, downloaded first with `curl -fsSL -o` to `<state dir>/tooling/setup/homebrew-install.sh` (a failed download stops the run) and then run with `NONINTERACTIVE=1`. Then `sudo xcodebuild -license accept` and `-runFirstLaunch` where needed, `sudo xcode-select -s` with `select: true`, and `xcodebuild -downloadPlatform` for each of `runtimes` (iOS, watchOS, tvOS, visionOS; default iOS) not paired with an installed runtime. Nothing is bundled: every command is the user's own tool",
+      "description": "Plan a guided setup. `platform: android` (#3671; every host): the SDK packages the host lacks (platform-tools, the system image `api` (default 36) and `tag` (default google_apis) for this host's ABI, and simee's renderer off Windows), each as a `tooling_install` step; on Windows the Windows Hypervisor Platform's state from `doctor`'s probe (`whpx`: `enabled`, `restart_pending`, `feature_off`, `firmware_off`) adds, when the feature is off, exactly one elevated step (`Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart` behind one UAC prompt the person approves) and, when off or pending, a final `restart` stop; firmware virtualization off and arm64 Windows are `blocked` with why. Returns `steps` (`id`, `what`, `command`, `elevated`, `action`), `prompts`, `notes` and a `plan_token`, saved like Apple's. Apple (`platform: ios`, the default; #1357; macOS only): reads what the host has (Homebrew, `xcodes` and `aria2c` with their versions and what each is for; every Xcode with its license and first-launch state and the runtimes its SDKs are paired with; the `xcode-select` path) and returns the exact commands that would run, in order, in `steps` (`id`, `what`, `command`, `sudo`, `installs`, `accepts`; no `command` for one left to an administrator, unless `try_sudo`), every license they accept by name in `licenses` (the Xcode and Apple SDKs Agreement, with its version when known), `notes` and a `plan_token`. Installs, accepts and runs nothing; it saves the plan under its token in `<state dir>/tooling/setup/plans/` (0700; the newest 20, none older than a day), which a run checks its token against. `xcode` names a release to set up (`26.4`; installed with `xcodes install --experimental-unxip --no-superuser`, aria2 when present); without it, the Xcode simee uses, or the newest installed (`blocked` when there is none). Homebrew, xcodes and aria2 are planned only when an Xcode is to be installed: `brew install` of what is missing (homebrew/core only, into the detected brew's prefix), and when brew is missing Homebrew's official installer from the default branch of github.com/Homebrew/install, downloaded first with `curl -fsSL -o` to `<state dir>/tooling/setup/homebrew-install.sh` (a failed download stops the run) and then run with `NONINTERACTIVE=1`. Then `sudo xcodebuild -license accept` and `-runFirstLaunch` where needed, `sudo xcode-select -s` with `select: true`, and `xcodebuild -downloadPlatform` for each of `runtimes` (iOS, watchOS, tvOS, visionOS; default iOS) not paired with an installed runtime. Nothing is bundled: every command is the user's own tool",
       "input_schema": {
         "properties": {
           "api": {
@@ -7261,6 +7377,9 @@
           "tag": {
             "type": "string"
           },
+          "try_sudo": {
+            "type": "boolean"
+          },
           "xcode": {
             "type": "string"
           }
@@ -7278,6 +7397,12 @@
           },
           "detected": {
             "properties": {
+              "can_sudo": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "helpers": {
                 "items": {
                   "properties": {
@@ -7447,8 +7572,7 @@
               },
               "required": [
                 "id",
-                "what",
-                "command"
+                "what"
               ],
               "type": "object"
             },
@@ -7509,7 +7633,7 @@
         ],
         "type": "object"
       },
-      "parameters": "platform?(ios|android), xcode?, runtimes?, select?, api?, tag?",
+      "parameters": "platform?(ios|android), xcode?, runtimes?, select?, try_sudo?, api?, tag?",
       "platforms": [
         "Android",
         "iOS"
@@ -7520,7 +7644,7 @@
     },
     {
       "deprecated": null,
-      "description": "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only). `action: list` (#3662) answers the installed Xcodes (`removable`, and `blocked_by` naming each reason) and the releases Apple has published, read from xcodereleases.com's `data.json` (`source`; cached for a day under the state dir, `refresh` fetches again, `origin` says cache, network or stale cache; final releases unless `prerelease`, newest `limit` (20)); a failed fetch leaves `available_error`. `action: remove` moves the installed Xcode named by `version` or `developer_dir` to the Trash (`dry_run` only checks) and refuses, naming each source at once, the Xcode in use, simee's pin, one a project's `.xcode-version` or `.simee/tooling.toml` pins, and one a booted device runs from. Without `action`: with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
+      "description": "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only). `prepare: plan` (#6016) reads what of the Xcode's setup needs root (the one simee uses, or the installed release `version` names): its license (`license`: the agreement's name, `license_id`, where its text is, `accepted`), `first_launch_done`, with `select` also `xcode-select`, `needs_root` and `script`, a shell script an administrator reads and runs once as root; as root it takes only an Xcode in `/Applications`, so for one elsewhere `script` is null and `next` says why; it is safe to repeat and accepts the agreement only when run with `--accept-license`. simee runs none of it. `action: list` (#3662) answers the installed Xcodes (`removable`, and `blocked_by` naming each reason) and the releases Apple has published, read from xcodereleases.com's `data.json` (`source`; cached for a day under the state dir, `refresh` fetches again, `origin` says cache, network or stale cache; final releases unless `prerelease`, newest `limit` (20)); a failed fetch leaves `available_error`. `action: remove` moves the installed Xcode named by `version` or `developer_dir` to the Trash (`dry_run` only checks) and refuses, naming each source at once, the Xcode in use, simee's pin, one a project's `.xcode-version` or `.simee/tooling.toml` pins, and one a booted device runs from. Without `action`: with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
       "input_schema": {
         "properties": {
           "action": {
@@ -7539,10 +7663,16 @@
           "limit": {
             "type": "integer"
           },
+          "prepare": {
+            "type": "string"
+          },
           "prerelease": {
             "type": "boolean"
           },
           "refresh": {
+            "type": "boolean"
+          },
+          "select": {
             "type": "boolean"
           },
           "unpin": {
@@ -7826,10 +7956,122 @@
               "version"
             ],
             "type": "object"
+          },
+          {
+            "properties": {
+              "accept_flag": {
+                "enum": [
+                  "--accept-license"
+                ],
+                "type": "string"
+              },
+              "app": {
+                "type": "string"
+              },
+              "build": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "can_sudo": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "first_launch_done": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "license": {
+                "properties": {
+                  "accepted": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "license_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "license_id",
+                  "accepted",
+                  "text"
+                ],
+                "type": "object"
+              },
+              "needs_root": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "next": {
+                "type": "string"
+              },
+              "prepare": {
+                "enum": [
+                  "plan"
+                ],
+                "type": "string"
+              },
+              "script": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "steps": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "prepare",
+              "app",
+              "version",
+              "build",
+              "why",
+              "license",
+              "first_launch_done",
+              "needs_root",
+              "can_sudo",
+              "steps",
+              "script",
+              "accept_flag",
+              "next"
+            ],
+            "type": "object"
           }
         ]
       },
-      "parameters": "developer_dir?, unpin?, action?(list|remove), version?, refresh?, prerelease?, limit?, dry_run?",
+      "parameters": "developer_dir?, unpin?, action?(list|remove), version?, refresh?, prerelease?, limit?, dry_run?, prepare?, select?",
       "platforms": [
         "iOS"
       ],
@@ -7839,7 +8081,7 @@
     },
     {
       "deprecated": null,
-      "description": "Run a reviewed guided-setup plan. `platform: android` (#3671): the steps in order, the downloads through `tooling_install` with the token as their confirmation; the elevated step shows one UAC prompt (simee never elevates silently; a declined prompt stops with `declined`), and on Windows the run ends with `status: needs_restart` (simee never restarts the machine): after the restart, repeat the call with the same token and what is left runs, the rest `already_done`. `status` is `complete`, `needs_restart`, `needs_license` (a download's license isn't accepted: repeat with `accept_android_sdk_license: true` and the same token; setup never accepts it for you), `declined`, `failed` or `cancelled`; every step is logged to the setup log. Apple's (#1357; macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is the one consent for everything the plan lists, the Homebrew install and the licenses it accepts included. A token that isn't the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order without prompts (`HOMEBREW_NO_ASK=1` where `HOMEBREW_ASK` is set); one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with `needs_terminal` and the command to type in your terminal, then repeat the call with the same token. simee never handles an Apple ID: when xcodes has no session the run stops with `needs_sign_in` (run `xcodes signin` in your terminal). One run at a time: a second while one runs is refused. Each step runs in its own process group; a cancelled call sends it SIGINT, then SIGTERM and SIGKILL 5 s apart. Per step `status`: `done`, `already_done`, `needs_terminal`, `needs_sign_in`, `failed`, `cancelled`, `not_run`; `licenses_accepted` (name, `license_id`, Xcode version and build, time) and every step (a failed one with its exit and reason) are logged to `<state dir>/tooling/setup/log.jsonl` (0600)",
+      "description": "Run a reviewed guided-setup plan. `platform: android` (#3671): the steps in order, the downloads through `tooling_install` with the token as their confirmation; the elevated step shows one UAC prompt (simee never elevates silently; a declined prompt stops with `declined`), and on Windows the run ends with `status: needs_restart` (simee never restarts the machine): after the restart, repeat the call with the same token and what is left runs, the rest `already_done`. `status` is `complete`, `needs_restart`, `needs_license` (a download's license isn't accepted: repeat with `accept_android_sdk_license: true` and the same token; setup never accepts it for you), `declined`, `failed` or `cancelled`; every step is logged to the setup log. Apple's (#1357; macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is the one consent for everything the plan lists, the Homebrew install and the licenses it accepts included. A token that isn't the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order without prompts (`HOMEBREW_NO_ASK=1` where `HOMEBREW_ASK` is set); one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with `needs_terminal` and the command to type in your terminal, then repeat the call with the same token. A user who can't use sudo (not root, not in the `admin` group; #6016) never tries it: the run ends with `status: needs_admin`, and `needs_admin` has the `script` and the commands with which an administrator copies it to a file only root can change (`copy`), reads that copy (`read`) and runs it once (`run`), which accepts the license it names (all null, with the reason, for an Xcode outside `/Applications`: the script takes none there); the same call then goes on without sudo. `try_sudo: true` tries `sudo -n` even so, for a user an administrator gave a sudo rule. simee never handles an Apple ID: when xcodes has no session the run stops with `needs_sign_in` (run `xcodes signin` in your terminal). One run at a time: a second while one runs is refused. Each step runs in its own process group; a cancelled call sends it SIGINT, then SIGTERM and SIGKILL 5 s apart. Per step `status`: `done`, `already_done`, `needs_terminal`, `needs_sign_in`, `failed`, `cancelled`, `not_run`; `licenses_accepted` (name, `license_id`, Xcode version and build, time) and every step (a failed one with its exit and reason) are logged to `<state dir>/tooling/setup/log.jsonl` (0600)",
       "input_schema": {
         "properties": {
           "accept_android_sdk_license": {
@@ -7872,6 +8114,9 @@
           },
           "tag": {
             "type": "string"
+          },
+          "try_sudo": {
+            "type": "boolean"
           },
           "xcode": {
             "type": "string"
@@ -7952,6 +8197,64 @@
           "log": {
             "type": "string"
           },
+          "needs_admin": {
+            "properties": {
+              "copy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "license": {
+                "properties": {
+                  "license_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "license_id"
+                ],
+                "type": "object"
+              },
+              "read": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "script": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "xcode": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "script",
+              "copy",
+              "read",
+              "run",
+              "xcode",
+              "license"
+            ],
+            "type": "object"
+          },
           "next": {
             "type": "string"
           },
@@ -8000,16 +8303,19 @@
                     "needs_sign_in",
                     "needs_restart",
                     "needs_license",
+                    "needs_admin",
                     "declined",
                     "failed",
                     "cancelled",
                     "not_run"
                   ],
                   "type": "string"
+                },
+                "what": {
+                  "type": "string"
                 }
               },
               "required": [
-                "command",
                 "status"
               ],
               "type": "object"
@@ -8022,6 +8328,7 @@
               "complete",
               "needs_restart",
               "needs_license",
+              "needs_admin",
               "declined",
               "failed",
               "cancelled"
@@ -8051,7 +8358,7 @@
         ],
         "type": "object"
       },
-      "parameters": "platform?(ios|android), xcode?, runtimes?, select?, api?, tag?, accept_android_sdk_license?, plan_token",
+      "parameters": "platform?(ios|android), xcode?, runtimes?, select?, try_sudo?, api?, tag?, accept_android_sdk_license?, plan_token",
       "platforms": [
         "Android",
         "iOS"
@@ -20272,7 +20579,7 @@
     },
     {
       "deprecated": null,
-      "description": "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's container) is resolved against a fresh `observe` by AutoMobile's rules (#4459, #4456), the same on Android and iOS: `text` or `textAny` is the exact text, else the text that contains it, ignoring case, quote and dash style and extra spaces (`exactText: true` skips the second step of `text`, not of `textAny`'s; `caseSensitive: true` keeps case, `match: regex` reads the text as a Rust regular expression); `id` is the full resource id or its short name; only nodes on screen count; the best candidate wins (topmost window, then, for a tap, the clickable ones, then the smaller box, then reading order), `index` picks the nth, `selectionStrategy: unique` fails on more than one, `sibling: true` means the first clickable element in the row of the one matched (`sibling: {selector}` names the anchor itself), and a tap goes to the center of the nearest clickable owner of the node found, else of the node; else the step fails naming the selector, or, on Android, a tap whose selector names only a node a dialog or an overlay app covers entirely fails naming the covering window (#4527). `testTag` is the nodes with that tag, else those with no tag whose resource id is it. `textAny` tries its texts in order, the first that finds anything wins. `exact: true` brings back the lookup from before this change for every selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no promotion to a clickable owner; each key of a selector must hold (`text` with `contentDescription` or `textAny`); a selector with `container`, `sibling`, `index`, `selectionStrategy: unique` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, attempts, duration_ms, calls, error?, capture_file?}]}. Kept under `<state dir>/broker/plans/<run>/`; each step's duration is the series `plan.<run>.step_ms` in the perf store. A `swipeOn` or `scroll` step with `lookFor` swipes until the element shows (#4461), the same on Android and iOS: it scrolls across `container`, else the innermost scrollable holding the screen's center that scrolls along `direction`, else the screen, 75% of it a swipe, waits for the screen to settle, and looks again; the element counts once its center is inside that container. A swipe that moves nothing is the end: `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-container swipes, and when that ends too the step fails with `reached end of container in both directions`. `lookFor.maxTime` (default 15000 ms) and `lookFor.maxSwipes` (default no cap; a step's `maxSwipes` is the fallback) end it earlier; a `plan_cancel` stops it between swipes and ends the run canceled. The step's answer is {found, element: {x, y, width, height, text?, id?}, swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. A `tapOn` step waits for the settled tree after its tap, as AutoMobile does (#4465; a default that older runs didn't have), a `launchApp` until the app's window shows (5 s at most) and then holds still, and a swipe until the screen does (2.5 s at most, #4982); a node action waits for nothing: `wait_settled` is its embedded gate, 1 s and 1.5 s while only text ticks, `{timeout_ms}` raises it to 3000 at most (3.5 s on a ticking screen; the extension follows the budget and can't be named) and `false` (or `{timeout_ms: 0}`) skips it; a double tap's two taps go out with nothing between them and the wait comes after the second; `retry_if_no_change` (default false) taps once more when a tap changed nothing (Android; skipped on iOS, as in AutoMobile); `system_alerts` (default: the device's `system_alert_policy`) answers system alerts before and after every acting step (#4471). A step's calls show what they did (settle, retry, system_alerts). Not yet: a step naming a plan `device` label fails the step",
+      "description": "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's container) is resolved against a fresh `observe` by AutoMobile's rules (#4459, #4456), the same on Android and iOS: `text` or `textAny` is the exact text, else the text that contains it, ignoring case, quote and dash style and extra spaces (`exactText: true` skips the second step of `text`, not of `textAny`'s; `caseSensitive: true` keeps case, `match: regex` reads the text as a Rust regular expression); `id` is the full resource id or its short name; only nodes on screen count; the best candidate wins (topmost window, then, for a tap, the clickable ones, then the smaller box, then reading order), `index` picks the nth, `selectionStrategy: unique` fails on more than one, `sibling: true` means the first clickable element in the row of the one matched (`sibling: {selector}` names the anchor itself), and a tap goes to the center of the nearest clickable owner of the node found, else of the node; else the step fails naming the selector, or, on Android, a tap whose selector names only a node a dialog or an overlay app covers entirely fails naming the covering window (#4527). `testTag` is the nodes with that tag, else those with no tag whose resource id is it. `textAny` tries its texts in order, the first that finds anything wins. `exact: true` brings back the lookup from before this change for every selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no promotion to a clickable owner; each key of a selector must hold (`text` with `contentDescription` or `textAny`); a selector with `container`, `sibling`, `index`, `selectionStrategy: unique` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. `screens` (#5476), the absolute path of a folder `record_calls` or `screens_mode: write` made, compares what each step left on the screen with it, element by element (role, id, text, value, check mark), and waits up to 5 s for it: the first that differs fails the run, `diverged_step` its number and the step's `divergence` what is missing, unexpected or changed, with a picture of both. The folder's `ignore` rules leave out what changes on its own. `screens_mode: write` writes the folder anew when the plan passes, its rules kept. Answers the record, as `plan_status` does: {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, attempts, duration_ms, calls, error?, capture_file?}]}. Kept under `<state dir>/broker/plans/<run>/`; each step's duration is the series `plan.<run>.step_ms` in the perf store. A `swipeOn` or `scroll` step with `lookFor` swipes until the element shows (#4461), the same on Android and iOS: it scrolls across `container`, else the innermost scrollable holding the screen's center that scrolls along `direction`, else the screen, 75% of it a swipe, waits for the screen to settle, and looks again; the element counts once its center is inside that container. A swipe that moves nothing is the end: `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-container swipes, and when that ends too the step fails with `reached end of container in both directions`. `lookFor.maxTime` (default 15000 ms) and `lookFor.maxSwipes` (default no cap; a step's `maxSwipes` is the fallback) end it earlier; a `plan_cancel` stops it between swipes and ends the run canceled. The step's answer is {found, element: {x, y, width, height, text?, id?}, swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. A `tapOn` step waits for the settled tree after its tap, as AutoMobile does (#4465; a default that older runs didn't have), a `launchApp` until the app's window shows (5 s at most) and then holds still, and a swipe until the screen does (2.5 s at most, #4982); a node action waits for nothing: `wait_settled` is its embedded gate, 1 s and 1.5 s while only text ticks, `{timeout_ms}` raises it to 3000 at most (3.5 s on a ticking screen; the extension follows the budget and can't be named) and `false` (or `{timeout_ms: 0}`) skips it; a double tap's two taps go out with nothing between them and the wait comes after the second; `retry_if_no_change` (default false) taps once more when a tap changed nothing (Android; skipped on iOS, as in AutoMobile); `system_alerts` (default: the device's `system_alert_policy`) answers system alerts before and after every acting step (#4471). A step's calls show what they did (settle, retry, system_alerts). Not yet: a step naming a plan `device` label fails the step",
       "input_schema": {
         "properties": {
           "device": {
@@ -20302,6 +20609,16 @@
             "type": "boolean"
           },
           "run": {
+            "type": "string"
+          },
+          "screens": {
+            "type": "string"
+          },
+          "screens_mode": {
+            "enum": [
+              "check",
+              "write"
+            ],
             "type": "string"
           },
           "screenshots": {
@@ -20340,6 +20657,9 @@
           "device": {
             "type": "string"
           },
+          "diverged_step": {
+            "type": "integer"
+          },
           "duration_ms": {
             "type": "integer"
           },
@@ -20357,6 +20677,29 @@
           },
           "run": {
             "type": "string"
+          },
+          "screens": {
+            "properties": {
+              "compared": {
+                "type": "integer"
+              },
+              "dir": {
+                "type": "string"
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "written": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dir"
+            ],
+            "type": "object"
           },
           "started_ms": {
             "type": "integer"
@@ -20403,6 +20746,67 @@
                 },
                 "device": {
                   "type": "string"
+                },
+                "divergence": {
+                  "properties": {
+                    "changed": {
+                      "items": {
+                        "properties": {
+                          "expected": {
+                            "$ref": "#/defs/screen_element"
+                          },
+                          "found": {
+                            "$ref": "#/defs/screen_element"
+                          }
+                        },
+                        "required": [
+                          "expected",
+                          "found"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "expected_screenshot": {
+                      "type": "string"
+                    },
+                    "found_screenshot": {
+                      "type": "string"
+                    },
+                    "missing": {
+                      "items": {
+                        "$ref": "#/defs/screen_element"
+                      },
+                      "type": "array"
+                    },
+                    "screenshot_error": {
+                      "type": "string"
+                    },
+                    "unexpected": {
+                      "items": {
+                        "$ref": "#/defs/screen_element"
+                      },
+                      "type": "array"
+                    },
+                    "windows_missing": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "windows_unexpected": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "missing",
+                    "unexpected",
+                    "changed"
+                  ],
+                  "type": "object"
                 },
                 "duration_ms": {
                   "type": "integer"
@@ -20561,7 +20965,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, plan, params?, screenshots?(on_failure|never), exact?, run?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
+      "parameters": "device, plan, params?, screenshots?(on_failure|never), screens?, screens_mode?(check|write), exact?, run?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
       "platforms": [
         "Android",
         "iOS"
@@ -21264,7 +21668,7 @@
     },
     {
       "deprecated": null,
-      "description": "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps. Android: `begin` with touches: true also keeps what a person does on the device's own screen (#2521, AutoMobile's `recordDeviceGestures`): taps, double and long taps, swipes, pinches, the navigation bar and the volume and power keys, read from its input events. A tap keeps the selector of what it landed on when an id, text or description names it alone, else its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only",
+      "description": "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps. Android: `begin` with touches: true also keeps what a person does on the device's own screen (#2521, AutoMobile's `recordDeviceGestures`): taps, double and long taps, swipes, pinches, the navigation bar and the volume and power keys, read from its input events. A tap keeps the selector of what it landed on when an id, text or description names it alone, else its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only. `begin` with `screens`, a new folder's absolute path, also keeps what each recorded call left on the screen (#5476), so `plan_run {screens}` fails where a replay shows something else; each call then takes about a second longer, and what the screen showed is in the folder as it was",
       "input_schema": {
         "properties": {
           "action": {
@@ -21287,6 +21691,9 @@
               "ios",
               "android"
             ],
+            "type": "string"
+          },
+          "screens": {
             "type": "string"
           },
           "set": {
@@ -21331,6 +21738,24 @@
           "recording": {
             "type": "boolean"
           },
+          "screens": {
+            "properties": {
+              "dir": {
+                "type": "string"
+              },
+              "written": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dir",
+              "written"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "started_ms": {
             "type": "integer"
           },
@@ -21353,7 +21778,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, action(begin|status|end), name?; Android: touches?; iOS: set?",
+      "parameters": "device, action(begin|status|end), name?, screens?; Android: touches?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -25165,14 +25590,13 @@
     },
     {
       "deprecated": null,
-      "description": "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: from the host, no agent in the device): each element has id (its path, `0.2.1`), role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order where each element has its parent's id instead (`elements`). interactive_only keeps controls and what leads to them. A tree past max_nodes (default 2000) is trimmed deepest first and `truncated` counts what was left out. A field the platform can't give is null: iOS has no focusable flag, Android's dump has no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app (its windows, its keyboard and SpringBoard's alerts over it, under one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a running TalkBack may lose its focus ring; source uiautomator), or, while observe or watch holds the device's one UiAutomation connection, reads through simee's UI server instead (source uiautomation, #2114): that read holds every window on the display (status bar, navigation bar, keyboard; each window root's native.window_kind says which) and keeps the nodes AutoMobile's CtrlProxy keeps (its extractor's pruning and occlusion, at most 10000 nodes and depth 100; native.truncation on the root says when a read stopped short), so its nodes and total differ from a dump's both ways (docs/observe.md \"The tree read through the reader\"). app narrows either read to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
+      "description": "The screen's accessibility tree (#671; iOS: through observe's in-device helper, or with backend stock Apple's host-side AXPTranslator, #2746; Android: through observe's UI reader, or with backend stock `uiautomator dump`): each element has id (its path, `0.2.1`), role (application, group, button, text, image, text_field, switch, checkbox, radio, slider, heading, link, list, list_item, tab, scroll_view, web, other), label, value, hint, identifier, bounds {x, y, width, height} in screen pixels (the space tap takes), enabled, focusable, focused, selected, checked, heading, actions, order (reading order from 0) and native (the platform's own fields), with children nested, or with flat a list in reading order where each element has its parent's id instead (`elements`). interactive_only keeps controls and what leads to them. A tree past max_nodes (default 2000) is trimmed deepest first and `truncated` counts what was left out. A field the platform can't give is null: iOS has no focusable flag, Android's dump has no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app (its windows, its keyboard and SpringBoard's alerts over it, under one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android reads through observe's UI reader (native; source uiautomation, #2114), the running one, or one started for the call and stopped after it so nothing keeps the device's one UiAutomation connection; it never takes that connection from a test that has it. It reads at once, without waiting for the screen to be still as the dump does: call `wait_idle` first to read a settled one. backend stock runs `uiautomator dump --compressed` over adb (about 2 s per call, and a running TalkBack may lose its focus ring; source uiautomator), a running reader stopped for it and started again; auto dumps when the reader can't be started or read. The two trees differ in their windows, node ids and what `a11y_audit` finds; until simee 0.7.0 auto dumped, so ids from it don't fit, and an audit baseline recorded then may need recording again. A read through the server holds every window on the display (status bar, navigation bar, keyboard; each window root's native.window_kind says which) and keeps the nodes AutoMobile's CtrlProxy keeps (its extractor's pruning and occlusion, at most 10000 nodes and depth 100; native.truncation on the root says when a read stopped short), so its nodes and total differ from a dump's both ways (docs/observe.md \"The tree read through the reader\"). app narrows either read to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
       "input_schema": {
         "properties": {
           "app": {
             "type": "string"
           },
           "backend": {
-            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -25263,7 +25687,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?; iOS: set?, backend?(auto|native|stock)",
+      "parameters": "device, display?(main), flat?(false), interactive_only?(false), max_nodes?(2000), app?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -25274,14 +25698,13 @@
     },
     {
       "deprecated": null,
-      "description": "The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. element is null when the pixel is outside every element. The topmost window at the pixel answers: on Android read through simee's UI server, each window's elements are clipped to its window, so the keyboard answers only over the keyboard. Reads the whole tree to answer, so it costs what a11y_tree does",
+      "description": "The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. element is null when the pixel is outside every element. The topmost window at the pixel answers: on Android read through simee's UI server, each window's elements are clipped to its window, so the keyboard answers only over the keyboard. Reads the whole tree to answer, by a11y_tree's backend, so it costs what a11y_tree does",
       "input_schema": {
         "properties": {
           "app": {
             "type": "string"
           },
           "backend": {
-            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -25381,7 +25804,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, x, y, display?(main), app?; iOS: set?, backend?(auto|native|stock)",
+      "parameters": "device, x, y, display?(main), app?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -25392,14 +25815,13 @@
     },
     {
       "deprecated": null,
-      "description": "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms. Seven rules, with their default severities: missing-content-description (1.1.1, error), touch-target-too-small (2.5.5, warning; 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2, error), insufficient-contrast (1.4.3, error; `contrast_check`'s estimator run inside each text element's bounds), duplicate-label (2.4.6, warning), missing-heading (1.3.1 and 2.4.6, info; not evaluated on Android, whose tree has no headings) and focus-order (2.4.3, warning). Each finding has rule, severity (error, warning, info), criterion, node (its a11y_tree id), message, fingerprint (stable across reads of an unchanged screen) and size or contrast {ratio, required, foreground, background}; most severe first, and at most 50 are listed (truncated says what was left out). rules narrows the run to the named ones. A rule that couldn't run says why in not_evaluated (an unknown scale). level aa (the default) judges contrast by 1.4.3 (4.5:1, large text 3:1); aaa by 1.4.6 (7:1, large text 4.5:1; icons and controls stay 3:1), and its findings cite 1.4.6. region {x, y, width, height} in screen pixels, as the tree's bounds, audits only the elements whose bounds share area with it: an element partly inside is audited whole, touching the edge doesn't count, an element with no bounds is left out, and a compare under a region judges only the baseline's findings on those elements. A baseline keeps the level and region it was recorded under: a compare at another level leaves insufficient-contrast out, and one judges only the elements inside both regions. baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, 1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: `uiautomator dump` over adb, about 2 s, or simee's UI server while observe or watch holds UiAutomation, #2114; it refuses backend) and takes one screenshot. On Android the software keyboard's window is left out, as AutoMobile's audit leaves out input-method nodes; include_keyboard true audits it too (only a read through simee's UI server holds it). summary lists the rules that ran; a compare judges only the rules that ran now and when the baseline was recorded (baseline.rules), so a narrowed run never reports the others fixed. Answers {source, passed, level, region?, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
+      "description": "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms. Seven rules, with their default severities: missing-content-description (1.1.1, error), touch-target-too-small (2.5.5, warning; 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2, error), insufficient-contrast (1.4.3, error; `contrast_check`'s estimator run inside each text element's bounds), duplicate-label (2.4.6, warning), missing-heading (1.3.1 and 2.4.6, info; not evaluated on Android's dump, which has no headings) and focus-order (2.4.3, warning). Each finding has rule, severity (error, warning, info), criterion, node (its a11y_tree id), message, fingerprint (stable across reads of an unchanged screen) and size or contrast {ratio, required, foreground, background}; most severe first, and at most 50 are listed (truncated says what was left out). rules narrows the run to the named ones. A rule that couldn't run says why in not_evaluated (an unknown scale). level aa (the default) judges contrast by 1.4.3 (4.5:1, large text 3:1); aaa by 1.4.6 (7:1, large text 4.5:1; icons and controls stay 3:1), and its findings cite 1.4.6. region {x, y, width, height} in screen pixels, as the tree's bounds, audits only the elements whose bounds share area with it: an element partly inside is audited whole, touching the edge doesn't count, an element with no bounds is left out, and a compare under a region judges only the baseline's findings on those elements. A baseline keeps the level and region it was recorded under: a compare at another level leaves insufficient-contrast out, and one judges only the elements inside both regions. baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, 1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: through observe's UI reader, simee's UI server, #2114, or with backend stock `uiautomator dump`, about 2 s; a baseline from one, or from simee 0.7.0 and before, may need recording again for the other) and takes one screenshot. On Android the software keyboard's window is left out, as AutoMobile's audit leaves out input-method nodes; include_keyboard true audits it too (only a read through simee's UI server holds it). summary lists the rules that ran; a compare judges only the rules that ran now and when the baseline was recorded (baseline.rules), so a narrowed run never reports the others fixed. Answers {source, passed, level, region?, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
       "input_schema": {
         "properties": {
           "app": {
             "type": "string"
           },
           "backend": {
-            "description": "iOS only",
             "enum": [
               "auto",
               "native",
@@ -25635,7 +26057,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); Android: include_keyboard?(false); iOS: set?, backend?(auto|native|stock)",
+      "parameters": "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main), backend?(auto|native|stock); Android: include_keyboard?(false); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -34745,9 +35167,18 @@
     },
     {
       "deprecated": null,
-      "description": "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an IANA name), forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's) or clock (hour_cycle: 12 or 24; null: the region's own), each read back: returns {setting, value, bundle_id?, commands, restarted, restart_ms?, note}. iOS: AppleLanguages and AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to pick each up. Android over adb: language and locale both set the system locales (`settings put system system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset puts back the host's zone the emulator gave at boot), `debug.force_rtl` (put in force at once by simee's guest agent, as Developer options does; without the agent by restarting the framework, and `warning` says when neither could be done)",
+      "description": "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an IANA name), forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's) or clock (hour_cycle: 12 or 24; null: the region's own), each read back: returns {setting, value, bundle_id?, commands, restarted, restart_ms?, note}. iOS: AppleLanguages and AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to pick each up. Android over adb: language and locale both set the system locales (`settings put system system_locales`), put in force by simee's guest agent as Settings does (native: open apps keep running and show their screens again; `terminate` an app that must start afresh in the new language) or by restarting the framework (backend stock, and auto where the agent can't: `am restart`, every app stops; restarted and restart_ms say so); `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset puts back the host's zone the emulator gave at boot), `debug.force_rtl` (put in force at once by simee's guest agent, as Developer options does; without the agent by restarting the framework, and `warning` says when neither could be done)",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "Android only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "bundle_id": {
             "description": "Android: or `package`",
             "type": "string"
@@ -34845,7 +35276,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; iOS: set?",
+      "parameters": "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; Android: backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -36659,7 +37090,7 @@
     },
     {
       "deprecated": null,
-      "description": "Touch ID / Face ID. Android: the fingerprint sensor (the console's `finger touch <id>` then `finger remove`): match touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); both answer {action, finger_id, enrolled_count}, with a note when a match has nothing enrolled to match; enroll (#2473) drives Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a device in another language); read through simee's UI server while observe holds UiAutomation (#2114); up to timeout_s (180); returns {enrolled, finger_id, enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers already: true too, but only when a fingerprint was enrolled before the call and the count didn't change (otherwise the refusal is an error); another finger_id is enrolled beside the others, up to 5. status only reads: enrolled, and on Android enrolled_count. unenroll on Android needs pin and removes every finger (none can be removed alone): it clears the screen lock, which drops them, and sets the same PIN again. face is iOS's",
+      "description": "Touch ID / Face ID. Android: the fingerprint sensor (the console's `finger touch <id>` then `finger remove`): match touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); both answer {action, finger_id, enrolled_count}, with a note when a match has nothing enrolled to match; enroll (#2473) drives Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a device in another language); read through simee's UI server, or a `uiautomator dump` when it can't run (#2114); up to timeout_s (180); returns {enrolled, finger_id, enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers already: true too, but only when a fingerprint was enrolled before the call and the count didn't change (otherwise the refusal is an error); another finger_id is enrolled beside the others, up to 5. status only reads: enrolled, and on Android enrolled_count. unenroll on Android needs pin and removes every finger (none can be removed alone): it clears the screen lock, which drops them, and sets the same PIN again. face is iOS's",
       "input_schema": {
         "properties": {
           "action": {
@@ -41623,7 +42054,7 @@
     },
     {
       "deprecated": null,
-      "description": "Waits for a condition on the main display, reading it as observe does every poll_ms (150): an element appears (the default), disappears, can be tapped (clickable) or has the input focus (focused; without selector, anything), shows exactly text (text_equals; without selector, anywhere), the number of matches stops changing (count_stable), or the whole screen does (stable). selector is an object as tap takes it (text, elementId, className, container, ...). quiet_ms: the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0). Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most 60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
+      "description": "Waits for a condition on the main display, reading it as observe does every poll_ms (150): an element appears (the default), disappears, can be tapped (clickable) or has the input focus (focused; without selector, anything), shows exactly text (text_equals; without selector, anywhere), the number of matches stops changing (count_stable), or the whole screen does (stable). selector is an object as tap takes it (text, elementId, className, container, ...). quiet_ms: the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0); a text that changes with nearly every read (a stopwatch) is left out once it changed three times, and volatile_nodes says how many. Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?, volatile_nodes?}; after timeout_ms from the first read (5000, at most 60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
       "input_schema": {
         "properties": {
           "backend": {
