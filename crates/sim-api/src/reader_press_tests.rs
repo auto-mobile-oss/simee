@@ -209,6 +209,14 @@ fn ios_presses_the_element_that_voiceover_has_for_the_one_found() {
     assert_eq!(key(Some("Theme"), vec![button("button", wide)], "row"), "row");
     assert_eq!(key(None, vec![button("info", [85, 45, 10, 20])], "row"), "row");
     assert_eq!(key(None, vec![button("button", wide), button("more", [85, 45, 10, 20])], "row"), "row");
+    // Nor is a button that is about something else than the row, or one that shows only where the row is off the screen.
+    let cancel = n("cancel", "button", Some("Cancel order"), wide, vec![]);
+    assert_eq!(key(None, vec![cancel.clone(), n("order", "text", Some("Order 12"), [5, 41, 20, 4], vec![])], "row"), "row");
+    assert_eq!(key(None, vec![button("button", wide), n("order", "text", Some("Order 12"), [5, 41, 20, 4], vec![])], "row"), "row");
+    let tall = n("row", "list_item", None, [0, 40, 100, 160], vec![title.clone(), button("button", [5, 110, 90, 20])]);
+    let form = framed("ios", n("form", "group", None, [0, 0, 100, 100], vec![tall]));
+    note(Takes::Yes);
+    assert_eq!(Aim::of(&form, 7, "row").expect("aimed").key, "row", "its middle is off the screen, and so is the button");
     let android = framed("android", switch.clone());
     note(Takes::Yes);
     assert_eq!(Aim::of(&android, 7, "knob").expect("aimed").key, "knob");

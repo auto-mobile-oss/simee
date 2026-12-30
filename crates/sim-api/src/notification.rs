@@ -375,7 +375,11 @@ impl<'a> Tray<'a> {
     }
 
     fn act(&mut self, window: i64, key: &str, action: &str, args: Value) -> Result<(), String> {
-        let answer = self.by_backend("act", json!({"window": window, "key": key, "action": action, "args": args}))?;
+        self.answered(json!({"window": window, "key": key, "action": action, "args": args}), action)
+    }
+
+    fn answered(&mut self, call: Value, action: &str) -> Result<(), String> {
+        let answer = self.by_backend("act", call)?;
         if answer.get("accepted") != Some(&json!(false)) {
             return Ok(());
         }
@@ -384,6 +388,21 @@ impl<'a> Tray<'a> {
         }
         // The callers tap or press again.
         Err(format!("the notification didn't accept `{action}`"))
+    }
+
+    /// [`Tray::act`] on `row`. A screen reader's press isn't made again, so it names the row by what it says too: its key may be
+    /// another row's by now, and then nothing is sent (`stale`).
+    fn act_row(&mut self, row: &TrayRow, action: &str) -> Result<(), String> {
+        let call = Self::on_row(row, action);
+        self.answered(call, action)
+    }
+
+    fn on_row(row: &TrayRow, action: &str) -> Value {
+        let mut call = json!({"window": row.window, "key": row.key, "action": action});
+        if reader_on() {
+            call["expect"] = json!({"label": row.label});
+        }
+        call
     }
 
     /// Taps where `at` is, for the node `key` of `window` in `frame`, the last read.
@@ -889,6 +908,7 @@ impl<'a> Tray<'a> {
                     return Err("Notification Center closed by itself".into());
                 }
                 self.pull_down()?;
+                missing = None;
                 last.clear();
                 continue;
             }
@@ -968,7 +988,7 @@ impl<'a> Tray<'a> {
                     if refused > 0 {
                         self.touch(&frame, &rows[i])?;
                         refused += 1;
-                    } else if self.act(rows[i].window, &rows[i].key, "click", json!({})).is_err() {
+                    } else if self.act_row(&rows[i], "click").is_err() {
                         refused += 1;
                     }
                     self.io.sleep_ms(2 * POLL_MS);
@@ -980,6 +1000,9 @@ impl<'a> Tray<'a> {
             }
             // A scroll is refused while a reader takes it: first the list gets the time to draw the row.
             if reader_on() && self.io.now_ms().saturating_sub(*missing.get_or_insert(self.io.now_ms())) < STEP_MS {
+                if self.io.canceled() {
+                    return Err("canceled".into());
+                }
                 last = rows;
                 self.io.sleep_ms(2 * POLL_MS);
                 continue;
@@ -999,6 +1022,7 @@ impl<'a> Tray<'a> {
                     self.pull_down()?;
                     // Opened again, its stacks are closed.
                     pressed.clear();
+                    missing = None;
                     (turns, same, back) = (2, 0, false);
                     last.clear();
                     continue;
@@ -1150,19 +1174,24 @@ impl<'a> Tray<'a> {
         })?;
         self.waited_ms = self.io.now_ms().saturating_sub(self.start);
         if let Some(hit) = hit {
-            return Ok(hit);
+            if !reader_on() {
+                return Ok(hit);
+            }
+            let moving = || format!("{} didn't stand still, so nothing was sent to it", called(hit.title.as_deref(), hit.text.as_deref()));
+            return self.settled(req)?.ok_or_else(moving);
         }
         let mut page = seen.clone();
         let mut opened: Vec<TrayRow> = Vec::new();
         for _ in 0..MAX_MOVES {
             let stack = page.iter().find(|r| r.hides(&req.wanted) && !opened.iter().any(|o| o.reads_as(r)));
             if let Some(r) = stack.cloned() {
-                self.act(r.window, &r.key, "click", json!({}))?;
+                self.act_row(&r, "click")?;
                 opened.push(r);
                 if reader_on() {
                     // No scroll follows that a reader wouldn't take: the stack's rows get the time to be drawn.
-                    let drawn = |t: &mut Self| Ok(req.wanted.pick(&tray::tray_rows(&t.read()?), TrayRow::item).first().map(|_| ()));
-                    self.until(STEP_MS, drawn)?;
+                    if let Some(hit) = self.settled(req)? {
+                        return Ok(hit);
+                    }
                 } else {
                     self.io.sleep_ms(2 * POLL_MS);
                 }
@@ -1170,7 +1199,7 @@ impl<'a> Tray<'a> {
                 self.scroll_ios()?;
             }
             let next = tray::tray_rows(&self.read()?);
-            if let Some(hit) = req.wanted.pick(&next, TrayRow::item).first() {
+            if let Some(hit) = req.wanted.pick(&next, TrayRow::item).first().filter(|_| !reader_on()) {
                 return Ok((*hit).clone());
             }
             if stack.is_none() && next.len() == page.len() && next.iter().zip(&page).all(|(a, b)| a.reads_as(b)) {
@@ -1183,18 +1212,31 @@ impl<'a> Tray<'a> {
         Err(format!("no notification matches after {} ms; Notification Center shows {}", req.timeout_ms, list_or_none(&names)))
     }
 
+    /// The row asked for once two reads in a row show the same rows: while a stack opens, a row's key can be another's a moment
+    /// later. `None` when it doesn't show, or the list doesn't stand still.
+    fn settled(&mut self, req: &Request) -> Result<Option<TrayRow>, String> {
+        let mut last = None;
+        self.until(STEP_MS, |t| {
+            let rows = tray::tray_rows(&t.read()?);
+            let still = last.as_ref() == Some(&rows);
+            let hit = req.wanted.pick(&rows, TrayRow::item).first().map(|r| (*r).clone());
+            last = Some(rows);
+            Ok(hit.filter(|_| still))
+        })
+    }
+
     /// Presses the closed stack `row` of `frame` once, for a screen reader, and waits for it to open: a second press could open
     /// a notification.
     fn open_stack(&mut self, frame: &ObserveFrame, row: &TrayRow) -> Result<(), String> {
         let closed = |f: &ObserveFrame| tray::laid_rows(f).iter().filter(|r| r.stacked && r.reads_as(row)).count();
         let before = closed(frame);
-        self.act(row.window, &row.key, "click", json!({}))?;
+        self.act_row(row, "click")?;
         self.until(STEP_MS, |t| Ok((closed(&t.read()?) < before).then_some(())))?.ok_or_else(|| unopened(row))
     }
 
     /// Opens the stack `row` tops: a tap on it opens the stack, not the notification.
     fn unstack(&mut self, row: &TrayRow) -> Result<TrayRow, String> {
-        if let Err(e) = self.act(row.window, &row.key, "click", json!({})) {
+        if let Err(e) = self.act_row(row, "click") {
             // The list was still being laid out when the row was read: the same row has another key now.
             // Any other failure was the reader's press, which may have opened the stack: a second would open the notification.
             if reader_on() && !e.starts_with(code::STALE) {
@@ -1213,8 +1255,7 @@ impl<'a> Tray<'a> {
     /// Dismisses `row`, a stack whole, by the action VoiceOver's user picks for it: nothing is swiped.
     fn clear_row(&mut self, row: &TrayRow) -> Result<(), String> {
         let name = if row.stacked { "Clear All" } else { "Clear" };
-        let call = json!({"window": row.window, "key": row.key, "action": format!("custom:{name}")});
-        let answer = self.by_backend("act", call)?;
+        let answer = self.by_backend("act", Self::on_row(row, &format!("custom:{name}")))?;
         if answer["accepted"] == json!(true) {
             return Ok(());
         }
@@ -1240,12 +1281,8 @@ impl<'a> Tray<'a> {
         Ok(true)
     }
 
-    /// VoiceOver's double tap on the Open button at `at`, drawn out by the press at `pressed`, with the focus on the clock
-    /// ([`Tray::step_aside`]), once the button has stopped moving. It isn't read again: that takes a second where a call has the
-    /// helper to itself, and the button is there for three.
-    fn double_tap_open(&mut self, at: (i32, i32), pressed: u64) -> Result<(), String> {
-        let since = self.io.now_ms().saturating_sub(pressed);
-        self.io.sleep_ms(AIDE_MS.saturating_sub(since));
+    /// VoiceOver's double tap at `at`, the Open button that a press drew out, with the focus on the clock ([`Tray::step_aside`]).
+    fn double_tap(&mut self, at: (i32, i32)) -> Result<(), String> {
         for _ in 0..2 {
             self.by_backend("tap", json!({"x": at.0, "y": at.1, "hold_ms": TAP_MS}))?;
         }
@@ -1256,10 +1293,16 @@ impl<'a> Tray<'a> {
     /// shut again by itself: then the row is tapped once more.
     fn tap_ios(&mut self, row: &TrayRow) -> Result<(), String> {
         let aside = voiceover() && self.step_aside()?;
-        self.act(row.window, &row.key, "click", json!({}))?;
+        self.act_row(row, "click")?;
         let mut tapped = self.io.now_ms();
         // With a reader on, the row and the Open button are each pressed once.
         let (once, mut opened) = (reader_on(), false);
+        if aside {
+            // The button slides out first. It is there for three seconds and a read can take one, so the read that finds it is
+            // the one it is tapped by; only one that came later is read until it stands still.
+            self.io.sleep_ms(AIDE_MS);
+        }
+        let mut before: Option<Option<(i32, i32)>> = None;
         let done = self.until(SETTLE_MS, |t| {
             let frame = t.read()?;
             if ios_cover_sheet::detect(&frame).is_none() {
@@ -1267,10 +1310,13 @@ impl<'a> Tray<'a> {
             }
             let open = tray::drawn_out(&frame, row).first().and_then(|(w, n)| Some((*w, n.key.clone(), n.bounds?)));
             let open = open.filter(|_| !(once && opened));
+            let at = open.as_ref().map(|(.., b)| center(*b));
+            let slides = aside && before.replace(at).is_some_and(|was| was != at);
+            let open = open.filter(|_| !slides);
             let due = !once && t.io.now_ms().saturating_sub(tapped) >= STEP_MS;
             if open.is_some() || (due && stands(&frame, row)) {
                 if let Some((_, _, b)) = open.as_ref().filter(|_| aside) {
-                    t.double_tap_open(center(*b), tapped)?;
+                    t.double_tap(center(*b))?;
                     opened = true;
                 } else if let Some((window, key, b)) = open {
                     // By its place, which is quicker than by its key: it is there for a second or two,
@@ -1279,7 +1325,7 @@ impl<'a> Tray<'a> {
                     opened = true;
                 } else {
                     // Refused when it moved since the read.
-                    let _ = t.act(row.window, &row.key, "click", json!({}));
+                    let _ = t.act_row(row, "click");
                 }
                 tapped = t.io.now_ms();
                 t.io.sleep_ms(2 * POLL_MS);
@@ -1294,7 +1340,7 @@ impl<'a> Tray<'a> {
     /// takes text.
     fn button_ios(&mut self, row: &TrayRow, label: &str, replying: bool) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
-        self.act(row.window, &row.key, "long_click", json!({}))?;
+        self.act_row(row, "long_click")?;
         let mut hit = self.opened_ios(row, label, replying, &mut shown)?;
         // iOS 27 takes a hold in Notification Center for a tap, or for nothing: there a short swipe
         // draws out a View button, which opens the notification.
@@ -1407,8 +1453,14 @@ impl<'a> Tray<'a> {
             if let Some(stack) = shut {
                 self.unstack(stack)?;
             } else if let Some(row) = hit {
-                self.dismiss_ios(&row).map_err(|e| partly(e, cleared.len(), "rows"))?;
-                cleared.push(row);
+                match self.dismiss_ios(&row) {
+                    // Another row has its key by now, and nothing was sent: it is looked for again.
+                    Err(e) if reader_on() && e.starts_with(code::STALE) => {}
+                    done => {
+                        done.map_err(|e| partly(e, cleared.len(), "rows"))?;
+                        cleared.push(row);
+                    }
+                }
                 self.io.sleep_ms(2 * POLL_MS);
             } else if last.as_ref() == Some(&page) {
                 return Ok(cleared);

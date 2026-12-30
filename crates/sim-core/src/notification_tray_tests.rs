@@ -262,6 +262,7 @@ fn a_row_in_the_pile_at_the_bottom_or_under_the_status_bar_is_out_of_reach() {
     let row = |y: i32, height: i32| TrayRow {
         window: 1,
         key: String::new(),
+        label: String::new(),
         bounds: Bounds { x: 42, y, width: 1122, height },
         app: None,
         title: Some("Order".into()),
