@@ -29,9 +29,6 @@ av1 = ["sim-camera/av1"]
 
 [dependencies]
 anyhow.workspace = true
-emu-a64cpu.workspace = true
-emu-a64interp.workspace = true
-emu-gicv3.workspace = true
 emu-diskmath.workspace = true
 emu-fdt.workspace = true
 emu-gfxstream.workspace = true
@@ -62,6 +59,12 @@ sim-hostclock.workspace = true
 smoltcp.workspace = true
 thiserror.workspace = true
 
+# simee's own arm64 CPU under the arm64 board (#6233), where that board boots. Its tests run on every host.
+[target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64"))'.dependencies]
+emu-a64cpu.workspace = true
+emu-a64interp.workspace = true
+emu-gicv3.workspace = true
+
 # KVM: the arm64 machine's backend (`hv_kvm`) and the x86 machine's (`hv_kvm_x86`).
 [target.'cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
 emu-kvm.workspace = true
@@ -86,6 +89,9 @@ cpal.workspace = true
 [dev-dependencies]
 # The fake renderer behind the GPU device's tests.
 emu-gfxstream = { workspace = true, features = ["testing"] }
+emu-a64cpu.workspace = true
+emu-a64interp.workspace = true
+emu-gicv3.workspace = true
 emu-x86cpu.workspace = true
 emu-x86run.workspace = true
 emu-x86soft.workspace = true
