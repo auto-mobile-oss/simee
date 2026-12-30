@@ -813,6 +813,13 @@ fn fold_recording(rig: &crate::read_tests::Rig) -> (String, PathBuf) {
         .update("pixel", &id, |m| {
             (m.span, m.video, m.tracks.device_state) = (theirs.span, theirs.video, theirs.tracks.device_state);
             m.video.as_mut().unwrap().pictures.clear();
+            let display = |name: &str, width, height| sim_recording::recording::DeviceDisplay {
+                name: name.into(),
+                width,
+                height,
+                ..Default::default()
+            };
+            m.device.displays = vec![display("outer", 328, 480), display("inner", 480, 336)];
         })
         .unwrap();
     (id, dir)
@@ -862,6 +869,8 @@ fn a_folds_webm_shows_each_screen_as_its_segments_did() {
         (3000 * MS, None, "inner"),
         (6000 * MS, None, "outer"),
         (3000 * MS, Some("outer"), "outer"),
+        // A nanosecond before the open screen's first frame in the WebM.
+        (1_966_333_332, Some("outer"), "outer"),
         (3000 * MS, Some("inner"), "inner"),
         (6000 * MS, Some("inner"), "inner"),
     ];

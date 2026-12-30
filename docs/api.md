@@ -3195,10 +3195,14 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `reveal: true` returns them as recorded and is `Danger`: a read-only MCP client is refused it and
   every other confirms it, as with `network_flows {reveal}`. A track the recording doesn't have is
   an error naming it; a recording being written is read as far as it has been flushed.
-- **Frames.** `recording_frame {id, t_ns, max_size?, path?}` answers as `screenshot` does (written
+- **Frames.** `recording_frame {id, t_ns, display?, max_size?, path?}` answers as `screenshot` does (written
   to `path`, else base64 in `png`; `scale`, `format` and `quality` work too) with the frame at or
   before `t_ns` (the first for an earlier time, the last for a later one): `t_ns` is the frame
-  shown, `requested_t_ns` the one asked for and `source` says `segments` or `webm`. Over MCP there
+  shown, `requested_t_ns` the one asked for and `source` says `segments` or `webm`. `display` in the
+  answer is the foldable's screen the frame shows, left out when the recording doesn't say it; asked
+  for (`outer` or `inner`), the frame is the last that screen showed by then, and it is an error when
+  the recording never shows that screen, shows it only later, or doesn't say which screen it shows at
+  that time. Over MCP there
   is no `path`: like `screenshot`'s, it would write a file anywhere the server's user can, so the
   frame comes back as an image block (docs/mcp-safety.md). Frames larger than 128 MiB of RGBA are
   refused, and the names in `video/index.jsonl` and the manifest must stay inside the recording. From segments

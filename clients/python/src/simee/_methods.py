@@ -697,9 +697,9 @@ class Methods:
         params.update(extra)
         return self.call("recording_events", {k: v for k, v in params.items() if v is not None})
 
-    def recording_frame(self, *, id: str, t_ns: int, format: Optional[Literal["png", "jpeg"]] = None, max_size: Optional[int] = None, path: Optional[str] = None, quality: Optional[int] = None, scale: Optional[float] = None, **extra: Any) -> _r.RecordingFrameResult:
-        """The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`), with `t_ns` of the frame actually shown: the last one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns` and `source` (segments or webm). H.264 segments decode with OpenH264 (a Linux or Windows build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is `unsupported` and says what to install. The last 8 decoded frames are kept in this process Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"id": id, "t_ns": t_ns, "format": format, "max_size": max_size, "path": path, "quality": quality, "scale": scale}
+    def recording_frame(self, *, id: str, t_ns: int, display: Optional[Literal["outer", "inner"]] = None, format: Optional[Literal["png", "jpeg"]] = None, max_size: Optional[int] = None, path: Optional[str] = None, quality: Optional[int] = None, scale: Optional[float] = None, **extra: Any) -> _r.RecordingFrameResult:
+        """The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`), with `t_ns` of the frame actually shown: the last one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns`, `source` (segments or webm) and, where the recording says it, `display`: the foldable's screen it shows. `display` asks for the last frame that screen showed by then, and is an error saying why when the recording never shows that screen, shows it only later, or doesn't say which screen it shows at that time. H.264 segments decode with OpenH264 (a Linux or Windows build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is `unsupported` and says what to install. The last 8 decoded frames are kept in this process Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"id": id, "t_ns": t_ns, "display": display, "format": format, "max_size": max_size, "path": path, "quality": quality, "scale": scale}
         params.update(extra)
         return self.call("recording_frame", {k: v for k, v in params.items() if v is not None})
 
@@ -2784,7 +2784,7 @@ METHOD_HASHES: Dict[str, int] = {
     "recordings": 0xe0f543d26f87b420,
     "recording": 0xd999a8684d0b1098,
     "recording_events": 0x645207f7eee45c9a,
-    "recording_frame": 0x02da9bcba55cca51,
+    "recording_frame": 0xd185cabec6160843,
     "recording_attach": 0xea3d6cc973511937,
     "recording_export": 0x62bf5be566aca4c7,
     "recording_delete": 0xf44e3697118b6996,

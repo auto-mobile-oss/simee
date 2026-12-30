@@ -1451,6 +1451,8 @@ mod tests {
         assert_eq!(tap["properties"]["display"]["type"], "string");
         assert_eq!(tap["properties"]["display"]["description"], "main|outer|inner|carplay|car|<key>");
         assert_eq!(schema("scroll")["properties"]["display"]["enum"][0], "main");
+        // A recording's video shows a foldable's two screens alone (#6295).
+        assert_eq!(schema("recording_frame")["properties"]["display"]["enum"], json!(["outer", "inner"]));
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
         assert_eq!(schema("help"), json!({"type": "object", "properties": {"errors": {"type": "boolean"}}}));

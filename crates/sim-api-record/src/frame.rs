@@ -272,8 +272,15 @@ fn glass(p: &Value) -> Result<Option<&str>, String> {
 /// The time to ask the video for to get the last frame `display` showed at or before `t_ns`, frames being
 /// at least `step_ns` apart; or why there is none.
 fn glass_time(pictures: &[Picture], display: &str, t_ns: u64, step_ns: u64) -> Result<u64, String> {
+    // What a stretch without a name shows may be this screen.
+    let started = &pictures[..pictures.partition_point(|p| p.t_ns <= t_ns)];
+    if started.iter().rev().take_while(|p| p.display.as_deref() != Some(display)).any(|p| p.display.is_none()) {
+        return Err(format!("the recording doesn't say which screen its video shows at {t_ns} ns: leave out `display`"));
+    }
     if let Some(other_from) = glass_at(pictures, display, t_ns) {
-        return Ok(other_from.map_or(t_ns, |end| end.saturating_sub(step_ns)));
+        // A time that rounds to the next picture's first frame still means the picture it lies in.
+        let next = other_from.or_else(|| pictures.get(started.len()).map(|p| p.t_ns));
+        return Ok(next.map_or(t_ns, |next| t_ns.min(next.saturating_sub(step_ns))));
     }
     let its = |p: &&Picture| p.display.as_deref() == Some(display);
     Err(match pictures.iter().find(its) {
@@ -581,8 +588,13 @@ mod tests {
         let named = [picture(5, Some("outer")), picture(90, Some("inner"))];
         assert_eq!(glass_time(&named, "outer", 200, 10), Ok(80), "the last before the other's first");
         assert_eq!(glass_time(&named, "inner", 200, 10), Ok(200));
+        assert_eq!((glass_time(&named, "outer", 89, 10), glass_time(&named, "outer", 60, 10)), (Ok(80), Ok(60)), "just before a change");
         assert!(glass_time(&named, "inner", 50, 10).unwrap_err().contains("its first picture is at 90 ns"));
         assert!(glass_time(&named[..1], "inner", 50, 10).unwrap_err().contains("never shows in this recording"));
+        let gap = [picture(5, Some("outer")), picture(40, None), picture(90, Some("inner")), picture(95, Some("outer"))];
+        assert!(glass_time(&gap, "outer", 50, 10).unwrap_err().contains("which screen its video shows at 50 ns"));
+        assert!(glass_time(&gap, "outer", 92, 10).unwrap_err().contains("at 92 ns"), "the gap may be its last picture");
+        assert_eq!((glass_time(&gap, "inner", 92, 1), glass_time(&gap, "outer", 99, 1)), (Ok(92), Ok(99)));
         assert!(glass_time(&[picture(0, None)], "inner", 50, 10).unwrap_err().contains("doesn't say which screen"));
         assert!(glass_time(&[], "inner", 50, 10).unwrap_err().contains("doesn't say which screen"));
     }
