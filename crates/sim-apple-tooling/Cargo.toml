@@ -16,7 +16,7 @@ include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
 doctest = false
 
 [features]
-# `fake_http`, a local HTTP server for other crates' tests of the runtime download.
+# `fake_http` and `fake_s3`, a local HTTP server and S3 store for other crates' tests of the runtime download.
 testing = []
 
 [dependencies]

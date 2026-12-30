@@ -21,10 +21,10 @@
 //!
 //! - **Sources** (#3663): `source` (`auto`, `catalog`, `cache`, `xcodebuild`) says where a stage's
 //!   image comes from. `auto` reads the shared cache (`cache`, or `SIMEE_RUNTIME_CACHE`: a directory,
-//!   a read-only https mirror or a read-only bucket, `s3://bucket/prefix`) first, then Apple's public catalog (once the Xcode license is
+//!   a read-only https mirror or a bucket, `s3://bucket/prefix`) first, then Apple's public catalog (once the Xcode license is
 //!   accepted on the host), then `xcodebuild`; the others use that one only. Every image is checked
-//!   for its size and SHA-256 before it is staged, a download stops at its stated size, and a
-//!   writable cache is filled with what a stage fetched (`apple_native.rs`). `items` also takes a
+//!   for its size and SHA-256 before it is staged, a download stops at its stated size, and what a stage
+//!   fetched is stored in a cache directory, and in a bucket with `cache_write: true` (`apple_native.rs`, #6104). `items` also takes a
 //!   release (`ios:18.6`), which the catalog resolves to a build.
 //!
 //! Each build has a lock, `<state dir>/apple-staged/.locks/<os>-<build>.lock`, held while it is
@@ -111,6 +111,8 @@ pub struct StageOptions {
     pub source: Source,
     /// `cache`: a directory, an https mirror or `s3://bucket/prefix`; `None`: `SIMEE_RUNTIME_CACHE`, else none.
     pub cache: Option<String>,
+    /// `cache_write`: whether what this call fetched is stored in the cache. `None`: in a directory, not in a bucket.
+    pub cache_write: Option<bool>,
 }
 
 pub fn stage_options(p: &Value) -> Result<StageOptions, String> {
@@ -139,7 +141,14 @@ pub fn stage_options(p: &Value) -> Result<StageOptions, String> {
         );
     }
     let named = items_param(p)?.is_some();
-    Ok(StageOptions { items: named.then_some(builds), releases, confirm: opt_bool(p, "confirm")?.unwrap_or(false), source, cache })
+    Ok(StageOptions {
+        items: named.then_some(builds),
+        releases,
+        confirm: opt_bool(p, "confirm")?.unwrap_or(false),
+        source,
+        cache,
+        cache_write: opt_bool(p, "cache_write")?,
+    })
 }
 
 /// `tooling_apply {platform: ios}`'s parameters.
@@ -170,6 +179,8 @@ struct Stage {
     version: Option<String>,
     dmg: PathBuf,
     bytes: u64,
+    /// The image's SHA-256, when the stage's manifest has it.
+    sha256: Option<String>,
 }
 
 fn stages_dir(state: &Path) -> PathBuf {
@@ -242,6 +253,20 @@ fn reused(s: &Stage) -> Value {
     )
 }
 
+/// [`reused`], with its image stored in the cache when the call asks for that: a store that failed is tried again so.
+fn reused_and_stored(v: &AppleChangeView, s: &Stage, ctx: &StageCtx) -> Value {
+    let mut out = reused(s);
+    if let Some(cache) = ctx.asked_to_fill() {
+        call_step("storing", 0, s.bytes, format!("{}: checking the staged image", s.item.id()));
+        let name = s.dmg.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out["cache_fill"] = match rf::verify(&s.dmg, s.bytes, s.sha256.as_deref(), &call_canceled) {
+            Ok(sha256) => native::fill_cache(v, cache, &s.item, &s.dmg, &rf::Entry { name, bytes: s.bytes, sha256 }, false),
+            Err(e) => json!({"stored": false, "reason": e}),
+        };
+    }
+    out
+}
+
 /// The stage of `item`, when its download finished and its image is still there.
 fn read_stage(state: &Path, item: &Item) -> Option<Stage> {
     let dir = stages_dir(state).join(item.dir_name());
@@ -249,7 +274,8 @@ fn read_stage(state: &Path, item: &Item) -> Option<Stage> {
     let name = m["dmg"].as_str().filter(|n| !n.contains('/') && !n.starts_with('.'))?;
     let dmg = dir.join(name);
     let bytes = std::fs::metadata(&dmg).ok().filter(std::fs::Metadata::is_file)?.len();
-    Some(Stage { dir, item: item.clone(), version: m["version"].as_str().map(str::to_owned), dmg, bytes })
+    let text = |key: &str| m[key].as_str().map(str::to_owned);
+    Some(Stage { dir, item: item.clone(), version: text("version"), dmg, bytes, sha256: text("sha256") })
 }
 
 /// Every stage directory's item, by name.
@@ -308,9 +334,28 @@ fn failed(e: &Exec) -> String {
 struct StageCtx {
     source: Source,
     cache: Option<Cache>,
+    /// [`StageOptions::cache_write`].
+    cache_write: Option<bool>,
     catalogs: Catalogs,
     /// No `items` were named: xcodebuild is asked only for builds Apple's catalog lists (#6022).
     listed_only: bool,
+}
+
+impl StageCtx {
+    /// The cache that what this call fetches is stored in.
+    fn fills(&self) -> Option<&Cache> {
+        let writes = match self.cache.as_ref()? {
+            Cache::Dir(_) => self.cache_write != Some(false),
+            Cache::S3 { .. } => self.cache_write == Some(true),
+            Cache::Url { .. } => false,
+        };
+        self.cache.as_ref().filter(|_| writes)
+    }
+
+    /// The same, when the call asked for it in so many words.
+    fn asked_to_fill(&self) -> Option<&Cache> {
+        self.fills().filter(|_| self.cache_write == Some(true))
+    }
 }
 
 /// `tooling_stage {platform: ios}`: gets each runtime build's disk image from the cache, Apple's
@@ -322,9 +367,17 @@ pub fn stage(v: &AppleChangeView, o: &StageOptions) -> Result<Value, String> {
     let ctx = StageCtx {
         source: o.source,
         cache: cache.as_deref().map(|c| Cache::parse_with(c, v.native.var)).transpose()?,
+        cache_write: o.cache_write,
         catalogs: Catalogs::default(),
         listed_only: o.items.is_none(),
     };
+    // Said before anything is downloaded.
+    if o.cache_write == Some(true) && ctx.fills().is_none() {
+        return Err(match &ctx.cache {
+            Some(c) => format!("`cache_write` needs a cache simee can write to: {} is a read-only mirror", c.describe()),
+            None => "`cache_write` needs a cache: pass `cache` (a directory or s3://bucket/prefix) or set SIMEE_RUNTIME_CACHE".into(),
+        });
+    }
     let mut todo: Vec<Wanted> = match &o.items {
         Some(items) => items.iter().map(|item| Wanted { item: item.clone(), version: None, reason: None }).collect(),
         None => rt::wanted(&inv),
@@ -390,10 +443,20 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     let item = &w.item;
     let id = item.id();
     if let Some(r) = rt::installed(inv, item) {
-        return already_installed(item, r);
+        return already_installed(item, r, ctx);
     }
     if let Some(s) = read_stage(v.state, item) {
-        return reused(&s);
+        if ctx.asked_to_fill().is_none() {
+            return reused(&s);
+        }
+        let _lock = match lock_item(v, item) {
+            Ok(l) => l,
+            Err(r) => return r,
+        };
+        // An apply that held the lock may have taken it.
+        if let Some(s) = read_stage(v.state, item) {
+            return reused_and_stored(v, &s, ctx);
+        }
     }
     let dir = stages_dir(v.state).join(item.dir_name());
     let argv = rt::download_argv(item, &dir.display().to_string(), false);
@@ -401,13 +464,14 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     if let Some(why) = &w.reason {
         info["wanted_because"] = json!(why);
     }
+    let and_store = ctx.asked_to_fill().map(|c| format!(", and store it in {}", c.describe())).unwrap_or_default();
     let action = Action { class: Class::Download, id: &id, revision: Some(&item.build), in_use: None, unreferenced: false };
     let by_policy = match tooling_apply::gate(rules.decide(v.minute, &action), confirm) {
         Gate::Refused(why) => return result(&id, "refused", json!({"reason": why, "revision": item.build})),
         Gate::NeedsPerson(why) => {
             let mut fields = ask_fields(why, info);
             fields["would"] = json!(format!(
-                "download the {} {} simulator runtime (several GB) into {}",
+                "download the {} {} simulator runtime (several GB) into {}{and_store}",
                 item.download_name(),
                 item.build,
                 dir.display()
@@ -435,11 +499,11 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         Err(r) => return r,
     };
     if let Some(s) = read_stage(v.state, item) {
-        return reused(&s);
+        return reused_and_stored(v, &s, ctx);
     }
     // An apply that held the lock meanwhile may have added this build and removed its stage.
     if let Some(r) = (v.inventory)(false).ok().as_ref().and_then(|now| rt::installed(now, item)) {
-        return already_installed(item, r);
+        return already_installed(item, r, ctx);
     }
     // With the lock held, a directory with no manifest is an earlier run's leftover: xcodebuild
     // can't resume it.
@@ -450,6 +514,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     // The cache, then the catalog: each leaves a verified image or says why not.
     let mut skipped: Vec<String> = Vec::new();
     let mut native_staged: Option<Staged> = None;
+    let mut bad_entry = false;
     let mut sources: Vec<(&str, Result<Staged, Miss>)> = Vec::new();
     if ctx.source.uses_cache() {
         match &ctx.cache {
@@ -468,6 +533,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
             }
             Err(Miss::Canceled) => return canceled_stage(&dir, item),
             Err(miss) => {
+                bad_entry = matches!(miss, Miss::Failed(_));
                 skipped.push(format!("{label}: {}", miss.reason()));
                 clear_dir(&dir);
             }
@@ -516,7 +582,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
             let mut errors = Vec::new();
             let by_itself = |errors: &[String], ran: &[String]| {
                 let done = SelfInstalled { errors, ran, skipped: &skipped, by: if by_policy { "policy" } else { "api" } };
-                self_installed(v, item, &dir, ctx.cache.as_ref(), &done)
+                self_installed(v, item, &dir, ctx.fills().is_some(), &done)
             };
             if matches!(exec, Exec::Failed { .. }) && v.arm64 && !call_canceled() {
                 errors.push(failed(&exec));
@@ -571,23 +637,14 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         }
     };
     let version = w.version.clone().or(version_hint).or_else(|| rt::version_in_name(&name));
-    // A fill for a writable cache: what `xcodebuild` left hasn't been hashed yet.
+    // What `xcodebuild` left hasn't been hashed yet, which only a cache that is filled needs.
     let image = dir.join(&name);
-    let mut staged = Staged {
-        name: name.clone(),
-        bytes,
-        sha256: sha256.clone().unwrap_or_default(),
-        source,
-        version: version.clone(),
-        url: url.clone(),
+    let fills = ctx.fills().filter(|_| source != "cache");
+    let sha256 = match (sha256, fills) {
+        (Some(d), _) => Ok(Some(d)),
+        (None, Some(_)) => rf::hash_file(&image, &call_canceled).map(|(_, d)| Some(d)),
+        (None, None) => Ok(None),
     };
-    if staged.sha256.is_empty() && matches!(ctx.cache, Some(Cache::Dir(_))) {
-        match rf::hash_file(&image, &call_canceled) {
-            Ok((_, d)) => staged.sha256 = d,
-            Err(e) => skipped.push(format!("cache fill: {e}")),
-        }
-    }
-    let filled = if staged.sha256.is_empty() { None } else { native::offer_to_cache(v, ctx.cache.as_ref(), item, &image, &staged) };
     // `version` is the runtime's (`27.2`), when known.
     let manifest = json!({
         "manifest_version": 1,
@@ -598,7 +655,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         "dmg": name,
         "bytes": bytes,
         "source": source,
-        "sha256": (!staged.sha256.is_empty()).then_some(&staged.sha256),
+        "sha256": sha256.as_ref().ok().and_then(Option::as_ref),
         "url": url,
         "staged_at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         "commands": ran,
@@ -606,6 +663,12 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     if let Err(e) = std::fs::write(dir.join(rt::MANIFEST), manifest.to_string()) {
         return result(&id, "failed", json!({"reason": format!("writing the stage's manifest: {e}"), "revision": item.build}));
     }
+    // After the manifest: the stage stays whatever becomes of an upload that can take an hour.
+    let filled = fills.map(|cache| match sha256 {
+        Ok(Some(sha256)) => native::fill_cache(v, cache, item, &image, &rf::Entry { name: name.clone(), bytes, sha256 }, bad_entry),
+        Ok(None) => json!({"stored": false, "reason": "the image has no SHA-256"}),
+        Err(e) => json!({"stored": false, "reason": e}),
+    });
     let mut out = json!({"revision": item.build, "runtime_version": version, "dir": dir, "dmg": dir.join(&name), "bytes": bytes,
                          "commands": ran, "source": source, "sha256": manifest["sha256"],
                          "next": format!("`tooling_apply` with platform ios and items [\"{id}\"] adds it")});
@@ -622,12 +685,15 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
 }
 
 /// The answer for a build the host has: `skipped`, with what to do when simctl can't use it.
-fn already_installed(item: &Item, r: &Value) -> Value {
+fn already_installed(item: &Item, r: &Value, ctx: &StageCtx) -> Value {
     let mut fields = json!({"reason": "that build is already installed", "runtime": r["id"], "revision": item.build});
     if let Some(state) = r["state"].as_str().filter(|s| *s != "Ready") {
         fields["reason"] = json!(format!("that build is already installed, but simctl says it is {state}"));
         fields["state"] = json!(state);
         fields["hint"] = json!(sim_core::runtime_why::image_fix(item.os.label()));
+    }
+    if ctx.asked_to_fill().is_some() {
+        fields["cache_fill"] = json!({"stored": false, "reason": "nothing was fetched, and an installed runtime has no image to store"});
     }
     result(&item.id(), "skipped", fields)
 }
@@ -666,7 +732,7 @@ struct SelfInstalled<'a> {
 /// status for the downloaded disk image"): `installed` when it is `Ready`, else `failed` with its
 /// state. `None`: the build isn't installed; `Err`: the
 /// inventory couldn't be read again, so that isn't known.
-fn self_installed(v: &AppleChangeView, item: &Item, dir: &Path, cache: Option<&Cache>, d: &SelfInstalled) -> Result<Option<Value>, String> {
+fn self_installed(v: &AppleChangeView, item: &Item, dir: &Path, fills: bool, d: &SelfInstalled) -> Result<Option<Value>, String> {
     let unknown =
         |why: &str| format!("the installed runtimes couldn't be read again ({why}), so whether xcodebuild installed it isn't known");
     let now = (v.inventory)(false).map_err(|e| unknown(&e))?;
@@ -722,7 +788,7 @@ fn self_installed(v: &AppleChangeView, item: &Item, dir: &Path, cache: Option<&C
     if !d.skipped.is_empty() {
         fields["native_skipped"] = json!(d.skipped);
     }
-    if matches!(cache, Some(Cache::Dir(_))) {
+    if fills {
         fields["cache_fill"] =
             json!({"stored": false, "reason": "xcodebuild left no image to copy, so the cache got no entry for this build"});
     }

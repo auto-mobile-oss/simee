@@ -466,6 +466,20 @@ fn tooling_updates_are_confirmed_and_run_with_the_confirmation_the_method_asks_f
     }
 }
 
+/// `cache_write` (#6104) sends what was fetched to a store other hosts read, so the question says so.
+#[test]
+fn a_stage_that_writes_to_a_shared_cache_says_so_when_it_asks() {
+    let open = Safety::default();
+    let asks = |args: Value| {
+        let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "tooling_stage", &args) else { panic!("must be confirmed") };
+        c.message
+    };
+    let named = asks(json!({"platform": "ios", "cache": "s3://farm/rt?x=s3cret", "cache_write": true}));
+    assert!(named.contains("stored in the shared cache `s3://farm/rt`") && !named.contains("s3cret"), "{named}");
+    assert!(asks(json!({"platform": "ios", "cache_write": true})).contains("this Mac's shared runtime cache"));
+    assert!(!asks(json!({"platform": "ios", "cache": "s3://farm/rt"})).contains("stored"));
+}
+
 /// `create {install: true}` (#2374) downloads a system image, so it is confirmed and runs with the
 /// person's `confirm`, never the client's; a plain `create` is not asked about.
 #[test]

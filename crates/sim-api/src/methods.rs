@@ -193,7 +193,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?, cache_write?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -210,8 +210,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
          through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
          its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
-         filled by a stage, or a read-only https mirror or bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment or its AWS CLI; \
-         the item names the `object`; docs/farm.md). simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
+         filled by a stage, a read-only https mirror, or a bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment or its AWS CLI; \
+         the item names the `object`; docs/farm.md), which a stage fills only with `cache_write: true` (#6104; `false` leaves a directory alone too). \
+         `cache_fill` says whether the runtime was `stored`, or the `reason` it wasn't: it is staged all the same, and an entry with \
+         another image is never replaced. simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
          runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, no cache entry, a line in \
          `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`. Each result says its `source`. Xcode itself isn't \
          staged: it needs an Apple ID, which simee never handles",

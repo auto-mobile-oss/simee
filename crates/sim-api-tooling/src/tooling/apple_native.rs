@@ -17,7 +17,7 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sim_apple_tooling::apple_tooling::stage::{self as rt, Item};
 use sim_apple_tooling::runtime_catalog::{self as rc, Arch, Catalog, ContentType, Delivery, Selector};
 use sim_apple_tooling::runtime_fetch::{self as rf, Cache, Entry, Fetch};
@@ -290,20 +290,39 @@ fn finish(part: &Path, dir: &Path, name: &str) -> Result<(), String> {
     std::fs::rename(part, &dest).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
-/// Offers the staged image to a writable cache; the note says what happened, `None` when there is
-/// nothing to say (no cache, or a read-only mirror or bucket, which only a person fills).
-pub fn offer_to_cache(v: &AppleChangeView, cache: Option<&Cache>, item: &Item, image: &Path, staged: &Staged) -> Option<serde_json::Value> {
-    let Some(Cache::Dir(base)) = cache else { return None };
-    if staged.source == "cache" {
-        return None;
+/// Stores the staged `image` in `cache`, a directory or a bucket, and says what happened. The stage is good either
+/// way. `refused`: this call found the cache's own entry unusable.
+pub fn fill_cache(v: &AppleChangeView, cache: &Cache, item: &Item, image: &Path, entry: &Entry, refused: bool) -> Value {
+    let (os, build, id) = (item.os.as_str(), item.build.as_str(), item.id());
+    let not_stored = |why: String| json!({"stored": false, "reason": why});
+    match cache {
+        Cache::Dir(base) => {
+            let need = tooling_apply::runtime_space_needed(Some(entry.bytes));
+            if let Err(why) = tooling_apply::check_runtime_space((v.free)(base), need, "copy into the cache", &id) {
+                return not_stored(why);
+            }
+            match rf::store(base, os, build, image, entry) {
+                Ok(()) => json!({"stored": true, "dir": base.join(rf::entry_dir(os, build))}),
+                Err(e) => not_stored(e),
+            }
+        }
+        Cache::S3 { .. } => {
+            let Some(scratch) = image.parent() else { return not_stored(format!("{} has no folder", image.display())) };
+            let step = |n| call_step("storing", n, entry.bytes, format!("{id}: into the bucket"));
+            step(0);
+            let fill = rf::Fill { os, build, image, entry, scratch };
+            match v.native.fetch.store(cache, &fill, &call_canceled, &step) {
+                // The same manifest, but what is beside it didn't pass the check.
+                Ok(s) if s.was_there && refused => not_stored(format!(
+                    "the bucket has an entry for this build that this stage couldn't use (`native_skipped`), and simee doesn't replace one: \
+                     remove {}/{}/ there to have this one stored",
+                    cache.describe(),
+                    rf::entry_dir(os, build)
+                )),
+                Ok(s) => json!({"stored": true, "object": s.object, "was_there": s.was_there}),
+                Err(e) => not_stored(e),
+            }
+        }
+        Cache::Url { .. } => not_stored("an https mirror is read only".into()),
     }
-    let entry = Entry { name: staged.name.clone(), bytes: staged.bytes, sha256: staged.sha256.clone() };
-    let need = tooling_apply::runtime_space_needed(Some(entry.bytes));
-    if let Err(why) = tooling_apply::check_runtime_space((v.free)(base), need, "copy into the cache", &item.id()) {
-        return Some(json!({"stored": false, "reason": why}));
-    }
-    Some(match rf::store(base, item.os.as_str(), &item.build, image, &entry) {
-        Ok(()) => json!({"stored": true, "dir": base.join(rf::entry_dir(item.os.as_str(), &item.build))}),
-        Err(e) => json!({"stored": false, "reason": e}),
-    })
 }

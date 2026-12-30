@@ -949,10 +949,27 @@ whole farm shares before it asks Apple. `cache` (`--cache`), or `SIMEE_RUNTIME_C
 
 - a directory, which simee reads and fills;
 - `https://mirror.example/runtimes`, the same files on a web server, read only;
-- `s3://bucket/prefix`, the same files in a bucket on AWS or a compatible store, read only (#6014).
+- `s3://bucket/prefix`, the same files in a bucket on AWS or a compatible store (#6014), which simee fills only when asked to.
 
-A cache holds `<os>-<build>/manifest.json` and the disk image it names. **simee doesn't write to a
-bucket yet** (#6104): stage with a directory as the cache on one host, then copy that directory to the bucket with your own tool.
+A cache holds `<os>-<build>/manifest.json` and the disk image it names.
+
+**Filling a bucket.** `simee tooling stage --platform ios ios:24B8118 --cache s3://farm-cache/runtimes --cache-write`
+(`cache_write: true`, #6104) stores a runtime this host fetched from Apple's catalog or with `xcodebuild`, and the
+other hosts then take it from there. Without the option nothing is written to a bucket. (A directory is always filled; the API's
+`cache_write: false` turns that off.)
+
+- The image goes first, in parts of 64 MB that are sent again each on its own, and the manifest last: a manifest in the bucket always has its image.
+  The image's name there has the start of its SHA-256, and the manifest is written only where there is none
+  (`If-None-Match`), so two hosts that store one build at once leave one good entry. On a store that ignores that condition, the later manifest stays;
+  the image it names is whole there too.
+- simee never replaces an entry. When the bucket has another image for the build, or one that fails the check, `cache_fill` says so and names what
+  to remove. Remove the entry's folder there and stage again.
+- When the store refuses the upload, the host has no credentials, or the call is canceled during the upload, the runtime is staged all the same.
+  `cache_fill` is then `stored: false` with the `reason` (the CLI prints `not stored in the cache:`). simee removes the unfinished upload
+  and its parts. The same command once more, before `tooling apply`, stores the image that is already staged.
+- A host that loses its power or its network in the middle can't remove an unfinished upload. Give the bucket a lifecycle rule that ends incomplete multipart
+  uploads after a day.
+- The role needs `s3:GetObject`, `s3:PutObject` and `s3:AbortMultipartUpload` on the prefix.
 
 **Credentials for a bucket.** simee uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with
 `AWS_SESSION_TOKEN` for temporary ones) when they are set. Otherwise it asks the AWS CLI, version 2,
@@ -972,7 +989,7 @@ host and a port: `https`, or `http` for this host only (reached without a proxy)
 **What the check covers.** The image must have the size and the SHA-256 the cache's own manifest
 gives, because Apple's catalog states no hash. That catches a damaged image or one swapped alone, not someone
 who can write to the cache and replaces both files. Give the hosts a read-only role (`s3:GetObject` on the
-prefix) and let one trusted job fill the bucket.
+prefix) and let one trusted job fill the bucket with `--cache-write`.
 
 A 403 can mean that the object isn't there or that the credentials may not read it: S3 answers the same for
 both when the role can't list the bucket. The message says both.
@@ -988,7 +1005,7 @@ such as an archive that restores it first, is passed over the same way, after ab
 **What a stage answers.** `cache` is the cache's address and each item's `source` says what served it. From a bucket the
 item also has `object`, `s3://bucket/key`. When the bucket has no entry, refuses the credentials, or holds an image that
 fails the check, `native_skipped` says why (the CLI prints it as `not used:`) and `source: auto` goes on to Apple's catalog and then `xcodebuild`;
-`source: cache` fails with the same reason. A bad entry is never used and stays in the bucket until someone replaces it there.
+`source: cache` fails with the same reason. A bad entry is never used and stays in the bucket until someone removes or replaces it there.
 
 **An Xcode from the same place.** `simee tooling xcode install 27.2 --from s3://bucket/xcode/` (or an `https` address of the
 `.xip`) downloads Apple's own file from your storage, with the credentials, the region, the endpoint and the retries above, and

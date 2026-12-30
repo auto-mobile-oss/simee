@@ -6507,28 +6507,48 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             // An Xcode takes minutes: a person watching sees what it waits for.
             let watched = std::io::stderr().is_terminal();
             let status = std::rc::Rc::new(std::cell::RefCell::new(std::io::stderr())) as tooling_cli::Status;
-            let (mut signals, mut canceled) = (false, false);
+            let (mut signals, mut canceled) = (false, "");
+            let calling = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut call = |method: &str, params: Value| {
-                if !tooling_cli::gets_xcode(method, &params) {
+                // A server undoes the upload of a client that is gone; without one, this process must.
+                let uploads = tooling_cli::fills_a_cache(method, &params) && !transport.connected();
+                if !uploads && !tooling_cli::gets_xcode(method, &params) {
                     return transport.call(method, params);
                 }
                 // As `HostTest`: a Ctrl-C ends the call, which stops the wait for the browser, `xip` or setup's step
                 // (in groups of their own) and removes the gigabytes an install had written. From here only: at the
                 // question before it, a Ctrl-C ends the command as ever.
                 if !signals {
-                    sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+                    // At a question between two calls there is nothing to undo.
+                    let calls = calling.clone();
+                    let first = move |sig| {
+                        if !calls.load(std::sync::atomic::Ordering::SeqCst) {
+                            sim_api::shutdown::exit(sig)
+                        }
+                    };
+                    sim_api::shutdown::watch(first).context("watching SIGINT and SIGTERM")?;
                     signals = true;
                 }
                 let here = || transport.call_here(method, params);
-                let r = if watched { tooling_cli::told(&status, here) } else { here() }?;
-                canceled |= r["stopped"] == "cancelled";
+                calling.store(true, std::sync::atomic::Ordering::SeqCst);
+                let r = if watched { tooling_cli::told(&status, here) } else { here() };
+                // Once a signal came, what is left to do is to say what happened and end with its status.
+                calling.store(sim_api::shutdown::signal().is_some(), std::sync::atomic::Ordering::SeqCst);
+                let r = r?;
+                if r["stopped"] == "cancelled" {
+                    canceled = "setup was canceled";
+                } else if uploads {
+                    canceled = "canceled";
+                }
                 Ok(r)
             };
             let ran = tooling_cli::run(command, &mut call, out, &mut ask_a_person);
             ended_by(ran, if signals { sim_api::shutdown::signal() } else { None }, err)?;
-            // A canceled setup answers with what it did, and `setup && build` must not go on.
-            if canceled && let Some(sig) = sim_api::shutdown::signal() {
-                return Err(perf_cli::CheckExit { code: sim_api::shutdown::exit_code(sig), message: "setup was canceled".into() }.into());
+            // A canceled setup or stage answers with what it did, and `setup && build` must not go on.
+            if !canceled.is_empty()
+                && let Some(sig) = sim_api::shutdown::signal()
+            {
+                return Err(perf_cli::CheckExit { code: sim_api::shutdown::exit_code(sig), message: canceled.into() }.into());
             }
         }
         Cmd::Storage(a) => {

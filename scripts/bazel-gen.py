@@ -50,6 +50,7 @@ ROOTS = [
 CURL = {
     "simee-apple-tooling": [
         "runtime_fetch::s3::tests::over_http::",
+        "runtime_fetch::s3::write::tests::over_http::",
         "runtime_fetch::tests::a_mirror_and_a_fake_are_read_through_get_from",
         "runtime_fetch::tests::a_mirrors_redirect_is_followed_only_to_https",
         "runtime_fetch::tests::a_slow_transfer_that_moves_is_not_ended",
