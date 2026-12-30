@@ -7,7 +7,6 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{FileType, Mode, OFlags};
@@ -106,7 +105,7 @@ fn make(pipes: &[&Path]) -> Result<()> {
 fn make(pipes: &[&Path]) -> Result<()> {
     let mut command = Command::new("/usr/bin/mkfifo");
     command.args(["-m", "600"]).args(pipes);
-    let seen = launch::supervise(&mut command, launch::Leftovers::Kill, Duration::from_secs(20), 4 << 10, &|_| {}, &|| false)?;
+    let seen = launch::supervise(&mut command, launch::Leftovers::Kill, std::time::Duration::from_secs(20), 4 << 10, &|_| {}, &|| false)?;
     if seen.ending == sim_core::host_test::Ending::Completed {
         return Ok(());
     }
@@ -144,7 +143,7 @@ mod tests {
             if at.exists() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         std::fs::OpenOptions::new().read(!write).write(write).open(at).expect("a pipe")
     }
