@@ -57,7 +57,7 @@ pub(crate) enum Action<'a> {
     /// Move an installed Xcode to the Trash: named by `version` or by `developer_dir`.
     Remove { version: Option<&'a str>, developer_dir: Option<&'a str>, dry_run: bool },
     /// Install a release from a `.xip` this host can read, or get or download it first.
-    Install(Install),
+    Install(Box<Install>),
 }
 
 /// The `action` a call names, or `None` for the read-and-pin call. `list` and `remove` take no
@@ -94,7 +94,7 @@ pub(crate) fn action(p: &Value) -> Result<Option<Action<'_>>, String> {
             (Some(_), Some(_)) => Err("name the Xcode with `version` or `developer_dir`, not both".into()),
             _ => Ok(Some(Action::Remove { version, developer_dir: dir, dry_run: opt_bool(p, "dry_run")?.unwrap_or(false) })),
         },
-        "install" => xcode_install::options(p).map(|i| Some(Action::Install(i))),
+        "install" => xcode_install::options(p).map(|i| Some(Action::Install(Box::new(i)))),
         other => Err(format!("unknown `action` {other:?}: `list`, `install` or `remove` (omit it to read or pin)")),
     }
 }

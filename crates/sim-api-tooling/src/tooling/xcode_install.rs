@@ -26,7 +26,7 @@ pub struct Install {
     pub pin: bool,
     /// Neither `xip` nor `from` was named: `xcode_get` gets the file first, and `request.source` is only where it looks.
     pub fetch: Option<Fetch>,
-    /// The project's file, when `request.sha256` is the one it has ([`pinned`]).
+    /// The project's file, when `request.sha256` is the one it has (`pinned`).
     pub digest_file: Option<PathBuf>,
 }
 
