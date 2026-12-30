@@ -80,7 +80,7 @@ const { rust, desktop, ondevice, reach } = await plan({
 // when a crate they cover is reached.
 const crates = reach.crates;
 const has = (name) => crates.includes(name);
-const codecs = ["simee/openh264", "simee/hevc", "simee/vp9", "simee/av1"];
+const codecs = ["simee/openh264", "simee/hevc", "simee/vp9", "simee/av1", "simee/aac", "simee/opus"];
 const emuCodecs = ["simee-emu/openh264", "simee-emu/hevc", "simee-emu/vp9", "simee-emu/av1"];
 // The macOS cross-lint's options: AGENTS.md's command, with no Apple SDK.
 const mac = {

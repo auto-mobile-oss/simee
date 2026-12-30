@@ -27,6 +27,9 @@ openh264 = ["dep:openh264"]
 hevc = ["dep:rust_h265"]
 vp9 = ["dep:rusty_vp9"]
 av1 = ["dep:re_rav1d"]
+# Sound, for an app on host ART alone ([`sound`]); off by default like the others. AAC carries patent terms of its own.
+aac = ["dep:rusty_aac"]
+opus = ["dep:opus-pure"]
 
 # No Android or iOS stack here, behind a feature or not: emu links this crate for its camera HAL,
 # and a feature simee enabled would reach emu too when both build in one cargo invocation (features
@@ -56,6 +59,8 @@ libc.workspace = true
 [target.'cfg(unix)'.dependencies]
 openh264 = { workspace = true, optional = true }
 re_rav1d = { workspace = true, optional = true }
+opus-pure = { workspace = true, optional = true }
+rusty_aac = { workspace = true, optional = true }
 rust_h265 = { workspace = true, optional = true }
 rusty_vp9 = { workspace = true, optional = true }
 

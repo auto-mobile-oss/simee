@@ -73,7 +73,7 @@
                 .environment(\.layoutDirection, .leftToRight)
                 .reportFrame(key: hitKey, model: model)
                 .allowsHitTesting(isOpen)
-                .accessibilityHidden(!isOpen)
+                .prototypeAccessibilityHidden(!isOpen)
                 .onChange(of: isOpen, initial: true) { _, open in animate(open: open) }
             }
         }

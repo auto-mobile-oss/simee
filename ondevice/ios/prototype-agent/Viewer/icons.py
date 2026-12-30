@@ -17,6 +17,11 @@ def png(size: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
 
 
-for scale in (2, 3):
-    with open(f"{sys.argv[1]}/PrototypeViewerIcon60x60@{scale}x.png", "wb") as f:
-        f.write(png(60 * scale))
+for name, side in (
+    ("60x60@2x", 120),
+    ("60x60@3x", 180),
+    ("76x76@2x~ipad", 152),
+    ("83.5x83.5@2x~ipad", 167),
+):
+    with open(f"{sys.argv[1]}/PrototypeViewerIcon{name}.png", "wb") as f:
+        f.write(png(side))

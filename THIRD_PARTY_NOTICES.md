@@ -1,10 +1,19 @@
-# Third-party notices: components simee downloads and installs
+# Third-party notices: components simee carries, downloads and installs
 
-simee's own code is Apache-2.0 ([LICENSE](LICENSE)). The desktop's bundled assets have their own
+simee's own code is Apache-2.0 ([LICENSE](LICENSE)). Every release package has a
+`THIRD_PARTY_LICENSES.txt` with the notices of the Rust crates its programs link
+(`scripts/release/licenses.py`), Rust's standard library, and this file. The desktop's bundled assets have their own
 notices in [desktop/assets/THIRD_PARTY_NOTICES.md](desktop/assets/THIRD_PARTY_NOTICES.md). This file
 covers what `emu -provision-renderer` downloads at the user's request and installs under
 `<sdk>/simee/renderer-fork/<tag>/`, and what `simee host-test --install` does on a Mac under
 `<sdk>/simee/host-art/<release>/`, on a Mac and on Linux x86_64.
+
+## Kotlin's standard library
+
+`HostApp.dex`, which `simee` carries for `host_app`, holds the parts of Kotlin's standard library it
+uses ([JetBrains/kotlin](https://github.com/JetBrains/kotlin)), Copyright 2010-2026 JetBrains s.r.o.
+and Kotlin Programming Language contributors, under the Apache License 2.0, whose text is simee's
+own [LICENSE](LICENSE). R8 removed the rest and renamed what is left.
 
 ## lavapipe (Mesa and LLVM)
 
