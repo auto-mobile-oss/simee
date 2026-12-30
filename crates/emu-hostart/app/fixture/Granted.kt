@@ -1,5 +1,5 @@
 // A screen that says which permissions it has, under a dialog it shows before it has a window of its own: that opens the
-// settings' screen for one.
+// settings' screen for one. And one that asks for a permission as it is made.
 package simee.fixture.broadcasts
 
 import android.Manifest
@@ -31,4 +31,28 @@ class Granted : Activity() {
       }
     AlertDialog.Builder(this).setMessage("shown first; ${say()}").setPositiveButton("Settings", listener).show()
   }
+}
+
+/** Asks at once, and says when it had the permission: not before the user has answered. */
+class Permitted : Activity() {
+  private val said = ArrayList<String>()
+
+  private fun say(what: String) {
+    said += "$what ${checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED}"
+    findViewById<TextView>(android.R.id.text1).text = said.joinToString()
+  }
+
+  override fun onCreate(state: Bundle?) {
+    super.onCreate(state)
+    setContentView(TextView(this).apply { id = android.R.id.text1; setPadding(0, 300, 0, 0) })
+    requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
+    say("asked")
+  }
+
+  override fun onResume() {
+    super.onResume()
+    say("resumed")
+  }
+
+  override fun onRequestPermissionsResult(request: Int, names: Array<out String>, results: IntArray) = say("answered")
 }
