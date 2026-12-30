@@ -22,6 +22,7 @@ mod host_cli;
 mod host_test_cli;
 mod license_cli;
 mod log_cli;
+mod lower_memory;
 mod mcp_install;
 mod mcp_safety;
 mod memory_cli;
@@ -502,6 +503,11 @@ enum Cmd {
         /// Android: guest CPU cores for this boot.
         #[arg(long)]
         cores: Option<u64>,
+        /// Android on a host without KVM: `yes` starts with some 440 MiB less memory and slower app
+        /// starts, `no` with more. `ask` asks when another device runs already, which a terminal
+        /// does by default; without one, or with CI set, nothing is asked. Also SIMEE_LOWER_MEMORY.
+        #[arg(long, value_name = "yes|no|ask", value_parser = ["yes", "no", "ask"])]
+        lower_memory: Option<String>,
         /// Also boot the devices it is linked to (`simee links`): its phone first, then its watches
         /// and headsets. A companion that fails to boot is reported, not fatal.
         #[arg(long)]
@@ -555,6 +561,11 @@ enum Cmd {
         /// Android: the first console port to hand out (default 5554).
         #[arg(long)]
         first_port: Option<u16>,
+        /// Android on a host without KVM: `yes` starts with some 440 MiB less memory and slower app
+        /// starts, `no` with more. `ask` asks when another device runs already, which a terminal
+        /// does by default; without one, or with CI set, nothing is asked. Also SIMEE_LOWER_MEMORY.
+        #[arg(long, value_name = "yes|no|ask", value_parser = ["yes", "no", "ask"])]
+        lower_memory: Option<String>,
         /// Android: start each emu with a virtio-balloon (as `boot --balloon`).
         #[arg(long)]
         balloon: bool,
@@ -4754,6 +4765,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             gpu,
             memory_mb,
             cores,
+            lower_memory,
             companions,
             admission,
             admission_timeout,
@@ -4802,10 +4814,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     params[key] = json!(camera_source(&source));
                 }
             }
-            let timed = {
+            let boot = |params| {
                 let _reminder = BootReminder::start(&device);
-                call("boot", params)?
+                call("boot", params)
             };
+            let timed = lower_memory::start(params, lower_memory.as_deref(), &lower_memory::Terminal::here(), boot, ask_a_person)?;
+            if let Some(line) = lower_memory::line(&timed) {
+                writeln!(err, "{line}")?;
+            }
             // What the boot waited out on the way (an Android ANR dialog after boot, #2403).
             if let Some(note) = timed["note"].as_str() {
                 writeln!(err, "{note}")?;
@@ -4846,6 +4862,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             settle_cpu,
             profile,
             first_port,
+            lower_memory,
             balloon,
             balloon_mib,
             park_spare,
@@ -4880,7 +4897,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             set_admission(&mut params, admission, admission_timeout);
             set_balloon(&mut params, balloon, balloon_mib);
-            let r = call("boot_many", params)?;
+            let boot = |params| call("boot_many", params);
+            let r = lower_memory::start(params, lower_memory.as_deref(), &lower_memory::Terminal::here(), boot, ask_a_person)?;
+            if let Some(line) = lower_memory::line(&r).filter(|_| !json) {
+                writeln!(err, "{line}")?;
+            }
             for c in r["cloned"].as_array().into_iter().flatten() {
                 writeln!(err, "simee: cloned {} as {} in {} s", text(&c["device"]), text(&c["name"]), c["clone_s"])?;
             }

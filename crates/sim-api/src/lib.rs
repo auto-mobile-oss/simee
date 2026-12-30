@@ -200,6 +200,7 @@ mod launchctl_helper;
 mod launchctl_slot;
 pub(crate) use sim_api_core::launchd_env;
 mod links;
+mod lower_memory;
 mod manufacturer_profile;
 mod mcp_front;
 mod mem_artifacts;

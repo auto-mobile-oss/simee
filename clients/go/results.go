@@ -928,8 +928,10 @@ type BootManyResult struct {
 	ConcurrencyWhy *string                     `json:"concurrency_why,omitzero"`
 	Devices        []BootManyResultDevicesItem `json:"devices"`
 	Failed         int64                       `json:"failed"`
+	LowerMemory    *BootManyResultLowerMemory  `json:"lower_memory,omitzero"`
 	Pacing         *Pacing                     `json:"pacing,omitzero"`
 	Parked         *int64                      `json:"parked,omitzero"`
+	Question       *BootManyResultQuestion     `json:"question,omitzero"`
 	Unsettled      int64                       `json:"unsettled"`
 	Warning        *string                     `json:"warning,omitzero"`
 }
@@ -958,6 +960,26 @@ type BootManyResultDevicesItem struct {
 	StartedS    *float64 `json:"started_s,omitzero"`
 }
 
+// BootManyResultLowerMemory is part of a result.
+type BootManyResultLowerMemory struct {
+	On  bool   `json:"on"`
+	Why string `json:"why"`
+}
+
+// BootManyResultQuestion is part of a result.
+type BootManyResultQuestion struct {
+	Answers   []BootManyResultQuestionAnswersItem `json:"answers"`
+	Parameter string                              `json:"parameter"`
+	Running   []string                            `json:"running"`
+	Text      string                              `json:"text"`
+}
+
+// BootManyResultQuestionAnswersItem is part of a result.
+type BootManyResultQuestionAnswersItem struct {
+	LowerMemory string `json:"lower_memory"`
+	Text        string `json:"text"`
+}
+
 // BootResult is part of a result.
 type BootResult struct {
 	Admission *Admission `json:"admission,omitzero"`
@@ -972,9 +994,11 @@ type BootResult struct {
 	Device *string  `json:"device,omitzero"`
 	// Nil is null or absent: both mean no value.
 	ForegroundCPUPct *float64       `json:"foreground_cpu_pct,omitzero"`
+	LowerMemory      map[string]any `json:"lower_memory,omitzero"`
 	Pacing           *Pacing        `json:"pacing,omitzero"`
 	Procs            *int64         `json:"procs,omitzero"`
 	Profile          map[string]any `json:"profile,omitzero"`
+	Question         map[string]any `json:"question,omitzero"`
 	SettleError      *string        `json:"settle_error,omitzero"`
 	SettleS          *float64       `json:"settle_s,omitzero"`
 	Settled          *bool          `json:"settled,omitzero"`

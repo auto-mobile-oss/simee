@@ -926,8 +926,10 @@ class BootManyResult(_BootManyResult, total=False):
     canceled: bool
     cloned: List[BootManyResultClonedItem]
     concurrency_why: str
+    lower_memory: BootManyResultLowerMemory
     pacing: Pacing
     parked: int
+    question: BootManyResultQuestion
     warning: str
 
 
@@ -956,6 +958,23 @@ class BootManyResultDevicesItem(_BootManyResultDevicesItem, total=False):
     started_s: float
 
 
+class BootManyResultLowerMemory(TypedDict):
+    on: bool
+    why: str
+
+
+class BootManyResultQuestion(TypedDict):
+    answers: List[BootManyResultQuestionAnswersItem]
+    parameter: str
+    running: List[str]
+    text: str
+
+
+class BootManyResultQuestionAnswersItem(TypedDict):
+    lower_memory: str
+    text: str
+
+
 class BootResult(TypedDict, total=False):
     admission: Admission
     background_cpu_pct: Optional[float]  # None or absent: no value
@@ -966,9 +985,11 @@ class BootResult(TypedDict, total=False):
     cpu_s: float
     device: str
     foreground_cpu_pct: Optional[float]  # None or absent: no value
+    lower_memory: Dict[str, Any]
     pacing: Pacing
     procs: int
     profile: Dict[str, Any]
+    question: Dict[str, Any]
     settle_error: str
     settle_s: float
     settled: bool

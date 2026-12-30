@@ -33,5 +33,6 @@ Camera sources for devices: the host's cameras, virtual cameras, files, syntheti
 - `tcc.rs` (the host camera permission: macOS TCC status of the responsible app (read-only unless asked), and Linux device node access)
 - `v4l2.rs` (Linux V4L2 capture (`unsafe` ioctls))
 - `video.rs` (`video:` playback timeline: each tick shows the frame the file shows at that moment, looped at the file's own rate, with the decoder behind `Decode`)
+- `vp8.rs` (VP8 for `codec`: `vp8-decoder` behind `VideoDecoder`, one picture or none per frame; unix)
 - `vp9.rs` (VP9 for `video:` files on Linux: `rusty_vp9` behind `VideoDecoder`, one picture shown per sample or superframe)
 - `yuv.rs` (planar 4:2:0 pictures (NV12, I420) and their scaling and conversion to BGRA in either matrix and range)

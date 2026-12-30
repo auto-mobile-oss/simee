@@ -239,6 +239,8 @@ re_rav1d = { version = "0.1", default-features = false, features = ["bitdepth_8"
 # has next to no `unsafe` and is still hundreds of times faster than the sound plays. opus-pure is a port of libopus (BSD-3-Clause).
 rusty_aac = { version = "2.3", default-features = false }
 opus-pure = { version = "0.2.7", default-features = false }
+# VP8 for an app on host ART (sim-camera's `vp8` feature): pure Rust, no dependencies, `unsafe` in its NEON and SSE2 loop filters only.
+vp8-decoder = { version = "0.1.3", default-features = false }
 # WebRTC for the WHIP publisher (sim-rtc): sans-IO, no async runtime (webrtc-rs needs tokio). No
 # crypto backend here: sim-rtc picks CryptoKit on Apple targets and opts into RustCrypto on Linux
 # (whose certificate generation builds aws-lc's C, which would break cross-target clippy).
@@ -425,10 +427,12 @@ opt-level = 3
 # own Rust (the frame conversion and the rate loops around the encoder) is most of that time.
 [profile.dev.package.simee-encode]
 opt-level = 2
-# The VP9 and AV1 decoders, and what turns their pictures into pixels: unoptimized they are slower than the video plays.
+# The VP8, VP9 and AV1 decoders, and what turns their pictures into pixels: unoptimized they are slower than the video plays.
 [profile.dev.package.rusty_vp9]
 opt-level = 3
 [profile.dev.package.re_rav1d]
+opt-level = 3
+[profile.dev.package.vp8-decoder]
 opt-level = 3
 [profile.dev.package.rusty_aac]
 opt-level = 3
