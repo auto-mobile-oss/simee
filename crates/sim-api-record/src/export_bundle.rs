@@ -426,6 +426,11 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
     } else {
         copy.redaction.omitted = skipped.clone();
     }
+    // The bundle doesn't carry these tracks yet: they are named as left out, not listed as there.
+    let client = std::mem::take(&mut copy.tracks.client).into_iter().map(|t| t.file);
+    let uncarried: Vec<String> = client.chain(copy.tracks.device_state.take().map(|t| t.file)).collect();
+    copy.redaction.omitted.extend(uncarried.iter().cloned());
+    omitted.extend(uncarried);
     if let (Some(events), Some(n)) = (copy.tracks.events.as_mut(), rows_of("events.jsonl")) {
         events.count = n;
     }

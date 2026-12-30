@@ -464,14 +464,21 @@ fn the_stacks_known_moves() {
         // Two pages of the stack: the kept entry has one at a time.
         same("two stacks", how, 1, &bases(4), |a| {
             a.push(rax)?;
-            a.mov(rcx, qword_ptr(rsp + 0x1010))?;
+            a.mov(rcx, qword_ptr(rsp + 0xff0))?;
+            a.mov(rdx, qword_ptr(rsp))?;
+            a.mov(rsi, qword_ptr(rsp + 8))
+        });
+        // 4 KiB and more from rsp goes through the table, so the group of the stack goes on: ART's look for the stack's end is such a one.
+        same("far off the stack", how, 2, &bases(4), |a| {
+            a.push(rax)?;
+            a.test(qword_ptr(rsp - 0x2000), rax)?;
             a.mov(rdx, qword_ptr(rsp))?;
             a.mov(rsi, qword_ptr(rsp + 8))
         });
         // A locked one is in no group, and puts its page there too. It changes nothing: some of these are in this code.
         same("a locked access to the other page", how, 1, &bases(4), |a| {
             a.push(rax)?;
-            a.lock().or(qword_ptr(rsp + 0x1010), 0)?;
+            a.lock().or(qword_ptr(rsp + 0xff0), 0)?;
             a.mov(rdx, qword_ptr(rsp))?;
             a.mov(rsi, qword_ptr(rsp + 8))
         });

@@ -155,6 +155,7 @@ INTEGRATION = {
     "simee-netshape",
     "simee-plan",
     "simee-prototype",
+    "simee-recording",
     "simee-rtc",
 }
 # Integration test files Bazel leaves to Cargo, by crate, each with why.

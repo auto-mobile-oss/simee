@@ -14,7 +14,7 @@
 //! caller's change to that fresh copy, so no writer in any process can bring back what another
 //! changed (a transcode's `video.state: "webm"` is not undone by a writer that started before it).
 //! The track files (`events.jsonl`, logs, flows) are [`track`]'s, their lines [`events`]'; the
-//! device audio's PCM segments are [`audio`]'s. An
+//! device audio's PCM segments are [`audio`]'s, and how the device was held is [`device_state`]'s. An
 //! export's bundle is a [`tar`] archive.
 //!
 //! Like [`sim_core::perf`], this module reads and writes files, is tested against temporary
@@ -25,9 +25,11 @@ pub const SEGMENT_NS: u64 = 2_000_000_000;
 
 pub mod attach;
 pub mod audio;
+pub mod device_state;
 pub mod events;
 pub mod feed;
 pub mod har;
+pub mod host_text;
 pub mod listing;
 pub mod manifest;
 pub mod perfetto_export;
@@ -40,7 +42,8 @@ pub mod touch;
 pub mod track;
 
 pub use manifest::{
-    Attachment, Audio, Clock, Device, EventsTrack, Extra, LogTrack, Manifest, NetworkTrack, Origin, OriginKind, PerfTrack, Redaction,
-    SCHEMA_VERSION, Screen, Span, State, Tracks, Transcode, Video, VideoState,
+    Attachment, Audio, ClientTrack, Clock, Device, DeviceDisplay, DeviceStateTrack, EventsTrack, Extra, LogTrack, Manifest, NetworkTrack,
+    Origin, OriginKind, PerfTrack, Picture, Rect, Redaction, SCHEMA_VERSION, Screen, Span, State, Tracks, Transcode, Video, VideoState,
+    valid_relative_path,
 };
 pub use store::{Candidate, Recording, RecordingStore, Recovery, Usage, valid_attachment_name, valid_id};

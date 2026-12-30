@@ -422,6 +422,20 @@ fn record_stock_take_ends_when_its_lease_lapses() {
     assert!(m.warnings.iter().any(|w| w.starts_with("lease_lapsed:")), "{:?}", m.warnings);
 }
 
+/// #6294: a manifest's warnings name no path of this host.
+#[test]
+fn record_stock_warnings_name_no_host_path_in_the_manifest() {
+    let rig = Rig::new();
+    rig.rec.set_log_sources(std::sync::Arc::new(|_, _| Err("/Users/somebody/sdk/adb: not found".into())));
+    let (started, from) = rig.start(json!({"backend": "stock", "max_duration_s": 40}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    rig.at(41, from);
+    wait_stopped(&rig, &id);
+    let (_, m) = rig.rec.read(&id).unwrap();
+    assert!(m.warnings.contains(&"error: logs: <path>/adb: not found".to_owned()), "{:?}", m.warnings);
+    assert!(m.warnings.iter().all(|w| !w.contains("somebody")), "{:?}", m.warnings);
+}
+
 #[test]
 fn record_stock_take_ends_at_its_max_duration() {
     let rig = Rig::new();

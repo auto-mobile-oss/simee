@@ -4,7 +4,7 @@
 //! - [`View`] is the span on screen and its width: time to x and back, zoom about a point, pan.
 //! - [`Data`] is what the lanes draw, read once from a recording's tracks (`recording_events`
 //!   pages): events by lane, log times (all and errors), flows and signposts packed into rows, perf
-//!   series and attachments. It keeps no log text: a million lines are two `Vec<u64>`s.
+//!   series and attachments; the device lane also has what the device-state track says. It keeps no log text: a million lines are two `Vec<u64>`s.
 //! - The lane functions ([`marks`], [`flows`], [`signposts`], [`logs`], [`spark`], [`attachments`]) turn a view
 //!   and the data into a bounded number of primitives per column, so drawing costs the width, not
 //!   the row count. Logs are counted with two binary searches per column edge; events, flows and
@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use super::Track;
+use crate::recording::device_state::{DeviceStates, Display, Posture, Screen};
 use crate::recording::events::{Event, Flow, Sample};
 use crate::recording::manifest::Attachment;
 use crate::recording::perfetto_export::Signpost;
@@ -361,6 +362,60 @@ impl Data {
         };
         let t = ns(e.t);
         lane.push(Item { t, end: t + ns(e.d_ns.unwrap_or(0)), tone: Tone::of_event(e), text: e.summary() });
+    }
+
+    /// The device-state track, into the device lane: a bar for each movement of the hinge
+    /// (`hinge 0° → 180°, open`) and a dot for each other change. The first row says how the
+    /// device was, which isn't a change. Where it couldn't be read is a bar too.
+    pub fn push_device_states(&mut self, states: &DeviceStates) {
+        let rows = states.rows();
+        // The row the hinge's movement began at.
+        let mut began = rows.first().filter(|r| r.state.moving);
+        for (i, pair) in rows.windows(2).enumerate() {
+            let [before, now] = pair else { continue };
+            let t = ns(now.t);
+            let (was, is) = (&before.state, &now.state);
+            let mut dot = |text: String| self.device.push(Item { t, end: t, tone: Tone::Plain, text });
+            if let Some(display) = is.display.filter(|_| was.display.is_some() && was.display != is.display) {
+                dot(match display {
+                    Display::Outer => "outer screen shows".into(),
+                    Display::Inner => "inner screen shows".into(),
+                    Display::Both => "both screens show".into(),
+                    Display::Unknown => "another screen shows".into(),
+                });
+            }
+            if let Some(turn) = is.rotation.filter(|_| was.rotation.is_some() && was.rotation != is.rotation) {
+                dot(format!("rotation {turn}°"));
+            }
+            if let Some(screen) = is.screen.filter(|_| was.screen.is_some() && was.screen != is.screen) {
+                dot(match screen {
+                    Screen::On => "screen on".into(),
+                    Screen::Off => "screen off".into(),
+                    Screen::Locked => "screen locked".into(),
+                    Screen::Unknown => "screen changed".into(),
+                });
+            }
+            let last = i + 2 == rows.len();
+            if was.unknown || (is.unknown && last) {
+                let start = if was.unknown { ns(before.t) } else { t };
+                self.device.push(Item { t: start, end: t, tone: Tone::Plain, text: "device state unknown".into() });
+            }
+            // A movement is one bar, made where the hinge rests, isn't read any more or the track ends.
+            if is.moving && !last {
+                began = began.or(Some(now));
+                continue;
+            }
+            let (t, is) = if is.unknown { (ns(before.t), was) } else { (t, is) };
+            let (from, start) = began.take().map_or((was, t), |b| (&b.state, ns(b.t)));
+            let posture = is.posture.filter(|_| from.posture.is_some() && from.posture != is.posture).map(Posture::label);
+            let text = match (from.angle, is.angle, posture) {
+                (Some(a), Some(b), Some(p)) if a != b => format!("hinge {a:.0}° → {b:.0}°, {p}"),
+                (Some(a), Some(b), None) if a != b => format!("hinge {a:.0}° → {b:.0}°"),
+                (_, _, Some(p)) => p.to_owned(),
+                (_, _, None) => continue,
+            };
+            self.device.push(Item { t: start, end: t, tone: Tone::Plain, text });
+        }
     }
 
     /// A log line's time and `lvl`.

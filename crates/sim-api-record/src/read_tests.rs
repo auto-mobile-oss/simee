@@ -47,9 +47,9 @@ impl Rig {
             sub_platform: None,
             runtime: None,
             screen: None,
-            extra: Default::default(),
+            ..Default::default()
         };
-        let made = self.rec.store.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock).unwrap();
+        let made = self.rec.store.create(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, clock).unwrap();
         let id = made.manifest.id.clone();
         self.rec.store.update("pixel", &id, |m| m.state = State::Complete).unwrap();
         (id, made.dir)
@@ -220,7 +220,13 @@ pub(super) fn logs_fixture(rig: &Rig) -> String {
         .store
         .update("pixel", &id, |m| {
             m.tracks.logs = ["logcat", "console"]
-                .map(|s| LogTrack { source: s.into(), file: format!("logs/{s}.jsonl"), count: 0, clock: "host".into() })
+                .map(|s| LogTrack {
+                    source: s.into(),
+                    file: format!("logs/{s}.jsonl"),
+                    count: 0,
+                    clock: "host".into(),
+                    ..Default::default()
+                })
                 .to_vec();
         })
         .unwrap();
