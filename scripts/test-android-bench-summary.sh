@@ -110,6 +110,13 @@ if command -v perl >/dev/null 2>&1; then
 # Up only once the emulator has printed its line (WORK/up): on a loaded host adb could answer first.
 [ -e WORK/up ] || exit 1
 case "$*" in *get-state*) echo device ;; *sys.boot_completed*) echo 1 ;; esac
+# With WORK/slow, calls are counted and the first four `echo`s take a second.
+[ -e WORK/slow ] || exit 0
+case "$*" in
+  *"shell echo hi") echo echo >>WORK/calls; [ "$(grep -c echo WORK/calls)" -gt 4 ] || sleep 1 ;;
+  *100000*) echo loop >>WORK/calls ;;
+  *md5sum*) echo md5 >>WORK/calls ;;
+esac
 ADB
   cat >"$work/sdk/emulator/emulator" <<'EMU'
 #!/bin/sh
@@ -118,7 +125,7 @@ cat WORK/says 2>/dev/null
 touch WORK/up
 exec sleep 30
 EMU
-  sed -i.bak "s|WORK|$work|" "$work/sdk/emulator/emulator" "$work/sdk/platform-tools/adb"
+  sed -i.bak "s|WORK|$work|g" "$work/sdk/emulator/emulator" "$work/sdk/platform-tools/adb"
   chmod +x "$work/sdk/platform-tools/adb" "$work/sdk/emulator/emulator"
   bench() { # label runs boot  -> the result line
     echo "$2" >"$work/runs"
@@ -136,6 +143,16 @@ EMU
   check "android-bench.sh leaves a healthy run alone" "$(has 'vcpu0_starved=no load_starved=' "$line")"
   line=$(bench e 330000 first)
   check "android-bench.sh: a first boot is judged against first boots" "$(has 'vcpu0_starved=no' "$line")"
+  touch "$work/slow"
+  line=$(bench h 98000 warm)
+  rm -f "$work/slow"
+  check "android-bench.sh runs echo 9 times and each CPU microbenchmark 5 times" \
+    "$([ "$(sort "$work/calls" | uniq -c | awk '{ printf "%s=%s ", $2, $1 }')" = "echo=9 loop=5 md5=5 " ] && echo ok || echo no)"
+  ms='[0-9]+\.[0-9]{3}'
+  check "android-bench.sh writes shell times to the millisecond" \
+    "$([[ $line =~ \ echo=$ms\ .*\ loop100k=$ms\ md5x4=$ms\  ]] && echo ok || echo no)"
+  check "android-bench.sh: four slow echoes of nine don't move the median" \
+    "$(printf '%s\n' "$line" | sed -n 's/.* echo=\([0-9.]*\) .*/\1/p' | awk '{ print ($1 < 1) ? "ok" : "no"; n = 1 } END { if (!n) print "no" }')"
   echo "emu: running Google's gfxstream renderer from /g (r1), because simee's own didn't load: x" >"$work/says"
   line=$(bench g 98000 warm 2>/dev/null)
   check "android-bench.sh: Google's renderer in place of simee's is no result" "$(has ' state=wrong-renderer ' "$line")"

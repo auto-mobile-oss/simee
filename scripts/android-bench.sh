@@ -3,9 +3,11 @@
 #
 #   scripts/android-bench.sh <label> <avd> [emu|stock|stock-gpu] [extra args...]   -> one key=value line, also in bench/<label>.result
 #
-# Metrics: seconds to `adb device` and to sys.boot_completed; median-of-3 latency of common adb
-# shell calls; guest CPU microbenchmarks; the emulator process's peak RSS. Runs with a stripped
-# environment (no Java on PATH). Stops the instance it started, by PID.
+# Metrics: seconds to `adb device` and to sys.boot_completed; median latency of common adb shell
+# calls (9 runs of `echo`, 3 of the others); guest CPU microbenchmarks (median of 5 runs); the
+# emulator process's peak RSS. The shell times are to the millisecond: rounded to 0.01 s, an `echo`
+# of 0.02 s was over the 10% noise budget one step later (#5426). Runs with a stripped environment
+# (no Java on PATH). Stops the instance it started, by PID.
 #
 # Telling a starved run from a slow emulator: `cpu_s` is the emulator's CPU-seconds (user + sys,
 # whole process tree) at boot, `vcpu0_runs` (emu only, from its -verbose line at boot) how many
@@ -111,14 +113,15 @@ emu_s=$(sed -n 's/.*emu: boot completed in \([0-9.]*\)s.*/\1/p' "$out/$label.log
 # vCPU0's guest entries at boot: the sum of its exit counters on emu's -verbose line.
 runs0=$(sed -n 's/^emu: at boot completed: *vcpu0: //p' "$out/$label.log" 2>/dev/null | head -1 | tr ' ' '\n' | awk -F= 'NF == 2 { s += $2; n++ } END { if (n) print s }')
 starved=$(awk -v a="$l0" -v b="$l1" -v n="$ncpu" 'BEGIN { print (a > n || b > n) ? "yes" : "no" }')
-lat() { local s; s=$(now); "$adb" -s "$serial" shell "$@" >/dev/null 2>&1; since "$s" 2; }
-med3() { printf '%s\n%s\n%s\n' "$(lat "$@")" "$(lat "$@")" "$(lat "$@")" | sort -n | sed -n 2p; }
+lat() { local s; s=$(now); "$adb" -s "$serial" shell "$@" >/dev/null 2>&1; since "$s" 3; }
+# The median of N runs (N odd) of one adb shell call, in seconds to the millisecond.
+med() { local n=$1 i; shift; for ((i = 0; i < n; i++)); do lat "$@"; done | sort -n | sed -n "$(( (n + 1) / 2 ))p"; }
 m=""
 if [ -n "$t_adb" ]; then
-  m="echo=$(med3 echo hi) getprop=$(med3 getprop ro.build.version.sdk)"
-  m+=" loop100k=$(lat 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done')"
-  m+=" md5x4=$(lat 'for j in 1 2 3 4; do (dd if=/dev/zero bs=1048576 count=64 2>/dev/null | md5sum >/dev/null) & done; wait')"
-  [ "$state" = booted ] && m+=" pm_list=$(med3 pm list packages) am_start_W=$(med3 am start -W -n com.android.settings/.Settings)"
+  m="echo=$(med 9 echo hi) getprop=$(med 3 getprop ro.build.version.sdk)"
+  m+=" loop100k=$(med 5 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done')"
+  m+=" md5x4=$(med 5 'for j in 1 2 3 4; do (dd if=/dev/zero bs=1048576 count=64 2>/dev/null | md5sum >/dev/null) & done; wait')"
+  [ "$state" = booted ] && m+=" pm_list=$(med 3 pm list packages) am_start_W=$(med 3 am start -W -n com.android.settings/.Settings)"
 fi
 # Stop: the console's kill, then SIGTERM by PID if it is still up after STOP_WAIT seconds (15).
 ts=$(now); "$adb" -s "$serial" emu kill >/dev/null 2>&1
