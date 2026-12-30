@@ -50,6 +50,26 @@ env:
   IMAGE: ${{ inputs.image || '36-default' }}
 
 jobs:
+  scroll-app:
+    name: Compose sample
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - working-directory: docs/research/compose-trace/sample
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          JAVA_HOME=$JAVA_HOME_17_X64 gradle --no-daemon -q assemblePlainRelease
+          find . -name '*.apk' -exec cp {} "$RUNNER_TEMP/scroll.apk" \;
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scroll-app
+          path: ${{ runner.temp }}/scroll.apk
+          if-no-files-found: error
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -82,12 +102,13 @@ jobs:
 
   compare:
     name: compare ${{ matrix.n }}
-    needs: build
+    needs: [build, scroll-app]
     runs-on: ubuntu-24.04
     # No round starts that wouldn't fit in BENCH_DEADLINE, so a slow runner ends with the rounds it finished.
     timeout-minutes: 210
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
         n: ${{ fromJSON(inputs.runners == '6' && '[1,2,3,4,5,6]' || inputs.runners == '3' && '[1,2,3]' || inputs.runners == '2' && '[1,2]' || '[1]') }}
     steps:
@@ -106,7 +127,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/enable-kvm
+      - name: No /dev/kvm
+        run: |
+          sudo rm -f /dev/kvm
+          test ! -e /dev/kvm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scroll-app
+          path: ${{ runner.temp }}
+      - run: echo "SCROLL_APK=$RUNNER_TEMP/scroll.apk" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: driver-compare-bin
@@ -135,7 +164,7 @@ jobs:
         run: |
           target/release/emu -provision "${IMAGE%%-*}" -tag "${IMAGE#*-}" -abi x86_64
           target/release/emu -provision-renderer
-          target/release/emu -accel-check
+          target/release/emu -accel-check || true
       - name: Let the runner settle
         run: |
           for _ in $(seq 1 24); do

@@ -145,7 +145,7 @@ loaded() {
     problem "loaded $got, not the arm's $1"
   fi
 }
-app=com.android.settings
+app=com.android.settings activity=com.android.settings/.Settings
 # perf_start and perf_stop NAME: where emu's CPU goes during a scroll (PERF_BIN).
 perf_pid=""
 perf_start() {
@@ -157,7 +157,7 @@ perf_stop() {
   kill -INT "$perf_pid"
   wait "$perf_pid"
   for by in dso comm,dso comm,dso,symbol; do
-    "$PERF_BIN" report --force -i "$d" --no-children -g none --sort "$by" --stdio 2>/dev/null | grep -vE '^(#|$)' | head -200 >"$evidence/$shot-$1-by-${by//,/-}.txt"
+    "$PERF_BIN" report --force -i "$d" --no-children -g none --sort "$by" --stdio 2>>"$evidence/$shot-$1-perf.txt" | grep -vE '^(#|$)' | head -200 >"$evidence/$shot-$1-by-${by//,/-}.txt"
   done
   rm -f "$d"
 }
@@ -167,7 +167,7 @@ scroll() {
   local name=$1 a0 v0 t0 a v t stats frames pipe p i lost=0
   sh_ setprop debug.hwui.renderer "$2"
   sh_ am force-stop $app
-  sh_ am start -W -n $app/.Settings >/dev/null
+  sh_ am start -W -n $activity >/dev/null
   sleep 5
   sh_ dumpsys gfxinfo $app reset >/dev/null
   a0=$(all_cpu) v0=$(vcpu_cpu) t0=$(now)
@@ -191,6 +191,7 @@ scroll() {
   case $2:$pipe in skiavk:*Vulkan* | skiagl:*OpenGL*) ;; *) problem "$name ran on the pipeline '$pipe'" ;; esac
   bench_sample "$ARM" "$name: all CPU, cores" "$(awk -v a="$a0" -v b="$a" -v s="$t0" -v t="$t" 'BEGIN { printf "%.3f", (b - a) / (t - s) }')"
   bench_sample "$ARM" "$name: frames" "${frames:-failed}"
+  bench_sample "$ARM" "$name: frames a second" "$(awk -v f="${frames:-0}" -v s="$t0" -v t="$t" 'BEGIN { printf "%.1f", f / (t - s) }')"
   if [ "${frames:-0}" -gt 0 ]; then
     bench_sample "$ARM" "$name: emu CPU per frame, ms" "$(awk -v a="$a0" -v b="$a" -v c="$v0" -v d="$v" -v f="$frames" 'BEGIN { printf "%.3f", ((b - a) - (d - c)) * 1000 / f }')"
   else
@@ -201,6 +202,29 @@ scroll() {
     v=$(sed -n "s/^${p}th percentile: \([0-9]*\)ms.*/\1/p" <<<"$stats" | head -1)
     bench_sample "$ARM" "$name: frame time p$p, ms" "${v:-failed}"
   done
+}
+# compose: the same swipes over a Compose list of 500 rows (SCROLL_APK), as #4490 measured it.
+compose() {
+  local app=dev.simee.composesample.plain activity=dev.simee.composesample.plain/dev.simee.composesample.MainActivity
+  if ! BENCH_CALL_TIMEOUT=300 with_timeout "$BENCH_ADB" -s "$serial" install -r "$SCROLL_APK" >"$evidence/$shot-install.txt" 2>&1; then
+    problem "the Compose app didn't install"
+    return 0
+  fi
+  sleep 20
+  scroll "Compose scroll" skiavk
+}
+# home: seconds from the launch of emu until Android says the launcher is the resumed activity.
+home() {
+  local end=$((SECONDS + 180))
+  until sh_ dumpsys activity activities | grep -qiE 'topResumedActivity=.*launcher'; do
+    [ $SECONDS -lt $end ] || {
+      problem "no home screen in 180 s"
+      bench_sample "$ARM" "home screen, s" failed
+      return 0
+    }
+    sleep 1
+  done
+  bench_sample "$ARM" "home screen, s" "$(since "$BOOT_T0")"
 }
 # force_stops: a Vulkan app killed while it starts (#3878), then Android's crash log. Fails when emu dies.
 force_stops() {
@@ -275,6 +299,7 @@ measure() {
     return 0
   fi
   bench_sample "$ARM" "cold boot, s" "$BOOT_S"
+  home
   bench_renderer "$ARM" "$log"
   case $gpu in lavapipe) so=libvulkan_lvp.so ;; *) so=libvk_swiftshader.so ;; esac
   grep -E '^emu: (rendering on |.*guest CPU )' "$log" | sed "s|^|$BENCH_ROUND $ARM |" >>"$evidence/facts.txt"
@@ -286,7 +311,7 @@ measure() {
   sleep "$settle"
   with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$shot-launcher.png" >/dev/null 2>&1 || problem "screenshot failed"
   bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
-  scroll "GL scroll" skiagl && scroll "Vulkan scroll" skiavk && force_stops
+  scroll "GL scroll" skiagl && scroll "Vulkan scroll" skiavk && compose && force_stops
   finish_boot
 }
 column() { (
