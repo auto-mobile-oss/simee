@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use sim_core::broker::admission::Code;
 use sim_core::broker::artifacts;
 use sim_core::broker::liveness::{Rules, WINDOWS_ENV, Windows};
+use sim_core::broker::receipt::NO_PROFILE;
+use sim_core::launchd_profiles::IOS_PROFILES;
 
 use super::request::Request;
 use super::{OWNER, Record, State, refuse};
@@ -26,6 +28,8 @@ pub(crate) struct Asked {
     pub artifacts: Option<artifacts::Config>,
     /// As the session's record keeps it.
     pub system_alert_policy: Option<Value>,
+    /// The launchd profile its boot of an iOS device uses, or [`NO_PROFILE`]; none: the golden's.
+    pub profile: Option<String>,
     pub request: Option<Request>,
     /// Only the session `request` opened, never a new one.
     pub reissue: bool,
@@ -46,6 +50,20 @@ fn name(p: &Value, key: &str) -> Result<Option<String>, String> {
         return Err(format!("`{key}` must be 1-{MAX_NAME} characters"));
     }
     Ok(name)
+}
+
+/// `profile`: one `boot` takes, or [`NO_PROFILE`].
+fn profile(p: &Value) -> Result<Option<String>, String> {
+    let name = text(p, "profile")?;
+    match name.as_deref().filter(|n| !is_profile(n)) {
+        None => Ok(name),
+        Some(other) => Err(format!("unknown profile `{other}` ({}, {NO_PROFILE})", IOS_PROFILES.join(", "))),
+    }
+}
+
+/// Whether an open's boot can use it.
+pub(super) fn is_profile(name: &str) -> bool {
+    name == NO_PROFILE || IOS_PROFILES.contains(&name)
 }
 
 /// The windows this process gives the sessions it opens (#5462).
@@ -79,6 +97,7 @@ impl Asked {
             label: name(p, "label")?,
             artifacts: p.get("artifacts").filter(|v| !v.is_null()).map(artifacts::Config::from_json).transpose()?,
             system_alert_policy: crate::system_alert_policy::for_session(p.get("system_alert_policy"))?,
+            profile: profile(p)?,
             request,
             reissue,
         })

@@ -227,7 +227,9 @@ place: the new one is deleted and the call fails.
 `golden_ensure {profile: "slim"}` (`simee golden ensure --profile slim`) is the golden's recipe
 (#2736): its one boot runs with that launchd profile, so it stores only what a slim first boot
 leaves. Its clones inherit that data, not the profile's disables (those are kept on the host by
-UDID), so boot them with `profile` too. A golden built with another profile than the one asked for
+UDID), so boot them with `profile` too; `session_open` boots a session's clone with the golden's
+profile by itself, and its receipt names a profile that was on
+the simulator before (#6186). A golden built with another profile than the one asked for
 (none when `profile` is absent) is rebuilt. The cost is cosmetic: the wallpaper is black and the
 home-screen widgets are blank, because the poster and widget services never stored their state
 (keeping PosterBoard on costs 253-410 MB a device, [The `slim` profile](#the-slim-profile)).

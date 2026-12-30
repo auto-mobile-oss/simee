@@ -3107,6 +3107,24 @@ func (v ReceiptAcquisitionBaselineKind) IsKnown() bool {
 	return false
 }
 
+// ReceiptAcquisitionEarlierProfilesNamesItem is part of a result.
+type ReceiptAcquisitionEarlierProfilesNamesItem string
+
+const (
+	ReceiptAcquisitionEarlierProfilesNamesItemSlim          ReceiptAcquisitionEarlierProfilesNamesItem = "slim"
+	ReceiptAcquisitionEarlierProfilesNamesItemSlimWallpaper ReceiptAcquisitionEarlierProfilesNamesItem = "slim-wallpaper"
+	ReceiptAcquisitionEarlierProfilesNamesItemAutomobile    ReceiptAcquisitionEarlierProfilesNamesItem = "automobile"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ReceiptAcquisitionEarlierProfilesNamesItem) IsKnown() bool {
+	switch v {
+	case ReceiptAcquisitionEarlierProfilesNamesItemSlim, ReceiptAcquisitionEarlierProfilesNamesItemSlimWallpaper, ReceiptAcquisitionEarlierProfilesNamesItemAutomobile:
+		return true
+	}
+	return false
+}
+
 // ReceiptAcquisitionOutcome is part of a result.
 type ReceiptAcquisitionOutcome string
 
@@ -3120,6 +3138,42 @@ const (
 func (v ReceiptAcquisitionOutcome) IsKnown() bool {
 	switch v {
 	case ReceiptAcquisitionOutcomePending, ReceiptAcquisitionOutcomeReady, ReceiptAcquisitionOutcomeFailed:
+		return true
+	}
+	return false
+}
+
+// ReceiptAcquisitionProfileFrom is part of a result.
+type ReceiptAcquisitionProfileFrom string
+
+const (
+	ReceiptAcquisitionProfileFromGolden  ReceiptAcquisitionProfileFrom = "golden"
+	ReceiptAcquisitionProfileFromRequest ReceiptAcquisitionProfileFrom = "request"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ReceiptAcquisitionProfileFrom) IsKnown() bool {
+	switch v {
+	case ReceiptAcquisitionProfileFromGolden, ReceiptAcquisitionProfileFromRequest:
+		return true
+	}
+	return false
+}
+
+// ReceiptAcquisitionProfileName is part of a result.
+type ReceiptAcquisitionProfileName string
+
+const (
+	ReceiptAcquisitionProfileNameSlim          ReceiptAcquisitionProfileName = "slim"
+	ReceiptAcquisitionProfileNameSlimWallpaper ReceiptAcquisitionProfileName = "slim-wallpaper"
+	ReceiptAcquisitionProfileNameAutomobile    ReceiptAcquisitionProfileName = "automobile"
+	ReceiptAcquisitionProfileNameNone          ReceiptAcquisitionProfileName = "none"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ReceiptAcquisitionProfileName) IsKnown() bool {
+	switch v {
+	case ReceiptAcquisitionProfileNameSlim, ReceiptAcquisitionProfileNameSlimWallpaper, ReceiptAcquisitionProfileNameAutomobile, ReceiptAcquisitionProfileNameNone:
 		return true
 	}
 	return false
