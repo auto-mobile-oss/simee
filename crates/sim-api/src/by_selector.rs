@@ -36,6 +36,7 @@ use sim_core::selector::{self as lookup, Intent, Query, Resolved};
 
 use crate::act_around::{Found, with_found};
 use crate::params::{opt_bool, opt_u64, str_param};
+use crate::reader_press::{self, Aim, Takes, with_aim};
 
 /// The methods that take an element.
 pub(crate) const METHODS: [&str; 5] = ["tap", "type", "swipe", "scroll", "drag_and_drop"];
@@ -407,6 +408,9 @@ struct Seen {
     bounds: Bounds,
     /// `target` in the answer.
     at: Value,
+    /// The node a screen reader's press goes to, when one takes the touches.
+    window: i64,
+    key: String,
 }
 
 pub(crate) fn parsed(frame: &Value) -> Result<ObserveFrame, String> {
@@ -475,6 +479,7 @@ impl From<Miss> for String {
 fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<Seen, Miss> {
     let start = io.now_ms();
     loop {
+        reader_press::note(Takes::No);
         let frame = io.observe()?;
         let typed = parsed(&frame)?;
         let (mut absent, mut covered) = (false, false);
@@ -482,8 +487,8 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
             Ok(found) => match found.tap_point(&typed) {
                 Ok(point) => {
                     let at = describe(&found, point);
-                    let bounds = found.bounds;
-                    return Ok(Seen { point, bounds, at, frame, typed });
+                    let (bounds, window, key) = (found.bounds, found.window, found.node.key.clone());
+                    return Ok(Seen { point, bounds, at, window, key, frame, typed });
                 }
                 Err(why) => {
                     covered = why.starts_with(sim_core::a11y::ios_act::COVERED);
@@ -597,10 +602,12 @@ fn with_target(answer: Value, at: Value) -> Value {
 
 // ---- The gestures ----------------------------------------------------------------------------
 
-/// Taps where `seen` found the element. The screen it was found in is the one a retry judges by.
+/// Taps where `seen` found the element: every tap by selector is this one. The screen it was found in is the one a retry
+/// judges by, and with a screen reader on the element is pressed the reader's way, once (`reader_press`).
 fn tap(io: &mut dyn Io, mut call: Map<String, Value>, seen: &Seen) -> Result<Value, String> {
     put_point(&mut call, seen.point);
-    with_found(Found::of(&seen.frame), || io.send("tap", Value::Object(call)))
+    let aim = Aim::of(&seen.typed, seen.window, &seen.key);
+    with_found(Found::of(&seen.frame), || with_aim(aim, || io.send("tap", Value::Object(call))))
 }
 
 /// The toggle a resolved element is, by the box to press: itself, the one inside it (a settings row
@@ -655,6 +662,8 @@ pub(crate) fn ensure_checked(
         let (x, y) = lookup::press_point(&seen.typed, found.window, &knob.key)
             .map_err(|e| format!("selector {}: its switch can't be pressed: {e}; nothing was sent", target.name))?;
         seen.point = (x, y);
+        let knob = knob.key.clone();
+        seen.key = knob;
         seen.at["x"] = json!(x);
         seen.at["y"] = json!(y);
         call.entry("hold_ms").or_insert(json!(SWITCH_HOLD_MS));

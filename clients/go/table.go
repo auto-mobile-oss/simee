@@ -162,7 +162,7 @@ var methodHashes = [...]uint64{
 	0xefb22a6e1cf02ea2, // a11y_tree
 	0x84278e2e3b50e93e, // a11y_element
 	0xad4ddae14a90c8db, // a11y_audit
-	0x8eeecc2144afcc75, // tap
+	0xe2e58a033f57af28, // tap
 	0xa830d54195e75eab, // swipe
 	0x9f43d2a2367a4c74, // scroll
 	0xb10749b7f487c02d, // pinch
@@ -283,7 +283,7 @@ var methodHashes = [...]uint64{
 	0xbdb17f38efcd8f7a, // observe
 	0x0745b555c5d403f0, // watch
 	0x072741d45f9d83d0, // observe_stop
-	0x435a10f27cfe8319, // act
+	0xe5ebc3517f663170, // act
 	0x1474daf94af8ea3c, // global_action
 	0xe46215eba4f1a7e3, // hit_test
 	0xdd06f478b2e9edd0, // wait_for
@@ -296,7 +296,7 @@ var methodHashes = [...]uint64{
 	0xeeaeb0a02df532b3, // wake_and_unlock
 	0x7ccbe28f55dd5d29, // keyboard
 	0x189d0d037e407a0b, // focus_navigate
-	0x50675bcd02b9ba9f, // screen_reader_nav
+	0xa653b5b11c64615a, // screen_reader_nav
 	0x9062bd20bf116107, // ime_action
 	0xec61bc0908476921, // system_alert
 	0x1fcb9578ae7dee3f, // system_alert_policy

@@ -1221,3 +1221,19 @@ fn a_frame_found_is_used_by_the_tap_it_was_given_to_and_no_other() {
     run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing)).expect("tap");
     assert_eq!(&log(&st)[..2], ["observe", "send 1"]);
 }
+
+#[test]
+fn a_screen_readers_press_is_never_sent_again_by_the_retry() {
+    let st = state();
+    let sent = std::cell::Cell::new(0);
+    let send = |_: &mut Session, _: &Value| {
+        sent.set(sent.get() + 1);
+        Ok(json!({"screen_reader": {"reader": "talkback", "via": "action"}}))
+    };
+    let mut s = session(&st);
+    let p = json!({"x": 1, "retry_if_no_change": true, "wait_settled": true});
+    let r = run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &send).expect("tap");
+    assert_eq!(sent.get(), 1, "the screen didn't change, and the press isn't repeated");
+    assert_eq!((&r["retry"]["judged"], &r["retry"]["retried"]), (&json!("skipped"), &json!(false)), "{r}");
+    assert!(r["settle"].is_object(), "the wait still runs: {r}");
+}

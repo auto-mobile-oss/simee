@@ -313,7 +313,7 @@ public final class PrototypePlatformRegistry {
             (module as? PrototypeNotificationsModule)?.capabilities ?? [module.capability]
         } + modules.values.flatMap { ($0 as? PrototypeInjectedMediaModule)?.otherCapabilities ?? [] }
             + (modules["media"] is PrototypeFakeMediaModule ? [PrototypeFakeMediaModule.queueCapability] : [])
-            + (modules["media"] is PrototypeMediaModule ? [PrototypeMediaModule.fullscreenCapability] : [])
+            + ((modules["media"] as? PrototypeMediaModule)?.moreCapabilities ?? [])
         return Set(moduleCapabilities + simulation).sorted()
     }
 

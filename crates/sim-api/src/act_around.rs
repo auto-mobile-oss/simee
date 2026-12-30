@@ -104,6 +104,12 @@ fn refuse_for(p: &Value, platform: Platform) -> Result<(), String> {
     Ok(())
 }
 
+/// The `retry` of a tap a screen reader's press stood for (`reader_press`): it isn't judged, since a press whose effect
+/// doesn't show would be sent twice.
+fn retry_not_sent() -> Value {
+    json!({"judged": "skipped", "retried": false, "reason": "a screen reader's press is never sent twice: observe, then tap again"})
+}
+
 /// The `retry` of a tap on iOS, where AutoMobile never repeats one.
 fn retry_skipped() -> Value {
     json!({"judged": "skipped", "retried": false, "reason": "a tap isn't repeated on iOS, as in AutoMobile: observe, then tap again"})
@@ -528,6 +534,10 @@ pub(crate) fn run_on(
     let mut waited = Duration::ZERO;
     let mut settled: Option<act_settle::Outcome> = None;
     let mut retry = None;
+    if want.retry && crate::reader_press::pressed_by(&result) {
+        want.retry = false;
+        skipped = Some(retry_not_sent());
+    }
     if want.retry {
         let mut io = OneTap { s, udid, reads: &mut reads, clock, send, call: &inner, answer: None, before_stock: handed.map(|t| t.stock) };
         let mut done = act_retry::after_tap(before_fp, want.settle, &mut io);
