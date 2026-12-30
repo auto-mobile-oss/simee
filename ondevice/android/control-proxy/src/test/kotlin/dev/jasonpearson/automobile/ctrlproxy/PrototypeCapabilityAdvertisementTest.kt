@@ -145,15 +145,16 @@ class PrototypeCapabilityAdvertisementTest {
     assertFalse("prototype_platform_sensors_v1" in commands(PrototypePlatform.None))
     assertTrue("prototype_platform_location_v1" in commands(overlay))
     assertFalse("prototype_platform_location_v1" in commands(PrototypePlatform.None))
+    // No radio backend yet (#4095) and no cast sender (#4091): only what a host simulates makes
+    // either ready.
+    val hostOnly = setOf("ble", "cast")
+    val (simulated, real) = overlay.registry.modules.partition { it.name in hostOnly }
+    assertTrue(real.all { it.availability() == PlatformAvailability.Ready })
+    assertEquals(hostOnly, simulated.map { it.name }.toSet())
     assertTrue(
-      overlay.registry.modules
-        .filter { it.name != "ble" }
-        .all { it.availability() == PlatformAvailability.Ready },
-    )
-    // No radio backend yet (#4095): only peripherals a host describes make it ready.
-    assertEquals(
-      PlatformAvailability.Unavailable("hardware_unavailable"),
-      overlay.registry.modules.single { it.name == "ble" }.availability(),
+      simulated.all {
+        it.availability() == PlatformAvailability.Unavailable("hardware_unavailable")
+      },
     )
   }
 }
