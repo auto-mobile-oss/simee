@@ -59,6 +59,16 @@ shot() {
   done
   echo "::error::$1 looks blank" && return 1
 }
+# Settings' own stand-in shows "Phone is starting" until the launcher takes over.
+home=''
+for _ in $(seq 60); do
+  home=$(ash dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity' || true)
+  [[ -n $home && $home != *FallbackHome* ]] && break
+  sleep 1
+done
+echo "home: $home"
+[[ $home == *[Ll]auncher* ]] || { echo "::error::the launcher isn't in front" && exit 1; }
+sleep 2
 shot home
 ash am start -W -a android.settings.SETTINGS | tee "$out/settings.txt"
 grep -q '^Status: ok' "$out/settings.txt" || { echo "::error::Settings didn't start" && exit 1; }
