@@ -860,9 +860,13 @@ pub fn spawn_isolated(
 /// straight away.
 pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, stderr: Stdio) -> Result<(Child, Attached)> {
     let unit = cgroup::unit();
-    // `dir` has the kernel log's pipe.
+    // The kernel log's pipe, not the directory it is in: that one may be closed to the container's root, and what
+    // else it has is none of the container's business.
+    let kmsg = dir.join(KMSG);
     let mut reach = plan.reach();
-    reach.push(dir);
+    if kmsg.exists() {
+        reach.push(&kmsg);
+    }
     let argv = plan.scope.argv(&unit, &plan.idmap, unshare_command(&plan.idmap, Some(&plan.helper), script, true, &reach)?);
     spawn_in(&plan.idmap, Role::Scoped, argv, Some(&plan.helper), stdout, stderr, |pid| {
         let group = Group::hand_over(pid, &unit, &plan.idmap)?;
@@ -873,6 +877,9 @@ pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, std
         Ok(Attached { net: Session::start(&plan.net, pid, dir, owner, Some(&plan.helper))?, group })
     })
 }
+
+/// The kernel log's pipe ([`Kmsg`]), beside the log.
+const KMSG: &str = "kmsg";
 
 /// What a running container has on the host beside its processes. Drop it after they are gone.
 pub struct Attached {
@@ -1119,7 +1126,7 @@ impl Drop for Container {
 
 /// Starts `/init` for `plan`, its console, its kernel log (a pipe over `/dev/kmsg`) and the setup's messages going to
 /// `log` (the network helpers' files go next to it, which must be a directory the launching user can
-/// write and others can search). Call it from a
+/// write; the container sees none of it but the pipe). Call it from a
 /// thread that lives as long as the container: the kernel's parent-death signal follows the thread
 /// that spawned the child (`crate::helper`).
 pub fn start(plan: &Plan, log: &Path) -> Result<Container> {
@@ -1127,8 +1134,8 @@ pub fn start(plan: &Plan, log: &Path) -> Result<Container> {
     let dir = log.parent().ok_or_else(|| Error::Invalid(format!("the log {} has no directory", log.display())))?;
     let file = std::fs::File::create(log).map_err(io(format!("creating {}", log.display())))?;
     let err = file.try_clone().map_err(io("duplicating the log handle"))?;
-    check_searchable(&plan.idmap, &dir.join("kmsg"))?;
-    let kmsg = Kmsg::start(dir.join("kmsg"), file.try_clone().map_err(io("duplicating the log handle"))?)?;
+    check_searchable(&plan.idmap, &dir.join(KMSG))?;
+    let kmsg = Kmsg::start(dir.join(KMSG), file.try_clone().map_err(io("duplicating the log handle"))?)?;
     let (child, attached) = spawn_container(plan, &plan.script_logging_to(&kmsg.path), dir, Stdio::from(file), Stdio::from(err))?;
     Ok(Container { child, attached, _kmsg: Some(kmsg) })
 }
