@@ -39,7 +39,10 @@ for round in 1 2; do
       ash input swipe 360 300 360 1000 300
     done
     frames=$(ash dumpsys gfxinfo com.android.settings | grep -E '^(Total frames|Janky frames:|(50|90|99)th percentile)' | sed 's/^[^:]*: //' | tr '\n' ' ')
-    memory=$(ash dumpsys meminfo surfaceflinger | awk '/TOTAL PSS:/ { print $3; exit }')
+    # What it is made of is in the logs: by kind, and by mapping where the shell may read that.
+    ash dumpsys meminfo surfaceflinger >"$out/memory-$mode-$round.txt" || true
+    ash su 0 cat "/proc/$(ash pidof surfaceflinger)/smaps" >"$out/smaps-$mode-$round.txt" || true
+    memory=$(awk '/TOTAL PSS:/ { print $3; exit }' "$out/memory-$mode-$round.txt")
     echo "$mode $round: $(sed -n 's/.*boot completed in \([0-9.]*s\).*/\1/p' "$log") to boot; frames, janky, p50, p90, p99: $frames; surfaceflinger ${memory:-?} KB" | tee -a "$out/gpu.txt"
     timeout 10 adb -s "$s" emu kill >/dev/null
     wait "$pid"
