@@ -44,7 +44,7 @@ jobs:
           # A systemd of the user's own, for the container's control group: the runner has no login session.
           sudo loginctl enable-linger "$USER"
           for _ in $(seq 50); do [ -S "/run/user/$UID/systemd/private" ] && break; sleep 0.2; done
-          # The container's root is another user, who must reach the helper.
+          # Root's container is another user, who must reach the helper; a user's needs no such thing.
           chmod o+x "$HOME"
       - name: Build
         run: |
@@ -86,8 +86,6 @@ jobs:
           # A systemd of the user's own, for the container's control group: the runner has no login session.
           sudo loginctl enable-linger "$USER"
           for _ in $(seq 50); do [ -S "/run/user/$UID/systemd/private" ] && break; sleep 0.2; done
-          # The container's root is another user, who must reach the helper.
-          chmod o+x "$HOME"
       - name: Build
         run: cargo build --locked --release -p simee-emu-container --bins --examples
       - name: Boot Android

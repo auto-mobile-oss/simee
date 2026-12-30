@@ -7,8 +7,7 @@ set -euo pipefail
 out=${1:?usage: container-boot.sh OUT}
 port=5561 s=127.0.0.1:5561 budget=${CONTAINER_BOOT_BUDGET:-180}
 mkdir -p "$out"
-work=$(mktemp -d)
-chmod o+x "$work" # the container's root is another user
+work=$(mktemp -d) # only this user may enter it, as a home directory
 ash() { timeout 30 adb -s "$s" shell "$@" 2>&1 | tr -d '\r'; }
 finish() {
   local status=$?
