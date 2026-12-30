@@ -3601,23 +3601,26 @@ and compared in the host's and the guest's pictures (`scripts/android-decode-che
 
 They were at `sys.boot_completed` after 13 to 35 seconds. No process crashed but the decoder below.
 
-Without KVM, on simee's own CPU, API 29 doesn't finish booting and API 30 is very slow. One first boot each on a GitHub runner,
+Without KVM, on simee's own CPU, API 29 didn't finish booting and API 30 was very slow. One first boot each on a GitHub runner,
 2026-12-29 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
 
 | Image | Boot |
 |---|---|
 | API 36 `ai-glasses` | 62 s |
 | API 33 `google_apis` | 94 s |
-| API 30 `default` | 730 s ([#6113](https://github.com/auto-mobile-oss/simee/issues/6113)) |
+| API 30 `default` | 730 s, and about 50 s since [#6113](https://github.com/auto-mobile-oss/simee/issues/6113) (below) |
 | API 29 `google_apis` | none in 1,500 s: its kernel used PCLMULQDQ, which that CPU didn't offer yet |
 
-**API 29 is refused without KVM** (#6112). With PCLMULQDQ offered its kernel runs, but Android never finishes: it has a 64-bit
-and a 32-bit zygote, and `system_server` dies when the 32-bit one doesn't answer, which restarts both. simee's own CPU
-translates 64-bit code only and interprets the rest. On 2026-12-30, `default` and `google_apis` restarted this way for 1,500 s
-([run](https://github.com/auto-mobile-oss/simee/actions/runs/52794330172)). With the 64-bit zygote held back until the 32-bit
-one listened, that took 145 and 172 s and they still didn't boot
-([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801024108)). `emu` says this at once instead of booting;
-`EMU_X86_CPU=soft` tries anyway.
+API 29 has a 64-bit and a 32-bit zygote, and `system_server` dies when the 32-bit one doesn't answer, which restarts both. While
+this CPU interpreted 32-bit code, `default` and `google_apis` restarted this way for 1,500 s even with PCLMULQDQ offered (#6112,
+[run](https://github.com/auto-mobile-oss/simee/actions/runs/52794330172)), and `emu` refused to boot them without KVM. Since
+#6113 they boot: in 33 s (`default`) and 44 s (`google_apis`), one first boot each on 2026-12-30, without a crash
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52818430184)).
+
+API 30's time went to 32-bit code (its `dex2oat32` and second zygote), which this CPU interpreted: 1,827 of the 2,074 vCPU seconds
+a first boot didn't halt. It translates a program's 32-bit code since #6113. Three first boots each, in turns on one hosted runner
+on 2026-12-30 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801802469)): API 30 `default` took 645 to 670 s
+before and 49 to 54 s after; API 36 `default` 50 to 56 s before and 52 to 55 s after. No boot had a crash.
 
 - **Video on API 31 to 33** needs the renderer's YUV cache, which their images ask for: without it the image's decoder crashes. `emu`
   keeps that cache from guests on ANGLE before API 36 unless it can fix their allocator (#4723). Guests on the encoder have it.

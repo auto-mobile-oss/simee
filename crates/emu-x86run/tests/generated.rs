@@ -5,6 +5,8 @@
 //! [`moved`] runs the same tests once more on blocks made for another address and moved to where the program is.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+#[path = "generated/compat.rs"]
+mod compat;
 #[path = "generated/moved.rs"]
 mod moved;
 
@@ -14,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use emu_hvf::GuestRam;
 use emu_x86cache::{Block, BlockId, NewCode, PageId, Patch};
-use emu_x86cpu::{CodeMode, CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
+use emu_x86cpu::{CodeMode, CodeSize, CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Feature, Insn, Mode, Model, Op, decode};
 use emu_x86gen::{Counts, ExitKind, HostCpu, Key, Point, Unit, generate, generate_counting};
 use emu_x86interp::{By, Env, Flush, Step, undefined_flags_in, undefined_result};
@@ -206,12 +208,17 @@ struct Program {
     order: Vec<u64>,
 }
 
+/// The mode of the code a program is made of.
+fn mode_of(mode: CodeMode) -> Mode {
+    if mode.size() == CodeSize::Bits32 { Mode::Bits32 } else { Mode::Bits64 }
+}
+
 impl Program {
-    fn new(parts: &[Vec<u8>], at: u64) -> Program {
+    fn new(parts: &[Vec<u8>], at: u64, mode: Mode) -> Program {
         let bytes = parts.concat();
         let (mut insns, mut order, mut pc) = (HashMap::new(), Vec::new(), at);
         while pc < at + bytes.len() as u64 {
-            let insn = decode(&offered(), Mode::Bits64, &bytes[(pc - at) as usize..], pc).expect("an instruction");
+            let insn = decode(&offered(), mode, &bytes[(pc - at) as usize..], pc).expect("an instruction");
             order.push(pc);
             pc += insn.len() as u64;
             insns.insert(order[order.len() - 1], insn);
@@ -264,6 +271,12 @@ fn failed(insn: &Insn, after: CpuState, before: CpuState) -> CpuState {
 /// Whether the result itself is undefined.
 fn unclear(world: &mut World, s: &CpuState, insn: &Insn) -> bool {
     use emu_x86dec::Operand;
+    // Whether a 32-bit access that runs past offset FFFFFFFF of a flat segment faults is up to the CPU (SDM 3A 6.3).
+    if s.code_size() == CodeSize::Bits32
+        && insn.mem().is_some_and(|m| m.offset(|r| s.gpr[r.number()]) & 0xffff_ffff > 0x1_0000_0000 - u64::from(m.size.max(1)))
+    {
+        return true;
+    }
     let source = match insn.operand(1) {
         Some(Operand::Reg(r)) if r.is_gpr() && r.size() > 1 => s.gpr[r.number()],
         Some(Operand::Mem(m)) if matches!(insn.op(), Op::Bsf | Op::Bsr) => {
@@ -419,7 +432,7 @@ impl Cpu {
         }
         let mut left = &page[..usize::from(unit.source_len)];
         let mut count = 0;
-        while let Ok(insn) = decode(&offered(), Mode::Bits64, left, 0) {
+        while let Ok(insn) = decode(&offered(), mode_of(key.mode), left, 0) {
             (left, count) = (&left[insn.len()..], count + 1);
         }
         self.seen.full += u64::from(count == 64);
@@ -456,6 +469,8 @@ impl Cpu {
         self.world.user = state.cpl() == 3;
         if self.next > CACHE - (1 << 20) {
             (self.code, self.table, self.next) = (CodeMemory::new(CACHE).expect("code memory"), Table::default(), 0);
+            // It keeps to the code memory it ran from last.
+            self.area = Area::new(&offered()).expect("an area");
         }
         self.area.flush(Flush::All);
         self.area.reset_returns();
@@ -487,7 +502,12 @@ impl Cpu {
                 Some(b) => *b,
                 None => {
                     let Some(block) = self.translate(key, &program.bytes[(rip - program.order[0]) as usize..]) else {
-                        assert!(refused(mode.cpl(), &program.insns[&rip]), "the generator takes {:?}", program.insns[&rip]);
+                        // What 32-bit code leaves to the interpreter is more, and `compat` counts it.
+                        assert!(
+                            mode.size() == CodeSize::Bits32 || refused(mode.cpl(), &program.insns[&rip]),
+                            "the generator takes {:?}",
+                            program.insns[&rip]
+                        );
                         from = None;
                         if let Some(e) = self.interpret(program, None) {
                             return e;
@@ -866,10 +886,10 @@ fn floats(r: &mut Random, image: &mut [u8; 512]) {
 }
 
 /// Has the operands at known places, relative to RIP or not, name data. A `nop` for one that can't reach it.
-fn aimed(r: &mut Random, parts: &mut [Vec<u8>], start: u64, data: Range<u64>) {
+fn aimed(r: &mut Random, parts: &mut [Vec<u8>], start: u64, data: Range<u64>, mode: Mode) {
     let mut at = start;
     for part in parts {
-        let here = |b: &[u8]| decode(&offered(), Mode::Bits64, b, at).ok();
+        let here = |b: &[u8]| decode(&offered(), mode, b, at).ok();
         let old = here(part).expect("an instruction");
         if old.mem().is_some_and(|m| m.base.is_none() && m.index.is_none()) {
             let to = data.start + r.below(data.end - data.start);
@@ -991,7 +1011,7 @@ fn differs(
     let mut parts = parts;
     let (program, expect, undefined) = loop {
         other.ram.write(16 << 12, &memory).expect("in RAM");
-        let program = Program::new(parts, start.rip);
+        let program = Program::new(parts, start.rip, mode_of(start.code_mode()));
         match interpret(other, &program, start.clone()) {
             Ok((end, undefined)) => break (program, end, undefined),
             Err(0) => {
@@ -1084,7 +1104,7 @@ fn programs(cpu: &mut Cpu, seed: u64, count: u64, len: u64, jumps: bool) -> Seen
         if jumps {
             joined(&mut r, &mut parts, start.rip, cpu.twist());
         }
-        aimed(&mut r, &mut parts, start.rip, place.data..place.data + PAGES * 4096);
+        aimed(&mut r, &mut parts, start.rip, place.data..place.data + PAGES * 4096, Mode::Bits64);
         let fill = r.next();
         compare(cpu, &mut other, place, &parts, &start, fill, &mut r);
     }
@@ -1135,7 +1155,7 @@ fn groups_of_accesses(cpu: &mut Cpu) {
         let place = cpu.places[r.below(cpu.places.len() as u64) as usize];
         let mut start = state(&mut r, place);
         let mut parts = grouped(&mut r, place, &mut start);
-        aimed(&mut r, &mut parts, start.rip, place.data..place.data + PAGES * 4096);
+        aimed(&mut r, &mut parts, start.rip, place.data..place.data + PAGES * 4096, Mode::Bits64);
         let fill = r.next();
         compare(cpu, &mut other, place, &parts, &start, fill, &mut r);
     }
@@ -1630,7 +1650,7 @@ fn long_blocks(cpu: &mut Cpu) {
         // push and pop are two.
         let mut parts: Vec<Vec<u8>> =
             picked.iter().flat_map(|p| if p[0] == 0x50 { p.chunks(1).collect() } else { vec![*p] }).map(<[u8]>::to_vec).collect();
-        aimed(&mut r, &mut parts, s.rip, place.data..place.data + 0x1ffc);
+        aimed(&mut r, &mut parts, s.rip, place.data..place.data + 0x1ffc, Mode::Bits64);
         let fill = r.next();
         compare(cpu, &mut other, place, &parts, &s, fill, &mut r);
     }

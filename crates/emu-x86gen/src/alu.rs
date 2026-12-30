@@ -17,7 +17,7 @@ use crate::{APART, Gen, Tally, area};
 
 pub(crate) const READ: Access = Access { write: false, size: 8, locked: false };
 pub(crate) const WRITE: Access = Access { write: true, size: 8, locked: false };
-/// Where a push goes.
+/// Where a push goes in 64-bit code.
 pub(crate) const TOP: Place = Place::Stack(-8);
 /// Where the guest's state says that an `sti` holds interrupts back.
 const AFTER_STI: usize = area::STATE + offset::BLOCKED + offset_of!(Blocked, after_sti);
@@ -33,10 +33,17 @@ pub(crate) struct Raw {
     pub modrm: u8,
     /// The last 8 bytes, a constant's place.
     tail: u64,
+    /// 32-bit code (SDM 3A 2.2): 40 to 4F are `inc` and `dec`, not REX prefixes, and the stack's slots are 4 bytes.
+    pub compat: bool,
 }
 
 impl Raw {
+    #[cfg(test)]
     pub fn new(insn: &Insn) -> Raw {
+        Raw::of(insn, false)
+    }
+
+    pub fn of(insn: &Insn, compat: bool) -> Raw {
         let word = insn.word();
         let mut bytes = word;
         let mut opcode = Opcode { lock: false, osize: false, rep: 0, w: false, map: 0, byte: 0 };
@@ -51,7 +58,7 @@ impl Raw {
             bytes >>= 8;
         }
         let mut rex = 0;
-        if bytes as u8 & 0xf0 == 0x40 {
+        if !compat && bytes as u8 & 0xf0 == 0x40 {
             rex = bytes as u8;
             bytes >>= 8;
         }
@@ -68,7 +75,7 @@ impl Raw {
             };
         }
         opcode.byte = rest as u8;
-        Raw { opcode, rex, modrm: (rest >> 8) as u8, tail: (word << (128 - 8 * insn.len()) >> 64) as u64 }
+        Raw { opcode, rex, modrm: (rest >> 8) as u8, tail: (word << (128 - 8 * insn.len()) >> 64) as u64, compat }
     }
 
     /// The operand size without a byte-sized opcode: 2, 4 or 8.
@@ -89,6 +96,11 @@ impl Raw {
     /// ModRM's low bits, or the opcode's, as a register.
     pub fn low(&self, bits: u8) -> u8 {
         bits & 7 | (self.rex & 1) << 3
+    }
+
+    /// What a push or a pop moves, without a 66 prefix.
+    pub fn slot(&self) -> u8 {
+        if self.compat { 4 } else { 8 }
     }
 
     pub fn is_memory(&self) -> bool {
@@ -259,6 +271,9 @@ impl Shape {
             let access = Access { write: s.rm_is.how.writes(), size: s.rm_is.size.into(), locked };
             s.memory = Some((Place::new(&m).filter(|p| p.fits(access))?, access));
         }
+        if raw.compat {
+            s.memory = s.memory.map(|(place, access)| (place.compat(), access));
+        }
         s.encodes(raw).then_some(s)
     }
 
@@ -305,6 +320,28 @@ impl Shape {
         let byte = raw.opcode.byte;
         // Most opcodes come in pairs, the even one for bytes.
         let sized = if byte & 1 == 0 { 1 } else { size };
+        let slot = raw.slot();
+        if raw.compat {
+            match byte {
+                // `inc` and `dec` of a register: REX prefixes to the host, so as FF /0 and /1.
+                0x40..=0x4f => {
+                    self.opcode.byte = 0xff;
+                    (self.reg, self.rm, self.rm_is) = (byte >> 3 & 1, byte & 7, update(size));
+                    return Some(());
+                }
+                // `mov` between the accumulator and an address: thread-local storage is read this way. As 88 to 8B.
+                0xa0..=0xa3 => {
+                    self.opcode.byte = [0x8a, 0x8b, 0x88, 0x89][usize::from(byte & 3)];
+                    self.reg = RAX;
+                    (self.reg_is, self.rm_is) = if byte < 0xa2 { (write(sized), read(sized)) } else { (read(sized), write(sized)) };
+                    return Some(());
+                }
+                // `arpl`, which is `movsxd` to the host; `pushf`, `popf`, `pop` to memory and selectors are rare.
+                0x63 | 0x8c | 0x9c | 0x9d => return None,
+                0x8f if raw.is_memory() => return None,
+                _ => {}
+            }
+        }
         match byte {
             0..=0x3f if byte & 7 < 6 => {
                 let to = if byte >> 3 == 7 { read } else { update };
@@ -316,11 +353,11 @@ impl Shape {
                 }
             }
             0x50..=0x57 if size != 2 => {
-                (self.kind, self.rm, self.rm_is) = (Kind::Push(None), raw.low(byte), read(8));
+                (self.kind, self.rm, self.rm_is) = (Kind::Push(None), raw.low(byte), read(slot));
                 self.implicit = bit(RSP);
             }
             0x58..=0x5f if size != 2 => {
-                (self.kind, self.rm, self.rm_is) = (Kind::Pop, raw.low(byte), write(8));
+                (self.kind, self.rm, self.rm_is) = (Kind::Pop, raw.low(byte), write(slot));
                 self.implicit = bit(RSP);
             }
             0x63 if size != 2 => (self.reg_is, self.rm_is) = (write(size), read(4)),
@@ -346,7 +383,7 @@ impl Shape {
             }
             // pop to a register, in its long form.
             0x8f if size != 2 && !raw.is_memory() => {
-                (self.kind, self.rm_is, self.implicit) = (Kind::Pop, write(8), bit(RSP));
+                (self.kind, self.rm_is, self.implicit) = (Kind::Pop, write(slot), bit(RSP));
             }
             // An address with rsp in it is the one after the pop (SDM 2B, POP).
             0x8f if size != 2 => {
@@ -433,7 +470,7 @@ impl Shape {
             },
             0xfe | 0xff if raw.modrm >> 3 & 7 < 2 => self.rm_is = update(sized),
             0xff if raw.modrm >> 3 & 7 == 6 && size != 2 => {
-                (self.kind, self.rm_is, self.implicit) = (Kind::Push(None), read(8), bit(RSP));
+                (self.kind, self.rm_is, self.implicit) = (Kind::Push(None), read(slot), bit(RSP));
             }
             _ => return self.flow(insn, raw),
         }
@@ -523,7 +560,7 @@ impl Shape {
         self.kind = Kind::Flow(flow);
         self.implicit = implicit;
         if let Flow::Indirect { .. } = flow {
-            self.rm_is = read(8);
+            self.rm_is = read(raw.slot());
         }
         Some(())
     }
@@ -734,17 +771,18 @@ impl Gen<'_> {
             Kind::Compare { moves, size } => self.compare(d, moves, size),
             Kind::Leave => {
                 // The frame's end is where rbp points, and rsp goes above what is popped there.
-                let from = self.check(Place::FRAME, READ);
+                let word = self.word();
+                let from = self.check(Place::FRAME, self.sized(READ));
                 self.before(d);
                 if self.kept {
                     // It may fault, and then rsp is the one before.
                     self.touch();
-                    self.asm.load(SCRATCH2, from, 8);
-                    self.asm.lea(STACK, Address { base: Some(RBP), index: None, disp: 8 }, 8);
+                    self.asm.load(SCRATCH2, from, word);
+                    self.asm.lea(STACK, Address { base: Some(RBP), index: None, disp: word.into() }, word);
                     self.asm.mov(RBP, SCRATCH2);
                 } else {
-                    self.asm.lea(STACK, Address { base: Some(RBP), index: None, disp: 8 }, 8);
-                    self.asm.load(RBP, from, 8);
+                    self.asm.lea(STACK, Address { base: Some(RBP), index: None, disp: word.into() }, word);
+                    self.asm.load(RBP, from, word);
                 }
                 self.after(d, None);
             }
@@ -976,15 +1014,15 @@ impl Gen<'_> {
             // The second check may go out to Rust, which keeps nothing in the scratch registers.
             let from = self.check(place, access);
             self.touch();
-            self.asm.load(SCRATCH2, from, 8);
+            self.asm.load(SCRATCH2, from, self.word());
             self.asm.store(SPILL, SCRATCH2);
         }
-        let to = self.check(TOP, WRITE);
+        let to = self.check(self.top(), self.sized(WRITE));
         self.before(d);
         match value {
             Some(v) => {
                 self.touch();
-                self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &v.to_le_bytes());
+                self.asm.modrm(Opcode::sized(0xc7, self.word()), 0, to, Bytes::None, &v.to_le_bytes());
             }
             None => {
                 let from = match home(s.rm) {
@@ -999,15 +1037,35 @@ impl Gen<'_> {
                     }
                 };
                 self.touch();
-                self.asm.store(to, from);
+                self.store_word(to, from);
             }
         }
-        self.move_stack(-8);
+        self.move_stack(-i32::from(self.word()));
         self.after(d, None);
     }
 
     pub fn move_stack(&mut self, by: i32) {
-        self.asm.lea(STACK, Address { base: Some(STACK), index: None, disp: by }, 8);
+        self.asm.lea(STACK, Address { base: Some(STACK), index: None, disp: by }, self.word());
+    }
+
+    /// The bytes of a stack slot, and of a near pointer: 32-bit code's addresses and registers are cut to 4.
+    pub fn word(&self) -> u8 {
+        if self.asm.compat { 4 } else { 8 }
+    }
+
+    /// An access of one stack slot.
+    pub fn sized(&self, access: Access) -> Access {
+        Access { size: self.word().into(), ..access }
+    }
+
+    /// Where a push goes.
+    pub fn top(&self) -> Place {
+        Place::Stack(-i32::from(self.word()))
+    }
+
+    /// `mov rm, from`, of a slot's size.
+    pub fn store_word(&mut self, to: Rm, from: u8) {
+        self.asm.modrm(Opcode::sized(0x89, self.word()), from, to, Bytes::None, &[]);
     }
 
     fn pop_to(&mut self, d: &Decoded) {
@@ -1282,20 +1340,21 @@ impl Gen<'_> {
     }
 
     fn pop(&mut self, d: &Decoded) {
-        let from = self.check(Place::Stack(0), READ);
+        let word = self.word();
+        let from = self.check(Place::Stack(0), self.sized(READ));
         self.before(d);
         self.touch();
         match home(d.shape.rm) {
             // The popped value is what stays in rsp.
-            Home::Host(STACK) => self.asm.load(STACK, from, 8),
+            Home::Host(STACK) => self.asm.load(STACK, from, word),
             Home::Host(r) => {
-                self.asm.load(r, from, 8);
-                self.move_stack(8);
+                self.asm.load(r, from, word);
+                self.move_stack(word.into());
             }
             Home::Area(m) => {
-                self.asm.load(SCRATCH2, from, 8);
+                self.asm.load(SCRATCH2, from, word);
                 self.asm.store(m, SCRATCH2);
-                self.move_stack(8);
+                self.move_stack(word.into());
             }
         }
         self.after(d, None);
