@@ -19,6 +19,8 @@
 - `tooling/apple.rs` (Apple's half of the tooling methods: simctl and Xcode inventory, check and setup steps on macOS; elsewhere stubs that say it needs macOS)
 - `tooling/apple_change.rs` (`tooling_stage` and `tooling_apply` for Apple's runtimes and Xcode builds: download, verify and switch through the policy)
 - `tooling/apple_change_tests.rs` (`apple_change`'s tests over a fake Apple host)
+- `tooling/apple_installed.rs` (a cache's entry from the image of a runtime this Mac has installed (#6183): after an `xcodebuild` that installed the runtime itself, and for `source: installed`; which file it is, its build checked, cloned or copied with the manifest last)
+- `tooling/apple_installed_tests.rs` (`apple_installed`'s tests, over folders laid out as CoreSimulator's and MobileAsset's)
 - `tooling/apple_native.rs` (the sources `tooling_stage` tries before `xcodebuild` (#3663): the shared cache (a directory, a mirror or a bucket, #6014) and Apple's public catalog, each leaving a verified image or saying why not)
 - `tooling/change.rs` (`tooling_stage`, `tooling_apply` and `tooling_rollback`: stage and switch packages through the policy and the in-use check, `when: idle` waiting inside the call; the files are `emu-sdk`'s `stage.rs`)
 - `tooling/change_tests.rs` (`change`'s tests)

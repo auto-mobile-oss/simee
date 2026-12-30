@@ -28,6 +28,7 @@
 pub mod android_setup;
 pub mod apple;
 pub mod apple_change;
+mod apple_installed;
 pub mod apple_native;
 pub mod change;
 pub mod check;

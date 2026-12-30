@@ -846,9 +846,10 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
 }
 
 /// Whether a client that goes takes its call with it: one that boots devices (#6042), or one that stores a
-/// runtime in a shared cache (#6104).
+/// runtime in a shared cache (#6104, #6183).
 fn ends_with_its_client(method: &str, p: &Value) -> bool {
-    matches!(method, "boot" | "boot_many" | "golden_ensure" | "session_open") || (method == "tooling_stage" && p["cache_write"] == true)
+    matches!(method, "boot" | "boot_many" | "golden_ensure" | "session_open")
+        || (method == "tooling_stage" && (p["cache_write"] == true || p["source"] == "installed"))
 }
 
 /// [`serve_stream`] for the API's connections: a client that goes while a call runs that
@@ -1438,7 +1439,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_client_that_hangs_up_cancels_a_stage_that_stores_and_no_other() {
-        for (params, cancels) in [(json!({"cache_write": true}), true), (json!({"cache_write": false}), false), (json!({}), false)] {
+        for (params, cancels) in [
+            (json!({"cache_write": true}), true),
+            (json!({"source": "installed"}), true),
+            (json!({"cache_write": false}), false),
+            (json!({}), false),
+        ] {
             let (mut client, server) = std::os::unix::net::UnixStream::pair().expect("a pair");
             let (runs, running) = std::sync::mpsc::channel();
             let (hang_up, gone) = std::sync::mpsc::channel::<()>();

@@ -22,7 +22,7 @@ var methodHashes = [...]uint64{
 	0xaccc4b476735ee02, // tooling_sdk
 	0x1797cf1976057430, // tooling_install
 	0x316846b012011f3f, // tooling_images
-	0x40f4b62abf4ced72, // tooling_stage
+	0x32e794f4ad7c2fa4, // tooling_stage
 	0xd238a4a5d6068539, // tooling_apply
 	0x633a7af8f24fee43, // tooling_rollback
 	0xb3bb8c9c5121ddfe, // tooling_cleanup

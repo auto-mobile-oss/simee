@@ -193,7 +193,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?, cache_write?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache|installed), cache?, cache_write?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -214,8 +214,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the item names the `object`; docs/farm.md), which a stage fills only with `cache_write: true` (#6104; `false` leaves a directory alone too). \
          `cache_fill` says whether the runtime was `stored`, or the `reason` it wasn't: it is staged all the same, and an entry with \
          another image is never replaced. simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
-         runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, no cache entry, a line in \
-         `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`. Each result says its `source`. Xcode itself isn't \
+         runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, a line in \
+         `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`; the cache gets a copy of the installed runtime's own image \
+         (`cache_fill.from: \"installed image\"`, #6183). `source: installed` makes only that entry, for the installed builds in `items`, \
+         without a download or a stage: the item is `stored`, or `failed` when the runtime isn't `Ready`, its image isn't one readable `.dmg` \
+         or the image's own `Restore.plist` names another build; an intact entry is left alone (`was_there`). Each result says its `source`. Xcode itself isn't \
          staged: it needs an Apple ID, which simee never handles",
     ),
     (
