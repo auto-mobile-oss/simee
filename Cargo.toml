@@ -67,6 +67,7 @@ emu-lapic = { package = "simee-emu-lapic", path = "crates/emu-lapic", version = 
 emu-pciaddr = { package = "simee-emu-pciaddr", path = "crates/emu-pciaddr", version = "=0.7.1" }
 emu-rammap = { package = "simee-emu-rammap", path = "crates/emu-rammap", version = "=0.7.1" }
 emu-ticks = { package = "simee-emu-ticks", path = "crates/emu-ticks", version = "=0.7.1" }
+emu-a64walk = { package = "simee-emu-a64walk", path = "crates/emu-a64walk", version = "=0.7.1" }
 emu-x86walk = { package = "simee-emu-x86walk", path = "crates/emu-x86walk", version = "=0.7.1" }
 emu-vsockcredit = { package = "simee-emu-vsockcredit", path = "crates/emu-vsockcredit", version = "=0.7.1" }
 emu-netpkt = { package = "simee-emu-netpkt", path = "crates/emu-netpkt", version = "=0.7.1" }
@@ -401,6 +402,8 @@ opt-level = 2
 [profile.dev.package.simee-emu-x86cpu]
 opt-level = 2
 [profile.dev.package.simee-emu-x86walk]
+opt-level = 2
+[profile.dev.package.simee-emu-a64walk]
 opt-level = 2
 
 # Tests don't run guests: build the VMM crates unoptimized there, which takes the incremental
