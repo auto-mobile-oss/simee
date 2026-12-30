@@ -3779,6 +3779,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-gicv3"
+version = "0.7.1"
+
+[[package]]
 name = "simee-emu-gpumath"
 version = "0.7.1"
 
