@@ -35,7 +35,7 @@ pub(super) fn stamp(p: &Value, sign: &dyn Fn(&Path) -> Result<(), String>) -> Re
     let spec = crate::prototype::load_spec(spec, false)?;
     let files = crate::prototype::app_files(p.get("assets"))?;
     if let Some((id, mime, _)) = files.iter().find(|(_, mime, _)| folder(mime).is_none()) {
-        return Err(format!("asset `{id}` is {mime}: the iOS viewer opens images and fonts of its own only"));
+        return Err(format!("asset `{id}` is {mime}: an iOS app opens images, fonts, MP4, M4A, MP3 and WebVTT captions of its own only"));
     }
     let given: Vec<(&str, &str)> = files.iter().map(|(id, mime, _)| (id.as_str(), *mime)).collect();
     let assets_missing = plan::check_assets(&spec, &given)?;
@@ -167,7 +167,7 @@ fn make(app: &Path, template: &Path, plan: &IosApp, spec: &Value, files: &[File]
     write(&executable, &program)?;
 
     let saved = app.join(SAVED);
-    let mut lists = json!({"assets": [], "fonts": []});
+    let mut lists = json!({"assets": [], "fonts": [], "media": []});
     std::fs::create_dir(&saved).map_err(|e| failed(&saved, e))?;
     for (id, mime, bytes) in files {
         let (list, ext) = folder(mime).ok_or("an asset the viewer can't open")?;
@@ -179,12 +179,19 @@ fn make(app: &Path, template: &Path, plan: &IosApp, spec: &Value, files: &[File]
             list.push(json!({"id": id, "file": file, "sha256": sha256, "mediaType": mime}));
         }
     }
-    let manifest = json!({"formatVersion": 1, "specFile": "spec.json", "assets": lists["assets"], "fonts": lists["fonts"]});
+    // The version with media has at least one such file (`PrototypeSavedLayoutReader`).
+    let has_media = lists["media"].as_array().is_some_and(|m| !m.is_empty());
+    let mut manifest = json!({"formatVersion": 1, "specFile": "spec.json", "assets": lists["assets"], "fonts": lists["fonts"]});
+    if has_media {
+        manifest["formatVersion"] = 2.into();
+        manifest["media"] = lists["media"].take();
+    }
     write(&saved.join("manifest.json"), manifest.to_string().as_bytes())?;
     write(&saved.join("spec.json"), spec.to_string().as_bytes())
 }
 
-/// The list and folder of a file in the saved layout, and its extension there.
+/// The list and folder of a file in the saved layout, and its extension there. The layout also has WebM and Ogg,
+/// which AVFoundation can't open.
 fn folder(mime: &str) -> Option<(&'static str, &'static str)> {
     Some(match mime {
         "image/png" => ("assets", "png"),
@@ -192,6 +199,10 @@ fn folder(mime: &str) -> Option<(&'static str, &'static str)> {
         "image/webp" => ("assets", "webp"),
         "font/ttf" => ("fonts", "ttf"),
         "font/otf" => ("fonts", "otf"),
+        "video/mp4" => ("media", "mp4"),
+        "audio/mp4" => ("media", "m4a"),
+        "audio/mpeg" => ("media", "mp3"),
+        "text/vtt" => ("media", "vtt"),
         _ => return None,
     })
 }
@@ -299,6 +310,30 @@ mod tests {
         assert_eq!(std::fs::read(app.join("prototype").join(file)).unwrap(), logo);
         assert_eq!((&manifest["formatVersion"], &manifest["fonts"]), (&json!(1), &json!([])));
         assert!(app.join("prototype/spec.json").is_file() && !app.join("_CodeSignature").exists());
+    }
+
+    #[test]
+    fn a_video_and_its_captions_are_files_of_the_app() {
+        let dir = Scratch::new("simee-stamp-ios");
+        viewer(dir.path());
+        let clip = b"\0\0\0\x18ftypmp42 a clip";
+        std::fs::write(dir.path().join("clip.mp4"), clip).unwrap();
+        std::fs::write(dir.path().join("words.vtt"), "WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n").unwrap();
+        std::fs::write(dir.path().join("clip.webm"), b"\x1a\x45\xdf\xa3 a clip").unwrap();
+        let spec = json!({"id": "clips", "window": {"placement": {"type": "fullscreen"}},
+            "requires": {"platform": ["media"]}, "media": {"players": {"main": {"kind": "video", "source": {"asset": "clip"}}}},
+            "root": {"type": "videoPlayer", "player": "main", "fullscreen": true, "captions": [{"id": "en", "label": "English", "language": "en", "source": {"asset": "words"}}]}});
+        let file = |id: &str, name: &str| json!({"id": id, "path": dir.path().join(name)});
+        let out = call(dir.path(), json!({"spec": spec, "assets": [file("clip", "clip.mp4"), file("words", "words.vtt")]})).unwrap();
+        assert_eq!((&out["assets"], &out["assets_missing"]), (&json!(["clip", "words"]), &json!([])));
+        let saved = dir.path().join("News.app/prototype");
+        let manifest: Value = serde_json::from_slice(&std::fs::read(saved.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!((&manifest["formatVersion"], &manifest["assets"]), (&json!(2), &json!([])));
+        let media = &manifest["media"][0];
+        assert_eq!((&media["id"], &media["mediaType"]), (&json!("clip"), &json!("video/mp4")));
+        assert_eq!(std::fs::read(saved.join(media["file"].as_str().unwrap())).unwrap(), clip);
+        let refused = call(dir.path(), json!({"spec": spec, "overwrite": true, "assets": [file("clip", "clip.webm")]})).unwrap_err();
+        assert!(refused.contains("video/webm") && refused.contains("MP4"), "{refused}");
     }
 
     #[test]
