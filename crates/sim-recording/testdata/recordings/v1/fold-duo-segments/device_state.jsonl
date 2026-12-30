@@ -1,0 +1,10 @@
+{"t":0,"angle":0.0,"display":"outer","posture":"closed","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"fullyClosed"}
+{"t":1000000000,"angle":0.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"fullyClosed"}
+{"t":1063333333,"angle":5.7,"display":"outer","moving":true,"posture":"half_open","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"closed+toOpen"}
+{"t":1947777777,"angle":85.3,"display":"inner","moving":true,"posture":"half_open","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"partiallyOpen+toOpen"}
+{"t":3000000000,"angle":180.0,"display":"inner","posture":"open","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"fullyOpen"}
+{"t":4000000000,"angle":180.0,"display":"inner","moving":true,"posture":"open","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"fullyOpen"}
+{"t":4148888888,"angle":166.6,"display":"inner","moving":true,"posture":"half_open","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"partiallyOpen+toClosed"}
+{"t":5063333333,"angle":84.3,"display":"outer","moving":true,"posture":"half_open","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"closed+toClosed"}
+{"t":5975555555,"angle":2.2,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"fullyClosed"}
+{"t":6000000000,"angle":0.0,"display":"outer","posture":"closed","rotation":0,"screen":"on","src":{"angle":"pose_log","display":"lit"},"state":"fullyClosed"}

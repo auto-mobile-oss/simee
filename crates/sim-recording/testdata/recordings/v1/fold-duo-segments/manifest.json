@@ -1,0 +1,144 @@
+{
+  "attachments": [
+    {
+      "kind": "perfetto",
+      "name": "signposts.perfetto-trace",
+      "path": "attachments/signposts.perfetto-trace",
+      "source": "signposts",
+      "t0_ns": 0,
+      "t1_ns": 6500000000
+    }
+  ],
+  "clock": {
+    "base": "host-monotonic",
+    "origin_mono_ns": 1000000000000,
+    "origin_unix_ns": 1796115600000000000,
+    "snapshots": [
+      {
+        "mono_ns": 1000000000000,
+        "unix_ns": 1796115600000000000
+      },
+      {
+        "mono_ns": 1006500000000,
+        "unix_ns": 1796115606500000000
+      }
+    ],
+    "source": "CLOCK_UPTIME_RAW"
+  },
+  "device": {
+    "displays": [
+      {
+        "height": 2034,
+        "name": "outer",
+        "width": 1398
+      },
+      {
+        "height": 2007,
+        "name": "inner",
+        "width": 2853
+      }
+    ],
+    "form_factor": "foldable",
+    "id": "00000000-0000-0000-0000-000000006295",
+    "name": "iPhone Duo",
+    "platform": "ios",
+    "runtime": "iOS 27.2",
+    "screen": {
+      "height": 2034,
+      "scale": 3.0,
+      "width": 1398
+    },
+    "sub_platform": "ios"
+  },
+  "id": "rec-20261201T090000-6295",
+  "keep": true,
+  "label": "Synthetic: fold-duo-segments",
+  "markers": 2,
+  "origin": {
+    "kind": "manual",
+    "reason": null
+  },
+  "redaction": {
+    "rules": 0,
+    "state": "raw"
+  },
+  "schema_version": 1,
+  "simee_version": "synthetic",
+  "span": {
+    "t0_ns": 0,
+    "t1_ns": 6500000000
+  },
+  "state": "complete",
+  "synthetic": true,
+  "tracks": {
+    "device_state": {
+      "count": 10,
+      "file": "device_state.jsonl",
+      "source": "pose_log"
+    },
+    "events": {
+      "count": 15,
+      "file": "events.jsonl"
+    },
+    "logs": [
+      {
+        "clock": "host-ticks",
+        "count": 60,
+        "file": "logs/unified-log.jsonl",
+        "source": "unified-log"
+      }
+    ],
+    "network": {
+      "bodies": false,
+      "count": 8,
+      "file": "network/flows.jsonl",
+      "kind": "inspect"
+    },
+    "perf": {
+      "file": "perf/samples.jsonl",
+      "metrics": [
+        "frames.fps",
+        "frames.long",
+        "cpu.pct",
+        "mem.footprint"
+      ]
+    }
+  },
+  "transcode_off": false,
+  "video": {
+    "bitrate_min_bps": null,
+    "bytes": 67555,
+    "codec": "h264",
+    "fps_max": 30,
+    "height": 340,
+    "keyframe_interval_ms": 1000,
+    "max_size": 340,
+    "max_size_requested": 340,
+    "offset_ns": 33333333,
+    "pictures": [
+      {
+        "display": "outer",
+        "height": 340,
+        "t_ns": 33333333,
+        "width": 234
+      },
+      {
+        "display": "inner",
+        "height": 336,
+        "t_ns": 1966666666,
+        "width": 476
+      },
+      {
+        "display": "outer",
+        "height": 340,
+        "t_ns": 5066666666,
+        "width": 234
+      }
+    ],
+    "shared_encoder": false,
+    "state": "segments",
+    "tfdt_base_ns": 0,
+    "width": 234
+  },
+  "warnings": []
+}

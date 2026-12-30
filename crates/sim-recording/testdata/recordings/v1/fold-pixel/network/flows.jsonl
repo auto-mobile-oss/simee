@@ -1,0 +1,8 @@
+{"t":258000000,"end":669000000,"method":"GET","url":"https://api.example.com/v1/items?page=1","status":200,"bytes_in":13287,"bytes_out":305,"ttfb_ms":70.0,"http_version":"h2","headers":{"accept":"application/json"}}
+{"t":925000000,"end":1614000000,"method":"GET","url":"https://api.example.com/v1/images/cover.png","status":200,"bytes_in":43468,"bytes_out":532,"ttfb_ms":88.0,"http_version":"h2","headers":{"accept":"application/json"}}
+{"t":1613000000,"end":1711000000,"method":"POST","url":"https://api.example.com/v1/events","status":204,"bytes_in":79987,"bytes_out":213,"ttfb_ms":50.0,"http_version":"h2","headers":{"accept":"application/json"}}
+{"t":2413000000,"end":2859000000,"method":"GET","url":"https://api.example.com/v1/missing","status":404,"bytes_in":79041,"bytes_out":524,"ttfb_ms":21.0,"http_version":"h2","headers":{"accept":"application/json"}}
+{"t":3049000000,"end":3213000000,"method":"GET","url":"https://api.example.com/v1/items?page=2","status":304,"bytes_in":24910,"bytes_out":255,"ttfb_ms":55.0,"http_version":"h2","headers":{"accept":"application/json"}}
+{"t":3813000000,"end":4745000000,"method":"PUT","url":"https://api.example.com/v1/settings","status":500,"bytes_in":44880,"bytes_out":181,"ttfb_ms":57.0,"http_version":"h2","headers":{"accept":"application/json"}}
+{"t":4490000000,"end":4916000000,"method":"GET","url":"https://api.example.com/v1/slow","bytes_in":0,"bytes_out":582,"http_version":"h2","headers":{"accept":"application/json"}}
+{"t":5143000000,"end":5664000000,"method":"GET","url":"https://api.example.com/v1/items?page=1","status":200,"bytes_in":55473,"bytes_out":776,"ttfb_ms":36.0,"http_version":"h2","headers":{"accept":"application/json"}}
