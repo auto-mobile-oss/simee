@@ -339,6 +339,31 @@ pub fn software_mode() -> bool {
     software_mode_on(std::env::consts::OS, std::env::consts::ARCH, kvm_usable)
 }
 
+/// [`software_mode`] of an `emu` started with `flags`: also where they, or the project file they name (#6174), turn KVM off.
+pub fn software_mode_with(flags: &[String]) -> bool {
+    software_mode() || (sim_core::host_class::HostClass::HOST == PINNABLE_CPU && own_cpu_asked(flags, |var| std::env::var(var).ok()))
+}
+
+/// The one class of host with a CPU of simee's own beside KVM.
+const PINNABLE_CPU: sim_core::host_class::HostClass = sim_core::host_class::HostClass::LinuxX86_64;
+
+/// Whether `flags` ask for simee's own CPU on a host of class [`PINNABLE_CPU`], as emu reads them: a flag, else a variable, which
+/// the pin gives way to, else the pin.
+fn own_cpu_asked(flags: &[String], env: impl Fn(&str) -> Option<String>) -> bool {
+    use sim_core::relaunch::flag_value;
+    if flags.iter().any(|f| f == "-no-accel") {
+        return true;
+    }
+    if let Some(accel) = flag_value(flags, "accel") {
+        return accel == "off";
+    }
+    if emu_avd::recommend::decided_by("accel", env).is_some() {
+        return false;
+    }
+    let pinned = flag_value(flags, "project-file").and_then(|f| sim_core::android_pins::read(Path::new(f), PINNABLE_CPU).ok().flatten());
+    pinned.is_some_and(|p| p.pins.accel.as_deref() == Some("off"))
+}
+
 /// Whether `/dev/kvm` opens for read and write. `emu` goes on to make a VM (it can still fall back to software
 /// mode when that fails); this client never links the VMM, so it only probes the device node.
 fn kvm_usable() -> bool {
@@ -547,6 +572,12 @@ impl Android {
         sim_core::stream::advertised_input_version(
             kv.as_ref().and_then(|kv| kv.get(sim_core::stream::ADVERTISED_INPUT_KEY)).map(String::as_str),
         )
+    }
+
+    /// The project file whose pinned settings the running instance `r` advertises it was started with (#6174).
+    pub fn pinned_in(&self, r: &Running) -> Option<String> {
+        let text = std::fs::read_to_string(self.running_dir.as_ref()?.join(format!("pid_{}.ini", r.pid))).ok()?;
+        emu_avd::parse_ini(&text).remove(sim_core::android_pins::ADVERTISED_KEY)
     }
 
     /// Every AVD with its directory resolved once ([`Env::content_dir`], `None` where its pointer
@@ -2221,6 +2252,7 @@ impl Device {
         let log_path = log_dir.join("emu.log");
         let watch = android.watch(&self.info.udid, log_dir.clone());
         let mut cmd = Some(cmd);
+        let software = std::cell::Cell::new(None);
         let mut launch = || -> Result<(std::process::Child, LogTail), String> {
             let cmd = cmd.take().ok_or("this boot launched its emulator already")?;
             launching()?;
@@ -2231,6 +2263,8 @@ impl Device {
             let tail = LogTail::new(&log_path);
             let err = log.try_clone().map_err(|e| e.to_string())?;
             let mut cmd = cmd();
+            let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            software.set(Some(software_mode_with(&args)));
             sim_core::hostfs::own_console_group(&mut cmd);
             let spawned = cmd.stdin(Stdio::null()).stdout(log).stderr(err).spawn();
             Ok((spawned.map_err(|e| format!("starting {}: {e}", cmd.get_program().to_string_lossy()))?, tail))
@@ -2374,7 +2408,8 @@ impl Device {
                     _ => String::new(),
                 };
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-                let msg = boot_timeout_message(&self.info.name, timeout, note, &log_path, &text, pending, software_mode());
+                let software = software.get().unwrap_or_else(software_mode);
+                let msg = boot_timeout_message(&self.info.name, timeout, note, &log_path, &text, pending, software);
                 // adb's cause belongs on the first line, before the log's tail.
                 return Err(match msg.split_once('\n') {
                     Some((head, rest)) => format!("{head}{adb_note}\n{rest}"),
@@ -5743,6 +5778,26 @@ esac
         }
     }
 
+    /// A project's `accel = "off"` is software mode on a host with KVM (#6174): the wait, the hint and `lower_memory` go by it.
+    #[test]
+    fn a_pinned_or_flagged_accel_off_asks_for_simees_own_cpu() {
+        let dir = sim_core::scratch::Scratch::new("sa-own-cpu");
+        let file = |accel: &str| {
+            let path = dir.join(format!("{accel}.toml"));
+            std::fs::write(&path, format!("[android.host.linux-x86_64]\naccel = \"{accel}\"\n")).expect("write");
+            path.to_str().expect("utf8").to_owned()
+        };
+        let (off, on) = (file("off"), file("on"));
+        let asks = |flags: &[&str]| own_cpu_asked(&flags.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(), |_| None);
+        assert!(asks(&["-project-file", &off]) && asks(&["-accel", "off"]) && asks(&["-no-accel"]));
+        assert!(!asks(&["-project-file", &on]) && !asks(&[]) && !asks(&["-project-file", "/no/such.toml"]));
+        assert!(!asks(&["-accel", "auto", "-project-file", &off]), "a flag wins over the pin");
+        let flags = ["-project-file".to_owned(), off.clone()];
+        assert!(!own_cpu_asked(&flags, |var| (var == "EMU_X86_CPU").then(|| "kvm".to_owned())), "so does a variable");
+        let here = sim_core::host_class::HostClass::HOST == PINNABLE_CPU;
+        assert_eq!(software_mode_with(&flags), here || software_mode());
+    }
+
     #[test]
     fn the_default_boot_wait_is_900_s_in_software_mode_only() {
         assert_eq!(default_boot_timeout(true), Duration::from_secs(900));
@@ -7167,6 +7222,9 @@ mod relaunch_tests {
         assert_eq!(source, sim_core::relaunch::Source::Advertised);
         assert_eq!(simee, ["/x/emu", "-avd", "pixel", "-memory", "4096", "-gpu", "swiftshader_indirect"]);
         assert_eq!(sim_core::relaunch::carried_flags(&simee), ["-memory", "4096", "-gpu", "swiftshader_indirect"]);
+        assert_eq!(android.pinned_in(&running(7)), None);
+        std::fs::write(dir.join("pid_7.ini"), "port.serial=5556\navd.name=pixel\nproject.file=/p/a b/simee.toml\n").expect("ad");
+        assert_eq!(android.pinned_in(&running(7)).as_deref(), Some("/p/a b/simee.toml"));
         // Stock 36.x advertises nothing: its command line is the process's.
         let (stock, source) = android.instance_command_line(&running(42)).expect("from ps");
         assert_eq!(source, sim_core::relaunch::Source::ProcessTable);

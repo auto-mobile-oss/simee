@@ -938,8 +938,8 @@ fn boot_wait(p: &Value, software: bool) -> Duration {
 }
 
 /// `boot_many`'s boot timeout and first console port.
-pub(crate) fn boot_many_options(p: &Value) -> Result<(Duration, u16), String> {
-    boot_many_options_in(p, &sim_android::emu_ports()?, sim_android::software_mode())
+pub(crate) fn boot_many_options(p: &Value, software: bool) -> Result<(Duration, u16), String> {
+    boot_many_options_in(p, &sim_android::emu_ports()?, software)
 }
 
 /// [`boot_many_options`] over a given console-port range, not the process's configured one.
@@ -1150,10 +1150,10 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
         return Err("give `devices`: a list of AVD names".into());
     }
     let concurrency = crate::params::concurrency(p)?;
-    let (timeout, first) = boot_many_options(p)?;
+    let project = crate::recommend::project(p)?;
+    let (timeout, first) = boot_many_options(p, sim_android::software_mode_with(&project.flags))?;
     let spares = crate::park::park_spare(p, udids.len())?;
     let balloon = balloon_options(p)?;
-    let project = crate::recommend::project(p)?;
     let ours = balloon.flags().iter().chain(crate::lower_memory::flags(p)?).map(|f| (*f).to_owned());
     let flags: Vec<String> = ours.chain(project.flags).collect();
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
@@ -1925,7 +1925,9 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
                             settled"
                     .into());
             }
-            let (timeout, audio) = boot_options(p, sim_android::software_mode())?;
+            // The project's pins: emu reads them, and the flags below win.
+            let project = crate::recommend::project(p)?;
+            let (timeout, audio) = boot_options(p, sim_android::software_mode_with(&project.flags))?;
             let balloon = balloon_options(p)?;
             let hw = boot_hw(p)?;
             // Flags only reach a launch: an emulator running already keeps the ones it has.
@@ -1942,8 +1944,6 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             let mut flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).collect();
             flags.extend(hw.flags());
             flags.extend(crate::lower_memory::flags(p)?.iter().map(|f| (*f).to_owned()));
-            // The project's pins: emu reads them, and the flags above win.
-            let project = crate::recommend::project(p)?;
             flags.extend(project.flags);
             let pinned_in = project.pinned_in.filter(|_| d.running.is_none());
             let flags: Vec<&str> = flags.iter().map(String::as_str).collect();

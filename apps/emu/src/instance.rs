@@ -775,7 +775,7 @@ impl Instance {
             disk_waits: self.disk_waits.clone(),
             rng: true,
             balloon: self.balloon.clone(),
-            ram_advice: emu_hvf::RamAdvice { hugepage: pick::huge_pages(opts.thp, opts.balloon), mergeable: opts.ksm },
+            ram_advice: emu_hvf::RamAdvice { hugepage: plan.huge_pages, mergeable: opts.ksm },
             adb: Some(self.adb.clone()),
             gpu: self.gpu_spec(opts),
             boot_props: plan.boot_props,
@@ -1356,6 +1356,9 @@ pub struct BootPlan {
     pub renderer_why: Option<String>,
     /// The Vulkan driver it draws on ([`vulkan_line`]). Only `-dry-run` fills it in: a boot says it as it starts the renderer.
     pub vulkan: Option<String>,
+    /// Whether guest memory asks Linux for huge pages ([`pick::huge_pages`]).
+    #[cfg_attr(not(boots), allow(dead_code))]
+    pub huge_pages: bool,
     /// The virtio-snd card (ALSA card 0).
     pub sound: bool,
     /// Intel HDA as card 0 instead (API 29 to 31, #2269, #2094).
@@ -1544,6 +1547,7 @@ impl BootPlan {
             }),
             renderer,
             vulkan: None,
+            huge_pages: pick::huge_pages(opts.thp, opts.balloon),
             sound: virtio_snd,
             hda: intel_hda(avd, virtio_snd, hda_override),
             xr,
@@ -3916,18 +3920,20 @@ mod tests {
         let s = sdk("recommended");
         let name = if class.guest_abi() == "x86_64" { "x86" } else { "phone" };
         add_image_for(&s, "old", 33, class.guest_abi(), "");
-        let lib64 = s.root.join("renderer/lib64");
-        std::fs::create_dir_all(lib64.join("vulkan")).expect("mkdir");
-        for f in [emu_sdk::fork::LVP_ICD, emu_sdk::fork::SWIFTSHADER_ICD] {
-            std::fs::write(lib64.join(f), "{}").expect("manifest");
-        }
-        std::fs::copy(std::env::current_exe().expect("exe"), lib64.join(emu_sdk::fork::LVP_LIBRARY)).expect("driver");
-        // First a renderer with no lavapipe of simee's, then one with it.
-        for own in [false, true] {
+        let sdk_root = s.env.sdk_root.clone().expect("sdk");
+        let release = emu_sdk::fork::pin().expect("pin").release;
+        let own_dir = emu_sdk::fork::dir(&sdk_root, &release);
+        // Google's renderer alone, then simee's beside it, with simee's lavapipe.
+        for (own, lib64) in [(false, sdk_root.join("emulator/lib64")), (true, own_dir.join("lib64"))] {
+            std::fs::create_dir_all(lib64.join("vulkan")).expect("mkdir");
+            for f in [emu_sdk::fork::LVP_ICD, emu_sdk::fork::SWIFTSHADER_ICD, emu_sdk::renderer::BACKEND] {
+                std::fs::write(lib64.join(f), "{}").expect("a file of the renderer");
+            }
+            std::fs::copy(std::env::current_exe().expect("exe"), lib64.join(emu_sdk::fork::LVP_LIBRARY)).expect("driver");
             if own {
                 let lavapipe = emu_sdk::fork::Lavapipe { release: "l-1".into(), asset: "l.tar.gz".into(), sha256: "cd".into() };
                 let marker = emu_sdk::fork::Marker {
-                    release: "simee-1".into(),
+                    release: release.clone(),
                     asset: "a.tar.gz".into(),
                     sha256: "ab".into(),
                     base: "none".into(),
@@ -3938,6 +3944,8 @@ mod tests {
             let own_lavapipe = emu_sdk::fork::lavapipe_in(&lib64).is_some();
             assert_eq!(own_lavapipe, own);
             let avd = s.env.load(name).expect("load");
+            let choice = emu_sdk::renderer::choose_lenient(&sdk_root).expect("a renderer");
+            let source = if choice.source == emu_sdk::renderer::Source::Fork { Source::Fork } else { Source::Prebuilt };
             let r = recommend::recommend(&Facts {
                 class,
                 place: Place::Headless,
@@ -3948,7 +3956,7 @@ mod tests {
                 kvm: None,
                 whpx: None,
                 renderer: Ok(Some(Renderer {
-                    source: Source::Fork,
+                    source,
                     drivers: pick::Drivers { own_lavapipe, swiftshader: emu_sdk::fork::swiftshader_in(&lib64) },
                     missing: own.then(|| missing_libraries(&lib64.join(emu_sdk::fork::LVP_LIBRARY))),
                 })),
@@ -3958,10 +3966,15 @@ mod tests {
                 fit: None,
                 overrides: Vec::new(),
                 pinned: None,
+                pinned_renderer: None,
             });
             let value = |key: &str| r.settings.iter().find(|s| s.key == key).map(|s| s.value.clone());
-            let mut plan = BootPlan::new(&avd, &Opts::default(), Some(lib64.clone()));
-            plan.vulkan = Some(vulkan_line(&avd, &Opts::default(), &lib64));
+            // As a dry run and a boot make it: the renderer is their pick.
+            let mut plan = BootPlan::new(&avd, &Opts::default(), renderer(&avd));
+            let loads = plan.renderer.clone().expect("a renderer");
+            assert_eq!(loads, lib64, "simee's where it is installed");
+            assert_eq!(value("renderer_source"), Some(if own { "fork" } else { "prebuilt" }.into()));
+            plan.vulkan = Some(vulkan_line(&avd, &Opts::default(), &loads));
             let gpu = value("gpu").and_then(|v| v.as_str().map(str::to_owned)).expect("gpu");
             let printed = plan.to_string();
             let line = printed.lines().find_map(|l| l.strip_prefix("vulkan    ")).expect("vulkan line");
@@ -3973,8 +3986,7 @@ mod tests {
                 }
             }
             if let Some(huge) = value("huge_pages") {
-                let opts = Opts::default();
-                assert_eq!(huge == "on", pick::huge_pages(opts.thp, opts.balloon));
+                assert_eq!(huge == "on", plan.huge_pages, "what the machine is made with");
             }
         }
     }

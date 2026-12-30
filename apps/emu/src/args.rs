@@ -285,6 +285,8 @@ pub struct Opts {
     pub thp_named: bool,
     /// `-project-file`: where the pins are read from.
     pub project_file: Option<std::path::PathBuf>,
+    /// The file whose pins this boot has, a full path (`crate::pins`).
+    pub pinned_in: Option<std::path::PathBuf>,
     /// The renderer source a project pins.
     pub renderer_source: Option<emu_sdk::fork::Preference>,
     /// The renderer features a project's pins ask for (`VulkanExternalMemoryMode:DmaBuf`).
@@ -1591,6 +1593,14 @@ mod tests {
         }
         assert!(classed > 100, "{classed} flags reached the ignored list");
         assert!(HELP_ALL.lines().count() > 200);
+    }
+
+    #[test]
+    fn the_docs_install_every_library_lavapipe_needs() {
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/android.md")).expect("the docs file");
+        let names: Vec<String> = emu_avd::pick::LAVAPIPE_LIBRARIES.iter().map(|(l, _)| (*l).to_owned()).collect();
+        let all = emu_avd::pick::install_libraries(&names).expect("each has a package");
+        assert!(docs.contains(&all), "docs/android.md \"Rendering modes\" lacks `{all}`");
     }
 
     #[test]

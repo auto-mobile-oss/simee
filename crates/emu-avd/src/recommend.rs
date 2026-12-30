@@ -3,7 +3,7 @@
 //! ([`crate::pick`], [`crate::gpu`], [`crate::NewAvd`]); `sim-api` reads the facts.
 //!
 //! A row's evidence is a measurement in the repository's documents, a probe of this host, or an estimate, and says which. No reason
-//! carries a number of its own: the documents have them. The table of every class is docs/host-settings.md, which a test here compares.
+//! carries a number of its own: the documents have them. The table of every class is docs/host-settings.md, which `apps/emu`'s tests compare.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -126,6 +126,9 @@ pub struct Facts {
     pub overrides: Vec<(&'static str, String)>,
     /// What the project pins for this class.
     pub pinned: Option<Pinned>,
+    /// What a boot loads with the pinned `renderer_source`; the error is why it would refuse. None where none is pinned or a variable
+    /// decides.
+    pub pinned_renderer: Option<Result<Option<Renderer>, String>>,
 }
 
 /// The variables that decide a row before simee does, and the row.
@@ -138,6 +141,13 @@ pub const OVERRIDES: [(&str, &str); 6] = [
     ("EMU_GUEST_EGL", "guest_egl"),
     ("EMU_RENDERER_FEATURES", "external_memory"),
 ];
+
+/// The variable among [`OVERRIDES`] that decides `key`, with its value, `env` being the environment.
+pub fn decided_by(key: &str, env: impl Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
+    let mut set = OVERRIDES.iter().rev().filter(|(_, k)| *k == key).filter_map(|(var, _)| Some((*var, env(var)?)));
+    // The features variable is about more than this setting.
+    set.find(|(_, v)| !v.is_empty() && (key != "external_memory" || v.contains(MEMORY_MODE)))
+}
 
 /// Where a row's reason comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -234,9 +244,6 @@ const ONE_DEVICE: &str = "docs/benchmarks.md#linux-with-kvm-simees-x86-board-qem
 const NO_KVM: &str = "docs/benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841";
 const BOTH_SWIFTSHADER: &str = "docs/benchmarks.md#both-on-swiftshader";
 const MAC_RENDERERS: &str = "docs/research/renderers.md#recommendation-defaults-per-api";
-/// Every document a row can name as its measurement.
-#[cfg(test)]
-const MEASURED: [&str; 4] = [ONE_DEVICE, NO_KVM, BOTH_SWIFTSHADER, MAC_RENDERERS];
 
 const PROVISION_RENDERER: &str = "emu -provision-renderer";
 /// Where Android can run on a host that boots no guest.
@@ -314,9 +321,7 @@ pub fn recommend(f: &Facts) -> Recommendation {
     settings.push(cores);
     settings.push(devices_that_fit(f));
     for s in &mut settings {
-        let var = f.overrides.iter().rfind(|(var, value)| {
-            OVERRIDES.iter().any(|(v, key)| v == var && *key == s.key) && (s.key != "external_memory" || value.contains(MEMORY_MODE))
-        });
+        let var = decided_by(s.key, |var| f.overrides.iter().find(|(v, _)| *v == var).map(|(_, value)| value.clone()));
         s.overridden_by = var.map(|(var, value)| format!("{var}={value}"));
         pin(f, s);
     }
@@ -336,6 +341,8 @@ pub fn recommend(f: &Facts) -> Recommendation {
 fn pin(f: &Facts, s: &mut Setting) {
     let Some((pinned, value)) = f.pinned.as_ref().and_then(|p| Some((p, p.pins.get(s.key)?))) else { return };
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    // The driver is one of the renderer that loads, which may be pinned too.
+    let renderer = f.pinned_renderer.as_ref().unwrap_or(&f.renderer).as_ref().ok().and_then(Option::as_ref);
     // The pin in the row's words.
     let asked = match (s.key, value.as_str()) {
         ("accel", Some("auto")) => s.value.clone(),
@@ -343,7 +350,7 @@ fn pin(f: &Facts, s: &mut Setting) {
         ("accel", Some("on")) => "hvf".into(),
         ("accel", Some(_)) => "own_cpu".into(),
         ("gpu", Some(mode)) => {
-            let drivers = f.renderer.as_ref().ok().and_then(Option::as_ref).map(|r| r.drivers).unwrap_or_default();
+            let drivers = renderer.map(|r| r.drivers).unwrap_or_default();
             pick::gpu(f.class, Some(mode), None, drivers, Vec::new).0.backend.name().into()
         }
         _ => value.clone(),
@@ -355,10 +362,13 @@ fn pin(f: &Facts, s: &mut Setting) {
     let stops = !auto
         && s.overridden_by.is_none()
         && match s.key {
-            "accel" => asked == "kvm" && s.value == "own_cpu",
-            "renderer_source" => asked != s.value && s.value != "named",
+            "accel" => (asked == "kvm" && s.value == "own_cpu") || (asked == "own_cpu" && matches!(f.own_cpu, Some(Err(_)))),
+            "renderer_source" => matches!(f.pinned_renderer, Some(Err(_))),
             // Google's lavapipe loads where simee's isn't installed.
-            "gpu" => value == "lavapipe" && s.value == "swiftshader" && matches!(&f.renderer, Ok(Some(r)) if r.drivers.own_lavapipe),
+            "gpu" => {
+                let lacks = |r: &Renderer| r.drivers.own_lavapipe && r.missing.as_ref().is_some_and(|m| !m.is_empty());
+                f.class.is_linux() && value == "lavapipe" && renderer.is_some_and(lacks)
+            }
             "external_memory" => asked == "DmaBuf" && f.udmabuf.is_err(),
             _ => false,
         };
@@ -372,7 +382,11 @@ fn pin(f: &Facts, s: &mut Setting) {
         why.push(format!("simee would pick {}, {known}", text(&best)));
     }
     if stops {
-        why.push("a boot with it stops with an error on this host as it is".to_owned());
+        let because = match &f.pinned_renderer {
+            Some(Err(e)) if s.key == "renderer_source" => format!(": {e}"),
+            _ => String::new(),
+        };
+        why.push(format!("a boot with it stops with an error on this host as it is{because}"));
         s.status = Level::Fail;
     }
     if let Some(var) = &s.overridden_by {
@@ -624,7 +638,7 @@ fn guest_egl(f: &Facts) -> Setting {
 fn huge_pages(f: &Facts) -> Setting {
     let on = pick::huge_pages(None, false);
     let from = "/sys/kernel/mm/transparent_hugepage/enabled; the effect on a guest isn't measured (docs/benchmarks-pending.md)";
-    let asks = "guest memory asks for transparent huge pages unless a balloon is on (`-thp`)";
+    let asks = "guest memory asks for transparent huge pages unless a balloon is on (`-thp`), pinned `on` or not";
     let value = if on { "on" } else { "off" };
     match f.thp.as_deref() {
         Some("never") => setting("huge_pages", value, format!("{asks}, but this kernel gives none (`never`)"), estimate(from)).needs(
@@ -691,5 +705,7 @@ fn stock_equivalent(f: &Facts, accel: &str, gpu: Option<&str>, memory_mb: u64, c
     line
 }
 
+#[cfg(any(test, feature = "testing"))]
+pub mod fixtures;
 #[cfg(test)]
 mod tests;

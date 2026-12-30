@@ -101,9 +101,14 @@ same OS and CPU share a table.
 - **What reads it**: `simee boot` and `simee boot-many` find the file from your directory up, and `emu` started by hand
   from its own. The API's `boot` and `boot_many` take it as `project_file`, an absolute path, and their result names it
   as `project_file` where it pinned something. A server never looks for a file itself, nor does an emulator it starts,
-  so one project's pins don't reach another's devices. A device that runs already keeps its settings.
+  so one project's pins don't reach another's devices. A device that runs already keeps its settings, and one that `link`
+  restarts to set up a watch comes back with the pins it had.
+- **`huge_pages = true` gives way to a balloon.** Huge pages work against it, so with `-balloon` (`balloon`) guest memory
+  asks for none, pinned or not. Only `-thp on` has both.
+- **`accel = "off"`** is a host without KVM in every way: a boot waits 900 s and not 300, and `lower_memory` applies.
 - **Mistakes are errors**: an unknown key or class, or a value the class can't use, stops the boot and names the file
-  and key, whichever class this host is.
+  and key, whichever class this host is. In `doctor --recommend` it is a finding (`project_file`), and the rest of the
+  report stands.
 - **`doctor --recommend`** shows each pin on its row (`pinned`). One that `differs` from simee's pick says whether the
   pick is known to be better, and a pin this host can't have (KVM that doesn't open, a renderer that isn't installed)
   fails its row.

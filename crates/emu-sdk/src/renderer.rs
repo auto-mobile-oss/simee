@@ -383,8 +383,13 @@ pub fn check_override(dir: &Path) -> Result<(), String> {
 /// bad override, one that can't is an error, never a quiet other renderer. An override wins over the
 /// name, and no choice at all is for the caller to refuse.
 pub fn check_named_source(named: Option<crate::fork::Preference>, choice: Option<&Choice>) -> Result<(), String> {
+    named.map_or(Ok(()), |want| check_source(want, &crate::fork::asked_by(want), choice))
+}
+
+/// [`check_named_source`] for the source `want`, `by` being what names it.
+pub fn check_source(want: crate::fork::Preference, by: &str, choice: Option<&Choice>) -> Result<(), String> {
     use crate::fork::Preference;
-    let (Some(want), Some(c)) = (named, choice) else { return Ok(()) };
+    let Some(c) = choice else { return Ok(()) };
     let loads = match c.source {
         Source::Override => return Ok(()),
         Source::Fork => Preference::Fork,
@@ -395,9 +400,8 @@ pub fn check_named_source(named: Option<crate::fork::Preference>, choice: Option
     }
     let why = if c.skipped.is_empty() { "it is not installed".to_owned() } else { c.skipped.join("; ") };
     Err(format!(
-        "{} names a renderer that can't be used: {why}. emu -provision-renderer installs what this host has; without it the one in {} \
+        "{by} names a renderer that can't be used: {why}. emu -provision-renderer installs what this host has; without it the one in {} \
          runs",
-        crate::fork::asked_by(want),
         c.lib64.display()
     ))
 }

@@ -216,7 +216,11 @@ pub(crate) fn call(s: &mut crate::methods::Session, p: &Value) -> Result<Value, 
     if !recommend && p.get("project_file").is_some_and(|v| !v.is_null()) {
         return Err("project_file goes with recommend: true".into());
     }
-    let pinned = if recommend { crate::recommend::pinned(p)? } else { None };
+    // A mistake in the project file is a finding: the rest of the report is still wanted.
+    let (pinned, bad_project) = match if recommend { crate::recommend::pinned(p)? } else { Ok(None) } {
+        Ok(pinned) => (pinned, None),
+        Err(why) => (None, Some(why)),
+    };
     let m = sim_host::machine();
     let (dev, reason, tried) = developer_dir();
     let xc = dev.as_ref().and_then(|(d, _)| xcode(d));
@@ -294,6 +298,13 @@ pub(crate) fn call(s: &mut crate::methods::Session, p: &Value) -> Result<Value, 
     if let Some(scope) = scope {
         findings = core::scoped(findings, scope);
     }
+    findings.extend(bad_project.map(|why| core::Finding {
+        area: "android",
+        id: "project_file",
+        status: core::Level::Fail,
+        finding: format!("the project file can't be used, so a boot with it stops, and its pins aren't judged: {why}"),
+        fix: Some(core::Fix::Doc { doc: sim_core::android_pins::DOC.to_owned() }),
+    }));
     let recommended = recommend
         .then(|| {
             let known = crate::recommend::Known {
@@ -524,8 +535,17 @@ mod tests {
     #[test]
     fn the_report_on_this_host() {
         let mut s = crate::methods::Session::default();
-        let r = call(&mut s, &json!({"recommend": true})).expect("doctor");
+        let dir = sim_core::scratch::Scratch::new("simee-doctor-project");
+        let file = dir.join("simee.toml");
+        std::fs::write(&file, "[android.host.linux-x86_64]\ngpus = \"host\"\n").expect("write");
+        // A typo in the project file is one finding of a whole report.
+        let r = call(&mut s, &json!({"recommend": true, "project_file": file})).expect("doctor");
         assert!(r["recommended"]["host_class"].is_string(), "{r:#}");
+        let typo = r["findings"].as_array().and_then(|f| f.iter().find(|f| f["id"] == "project_file")).expect("the finding");
+        assert!(
+            typo["status"] == "fail" && typo["finding"].as_str().is_some_and(|f| f.contains("android.host.linux-x86_64.gpus")),
+            "{typo}"
+        );
         let os = r["os"].as_str().expect("os");
         assert_eq!(
             os,

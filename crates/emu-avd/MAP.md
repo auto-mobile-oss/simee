@@ -24,7 +24,7 @@
 - `pick.rs` (what a boot decides about the host by itself, shared with `recommend.rs`, #6174: KVM or simee's own CPU, the Vulkan driver and the libraries it lacks, the guest's GLES driver per image, huge pages)
 - `private.rs` (the modes of simee's own state beside an AVD (#1553): `<avd>/simee/` at 0700 and its screen-bearing files at 0600, an access list on Windows)
 - `ramdisk_props.rs` (the archive with the ramdisk's `build.prop`, from which init takes the properties a boot sets: `slow_guest.rs`'s and `watch_adb.rs`'s in one)
-- `recommend.rs` (`doctor`'s recommended settings, #6174: a host's facts in, a value per setting out with why, whether that was measured, probed or estimated, and a fix; the table of host classes in docs/host-settings.md; tests in `recommend/tests.rs`)
+- `recommend.rs` (`doctor`'s recommended settings, #6174: a host's facts in, a value per setting out with why, whether that was measured, probed or estimated, and a fix; the table of host classes in docs/host-settings.md; tests in `recommend/tests.rs`, their made-up hosts in `recommend/fixtures.rs`, which `apps/emu`'s tests hold the documents to)
 - `relocate.rs` (moving an AVD to another AVD home, another volume included (#5613): copy, compare, rename into place, then remove the original; a kill at any step is finished by the next call)
 - `relocate_tests.rs` (tests of `relocate.rs`: a move stopped at every step)
 - `sdk_device.rs` (the SDK's device definitions for new AVDs of each form factor and the `config.ini` keys avdmanager writes for them)

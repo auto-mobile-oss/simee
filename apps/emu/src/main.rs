@@ -643,6 +643,7 @@ fn pin(env: &emu_avd::Env, name: &str, opts: &mut args::Opts) -> Result<()> {
     }
     if !used.is_empty() {
         eprintln!("emu: {} from {}", used.join(", "), pinned.file.display());
+        opts.pinned_in = Some(std::path::absolute(&pinned.file).unwrap_or(pinned.file));
     }
     Ok(())
 }
@@ -991,9 +992,9 @@ fn boot(
         report_console::report(spec, inst.console_port).map_err(anyhow::Error::msg)?;
     }
     let _advert_guard = AdvertGuard(&held);
-    let grpc_lines = start_grpc(&inst, opts);
+    let extra = start_grpc(&inst, opts) + &pins::advertised(opts);
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
-        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &grpc_lines);
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &extra);
     // Live display + input for the desktop app (<avd>/simee/display.sock).
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.

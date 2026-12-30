@@ -112,6 +112,10 @@ filegroup(
     name = "simee_emu_repo_files",
     srcs = [
         "docs/android.md",
+        "docs/benchmarks.md",
+        "docs/host-settings.md",
+        "docs/install.md",
+        "docs/research/renderers.md",
     ],
     visibility = ["//apps/emu:__pkg__"],
 )

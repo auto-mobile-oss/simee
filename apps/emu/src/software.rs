@@ -486,9 +486,9 @@ fn start(
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);
-    let grpc_lines = crate::start_grpc(&inst, opts);
+    let extra = crate::start_grpc(&inst, opts) + &crate::pins::advertised(opts);
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
-        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &grpc_lines);
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &extra);
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);

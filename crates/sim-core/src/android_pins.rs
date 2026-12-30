@@ -17,6 +17,12 @@ pub const KEYS: [&str; 7] = ["accel", "gpu", "renderer_source", "external_memory
 /// emulator it starts: a server's own directory says nothing about whose project a device belongs to.
 pub const LOOKUP_VAR: &str = "EMU_PROJECT_LOOKUP";
 
+/// The key of `emu`'s running-instance advertisement for the project file whose pins the instance was started with, a full path.
+pub const ADVERTISED_KEY: &str = "project.file";
+
+/// Where the pins are described.
+pub const DOC: &str = "docs/host-settings.md#pinning-settings-in-a-project";
+
 /// Whether the pinned `key` applies to a device of `form_factor`. `memory_mb` and `cores` are sizes for a phone, so they apply to
 /// phones, tablets and foldables; a watch, a TV, a car or a headset keeps what its AVD asks for. Every other key is about the host.
 pub fn applies(key: &str, form_factor: FormFactor) -> bool {

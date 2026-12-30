@@ -1,37 +1,8 @@
+use super::fixtures::*;
 use super::*;
-
-fn ours() -> Renderer {
-    Renderer { source: Source::Fork, drivers: Drivers { own_lavapipe: true, swiftshader: true }, missing: Some(Vec::new()) }
-}
-
-/// A host of `class` where everything works.
-fn host(class: HostClass) -> Facts {
-    let linux = class.is_linux();
-    Facts {
-        class,
-        place: Place::Headless,
-        display: !linux,
-        cpus: Some(8),
-        hypervisor: class.boots_guests().then_some(Ok(())),
-        own_cpu: (class == HostClass::LinuxX86_64).then_some(Ok(())),
-        kvm: linux.then_some(Kvm { present: true, accessible: true }),
-        whpx: None,
-        renderer: Ok(Some(ours())),
-        udmabuf: Ok(()),
-        thp: linux.then(|| "madvise".to_owned()),
-        images: vec![Image { id: "system-images;android-36;google_apis;x".into(), api: Some(36), egl: "angle", lacks_host_gl: false }],
-        fit: Some(Fit { devices: 4, asked: 64, stopped_by: None }),
-        overrides: Vec::new(),
-        pinned: None,
-    }
-}
 
 fn row(r: &Recommendation, key: &str) -> Setting {
     r.settings.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("no {key} in {r:#?}")).clone()
-}
-
-fn no_kvm() -> Option<Result<(), String>> {
-    Some(Err("/dev/kvm is missing.".into()))
 }
 
 #[test]
@@ -65,7 +36,7 @@ fn x86_64_linux_without_kvm_runs_on_simees_own_cpu_and_says_how_to_get_kvm() {
         // Neither a group nor a kernel module helps in there: the container has to be started with the device.
         (Place::Container, absent, "linux-x86_64-no-kvm-container", doc("docs/install.md#linux-a-container-image")),
     ] {
-        let r = recommend(&Facts { place, kvm, hypervisor: no_kvm(), ..host(HostClass::LinuxX86_64) });
+        let r = recommend(&Facts { place, kvm, hypervisor: kvm_missing(), ..host(HostClass::LinuxX86_64) });
         assert_eq!((r.host_class.as_str(), r.supported), (name, Some(true)));
         let accel = row(&r, "accel");
         assert_eq!(
@@ -83,7 +54,7 @@ fn x86_64_linux_without_kvm_runs_on_simees_own_cpu_and_says_how_to_get_kvm() {
 #[test]
 fn an_x86_64_linux_host_that_runs_nothing_gives_both_reasons() {
     let own_cpu = Some(Err("this host's CPU lacks SSE4_1".to_owned()));
-    let r = recommend(&Facts { hypervisor: no_kvm(), own_cpu, ..host(HostClass::LinuxX86_64) });
+    let r = recommend(&Facts { hypervisor: kvm_missing(), own_cpu, ..host(HostClass::LinuxX86_64) });
     assert_eq!((r.supported, r.settings.len(), r.stock_equivalent), (Some(false), 0, None));
     let why = r.why.expect("why");
     assert!(why.contains("/dev/kvm is missing") && why.contains("SSE4_1") && !why.contains(".."), "{why}");
@@ -98,7 +69,7 @@ fn arm64_linux_needs_kvm() {
     assert_eq!((r.host_class.as_str(), r.supported), ("linux-arm64-kvm-headless", Some(true)));
     assert_eq!((row(&r, "accel").value, row(&r, "gpu").value), (json!("kvm"), json!("lavapipe")));
     assert!(row(&r, "accel").why.contains("No Android image has been booted on arm64 KVM hardware yet"));
-    let r = recommend(&Facts { hypervisor: no_kvm(), ..host(HostClass::LinuxArm64) });
+    let r = recommend(&Facts { hypervisor: kvm_missing(), ..host(HostClass::LinuxArm64) });
     assert_eq!((r.host_class.as_str(), r.supported), ("linux-arm64-no-kvm-headless", Some(false)));
     assert!(r.why.is_some_and(|w| w.contains("KVM alone")) && r.instead.is_some_and(|i| i.contains("host_test")) && r.fix.is_some());
 }
@@ -278,14 +249,18 @@ fn a_pin_this_host_cannot_have_fails_its_row() {
         ..Pins::default()
     };
     let bad = Facts {
-        hypervisor: no_kvm(),
+        hypervisor: kvm_missing(),
         udmabuf: Err("No such file or directory".into()),
         renderer: Ok(Some(Renderer { source: Source::Prebuilt, missing: Some(vec!["libX11.so.6".into()]), ..ours() })),
         pinned: pins(mine),
+        pinned_renderer: Some(Err("simee's isn't installed".into())),
         ..host(HostClass::LinuxX86_64)
     };
     let r = recommend(&bad);
-    for (key, differs) in [("accel", false), ("gpu", false), ("renderer_source", false), ("external_memory", true)] {
+    assert!(row(&r, "renderer_source").pinned.and_then(|p| p.why).is_some_and(|w| w.ends_with("as it is: simee's isn't installed")));
+    // Which driver a pinned `gpu` gets is the question for the renderer that loads: here none does.
+    let r = recommend(&Facts { pinned_renderer: None, ..bad.clone() });
+    for (key, differs) in [("accel", false), ("gpu", false), ("external_memory", true)] {
         let s = row(&r, key);
         let pin = s.pinned.expect("pinned");
         assert_eq!((s.status, pin.differs), (Level::Fail, differs), "{key}");
@@ -294,20 +269,6 @@ fn a_pin_this_host_cannot_have_fails_its_row() {
     // The variable decides instead, so the pin stops nothing.
     let s = row(&recommend(&Facts { overrides: vec![("EMU_X86_CPU", "soft".into())], ..bad }), "accel");
     assert!(s.status == Level::Warn && s.pinned.is_some_and(|p| p.why.is_some_and(|w| w.contains("EMU_X86_CPU=soft wins"))));
-}
-
-/// Hosts of every class and place, working and not.
-fn hosts() -> Vec<Facts> {
-    let mut all = Vec::new();
-    for class in HostClass::ALL {
-        for place in [Place::Container, Place::Gpu, Place::Headless] {
-            for works in [true, false] {
-                let f = Facts { place, ..host(class) };
-                all.push(if works { f } else { Facts { hypervisor: no_kvm(), cpus: Some(2), fit: None, ..f } });
-            }
-        }
-    }
-    all
 }
 
 /// A number in a reason would need a source: measured ones are in the document the row names, and API levels, issue numbers and the
@@ -333,86 +294,33 @@ fn every_row_says_where_it_comes_from_and_no_reason_has_a_measurement_in_it() {
     }
 }
 
-/// The documents these tests read, each a literal so that `scripts/bazel-gen.py` finds it.
-const DOCS: [&str; 5] = ["docs/android.md", "docs/benchmarks.md", "docs/host-settings.md", "docs/install.md", "docs/research/renderers.md"];
-
-fn repo(path: &str) -> String {
-    assert!(DOCS.contains(&path), "add {path} to DOCS and run scripts/bazel-gen.py");
-    std::fs::read_to_string(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(path))
-        .unwrap_or_else(|e| panic!("{path}: {e}"))
-}
-
-/// The anchor GitHub gives a heading.
-fn anchor(heading: &str) -> String {
-    let kept = heading.trim().to_lowercase();
-    kept.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).map(|c| if c == ' ' { '-' } else { c }).collect()
-}
-
-fn has_anchor(doc: &str) -> bool {
-    let (path, want) = doc.split_once('#').expect("an anchor");
-    repo(path).lines().filter(|l| l.starts_with('#')).any(|l| anchor(l.trim_start_matches('#')) == want)
-}
-
+/// Both renderers are installed, so a pin to the one simee wouldn't pick boots, and the pinned driver is that renderer's.
 #[test]
-fn every_document_named_has_the_heading() {
-    for doc in MEASURED {
-        assert!(has_anchor(doc), "{doc}");
-    }
-    let fixes = hosts().into_iter().flat_map(|f| {
-        let r = recommend(&f);
-        r.settings.into_iter().map(|s| s.fix).chain([r.fix]).collect::<Vec<_>>()
-    });
-    for fix in fixes.chain([libraries_fix(&["GLIBC_2.38".into()])]) {
-        if let Some(Fix::Doc { doc }) = fix {
-            assert!(has_anchor(&doc), "{doc}");
-        }
-    }
-    assert!(!has_anchor("docs/benchmarks.md#no-such-heading"));
-}
-
-/// The rows of docs/host-settings.md's table are what [`recommend`] says of each class.
-#[test]
-fn the_documents_table_is_this_table() {
-    let table = matrix();
-    assert!(repo("docs/host-settings.md").contains(&table), "docs/host-settings.md's table should be:\n{table}");
-}
-
-fn matrix() -> String {
-    let mut out = String::from(
-        "| Host class | Runs the guest | `gpu` | Renderer | External memory | Huge pages | Asked of the SDK's emulator |\n|---|---|---|---|---|---|---|\n",
-    );
-    let mark = |s: &Setting| {
-        let v = s.value.as_str().map_or_else(|| s.value.to_string(), str::to_owned);
-        match &s.evidence {
-            Evidence::Measured { doc } => format!("`{v}` ([measured]({}))", doc.trim_start_matches("docs/")),
-            Evidence::Probe { .. } => format!("`{v}` (probe)"),
-            Evidence::Estimate { .. } => format!("`{v}` (estimate)"),
-        }
+fn a_pin_to_the_other_installed_renderer_boots() {
+    use sim_core::android_pins::Pins;
+    let google = Renderer { source: Source::Prebuilt, drivers: Drivers { own_lavapipe: false, swiftshader: true }, missing: None };
+    let mine = Pins { renderer_source: Some("prebuilt".into()), gpu: Some("lavapipe".into()), ..Pins::default() };
+    // simee's lavapipe lacks a library here, and Google's renderer doesn't need it.
+    let f = Facts {
+        renderer: Ok(Some(Renderer { missing: Some(vec!["libX11.so.6".into()]), ..ours() })),
+        pinned: pins(mine),
+        pinned_renderer: Some(Ok(Some(google))),
+        ..host(HostClass::LinuxX86_64)
     };
-    for f in hosts() {
-        // One row for the places: they differ in the name and the reasons alone.
-        if f.place != Place::Headless
-            || (f.hypervisor != Some(Ok(())) && !f.class.is_linux() && f.class.boots_guests())
-            || (!f.class.boots_guests() && f.cpus == Some(2))
-        {
-            continue;
-        }
-        let r = recommend(&Facts { cpus: Some(8), ..f });
-        let name = r.host_class.replace("-headless", "-{gpu,headless,container}");
-        if r.supported != Some(true) {
-            out.push_str(&format!("| `{name}` | nothing: see below | | | | | |\n"));
-            continue;
-        }
-        let cell = |key: &str| r.settings.iter().find(|s| s.key == key).map_or_else(|| "does not apply".to_owned(), mark);
-        let stock = r.stock_equivalent.clone().unwrap_or_default().replace("emulator -avd NAME ", "");
-        out.push_str(&format!(
-            "| `{name}` | {} | {} | {} | {} | {} | `{stock}` |\n",
-            cell("accel"),
-            cell("gpu"),
-            cell("renderer_source"),
-            cell("external_memory"),
-            cell("huge_pages")
-        ));
-    }
-    out
+    let r = recommend(&f);
+    let source = row(&r, "renderer_source");
+    let pin = source.pinned.expect("pinned");
+    assert_eq!((source.value, source.status, pin.differs), (json!("fork"), Level::Ok, true));
+    assert!(pin.why.is_some_and(|w| w.contains("would pick fork") && !w.contains("stops")));
+    assert_eq!(row(&r, "gpu").status, Level::Warn, "the missing library, not the pin");
+}
+
+#[test]
+fn a_pin_to_simees_own_cpu_fails_where_that_cannot_run() {
+    let off = sim_core::android_pins::Pins { accel: Some("off".into()), ..Default::default() };
+    let runs = Facts { pinned: pins(off), ..host(HostClass::LinuxX86_64) };
+    assert_eq!(row(&recommend(&runs), "accel").status, Level::Ok);
+    let s = row(&recommend(&Facts { own_cpu: Some(Err("this host's CPU lacks SSE4_1".into())), ..runs }), "accel");
+    assert_eq!((s.value, s.status), (json!("kvm"), Level::Fail));
+    assert!(s.pinned.and_then(|p| p.why).is_some_and(|w| w.contains("stops with an error")));
 }

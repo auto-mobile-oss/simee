@@ -116,18 +116,18 @@ fn settle_renderer() {
     }
 }
 
-/// The renderer features emu turns on (see [`init_renderer`]), with VulkanVirtualQueue when
-/// `virtual_queue` ([`GpuSpec::virtual_queue`]), without the virtio-gpu extensions for a
-/// [`GpuSpec::pipe_gles`] guest, the guest's Vulkan capped at stock's 1.3.0
-/// ([`emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION`]), each of `image`'s features
-/// ([`GpuSpec::image_features`]), without those in `off` ([`GpuSpec::features_off`]), then `extra`
-/// overrides.
 /// The features added last, where the last entry for a name counts: the project's, then the environment's.
 fn with_pinned(pinned: Option<&str>, env: Option<String>) -> Option<String> {
     let all: Vec<&str> = [pinned, env.as_deref()].into_iter().flatten().filter(|f| !f.is_empty()).collect();
     (!all.is_empty()).then(|| all.join(","))
 }
 
+/// The renderer features emu turns on (see [`init_renderer`]), with VulkanVirtualQueue when
+/// `virtual_queue` ([`GpuSpec::virtual_queue`]), without the virtio-gpu extensions for a
+/// [`GpuSpec::pipe_gles`] guest, the guest's Vulkan capped at stock's 1.3.0
+/// ([`emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION`]), each of `image`'s features
+/// ([`GpuSpec::image_features`]), without those in `off` ([`GpuSpec::features_off`]), then `extra`
+/// overrides.
 fn renderer_features(virtual_queue: bool, pipe_gles: bool, image: &[&str], off: &[&str], extra: Option<&str>) -> String {
     let mut features = String::from("RefCountPipe:enabled,GlDirectMem:enabled,");
     features.push_str(emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION);

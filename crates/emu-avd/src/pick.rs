@@ -4,6 +4,8 @@
 //! any host. The environment variables that override a choice are `emu`'s to read.
 
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use sim_core::host_class::HostClass;
 
@@ -126,10 +128,27 @@ pub fn install_libraries(missing: &[String]) -> Option<String> {
     (!packages.is_empty()).then(|| format!("apt-get install -y {}", packages.join(" ")))
 }
 
-/// What the dynamic loader can't find of `library`'s dependencies, by name; None where `ldd` can't be asked.
+/// How long `ldd` may take: a boot and `doctor` wait for it, and a library on a stalled drive never answers.
+const LDD_WAIT: Duration = Duration::from_secs(10);
+
+/// What the dynamic loader can't find of `library`'s dependencies, by name; None where `ldd` can't be asked or doesn't answer in time.
 pub fn missing_libraries(library: &Path) -> Option<Vec<String>> {
-    let out = std::process::Command::new("ldd").arg(library).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output().ok()?;
-    Some(unresolved(&format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
+    let mut ldd = Command::new("ldd");
+    ldd.arg(library).env("LC_ALL", "C");
+    printed(ldd, LDD_WAIT).map(|text| unresolved(&text))
+}
+
+/// What `cmd` prints, its errors after the rest, whatever it exits with; None when it doesn't start or runs past `limit` (then it is
+/// killed).
+fn printed(mut cmd: Command, limit: Duration) -> Option<String> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let read = child.stdout.take().zip(child.stderr.take()).and_then(|(out, err)| sim_core::bounded::read_both(out, err, Some(limit)));
+    if read.is_none() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let (out, err) = read?.ok()?;
+    Some(format!("{}\n{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err)))
 }
 
 /// What `ldd` prints as not found: `libX.so.1 => not found`, or ``version `GLIBC_2.38' not found``.
@@ -379,16 +398,29 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_loader_that_hangs_is_given_up() {
+        let sh = |script: &str| {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", script]);
+            c
+        };
+        assert_eq!(printed(sh("echo a; echo b >&2; exit 1"), Duration::from_secs(10)).as_deref(), Some("a\n\nb\n"));
+        let started = std::time::Instant::now();
+        assert_eq!(printed(sh("exec sleep 30"), Duration::from_millis(100)), None);
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(printed(Command::new("/no/such/ldd"), Duration::from_secs(1)), None);
+    }
+
+    #[test]
     fn missing_libraries_are_installed_by_package_and_an_unknown_one_is_never_guessed() {
         let lib = |names: &[&str]| install_libraries(&names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>());
         assert_eq!(lib(&["libxshmfence.so.1"]).as_deref(), Some("apt-get install -y libxshmfence1"));
         assert_eq!(lib(&["libX11.so.6", "libxcb.so.1"]).as_deref(), Some("apt-get install -y libx11-6 libxcb1"));
         assert_eq!(lib(&["libxshmfence.so.1", "GLIBC_2.38"]), None);
         assert_eq!(lib(&[]), None);
-        // docs/android.md "Rendering modes" has the whole line.
-        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/android.md")).expect("docs/android.md");
-        let all = lib(&LAVAPIPE_LIBRARIES.map(|(l, _)| l)).expect("each has a package");
-        assert!(doc.contains(&all), "{all}");
+        // apps/emu's tests compare the whole line with docs/android.md: read from here, a docs edit would run every job.
+        assert!(lib(&LAVAPIPE_LIBRARIES.map(|(l, _)| l)).is_some(), "each has a package");
     }
 
     #[test]

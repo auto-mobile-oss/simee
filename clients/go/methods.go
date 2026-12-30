@@ -696,7 +696,7 @@ type BootParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Boot calls `boot`: Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: project_file: pins; lower_memory ask: `question`: not booted. companions: linked too. admission: refuse unless admitted, or wait Platforms: Android, iOS.
+// Boot calls `boot`: Boot and wait. iOS: shaped (net shaper), profile (daemons off), ready ui (SpringBoard). Android: lower_memory ask: `question`: not booted. companions: linked Platforms: Android, iOS.
 func (c *Client) Boot(ctx context.Context, params BootParams) (result BootResult, err error) {
 	err = c.do(ctx, "boot", params, params.Extra, true, &result)
 	return result, err

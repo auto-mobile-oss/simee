@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use emu_avd::Avd;
 use emu_avd::pick::{self, Drivers};
-use emu_avd::recommend::{Facts, Fit, Image, OVERRIDES, Place, Renderer, Source, recommend};
+use emu_avd::recommend::{Facts, Fit, Image, OVERRIDES, Place, Renderer, Source, decided_by, recommend};
 use serde_json::Value;
 use sim_core::android_pins::{self, Pinned};
 use sim_core::form_factor::FormFactor;
@@ -37,9 +37,10 @@ pub(crate) struct Known<'a> {
     pub pinned: Option<Pinned>,
 }
 
-/// The pins of `doctor {project_file}`. Without one there are none: a project at the server's directory isn't the caller's.
-pub(crate) fn pinned(p: &Value) -> Result<Option<Pinned>, String> {
-    project_file(p)?.map_or(Ok(None), |file| android_pins::read(&file, HostClass::HOST))
+/// The pins of `doctor {project_file}`, or what is wrong with the file, which is for the report to say. Without one there are none: a
+/// project at the server's directory isn't the caller's.
+pub(crate) fn pinned(p: &Value) -> Result<Result<Option<Pinned>, String>, String> {
+    Ok(project_file(p)?.map_or(Ok(None), |file| android_pins::read(&file, HostClass::HOST)))
 }
 
 /// `project_file`: an absolute path, since the server's directory isn't the caller's.
@@ -54,7 +55,7 @@ fn project_file(p: &Value) -> Result<Option<PathBuf>, String> {
 /// What `boot` and `boot_many` do with `project_file`.
 #[derive(Default)]
 pub(crate) struct Project {
-    /// Added to `emu`'s command line.
+    /// Added to `emu`'s command line. None where the file pins nothing here, as the images-only file of an `emu` too old for the flag.
     pub flags: Vec<String>,
     /// The file, where it pins something for this class of host: what the result names.
     pub pinned_in: Option<String>,
@@ -65,7 +66,7 @@ pub(crate) fn project(p: &Value) -> Result<Project, String> {
     let Some(file) = project_file(p)? else { return Ok(Project::default()) };
     let pins = android_pins::read(&file, HostClass::HOST)?.is_some_and(|p| p.pins != Default::default());
     let file = file.into_os_string().into_string().map_err(|f| format!("project_file isn't text: {}", f.display()))?;
-    Ok(Project { flags: vec!["-project-file".to_owned(), file.clone()], pinned_in: pins.then_some(file) })
+    Ok(if pins { Project { flags: vec!["-project-file".to_owned(), file.clone()], pinned_in: Some(file) } } else { Project::default() })
 }
 
 /// The `recommended` block for this host.
@@ -87,6 +88,7 @@ fn facts(s: &Session, known: &Known) -> Facts {
         kvm: known.kvm,
         whpx: known.whpx.map(|r| r.reason.clone()),
         renderer: renderer(known.sdk),
+        pinned_renderer: pinned_renderer(known.sdk, known.pinned.as_ref(), |var| std::env::var(var).ok()),
         udmabuf: std::fs::OpenOptions::new().read(true).write(true).open("/dev/udmabuf").map(drop).map_err(|e| e.to_string()),
         thp: std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled").ok().and_then(|t| in_brackets(&t)),
         images: images(known, class),
@@ -145,22 +147,39 @@ fn renderer(sdk: Option<&Path>) -> Result<Option<Renderer>, String> {
     let named = std::env::var_os(sdk_renderer::OVERRIDE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
     let choice = sdk_renderer::choose_named(sdk, named.map(|d| (d, sdk_renderer::OVERRIDE_ENV)))?;
     sdk_renderer::check_named_source(fork::named(), choice.as_ref())?;
-    Ok(choice.map(|c| {
-        let own_lavapipe = fork::lavapipe_in(&c.lib64).is_some();
-        Renderer {
-            source: match c.source {
-                sdk_renderer::Source::Override => Source::Named,
-                sdk_renderer::Source::Fork => Source::Fork,
-                sdk_renderer::Source::SdkPackage | sdk_renderer::Source::Simee => Source::Prebuilt,
-            },
-            drivers: Drivers { own_lavapipe, swiftshader: fork::swiftshader_in(&c.lib64) },
-            missing: if own_lavapipe && HostClass::HOST.is_linux() {
-                pick::missing_libraries(&c.lib64.join(fork::LVP_LIBRARY))
-            } else {
-                None
-            },
-        }
-    }))
+    Ok(choice.as_ref().map(described))
+}
+
+/// The renderer a boot would load with the pinned `renderer_source`, as `emu` picks and checks it; None where nothing pins one or a
+/// variable (`env`) decides.
+fn pinned_renderer(
+    sdk: Option<&Path>,
+    pinned: Option<&Pinned>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<Result<Option<Renderer>, String>> {
+    use emu_sdk::{fork, renderer as sdk_renderer};
+    let want: fork::Preference = pinned?.pins.renderer_source.as_deref()?.parse().ok()?;
+    if decided_by("renderer_source", env).is_some() {
+        return None;
+    }
+    let Some(sdk) = sdk else { return Some(Ok(None)) };
+    let choice = sdk_renderer::choose_with(sdk, None, want);
+    let checked = choice.and_then(|c| sdk_renderer::check_source(want, &fork::pinned_as(want), c.as_ref()).map(|()| c));
+    Some(checked.map(|c| c.as_ref().map(described)))
+}
+
+fn described(c: &emu_sdk::renderer::Choice) -> Renderer {
+    use emu_sdk::{fork, renderer as sdk_renderer};
+    let own_lavapipe = fork::lavapipe_in(&c.lib64).is_some();
+    Renderer {
+        source: match c.source {
+            sdk_renderer::Source::Override => Source::Named,
+            sdk_renderer::Source::Fork => Source::Fork,
+            sdk_renderer::Source::SdkPackage | sdk_renderer::Source::Simee => Source::Prebuilt,
+        },
+        drivers: Drivers { own_lavapipe, swiftshader: fork::swiftshader_in(&c.lib64) },
+        missing: if own_lavapipe && HostClass::HOST.is_linux() { pick::missing_libraries(&c.lib64.join(fork::LVP_LIBRARY)) } else { None },
+    }
 }
 
 /// The installed images of this host's ABI, each as an AVD made of it would be.
@@ -239,13 +258,47 @@ mod tests {
         assert!(project(&p).is_err_and(|e| e.contains("simee.toml") && e.contains("android.host.linux-x86_64.gpus")));
         std::fs::write(&file, "[android.host.linux-x86_64]\ngpu = \"host\"\n").expect("write");
         let read = project(&p).expect("reads");
-        assert_eq!(read.flags, ["-project-file", file.to_str().expect("utf8")]);
-        assert_eq!(read.pinned_in.is_some(), HostClass::HOST == HostClass::LinuxX86_64, "named only where it pins something");
-        assert_eq!(pinned(&p).expect("reads").is_some(), HostClass::HOST == HostClass::LinuxX86_64);
+        let here = HostClass::HOST == HostClass::LinuxX86_64;
+        let named = ["-project-file".to_owned(), file.to_str().expect("utf8").to_owned()];
+        assert_eq!(read.flags, if here { &named[..] } else { &[] }, "an older emu refuses the flag, so only where it pins something");
+        assert_eq!(read.pinned_in.is_some(), here);
+        assert_eq!(pinned(&p).expect("a path").expect("reads").is_some(), here);
+        std::fs::write(&file, "[android]\nimages = [\"36\"]\n").expect("write");
+        assert!(project(&p).is_ok_and(|p| p.flags.is_empty() && p.pinned_in.is_none()), "an images-only file");
         let none = project(&serde_json::json!({})).expect("none");
         assert!(none.flags.is_empty() && none.pinned_in.is_none());
-        assert_eq!(pinned(&serde_json::json!({})), Ok(None));
+        assert_eq!(pinned(&serde_json::json!({})), Ok(Ok(None)));
         assert!(project(&serde_json::json!({"project_file": "simee.toml"})).is_err_and(|e| e.contains("absolute")));
+    }
+
+    /// With both renderers installed either pin boots; with Google's alone a pin to simee's stops, in the words `emu` stops with.
+    #[test]
+    fn the_pinned_renderer_is_the_one_a_boot_with_the_pin_loads() {
+        use emu_sdk::fork;
+        let sdk = Scratch::new("simee-recommend-renderers");
+        let google = sdk.join("emulator/lib64");
+        std::fs::create_dir_all(&google).expect("mkdir");
+        std::fs::write(google.join(emu_sdk::renderer::BACKEND), "x").expect("google's");
+        let pin = |source: &str| Pinned {
+            file: "/p/simee.toml".into(),
+            pins: android_pins::Pins { renderer_source: Some(source.into()), ..Default::default() },
+        };
+        let loads = |source: &str| pinned_renderer(Some(&sdk), Some(&pin(source)), |_| None).expect("pinned");
+        let source = |r: Result<Option<Renderer>, String>| r.map(|r| r.map(|r| r.source));
+        assert_eq!(source(loads("prebuilt")), Ok(Some(Source::Prebuilt)));
+        assert!(loads("fork").is_err_and(|e| e.contains("renderer_source = \"fork\" in the project file")));
+        let release = fork::pin().expect("pin").release;
+        let own = fork::dir(&sdk, &release);
+        std::fs::create_dir_all(own.join("lib64")).expect("mkdir");
+        std::fs::write(own.join("lib64").join(emu_sdk::renderer::BACKEND), "x").expect("simee's");
+        let marker = fork::Marker { release, asset: "a".into(), sha256: "ab".into(), base: "none".into(), lavapipe: None };
+        std::fs::write(own.join(fork::MARKER), marker.to_string()).expect("marker");
+        for (name, want) in [("prebuilt", Source::Prebuilt), ("fork", Source::Fork)] {
+            assert_eq!(source(loads(name)), Ok(Some(want)), "{name}");
+        }
+        assert_eq!(pinned_renderer(Some(&sdk), None, |_| None), None);
+        let env = |var: &str| (var == "SIMEE_RENDERER").then(|| "/r".to_owned());
+        assert_eq!(pinned_renderer(Some(&sdk), Some(&pin("fork")), env), None, "the variable decides");
     }
 
     #[test]

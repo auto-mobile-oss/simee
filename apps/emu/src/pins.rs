@@ -9,14 +9,6 @@ use sim_core::host_class::HostClass;
 
 use crate::args::Opts;
 
-/// The variables that decide a pinned key themselves.
-const VARIABLES: [(&str, &str); 4] = [
-    ("accel", "EMU_X86_BOARD"),
-    ("accel", "EMU_X86_CPU"),
-    ("renderer_source", "SIMEE_RENDERER_SOURCE"),
-    ("external_memory", "EMU_RENDERER_FEATURES"),
-];
-
 /// The pins for this host, from the file `-project-file` names or the one at or above `cwd`.
 pub fn find(opts: &Opts, cwd: Option<&Path>) -> Result<Option<Pinned>, String> {
     match (&opts.project_file, cwd) {
@@ -38,18 +30,15 @@ pub fn apply(opts: &mut Opts, pinned: &Pinned, form_factor: FormFactor, env: imp
     let mut used = Vec::new();
     for key in android_pins::KEYS {
         let Some(value) = pins.get(key).filter(|_| android_pins::applies(key, form_factor)) else { continue };
-        let decided = VARIABLES.iter().filter(|(k, _)| *k == key).filter_map(|(_, var)| env(var)).any(|v| {
-            // The features variable is about more than this setting.
-            !v.is_empty() && (key != "external_memory" || v.contains("VulkanExternalMemoryMode:"))
-        });
-        if decided {
+        if emu_avd::recommend::decided_by(key, &env).is_some() {
             continue;
         }
         let free = match key {
             "accel" => !opts.accel_named,
             "gpu" => opts.gpu.is_none() && opts.gpu_driver.is_none(),
             "renderer_source" => opts.renderer.is_none(),
-            "huge_pages" => !opts.thp_named,
+            // On is a wish: `-balloon` was asked for, and huge pages work against it.
+            "huge_pages" => !opts.thp_named && !(opts.balloon && pins.huge_pages == Some(true)),
             "memory_mb" => opts.memory_mb.is_none(),
             "cores" => opts.cores.is_none(),
             _ => true,
@@ -71,6 +60,15 @@ pub fn apply(opts: &mut Opts, pinned: &Pinned, form_factor: FormFactor, env: imp
         used.push(format!("{key} = {}", value.as_str().map_or_else(|| value.to_string(), str::to_owned)));
     }
     used
+}
+
+/// The advertisement's line about the file whose pins this boot has: a boot simee makes again
+/// ([`sim_core::relaunch::with_project_file`]) reads it, since simee's own launches look for none. A path with a line end in it is
+/// left out.
+#[cfg_attr(not(boots), allow(dead_code))]
+pub fn advertised(opts: &Opts) -> String {
+    let file = opts.pinned_in.as_ref().and_then(|f| f.to_str()).filter(|f| !f.contains(['\n', '\r']));
+    file.map(|f| format!("{}={f}\n", android_pins::ADVERTISED_KEY)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -126,6 +124,70 @@ mod tests {
         assert_eq!(used.len(), android_pins::KEYS.len() - 2);
     }
 
+    /// The balloon was asked for by name, and huge pages defeat it: the pin is a wish for auto, where a boot without a balloon has them.
+    #[test]
+    fn huge_pages_pinned_on_give_way_to_a_balloon() {
+        let on = Pinned { file: "/p/simee.toml".into(), pins: Pins { huge_pages: Some(true), ..Pins::default() } };
+        for (line, thp, used) in [("-avd x -balloon", None, 0), ("-avd x", Some(true), 1), ("-avd x -balloon -thp on", Some(true), 0)] {
+            let mut o = opts(line);
+            assert_eq!(apply(&mut o, &on, FormFactor::Phone, |_| None).len(), used, "{line}");
+            assert_eq!(o.thp, thp, "{line}");
+        }
+        assert!(!emu_avd::pick::huge_pages(None, true));
+    }
+
+    #[test]
+    fn the_file_a_boot_used_is_advertised() {
+        let mut o = opts("-avd x");
+        assert_eq!(advertised(&o), "");
+        o.pinned_in = Some("/p/a b/simee.toml".into());
+        assert_eq!(advertised(&o), "project.file=/p/a b/simee.toml\n");
+        o.pinned_in = Some("/p/a\nb/simee.toml".into());
+        assert_eq!(advertised(&o), "");
+    }
+
+    /// A document of this repository. Each is a literal that starts at this crate, as `scripts/bazel-gen.py` and `scripts/ci-scope.py`
+    /// (which then runs these tests for an edit of it and no more) look for them.
+    fn document(path: &str) -> String {
+        const DOCS: [&str; 5] = [
+            "/../../docs/android.md",
+            "/../../docs/benchmarks.md",
+            "/../../docs/host-settings.md",
+            "/../../docs/install.md",
+            "/../../docs/research/renderers.md",
+        ];
+        let from_here = DOCS.iter().find(|d| d.ends_with(&format!("/{path}")));
+        let from_here = from_here.unwrap_or_else(|| panic!("add {path} to DOCS and run scripts/bazel-gen.py"));
+        std::fs::read_to_string(format!("{}{from_here}", env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// The anchor GitHub gives a heading.
+    fn anchor(heading: &str) -> String {
+        let kept = heading.trim().to_lowercase();
+        kept.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).map(|c| if c == ' ' { '-' } else { c }).collect()
+    }
+
+    fn has_anchor(doc: &str) -> bool {
+        let (path, want) = doc.split_once('#').expect("an anchor");
+        document(path).lines().filter(|l| l.starts_with('#')).any(|l| anchor(l.trim_start_matches('#')) == want)
+    }
+
+    #[test]
+    fn every_document_the_recommended_settings_name_has_the_heading() {
+        for doc in emu_avd::recommend::fixtures::documents() {
+            assert!(has_anchor(&doc), "{doc}");
+        }
+        assert!(has_anchor(sim_core::android_pins::DOC));
+        assert!(!has_anchor("docs/benchmarks.md#no-such-heading"));
+    }
+
+    /// The rows of docs/host-settings.md's table are what the recommended settings say of each class.
+    #[test]
+    fn the_documents_table_is_the_recommended_settings() {
+        let table = emu_avd::recommend::fixtures::matrix();
+        assert!(document("docs/host-settings.md").contains(&table), "docs/host-settings.md's table should be:\n{table}");
+    }
+
     #[test]
     fn an_emulator_simee_started_looks_nowhere_by_itself() {
         assert_eq!(look_from(Some("off")), None);
@@ -139,6 +201,8 @@ mod tests {
         let has = |used: &[String], key: &str| used.iter().any(|u| u.starts_with(key));
         let used =
             apply(&mut opts("-avd x"), &pinned(), FormFactor::Phone, env(&[("SIMEE_RENDERER_SOURCE", "fork"), ("EMU_X86_CPU", "soft")]));
+        let named = apply(&mut opts("-avd x"), &pinned(), FormFactor::Phone, env(&[("SIMEE_RENDERER", "/r")]));
+        assert!(!has(&named, "renderer_source") && has(&named, "gpu"), "it names the renderer itself: {named:?}");
         assert!(!has(&used, "renderer_source") && !has(&used, "accel") && has(&used, "gpu"), "{used:?}");
         let used = apply(&mut opts("-avd x"), &pinned(), FormFactor::Phone, env(&[("EMU_RENDERER_FEATURES", "HostComposition:disabled")]));
         assert!(has(&used, "external_memory"), "another feature decides nothing here");

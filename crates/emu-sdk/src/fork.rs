@@ -321,14 +321,15 @@ pub fn source_text() -> Option<String> {
     env.or_else(|| PINNED.get().map(Preference::to_string))
 }
 
+/// How a project file names the source `want`.
+pub fn pinned_as(want: Preference) -> String {
+    format!("renderer_source = \"{want}\" in the project file")
+}
+
 /// What names the source `want`, for an error: the variable, or the project file's key.
 pub fn asked_by(want: Preference) -> String {
     let env = std::env::var(SOURCE_ENV).is_ok_and(|v| !v.trim().is_empty());
-    if !env && PINNED.get().is_some() {
-        format!("renderer_source = \"{want}\" in the project file")
-    } else {
-        format!("{SOURCE_ENV}={want}")
-    }
+    if !env && PINNED.get().is_some() { pinned_as(want) } else { format!("{SOURCE_ENV}={want}") }
 }
 
 /// The source [`SOURCE_ENV`] or a project's pin asks for by name.

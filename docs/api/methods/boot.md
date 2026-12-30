@@ -8,4 +8,4 @@
 - **MCP task:** yes (a Tasks client gets a task, not a blocked call)
 - **Parameters:** `device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?, project_file?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?, lower_memory?(yes|no|ask)`
 
-Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: project_file: pins; lower_memory ask: `question`: not booted. companions: linked too. admission: refuse unless admitted, or wait
+Boot and wait. iOS: shaped (net shaper), profile (daemons off), ready ui (SpringBoard). Android: lower_memory ask: `question`: not booted. companions: linked

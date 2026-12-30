@@ -9791,7 +9791,7 @@
     },
     {
       "deprecated": null,
-      "description": "Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: project_file: pins; lower_memory ask: `question`: not booted. companions: linked too. admission: refuse unless admitted, or wait",
+      "description": "Boot and wait. iOS: shaped (net shaper), profile (daemons off), ready ui (SpringBoard). Android: lower_memory ask: `question`: not booted. companions: linked",
       "input_schema": {
         "properties": {
           "admission": {
