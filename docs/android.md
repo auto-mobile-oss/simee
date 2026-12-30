@@ -1654,6 +1654,16 @@ so far, and what it doesn't:
   host's `adbkey.pub` lines to `/data/misc/adb/adb_keys` before the container starts;
   `AdbAuth::Disabled` keeps the image's setting, which leaves the loopback port open to every
   local user. The caller chooses; there is no default.
+- **What Android's init needs from a host it doesn't own (`launch.rs`).** Found by booting the pinned
+  image rootless on hosted x86-64 and arm64 runners (#210). `/dev/kmsg` is a named pipe that ends in
+  the boot log, because init and what it starts before `logd` write their errors only there.
+  `kptr_restrict`, `mmap_rnd_bits` and `mmap_rnd_compat_bits` are files of the container's own, because
+  init writes them, reads them back and reboots when they differ, and they belong to the whole host.
+  `/proc/sys/net` is writable: it is the container's network namespace's, and Android's network stack
+  sets `eth0` up through it. `ueventd` is asked for a 64 KB socket buffer in place of 16 MB, which only
+  the host's root may have. pasta runs with `--no-netns-quit`: without it, Ubuntu 24.04's stops at
+  once, refused the namespace's directory. A rootless container still doesn't finish booting: init's
+  mounts, its loop devices and its BPF programs need host root, and nothing in simee answers them yet.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
   the overlay, `/dev`, devpts, `/proc` and its masks, `/sys` read-only throughout, and the pivot:

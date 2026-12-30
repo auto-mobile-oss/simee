@@ -421,6 +421,12 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         steps.push(Step::Write { path: file, content: keys.iter().map(|k| format!("{k}\n")).collect(), mode: 0o644 });
     }
 
+    // The image's own vendor file first, if it has one: the last value read is the one that counts.
+    let ueventd = at(UEVENTD_RC);
+    let own = view.read(&spec.rootfs.join(UEVENTD_RC).display().to_string()).unwrap_or_default();
+    steps.push(Step::Mkdir(ueventd.parent().expect("the file has a directory").to_path_buf()));
+    steps.push(Step::Write { path: ueventd, content: format!("{own}\nuevent_socket_rcvbuf_size 64K\n"), mode: 0o644 });
+
     // The container's own network namespace is empty (loopback only, and down) until the parent
     // attaches the uplink; this brings the guest's end up.
     steps.extend(net.guest_commands().into_iter().map(Step::Run));
@@ -482,7 +488,8 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     // expose the host kernel (kcore, the sysrq trigger) or tune it (/proc/sys).
     let proc = at("proc");
     steps.push(Step::Mkdir(proc.clone()));
-    steps.push(mount(Some("proc"), "proc", proc.clone(), &["nosuid", "nodev", "noexec"]));
+    // hidepid and gid (AID_READPROC) as Android's init mounts it.
+    steps.push(mount(Some("proc"), "proc", proc.clone(), &["nosuid", "nodev", "noexec", "hidepid=invisible", "gid=3009"]));
     for name in PROC_MASKED_FILES {
         if view.exists(&format!("/proc/{name}")) {
             steps.push(Step::Mount(Mount {
@@ -508,8 +515,39 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
                 options: vec![],
                 recursive: false,
             }));
+            // A mount of its own, made first, keeps its own flags: `netd` and the network stack write
+            // here, and these settings are the container's network namespace's, not the host's.
+            if name == "sys" && view.exists("/proc/sys/net") {
+                let net = proc.join("sys/net");
+                steps.push(Step::Mount(Mount {
+                    fstype: None,
+                    source: net.display().to_string(),
+                    target: net,
+                    options: vec![],
+                    recursive: false,
+                }));
+            }
             steps.push(Step::ReadOnly(proc.join(name)));
         }
+    }
+
+    // Files of the container's own over the settings `/init` must be able to raise (`SYSCTLS`).
+    let sysctls = spec.dir.join("sysctl");
+    for (i, (name, value)) in SYSCTLS.iter().filter(|(name, _)| view.exists(&format!("/proc/sys/{name}"))).enumerate() {
+        if i == 0 {
+            // In memory, and mounted here only until the pivot: no host disk shows up in the guest.
+            steps.push(Step::Mkdir(sysctls.clone()));
+            steps.push(mount(Some("tmpfs"), "tmpfs", sysctls.clone(), &["mode=755", "nosuid", "nodev", "noexec"]));
+        }
+        let own = sysctls.join(name.replace('/', "."));
+        steps.push(Step::Write { path: own.clone(), content: format!("{value}\n"), mode: 0o644 });
+        steps.push(Step::Mount(Mount {
+            fstype: None,
+            source: own.display().to_string(),
+            target: proc.join("sys").join(name),
+            options: vec![],
+            recursive: false,
+        }));
     }
 
     // /sys is the host's (a user namespace can't mount a sysfs without owning the network
@@ -534,6 +572,17 @@ const PROC_MASKED_FILES: [&str; 6] = ["kcore", "keys", "latency_stats", "timer_l
 const PROC_MASKED_DIRS: [&str; 2] = ["acpi", "scsi"];
 /// Paths under `/proc` that stay visible but can't be written.
 const PROC_READ_ONLY: [&str; 5] = ["bus", "fs", "irq", "sys", "sysrq-trigger"];
+
+/// Where the guest's `ueventd` reads the vendor's settings. Android asks for a 16 MB socket buffer
+/// there, more than `net.core.rmem_max` lets anyone but the host's root have, and `ueventd` aborts
+/// without it (four times, and `/init` reboots). A container gets few device events: 64 KB will do.
+const UEVENTD_RC: &str = "vendor/etc/ueventd.rc";
+
+/// Kernel settings Android's `/init` writes, reads back, and reboots without (its
+/// `SetKptrRestrictAction` and `SetMmapRndBitsAction`), with the values it asks for. They are the
+/// host's, for every process on it, so the container gets files of its own in their place: the host
+/// keeps what it had, and nothing in the container changes with them.
+const SYSCTLS: [(&str, &str); 3] = [("kernel/kptr_restrict", "2"), ("vm/mmap_rnd_bits", "32"), ("vm/mmap_rnd_compat_bits", "16")];
 
 /// POSIX-shell single quoting: safe for any bytes but NUL.
 pub fn quote(s: &str) -> String {
@@ -593,10 +642,22 @@ impl Plan {
 
     /// [`Plan::script`] ending in `argv` instead of `/init`, for exercising the mounts.
     pub fn script_with(&self, argv: &[String]) -> String {
+        self.script_after(&[], argv)
+    }
+
+    /// [`Plan::script`] with `/dev/kmsg` bound to the pipe at `pipe` (see [`Kmsg`]).
+    fn script_logging_to(&self, pipe: &Path) -> String {
+        let target = self.root.join("dev/kmsg");
+        let bind = Mount { fstype: None, source: pipe.display().to_string(), target: target.clone(), options: vec![], recursive: false };
+        self.script_after(&[Step::Touch(target), Step::Mount(bind)], &self.init)
+    }
+
+    /// The plan's steps, then `extra`, then `argv` in the container.
+    fn script_after(&self, extra: &[Step], argv: &[String]) -> String {
         let mut s = String::from("set -eu\nstep() { \"$@\" || { echo \"emu: container setup failed: $*\" >&2; exit 1; }; }\n");
         s.push_str("# The parent writes the id maps, then a line.\nread -r _go\n");
         let words = |argv: &[String]| argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ");
-        for step in &self.steps {
+        for step in self.steps.iter().chain(extra) {
             let line = match step {
                 Step::Mkdir(p) => format!("step mkdir -p {}", quote(&p.display().to_string())),
                 Step::Touch(p) => format!("step touch {}", quote(&p.display().to_string())),
@@ -903,6 +964,58 @@ pub struct Container {
     child: Child,
     /// The network helpers and the loopback forward; dropped (and stopped) after the child.
     net: Session,
+    /// Keeps the guest's `/dev/kmsg` readable while the container runs.
+    _kmsg: Option<Kmsg>,
+}
+
+/// The guest's `/dev/kmsg`: a named pipe whose lines go to a log. Android's init and the programs it
+/// starts before `logd` write there and nowhere else, and the host's own isn't theirs to write, so
+/// without it a container that ends early leaves no reason. Any host user may write to the pipe
+/// (container root is one), but only this process reads it.
+struct Kmsg {
+    path: PathBuf,
+    /// A writer of our own: the copying thread sees the end once this and the container's are gone.
+    _writer: std::fs::File,
+}
+
+impl Kmsg {
+    /// Makes the pipe at `path` and copies it to `log`, on a thread, until this and every other
+    /// writer is gone.
+    fn start(path: PathBuf, mut log: std::fs::File) -> Result<Kmsg> {
+        use rustix::fs::{Mode, OFlags};
+        let what = |doing: &str| format!("{doing} {}", path.display());
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(what("removing the old"))(e)),
+            _ => {}
+        }
+        let out = Command::new("mkfifo").args(["-m", "622"]).arg(&path).output().map_err(io("running mkfifo"))?;
+        if !out.status.success() {
+            return Err(Error::Invalid(format!("{}: {}", what("making the pipe"), String::from_utf8_lossy(&out.stderr).trim())));
+        }
+        // Without `NONBLOCK` this open would wait for a writer, and the writer's for a reader.
+        let reader = rustix::fs::open(&path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
+            .map_err(|e| io(what("reading"))(e.into()))?;
+        let writer = std::fs::OpenOptions::new().write(true).open(&path).map_err(io(what("opening")))?;
+        rustix::fs::fcntl_setfl(&reader, OFlags::empty()).map_err(|e| io(what("reading"))(e.into()))?;
+        let mut reader = std::fs::File::from(reader);
+        std::thread::Builder::new()
+            .name("container-kmsg".into())
+            .spawn(move || {
+                // Keeps reading if the log can't take it (a full disk): a full pipe would stop the guest.
+                let mut buf = [0; 4096];
+                while let Ok(n @ 1..) = std::io::Read::read(&mut reader, &mut buf) {
+                    let _ = std::io::Write::write_all(&mut log, &buf[..n]);
+                }
+            })
+            .map_err(io("starting the kmsg thread"))?;
+        Ok(Kmsg { path, _writer: writer })
+    }
+}
+
+impl Drop for Kmsg {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 impl Container {
@@ -941,8 +1054,9 @@ impl Drop for Container {
     }
 }
 
-/// Starts `/init` for `plan`, its console and boot output going to `log` (the network helpers'
-/// files go next to it, which must be a directory the launching user can write). Call it from a
+/// Starts `/init` for `plan`, its console, its kernel log ([`Kmsg`]) and the setup's messages going to
+/// `log` (the network helpers' files go next to it, which must be a directory the launching user can
+/// write and others can search). Call it from a
 /// thread that lives as long as the container: the kernel's parent-death signal follows the thread
 /// that spawned the child (`crate::helper`).
 pub fn start(plan: &Plan, log: &Path) -> Result<Container> {
@@ -950,8 +1064,10 @@ pub fn start(plan: &Plan, log: &Path) -> Result<Container> {
     let dir = log.parent().ok_or_else(|| Error::Invalid(format!("the log {} has no directory", log.display())))?;
     let file = std::fs::File::create(log).map_err(io(format!("creating {}", log.display())))?;
     let err = file.try_clone().map_err(io("duplicating the log handle"))?;
-    let (child, net) = spawn_container(plan, &plan.script(), dir, Stdio::from(file), Stdio::from(err))?;
-    Ok(Container { child, net })
+    check_searchable(&plan.idmap, &dir.join("kmsg"))?;
+    let kmsg = Kmsg::start(dir.join("kmsg"), file.try_clone().map_err(io("duplicating the log handle"))?)?;
+    let (child, net) = spawn_container(plan, &plan.script_logging_to(&kmsg.path), dir, Stdio::from(file), Stdio::from(err))?;
+    Ok(Container { child, net, _kmsg: Some(kmsg) })
 }
 
 #[cfg(test)]
@@ -1096,9 +1212,13 @@ mod tests {
                 "bind /proc/irq -> /proc/irq",
                 "ro /proc/irq",
                 "bind /proc/sys -> /proc/sys",
+                "bind /proc/sys/net -> /proc/sys/net",
                 "ro /proc/sys",
                 "bind /proc/sysrq-trigger -> /proc/sysrq-trigger",
                 "ro /proc/sysrq-trigger",
+                "tmpfs /avd/Pixel.avd/simee/container/sysctl",
+                "bind /avd/Pixel.avd/simee/container/sysctl/kernel.kptr_restrict -> /proc/sys/kernel/kptr_restrict",
+                "bind /avd/Pixel.avd/simee/container/sysctl/vm.mmap_rnd_bits -> /proc/sys/vm/mmap_rnd_bits",
                 "rbind /sys -> /sys",
                 "tmpfs /sys/firmware",
             ],
@@ -1164,7 +1284,11 @@ mod tests {
         }
         // The read-only remount follows its own bind mount.
         let ro = p.steps.iter().position(|s| *s == Step::ReadOnly(p.root.join("proc/sys"))).expect("ro");
-        assert!(matches!(&p.steps[ro - 1], Step::Mount(m) if m.target == p.root.join("proc/sys") && m.fstype.is_none()));
+        // The container's network settings are a mount of their own before that, so they stay writable.
+        for (back, name) in [(2, "proc/sys"), (1, "proc/sys/net")] {
+            assert!(matches!(&p.steps[ro - back], Step::Mount(m) if m.target == p.root.join(name) && m.fstype.is_none()), "{name}");
+        }
+        assert!(!p.steps.contains(&Step::ReadOnly(p.root.join("proc/sys/net"))));
     }
 
     #[test]
@@ -1299,11 +1423,30 @@ mod tests {
     }
 
     #[test]
+    fn ueventd_asks_for_a_buffer_it_may_have_and_keeps_the_images_settings() {
+        let content = |v: &FakeView| {
+            let p = plan_of(&spec(), v);
+            let want = p.root.join(UEVENTD_RC);
+            p.steps
+                .iter()
+                .find_map(|s| match s {
+                    Step::Write { path, content, .. } if *path == want => Some(content.clone()),
+                    _ => None,
+                })
+                .expect("the settings file")
+        };
+        assert_eq!(content(&host()), "\nuevent_socket_rcvbuf_size 64K\n");
+        let theirs = spec().rootfs.join(UEVENTD_RC).display().to_string();
+        let v = host().file(&theirs, "/dev/gpu 0666 root root");
+        assert_eq!(content(&v), "/dev/gpu 0666 root root\nuevent_socket_rcvbuf_size 64K\n");
+    }
+
+    #[test]
     fn adb_authentication_is_off_in_the_image_and_on_with_keys() {
         // Disabled: the image's own setting, nothing added.
         let off = plan_of(&spec(), &host());
         assert!(!off.init.iter().any(|a| a.starts_with("ro.adb.secure")), "{:?}", off.init);
-        assert!(!off.steps.iter().any(|s| matches!(s, Step::Write { .. })));
+        assert!(!off.steps.iter().any(|s| matches!(s, Step::Write { path, .. } if path.ends_with(ADB_KEYS_PATH.trim_start_matches('/')))));
         // Keys: the property, and the keys where adbd reads them, before the container starts.
         let mut s = spec();
         s.adb_auth = AdbAuth::Keys(vec!["QAAAA host-key user@host".into(), "QBBBB other".into()]);
@@ -1369,6 +1512,40 @@ mod tests {
         let s = p.script_with(&["/bin/sh".into(), "-c".into(), "echo hi".into()]);
         assert!(s.ends_with("'pivot' '/avd/Pixel.avd/simee/container/merged' '--' '/bin/sh' '-c' 'echo hi'\n"), "{s}");
         assert_eq!(s.lines().count(), p.script().lines().count());
+    }
+
+    #[test]
+    fn the_guests_kernel_log_is_the_launchers_pipe() {
+        let p = plan_of(&spec(), &host());
+        let s = p.script_logging_to(Path::new("/avd/Pixel.avd/simee/kmsg"));
+        let bind = "step 'mount' '--bind' '/avd/Pixel.avd/simee/kmsg' '/avd/Pixel.avd/simee/container/merged/dev/kmsg'\n";
+        let (bound, dev) = (s.find(bind).expect("bound"), s.find("'tmpfs' '/avd/Pixel.avd/simee/container/merged/dev'").expect("/dev"));
+        assert!(dev < bound && bound < s.find("'pivot'").expect("pivot"), "{s}");
+        assert_eq!(p.script().lines().count() + 2, s.lines().count());
+    }
+
+    #[test]
+    fn what_the_guest_logs_reaches_the_file_and_the_pipe_goes_away() {
+        let dir = std::env::temp_dir().join(format!("emu-container-kmsg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (pipe, log) = (dir.join("kmsg"), dir.join("boot.log"));
+        std::fs::write(&pipe, "a leftover").expect("an old file");
+        let kmsg = Kmsg::start(pipe.clone(), std::fs::File::create(&log).expect("log")).expect("start");
+        // Two writers, one after the other, as init and what it starts are.
+        for line in ["<6>init: init first stage started!\n", "<3>apexd: no\n"] {
+            std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).open(&pipe).expect("open"), line.as_bytes())
+                .expect("write");
+        }
+        let want = "<6>init: init first stage started!\n<3>apexd: no\n";
+        let read = || std::fs::read_to_string(&log).expect("log");
+        let end = Instant::now() + Duration::from_secs(10);
+        while read() != want && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(read(), want);
+        drop(kmsg);
+        assert!(!pipe.exists());
+        std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
     #[test]
@@ -1626,7 +1803,7 @@ mod tests {
         let alive = |pid: u32| rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid as i32).expect("pid")).is_ok();
         let child = Command::new("sleep").arg("600").spawn().expect("sleep");
         let pid = child.id();
-        let c = Container { child, net: Session::default() };
+        let c = Container { child, net: Session::default(), _kmsg: None };
         assert!(alive(pid));
         drop(c);
         assert!(!alive(pid));

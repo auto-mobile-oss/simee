@@ -1,0 +1,51 @@
+name: Container launcher
+
+# The container backend's launcher against a real kernel with binder (crates/emu-container/tests/real_host.rs),
+# as an unprivileged user and as root. Every other job skips those tests: they need user namespaces and binder (#210).
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/container-launch.yml
+      - crates/emu-container/**
+
+concurrency:
+  group: container-launch-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Binder, user namespaces and pasta
+        run: |
+          sudo apt-get update -q
+          scripts/ci/apt-install.sh "linux-modules-extra-$(uname -r)" passt uidmap
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
+          grep binder /proc/filesystems
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The container's root is another user, who must reach the helper.
+          chmod o+x "$HOME"
+      - name: Build
+        run: |
+          cargo test --locked -p simee-emu-container --test real_host --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "real_host") | .executable' >"$RUNNER_TEMP/test"
+          test -x "$(cat "$RUNNER_TEMP/test")"
+      - name: As an unprivileged user
+        working-directory: crates/emu-container
+        run: SIMEE_E2E_CONTAINER=1 "$(cat "$RUNNER_TEMP/test")" --nocapture --test-threads=1
+      - name: As root
+        working-directory: crates/emu-container
+        run: sudo SIMEE_E2E_CONTAINER=1 "$(cat "$RUNNER_TEMP/test")" --nocapture --test-threads=1
