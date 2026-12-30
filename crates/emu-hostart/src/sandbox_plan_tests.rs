@@ -1,6 +1,7 @@
 use sim_core::scratch::Scratch;
 
 use super::*;
+use crate::app::OPENGL;
 
 fn never() -> bool {
     false
@@ -107,4 +108,63 @@ fn a_path_that_isnt_there_is_an_error_not_a_rule() {
     let reads = [dir.join("none")];
     let e = Plan::new(3, &Inputs { program: &program, run: &dir, reads: &reads, env: &[] }, &never).err();
     assert!(e.is_some_and(|e| e.to_string().contains("none")));
+}
+
+/// A program whose loader is a script that lists libraries as `ld.so --list` does: `libGLESv2.so` needs two X11 files and a
+/// third that isn't installed, the others only what is under `dir/sys`.
+fn with_renderer(dir: &Path, renderer: bool) -> Plan {
+    let sys = dir.join("sys");
+    std::fs::create_dir_all(&sys).expect("sys");
+    for f in ["libX11.so.6", "libxcb.so.1", "libc.so.6"] {
+        std::fs::write(sys.join(f), "x").expect(f);
+    }
+    // A link: a rule names the real file.
+    let _ = std::os::unix::fs::symlink(sys.join("libxcb.so.1"), sys.join("libxcb-link.so"));
+    let loader = dir.join("loader");
+    let script = format!(
+        "case \"$2\" in\n*libGLESv2.so) echo '\\tlibX11.so.6 => {0}/libX11.so.6 (0x1)'; echo '\\tlibxcb.so => {0}/libxcb-link.so (0x2)'; echo '\\tlibXext.so.6 => not found';;\n*) echo '\\tlibc.so.6 => {0}/libc.so.6 (0x3)';;\nesac\n",
+        sys.display()
+    );
+    sim_core::script::write_script(&loader, &script);
+    let program = dir.join("program");
+    std::fs::write(&program, elf_with(loader.to_str().expect("utf8"))).expect("program");
+    let (run, folder) = (dir.join("run"), dir.join("gles_angle"));
+    std::fs::create_dir_all(&run).expect("run");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let mut reads = vec![dir.join("given")];
+    std::fs::create_dir_all(&reads[0]).expect("given");
+    if renderer {
+        for name in OPENGL {
+            std::fs::write(folder.join(name), "x").expect(name);
+        }
+        reads.push(folder);
+    }
+    Plan::new(3, &Inputs { program: &program, run: &run, reads: &reads, env: &[] }, &never).expect("a plan")
+}
+
+#[test]
+fn a_renderer_adds_the_files_its_libraries_list_and_nothing_else() {
+    let dir = Scratch::new("emu-hostart-plan-renderer");
+    let (with, without) = (with_renderer(&dir, true), with_renderer(&dir, false));
+    let paths = |p: &Plan| p.rules.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+    let extra: Vec<_> = with.rules.iter().filter(|r| !without.rules.contains(r)).collect();
+    // The folder is a read rule of its own; the rest are exactly the listed files, each by its real path, read only.
+    let real = |name: &str| std::fs::canonicalize(dir.join("sys").join(name)).expect("there");
+    let want = [real("libX11.so.6"), real("libxcb.so.1")];
+    let files: Vec<_> = extra.iter().filter(|r| !r.path.to_bytes().ends_with(b"/gles_angle")).collect();
+    assert_eq!(files.len(), want.len(), "{files:?}");
+    for path in &want {
+        assert_eq!(access(&with, path), fs::READ_FILE, "{path:?}");
+    }
+    assert!(files.iter().all(|r| r.access == fs::READ_FILE), "no directory, no write, no execute");
+    assert_eq!(extra.len(), files.len() + 1, "and the renderer's folder, which was already read by `reads`");
+    assert_eq!(paths(&without).len() + extra.len(), paths(&with).len());
+    assert!(with.rules.iter().all(|r| r.path.to_bytes() != dir.join("sys").as_os_str().as_bytes()), "never the folder of them");
+}
+
+#[test]
+fn a_library_the_loader_cant_find_is_left_out_and_the_plan_stands() {
+    let dir = Scratch::new("emu-hostart-plan-notfound");
+    let p = with_renderer(&dir, true);
+    assert!(p.rules.iter().all(|r| !r.path.to_bytes().ends_with(b"libXext.so.6")));
 }

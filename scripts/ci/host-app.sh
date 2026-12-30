@@ -75,11 +75,25 @@ prepare() {
   # Neither needs the other. The install runs no cargo, so it doesn't wait for this one's lock.
   timed "compile of the sandbox's tests" "${sandbox[@]}" --no-run &
   i=$!
+  # Builds emu, then fetches: after the compile above on cargo's lock, beside the install.
+  timed renderer renderer &
+  local r=$!
   # In a shell of its own, as a failed install ends its shell and the compile must be waited for all the same.
   timed install install &
   wait $! || failed+=(install)
   wait "$i" || failed+=("the sandbox's tests")
+  wait "$r" || failed+=(renderer)
   ((${#failed[@]} == 0)) || die "failed: ${failed[*]}"
+}
+
+# simee's own Android renderer (ANGLE on SwiftShader), which `host_app`'s OpenGL tests need and which runs in the sandbox (#5841): the
+# repository's own `emu -provision-renderer`, whose downloads are pinned and checked by emu-sdk. About 350 MB for Google's emulator
+# package, of which the renderer's libraries are kept, and 24 MB for simee's gfxstream and lavapipe. The license is accepted here: CI has
+# no terminal to ask at.
+renderer() {
+  cargo build --locked --profile ci -p simee-emu || die "emu didn't build"
+  ANDROID_SDK_ROOT=$sdk SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 target/ci/emu -provision-renderer || die "the renderer didn't install"
+  [[ -n $(find "$sdk/simee/renderer" -path '*/gles_angle/libGLESv2.so' -print -quit 2>/dev/null) ]] || die "no ANGLE in the renderer"
 }
 
 # An APK with nothing in it: `host-app` installs the runtime and builds what each run shares, then finds no app to start.

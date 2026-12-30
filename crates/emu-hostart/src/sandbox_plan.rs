@@ -9,6 +9,11 @@
 //!
 //! - the libraries `ld.so --list` names for the program (glibc and what it brings), read, and `/etc/ld.so.cache`,
 //!   which the loader opens first;
+//! - when a run has the Android renderer's folder (`reads` holds one with ANGLE's `libGLESv2.so`, #5841), the files
+//!   `ld.so --list` names for `libEGL.so`, `libGLESv2.so` and `libvk_swiftshader.so`, read, by their real paths: ANGLE
+//!   links the system's X11 libraries (`libX11`, `libXext`, `libxcb` and what those need), which the dynamic loader
+//!   opens whether or not they are used. Only those files: no folder, no X server, no socket. One the loader can't
+//!   find is left out, and the library then fails to load, which the app sees as having no OpenGL;
 //! - `/dev/urandom`, which Java's random numbers read;
 //! - `/sys/devices/system/cpu`, which ART reads for the processors it may use;
 //! - `/proc/PID` of the process itself, whole: ART reads `maps` and `task/*/stat` for its stack and its threads, and a
@@ -22,6 +27,7 @@ use std::time::Duration;
 
 use sim_core::host_test::Ending;
 
+use crate::app::OPENGL;
 use crate::launch::{self, Leftovers};
 use crate::sandbox_filter::Filter;
 use crate::{Error, Result};
@@ -133,11 +139,16 @@ impl Plan {
         }
         let bytes = std::fs::read(inputs.program).map_err(Error::io(inputs.program))?;
         plan.allow(inputs.program, fs::READ_FILE | fs::EXECUTE)?;
-        if let Some(loader) = interpreter(&bytes) {
-            let loader = PathBuf::from(loader);
-            plan.allow(&loader, fs::READ_FILE | fs::EXECUTE)?;
-            for library in libraries(&loader, inputs.program, inputs.env, canceled)? {
+        let loader = interpreter(&bytes).map(PathBuf::from);
+        if let Some(loader) = &loader {
+            plan.allow(loader, fs::READ_FILE | fs::EXECUTE)?;
+            for library in libraries(loader, inputs.program, inputs.env, canceled)? {
                 plan.allow(&library, fs::READ_FILE)?;
+            }
+        }
+        if let Some(loader) = loader.as_deref() {
+            for library in renderer_libraries(loader, inputs, canceled) {
+                plan.allow_if_there(&library, fs::READ_FILE);
             }
         }
         for path in SYSTEM_READS {
@@ -227,6 +238,26 @@ fn libraries(loader: &Path, program: &Path, env: &[(OsString, OsString)], cancel
         )));
     }
     Ok(parse_list(&text))
+}
+
+/// The libraries the renderer's own three need, when a read folder holds it: what `ld.so --list` finds for each. A listing
+/// that fails, or a library it doesn't find, gives fewer files and never an error: the run goes on without OpenGL.
+fn renderer_libraries(loader: &Path, inputs: &Inputs<'_>, canceled: &(dyn Fn() -> bool + Sync)) -> Vec<PathBuf> {
+    let Some(folder) = inputs.reads.iter().find(|dir| dir.join(OPENGL[1]).is_file()) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for name in OPENGL {
+        let mut command = std::process::Command::new(loader);
+        command.arg("--list").arg(folder.join(name)).env_clear().envs(inputs.env.iter().map(|(k, v)| (k, v)));
+        let Ok(seen) = launch::supervise(&mut command, Leftovers::Kill, LISTING, 64 << 10, &|_| {}, canceled) else { continue };
+        for path in parse_list(&String::from_utf8_lossy(&seen.output)) {
+            if !found.contains(&path) {
+                found.push(path);
+            }
+        }
+    }
+    found
 }
 
 /// The paths in `ld.so --list`'s lines: `libc.so.6 => /lib/libc.so.6 (0x7f..)` and `/lib64/ld-linux-x86-64.so.2 (0x7f..)`.

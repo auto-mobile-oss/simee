@@ -130,21 +130,13 @@ fn broadcasts(to: &Path) -> Option<()> {
     )
 }
 
-/// Whether the tests of an app's own OpenGL run here, and the arguments that go with them. A Mac's run in the sandbox, and say
-/// "skipped:" without simee's Android renderer (`emu -provision-renderer`).
-///
-/// On Linux they run unconfined (`--no-sandbox`; the fixture is simee's own), and only where the renderer is: ANGLE's `libGLESv2.so`
-/// links the system's X11 libraries, which the sandbox doesn't let the app read (docs/host-app.md "OpenGL ES", #5841), so
-/// in the sandbox they would fail. The CI job that runs this file (scripts/ci/host-app.sh) sets `SIMEE_REQUIRE_SANDBOX`, may find a
-/// renderer in its runner's SDK, and fails any run that says "skipped:": so there they say "not run:", and the job stays green for
-/// that stated reason. Whoever lets the sandbox read those libraries removes this and the `--no-sandbox`.
+/// Whether the tests of an app's own OpenGL run here, and the arguments that go with them. They run in the sandbox, as every
+/// test of this file does, wherever simee's Android renderer is installed (`emu -provision-renderer`; the sandbox may read the
+/// system libraries ANGLE links, docs/host-app.md "OpenGL ES"), and say "not run:" without it. The CI job that runs this file
+/// installs the renderer (scripts/ci/host-app.sh), so there they run, confined.
 fn opengl_runs() -> Option<&'static [&'static str]> {
     if cfg!(target_os = "macos") {
         return Some(&[]);
-    }
-    if std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_some() {
-        eprintln!("not run: ANGLE's libraries aren't readable in the sandbox (#5841), and this run must be confined");
-        return None;
     }
     let angle = sdk_root().is_some_and(|sdk| {
         ["simee/renderer/current/lib64", "emulator/lib64"].iter().any(|d| sdk.join(d).join("gles_angle/libEGL.so").is_file())
@@ -153,7 +145,7 @@ fn opengl_runs() -> Option<&'static [&'static str]> {
         eprintln!("not run: simee's Android renderer isn't installed (emu -provision-renderer)");
         return None;
     }
-    Some(&["--no-sandbox"])
+    Some(&[])
 }
 
 /// An APK of a manifest and files.
