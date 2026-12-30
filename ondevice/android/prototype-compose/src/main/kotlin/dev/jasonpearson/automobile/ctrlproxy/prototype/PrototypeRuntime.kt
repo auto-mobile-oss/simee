@@ -350,9 +350,18 @@ class PrototypeRuntime(
 
   fun timerReports(): List<PrototypeTimerReport> = timerEngine.reports()
 
-  /** Steps the timers, then the ends of the fake store's subscriptions (#4094). */
-  suspend fun advanceClock(ms: Int): Int =
-    timerEngine.advance(ms).also { commerceModule?.advance(ms.toLong()) }
+  /**
+   * Steps the timers, then the ends of the fake store's subscriptions (#4094) and the scheduled
+   * notifications (#4093).
+   */
+  suspend fun advanceClock(ms: Int): Int {
+    val fired = timerEngine.advance(ms)
+    commerceModule?.advance(ms.toLong())
+    platformRegistry.modules.filterIsInstance<PrototypeNotificationsModule>().forEach {
+      it.advance(ms.toLong())
+    }
+    return fired
+  }
 
   /** Host-only outcome queue, scoped to this shown runtime. */
   fun queueCallOutcome(call: String, outcome: JsonObject) {

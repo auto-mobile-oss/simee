@@ -11,8 +11,16 @@ use crate::media_item;
 pub const PLATFORM_ERROR_CODES: [&str; 8] =
     ["unsupported", "unavailable", "permission_denied", "invalid_args", "cancelled", "timeout", "too_many_in_flight", "platform_error"];
 
-/// The longest clock step one call takes, in milliseconds.
-pub const MAX_ADVANCE_MS: u64 = 3_600_000;
+/// The longest clock step one call takes, in milliseconds: a week, the longest a scheduled notification waits.
+pub const MAX_ADVANCE_MS: u64 = 604_800_000;
+
+/// The longest step a runtime takes in one message, in milliseconds.
+pub const ADVANCE_STEP_MS: u64 = 3_600_000;
+
+/// The steps a clock step of `ms` is sent as.
+pub fn advance_steps(ms: u64) -> impl Iterator<Item = u64> {
+    (0..ms.div_ceil(ADVANCE_STEP_MS)).map(move |n| (ms - n * ADVANCE_STEP_MS).min(ADVANCE_STEP_MS))
+}
 
 /// What a delivered event or outcome may weigh as compact JSON, so the runtime never cuts it.
 fn budget() -> usize {

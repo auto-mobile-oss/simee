@@ -226,6 +226,9 @@ interface PrototypeNotificationSource {
     delayMs: Long,
   )
 
+  /** Brings scheduled notifications closer by [ms]; what is due by then is posted. */
+  fun advance(prototypeId: String, ms: Long)
+
   /** Removes posted and scheduled notifications. */
   fun cancel(prototypeId: String, ids: Set<String>)
 
