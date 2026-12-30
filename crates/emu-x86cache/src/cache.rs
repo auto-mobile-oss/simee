@@ -698,7 +698,10 @@ impl Cache {
     /// The vCPUs are told once for `TELL` blocks. Until then the blocks' pages keep their marks, and a store to one of them tells the vCPUs
     /// itself.
     pub fn retire(&self, most: usize, host: &dyn Host) -> usize {
-        self.retire_and_tell(most, TELL, host)
+        // An experiment's (#4837).
+        static HOW: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let tell = *HOW.get_or_init(|| std::env::var("EMU_X86_TELL").ok().and_then(|n| n.parse().ok()).unwrap_or(TELL));
+        self.retire_and_tell(most, tell, host)
     }
 
     fn retire_and_tell(&self, most: usize, tell: usize, host: &dyn Host) -> usize {
