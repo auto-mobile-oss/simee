@@ -27,6 +27,32 @@ pub use emu_x86soft::Error as SoftError;
 #[cfg(hv_kvm_x86)]
 pub const CPU_VAR: &str = "EMU_X86_CPU";
 
+/// The MiB of translated code that simee's own CPU keeps, `soft_x86::CODE_CACHE_MB` without it. More of it opens apps sooner, and
+/// takes as much more memory. Nothing reads it on KVM.
+#[cfg(hv_kvm_x86)]
+pub const CODE_CACHE_VAR: &str = "EMU_X86_CODE_CACHE_MB";
+
+/// The sizes measured, and room below them for a small host. Above 1 GiB nothing was gained.
+#[cfg(any(hv_kvm_x86, test))]
+const CODE_CACHE_MB: std::ops::RangeInclusive<u32> = 64..=1024;
+
+/// The MiB of translated code that `EMU_X86_CODE_CACHE_MB` asks for, or the default.
+#[cfg(hv_kvm_x86)]
+pub fn code_cache_mb() -> anyhow::Result<u32> {
+    code_cache_size(std::env::var_os(CODE_CACHE_VAR).as_deref()).map_err(anyhow::Error::msg)
+}
+
+/// What [`CODE_CACHE_VAR`]'s value `var` asks for.
+#[cfg(any(hv_kvm_x86, test))]
+fn code_cache_size(var: Option<&std::ffi::OsStr>) -> Result<u32, String> {
+    match var.map(|v| v.to_string_lossy()).as_deref().map(str::trim) {
+        None | Some("") => Ok(super::soft_x86::CODE_CACHE_MB),
+        Some(said) => said.parse().ok().filter(|mb| CODE_CACHE_MB.contains(mb)).ok_or_else(|| {
+            format!("EMU_X86_CODE_CACHE_MB={said}: use a whole number of MiB, {} to {}", CODE_CACHE_MB.start(), CODE_CACHE_MB.end())
+        }),
+    }
+}
+
 /// What runs the guest's instructions on x86-64 Linux.
 #[cfg(any(hv_kvm_x86, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +143,10 @@ impl Hypervisor {
         super::soft_x86::forget();
         Ok(match cpu {
             Cpu::Kvm => Hypervisor::Kvm(Arc::new(super::kvm_x86::Hypervisor::new(cpus)?)),
-            Cpu::Soft(engine) => Hypervisor::Soft(Arc::new(super::soft_x86::Hypervisor::new(cpus, engine))),
+            Cpu::Soft(engine) => {
+                let hv = super::soft_x86::Hypervisor::new(cpus, engine).code_cache_mb(code_cache_mb()?);
+                Hypervisor::Soft(Arc::new(hv))
+            }
         })
     }
 
@@ -305,6 +334,20 @@ mod tests {
         assert_eq!(chosen(Some("soft")), Ok(Some(Cpu::Soft(Engine::Translate))));
         assert_eq!(chosen(Some("interpreter")), Ok(Some(Cpu::Soft(Engine::Interpret))));
         assert_eq!(chosen(Some("tcg")), Err("EMU_X86_CPU=tcg: use kvm, soft or interpreter".into()));
+    }
+
+    #[test]
+    fn the_code_cache_has_its_default_size_or_the_one_that_is_named() {
+        let size = |var: Option<&str>| code_cache_size(var.map(std::ffi::OsStr::new));
+        for var in [None, Some(""), Some(" ")] {
+            assert_eq!(size(var), Ok(512), "{var:?}");
+        }
+        for (var, mb) in [("64", 64), (" 256 ", 256), ("1024", 1024)] {
+            assert_eq!(size(Some(var)), Ok(mb), "{var}");
+        }
+        for var in ["0", "63", "1025", "4294967296", "-1", "256M", "many"] {
+            assert_eq!(size(Some(var)), Err(format!("EMU_X86_CODE_CACHE_MB={var}: use a whole number of MiB, 64 to 1024")));
+        }
     }
 
     #[cfg(unix)]

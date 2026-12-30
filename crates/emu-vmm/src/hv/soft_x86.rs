@@ -31,8 +31,8 @@ use crate::x86::pio::GuestNanos;
 
 /// The guest's MAXPHYADDR, with room for the graphics window above any RAM a guest gets.
 const PHYSICAL_BITS: u8 = 40;
-/// Bytes of translated code to keep. Committed as used.
-const CODE_CACHE: u32 = 256 << 20;
+/// MiB of translated code to keep, unless the caller has another size. Committed as used.
+pub const CODE_CACHE_MB: u32 = 512;
 
 /// The running machine, for host memory mapped from any thread ([`current`]).
 static CURRENT: Mutex<Weak<Machine>> = Mutex::new(Weak::new());
@@ -70,6 +70,8 @@ pub(super) fn forget() {
 pub struct Hypervisor {
     cpus: u32,
     engine: Engine,
+    /// In bytes.
+    code_cache: u32,
     clock: Arc<dyn Clock>,
     /// Built around the first RAM that is mapped.
     machine: OnceLock<Arc<Machine>>,
@@ -126,9 +128,15 @@ impl Hypervisor {
         Hypervisor::with_clock(cpus, engine, Arc::new(HostTime))
     }
 
+    /// With room for `mb` MiB of translated code.
+    pub fn code_cache_mb(self, mb: u32) -> Hypervisor {
+        Hypervisor { code_cache: mb << 20, ..self }
+    }
+
     /// On another counter than the host's TSC.
     pub(crate) fn with_clock(cpus: u32, engine: Engine, clock: Arc<dyn Clock>) -> Hypervisor {
-        Hypervisor { cpus, engine, clock, machine: OnceLock::new(), sleeper: OnceLock::new(), doorbells: Mutex::default() }
+        let code_cache = CODE_CACHE_MB << 20;
+        Hypervisor { cpus, engine, code_cache, clock, machine: OnceLock::new(), sleeper: OnceLock::new(), doorbells: Mutex::default() }
     }
 
     /// The clock a guest that suspends sleeps in. It doesn't drive the guest's time here.
@@ -166,7 +174,7 @@ impl Hypervisor {
             ram: ram.clone(),
             model: host_model(PHYSICAL_BITS),
             engine: self.engine,
-            code_cache: CODE_CACHE,
+            code_cache: self.code_cache,
             clock: self.clock.clone(),
         })?;
         // Weak: the machine has the RAM.
