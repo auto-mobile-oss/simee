@@ -10,7 +10,8 @@
 
 use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::{Node, ObserveFrame};
-use sim_core::selector::{self as lookup, Intent, Resolved, scroll_search};
+use sim_core::selector::still::Still;
+use sim_core::selector::{self as lookup, Intent, Resolved};
 
 use crate::by_selector::{Io, SHOWN, Target, describe, has_focus, parsed, texts_on_screen};
 use crate::params::{opt_u64, str_param};
@@ -196,8 +197,9 @@ pub(crate) fn run(io: &mut dyn Io, req: &Request) -> Result<Value, String> {
     let mut polls = 0u32;
     // Which path read the screen, as `observe` says it.
     let mut path = Map::new();
-    // The state the condition holds in, and since when.
-    let mut held: Option<(u64, u64)> = None;
+    // Since when the condition has held, and for `count_stable` with how many matches.
+    let mut held: Option<(Option<usize>, u64)> = None;
+    let mut still = Still::default();
     loop {
         polls += 1;
         let raw = io.observe();
@@ -225,11 +227,19 @@ pub(crate) fn run(io: &mut dyn Io, req: &Request) -> Result<Value, String> {
         };
         held = match (&seen.unmet, frame) {
             (None, Some(frame)) => {
-                let state = seen.count.map_or_else(|| scroll_search::fingerprint(frame), |n| n as u64);
-                Some((state, held.filter(|(s, _)| *s == state).map_or(now, |(_, since)| since)))
+                let moved = still.moved(frame) && seen.count.is_none();
+                Some((seen.count, held.filter(|(n, _)| !moved && *n == seen.count).map_or(now, |(_, since)| since)))
             }
-            _ => None,
+            (_, frame) => {
+                if let Some(frame) = frame {
+                    still.moved(frame);
+                }
+                None
+            }
         };
+        if seen.count.is_none() && still.ticking() > 0 {
+            path.insert("volatile_nodes".into(), json!(still.ticking()));
+        }
         if held.is_some_and(|(_, since)| now.saturating_sub(since) >= req.quiet_ms) {
             return Ok(answer(req, true, (waited, polls), &seen, None, path));
         }

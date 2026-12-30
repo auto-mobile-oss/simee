@@ -761,6 +761,9 @@ One call instead of a loop of `observe` calls (#4768): AutoMobile's `observe {wa
 
 - `selector` takes the keys listed under "Gestures on an element".
 - `quiet_ms` on any condition asks that it held, with nothing on screen changing, for that long. It is 300 for `count_stable` and `stable`, else 0.
+- A text that keeps changing (a stopwatch, a typing indicator) doesn't hold the wait up. Once it changed in two of three comparisons it is ignored
+  from its next change on, as AutoMobile does, and `volatile_nodes` says how many are. A clock that ticks each second changes too seldom for that:
+  it lets a `quiet_ms` of 300 through, but none of a second or more.
 - It answers `{for, matched, waited_ms, polls, target?, count?}`; `target`'s `x`, `y` is where a `tap` would land.
 - The time counts from the end of the first read, which can take seconds when it starts the device's reader.
 - After `timeout_ms` (5000, at most 60000) `matched` is false with the `reason` and the first texts `on_screen`, and the CLI exits non-zero.

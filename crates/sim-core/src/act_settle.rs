@@ -200,7 +200,7 @@ fn fnv(parts: &[&[u8]]) -> u64 {
 }
 
 /// A node's identity in a snapshot: its window and key.
-type Id = (i64, String);
+pub(crate) type Id = (i64, String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Sig {
@@ -423,7 +423,7 @@ fn diff(previous: &Snapshot, next: &Snapshot) -> Diff {
 /// they are masked, and a transition that rewrites one node's text twice and then stops is not
 /// taken for a tick (#17692).
 #[derive(Default)]
-struct Tracker {
+pub(crate) struct Tracker {
     volatile: BTreeSet<Id>,
     /// The text changes of the last two comparisons, newest last.
     recent: Vec<BTreeSet<Id>>,
@@ -432,7 +432,7 @@ struct Tracker {
 impl Tracker {
     /// Records this comparison's text changes and returns those that still count: every one that
     /// wasn't already volatile before it.
-    fn mask(&mut self, text_changed: &[Id]) -> Vec<Id> {
+    pub(crate) fn mask(&mut self, text_changed: &[Id]) -> Vec<Id> {
         let changes: BTreeSet<Id> = text_changed.iter().cloned().collect();
         let loud: Vec<Id> = text_changed.iter().filter(|id| !self.volatile.contains(*id)).cloned().collect();
         for id in &changes {
@@ -447,7 +447,7 @@ impl Tracker {
         loud
     }
 
-    fn volatile(&self) -> usize {
+    pub(crate) fn volatile(&self) -> usize {
         self.volatile.len()
     }
 }
