@@ -75,7 +75,7 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
 | [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
-| [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
+| [Screenshot and tap as a command, iOS](#screenshot-and-tap-as-a-command-ios) | screenshot 13.9 ms, tap 57.4 ms via `simee serve`; 96.1, 143.0 ms in its own process | `simctl io screenshot` 479.0 ms; no tap | M3 Max, 2026-12-30, simee 0.7.1 | `scripts/bench/ios-command.sh` |
 | [Screenshot as a command, Android](#screenshot-as-a-command-android) | 11.2 ms via `simee serve`, 11.0 ms in its own process | SDK emulator, `adb exec-out screencap` 536.6 ms on software graphics, 537.0 ms with `-gpu host` | M3 Max, 2026-12-29, simee 0.7.1 | `scripts/bench/android-command.sh` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
 | [HTTPS inspection, per request](#https-inspection-per-request) | new host, first byte 0.711 ms; open connection 40.3 us; 64 MiB at 1299 MB/s | direct 0.312 ms, 19.3 us, 4236 MB/s; tunnel (inspection off) 0.423 ms, 33.0 us, 3643 MB/s | M3 Max, 2026-12-07 | `scripts/bench/proxy-tls.sh --rounds 5` |
@@ -1021,11 +1021,28 @@ host also held 48 AVDs and 100 simulators):
 | screenshot, base64 in the reply | 107.8 ms | 34.8 ms |
 | tap, then screenshot to a file | 241.2 ms | 88.9 ms |
 
-One screenshot as a command (a process per call), same device and hour, median of 7 interleaved
-(load 13-69): `simee screenshot` forwarded to `simee serve` 36 ms, `simee screenshot` in its own
-process (`SIMEE_IN_PROCESS=1`) 173 ms, `xcrun simctl io <udid> screenshot` 601 ms. Reproduce:
-`scripts/bench/ios-command.sh --rounds 7 --calls 1`, which also times `simee tap` both ways
-([farm.md](farm.md#forwarding-to-simee-serve)'s 321 against 83 ms).
+### Screenshot and tap as a command, iOS
+
+One screenshot or tap as a command (a new process per call, timed from spawn to exit, the picture written to a file) on one
+new iPhone 17 (iOS 27.2, Xcode 27.2), booted headless and given 120 s to settle. M3 Max (Mac15,9), macOS 27.3.1,
+simee 0.7.1 (e8f466be5; the run used its content as 6dfcc8a36, before the squash merge), 2026-12-30, quiet gate passed after
+31 s (1-minute load 7.8 at the start, 4.0 at the end), AC power. Median of 5 rounds of 60 calls after an unrecorded
+round. `simctl` has no tap:
+
+| Command | through `simee serve` | simee in its own process | `xcrun simctl io` |
+| --- | --- | --- | --- |
+| screenshot, PNG | 13.9 ms | 96.1 ms | 479.0 ms |
+| screenshot, PNG, right after the screen changed | 14.1 ms | | |
+| screenshot, half-scale JPEG | 10.4 ms | 93.3 ms | |
+| half-scale JPEG, right after the screen changed | 11.9 ms | | |
+| tap (40 ms of it the finger's [default hold](#ios-input-defaults)) | 57.4 ms | 143.0 ms | |
+| screenshot after 1 s idle (12 calls a round) | 25.1 ms | 129.4 ms | 516.1 ms |
+| tap after 1 s idle (12 calls a round) | 72.0 ms | 175.2 ms | |
+
+The PNG is 3,178 KB from simee and 3,580 KB from `simctl`; the half-scale JPEG is 85 KB. `simee serve` keeps the last
+picture of an unchanged screen, hence the "right after the screen changed" rows. The run before this one (36, 173 and 601 ms,
+2026-11-26) was on an earlier macOS under a load of 13 to 69, so the two don't show how much simee changed. Reproduce:
+`scripts/bench/ios-command.sh`, then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
 
 ### Screenshot as a command, Android
 
