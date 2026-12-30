@@ -607,7 +607,15 @@ mod tests {
         #[cfg(target_os = "macos")]
         #[test]
         fn an_access_list_that_lets_others_in_is_refused() {
+            /// Clears the lists as the test ends, however it does: the `deny` keeps the folder from being removed.
+            struct Clear(PathBuf);
+            impl Drop for Clear {
+                fn drop(&mut self) {
+                    let _ = Command::new("/bin/chmod").arg("-RN").arg(&self.0).status();
+                }
+            }
             let mac = Mac::new("acl");
+            let _clear = Clear(mac.root.clone());
             mac.uid("0");
             let acl = |change: &str, entry: &str, at: &Path| {
                 let done = Command::new("/bin/chmod").args([change, entry]).arg(at).status().expect("chmod");

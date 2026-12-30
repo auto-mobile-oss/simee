@@ -25,5 +25,7 @@
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
+    <!-- simee's simulated push (#4093): DUMP lets the shell in and no other app. -->
+    <receiver android:name="dev.jasonpearson.automobile.prototype.appshell.PrototypePushReceiver" android:exported="true" android:permission="android.permission.DUMP"/>
   </application>
 </manifest>

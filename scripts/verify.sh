@@ -49,6 +49,7 @@ crates=(
   "crates/emu-rammap Simee/Rammap simee.rammap"
   "crates/emu-ticks Simee/Ticks simee.ticks"
   "crates/emu-x86walk Simee/X86walk simee.x86walk"
+  "crates/emu-a64walk Simee/A64walk simee.a64walk"
   "crates/emu-gpumath Simee/Gpumath simee.gpumath"
   "crates/emu-guestclock Simee/Guestclock simee.guestclock"
   "crates/emu-netpkt Simee/Netpkt simee.netpkt"

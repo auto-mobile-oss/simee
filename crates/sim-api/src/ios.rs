@@ -7220,8 +7220,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         // A prototype in the app `prototype_launch` started (#2529): native only, stock `unsupported`.
         "prototype" => {
-            let udid = s.device(p)?.info().udid;
-            crate::prototype::call_ios(&udid, p)
+            let d = s.device(p)?;
+            crate::prototype::call_ios(&d.info().udid, p, |app, payload| stock_settings::push_prototype(&d, app, payload))
         }
         // CtrlProxy's XCTest runner (#2458): native installs through CoreSimulator, stock `simctl install`;
         // both start it with `xcodebuild test-without-building`.

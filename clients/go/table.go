@@ -224,7 +224,7 @@ var methodHashes = [...]uint64{
 	0xaa2dcc92eed14406, // keyboard_profiles
 	0xc3f98fc989a4cfd6, // ble_peripheral
 	0x31963d90b5912d48, // keystore
-	0x5828700ed05d9034, // prototype
+	0x64d9a0eebb6a2cc5, // prototype
 	0xe46949fa364637e3, // clipboard_get
 	0xdf0b1508e107428c, // clipboard_set
 	0xee7d90ffaf9df623, // locale
