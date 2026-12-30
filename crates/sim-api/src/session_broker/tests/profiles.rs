@@ -105,6 +105,9 @@ fn a_plain_boot_turns_the_jobs_of_the_session_before_on_first() {
         let undo = json!({"device": out["device"], "name": "slim", "undo": true, "owner": out["lease"]["owner"]});
         assert_eq!(undone(&t), [&undo]);
         let at = |hit: fn(&str, &Value) -> bool| t.calls.iter().position(|(m, p)| hit(m, p));
+        // Under the open's lease: no undo of a canceled call has the device by then, nor can take it.
+        let leased = at(|m, p| m == "device_lease" && p["action"] == "acquire");
+        assert!(leased.is_some() && leased < at(|m, p| m == "profile" && p["undo"] == true), "{:?}", t.methods());
         assert!(at(|m, p| m == "profile" && p["undo"] == true) < at(|m, _| m == "boot"), "{:?}", t.methods());
         assert_boot(&t, &out, None);
         assert_eq!((&said(&out)["name"], &said(&out)["error"]), (&json!("none"), &error));
