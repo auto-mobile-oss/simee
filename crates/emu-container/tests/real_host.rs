@@ -172,6 +172,9 @@ while read -r l; do echo "UID $l"; done < /proc/self/uid_map
 [ -e /proc/1/root/etc/hostname ] && echo LEAK_PROC_ROOT
 [ -s /proc/kcore ] && echo KCORE_VISIBLE
 [ -e /dev/null ] && echo devnull
+[ -e /proc/sys/kernel/kptr_restrict ] && { echo 2 > /proc/sys/kernel/kptr_restrict; read -r v < /proc/sys/kernel/kptr_restrict; echo "KPTR $v"; }
+[ -e /proc/sys/net/ipv4/ip_forward ] && { echo 1 > /proc/sys/net/ipv4/ip_forward; read -r v < /proc/sys/net/ipv4/ip_forward; echo "FORWARD $v"; }
+(echo 1 > /proc/sys/vm/overcommit_memory) 2>/dev/null && echo SYS_WRITABLE
 [ -L /dev/ptmx ] && echo ptmx
 while read -r k v; do case "$k" in Uid:|Gid:|Groups:) echo "PROC $k $v";; esac; done < /proc/self/status
 "#;
@@ -228,6 +231,20 @@ fn real_host_mounts_pivots_and_leaves_no_path_to_the_host() {
             assert!(o.split(',').any(|f| f == "ro"), "{path} should be read-only: {o}");
         }
     }
+
+    // The setting Android's init insists on takes a write, which stays in the container.
+    let kptr = "/proc/sys/kernel/kptr_restrict";
+    if FsView.exists(kptr) {
+        assert!(stdout.contains("KPTR 2"), "{stdout}\n{stderr}");
+        let line = mounts.iter().find(|l| mountpoint(l) == kptr).expect("a mount of its own");
+        assert!(line.contains(" - tmpfs tmpfs "), "not the host's: {line}");
+    }
+
+    // Its network settings are its own to change; the rest of /proc/sys stays read-only.
+    if FsView.exists("/proc/sys/net/ipv4/ip_forward") {
+        assert!(stdout.contains("FORWARD 1"), "{stdout}\n{stderr}");
+    }
+    assert!(!stdout.contains("SYS_WRITABLE"), "{stdout}");
 
     // Container root is not host root.
     let map: Vec<Vec<&str>> = stdout.lines().filter_map(|l| l.strip_prefix("UID ")).map(|l| l.split_whitespace().collect()).collect();

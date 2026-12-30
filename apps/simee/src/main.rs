@@ -336,6 +336,10 @@ enum Cmd {
         /// run. Without it, findings don't change the exit status.
         #[arg(long)]
         check: bool,
+        /// Also say what this kind of host should run Android devices with: each setting's value, why, whether
+        /// that was measured, probed or estimated, and a fix.
+        #[arg(long)]
+        recommend: bool,
     },
     /// Open the desktop window of this simee's version: one installed beside simee or in its
     /// package's prefix, else (macOS) one in /Applications or ~/Applications, else one fetched
@@ -4608,8 +4612,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             not_missing(&r, "devices")?;
         }
-        Cmd::Doctor { platform, json, fix, yes, check } => {
-            let params = doctor::params(platform.as_deref());
+        Cmd::Doctor { platform, json, fix, yes, check, recommend } => {
+            let params = doctor::params(platform.as_deref(), recommend, std::env::current_dir().ok().as_deref());
             let mut r = call("doctor", params.clone())?;
             if fix {
                 let mut ask = |q: &str| ask_a_person(q);
@@ -4807,6 +4811,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if wipe_data {
                 params["wipe_data"] = json!(true);
             }
+            doctor::set_project(&mut params, std::env::current_dir().ok().as_deref());
             set_hardware(&mut params, [("gpu", json!(gpu)), ("memory_mb", json!(memory_mb)), ("cores", json!(cores))]);
             if companions {
                 params["companions"] = json!(true);
@@ -4826,6 +4831,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             };
             let timed = lower_memory::start(params, lower_memory.as_deref(), &lower_memory::Terminal::here(), boot, ask_a_person)?;
             if let Some(line) = lower_memory::line(&timed) {
+                writeln!(err, "{line}")?;
+            }
+            if let Some(line) = doctor::pins_line(&timed) {
                 writeln!(err, "{line}")?;
             }
             // What the boot waited out on the way (an Android ANR dialog after boot, #2403).
@@ -4903,9 +4911,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             set_admission(&mut params, admission, admission_timeout);
             set_balloon(&mut params, balloon, balloon_mib);
+            doctor::set_project(&mut params, std::env::current_dir().ok().as_deref());
             let boot = |params| call("boot_many", params);
             let r = lower_memory::start(params, lower_memory.as_deref(), &lower_memory::Terminal::here(), boot, ask_a_person)?;
             if let Some(line) = lower_memory::line(&r).filter(|_| !json) {
+                writeln!(err, "{line}")?;
+            }
+            if let Some(line) = doctor::pins_line(&r).filter(|_| !json) {
                 writeln!(err, "{line}")?;
             }
             for c in r["cloned"].as_array().into_iter().flatten() {

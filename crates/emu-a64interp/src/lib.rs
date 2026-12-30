@@ -16,11 +16,16 @@
 extern crate std;
 
 mod atomic;
+mod crypto;
+mod float;
 mod fp;
 mod integer;
 mod memory;
 mod mmu;
 mod system;
+mod vector;
+mod vector_float;
+mod vector_memory;
 
 use emu_a64dec::{Args, Feature, Insn, Op, Reg};
 
@@ -70,9 +75,6 @@ pub enum Step {
     Hypercall(u16),
     /// `SMC` at EL1, the same by the other conduit.
     SecureCall(u16),
-    /// The instruction at the PC is one this CPU doesn't run yet: floating point or Advanced SIMD.
-    /// Nothing changed.
-    Unimplemented(u32),
 }
 
 /// What an instruction did, before the PC moves.
@@ -82,7 +84,6 @@ pub(crate) enum Done {
     Moved,
     /// The PC moves on, and the step says this.
     Then(Step),
-    Unimplemented,
 }
 
 pub(crate) type Ran = Result<Done, Exception>;
@@ -117,7 +118,6 @@ pub fn step<E: Env>(cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> Step {
             cx.cpu.pc = cx.cpu.pc.wrapping_add(4);
             step
         }
-        Ok(Done::Unimplemented) => Step::Unimplemented(word),
         Err(e) => take(cx.cpu, e),
     }
 }

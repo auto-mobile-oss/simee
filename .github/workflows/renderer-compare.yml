@@ -81,7 +81,7 @@ jobs:
           pinned=$(sed -n 's/^release=//p' crates/emu-sdk/renderer-pin.txt)
           FORK_TAG=${FORK_TAG:-$pinned}
           { echo "FORK_TAG=$FORK_TAG"; echo "PINNED_TAG=$pinned"; } >> "$GITHUB_ENV"
-          [[ "$FORK_TAG" =~ ^simee-[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]] || { echo "fork_tag must look like simee-YYYY.MM.DD"; exit 2; }
+          [[ "$FORK_TAG" =~ ^simee-[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]] || { echo "fork_tag must look like simee-YYYY.MM.DD[.N]"; exit 2; }
       - run: bash scripts/bench/test-renderer-compare.sh
       - run: cargo build --locked --release -p simee-emu
       - run: cargo build --locked --release -p simee-emu-gfxstream --example renderer_caps
@@ -173,7 +173,7 @@ jobs:
           pinned=$(sed -n 's/^release=//p' crates/emu-sdk/renderer-pin.txt)
           FORK_TAG=${FORK_TAG:-$pinned}
           { echo "FORK_TAG=$FORK_TAG"; echo "PINNED_TAG=$pinned"; } >> "$GITHUB_ENV"
-          [[ "$FORK_TAG" =~ ^simee-[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]] || { echo "fork_tag must look like simee-YYYY.MM.DD"; exit 2; }
+          [[ "$FORK_TAG" =~ ^simee-[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]] || { echo "fork_tag must look like simee-YYYY.MM.DD[.N]"; exit 2; }
       - run: bash scripts/bench/test-renderer-compare.sh
       - run: cargo build --locked --release -p simee-emu
       - run: cargo build --locked --release -p simee-emu-gfxstream --example renderer_caps

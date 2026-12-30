@@ -13,6 +13,7 @@ mod atomics;
 mod branches;
 mod coverage;
 mod exceptions;
+mod fp;
 mod integer;
 mod memory;
 mod mmu;

@@ -100,6 +100,7 @@
 - `issue_gate.py` (reads the shell command, URL or MCP call without running it, and looks up who wrote what it would print)
 - `issues.py` (issues, comments and reviews with only the text of the logins in `.github/trusted-authors`: `show N`, `list`, `search`; `--outside` prints one number whole, which the hook has the owner approve; `hook` says whether the hook runs in this session)
 - `kvm-android.sh` (boots an arm64 AVD under the KVM backend with KVM nested in QEMU TCG, on an arm64 host with no `/dev/kvm`; `kvm-android.yml`) (#6224)
+- `soft-arm-boot.sh` (boots an arm64 system image's kernel on simee's own arm64 CPU, on a host with no hypervisor; `soft-arm-boot.yml`) (#6233)
 - `kvm-smoke.sh` (the KVM backend's boot smoke test: `emu-vmm` boots an arm64 kernel on the stock board and the guest powers off through PSCI once init has run on every vCPU; emulated under QEMU TCG by default, `--native` with `/dev/kvm`)
 - `live-demo.sh` (the website's live demo: streams running Android devices (one under emu, one under the SDK's emulator) to the demo relay over WHIP with ffmpeg)
 - `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)
@@ -167,7 +168,7 @@
 - `test-oci-entrypoint.sh`: `../packaging/oci/entrypoint.sh` with stub simee, emu and pkill: what it installs, stdin and stdout kept for `simee mcp`, and a SIGTERM reaching the server, then the devices (#4245)
 - `test-ondevice-build.sh`: `ondevice-build.sh android` and `ios:fixtures` with a fake `bazel`: what they build and test, the APKs' and apps' names, and the release key's signing with no password on a command line (#4732)
 - `test-hive-repair.sh`: `hive-repair.sh` on a fake restored home: what it finds, repairs once and leaves alone
-- `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
+- `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal; and that `check.sh` and `check-merge.sh` keep no incremental caches on a Mac
 - `test-sim-core-modules.sh`: `sim-core-modules.py` on a fixture tree: the edges, the cycle, leaves, outside crates, stable JSON
 - `test-sccache-env.sh`: `sccache-env.sh` with a fake `sccache`: what it sets and keeps, `run`, the refusal without sccache
 - `test-script-tests.sh`: `script-tests.sh` on a fixture tree: a failing new test fails the run, exceptions without a reason or for a missing file fail, `# needs:` skips

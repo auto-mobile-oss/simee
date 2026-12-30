@@ -171,6 +171,7 @@ impl<'a> AvdReboots<'a> {
         let running = device.running()?;
         let line = android.instance_command_line(running);
         let flags = line.as_ref().map(|(argv, _)| sim_core::relaunch::carried_flags(argv)).unwrap_or_default();
+        let flags = sim_core::relaunch::with_project_file(flags, android.pinned_in(running).as_deref());
         let source = line.map(|(_, source)| source);
         Ok(AvdReboots { android, avd: device.info.udid.clone(), port: running.console_port, timeout: BOOT_WAIT, flags, source })
     }

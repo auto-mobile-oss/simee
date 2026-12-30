@@ -160,7 +160,8 @@ The driver's own sleeps are 1 µs and then 2, and setting timers that short took
 (#5582): the first length, at five or six places in each library. Those sleeps are still shorter than the time KVM itself looks for work before it lets a halted
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
 no root is needed; a kernel without the setting (before 5.11) keeps its own. Other images have other builds of the driver, and emu leaves them alone.
-To turn all of it off, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, the sleeps of 1 and 2 µs cut all CPU by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
+With the sleeps the driver's two threads meet more often, so a race of the driver's own that refuses `vkBindImageMemory` shows more often
+([Limits of simee's own CPU](#limits-of-simees-own-cpu), #6134). To turn all of it off, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, the sleeps of 1 and 2 µs cut all CPU by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
 on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
 The longer sleeps take another 3 to 9% off launcher swipes, and 6 to 7% off a Settings scroll on three of the five images measured, with no clear change on `default` of API 35 and 34
 ([benchmarks](benchmarks.md#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582)).
@@ -472,8 +473,8 @@ Host requirements:
   and `emu -provision-renderer` install it with simee's lavapipe ("The fork's renderer release"
   below). Rendering is software Vulkan on lavapipe for every `-gpu` mode; `-gpu swiftshader` runs
   SwiftShader only where the renderer's `lib64/vulkan` has it, and there is no host GPU backend.
-  The overlay has no Vulkan loader, so the host needs `libvulkan1`, and lavapipe needs the X11
-  and xcb libraries listed there. Without a renderer `emu` refuses the boot and names
+  The overlay has no Vulkan loader, so the host needs `libvulkan1`; lavapipe needs
+  nothing beyond glibc and the C++ runtime. Without a renderer `emu` refuses the boot and names
   `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
   ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
 - **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`
@@ -675,8 +676,11 @@ drawing runs on its lavapipe:
 | `software`, `guest`, `off`, `none` | simee's lavapipe | stock's in-guest notice (the flag; `off` and `none` in `config.ini` are ignored) |
 | `swiftshader`, `swiftshader_indirect` | SwiftShader (x86_64; the arm64 renderer has none and runs lavapipe) | on arm64 |
 
-lavapipe links the host's X11 and xcb libraries and `libxshmfence`. On x86_64, when `ldd` can't find one,
-`emu` names it and runs SwiftShader, which is slower. On Debian and Ubuntu:
+lavapipe needs no X11 packages: it links glibc and the C++ runtime, and loads the X11 client libraries only for
+a program that draws into an X11 window, which `emu` doesn't. On x86_64, when `ldd` can't resolve something it
+links (a glibc older than 2.35), `emu` names it and runs SwiftShader, which is slower.
+
+A renderer installed before `lavapipe-26.2.8-13` does link them. `emu -provision-renderer` installs the current one, or on Debian and Ubuntu:
 `apt-get install -y libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1`.
 
 lavapipe trades memory for speed. Four API 35 or 36 phones at once on a 4-CPU GitHub runner (one run
@@ -711,8 +715,8 @@ doesn't offer what is asked stops the boot with the reason (#4159): Android woul
 The Vulkan-only renderer (see "Vulkan-only renderer" under the performance notes) applies only to
 guests whose GLES is ANGLE on their own Vulkan. Every other image keeps the GLES encoder over a
 renderer with GL, so it still pays the readback and retiling the Vulkan-only renderer removes. The
-choice is `default_egl` in [`apps/emu/src/instance.rs`](../apps/emu/src/instance.rs); `EMU_GUEST_EGL`
-overrides it. A guest also needs bootconfig for the Vulkan-only renderer (`guest_on_angle`).
+choice is `default_egl` in [`crates/emu-avd/src/pick.rs`](../crates/emu-avd/src/pick.rs); `EMU_GUEST_EGL`
+overrides it, and `simee doctor --recommend` lists it per installed image ([host-settings.md](host-settings.md)). A guest also needs bootconfig for the Vulkan-only renderer (`guest_on_angle`).
 
 | Image | Guest GLES | Renderer | Why |
 |---|---|---|---|
@@ -1204,9 +1208,9 @@ A renderer named by `-renderer`, `SIMEE_RENDERER` or `SIMEE_RENDERER_SOURCE` is 
 Google's lavapipe crashes or draws a black screen, and arm64 Linux has no software driver at all,
 so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 22.1.8 linked
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
-which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
-`libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-12`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+which gfxstream's native swapchain needs, but the host's `libX11`, `libxcb*` and `libxshmfence` are
+loaded at the first X11 call, not linked), released from
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-13`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -1315,11 +1319,21 @@ way on this CPU, API 36 `default` and Google TV, had none either. The fault that
 | Google Maps | two threads that start Vulkan at once can be told a list with extensions missing | [6.7% of processes](https://github.com/auto-mobile-oss/simee/actions/runs/51989359154) of a test that does that, 5.3% on this CPU |
 
 That those faults are what happened in the three crashes themselves can't be shown any more. The collector's race comes more often here because the
-guest is slower: KVM made [about as slow](https://github.com/auto-mobile-oss/simee/actions/runs/52090432832) has it about as often. The graphics driver's refusals are not explained that way: on
-two hosted machines they came [11.7 times as often per try](https://github.com/auto-mobile-oss/simee/actions/runs/52605680056) as on KVM (95% interval 5.6 to 22.9), and 7.2 times
-as often as on KVM held to the same speed. [A small program](https://github.com/auto-mobile-oss/simee/actions/runs/52634028818) with the same kind of race showed no fault of this CPU, but
-one isn't ruled out ([#6134](https://github.com/auto-mobile-oss/simee/issues/6134)). If an
-app crashes here and not elsewhere, run it on a host with KVM, and open an issue with what you saw.
+guest is slower: KVM made [about as slow](https://github.com/auto-mobile-oss/simee/actions/runs/52090432832) has it about as often. The graphics driver's refusals depend on how the
+driver waits for the renderer ([#6134](https://github.com/auto-mobile-oss/simee/issues/6134)). On KVM, emu makes it sleep while it waits
+("The graphics driver's waits, for less CPU", #5470); on this CPU it spins, as shipped. A driver that spins on KVM rarely has its two threads meet: they take turns at the renderer. On
+[six hosted machines](https://github.com/auto-mobile-oss/simee/actions/runs/52814119354), with a test that binds images on one thread and makes them on another:
+
+| Against KVM with the driver spinning, on the same machine | Refused binds per try |
+| --- | --- |
+| this CPU (driver spinning) | 4.5 to 28 times as many |
+| KVM with the driver sleeping, as emu boots it | 7.4 to 24 times as many |
+
+So this CPU refuses about as often as KVM does as emu boots it: 0.46 to 1.27 times as often here, and 0.49 to 0.96 times on
+[six more machines](https://github.com/auto-mobile-oss/simee/actions/runs/52802031884). The same runs noted inside the driver when one thread looked an
+object up and when the other changed the table: over 99% of the refusals fell where the two met, and a meeting refused about as often on this CPU as on spinning KVM
+(0.66 to 1.83 times). No fault of this CPU showed. `EMU_GUEST_WAITS=stock` boots KVM's guest with the spinning driver, at the cost in CPU time that the sleeps save.
+If an app crashes here and not elsewhere, run it on a host with KVM, and open an issue with what you saw.
 
 **API 35 with 16 KB pages (`google_apis_ps16k`) crashes now and then, on KVM too.** Of 18 first boots on GitHub's hosted runners,
 5 had a crash in Android's own code on this CPU and 7 on KVM; `system_server` was among them in 1 and in 3, and Android restarted
@@ -1654,6 +1668,27 @@ so far, and what it doesn't:
   host's `adbkey.pub` lines to `/data/misc/adb/adb_keys` before the container starts;
   `AdbAuth::Disabled` keeps the image's setting, which leaves the loopback port open to every
   local user. The caller chooses; there is no default.
+- **What Android's init needs from a host it doesn't own (`launch.rs`).** Found by booting the pinned
+  image rootless on hosted x86-64 and arm64 runners (#210). `/dev/kmsg` is a named pipe that ends in
+  the boot log, because init and what it starts before `logd` write their errors only there.
+  `kptr_restrict`, `mmap_rnd_bits` and `mmap_rnd_compat_bits` are files of the container's own, because
+  init writes them, reads them back and reboots when they differ, and they belong to the whole host.
+  `/proc/sys/net` is writable: it is the container's network namespace's, and Android's network stack
+  sets `eth0` up through it. `ueventd` is asked for a 64 KB socket buffer in place of 16 MB, which only
+  the host's root may have. pasta runs with `--no-netns-quit`: without it, Ubuntu 24.04's stops at
+  once, refused the namespace's directory. Root's pasta runs as the container's own user (`--runas`),
+  because the `nobody` it would become may not open the container's namespaces.
+- **The calls Android's init makes that a container may not.** Mounting `/proc`, `/sys` and `bpf`, loop
+  devices for the APEXes, loading BPF programs, and raising limits and priorities take host root. A
+  supervisor process answers them through seccomp user notification (`crates/emu-supervisor`, Linux
+  5.11): it is root of the container's user namespace and outside its pid namespace, and `become-root`
+  starts it, for a user's container and for root's. An APEX's loop device mounts as the directory its
+  image was unpacked to under `/simee/apex`, which nothing in simee does yet, so a container still
+  doesn't finish booting. BPF maps and programs live in the supervisor and no program ever runs:
+  Android's per-app firewall rules and data usage do nothing in a container. Raised limits and socket
+  buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Every
+  other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
+  container's root can't, and the user namespace is what holds.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
   the overlay, `/dev`, devpts, `/proc` and its masks, `/sys` read-only throughout, and the pivot:
@@ -1751,7 +1786,9 @@ rootcanal, as stock emulators on one host do (#435, #1454).
   devices of other groups and stock emulators never see it. One runs per device, one central connects
   at a time, and it doesn't advertise meanwhile. It has no pairing or encryption. It ends with `stop` or with the
   emu process that runs it, not with the API session that started it, and it keeps the group's netsimd running
-  while it is there. Not yet checked with an app on a booted AVD.
+  while it is there. Checked with an app on a booted AVD (2026-12-30, API 36 `google_apis`, this branch's debug emu,
+  `-bt-netsim`): a stamped prototype app (#4095) scanned it by service and name, connected, discovered, read, wrote,
+  was notified of `ble set`, and was told of the lost link when the peripheral stopped. netsim reports an RSSI of 20.
 
 ### What stock does (evidence, 2026-12-01)
 
@@ -3599,23 +3636,26 @@ and compared in the host's and the guest's pictures (`scripts/android-decode-che
 
 They were at `sys.boot_completed` after 13 to 35 seconds. No process crashed but the decoder below.
 
-Without KVM, on simee's own CPU, API 29 doesn't finish booting and API 30 is very slow. One first boot each on a GitHub runner,
+Without KVM, on simee's own CPU, API 29 didn't finish booting and API 30 was very slow. One first boot each on a GitHub runner,
 2026-12-29 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
 
 | Image | Boot |
 |---|---|
 | API 36 `ai-glasses` | 62 s |
 | API 33 `google_apis` | 94 s |
-| API 30 `default` | 730 s ([#6113](https://github.com/auto-mobile-oss/simee/issues/6113)) |
+| API 30 `default` | 730 s, and about 50 s since [#6113](https://github.com/auto-mobile-oss/simee/issues/6113) (below) |
 | API 29 `google_apis` | none in 1,500 s: its kernel used PCLMULQDQ, which that CPU didn't offer yet |
 
-**API 29 is refused without KVM** (#6112). With PCLMULQDQ offered its kernel runs, but Android never finishes: it has a 64-bit
-and a 32-bit zygote, and `system_server` dies when the 32-bit one doesn't answer, which restarts both. simee's own CPU
-translates 64-bit code only and interprets the rest. On 2026-12-30, `default` and `google_apis` restarted this way for 1,500 s
-([run](https://github.com/auto-mobile-oss/simee/actions/runs/52794330172)). With the 64-bit zygote held back until the 32-bit
-one listened, that took 145 and 172 s and they still didn't boot
-([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801024108)). `emu` says this at once instead of booting;
-`EMU_X86_CPU=soft` tries anyway.
+API 29 has a 64-bit and a 32-bit zygote, and `system_server` dies when the 32-bit one doesn't answer, which restarts both. While
+this CPU interpreted 32-bit code, `default` and `google_apis` restarted this way for 1,500 s even with PCLMULQDQ offered (#6112,
+[run](https://github.com/auto-mobile-oss/simee/actions/runs/52794330172)), and `emu` refused to boot them without KVM. Since
+#6113 they boot: in 33 s (`default`) and 44 s (`google_apis`), one first boot each on 2026-12-30, without a crash
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52818430184)).
+
+API 30's time went to 32-bit code (its `dex2oat32` and second zygote), which this CPU interpreted: 1,827 of the 2,074 vCPU seconds
+a first boot didn't halt. It translates a program's 32-bit code since #6113. Three first boots each, in turns on one hosted runner
+on 2026-12-30 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801802469)): API 30 `default` took 645 to 670 s
+before and 49 to 54 s after; API 36 `default` 50 to 56 s before and 52 to 55 s after. No boot had a crash.
 
 - **Video on API 31 to 33** needs the renderer's YUV cache, which their images ask for: without it the image's decoder crashes. `emu`
   keeps that cache from guests on ANGLE before API 36 unless it can fix their allocator (#4723). Guests on the encoder have it.
