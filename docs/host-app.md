@@ -281,6 +281,8 @@ on the network and a native library that doesn't load here always make a run ine
   that a phone goes by. Back goes to its `OnBackInvokedCallback`s when it is built for Android 16 and runs on it, or when its manifest says so
   (`android:enableOnBackInvokedCallback`), and to `onBackPressed` otherwise.
 - The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader.
+  A native library's AAudio streams play at a speaker's pace, so an app that keeps time by its sound goes on, but nothing is
+  heard; one that records doesn't open. OpenSL ES is not there yet.
 - With simee's Android renderer installed (`emu -provision-renderer` does that), an app's native library can draw with OpenGL ES 3.1 on a Mac
   and on Linux x86_64, as Flutter apps do ([OpenGL ES](#opengl-es)). The renderer's ANGLE and SwiftShader draw it on the CPU, so the app reaches no
   GPU, and a heavy scene is slower than on a phone. Java's own OpenGL classes (`GLES10` to `GLES32`, `EGL14`, `GLSurfaceView`) use the same one.

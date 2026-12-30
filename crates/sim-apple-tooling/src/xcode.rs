@@ -5,7 +5,8 @@
 //! no SimulatorKit. [`choose`] takes what was found (the caller probes the filesystem, see
 //! [`crate::xcode_host`]) and picks one, with the reason, so every place that needs Xcode agrees.
 //!
-//! Order: an explicit `DEVELOPER_DIR` always wins (it is a pin); then simee's own pin (a developer
+//! Order: an explicit `DEVELOPER_DIR` always wins (it is a pin); then the Xcode the project's file
+//! names ([`crate::project_xcode`], decided before [`choose`]); then simee's own pin (a developer
 //! directory saved with `tooling_xcode`, used when it still has SimulatorKit, passed over when it
 //! doesn't); then the `xcode-select` link and
 //! `xcode-select -p`, when they have SimulatorKit; then the newest installed Xcode that has it.
@@ -19,6 +20,8 @@ use sim_core::support::Version;
 pub enum Source {
     /// The `DEVELOPER_DIR` environment variable.
     Env,
+    /// The Xcode a project's `.xcode-version` or `.simee/tooling.toml` selects ([`crate::project_xcode`]).
+    Project,
     /// The developer directory simee's own pin names (`tooling_xcode`): simee and its children use
     /// it without `xcode-select` or `DEVELOPER_DIR` changing for anyone else.
     Pinned,
@@ -35,6 +38,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::Env => "DEVELOPER_DIR",
+            Source::Project => "project file",
             Source::Pinned => "simee pin",
             Source::Link => "xcode-select",
             Source::XcodeSelect => "xcode-select -p",
@@ -122,7 +126,7 @@ pub fn newest_installed(candidates: &[Candidate], kit: bool) -> Option<&Candidat
 }
 
 /// A beta app: "beta" in the app's name (`Xcode-beta.app`, `Xcode-28.0-Beta.app`).
-fn is_beta(dir: &str) -> bool {
+pub(crate) fn is_beta(dir: &str) -> bool {
     dir.split("/Contents/").next().and_then(|app| app.rsplit('/').next()).is_some_and(|n| n.to_ascii_lowercase().contains("beta"))
 }
 

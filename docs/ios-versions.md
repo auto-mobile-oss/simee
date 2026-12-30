@@ -137,6 +137,44 @@ written for a user outside `admin` can't be read without root: with one, run `si
 With `--backend stock`, xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
 speedup.
 
+## A project's Xcode
+
+A project says which Xcode it builds with in `.xcode-version` (the file `xcodes` reads: one release, such as
+`27.2` or `16.0 Beta 3`) or in `.simee/tooling.toml`:
+
+```toml
+xcode = "27.2"
+xcode_xip_sha256 = "<64 hex digits>" # optional: the SHA-256 of that release's .xip
+```
+
+simee reads the digest and checks only that it is 64 hex digits: no command compares it with a `.xip` yet.
+
+simee takes the first of these that works: `DEVELOPER_DIR`, the project's file, simee's own pin
+(`simee tooling xcode <path>`), the `xcode-select` selection, the newest installed Xcode. `simee tooling xcode`
+says which one decided and names the file. Without a project file nothing is different.
+
+- **Which file.** The nearest one at or above the working directory, up to and including the repository's
+  root (the directory with `.git`) or the home folder. In one directory `.xcode-version` decides; a
+  `.simee/tooling.toml` that names another release gets a warning.
+- **A release that isn't installed.** The newest installed Xcode of the same major stands in when it is newer
+  (`26.6` for `26.5`), with a warning; a beta does so only when no final release can. An older one or another major never does: the file is passed over,
+  the reason says so, and simee goes on with the next in the order.
+- **Several apps of that release.** The one simee's pin names, then `xcode-select`'s, then the smaller path. An
+  app with "beta" in its name comes last, or first when the file asks for a beta; which beta isn't checked.
+  A beta for a final release, or the reverse, gives a warning.
+- **A file that doesn't read or parse**, or is larger than 64 KB, selects nothing and gives a warning. Only
+  `simee tooling xcode remove` fails over it, since it may pin the Xcode to remove.
+- **Warnings** go to stderr, or to the server's log, once per process for each message.
+- **`build_app`** uses the file of the project it builds, wherever it is called from.
+- **Through a server.** The working directory is that of the process that does the work. `simee tooling xcode` always
+  runs in the caller. A command that a `simee serve` runs, `simee mcp` and the desktop use their own directory: a
+  server started by `SIMEE_AUTOSTART` runs in `/`, so it has no project. `simee doctor` and `simee tooling inventory`
+  then report the server's Xcode, the one its device commands use. To use the project's, run the command with
+  `--in-process`, or set `DEVELOPER_DIR` for both.
+
+`scripts/xcode-env.sh` picks the same way for simee's own scripts. It reads only the `xcode` line of
+`.simee/tooling.toml`, so it doesn't notice a mistake elsewhere in that file.
+
 ## List, install and remove Xcodes
 
 `simee tooling xcode list` (`tooling_xcode` with `action: list`, #3662) shows the Xcodes installed in
@@ -153,9 +191,9 @@ deleting it. It refuses, naming every reason at once:
 
 | Reason | Where it comes from |
 | --- | --- |
-| The Xcode in use | `DEVELOPER_DIR`, simee's pin, `xcode-select` or the newest installed: the reason `tooling_xcode` reports |
+| The Xcode in use, here and outside this project | `DEVELOPER_DIR`, a project's file, simee's pin, `xcode-select` or the newest installed: the reason `tooling_xcode` reports |
 | simee's own pin | `<state dir>/xcode-pin` |
-| A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version |
+| A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version. A file that can't be read or doesn't parse holds every Xcode until it is fixed |
 | A booted device | any booted device in the default device set while the running CoreSimulatorService executes from that Xcode, or while it can't be told which Xcode that is |
 
 `--dry-run` checks and moves nothing.
@@ -179,7 +217,7 @@ A check that fails ends the install. It never replaces an app: one that is in th
 installed release answers `already_installed`. A failed or canceled install (Ctrl-C) removes its folder; after a
 crash the next install into the same folder does. A folder that can't be removed is named (`leftover`).
 A release candidate calls itself by the final version, so it is refused only when the releases this host knows
-(`xcode list --refresh`) have its build; `release_checked: false` says they don't. `--pin` also makes it the Xcode simee uses.
+(`xcode list --refresh`) have its build; `release_checked: false` says they don't. `--pin` also saves it as simee's pin, which decides wherever no project file names a release.
 
 | `--backend` | Reader |
 | --- | --- |

@@ -11,6 +11,7 @@ mod a11y_cli;
 mod android_test_cli;
 mod autostart;
 mod build_app_cli;
+mod cmd_parts;
 mod create_cli;
 mod desktop_cli;
 mod doctor;
@@ -181,10 +182,9 @@ struct VisionArgs {
     command: Vec<String>,
 }
 
-/// `simee ui-updates`'s arguments. A struct of their own, not fields of a `Cmd` variant: clap
-/// builds every variant's arguments in one generated function, and in a debug build each one
-/// grows that function's stack frame, which a rejected argument's error walks through (the
-/// Windows test thread overflowed at 2 MB).
+/// `simee ui-updates`'s arguments. A struct of their own, not fields of a `Cmd` variant: in a debug
+/// build each argument grows the stack frame of the function that builds its command
+/// (`cmd_parts.rs`).
 #[derive(clap::Args)]
 struct UiUpdatesArgs {
     device: String,
@@ -294,7 +294,8 @@ struct LinkStatusArgs {
     json: bool,
 }
 
-#[derive(Subcommand)]
+// Each command gets a parser function of its own: `cmd_parts.rs` says why.
+cmd_parts::split_subcommands! {
 enum Cmd {
     /// List devices. A platform that can't be listed is said on stderr, after the other one's
     /// devices, and the command fails.
@@ -3150,6 +3151,7 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+}
 }
 
 /// `simee camera`'s commands.

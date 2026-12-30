@@ -286,6 +286,8 @@ no_cross_c_windows='target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_c
 no_bundled_sqlite='env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
 
 step fmt cargo fmt --all --check
+# The one enum `cargo fmt` can't reach.
+step "fmt (Cmd enum)" scripts/lint.sh cmd-enum
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
 # tear/ is a third workspace; its models are mods of main.rs, which rustfmt follows (#3778).
 step "fmt (tear)" rustfmt --check --edition 2024 tear/src/main.rs

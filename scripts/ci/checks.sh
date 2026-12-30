@@ -60,6 +60,8 @@ steps=(
   'repo|check-package-files|python3 -I scripts/check-package-files.py'
   'repo|check-porting-map|python3 scripts/check-porting-map.py'
   'repo|check-fixture-provenance|python3 -I scripts/check-fixture-provenance.py'
+  # In this lane, not `lint`'s: mek answers for that one and doesn't run this.
+  'repo|cmd enum format|scripts/lint.sh --require cmd-enum'
   # The translator nightly's planted mistakes still apply to the code they change (#4838); builds nothing.
   'repo|x86 planted mistakes apply|scripts/x86-coherence-mistakes.sh --check'
   # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
