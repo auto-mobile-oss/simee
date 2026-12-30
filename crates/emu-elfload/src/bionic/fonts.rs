@@ -4,16 +4,16 @@
 use std::ffi::{CString, c_char};
 
 use crate::jni::{Env, Object};
-use crate::phone_fonts;
+use crate::phone_files;
 
-pub(super) use phone_fonts::file;
+pub(super) use phone_files::file;
 
 /// `Natives.systemFonts`: the folder with the fonts and their list.
 #[cfg_attr(in_process, unsafe(no_mangle))]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_simee_host_Natives_systemFonts(e: Env, _class: Object, folder: Object) {
     if let Some(folder) = e.text(folder) {
-        phone_fonts::set_folder(folder);
+        phone_files::set_folder(folder);
     }
 }
 
@@ -87,7 +87,7 @@ pub fn listed(xml: &str, there: impl Fn(&str) -> bool) -> Vec<Font> {
 }
 
 pub extern "C" fn iterator_open() -> *mut std::vec::IntoIter<Font> {
-    let Some(folder) = phone_fonts::folder().and_then(|f| f.to_str().ok()).map(std::path::Path::new) else { return std::ptr::null_mut() };
+    let Some(folder) = phone_files::folder().and_then(|f| f.to_str().ok()).map(std::path::Path::new) else { return std::ptr::null_mut() };
     let xml = std::fs::read_to_string(folder.join("fonts.xml")).unwrap_or_default();
     let fonts = listed(&xml, |name| !name.is_empty() && !name.contains('/') && folder.join(name).is_file());
     Box::into_raw(Box::new(fonts.into_iter()))

@@ -478,14 +478,15 @@ impl NetPlan {
 
     /// What the host does for the container whose namespaces process `pid` holds. `dir` is a
     /// directory the launching user can write (not the container's own, which belongs to
-    /// container root).
-    pub fn attach(&self, pid: u32, dir: &Path) -> Attach {
+    /// container root). `owner` is the user (uid, gid) that made the container's user namespace, when
+    /// host root launches it for another.
+    pub fn attach(&self, pid: u32, dir: &Path, owner: Option<(u32, u32)>) -> Attach {
         let loopback = Ipv4Addr::LOCALHOST;
         let log = dir.join("net.log");
         match self.uplink {
             Uplink::Pasta => {
                 let pid_file = dir.join("net-pasta.pid");
-                let argv = [
+                let mut argv = [
                     "pasta",
                     "--foreground",
                     "--quiet",
@@ -496,6 +497,9 @@ impl NetPlan {
                     GUEST_IFNAME,
                     "-4",
                     "--no-map-gw",
+                    // Without it pasta opens the namespace's directory to see it go, as the user it
+                    // has dropped to, who may not (2024-02-20, Ubuntu 24.04's). `Session` stops it.
+                    "--no-netns-quit",
                     // Nothing in either direction but the one port: no auto-forwarded guest ports,
                     // no guest access to the host's loopback, no UDP.
                     "-T",
@@ -507,11 +511,15 @@ impl NetPlan {
                     "-t",
                     &format!("{loopback}/{}:{GUEST_ADB_PORT}", self.adb_port),
                     &pid.to_string(),
-                ];
-                Attach {
-                    daemon: Some(Daemon { argv: argv.map(String::from).to_vec(), ready: Ready::PidFile(pid_file), log }),
-                    ..Attach::default()
+                ]
+                .map(String::from)
+                .to_vec();
+                // Started by root it becomes `nobody`, who may not open the container's namespaces.
+                // Their owner may, and is no user of the host's.
+                if let Some((uid, gid)) = owner {
+                    argv.splice(1..1, ["--runas".to_string(), format!("{uid}:{gid}")]);
                 }
+                Attach { daemon: Some(Daemon { argv, ready: Ready::PidFile(pid_file), log }), ..Attach::default() }
             }
             Uplink::Slirp4netns => {
                 let socket = dir.join("net-slirp.sock");
@@ -636,9 +644,9 @@ pub struct Session {
 
 impl Session {
     /// Wires the namespaces of process `pid` up as `plan` says. With a `helper` the daemon dies
-    /// with this process (see [`supervised`]).
-    pub fn start(plan: &NetPlan, pid: u32, dir: &Path, helper: Option<&Helper>) -> Result<Session> {
-        let attach = plan.attach(pid, dir);
+    /// with this process (see [`supervised`]). `owner` as in [`NetPlan::attach`].
+    pub fn start(plan: &NetPlan, pid: u32, dir: &Path, owner: Option<(u32, u32)>, helper: Option<&Helper>) -> Result<Session> {
+        let attach = plan.attach(pid, dir, owner);
         // Any error returns early and drops `session`, which stops what already started.
         let mut session = Session::default();
         session._reservation = plan.reservation.clone();
@@ -663,6 +671,12 @@ impl Session {
                 Ready::PidFile(p) | Ready::Socket(p) => {
                     let _ = std::fs::remove_file(p);
                 }
+            }
+            // pasta opens its pid file as the user it runs as, who can't make one in root's directory.
+            if let (Ready::PidFile(p), Some((uid, gid))) = (&daemon.ready, owner) {
+                std::fs::File::create(p)
+                    .and_then(|_| std::os::unix::fs::chown(p, Some(uid), Some(gid)))
+                    .map_err(|e| Error::Net(format!("making {}: {e}", p.display())))?;
             }
             let child = Command::new(&argv[0])
                 .args(&argv[1..])
@@ -800,7 +814,7 @@ mod tests {
     #[test]
     fn pasta_forwards_the_loopback_port_and_nothing_else() {
         let dir = Path::new("/run/avd");
-        let a = NetPlan::new(Uplink::Pasta, 5557, &[], &scratch_reservations()).expect("plan").attach(4242, dir);
+        let a = NetPlan::new(Uplink::Pasta, 5557, &[], &scratch_reservations()).expect("plan").attach(4242, dir, None);
         let d = a.daemon.expect("pasta runs as a daemon");
         let argv = d.argv.join(" ");
         assert_eq!(d.argv[0], "pasta");
@@ -809,7 +823,7 @@ mod tests {
         assert!(argv.contains("-t 127.0.0.1/5557:5555"), "{argv}");
         // No other port, no spliced loopback, no gateway-to-host mapping: all explicit, because
         // pasta's defaults forward every port the guest binds on every host address.
-        for off in ["-T none", "-U none", "-u none", "--no-map-gw"] {
+        for off in ["-T none", "-U none", "-u none", "--no-map-gw", "--no-netns-quit"] {
             assert!(argv.contains(off), "{off} missing: {argv}");
         }
         assert!(!argv.contains("0.0.0.0") && !argv.contains("-t auto"), "{argv}");
@@ -821,9 +835,18 @@ mod tests {
     }
 
     #[test]
+    fn roots_pasta_runs_as_the_owner_of_the_containers_namespaces() {
+        let plan = NetPlan::new(Uplink::Pasta, 5557, &[], &scratch_reservations()).expect("plan");
+        let argv = |owner| plan.attach(4242, Path::new("/run/avd"), owner).daemon.expect("a daemon").argv;
+        let theirs = argv(Some((100_000, 200_000)));
+        assert_eq!(theirs[..3], ["pasta", "--runas", "100000:200000"]);
+        assert_eq!(theirs[3..], argv(None)[1..], "nothing else changes");
+    }
+
+    #[test]
     fn slirp4netns_adds_one_loopback_forward_through_its_api() {
         let dir = Path::new("/run/avd");
-        let a = NetPlan::new(Uplink::Slirp4netns, 5557, &[], &scratch_reservations()).expect("plan").attach(4242, dir);
+        let a = NetPlan::new(Uplink::Slirp4netns, 5557, &[], &scratch_reservations()).expect("plan").attach(4242, dir, None);
         let d = a.daemon.expect("slirp4netns runs as a daemon");
         let argv = d.argv.join(" ");
         assert!(argv.contains("--disable-host-loopback") && argv.contains("--configure"), "{argv}");
@@ -842,7 +865,7 @@ mod tests {
     #[test]
     fn the_veth_pair_moves_its_peer_into_the_container_and_proxies_on_loopback() {
         let plan = NetPlan::new(Uplink::Veth, 5557, &[], &scratch_reservations()).expect("plan");
-        let a = plan.attach(4242, Path::new("/run/avd"));
+        let a = plan.attach(4242, Path::new("/run/avd"), None);
         let a_s: Vec<String> = a.setup.iter().map(|c| c.join(" ")).collect();
         assert_eq!(a_s[0], "ip link add sveth5557 type veth peer name eth0 netns 4242");
         assert!(a_s[1].starts_with("ip addr add 10.233.") && a_s[1].ends_with("/30 dev sveth5557"), "{a_s:?}");
@@ -870,7 +893,7 @@ mod tests {
     #[test]
     fn every_uplink_publishes_only_on_loopback() {
         for uplink in [Uplink::Pasta, Uplink::Slirp4netns, Uplink::Veth] {
-            let a = NetPlan::new(uplink, 40000, &[], &scratch_reservations()).expect("plan").attach(1, Path::new("/d"));
+            let a = NetPlan::new(uplink, 40000, &[], &scratch_reservations()).expect("plan").attach(1, Path::new("/d"), None);
             let text = format!("{a:?}");
             assert!(!text.contains("0.0.0.0") && !text.contains("::"), "{uplink:?}: {text}");
             assert!(text.contains("127.0.0.1"), "{uplink:?} names the loopback address: {text}");

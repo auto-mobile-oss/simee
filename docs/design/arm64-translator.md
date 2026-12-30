@@ -52,7 +52,8 @@ The last row matters most: a guest that reaches the host's kernel has escaped th
 
 ## The interpreter
 
-`emu-a64cpu` holds a vCPU and `emu-a64interp` runs it, at EL0 and EL1. Nothing in `emu` calls them yet.
+`emu-a64cpu` holds a vCPU and `emu-a64interp` runs it, at EL0 and EL1. On the arm64 board `emu` calls them when
+asked to ([On the board](#on-the-board)).
 
 It runs the general instructions of Armv8.0, CRC32, LSE, LRCPC and LRCPC2, SB and PAN, floating point and Advanced
 SIMD with FP16, AES, PMULL, SHA-1, SHA-2, SHA-3, SM3, SM4, RDM, DotProd, FHM, FCMA, JSCVT, FRINTTS, I8MM and BF16,
@@ -74,6 +75,22 @@ Not built:
 - a `WFE` event register: `WFE` is only handed to the caller;
 - a store-exclusive compares the bytes with what the load saw, so another vCPU's write of the same value goes unseen;
 - barriers, acquire and release are the host's full fence.
+
+## On the board
+
+`EMU_ARM_CPU=interpreter` runs the arm64 machine on the interpreter instead of KVM or Hypervisor.framework
+(`hv/arm.rs`; `hv/soft_arm.rs`), with `emu-gicv3`'s GIC and timers and PSCI shared with `hv/hvf.rs`. Without the
+variable nothing changes. It is for hosts without a hypervisor; on a Mac it is a fast loop to debug in.
+
+One vCPU: a machine that asks for more gets one. No renderer, guest clock commands, profiler or suspend to RAM.
+
+How far Android gets (API 36 `google_apis` with `emu -avd` on an Apple silicon Mac, 2026-12-30, one run, about 18
+million instructions a second): first stage init at 12 s, `zygote` at 20 min, `surfaceflinger` at 22 min. There it
+stops: a graphics blob is still mapped with the host's hypervisor, which has no VM, so Vulkan fails to start and
+`surfaceflinger` aborts over and over, taking `zygote` with it.
+
+`scripts/soft-arm-boot.sh <system-image-dir>` boots an image's kernel and ramdisk; `soft-arm-boot.yml` runs it on
+`ubuntu-24.04-arm`. CPU 0 prints how many instructions it ran when it stops, and every 30 s.
 
 ## The stub
 

@@ -96,8 +96,7 @@ if [ $skip_deps = 0 ]; then
   sudo apt-get update -q >/dev/null
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
     build-essential pkg-config clang curl unzip python3 perl dpkg-dev git adb file libssl-dev \
-    libvulkan1 libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 \
-    libxcb-sync1 libxcb-xfixes0 libxshmfence1 \
+    libvulkan1 \
     2>&1 | cat >>"$dir/deps.log" || fail "apt-get install (deps.log)"
   if ! command -v cargo >/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none >>"$dir/deps.log" 2>&1 || fail rustup

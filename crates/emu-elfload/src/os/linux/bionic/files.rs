@@ -1,5 +1,5 @@
 //! The file functions that can reach a phone's font by its path (`/system/fonts/Roboto-Regular.ttf`): a path that is
-//! one is the file of that name in the folder `Natives.systemFonts` gave (`phone_fonts.rs`, the rule the Mac's loader
+//! one is the file of that name in the folder `Natives.systemFonts` gave (`phone_files.rs`, the rule the Mac's loader
 //! uses too), and any other path, with the same arguments, goes to glibc's function and gets its answer and its `errno`.
 //!
 //! Android's x86-64 and glibc's agree on every flag and structure these take, measured (`abi/names.tsv`: `#open`,
@@ -8,7 +8,7 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 
-use crate::phone_fonts;
+use crate::phone_files;
 
 type Path = *const c_char;
 /// glibc's `struct stat`, which is Android's on x86-64: 144 bytes.
@@ -31,6 +31,8 @@ unsafe extern "C" {
     fn host_stat(path: Path, to: Stat) -> c_int;
     #[link_name = "lstat"]
     fn host_lstat(path: Path, to: Stat) -> c_int;
+    #[link_name = "opendir"]
+    fn host_opendir(path: Path) -> *mut c_void;
     #[link_name = "fstatat"]
     fn host_fstatat(directory: c_int, path: Path, to: Stat, flags: c_int) -> c_int;
     #[link_name = "access"]
@@ -48,7 +50,7 @@ const O_TMPFILE: c_int = 0o20_000_000 | 0o200_000;
 /// is: what the call set `errno` to is what the caller reads, whatever freeing the redirected path does.
 unsafe fn with_path<R>(path: Path, call: impl FnOnce(Path) -> R) -> R {
     // SAFETY: a string that ends or null, as every function that takes a path is given.
-    let Some(own) = (unsafe { phone_fonts::file(path) }) else { return call(path) };
+    let Some(own) = (unsafe { phone_files::file(path) }) else { return call(path) };
     let answer = call(own.as_ptr());
     // SAFETY: this thread's `errno`.
     let kept = unsafe { *__errno_location() };
@@ -67,6 +69,12 @@ fn takes_mode(flags: c_int) -> bool {
 pub unsafe extern "C" fn open(path: Path, flags: c_int, mode: c_uint) -> c_int {
     // SAFETY: glibc's function with the caller's own arguments.
     unsafe { with_path(path, |p| if takes_mode(flags) { host_open(p, flags, mode) } else { host_open(p, flags) }) }
+}
+
+/// `opendir(path)`.
+pub unsafe extern "C" fn opendir(path: Path) -> *mut c_void {
+    // SAFETY: glibc's function with the caller's own argument.
+    unsafe { with_path(path, |p| host_opendir(p)) }
 }
 
 /// `creat(path, mode)`: `open` with `O_WRONLY | O_CREAT | O_TRUNC`, which are the same numbers on Android and glibc.

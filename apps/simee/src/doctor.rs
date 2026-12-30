@@ -16,8 +16,29 @@ const NOT_READY: i32 = 1;
 pub const NOT_CHECKED: i32 = 2;
 
 /// The method's parameters: a `platform` only when one was named.
-pub fn params(platform: Option<&str>) -> Value {
-    platform.map_or_else(|| json!({}), |p| json!({"platform": p}))
+pub fn params(platform: Option<&str>, recommend: bool, project: Option<&std::path::Path>) -> Value {
+    let mut params = json!({});
+    if let Some(p) = platform {
+        params["platform"] = json!(p);
+    }
+    if recommend {
+        params["recommend"] = json!(true);
+        set_project(&mut params, project);
+    }
+    params
+}
+
+/// Adds the project file (`simee.toml` or `.simee/android.toml`) found from `dir`, for its pinned settings (#6174): a server doesn't
+/// run in the caller's directory.
+pub fn set_project(params: &mut Value, dir: Option<&std::path::Path>) {
+    if let Some(file) = dir.and_then(sim_core::android_project::find_up) {
+        params["project_file"] = json!(file);
+    }
+}
+
+/// The line for a boot (`r`) that started with a project's pinned settings.
+pub fn pins_line(r: &Value) -> Option<String> {
+    r["project_file"].as_str().map(|file| format!("simee: settings pinned in {file}"))
 }
 
 /// What the report judged, for a sentence: ` for ios`, or nothing when it was both platforms.
@@ -231,6 +252,63 @@ pub fn text(r: &Value) -> String {
             out.push_str(&format!("       fix: {}\n", fix_text(&f["fix"])));
         }
     }
+    if r["recommended"].is_object() {
+        out.push_str(&recommended(&r["recommended"]));
+    }
+    out
+}
+
+/// The recommended settings (`--recommend`), a row and its reason each.
+fn recommended(r: &Value) -> String {
+    let mut out = format!("recommended for Android on {}:\n", s(&r["host_class"]));
+    let mut line = |label: &str, v: &Value| {
+        if let Value::String(text) = v {
+            out.push_str(&format!("  {label}{text}\n"));
+        }
+    };
+    line(if r["supported"] == json!(false) { "boots no guest: " } else { "" }, &r["why"]);
+    line("instead: ", &r["instead"]);
+    if r["fix"].is_object() {
+        out.push_str(&format!("  fix: {}\n", fix_text(&r["fix"])));
+    }
+    for row in r["settings"].as_array().into_iter().flatten() {
+        let status = s(&row["status"]);
+        // One entry per image goes on lines of its own.
+        let value = match &row["value"] {
+            Value::Null => "not known".to_owned(),
+            Value::Array(items) => format!("{} images", items.len()),
+            v => s(v),
+        };
+        out.push_str(&format!("  {status:<4} {}: {value}", s(&row["key"])));
+        if !row["after_fix"].is_null() {
+            out.push_str(&format!(", {} once fixed", s(&row["after_fix"])));
+        }
+        if row["applied_by_default"] == json!(false) {
+            out.push_str(" (not applied by itself)");
+        }
+        let e = &row["evidence"];
+        let from = if e["kind"] == json!("measured") { &e["doc"] } else { &e["from"] };
+        out.push_str(&format!("\n       {}\n       {}: {}\n", s(&row["why"]), s(&e["kind"]), s(from)));
+        for i in row["value"].as_array().into_iter().flatten() {
+            let boots = if i["boots"] == json!(true) { "" } else { ", can't boot here" };
+            out.push_str(&format!("       {}: {}{boots}\n", s(&i["image"]), s(&i["egl"])));
+        }
+        if let Value::String(by) = &row["overridden_by"] {
+            out.push_str(&format!("       {by} decides it instead\n"));
+        }
+        if row["pinned"].is_object() {
+            let p = &row["pinned"];
+            let differs = if p["differs"] == json!(true) { ", which differs" } else { "" };
+            let why = p["why"].as_str().map(|w| format!(": {w}")).unwrap_or_default();
+            out.push_str(&format!("       pinned: {} in {}{differs}{why}\n", s(&p["value"]), s(&p["file"])));
+        }
+        if row["fix"].is_object() {
+            out.push_str(&format!("       fix: {}\n", fix_text(&row["fix"])));
+        }
+    }
+    if let Value::String(stock) = &r["stock_equivalent"] {
+        out.push_str(&format!("  the SDK's emulator, nearest: {stock}\n"));
+    }
     out
 }
 
@@ -300,7 +378,16 @@ mod tests {
         let mut err = Vec::new();
         let ran = run_fixes(&ios, true, &mut |_| panic!("asked"), &mut |m, _| panic!("{m} ran"), &mut err).expect("run_fixes");
         assert!(!ran && String::from_utf8_lossy(&err).contains("nothing to fix"));
-        assert_eq!((params(Some("ios")), params(None)), (json!({"platform": "ios"}), json!({})));
+        assert_eq!((params(Some("ios"), false, None), params(None, false, None)), (json!({"platform": "ios"}), json!({})));
+        assert_eq!(params(None, true, None), json!({"recommend": true}));
+        assert_eq!(pins_line(&json!({"project_file": "/p/simee.toml"})).as_deref(), Some("simee: settings pinned in /p/simee.toml"));
+        assert_eq!((pins_line(&json!({})), pins_line(&Value::Null)), (None, None));
+        let dir = sim_core::scratch::Scratch::new("simee-doctor-project");
+        let file = dir.join("simee.toml");
+        std::fs::write(&file, "").expect("write");
+        std::fs::create_dir(dir.join("app")).expect("mkdir");
+        assert_eq!(params(None, true, Some(&dir.join("app"))), json!({"recommend": true, "project_file": file}));
+        assert_eq!(params(None, false, Some(&dir.join("app"))), json!({}), "pins are for the recommended settings");
     }
 
     fn report_with_fixes() -> Value {
@@ -399,5 +486,42 @@ mod tests {
             t.contains("hypervisor:  available (kern.hv_support 1); emu: /bin/emu, NOT signed with com.apple.security.hypervisor\n"),
             "{t}"
         );
+    }
+
+    #[test]
+    fn the_recommended_settings_are_a_row_each_with_reason_evidence_and_fix() {
+        let row = |key: &str, value: Value, more: Value| {
+            let mut row = json!({"key": key, "value": value, "after_fix": null, "applied_by_default": true, "why": "because",
+                "evidence": {"kind": "probe", "from": "ldd"}, "status": "ok", "fix": null, "overridden_by": null});
+            row.as_object_mut().expect("row").extend(more.as_object().expect("more").clone());
+            row
+        };
+        let r = json!({"host_class": "linux-x86_64-kvm-container", "supported": true, "why": null, "instead": null, "fix": null,
+            "settings": [
+                row("gpu", json!("swiftshader"), json!({"after_fix": "lavapipe", "status": "warn",
+                    "evidence": {"kind": "measured", "doc": "docs/x.md#y"}, "fix": {"kind": "command", "command": "apt-get install -y libxshmfence1"}})),
+                row("cores", json!(2), json!({"applied_by_default": false, "overridden_by": "X=1",
+                    "pinned": {"value": 4, "file": "/p/simee.toml", "differs": true, "why": "because"}})),
+                row("guest_egl", json!([{"image": "i28", "egl": "emulation", "boots": false}]), json!({})),
+                row("devices_that_fit", Value::Null, json!({})),
+            ],
+            "stock_equivalent": "emulator -avd NAME"});
+        let text = recommended(&r);
+        for want in [
+            "recommended for Android on linux-x86_64-kvm-container:\n",
+            "  warn gpu: swiftshader, lavapipe once fixed\n       because\n       measured: docs/x.md#y\n",
+            "apt-get install -y libxshmfence1",
+            "  ok   cores: 2 (not applied by itself)\n",
+            "       X=1 decides it instead\n",
+            "       pinned: 4 in /p/simee.toml, which differs: because\n",
+            "       i28: emulation, can't boot here\n",
+            "devices_that_fit: not known\n",
+            "the SDK's emulator, nearest: emulator -avd NAME\n",
+        ] {
+            assert!(text.contains(want), "{want:?} in\n{text}");
+        }
+        let none = json!({"host_class": "windows-arm64", "supported": false, "why": "no build", "instead": "a Mac", "fix": null, "settings": [],
+            "stock_equivalent": null});
+        assert_eq!(recommended(&none), "recommended for Android on windows-arm64:\n  boots no guest: no build\n  instead: a Mac\n");
     }
 }
