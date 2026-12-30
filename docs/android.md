@@ -3549,7 +3549,8 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   ([#5900](https://github.com/auto-mobile-oss/simee/issues/5900)). Host address, guest address and blob have to line up for it, so the
   capsets ask for 2 MB blobs and `deferredMapping` is off. On eight Intel machines with the bits turned off, 2026-12-29, SystemUI crashed
   in 0 of 16 warm boots with aligned 2 MB pages and in 10 of 32 without
-  ([one](https://github.com/auto-mobile-oss/simee/actions/runs/52611433250), [two](https://github.com/auto-mobile-oss/simee/actions/runs/52618202349)).
+  ([one](https://github.com/auto-mobile-oss/simee/actions/runs/52611433250), [two](https://github.com/auto-mobile-oss/simee/actions/runs/52618202349)),
+  and in 0 of 36 on six machines with the change as it is now ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52629057982)).
   The pages took about 0.9 s of a boot to make, and emu's peak was about 200 MB (3%) higher.
 - Not done: Windows hosts, where emu boots no guest with graphics yet (#247).
 
