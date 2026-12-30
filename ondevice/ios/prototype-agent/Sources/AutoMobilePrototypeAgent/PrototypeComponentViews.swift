@@ -807,7 +807,7 @@
                             alignment: .bottomLeading
                         )
                         .modifier(PrototypeBarClip(fraction: node.onScroll == "exitUntilCollapsed" ? fraction : 0))
-                        .accessibilityHidden(node.onScroll == "exitUntilCollapsed" && fraction >= 1)
+                        .prototypeAccessibilityHidden(node.onScroll == "exitUntilCollapsed" && fraction >= 1)
                 }
             }
             .modifier(PrototypeBarClip(fraction: node.onScroll == "enterAlways" ? fraction : 0))

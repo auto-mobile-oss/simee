@@ -1549,7 +1549,7 @@
 
         func body(content: Content) -> some View {
             labelled(identified(content))
-                .accessibilityAddTraits(traits)
+                .prototypeAccessibilityTraits(traits)
                 .onChange(of: accessibleText) { old, new in
                     guard let announcement = PrototypeAnnouncement.change(
                         previous: old,

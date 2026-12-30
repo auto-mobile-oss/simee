@@ -50,7 +50,7 @@
                 // A bar at rest keeps the shadow of its glass; only one that slides away is cut at its edges.
                 .clipShape(Rectangle().inset(by: fraction > 0 ? 0 : -60))
                 .allowsHitTesting(fraction < 1)
-                .accessibilityHidden(fraction >= 1)
+                .prototypeAccessibilityHidden(fraction >= 1)
         }
     }
 
