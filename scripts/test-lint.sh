@@ -221,6 +221,36 @@ SH
   )"
 fi
 
+# rustfmt over the `Cmd` enum, which sits in a macro call.
+if have rustfmt; then
+  cp "$repo/rustfmt.toml" "$fixture/rustfmt.toml"
+  mkdir -p "$fixture/apps/simee/src"
+  cmd_enum() { # the enum's name, a field's indentation
+    printf 'split! {\nenum %s {\n    /// Lists.\n    List {\n        /// As JSON.\n%sjson: bool,\n    },\n}\n}\n' "$1" "$2" >"$fixture/apps/simee/src/main.rs"
+  }
+  refuses() { # what lint.sh says when it fails
+    local out
+    ! out=$(lint cmd-enum 2>&1) && [[ $out == *"$1"* ]]
+  }
+  cmd_enum Cmd '        '
+  check "cmd-enum passes a formatted enum" "$(
+    ok lint cmd-enum
+    echo $?
+  )"
+  cmd_enum Cmd '  '
+  check "cmd-enum fails a badly indented field and says where it is" "$(
+    refuses "line 1 there is line 2 of the file"
+    echo $?
+  )"
+  cmd_enum Command '        '
+  check "cmd-enum fails when there is no such enum" "$(
+    refuses "no line"
+    echo $?
+  )"
+else
+  echo "skip: cmd-enum (rustfmt not installed)"
+fi
+
 check "lint.sh refuses a linter it doesn't know" "$(
   not lint nonesuch
   echo $?

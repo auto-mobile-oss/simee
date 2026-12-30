@@ -368,9 +368,10 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 25] = [
+pub const SHARED_LABELS: [&str; 26] = [
     "script tests",
     "fmt",
+    "fmt (Cmd enum)",
     "fmt (desktop)",
     "fmt (tear)",
     "desktop lockfile",
@@ -474,6 +475,14 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     ] {
         steps.push(if host.neutral_elsewhere { skip(label, NEUTRAL_SKIP) } else { step(label, program, args) });
     }
+    // The one enum `cargo fmt` can't reach.
+    steps.push(if host.neutral_elsewhere {
+        skip("fmt (Cmd enum)", NEUTRAL_SKIP)
+    } else if have.bash {
+        step("fmt (Cmd enum)", "bash", &["scripts/lint.sh", "cmd-enum"])
+    } else {
+        skip("fmt (Cmd enum)", "bash not installed")
+    });
     // desktop/ and website/ are their own workspaces linking root crates: a dependency change there
     // leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing. All
     // three are checked in ci.yml's `checks` too; where `neutral_elsewhere` they are skipped here (the
