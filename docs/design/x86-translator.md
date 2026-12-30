@@ -503,7 +503,8 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   | first boot | 0.992 (0.978 to 1.007) | 0.982 (0.962 to 1.003) |
   | `emu`'s memory (proportional set) | 3,102 to 3,534 MiB | 3,055 to 3,510 MiB |
 
-  The limit set before the run was 0.90 for Settings on both hosts, and one missed it. The three apps had none. 1 GiB gave 0.872 for Settings and
+  The limit set before the run was 0.90 for Settings on both hosts, and one missed it. The three apps had none. simee's owner took 512 MiB as the
+  default for what the apps gain (2026-12-30). 1 GiB gave 0.872 for Settings and
   took 1.45 times the memory (run 52686206440, an EPYC 7763, 4 rounds).
 - **Jump caches emptied less often.** For every 500 retired blocks each vCPU empties all of its jump caches (`TELL`), some 300 times in a cold start of
   Settings, and half of that start's 1.05 million lookups are for addresses that were there before (counted, Xeon 6975P-C, run 52717882285).
@@ -572,7 +573,7 @@ entered by the jump cache when that has it.
   51867730812, EPYC 7763), and 51.9 to 50.4 with 4 vCPUs on top of another change (run 51863034736, EPYC 7763). On an EPYC 9V74 both took 39.3 with
   4 vCPUs, where one also had that other change (run 51866874972). Memory is the same, as a boot fills the cache anyway. Guest RAM has large pages
   already, from `-thp`: with `-thp off` a boot with 4 vCPUs took 52.3 s in place of 51.3 (run 51867730812).
-- **256 MiB** by default, committed as used, in 16 regions. QEMU translated 1.65 million blocks in a boot, about 1 GB
+- **512 MiB** by default (`EMU_X86_CODE_CACHE_MB`, 64 to 1024), committed as used, in 16 regions. It was 256 until 2026-12-30; "Tried, and left out" has the comparison. QEMU translated 1.65 million blocks in a boot, about 1 GB
   (software-mode-profile.md section 4). At 266 bytes a block (measured over a libc, 4.0 instructions a block, half of the bytes in line), 256 MiB holds a million.
 - **Eviction**: the oldest region, whole. Everything stops, links into it are removed, return stacks and jump caches are
   cleared, and it is reused. No flush of everything. Forgetting its 80,000 blocks takes 17 ms (measured), so that is done

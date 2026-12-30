@@ -32,6 +32,7 @@ hevc = ["sim-camera/hevc"]
 vp9 = ["sim-camera/vp9"]
 av1 = ["sim-camera/av1"]
 aac = ["sim-camera/aac"]
+vp8 = ["sim-camera/vp8"]
 opus = ["sim-camera/opus"]
 # HTTPS inspection (`network_inspect`, #182): sim-netshape's `inspect` (aws-lc's C). `simee` and the
 # desktop turn it on (#714); the cross-target clippy from macOS builds without.

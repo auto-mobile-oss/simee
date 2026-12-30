@@ -7,9 +7,10 @@
 //!   stock tool), `auto` (cache, then catalog, then `xcodebuild`).
 //! - **The cache**: `<cache>/<os>-<build>/manifest.json` names the image beside it and its size
 //!   and SHA-256; a directory is a path, a mirror is the same files over HTTP, and `s3` reads them
-//!   from a bucket with signed requests (`sigv4`, `aws_credentials`). A host verifies an
+//!   from a bucket with signed requests (`sigv4`, `aws_credentials`, `instance_role`). A host verifies an
 //!   entry as if it had downloaded it: the image must have the manifest's size and digest, or it
-//!   is refused, so a cache that was edited or truncated never stages a bad image.
+//!   is refused, so a cache that was edited or truncated never stages a bad image. A stage fills a
+//!   directory ([`store`]) and, when asked to, a bucket (`s3::write`).
 //! - **Bounds**: every download has a size limit (the catalog's stated size, at most
 //!   [`MAX_IMAGE_BYTES`]; a manifest or catalog has its own, smaller one) and stops past it.
 //! - **Paths**: a name from a catalog URL or a manifest is one path component
@@ -21,6 +22,7 @@
 //! `.xip` from an address or a bucket through the same code and by the same rules (#3662).
 
 pub mod aws_credentials;
+mod instance_role;
 pub mod s3;
 mod sigv4;
 
@@ -94,7 +96,8 @@ impl Source {
     }
 }
 
-/// A shared cache: a directory (read and written), or a mirror's base URL or a bucket (read only).
+/// A shared cache: a directory (read and written), a mirror's base URL (read only) or a bucket (read, and written
+/// when a call asks for it).
 #[derive(Clone, PartialEq, Eq)]
 pub enum Cache {
     /// An absolute path: a relative one would mean the working directory of whichever process
@@ -104,7 +107,8 @@ pub enum Cache {
     /// echoed.
     Url { base: String, query: Option<String> },
     /// `s3://bucket/prefix`, on AWS or on the store at `endpoint` (`https://host[:port]`). `prefix`
-    /// has no slash at either end and may be empty. `region`: `None` asks the AWS CLI's configuration.
+    /// has no slash at either end and may be empty. `region`: `None` asks the AWS CLI's configuration, then
+    /// the instance on a host that is set to (`aws_credentials`).
     S3 { bucket: String, prefix: String, endpoint: Option<String>, region: Option<String> },
 }
 
@@ -306,16 +310,40 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Why an image didn't pass its check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unverified {
+    /// It has another size or SHA-256.
+    Differs(String),
+    /// It couldn't be read to its end, or the call was canceled: this says nothing about the image.
+    Unread(String),
+}
+
+impl Unverified {
+    pub fn reason(self) -> String {
+        match self {
+            Unverified::Differs(why) | Unverified::Unread(why) => why,
+        }
+    }
+}
+
 /// Checks the image at `path` has `size` bytes and, when known, SHA-256 `sha`. Returns the digest
 /// it has. The size is checked first, so a wrong-sized file isn't hashed.
 pub fn verify(path: &Path, size: u64, sha: Option<&str>, canceled: &dyn Fn() -> bool) -> Result<String, String> {
-    let have = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+    check(path, size, sha, canceled).map_err(Unverified::reason)
+}
+
+/// [`verify`], telling an image that differs from one that wasn't read.
+pub fn check(path: &Path, size: u64, sha: Option<&str>, canceled: &dyn Fn() -> bool) -> Result<String, Unverified> {
+    let have = std::fs::metadata(path).map_err(|e| Unverified::Unread(format!("{}: {e}", path.display())))?.len();
     if have != size {
-        return Err(format!("the image is {have} bytes, not the {size} expected"));
+        return Err(Unverified::Differs(format!("the image is {have} bytes, not the {size} expected")));
     }
-    let (_, digest) = hash_file(path, canceled)?;
+    let (_, digest) = hash_file(path, canceled).map_err(Unverified::Unread)?;
     match sha {
-        Some(want) if !want.eq_ignore_ascii_case(&digest) => Err(format!("the image's SHA-256 is {digest}, not the {want} expected")),
+        Some(want) if !want.eq_ignore_ascii_case(&digest) => {
+            Err(Unverified::Differs(format!("the image's SHA-256 is {digest}, not the {want} expected")))
+        }
         _ => Ok(digest),
     }
 }
@@ -358,6 +386,21 @@ pub trait Fetch {
     fn list(&self, cache: &Cache, _scratch: &Path, _canceled: &dyn Fn() -> bool) -> Result<Option<Vec<s3::Listed>>, String> {
         Err(format!("{} has no list of its files", cache.describe()))
     }
+
+    /// Stores a runtime in the bucket `cache` (`s3::write`). `progress` is told the image's bytes stored so far.
+    fn store(&self, cache: &Cache, _fill: &Fill<'_>, _canceled: &dyn Fn() -> bool, _progress: &dyn Fn(u64)) -> Result<s3::Stored, String> {
+        Err(format!("simee doesn't write to {}", cache.describe()))
+    }
+}
+
+/// A verified runtime image to store in a bucket.
+pub struct Fill<'a> {
+    pub os: &'a str,
+    pub build: &'a str,
+    pub image: &'a Path,
+    pub entry: &'a Entry,
+    /// A folder for one part of the image at a time and for the store's answers; none of them stays.
+    pub scratch: &'a Path,
 }
 
 /// Downloads a small text document (the catalog, a manifest) to `scratch` and reads it.
@@ -395,6 +438,20 @@ struct Request {
     headers: Vec<String>,
     /// The address itself answers: no redirect is followed, and the caller judges the status.
     direct: bool,
+    /// Anything but a plain download; only for a direct one.
+    send: Option<Sending>,
+}
+
+/// A request that isn't a plain `GET`: what it sends and where the answer's headers go. It isn't resumed.
+struct Sending {
+    method: &'static str,
+    /// The file that is the body.
+    body: Option<PathBuf>,
+    headers_to: PathBuf,
+    /// [`Curl::stall_secs`] for this one.
+    stall_secs: u32,
+    /// A Ctrl-C at a terminal doesn't reach its curl, only this process.
+    own_group: bool,
 }
 
 impl Request {
@@ -414,6 +471,15 @@ fn setting(name: &str, value: &str) -> Result<String, String> {
         return Err(format!("a {name} for curl has a control character"));
     }
     Ok(format!("{name} = \"{}\"\n", value.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+
+/// Leaves the `AWS_*` among `names`, the environment's variables, out of what `curl` gets.
+fn keep_aws_variables_from(curl: &mut Command, names: impl IntoIterator<Item = std::ffi::OsString>) {
+    for key in names {
+        if key.to_string_lossy().starts_with("AWS_") {
+            curl.env_remove(key);
+        }
+    }
 }
 
 /// How one try ended.
@@ -459,13 +525,15 @@ pub struct Curl {
     pub longest_wait: Duration,
     /// How much a try must bring for the retries to be counted anew: 64 MB, except in tests.
     pub progress_bytes: u64,
+    /// The most one request of an upload sends; a larger image goes in parts of this size: 64 MB, except in tests.
+    pub part_bytes: u64,
 }
 
 impl Default for Curl {
     fn default() -> Curl {
         let system = Path::new("/usr/bin/curl");
         let program = if system.exists() { system.to_owned() } else { PathBuf::from("curl") };
-        Curl { program, stall_secs: STALL_SECS, longest_wait: Duration::MAX, progress_bytes: PROGRESS_BYTES }
+        Curl { program, stall_secs: STALL_SECS, longest_wait: Duration::MAX, progress_bytes: PROGRESS_BYTES, part_bytes: s3::PART_BYTES }
     }
 }
 
@@ -502,16 +570,36 @@ impl Curl {
         }
         // `--globoff`: an address is one address, whatever brackets and braces are in its query.
         curl.args(["--silent", "--show-error", "--globoff"]);
+        let stall_secs = match &request.send {
+            None => {
+                curl.args(["--continue-at", "-"]);
+                self.stall_secs
+            }
+            Some(s) => {
+                match s.method {
+                    "HEAD" => curl.arg("--head"),
+                    method => curl.args(["--request", method]),
+                };
+                if let Some(body) = &s.body {
+                    curl.arg("--upload-file").arg(body);
+                }
+                curl.arg("--dump-header").arg(&s.headers_to);
+                if s.own_group {
+                    #[cfg(unix)]
+                    std::os::unix::process::CommandExt::process_group(&mut curl, 0);
+                    // CREATE_NEW_PROCESS_GROUP.
+                    #[cfg(windows)]
+                    std::os::windows::process::CommandExt::creation_flags(&mut curl, 0x200);
+                }
+                s.stall_secs
+            }
+        };
         // `--max-filesize` stops a server that announces too much; the watch in `once` stops one that doesn't.
         curl.args(http1.then_some("--http1.1"))
-            .args(["--speed-limit", &STALL_BYTES.to_string(), "--speed-time", &self.stall_secs.to_string()])
-            .args(["--connect-timeout", "30", "--continue-at", "-", "--max-filesize", &max.to_string(), "--config", "-", "--output"])
+            .args(["--speed-limit", &STALL_BYTES.to_string(), "--speed-time", &stall_secs.to_string()])
+            .args(["--connect-timeout", "30", "--max-filesize", &max.to_string(), "--config", "-", "--output"])
             .arg(dest);
-        for key in names {
-            if key.to_string_lossy().starts_with("AWS_") {
-                curl.env_remove(key);
-            }
-        }
+        keep_aws_variables_from(&mut curl, names);
         curl
     }
 
@@ -586,7 +674,7 @@ impl Curl {
 impl Fetch for Curl {
     fn get(&self, url: &str, dest: &Path, max: u64, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<(), String> {
         url_allowed(url)?;
-        let request = Request { url: url.to_owned(), shown: address_shown(url), headers: Vec::new(), direct: false };
+        let request = Request { url: url.to_owned(), shown: address_shown(url), headers: Vec::new(), direct: false, send: None };
         let (mut retried, mut http1, mut restarted) = (0, false, false);
         let length = || std::fs::metadata(dest).map_or(0, |m| m.len());
         loop {
@@ -629,6 +717,10 @@ impl Fetch for Curl {
 
     fn list(&self, cache: &Cache, scratch: &Path, canceled: &dyn Fn() -> bool) -> Result<Option<Vec<s3::Listed>>, String> {
         s3::S3Fetch::of_host(self).list(cache, scratch, canceled)
+    }
+
+    fn store(&self, cache: &Cache, fill: &Fill<'_>, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<s3::Stored, String> {
+        s3::S3Fetch::of_host(self).store(cache, fill, canceled, progress)
     }
 }
 

@@ -261,6 +261,32 @@ class SimeePlanBackendTest {
     assertEquals(1, none.calls.size)
   }
 
+  /** simee#6214: the device a canceled call's undo has is free in seconds. */
+  @Test
+  fun `a device that is being undone is waited for`() {
+    val text = "device_undoing: d is being shut down after a canceled call; try again in a few seconds"
+    val said = SimeeApiException(text, retryable = true, retryAfterMs = 2_000)
+    val textOnly = SimeeApiException("$text (retryable, retry_after_ms 2000)")
+    for (undoing in listOf(said, textOnly)) {
+      clock = 0
+      val api =
+        FakeSimee(
+          "session_open" to undoing,
+          "session_open" to opened,
+          "plan_run" to passed,
+          "session_close" to "{}",
+        )
+      val result = backend(api).execute(plan, emptyMap(), AutoMobilePlanExecutionOptions())
+      assertTrue(result.errorMessage, result.success)
+      assertEquals(2_000L, clock)
+    }
+    // The detail goes before the text, which may quote another error's.
+    val final = SimeeApiException("app_unavailable: ${textOnly.message}", retryable = false)
+    val none = FakeSimee("session_open" to final)
+    assertFalse(backend(none).execute(plan, emptyMap(), AutoMobilePlanExecutionOptions()).success)
+    assertEquals(1, none.calls.size)
+  }
+
   /** auto-mobile#19141: a plan packaged in a jar has no file. */
   @Test
   fun `a plan inside a jar runs`() {

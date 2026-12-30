@@ -128,6 +128,18 @@ fn an_app_is_confined_unless_the_call_says_no_and_not_run_when_it_cant_be() {
     assert!(Request::parse(&json!({"apk": "/a", "sandbox": "off"})).is_err());
 }
 
+#[test]
+fn an_app_is_online_only_without_the_sandbox() {
+    let network = |p: Value| Request::parse(&p).map(|r| r.network);
+    assert_eq!(network(json!({"apk": "/a"})), Ok(false));
+    assert_eq!(network(json!({"apk": "/a", "sandbox": false})), Ok(true));
+    assert_eq!(network(json!({"apk": "/a", "sandbox": false, "network": false})), Ok(false), "flight mode");
+    for p in [json!({"apk": "/a", "network": true}), json!({"apk": "/a", "network": true, "sandbox": true})] {
+        assert!(network(p).expect_err("refused").contains("sandbox: false"));
+    }
+    assert!(network(json!({"apk": "/a", "network": "on"})).is_err());
+}
+
 /// The answer over a fake runtime, past the parts that read a system image.
 fn answer(root: &Path, script: &str, p: Value) -> Value {
     let h = host(root, script);
@@ -153,6 +165,7 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
         &LINUX_X86_64,
         vec![StoodIn::library("libmine.so")],
         &Ready {
+            certificates: None,
             codecs: None,
             runtime,
             framework,

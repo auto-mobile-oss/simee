@@ -45,7 +45,7 @@ internal fun appShellPlatform(
       PrototypeCommerceModule.keystoreBacked(activity),
       PrototypeLocationModule(AndroidLocationSource(activity, AndroidLocationPrompt(activity, prompts))),
       PrototypeBiometricModule(AndroidBiometricSource(activity)),
-      PrototypeNotificationsModule(AndroidNotificationSource(activity)),
+      PrototypeNotificationsModule(AndroidNotificationSource(activity), takesPushes = true),
       PrototypePermissionsModule(permissions),
       PrototypeSecureStorageModule.fileBacked(activity),
       PrototypeMediaModule(

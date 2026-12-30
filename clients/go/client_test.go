@@ -191,6 +191,20 @@ func TestAnErrorCarriesWhatTheServerSaidAboutARetry(t *testing.T) {
 		c.want.Message = c.answer.fail
 		check(t, "error", *got, c.want)
 	}
+	// A device that a canceled call's undo shuts down is nobody's lease: the same call works in a moment.
+	undoing := object{"code": "device_undoing", "class": "device", "retryable": true, "retry_after_ms": 2000, "same_device": true}
+	for _, a := range []answer{{fail: "device_undoing: x is being shut down", detail: undoing}, {fail: "device_undoing: x"}} {
+		s := serve(t, func(request) answer { return a })
+		var got *APIError
+		if err := connect(t, s).Call(t.Context(), "boot", nil, nil); !errors.As(err, &got) {
+			t.Fatalf("%v is no APIError", err)
+		}
+		check(t, "class", got.Class, "device")
+		check(t, "leased, retryable, same device", []bool{got.Leased(), got.Retryable, got.SameDevice}, []bool{false, true, true})
+		if a.detail != nil {
+			check(t, "retry after", got.RetryAfter, 2*time.Second)
+		}
+	}
 	if !(&APIError{Code: "device_owned_by_other"}).Leased() || (&APIError{Code: "device_lost"}).Leased() {
 		t.Error("only a lease's codes are Leased")
 	}

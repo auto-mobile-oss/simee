@@ -69,6 +69,7 @@ Without `--xcode` it sets up the Xcode simee uses, else the one `xcode-select` n
 newest installed. The plan also names every license it accepts: the Xcode and Apple SDKs
 Agreement, with its version (`licenseID` in the app's `LicenseInfo.plist`) when the Xcode is
 installed already; it covers the runtimes `-downloadPlatform` fetches.
+A `--runtime` outside `--os`, or outside the host's `SIMEE_APPLE_OSES`, is refused ([farm.md](farm.md#only-the-oses-a-host-serves)).
 
 **One consent.** The plan carries a token that hashes the options, every command and the page a browser is sent to. The CLI shows
 the plan and asks once; `--plan-token` runs a plan reviewed earlier. `--json` goes only with
@@ -94,8 +95,8 @@ a 0700 directory).
 
 **Runtimes from a shared cache.** `simee tooling stage --platform ios` can take a runtime from a cache the hosts share
 before it asks Apple: a directory, an https mirror, or a bucket on AWS or a compatible store
-(`--cache s3://bucket/prefix`, #6014), which it reads with the host's own credentials. simee doesn't write to a bucket yet (#6104),
-and the hash it checks is the cache's own, so give hosts a read-only role: [farm.md](farm.md#a-shared-runtime-cache).
+(`--cache s3://bucket/prefix`, #6014), which it reads with the host's own credentials. `--cache-write` stores a runtime this host fetched in the bucket (#6104).
+The hash simee checks is the cache's own, so give the hosts that don't fill it a read-only role: [farm.md](farm.md#a-shared-runtime-cache).
 
 **A user without sudo.** When an Xcode has to be downloaded first, the plan is `blocked` and nothing is downloaded:
 this user couldn't accept its license. An administrator installs it (`simee tooling xcode install 26.4 --dir

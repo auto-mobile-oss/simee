@@ -307,7 +307,8 @@
                     do { return try session.deliverPlatformEvent(
                         event.event,
                         data: event.data,
-                        simulated: event.simulated
+                        simulated: event.simulated,
+                        reported: event.reported
                     ) } catch { NSLog("Prototype platform event failed: %@", String(describing: error)); return [] }
                 }
             }
@@ -407,6 +408,20 @@
 
         func simulatePlatformEvent(id: String, event: String, data: JSONValue) -> String? {
             platformDriver.simulate(id: id, event: event, data: data, session: session)
+        }
+
+        /// Delivers a simulated push (#4093); the reply says whether a handler took it and where it found the app.
+        func simulatePush(id: String, push: JSONValue) async -> (error: String?, extra: [String: Any]) {
+            let appState = UIApplication.shared.applicationState == .active ? "active" : "background"
+            switch await platformDriver.push(id: id, push: push, appState: appState, session: session) {
+            case let .failure(refusal): return (refusal.message, [:])
+            case let .success(outcome):
+                let said = outcome.event.objectFields?["data"]?.objectFields
+                return (nil, [
+                    "pushHandled": said?["handled"]?.boolValue ?? false,
+                    "pushDelivery": said?["delivery"]?.stringValue ?? "",
+                ])
+            }
         }
 
         func advanceClock(id: String, milliseconds: Int) -> PrototypeTimers.AdvanceResult {

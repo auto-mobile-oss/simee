@@ -527,6 +527,45 @@ On Android (#4092):
   when the prototype is next shown.
 - Its text and pictures wait in the app's private files, outside backups, and are deleted when it comes or is canceled.
 
+## Simulated push
+
+A prototype can be sent a push without a push service (#4093):
+
+```json
+{"action": "simulate", "id": "chat", "event": "notifications.push",
+ "data": {"type": "message", "data": {"id": "m2", "sender": "Grace"},
+          "notification": {"title": "Grace", "body": "Lunch?", "channel": "chat"}}}
+```
+
+`type` is a name of your choice. `data` is any object, and `notification` an alert: `title`, `body`, `channel`, `group`
+and `badge`. The whole push is at most 4096 bytes, as with APNs.
+
+- A spec with a `notifications.push` handler (`prototype_platform_push_v1`) gets the push, and nothing is posted. The
+  handler reads `{"event": "/type"}` and `{"event": "/data/sender"}`.
+- Without a handler the `notification` is posted by the system, on its `channel` or else the first declared one. A tap
+  on it runs `notifications.opened` with the push's `data`, so it can open a screen. Each push posts one of its own.
+  CtrlProxy draws a full-screen prototype above Android's notification shade: dismiss it to reach the notification, and
+  the handler runs when the prototype is next shown.
+
+The answer has `handled`, whether a handler took it, and `delivery`: `foreground`, or `background` while the app is
+behind another. A notification that can't be posted, for example without the permission, is an error, and the prototype
+gets no event. On iOS this needs the viewer or a stamped app, as every notification does.
+
+An app of the prototype's own (`prototype_stamp`) needn't be running. Name it with `bundle_id`:
+
+```json
+{"action": "simulate", "id": "chat", "bundle_id": "dev.jasonpearson.automobile.app.chat", "event": "notifications.push",
+ "data": {"type": "message", "data": {"id": "m2"}, "notification": {"title": "Grace", "channel": "chat"}}}
+```
+
+- In a running app the push goes to the prototype as above. On iOS that is the app the last `prototype_launch` of the
+  same server started; any other gets the push from the system.
+- Otherwise `delivery` is `notification` and `handled` is false: no handler can run, so the system shows the
+  notification. A tap opens the app and runs `notifications.opened` with the push's `data`. A push without a
+  `notification` is an error, since there is nothing to show.
+- On Android the app's own receiver takes the push; only the shell can call it. On iOS it is a push as `push` sends one,
+  and its `channel` has no effect.
+
 ## Live updates on Android
 
 `"progress": {"value": {"value": 0.4, "promote": true}}` asks Android 16 to show the notification as a live update:

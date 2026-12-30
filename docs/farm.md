@@ -942,6 +942,21 @@ Not yet measured: how much a pre-warmed cache or a rebuilt golden shortens the f
 settle time of the next device. Until a quiet-host run (`scripts/bench/`, 3 or more rounds) puts
 a row in `docs/benchmarks.md`, nothing above claims a speedup.
 
+## Only the OSes a host serves
+
+Every Xcode pairs an SDK with a runtime for iOS, tvOS, watchOS and visionOS, and `tooling_stage {platform: "ios"}` with no
+`items` stages every pairing that is missing one. On a host that serves only iPhones and iPads, name what it serves:
+
+- for one call, `os: ["ios"]` (`--os ios`), one or more of `ios`, `tvos`, `watchos` and `visionos`;
+- for the host, `SIMEE_APPLE_OSES=ios` (`ios,tvos` for two) in the environment of every simee there. A call's `os` wins over it.
+
+`tooling_stage`, `tooling_inventory`, `tooling_check`, `tooling_setup_plan` and `tooling_setup` read both, and the answer says
+`scoped_to` (the OSes) and `scoped_by` (`os` or `SIMEE_APPLE_OSES`). The other OSes' pairings are left out of the inventory's
+`mismatches` and the check's counts; what is installed stays in the inventory whatever its OS. An `items` entry or a setup
+runtime outside the scope is refused. With neither set, nothing is limited. The desktop's
+Tooling pane says when its SDK mismatches are limited. The other methods, such as `tooling_apply` and
+`tooling_cleanup`, don't read it.
+
 ## A shared runtime cache
 
 A simulator runtime is 4 to 11 GB, and `tooling_stage {platform: "ios"}` can take it from a cache the
@@ -949,21 +964,60 @@ whole farm shares before it asks Apple. `cache` (`--cache`), or `SIMEE_RUNTIME_C
 
 - a directory, which simee reads and fills;
 - `https://mirror.example/runtimes`, the same files on a web server, read only;
-- `s3://bucket/prefix`, the same files in a bucket on AWS or a compatible store, read only (#6014).
+- `s3://bucket/prefix`, the same files in a bucket on AWS or a compatible store (#6014), which simee fills only when asked to.
 
-A cache holds `<os>-<build>/manifest.json` and the disk image it names. **simee doesn't write to a
-bucket yet** (#6104): stage with a directory as the cache on one host, then copy that directory to the bucket with your own tool.
+A cache holds `<os>-<build>/manifest.json` and the disk image it names.
+
+**Filling a bucket.** `simee tooling stage --platform ios ios:24B8118 --cache s3://farm-cache/runtimes --cache-write`
+(`cache_write: true`, #6104) stores a runtime this host fetched from Apple's catalog or with `xcodebuild`, and the
+other hosts then take it from there. Without the option nothing is written to a bucket. (A directory is always filled; the API's
+`cache_write: false` turns that off.)
+
+- The image goes first, in parts of 64 MB that are sent again each on its own, and the manifest last: a manifest in the bucket always has its image.
+  The image's name there has the start of its SHA-256, and the manifest is written only where there is none
+  (`If-None-Match`), so two hosts that store one build at once leave one good entry. On a store that ignores that condition, the later manifest stays;
+  the image it names is whole there too.
+- simee never replaces an entry. When the bucket has another image for the build, or one whose size or SHA-256 failed the check when this host
+  staged the runtime, `cache_fill` says so and names what to remove. Remove the entry's folder there and stage again. `was_there: true` means that
+  the bucket's manifest names this image and the image there has its size; simee doesn't download it to check more.
+- When the store refuses the upload, the host has no credentials, or the call is canceled during the upload, the runtime is staged all the same.
+  `cache_fill` is then `stored: false` with the `reason` (the CLI prints `not stored in the cache:`). simee removes the unfinished upload
+  and its parts, for up to 8 s; what it can't remove, or may have left because the store didn't answer, the `reason` names. A Ctrl-C of the command cancels
+  the call on a server (`simee serve`) too. The same command once more, before `tooling apply`, stores the image that is already staged.
+- A host that loses its power or its network in the middle can't remove an unfinished upload. Give the bucket a lifecycle rule that ends incomplete multipart
+  uploads after a day.
+- The role needs `s3:GetObject`, `s3:PutObject` and `s3:AbortMultipartUpload` on the prefix.
 
 **Credentials for a bucket.** simee uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with
 `AWS_SESSION_TOKEN` for temporary ones) when they are set. Otherwise it asks the AWS CLI, version 2,
 with `aws configure export-credentials --format process`, for up to 30 s, so a profile, a sign-in or
-a machine's role works as far as the CLI knows it. simee reads no AWS file and calls no metadata
-endpoint itself. The CLI can't ask you anything then, such as a one-time code: sign in with it first. When simee finds no credentials, the message says what is missing. Each try is signed anew, so a long
+a machine's role works as far as the CLI knows it. simee reads no AWS file, and calls no metadata
+endpoint itself unless the host is set to (next). The CLI can't ask you anything then, such as a one-time code: sign in with it first. When simee finds no credentials, the message says what is missing. Each try is signed anew, so a long
 download that breaks off goes on where it stopped; when the store answers 400 or 403, simee asks for the credentials once more.
 
+**An EC2 Mac's own role, without the AWS CLI.** Set `SIMEE_RUNTIME_CACHE_CREDENTIALS=instance` on the host (#6184), where
+`simee serve` or the command runs. simee then uses the keys in the environment when they are set, and otherwise the role in the
+instance's profile, which it asks the instance metadata service for. This holds for reading a bucket, filling one, and an Xcode's `.xip` in one.
+
+- It is a host's setting and not a call's parameter: without it simee sends the metadata service nothing, whatever a call says. Every
+  process that may use simee on that host can then read, and with `cache_write` write, what the role can, so keep the role small.
+  A value simee doesn't know is an error that names the setting.
+- Only version 2 of the service (IMDSv2) is used, at its fixed address `169.254.169.254`, so over IPv4 only, without a proxy. When
+  simee runs in a container or a VM on the instance, the instance's metadata hop limit has to allow for it.
+- Credentials are kept in memory and replaced 4 minutes before they end, or when the store answers 400 or 403. A long download goes on where
+  it stopped, and an upload with its next part.
+- What fails is named: no metadata service (the host isn't an EC2 instance, or the service is off), no token (it has version 1 only),
+  no role attached, or the role refused. A lookup takes about 5 s at most, the credentials and the region each; on a host that isn't on EC2 it ends after 1 or 2 s. When the store refuses the
+  credentials and there are no new ones, the message has both reasons. During a transfer, credentials that have ended are asked for up to three times. The stage then goes on to its next source, as it does without credentials.
+- The credentials endpoints of ECS and EKS aren't read.
+
 **Region.** `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `aws configure get region`, then `us-east-1`
-when the CLI is missing or names none; a CLI that doesn't answer in time is an error.
+when the CLI is missing or names none; a CLI that doesn't answer in time is an error. With
+`SIMEE_RUNTIME_CACHE_CREDENTIALS=instance` the instance's own region takes the place of `us-east-1`; when the service doesn't tell it,
+that is an error, so set `AWS_REGION` for a store that isn't AWS on a host that isn't an instance.
 simee doesn't follow a store's redirect to another region: it says to check the region.
+simee knows AWS's addresses in its public regions, GovCloud, China and the European Sovereign Cloud. For another region, such as an isolated one, it asks for
+`SIMEE_RUNTIME_CACHE_ENDPOINT` (next).
 
 **A compatible store.** Set `SIMEE_RUNTIME_CACHE_ENDPOINT=https://store.example:9000` on the host. It
 is a host's setting and not a call's parameter, so a caller can't choose where signed requests go. It is a scheme, a
@@ -972,7 +1026,7 @@ host and a port: `https`, or `http` for this host only (reached without a proxy)
 **What the check covers.** The image must have the size and the SHA-256 the cache's own manifest
 gives, because Apple's catalog states no hash. That catches a damaged image or one swapped alone, not someone
 who can write to the cache and replaces both files. Give the hosts a read-only role (`s3:GetObject` on the
-prefix) and let one trusted job fill the bucket.
+prefix) and let one trusted job fill the bucket with `--cache-write`.
 
 A 403 can mean that the object isn't there or that the credentials may not read it: S3 answers the same for
 both when the role can't list the bucket. The message says both.
@@ -988,7 +1042,7 @@ such as an archive that restores it first, is passed over the same way, after ab
 **What a stage answers.** `cache` is the cache's address and each item's `source` says what served it. From a bucket the
 item also has `object`, `s3://bucket/key`. When the bucket has no entry, refuses the credentials, or holds an image that
 fails the check, `native_skipped` says why (the CLI prints it as `not used:`) and `source: auto` goes on to Apple's catalog and then `xcodebuild`;
-`source: cache` fails with the same reason. A bad entry is never used and stays in the bucket until someone replaces it there.
+`source: cache` fails with the same reason. A bad entry is never used and stays in the bucket until someone removes or replaces it there.
 
 **An Xcode from the same place.** `simee tooling xcode install 27.2 --from s3://bucket/xcode/` (or an `https` address of the
 `.xip`) downloads Apple's own file from your storage, with the credentials, the region, the endpoint and the retries above, and
@@ -1124,6 +1178,7 @@ One file sets a host up, with no environment (#4280):
 # /etc/simee/host.toml
 state_dir = "/var/lib/simee"        # and cache_dir, download_dir, run_dir, avd_dir, android_sdk_dir, ios_device_set, xcode_dir, socket, namespace, [ports] emu = "6000-6511"
 goldens = ["android-36"]            # `ready` is false while one is missing
+lower_memory = "yes"                # Android without KVM: less memory a device, slower app starts (docs/api.md); no, or ask
 
 [ceilings]                          # farm_ceiling
 total = 8                           # also android, ios, android_vcpus, android_boots, ios_boots
