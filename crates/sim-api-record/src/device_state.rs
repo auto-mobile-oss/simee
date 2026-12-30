@@ -23,6 +23,8 @@ use super::Recorders;
 use super::logs::STOP_WAIT;
 use crate::stream::Target;
 
+mod android;
+
 /// A running reader of a device's state.
 pub struct Source {
     /// What the angle is read from, or the rest without a hinge: the manifest's
@@ -38,9 +40,9 @@ pub struct Source {
 pub type Sources = dyn Fn(&Target, Readings) -> Result<Option<Source>, String> + Send + Sync;
 
 /// The host's: each platform's reader is a module of its own.
-pub(super) fn host_sources(target: &Target, _into: Readings) -> Result<Option<Source>, String> {
+pub(super) fn host_sources(target: &Target, into: Readings) -> Result<Option<Source>, String> {
     match target.platform {
-        Platform::Android => Ok(None),
+        Platform::Android => android::source(target, into),
         Platform::Ios => Ok(None),
     }
 }
