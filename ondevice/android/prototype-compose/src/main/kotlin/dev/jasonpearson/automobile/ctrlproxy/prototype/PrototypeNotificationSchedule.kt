@@ -234,6 +234,9 @@ internal class PrototypeNotificationSchedule(
         .digest(PrototypeNotificationTags.of(prototypeId, id).encodeToByteArray())
         .joinToString("") { "%02x".format(it) }
 
+    /** Leaves this process as a new one is, with no alarm of its own: for a test of a restart. */
+    internal fun forgetListeners() = listeners.clear()
+
     /** Whether [intent] is a schedule's alarm; posts what is due if so. */
     fun receive(context: Context, intent: Intent): Boolean {
       val token = intent.getStringExtra(TOKEN) ?: return false
