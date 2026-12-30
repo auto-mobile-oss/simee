@@ -21,15 +21,16 @@ deletes its own devices.
 | Cold boot, a new device | **9.5 s** / 18.6 s | 22.9 s | 18.5 s | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Warm boot | **3.5 s** / 6.6 s | 17.1 s | 6.6 s | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Peak memory of the process tree, warm (Android: RSS; iOS: `footprint`) | **2.09 GB** / 2.99 GB | 3.78 GB | 3.11 GB | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
-| Screenshot as a command, median | n/m / **36 ms** | n/m | 601 ms (`simctl io screenshot`) | [↗](docs/benchmarks.md#ios-simee-against-simctl "iOS: M3 Max, 2026-11-26, scripts/bench/ios-command.sh") |
+| Screenshot as a command, median, with `simee serve` running | **11.2 ms** / **13.9 ms** | 536.6 ms (`adb exec-out screencap`) | 479.0 ms (`simctl io screenshot`) | [↗](docs/benchmarks.md#screenshot-as-a-command-android "Android: M3 Max, 2026-12-29, simee 0.7.1, scripts/bench/android-command.sh") [↗](docs/benchmarks.md#screenshot-and-tap-as-a-command-ios "iOS: M3 Max, 2026-12-30, simee 0.7.1, scripts/bench/ios-command.sh") |
 | Idle host CPU, of a core | **2.1%** / 13.6% (noisy) | 3.7% | **12.5%** (noisy) | [↗](docs/benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu "Android: M3 Max, 2026-11-26, scripts/bench/android-idle.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 
 Software graphics: the SDK emulator ran with no window and its default graphics. In 37.2.13.0 that
-is drawing on the CPU, while emu drew on the Mac's GPU. The runs kept no log of the renderer, so this
-is the likely case, not a recorded one; a rerun with `-gpu host` is due
+is drawing on the CPU, while emu drew on the Mac's GPU. For the boot, memory and idle rows no log of the
+renderer was kept, so this is the likely case, not a recorded one; a rerun with `-gpu host` is due. The screenshot
+command was measured both ways and took 537.0 ms with `-gpu host`
 ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
 
-n/m: not measured. Bold marks the better of a
+Bold marks the better of a
 pair; a pair within 5% has none. A boot ends at `sys.boot_completed` on Android and when the boot
 command returns on iOS. Android's peak is the largest sum of resident sizes (RSS) over the process tree while
 the device boots. RSS counts a shared page in every process that maps it, so it is not memory per
@@ -42,11 +43,11 @@ with its window open, but a headless `simctl` boot on a device set of its own ta
 couldn't use a custom device set when that was measured; it can now (`--set`), and its headless
 boot hasn't been timed yet. The iOS
 idle CPU was measured under high host load (1-minute load 28-60): read it as indicative only. The
-iOS screenshot is `simee screenshot` forwarded to `simee serve`; in its own process it takes
-173 ms, against 601 ms for `simctl io screenshot`.
+screenshots are `simee screenshot` forwarded to `simee serve`; in its own process it takes 11.0 ms on
+Android and 96.1 ms on iOS.
 
-Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. Every row ran on an M3 Max: Android
-2026-11-24 to 26, iOS 2026-11-27. `scripts/bench/run-all.sh --list` names the scripted benchmarks behind
+Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. Every row ran on an M3 Max: the
+screenshots 2026-12-29 and 30 on a quiet host, the rest of Android 2026-11-24 to 26, of iOS 2026-11-27. `scripts/bench/run-all.sh --list` names the scripted benchmarks behind
 the numbers on this page; the iOS boot, memory and idle rows have no script yet. The Android
 comparison below is from SDK emulator 37.2.13.0 and is due a rerun ([#3271](https://github.com/auto-mobile-oss/simee/issues/3271)).
 
@@ -115,7 +116,8 @@ Everything is drawn on the CPU: the launcher drew about 7 frames a second there.
 | | simee | Simulator.app and `simctl` |
 | --- | --- | --- |
 | Booting a device | headless, no app window | opens Simulator.app, or `simctl boot` with no screen |
-| Screenshot as a command, median (loaded host) | **36 ms** through `simee serve`, 173 ms alone | 601 ms (`simctl io screenshot`) |
+| Screenshot as a command, median | **13.9 ms** through `simee serve`, 96.1 ms alone | 479.0 ms (`simctl io screenshot`) |
+| Tap as a command (40 ms of it the finger's hold), median | 57.4 ms through `simee serve`, 143.0 ms alone | `simctl` has no tap |
 | Touch, keys, buttons, Digital Crown, Siri Remote | CLI and API | by hand in the window |
 | Network conditions | per device, per host, live, no root | Network Link Conditioner: whole Mac, needs install |
 | Audio | capture or mute one device, no driver | host output only |

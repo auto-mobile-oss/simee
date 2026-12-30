@@ -21,8 +21,8 @@ runs of each arm. Host load was high throughout (1-minute load 13-24 when each r
 | Settle to quiet, 5 s windows under 10% of a core (noisy) | 131 s | 116 s | 125 s |
 
 The README quotes column (b) as Simulator.app. Its screenshot row there is the published one:
-36 ms through `simee serve` against `simctl io screenshot` 601 ms (2026-11-26,
-`scripts/bench/ios-command.sh`, [benchmarks.md](../benchmarks.md#ios-simee-against-simctl)). The
+13.9 ms through `simee serve` against `simctl io screenshot` 479.0 ms (2026-12-30, simee 0.7.1,
+`scripts/bench/ios-command.sh`, [benchmarks.md](../benchmarks.md#screenshot-and-tap-as-a-command-ios)). The
 23 / 565 ms above is this 2026-11-27 run on a loaded host, kept for the other rows.
 
 - **Warm boot.** Headless, `simctl` boots in 2.6 s against 6.6 s with a window. simee matched

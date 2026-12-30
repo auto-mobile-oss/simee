@@ -224,15 +224,9 @@ conflict. Don't put tables, headings or text that depends on order here.
   pass, load 23 to 35) and [research/compose-inspector.md](research/compose-inspector.md) (1.3 to
   3.6 µs per event) were taken on busy hosts and are not publishable rows.
 
-- Agent-sized screenshots (#200, #5152): bytes and end-to-end time of `screenshot` with `scale: 0.5`
-  and `format: "jpeg"` against today's full-size PNG, on a home screen of each platform:
-  `scripts/bench/ios-command.sh` and `scripts/bench/android-command.sh`, 3 or more rounds under the
-  quiet-host protocol (their "half-scale JPEG" and "screenshot" rows; on iOS also the two "after a change" rows, since the
-  server keeps the last picture of an unchanged screen). Android's are
-  [published](benchmarks.md#screenshot-as-a-command-android) since 2026-12-29; iOS's aren't. `max_size: 1024` has no
-  script yet. The goal is a half-scale JPEG at
-  least 5x smaller and faster end to end. For iOS only a unit test on a synthetic 1206x2622 picture exists
-  (`cargo test -p simee-core --lib screenshot`), which is not a device number.
+- Agent-sized screenshots (#200, #5152) with `max_size: 1024`: bytes and end-to-end time against the full-size PNG on a
+  home screen of each platform. No script measures it yet. The half-scale JPEG's rows are published for
+  [Android](benchmarks.md#screenshot-as-a-command-android) and [iOS](benchmarks.md#screenshot-and-tap-as-a-command-ios).
 
 - Build and test times on a Claude Code cloud session (#454): `scripts/bench/cargo-host.sh --rounds 3`
   ran only on a Hive worker (see [Cloud agent hosts](benchmarks.md#cloud-agent-hosts)).
@@ -282,8 +276,6 @@ conflict. Don't put tables, headings or text that depends on order here.
   `ps -o time,rss` over 60 s as `scripts/net-bench.sh idle` does). Only the relay's thread
   wakeups are pinned (a test: zero while idle); no guest has run it.
 - First boot with and without interrupt kicks at a 1-minute load under 8: three more runs per arm (two `none` runs and three `targeted` runs are published), and the `targeted` default below macOS 26 has no measurement on that macOS.
-- `simee screenshot` against `xcrun simctl io screenshot` on a quiet host (the run above had load
-  13-69).
 - iOS boot and settle on a quiet host (the runs above had other load).
 - Time per automation step (tap, then screenshot) through the socket API against `adb` on the SDK
   emulator (`simctl` has no tap).
