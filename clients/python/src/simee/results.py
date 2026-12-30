@@ -5343,7 +5343,19 @@ class _PlanRunResult(TypedDict):
 
 
 class PlanRunResult(_PlanRunResult, total=False):
+    diverged_step: int
     error: str
+    screens: PlanRunResultScreens
+
+
+class _PlanRunResultScreens(TypedDict):
+    dir: str
+
+
+class PlanRunResultScreens(_PlanRunResultScreens, total=False):
+    compared: int
+    warnings: List[str]
+    written: int
 
 
 class _PlanRunResultStepsItem(TypedDict):
@@ -5361,6 +5373,7 @@ class PlanRunResultStepsItem(_PlanRunResultStepsItem, total=False):
     capture_error: str
     capture_file: str
     device: str
+    divergence: PlanRunResultStepsItemDivergence
     error: str
     expectations: List[PlanRunResultStepsItemExpectationsItem]
     expected_failure: bool
@@ -5374,6 +5387,25 @@ class PlanRunResultStepsItem(_PlanRunResultStepsItem, total=False):
 class PlanRunResultStepsItemCallsItem(TypedDict):
     args: Dict[str, Any]
     method: str
+
+
+class _PlanRunResultStepsItemDivergence(TypedDict):
+    changed: List[PlanRunResultStepsItemDivergenceChangedItem]
+    missing: List[ScreenElement]
+    unexpected: List[ScreenElement]
+
+
+class PlanRunResultStepsItemDivergence(_PlanRunResultStepsItemDivergence, total=False):
+    expected_screenshot: str
+    found_screenshot: str
+    screenshot_error: str
+    windows_missing: List[str]
+    windows_unexpected: List[str]
+
+
+class PlanRunResultStepsItemDivergenceChangedItem(TypedDict):
+    expected: ScreenElement
+    found: ScreenElement
 
 
 class _PlanRunResultStepsItemExpectationsItem(TypedDict):
@@ -6311,10 +6343,16 @@ class RecordCallsResult(_RecordCallsResult, total=False):
     duration_ms: int
     name: Optional[str]  # None or absent: no value
     plan: str
+    screens: Optional[RecordCallsResultScreens]  # None or absent: no value
     started_ms: int
     steps: int
     touches: bool
     warnings: List[str]
+
+
+class RecordCallsResultScreens(TypedDict):
+    dir: str
+    written: int
 
 
 class _RecordMarkResult(TypedDict):
@@ -7167,6 +7205,18 @@ class ScreenCompareResult(TypedDict):
     same: bool
     score: float
     threshold: float
+
+
+class _ScreenElement(TypedDict):
+    role: str
+
+
+class ScreenElement(_ScreenElement, total=False):
+    checked: bool
+    disabled: bool
+    id: str
+    text: str
+    value: str
 
 
 class _ScreenLockResult(TypedDict):

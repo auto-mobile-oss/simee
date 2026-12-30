@@ -324,3 +324,12 @@ cat > /dev/null
         assert!(args.ends_with("/x/missing.so\n\nt0\n"), "no list of stand-ins, and the token: {args}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn the_fonts_are_the_images_and_only_a_recording_writes_them() {
+    let (image, to) = (Path::new("/images/k-1/boot.art"), Path::new("/work/fonts.map"));
+    assert_eq!(fonts(Some(image), None), ["--font-table", "/images/k-1/arm64/fonts.map"]);
+    assert_eq!(fonts(None, Some(to)), ["--write-font-table", "/work/fonts.map"]);
+    assert!(fonts(None, None).is_empty(), "the runner builds them");
+}

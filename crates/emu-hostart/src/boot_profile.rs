@@ -14,7 +14,7 @@ use sim_core::host_app::Step;
 use sim_core::host_art;
 use sim_core::host_test::Ending;
 
-use crate::app::{self, DEX, Host, Limits};
+use crate::app::{self, DEX, Host, Limits, More};
 use crate::image::{self, Made, Store};
 use crate::launch::{self, Leftovers};
 use crate::{Error, Result, mapped};
@@ -24,6 +24,8 @@ const PACKAGE: &str = "simee.sample";
 const ACTIVITY: &str = "simee.host.Sample";
 /// How long each part gets: the recording takes about 6 s, the compiler 2 s.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// The most a table of the system's fonts may take: it has 0.7 MB.
+const FONT_TABLE: u64 = 16 << 20;
 
 /// `android:<name>`, a number (`0x10`) or a boolean (`0x12`).
 fn typed(name: &str, id: u32, kind: u8, data: u32) -> Attr {
@@ -79,13 +81,15 @@ pub fn make(host: &Host<'_>, stubs: &Path, store: &Store, session: &str, work: &
     }
     let key = app::image_key(host)?;
     store.make(&key, session, host.canceled, &|to| {
-        let profile = record(host, stubs, work)?;
+        let (profile, fonts) = record(host, stubs, work)?;
+        let table = to.join(image::FONTS);
+        std::fs::copy(&fonts, &table).map_err(Error::io(&table))?;
         compile(host, &profile, to, work)
     })
 }
 
-/// Runs the sample and gives the file with what it used.
-fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<PathBuf> {
+/// Runs the sample and gives the file with what it used, and the one with the system's fonts.
+fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<(PathBuf, PathBuf)> {
     std::fs::create_dir_all(work).map_err(Error::io(work))?;
     let put = |name: &str, bytes: &[u8]| {
         let path = work.join(name);
@@ -98,6 +102,7 @@ fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<PathBuf> {
         Step::Swipe { from: (540.0, 1200.0), to: (540.0, 1200.0), ms: 3000 },
     ];
     let options = host_art::record_profile(&profile);
+    let fonts = work.join("fonts.map");
     let request = app::Request {
         // Recorded without an image: a method that one has compiled isn't written down.
         host: Host { image: None, ..*host },
@@ -113,13 +118,17 @@ fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<PathBuf> {
         code: None,
         limits: Limits { timeout: TIMEOUT, output: 16 << 10, on_start: &|_| {} },
     };
-    let out = app::run_with(&request, &options, false)?;
+    let out = app::run_with(&request, &More { options: &options, fonts_to: Some(&fonts), ..More::default() })?;
     let size = std::fs::metadata(&profile).map_err(Error::io(&profile))?.len();
     if out.ending != Ending::Completed || size == 0 {
         let said = String::from_utf8_lossy(&out.output);
         return Err(Error::Setup(format!("nothing was recorded: {:?}: {}{}", out.ending, out.results.trim(), said.trim())));
     }
-    Ok(profile)
+    let table = std::fs::symlink_metadata(&fonts).map_err(Error::io(&fonts))?;
+    if !table.is_file() || !(1..=FONT_TABLE).contains(&table.len()) {
+        return Err(Error::Setup(format!("the system's fonts were written as {} bytes", table.len())));
+    }
+    Ok((profile, fonts))
 }
 
 /// Compiles the framework's code `profile` names.

@@ -320,6 +320,22 @@ class PrototypeDeviceMediaTest {
   }
 
   @Test
+  fun `a player finds a picked video, and no picture`() = runTest {
+    val controller = controller()
+    val items = items(controller)
+    controller.shown(spec())
+    items.inject()
+    items.inject(mimeType = "video/mp4", bytes = byteArrayOf(4, 5))
+    val uri = requireNotNull(media.playableUri("media:item-2"))
+    assertArrayEquals(byteArrayOf(4, 5), File(java.net.URI(uri)).readBytes())
+    listOf("media:item-1", "media:item-1/thumb", "media:nope").forEach {
+      assertNull(it, media.playableUri(it))
+    }
+    media.remove("draft", listOf("media:item-2"))
+    assertNull(media.playableUri("media:item-2"))
+  }
+
+  @Test
   fun `a cameraPreview is refused, since nothing here has a live camera`() = runTest {
     val controller = controller()
     val preview =

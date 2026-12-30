@@ -153,6 +153,13 @@ class PrototypeDeviceMedia(
 
   fun lookup(id: String): PrototypeMediaItem? = store.lookup(id)
 
+  /** Where a player finds the video or audio item [id]; null for a picture, or without one. */
+  fun playableUri(id: String): String? =
+    store
+      .lookup(id)
+      ?.takeIf { it.kind != PrototypeMediaKind.IMAGE }
+      ?.let { store.file(it.id)?.toURI()?.toString() }
+
   fun list(prototype: String): List<PrototypeMediaItem> =
     owned(prototype).mapNotNull { store.lookup(it) }
 
