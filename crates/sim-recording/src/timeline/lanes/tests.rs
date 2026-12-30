@@ -338,3 +338,37 @@ fn lanes_draw_cost() {
         println!("{n} lines, 1600 columns: {:?} per draw", start.elapsed() / runs);
     }
 }
+
+#[test]
+fn the_device_lane_has_a_bar_for_each_movement_of_the_hinge_and_a_dot_for_each_other_change() {
+    use crate::recording::device_state::{DeviceStates, tests::DUO};
+    let states = |text: &str| {
+        let mut d = Data::default();
+        d.push_device_states(&DeviceStates::parse(text.as_bytes()));
+        d.finish();
+        d.device.items.iter().map(|i| (i.t / MS, i.end / MS, i.text.clone())).collect::<Vec<_>>()
+    };
+    let row = |t, end, text: &str| (t, end, text.to_owned());
+    assert_eq!(
+        states(DUO),
+        [
+            row(1000, 3000, "hinge 0° → 180°, open"),
+            row(1947, 1947, "inner screen shows"),
+            row(4000, 6000, "hinge 180° → 0°, closed"),
+            row(5063, 5063, "outer screen shows"),
+        ]
+    );
+    // A phone, and a track that ends as the hinge moves.
+    let phone = r#"{"t":0,"rotation":0,"screen":"on"}
+{"t":1000000,"rotation":90,"screen":"on"}
+{"t":2000000,"rotation":90,"screen":"off"}"#;
+    assert_eq!(states(phone), [row(1, 1, "rotation 90°"), row(2, 2, "screen off")]);
+    let cut = r#"{"t":0,"angle":0.0,"moving":true}
+{"t":1000000,"angle":40.0,"moving":true}
+{"t":2000000,"angle":50.0,"moving":true}"#;
+    assert_eq!(states(cut), [row(0, 2, "hinge 0° → 50°")]);
+    let folded_at_once = r#"{"t":0,"angle":180.0,"posture":"open"}
+{"t":1000000,"angle":0.0,"posture":"closed"}"#;
+    assert_eq!(states(folded_at_once), [row(1, 1, "hinge 180° → 0°, closed")]);
+    assert_eq!(states(""), []);
+}

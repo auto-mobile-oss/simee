@@ -9,7 +9,8 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use crate::fmp4_read;
-use crate::recording::Video;
+use crate::recording::device_state::DeviceStates;
+use crate::recording::{Tracks, Video};
 use crate::timeline::{self, Cursor, Dir, Track};
 use crate::webm;
 
@@ -338,6 +339,13 @@ pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
     Ok(webm_index(&blocks, video.offset_ns))
 }
 
+/// How the device in `dir`'s recording was held: [`DeviceStates::at`] says it for a time. `None` for
+/// a recording without the track.
+pub fn read_device_states(dir: &Path, tracks: &Tracks) -> Result<Option<DeviceStates>, String> {
+    let Some(track) = &tracks.device_state else { return Ok(None) };
+    DeviceStates::read(&child(dir, &track.file)?).map(Some).map_err(|e| format!("{}: {e}", track.file))
+}
+
 // ----- the decoded GOP ------------------------------------------------------------------------
 
 /// What the decoder does for a frame the player wants.
@@ -506,6 +514,30 @@ mod tests {
         assert_eq!(clock(3_256_000_000), "0:03.25");
         assert_eq!(clock(61_000_000_000), "1:01.00");
         assert_eq!(clock(600_009_999_999), "10:00.00");
+    }
+
+    #[test]
+    fn a_recording_says_how_the_device_was_held_when_it_has_the_track() {
+        use crate::recording::DeviceStateTrack;
+        let dir = std::env::temp_dir().join(format!("simee-playback-states-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The recorder was killed as it wrote the last row.
+        std::fs::write(
+            dir.join("device_state.jsonl"),
+            "{\"t\":0,\"angle\":0.0,\"moving\":true}\n{\"t\":100,\"angle\":90.0}\n{\"t\":200,\"ang",
+        )
+        .unwrap();
+        let mut tracks = Tracks::default();
+        assert_eq!(read_device_states(&dir, &tracks), Ok(None), "an older recording");
+        let mut named = |file: &str| {
+            tracks.device_state = Some(DeviceStateTrack { file: file.into(), ..Default::default() });
+            read_device_states(&dir, &tracks)
+        };
+        let states = named("device_state.jsonl").unwrap().unwrap();
+        assert_eq!(states.rows().len(), 2);
+        assert_eq!(states.at(50).unwrap().state.angle, Some(45.0));
+        assert!(named("gone.jsonl").is_err() && named("../device_state.jsonl").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     const FRAMES: [u64; 5] = [0, 100, 200, 300, 400];
