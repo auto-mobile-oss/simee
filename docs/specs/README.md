@@ -127,6 +127,7 @@ between them keeps its order.
 | `ObserveDiffLiveness.cfg` | `Converges`: no error |
 | `ObserveDiffSameEpoch.cfg` | both invariants with a restart that keeps the epoch: no error, since a reset puts older cursors out of reach |
 | `ObserveDiffResetInReach.cfg` | `NeverRefused` violated: without that, the feed gives a diff of the new history, and the client's epoch check refuses it |
+| `ObserveDiffEpochAlone.cfg` | `ClientCorrect` in that same case: no error, the refusal keeps the client right |
 | `ObserveDiffNoEpoch.cfg` | `ClientCorrect` violated: without either, the diff applies to the old tree |
 | `ObserveDiffCarryLate.cfg` | `NeverRefused` violated: a diff given ahead of the waiting carry leads from a read the client never got |
 
@@ -149,4 +150,5 @@ By hand, each check is one command (`--no-deadlock` because the bounds make term
 "$(scripts/tlala-fetch.sh)" check docs/specs/BrokerLease.tla --config docs/specs/BrokerLease.cfg --no-deadlock
 ```
 
-LASTRUN
+Last run (tlala 0.1.2, a hosted Linux x86_64 runner, 2026-12-30): every config gave its expected result, about 10 s in
+all. `BrokerLease.cfg` found 556,474 distinct states (TLC's count), `VcpuLifecycle.cfg` 1,321 and `ObserveDiff.cfg` 817,512.

@@ -57,6 +57,7 @@ run ObserveDiff ObserveDiff 0 - "safety, the code"
 run ObserveDiff ObserveDiffLiveness 0 - "Converges"
 run ObserveDiff ObserveDiffSameEpoch 0 - "positions alone keep clients right"
 run ObserveDiff ObserveDiffResetInReach 12 NeverRefused "the client's epoch check catches it"
+run ObserveDiff ObserveDiffEpochAlone 0 - "and that check alone keeps clients right"
 run ObserveDiff ObserveDiffNoEpoch 12 ClientCorrect "nothing catches it"
 run ObserveDiff ObserveDiffCarryLate 12 NeverRefused "a diff ahead of the carry it leads from"
 
