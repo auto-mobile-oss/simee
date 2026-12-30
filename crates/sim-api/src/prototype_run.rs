@@ -1,12 +1,20 @@
 //! `prototype_run` (#4061): a prototype spec run in the host with no emulator or simulator, by
 //! `sim_prototype::runtime`: it is shown, given `steps` in order, and its last screen answered.
-//! Nothing is kept between calls, and time is a clock that only the steps move.
+//! Nothing is kept between calls, and time is a clock that only the steps move. A step that needs
+//! the screen drawn (`screenshot`, `tap` at a point) uses an installed Chromium (`view`).
+
+use std::path::Path;
 
 use serde_json::{Map, Value, json};
 use sim_core::error_detail::coded;
 use sim_prototype::events::EventFilter;
 use sim_prototype::runtime::{Runtime, Snapshot};
 use sim_prototype::simulate::ADVANCE_STEP_MS;
+use sim_prototype::web_page::frame_ids;
+
+use view::View;
+
+mod view;
 
 pub(crate) const METHODS: &[&str] = &["prototype_run"];
 
@@ -22,10 +30,20 @@ pub(crate) fn is_method(method: &str) -> bool {
 #[derive(Debug, Clone)]
 enum Step {
     Tap(String),
-    Type { node: String, text: String },
+    /// A point of the screenshot.
+    TapAt(u32, u32),
+    /// Where to write the PNG; without it, it comes back in the answer.
+    Screenshot(Option<String>),
+    Type {
+        node: String,
+        text: String,
+    },
     Patch(Value),
     Advance(u64),
-    Await { filter: EventFilter, within_ms: u64 },
+    Await {
+        filter: EventFilter,
+        within_ms: u64,
+    },
     Inspect,
 }
 
@@ -37,13 +55,25 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
         .ok_or_else(|| bad("missing `spec`, a prototype spec (an object, JSON text or a file path)".into()))?;
     // Every step is read before the first one runs.
     let steps = parse(p.get("steps").filter(|v| !v.is_null())).map_err(bad)?;
+    let frame = p.get("frame").and_then(Value::as_str);
+    if let Some(wrong) = frame.filter(|f| !frame_ids().any(|id| id == *f)) {
+        return Err(bad(format!("no device frame `{wrong}`; the frames are {}", frame_ids().collect::<Vec<_>>().join(", "))));
+    }
+    // A missing browser is said before anything runs.
+    let mut view = if steps.iter().any(|(_, s)| matches!(s, Step::TapAt(..) | Step::Screenshot(_))) {
+        let bin = crate::browser::find()
+            .map_err(|why| coded("tool_missing", format!("a screenshot or a tap by coordinates needs a browser: {why}")))?;
+        Some(View::new(bin, frame.map(str::to_owned)))
+    } else {
+        None
+    };
     let spec = crate::prototype::load_spec(spec, false)?;
     let id = spec["id"].clone();
     let mut runtime = Runtime::show(spec).map_err(|e| coded("unsupported", e.to_string()))?;
     let mut done = Vec::new();
     let mut error = None;
     for (n, (name, step)) in steps.iter().enumerate() {
-        let ran = run(&mut runtime, step);
+        let ran = run(&mut runtime, view.as_mut(), step);
         let mut row = json!({"step": name, "ok": ran.is_ok(), "clock_ms": runtime.inspect().clock_ms});
         match ran {
             Ok(more) => row.as_object_mut().into_iter().for_each(|r| r.extend(more.clone())),
@@ -62,13 +92,27 @@ pub(crate) fn call(p: &Value) -> Result<Value, String> {
     if let Some(why) = error {
         out["error"] = json!(why);
     }
+    if let Some(browser) = view.as_ref().and_then(View::browser) {
+        out["browser"] = json!(browser);
+    }
     Ok(out)
 }
 
 /// One step, and what its row says besides `ok`.
-fn run(runtime: &mut Runtime, step: &Step) -> Result<Map<String, Value>, String> {
+fn run(runtime: &mut Runtime, view: Option<&mut View>, step: &Step) -> Result<Map<String, Value>, String> {
     let mut more = Map::new();
     match step {
+        Step::TapAt(x, y) => return view.ok_or("no browser")?.tap(runtime, *x, *y).map(|()| more),
+        Step::Screenshot(path) => {
+            let view::Shot { png, width, height, images_missing } = view.ok_or("no browser")?.screenshot(runtime)?;
+            let params = path.as_ref().map_or_else(|| json!({}), |path| json!({"path": path}));
+            let shot = crate::params::inline_bytes(|| crate::params::png_result(width, height, png, &params))?;
+            more.insert("screenshot".into(), shot);
+            if !images_missing.is_empty() {
+                more.insert("images_missing".into(), json!(images_missing));
+            }
+            return Ok(more);
+        }
         Step::Tap(node) => runtime.tap(node),
         Step::Type { node, text } => runtime.type_text(node, text),
         Step::Patch(ops) => runtime.patch(ops),
@@ -118,7 +162,7 @@ fn parse(steps: Option<&Value>) -> Result<Vec<(String, Step)>, String> {
 }
 
 fn step(value: &Value) -> Result<(String, Step), String> {
-    const KINDS: &str = "a step is an object with one key: tap, type, patch, advance_ms, await_event or inspect";
+    const KINDS: &str = "a step is an object with one key: tap, type, patch, advance_ms, await_event, inspect or screenshot";
     let mut keys = value.as_object().ok_or(KINDS)?.iter();
     let (Some((name, arg)), None) = (keys.next(), keys.next()) else { return Err(KINDS.into()) };
     let ms = |v: &Value, key: &str| {
@@ -127,7 +171,23 @@ fn step(value: &Value) -> Result<(String, Step), String> {
             .ok_or_else(|| format!("`{key}` is a whole number of milliseconds, at most {ADVANCE_STEP_MS}"))
     };
     let step = match name.as_str() {
-        "tap" => Step::Tap(arg.as_str().ok_or("`tap` is a node's id or testTag")?.to_owned()),
+        "tap" => match arg {
+            Value::String(node) => Step::Tap(node.clone()),
+            Value::Object(_) => {
+                let fields = only(arg, name, &["x", "y"])?;
+                let at = |key: &str| fields.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                match (at("x"), at("y")) {
+                    (Some(x), Some(y)) => Step::TapAt(x, y),
+                    _ => return Err("`tap` at a point is {x, y}: whole pixels of the screenshot".into()),
+                }
+            }
+            _ => return Err("`tap` is a node's id or testTag, or {x, y}".into()),
+        },
+        "screenshot" => match arg {
+            Value::Bool(true) => Step::Screenshot(None),
+            Value::String(path) if Path::new(path).is_absolute() => Step::Screenshot(Some(path.clone())),
+            _ => return Err("`screenshot` is true, or the absolute path to write the PNG to".into()),
+        },
         "type" => {
             let fields = only(arg, name, &["node", "text"])?;
             let text = |key: &str| fields.get(key).and_then(Value::as_str).map(str::to_owned);

@@ -4,7 +4,8 @@
 //! same few: argument parsing ([`params`]), call progress and cancelation ([`progress`]), the
 //! transport ([`transport`]), the signal shutdown ([`shutdown`]), a simulator launchd's inserted
 //! libraries ([`launchd_env`]), child processes with a time limit ([`bounded`]) or in a group of their own
-//! ([`procgroup`]), whether a process exists ([`process`]), files only their owner can read
+//! ([`procgroup`]), whether a process exists ([`process`]), an installed Chromium
+//! ([`browser`]), files only their owner can read
 //! ([`owner_files`]), where the performance store is ([`perf_store`]), the choice between a method's native
 //! and stock paths ([`backend`]) and the method table's own `call` and `resolve` ([`Methods`]). They live here so that a cluster of methods can leave `simee-api`
 //! without a cycle through the table: it names this crate, and the table implements the seam.
@@ -12,6 +13,7 @@
 
 pub mod backend;
 pub mod bounded;
+pub mod browser;
 pub mod launchd_env;
 pub mod owner_files;
 pub mod params;
