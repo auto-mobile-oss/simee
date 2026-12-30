@@ -5,13 +5,19 @@
 The interpreter of simee's own arm64 CPU (#6227, #6230) for EL0 and EL1, `no_std`, no `unsafe`: `step` runs the
 instruction at the PC and takes what exception comes of it. Built: integer instructions and CRC32, loads and stores
 with exclusives and LSE atomics, branches, system instructions and registers, exceptions, stage 1 translation with a
-software TLB. Not built: floating point and Advanced SIMD (`fp.rs`), breakpoints, watchpoints and single step, SError.
+software TLB, floating point and Advanced SIMD with the extensions the ID registers offer. Not built: breakpoints,
+watchpoints and single step, SError.
 
 - `atomic.rs` (exclusives, ordered accesses, compare-and-swap and the other atomics)
-- `fp.rs` (where floating point and Advanced SIMD go: for now each is reported as unimplemented)
+- `crypto.rs` (AES, SHA-1, SHA-2, SHA-3, SM3 and SM4)
+- `float.rs` (IEEE arithmetic in integers as the manual's pseudocode has it: `FPCR`'s modes, `FPSR`'s flags, BFloat16)
+- `fp.rs` (`CPACR_EL1`'s trap, where each floating point and Advanced SIMD instruction goes, and the scalar ones)
 - `integer.rs` (data processing on general registers, the flags)
 - `lib.rs` (`Env`, what a CPU reaches outside itself; `Step`; `step`; branches)
 - `memory.rs` (the loads and stores that aren't atomic)
 - `mmu.rs` (`Mmu`: the software TLB over `emu-a64walk`, alignment, aborts, access to memory by virtual address)
 - `system.rs` (hints, barriers, `MRS`, `MSR`, cache, TLB and address translation instructions, and what EL0 may do)
 - `tests.rs` (unit tests; `tests/` has one file for each group, and hand-assembled programs)
+- `vector.rs` (Advanced SIMD on integers, moves between lanes, and the dispatch of vector instructions)
+- `vector_float.rs` (Advanced SIMD on floating point and BFloat16, and the conversions)
+- `vector_memory.rs` (loads and stores of V registers, `LD1` to `LD4` and `ST1` to `ST4`)

@@ -52,7 +52,17 @@ fun androidPrototypePermissionSources(
   activity: ComponentActivity,
   slot: PrototypePromptSlot = PrototypePromptSlot(),
 ): Map<PrototypeRuntimePermission, PrototypePermissionsSource> =
-  PrototypeRuntimePermission.entries.associateWith { AndroidPermissionsSource(activity, it, slot) }
+  // Bluetooth is left to the hosts that have a radio: [androidPrototypeBluetoothPermission].
+  (PrototypeRuntimePermission.entries - PrototypeRuntimePermission.BLUETOOTH).associateWith {
+    AndroidPermissionsSource(activity, it, slot)
+  }
+
+/** The `bluetooth` permission's source, for a host with a BLE radio; [slot] as above. */
+fun androidPrototypeBluetoothPermission(
+  activity: ComponentActivity,
+  slot: PrototypePromptSlot,
+): PrototypePermissionsSource =
+  AndroidPermissionsSource(activity, PrototypeRuntimePermission.BLUETOOTH, slot)
 
 /** One in-flight permission dialog per Activity, across every source and runtime session. */
 class PrototypePromptSlot {
@@ -82,6 +92,10 @@ internal fun captureHardwarePresent(
   when (permission) {
     PrototypeRuntimePermission.NOTIFICATIONS,
     PrototypeRuntimePermission.LOCATION -> true
+    PrototypeRuntimePermission.BLUETOOTH ->
+      // Before Android 12 the names above aren't permissions, and the radio needs others.
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
     PrototypeRuntimePermission.CAMERA -> cameraPresent(context)
     PrototypeRuntimePermission.MICROPHONE ->
       context

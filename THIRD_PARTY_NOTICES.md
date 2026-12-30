@@ -112,7 +112,7 @@ Software.
 
 On an Apple silicon Mac and on Linux x86_64 `host_test` and `host_app` run on simee's own build of Android 16's runtime, from
 [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art) (releases
-`art-16.0.0_r4-3` for the Mac and `art-16.0.0_r4-4` for Linux, pinned in `crates/emu-sdk/src/hostart.rs`). It is not an official Android build.
+`art-16.0.0_r4-3` for the Mac and `art-16.0.0_r4-5` for Linux, pinned in `crates/emu-sdk/src/hostart.rs`). It is not an official Android build.
 The release's tag is its complete source: 31 Android Open Source Project repositories at
 `android-16.0.0_r4`, simee's changes to them and the build scripts. The archive holds every
 repository's license files in `LICENSES/`, and the install keeps them beside the runtime.

@@ -3732,6 +3732,7 @@ dependencies = [
 name = "simee-emu-a64diff"
 version = "0.7.1"
 dependencies = [
+ "simee-emu-a64dec",
  "simee-emu-a64interp",
 ]
 
@@ -3768,6 +3769,8 @@ dependencies = [
  "lz4_flex",
  "rsa",
  "rustix",
+ "serde",
+ "serde_json",
  "simee-bundle",
  "simee-core",
  "simee-emu-ext4",
@@ -3982,9 +3985,12 @@ dependencies = [
  "rustix",
  "simee-camera",
  "simee-core",
+ "simee-emu-a64cpu",
+ "simee-emu-a64interp",
  "simee-emu-diskmath",
  "simee-emu-fdt",
  "simee-emu-gfxstream",
+ "simee-emu-gicv3",
  "simee-emu-gpumath",
  "simee-emu-hvf",
  "simee-emu-ioapic",

@@ -7,7 +7,7 @@ use emu_a64walk::tlb::{self, Tlbi};
 
 use crate::memory::fence;
 use crate::mmu::Kind;
-use crate::{Cx, Done, Env, Ran, Step, integer};
+use crate::{Cx, Done, Env, Ran, Step, float, fp, integer};
 
 pub(crate) fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
     use Op::*;
@@ -40,17 +40,11 @@ pub(crate) fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
             _,
         ) => Ok(Done::Next),
         (Mrs, Args::SysReg { reg: n, rt }) => {
-            if n == reg::FPCR || n == reg::FPSR {
-                return Ok(Done::Unimplemented);
-            }
             let value = read(cx, n, rt)?;
             integer::write(cx.cpu, true, rt, value);
             Ok(Done::Next)
         }
         (Msr, Args::SysReg { reg: n, rt }) => {
-            if n == reg::FPCR || n == reg::FPSR {
-                return Ok(Done::Unimplemented);
-            }
             let value = integer::read(cx.cpu, true, rt);
             write(cx, n, rt, value)?;
             Ok(Done::Next)
@@ -93,7 +87,7 @@ fn pstate<E: Env>(cx: &mut Cx<'_, E>, op1: u8, crm: u8, op2: u8) -> Result<(), E
 fn check_el0<E: Env>(cx: &Cx<'_, E>, n: u16, rt: Reg, reading: bool) -> Result<(), Exception> {
     let (control, timers) = (cx.cpu.sys.sctlr, cx.cpu.sys.cntkctl);
     let allowed = match n {
-        reg::NZCV | reg::TPIDR_EL0 => return Ok(()),
+        reg::NZCV | reg::FPCR | reg::FPSR | reg::TPIDR_EL0 => return Ok(()),
         reg::TPIDRRO_EL0 | reg::DCZID_EL0 if reading => return Ok(()),
         reg::CTR_EL0 if reading => control & sctlr::UCT != 0,
         reg::DAIF => control & sctlr::UMA != 0,
@@ -120,6 +114,9 @@ fn read<E: Env>(cx: &mut Cx<'_, E>, n: u16, rt: Reg) -> Result<u64, Exception> {
         check_el0(cx, n, rt, true)?;
     } else if op1 > 3 {
         return Err(Exception::undefined());
+    }
+    if n == reg::FPCR || n == reg::FPSR {
+        fp::check(cx.cpu)?;
     }
     if let Some(value) = id::read(n) {
         return Ok(value);
@@ -172,6 +169,8 @@ fn read<E: Env>(cx: &mut Cx<'_, E>, n: u16, rt: Reg) -> Result<u64, Exception> {
         reg::CURRENTEL => u64::from(cpu.pstate.el) << 2,
         reg::PAN => u64::from(cpu.pstate.pan) << 22,
         reg::NZCV => u64::from(cpu.pstate.nzcv) << 28,
+        reg::FPCR => cpu.fp.fpcr,
+        reg::FPSR => cpu.fp.fpsr,
         reg::DAIF => u64::from(cpu.pstate.daif) << 6,
         _ => match debug(n) {
             Some((i, which)) => s.debug[i][which],
@@ -190,6 +189,9 @@ fn write<E: Env>(cx: &mut Cx<'_, E>, n: u16, rt: Reg, value: u64) -> Result<(), 
     // The ID space is read-only.
     if id::read(n).is_some() {
         return Err(Exception::undefined());
+    }
+    if n == reg::FPCR || n == reg::FPSR {
+        fp::check(cx.cpu)?;
     }
     let cpu = &mut cx.cpu;
     match n {
@@ -223,6 +225,8 @@ fn write<E: Env>(cx: &mut Cx<'_, E>, n: u16, rt: Reg, value: u64) -> Result<(), 
         reg::SPSEL => cpu.pstate.sp_sel = value & 1 != 0,
         reg::PAN => cpu.pstate.pan = value & (1 << 22) != 0,
         reg::NZCV => cpu.pstate.nzcv = ((value >> 28) & 15) as u8,
+        reg::FPCR => cpu.fp.fpcr = value & float::fpcr::WRITABLE,
+        reg::FPSR => cpu.fp.fpsr = value & float::fpsr::WRITABLE,
         reg::DAIF => cpu.pstate.daif = ((value >> 6) & 15) as u8,
         _ => match debug(n) {
             Some((i, which)) => cpu.sys.debug[i][which] = value,
