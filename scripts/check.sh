@@ -30,6 +30,10 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
+# No incremental caches on a Mac: on 30 December 2026 they were 145 of the 192 GB in its worktrees' target folders. An edit loop's own
+# `cargo c` keeps its caches, and CARGO_INCREMENTAL=1 keeps them here too (docs/development.md "Incremental caches on a Mac").
+[[ $(uname -s) != Darwin ]] || export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+
 mode=changed
 case "${1:-}" in
   --quick) mode=quick ;;

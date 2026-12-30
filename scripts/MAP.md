@@ -168,7 +168,7 @@
 - `test-oci-entrypoint.sh`: `../packaging/oci/entrypoint.sh` with stub simee, emu and pkill: what it installs, stdin and stdout kept for `simee mcp`, and a SIGTERM reaching the server, then the devices (#4245)
 - `test-ondevice-build.sh`: `ondevice-build.sh android` and `ios:fixtures` with a fake `bazel`: what they build and test, the APKs' and apps' names, and the release key's signing with no password on a command line (#4732)
 - `test-hive-repair.sh`: `hive-repair.sh` on a fake restored home: what it finds, repairs once and leaves alone
-- `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal
+- `test-low-disk.sh`: `low-disk.sh`: when the mode applies, what it sets and prunes, and the preflight refusal; and that `check.sh` and `check-merge.sh` keep no incremental caches on a Mac
 - `test-sim-core-modules.sh`: `sim-core-modules.py` on a fixture tree: the edges, the cycle, leaves, outside crates, stable JSON
 - `test-sccache-env.sh`: `sccache-env.sh` with a fake `sccache`: what it sets and keeps, `run`, the refusal without sccache
 - `test-script-tests.sh`: `script-tests.sh` on a fixture tree: a failing new test fails the run, exceptions without a reason or for a missing file fail, `# needs:` skips
