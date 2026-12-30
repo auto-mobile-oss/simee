@@ -496,6 +496,9 @@ impl NetPlan {
                     GUEST_IFNAME,
                     "-4",
                     "--no-map-gw",
+                    // Without it pasta opens the namespace's directory to see it go, as the user it
+                    // has dropped to, who may not (2024-02-20, Ubuntu 24.04's). `Session` stops it.
+                    "--no-netns-quit",
                     // Nothing in either direction but the one port: no auto-forwarded guest ports,
                     // no guest access to the host's loopback, no UDP.
                     "-T",
@@ -809,7 +812,7 @@ mod tests {
         assert!(argv.contains("-t 127.0.0.1/5557:5555"), "{argv}");
         // No other port, no spliced loopback, no gateway-to-host mapping: all explicit, because
         // pasta's defaults forward every port the guest binds on every host address.
-        for off in ["-T none", "-U none", "-u none", "--no-map-gw"] {
+        for off in ["-T none", "-U none", "-u none", "--no-map-gw", "--no-netns-quit"] {
             assert!(argv.contains(off), "{off} missing: {argv}");
         }
         assert!(!argv.contains("0.0.0.0") && !argv.contains("-t auto"), "{argv}");
