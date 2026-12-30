@@ -418,7 +418,9 @@ impl Tls {
         let ca = "[ca]\ndefault_ca=a\n[a]\ndatabase=index\nnew_certs_dir=.\nrand_serial=yes\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\ncommonName=supplied\n";
         std::fs::write(dir.join("ca.cnf"), ca).expect("written");
         std::fs::write(dir.join("index"), "").expect("written");
-        openssl("ca -config ca.cnf -batch -notext -cert ca.pem -keyfile ca.key -startdate 200101000000Z -enddate 200103000000Z -extfile names -in server.csr -out old.pem");
+        openssl(
+            "ca -config ca.cnf -batch -notext -cert ca.pem -keyfile ca.key -startdate 200101000000Z -enddate 200103000000Z -extfile names -in server.csr -out old.pem",
+        );
         let mut python = Command::new("python3");
         python.args(["-I", "-c", HELLO]).arg(dir.join("server.pem")).arg(dir.join("server.key")).arg(dir.join("old.pem"));
         let mut server = python.stdout(std::process::Stdio::piped()).spawn().expect("python3 runs");
@@ -624,7 +626,17 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
     let out = Command::new(env!("CARGO_BIN_EXE_simee"))
         .arg("host-app")
         .arg(&apk)
-        .args(["--activity", "simee.fixture.broadcasts.Online", "--json", "--no-sandbox", "--strict", "--step", "tap Sign in", "--step", "observe"])
+        .args([
+            "--activity",
+            "simee.fixture.broadcasts.Online",
+            "--json",
+            "--no-sandbox",
+            "--strict",
+            "--step",
+            "tap Sign in",
+            "--step",
+            "observe",
+        ])
         .output()
         .expect("simee runs");
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
