@@ -71,8 +71,10 @@ fn downloads() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads")
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use unix::tool;
 #[cfg(unix)]
-pub(crate) use unix::{for_setup, here, tool};
+pub(crate) use unix::{for_setup, here};
 
 /// Gets and installs on this host.
 #[cfg(not(unix))]
