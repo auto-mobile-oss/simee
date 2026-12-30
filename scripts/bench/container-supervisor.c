@@ -461,7 +461,11 @@ static void serve(int sock) {
     if (nr == __NR_mount) rc = on_mount(pid, a, &handled);
     else if (nr == __NR_ioctl) rc = on_loop(pid, (int)a[0], (uint32_t)a[1], a[2], &handled);
     else if (nr == __NR_bpf) handled = 1, rc = on_bpf(q.id, pid, (uint32_t)a[0], a[1], (uint32_t)a[2]);
-    else if (nr == __NR_setpriority) handled = 1;
+    else if (nr == __NR_setpriority) {
+      // Lowering a priority works; raising one, even back to normal, takes host root, and Android's Java code throws then.
+      handled = 1;
+      if (a[0] == PRIO_PROCESS && !a[1]) setpriority(PRIO_PROCESS, (id_t)pid, (int)a[2]);
+    } else if (nr == __NR_sched_setscheduler) handled = (a[1] & 0xff) == 1 || (a[1] & 0xff) == 2;  // real time: no
     else if (nr == __NR_setsockopt) handled = 1, rc = on_sockopt(pid, a);
     else if (nr == __NR_setrlimit) handled = 1, rc = on_limit(pid, 0, (int)a[0], a[1]);
     else if (nr == __NR_prlimit64 && !a[0] && !a[3]) handled = 1, rc = on_limit(pid, 0, (int)a[1], a[2]);
@@ -489,11 +493,10 @@ static void send_listener(int sock) {
       BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x4c00, 0, 1),
       RET(SECCOMP_RET_USER_NOTIF),
       RET(SECCOMP_RET_ALLOW),
-      CALL(__NR_setpriority, 4),
-      LOAD(ARG(2)),
-      BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x80000000, 0, 1),
+      CALL(__NR_setpriority, 1),
       RET(SECCOMP_RET_USER_NOTIF),
-      RET(SECCOMP_RET_ALLOW),
+      CALL(__NR_sched_setscheduler, 1),
+      RET(SECCOMP_RET_USER_NOTIF),
       CALL(__NR_prlimit64, 6),
       LOAD(ARG(2)),
       BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 2),
