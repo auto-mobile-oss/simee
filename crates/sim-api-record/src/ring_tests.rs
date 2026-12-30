@@ -152,6 +152,8 @@ fn check_saved(rig: &Rig, saved: &Value) -> (Manifest, Vec<Value>) {
         assert!(pair[0]["end_ns"].as_u64() <= pair[1]["t_ns"].as_u64(), "in order: {pair:?}");
     }
     assert_eq!(init.timescale, TIMESCALE);
+    crate::format_tests::check_file(&dir, crate::format_tests::MANIFEST);
+    crate::format_tests::check_file(&dir, crate::format_tests::SEGMENTS);
     assert_eq!(video.bytes, bytes);
     assert_eq!(m.span.t1_ns, lines.last().unwrap()["end_ns"].as_u64().unwrap());
     (m, lines)

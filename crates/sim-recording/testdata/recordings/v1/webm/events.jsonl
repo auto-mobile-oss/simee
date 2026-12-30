@@ -1,0 +1,4 @@
+{"t":120000000,"d":180000000,"track":"app","type":"launch","src":"api","args":{"bundle_id":"com.example.fixture","device":"Fixture_6304"},"ok":true}
+{"t":700000000,"d":9000000,"track":"input","type":"tap","src":"api","args":{"device":"Fixture_6304","x":540,"y":900},"ok":true}
+{"t":1000000000,"d":40000000,"track":"input","type":"type","src":"mcp","args":{"device":"Fixture_6304","text":"hello"},"ok":true}
+{"t":1800000000,"track":"marker","type":"marker","src":"api","args":{"label":"here"}}

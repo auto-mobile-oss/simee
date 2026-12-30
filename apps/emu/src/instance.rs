@@ -463,23 +463,7 @@ impl Instance {
         if first_boot && !opts.read_only {
             crate::first_boot::made(&data, host_boot.as_deref()).context("noting the new device's disks")?;
         }
-        // `<run dir>/ports/<port>.lock` (`emu_avd::port_lock_dir`), which launchers (sim-android's
-        // allocator) also look at.
-        let lock_dir = emu_avd::port_lock_dir().unwrap_or_else(|| dir.join("ports"));
-        let (console_port, port_claim) = match opts.port {
-            // An explicit port is claimed too: a second simee given the same one fails here,
-            // clearly, instead of when it binds. Launchers match the message to try another pair.
-            Some(p) => {
-                let claim = claim_port(&lock_dir, p).with_context(|| format!("console port {p} {}", emu_avd::PORT_TAKEN))?;
-                (p, claim)
-            }
-            None => {
-                let range = emu_avd::emu_ports().map_err(|e| anyhow::anyhow!(e))?;
-                pick_port(&lock_dir, range.clone(), port_free).with_context(|| {
-                    format!("no free console/adb port pair in {}..{} ({} sets the range)", range.start(), range.end(), emu_avd::PORTS_VAR)
-                })?
-            }
-        };
+        let (console_port, port_claim) = claim_ports(opts, &dir)?;
         // Opened once per process, not per boot: a guest reset (a panic's reboot) keeps what
         // the boot before it wrote, panic text included.
         let console_log = emu_avd::private::private_file(&dir.join("console.log"))
@@ -1004,6 +988,26 @@ pub fn pick_port(dir: &Path, range: std::ops::RangeInclusive<u16>, free: impl Fn
 #[cfg(boots)]
 fn port_free(p: u16) -> bool {
     std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, p)).is_ok()
+}
+
+/// The console port of this boot, `-port`'s or a free one, with its claim (hold it for the life of the
+/// process). `dir`: the AVD's state directory.
+#[cfg(boots)]
+pub fn claim_ports(opts: &Opts, dir: &Path) -> Result<(u16, File)> {
+    // `<run dir>/ports/<port>.lock` (`emu_avd::port_lock_dir`), which launchers (sim-android's
+    // allocator) also look at.
+    let lock_dir = emu_avd::port_lock_dir().unwrap_or_else(|| dir.join("ports"));
+    match opts.port {
+        // An explicit port is claimed too: a second simee given the same one fails here,
+        // clearly, instead of when it binds. Launchers match the message to try another pair.
+        Some(p) => Ok((p, claim_port(&lock_dir, p).with_context(|| format!("console port {p} {}", emu_avd::PORT_TAKEN))?)),
+        None => {
+            let range = emu_avd::emu_ports().map_err(|e| anyhow::anyhow!(e))?;
+            pick_port(&lock_dir, range.clone(), port_free).with_context(|| {
+                format!("no free console/adb port pair in {}..{} ({} sets the range)", range.start(), range.end(), emu_avd::PORTS_VAR)
+            })
+        }
+    }
 }
 
 #[cfg(boots)]

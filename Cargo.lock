@@ -3424,6 +3424,7 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-android",
+ "simee-api-base",
  "simee-api-camera",
  "simee-api-core",
  "simee-api-record",
@@ -3454,6 +3455,30 @@ dependencies = [
  "simee-trace",
  "simee-winpipe",
  "tungstenite",
+]
+
+[[package]]
+name = "simee-api-base"
+version = "0.7.1"
+dependencies = [
+ "base64 0.23.1",
+ "rustix",
+ "serde",
+ "serde_json",
+ "simee-a11y",
+ "simee-android",
+ "simee-api-core",
+ "simee-apple-tooling",
+ "simee-audio",
+ "simee-camera",
+ "simee-core",
+ "simee-coresim",
+ "simee-debug",
+ "simee-emu-avd",
+ "simee-emu-hostart",
+ "simee-host",
+ "simee-hostclock",
+ "simee-trace",
  "unicode-normalization",
 ]
 
@@ -3692,11 +3717,13 @@ dependencies = [
  "anyhow",
  "libc",
  "rustix",
+ "serde_json",
  "simee-android",
  "simee-apple-tooling",
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",
+ "simee-emu-container",
  "simee-emu-ext4",
  "simee-emu-gfxstream",
  "simee-emu-hvf",

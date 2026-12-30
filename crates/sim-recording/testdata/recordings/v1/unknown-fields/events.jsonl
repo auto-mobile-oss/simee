@@ -1,0 +1,5 @@
+{"t":120000000,"args":{"bundle_id":"com.example.fixture","device":"Fixture_6310"},"d":180000000,"future":{"n":1},"ok":true,"src":"api","track":"app","type":"launch"}
+{"t":700000000,"args":{"device":"Fixture_6310","x":540,"y":900},"d":9000000,"future":{"n":1},"ok":true,"src":"api","track":"input","type":"tap"}
+{"t":1000000000,"args":{"device":"Fixture_6310","text":"hello"},"d":40000000,"future":{"n":1},"ok":true,"src":"mcp","track":"input","type":"type"}
+{"t":1800000000,"args":{"label":"here"},"future":{"n":1},"src":"api","track":"marker","type":"marker"}
+{"t":2000000000,"args":[1,2,3],"future":{"n":1},"src":"sky","track":"weather","type":"rain"}

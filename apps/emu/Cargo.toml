@@ -47,6 +47,10 @@ sim-trace.workspace = true
 sim-hostclock.workspace = true
 sim-seqlock.workspace = true
 
+# Android in a container (Linux); its console and checks build and test on a Mac too.
+[target.'cfg(unix)'.dependencies]
+emu-container.workspace = true
+
 # Linux KVM: runs the guest where the host's /dev/kvm is usable.
 [target.'cfg(target_os = "linux")'.dependencies]
 emu-kvm.workspace = true
@@ -57,6 +61,8 @@ sim-apple-tooling.workspace = true
 emu-avd = { workspace = true, features = ["testing"] }
 emu-sdk = { workspace = true, features = ["testing"] }
 sim-android.workspace = true
+# The recording format's snapshot (`recording_doc`).
+serde_json.workspace = true
 # `script::write_script`: fake `adb`, `netsimd` and probe children.
 sim-core = { workspace = true, features = ["testing"] }
 

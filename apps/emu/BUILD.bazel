@@ -9,6 +9,7 @@ simee_binary(
     cfgs = ["soft", "boots"],
     deps = [
         "//crates/emu-avd:simee-emu-avd",
+        "//crates/emu-container:simee-emu-container",
         "//crates/emu-ext4:simee-emu-ext4",
         "//crates/emu-gfxstream:simee-emu-gfxstream",
         "//crates/emu-hvf:simee-emu-hvf",
@@ -28,6 +29,7 @@ simee_binary(
     test_data = [
         "//:simee_emu_repo_files",
         "//crates/emu-sdk:testdata",
+        "//crates/sim-recording:testdata",
     ],
     test_skip = [
         "args::tests::gpu_driver_names_an_existing_manifest_made_absolute",

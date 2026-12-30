@@ -44,7 +44,7 @@ use std::process::ExitCode;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     DieWithParent { parent: u32, command: Vec<String> },
-    BecomeRoot { parent: u32, supervise: bool, command: Vec<String> },
+    BecomeRoot { parent: u32, supervise: bool, reach: Vec<String>, command: Vec<String> },
     Supervise,
     UnpackApexes { root: String },
     Pivot { root: String, init: Vec<String> },
@@ -63,11 +63,26 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         [cmd, flag, pid, sep, rest @ ..] if cmd == "die-with-parent" && flag == "--parent" && sep == "--" => {
             Ok(Request::DieWithParent { parent: pid.parse().map_err(|_| format!("--parent {pid}: not a pid"))?, command: split(rest)? })
         }
-        [cmd, flag, pid, sep, rest @ ..] if cmd == "become-root" && flag == "--parent" && sep == "--" => {
-            Ok(Request::BecomeRoot { parent: pid.parse().map_err(|_| format!("--parent {pid}: not a pid"))?, supervise: false, command: split(rest)? })
-        }
-        [cmd, flag, pid, and, sep, rest @ ..] if cmd == "become-root" && flag == "--parent" && and == "--supervise" && sep == "--" => {
-            Ok(Request::BecomeRoot { parent: pid.parse().map_err(|_| format!("--parent {pid}: not a pid"))?, supervise: true, command: split(rest)? })
+        [cmd, flag, pid, rest @ ..] if cmd == "become-root" && flag == "--parent" => {
+            let parent = pid.parse().map_err(|_| format!("--parent {pid}: not a pid"))?;
+            let (supervise, mut rest) = match rest {
+                [flag, rest @ ..] if flag == "--supervise" => (true, rest),
+                _ => (false, rest),
+            };
+            let mut reach = Vec::new();
+            while let [flag, path, more @ ..] = rest
+                && flag == "--reach"
+            {
+                if !path.starts_with('/') {
+                    return Err(format!("--reach {path} must be an absolute path"));
+                }
+                reach.push(path.clone());
+                rest = more;
+            }
+            match rest {
+                [sep, command @ ..] if sep == "--" => Ok(Request::BecomeRoot { parent, supervise, reach, command: split(command)? }),
+                _ => Err("become-root: no `--` before the command".into()),
+            }
         }
         [cmd] if cmd == "supervise" => Ok(Request::Supervise),
         [cmd, root] if cmd == "unpack-apexes" && root.starts_with('/') => Ok(Request::UnpackApexes { root: root.clone() }),
@@ -78,7 +93,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             Ok(Request::Pivot { root: root.clone(), init: split(rest)? })
         }
         _ => {
-            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> [--supervise] -- <command…> | supervise | unpack-apexes </root> | pivot <root> -- <init…>"
+            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> [--supervise] [--reach </path>]… -- <command…> | supervise | unpack-apexes </root> | pivot <root> -- <init…>"
                 .into())
         }
     }
@@ -103,11 +118,13 @@ fn run(req: &Request) -> Result<(), String> {
             let err = Command::new(&command[0]).args(&command[1..]).exec();
             Err(format!("running {}: {err}", command[0]))
         }
-        Request::BecomeRoot { parent, supervise, command } => {
+        Request::BecomeRoot { parent, supervise, reach, command } => {
             use rustix::process::{Gid, Uid};
             use rustix::thread::{set_thread_groups, set_thread_res_gid, set_thread_res_uid};
             wait_for_maps(MAP_DEADLINE)?;
             let at = |what: &'static str| move |e: rustix::io::Errno| format!("{what}: {e}");
+            // Still the user, who can enter what container root can't.
+            let trees = crate::reach::take(reach)?;
             // Groups, then gid, then uid: after the uid change the process may not be allowed the rest.
             set_thread_groups(&[]).map_err(at("clearing the supplementary groups"))?;
             set_thread_res_gid(Gid::ROOT, Gid::ROOT, Gid::ROOT).map_err(at("becoming gid 0"))?;
@@ -115,6 +132,7 @@ fn run(req: &Request) -> Result<(), String> {
             // The credential change cleared the parent-death signal: set it again, and make sure the
             // launcher is still there to send it.
             arm_death_signal(*parent)?;
+            trees.put_back()?;
             let mut next = Command::new(&command[0]);
             if *supervise {
                 // This executable again, with the arguments that made it the helper.
@@ -223,11 +241,15 @@ mod tests {
         );
         assert_eq!(
             parse(&a("become-root --parent 42 -- sh -c true")),
-            Ok(Request::BecomeRoot { parent: 42, supervise: false, command: a("sh -c true") })
+            Ok(Request::BecomeRoot { parent: 42, supervise: false, reach: vec![], command: a("sh -c true") })
         );
         assert_eq!(
             parse(&a("become-root --parent 42 --supervise -- sh")),
-            Ok(Request::BecomeRoot { parent: 42, supervise: true, command: a("sh") })
+            Ok(Request::BecomeRoot { parent: 42, supervise: true, reach: vec![], command: a("sh") })
+        );
+        assert_eq!(
+            parse(&a("become-root --parent 42 --supervise --reach /home/u/a --reach /home/u/b -- sh --reach x")),
+            Ok(Request::BecomeRoot { parent: 42, supervise: true, reach: a("/home/u/a /home/u/b"), command: a("sh --reach x") })
         );
         assert_eq!(parse(&a("supervise")), Ok(Request::Supervise));
         assert_eq!(parse(&a("unpack-apexes /r")), Ok(Request::UnpackApexes { root: "/r".into() }));
@@ -252,6 +274,9 @@ mod tests {
             "become-root --parent 1 --",
             "become-root --parent 1 --supervise",
             "become-root --supervise -- sh",
+            "become-root --parent 1 --reach a -- sh",
+            "become-root --parent 1 --reach -- sh",
+            "become-root --parent 1 --reach /a --supervise -- sh",
             "supervise --",
             "unpack-apexes",
             "unpack-apexes r",
