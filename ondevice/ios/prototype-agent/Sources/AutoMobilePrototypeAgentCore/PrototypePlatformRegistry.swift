@@ -390,7 +390,8 @@ public final class PrototypePlatformRegistry {
         secureStorage: (any PrototypeSecureValueStore)? = nil,
         share: (any PrototypeShareSheet)? = nil,
         notifications: (any NotificationCenterClient)? = nil,
-        webView: PrototypeWebViewModule? = nil
+        webView: PrototypeWebViewModule? = nil,
+        media: PrototypeMediaModule? = nil
     )
         -> PrototypePlatformRegistry
     {
@@ -414,6 +415,7 @@ public final class PrototypePlatformRegistry {
         }
         if let notifications { modules.append(PrototypeNotificationsModule(client: notifications)) }
         if let webView { modules.append(webView) }
+        if let media { modules.append(media) }
         return PrototypePlatformRegistry(modules: modules, bundle: bundle)
     }
 

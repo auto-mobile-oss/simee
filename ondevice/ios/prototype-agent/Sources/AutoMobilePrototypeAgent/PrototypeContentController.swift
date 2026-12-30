@@ -66,6 +66,11 @@
             model.onSessionChange = { [weak self] session in
                 self?.apply(session)
             }
+            // A full-screen video or a sign-in sheet covers the page without changing the session.
+            model.onOwnSheetChange = { [weak self] in
+                guard let self else { return }
+                apply(model.session)
+            }
             let center = NotificationCenter.default
             center.addObserver(
                 self,
@@ -196,7 +201,9 @@
             if let onBackAvailabilityChange, let handlesBack = backReport.report(handlesBack: session.handlesBack) {
                 onBackAvailabilityChange(handlesBack)
             }
-            let flags = PrototypeHostAccessibility(session: session, windowShown: true)
+            let flags = PrototypeHostAccessibility(
+                session: session, windowShown: true, ownSheetOpen: model.ownSheetOpen
+            )
             guard flags != appliedAccessibility else { return }
             appliedAccessibility = flags
             layers.apply(flags)

@@ -229,7 +229,7 @@ impl Adb {
     ///
     /// `am dumpheap` returns before ART has written the file on Android 9 and older (the shell
     /// command only waits from Android 10), so the file is polled until its size stops changing and
-    /// it ends with the `HEAP DUMP END` record. `room` is asked, with the file's size, before it is
+    /// it ends with the `HEAP DUMP END` record. Where the command waited, one read of a whole file is enough. `room` is asked, with the file's size, before it is
     /// pulled: it fails the dump when the host has no space for it.
     pub fn dump_heap(
         &self,
@@ -259,7 +259,7 @@ impl Adb {
         let command = format!("am dumpheap {}{pid} {device}", if gc { "-g " } else { "" });
         let (ok, said) = self.run(&["shell", &command], limit)?;
         dump_outcome(pid, ok, &said)?;
-        let size = self.wait_for_dump(pid, device, limit)?;
+        let size = self.wait_for_dump(pid, device, waited(&said), limit)?;
         room(size)?;
         let partial = Partial(to.with_extension("hprof.partial"), false);
         let host = partial.0.to_str().ok_or("the dump's path isn't text")?;
@@ -300,8 +300,9 @@ impl Adb {
     }
 
     /// The size of the device's dump once ART has finished writing it: the same size on two reads
-    /// `dump_poll` apart, ending with the HEAP DUMP END record (tag 0x2C, time 0, length 0).
-    fn wait_for_dump(&self, pid: i32, device: &str, limit: Duration) -> Result<u64, String> {
+    /// `dump_poll` apart, ending with the HEAP DUMP END record (tag 0x2C, time 0, length 0); one such
+    /// read when the command itself waited (`written`).
+    fn wait_for_dump(&self, pid: i32, device: &str, written: bool, limit: Duration) -> Result<u64, String> {
         // The size, then the nine bytes ending at that size: the file only grows, so the bytes are the
         // END record only if the file ended there, whatever it does between the two reads.
         let probe = format!("s=$(stat -c %s {device}) && echo $s && tail -c +$((s>8?s-8:1)) {device} | head -c 9 | od -An -tx1");
@@ -313,7 +314,7 @@ impl Adb {
             let size = ok.then(|| lines.next()).flatten().and_then(|l| l.parse::<u64>().ok());
             let ended = lines.collect::<Vec<_>>().join("").replace(' ', "") == "2c0000000000000000";
             match size {
-                Some(size) if ended && previous == Some(size) => return Ok(size),
+                Some(size) if ended && (written || previous == Some(size)) => return Ok(size),
                 _ => previous = size,
             }
             if crate::clock::now(crate::clock::Scope::Wait) >= deadline {
@@ -360,6 +361,11 @@ fn private(path: &Path) -> std::io::Result<()> {
         let _ = path;
         Ok(())
     }
+}
+
+/// Whether `am dumpheap` returned only once ART had written the dump: from Android 10 it says that it waits.
+fn waited(said: &str) -> bool {
+    said.lines().any(|l| l.trim() == "Waiting for dump to finish...")
 }
 
 /// What `am dumpheap` printed, as AOSP prints it: from Android 10 a refusal is a blank line,
@@ -555,6 +561,8 @@ mod tests {
                 == &format!("shell s=$(stat -c %s {device}) && echo $s && tail -c +$((s>8?s-8:1)) {device} | head -c 9 | od -An -tx1")),
             "{calls:?}"
         );
+        let probes = calls.iter().filter(|c| c.starts_with("shell s=$(stat -c %s")).count();
+        assert_eq!(probes, 1, "the command waited for ART, so nothing is waited for again");
         assert!(calls.iter().any(|c| c == &format!("pull {device} {}", to.with_extension("hprof.partial").display())), "{calls:?}");
         assert!(calls.iter().any(|c| c == &format!("shell rm -f {device}")), "the device copy goes: {calls:?}");
         // Without -g when asked not to.

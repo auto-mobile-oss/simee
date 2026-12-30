@@ -275,6 +275,9 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   release key's signing always runs here. By hand: `bazel --bazelrc=$HOME/.config/simee/grotz.bazelrc build --config=android --config=rbe-android //ondevice/android:apks`.
   Every APK and all tests, on 2026-12-28, each once: nothing cached 703 s from a Mac (`--jobs=64`), and 1,043 s from a GitHub runner
   with `--jobs=32`; nothing changed 55 s; control-proxy changed 341 s (both from that runner).
+  Of the outputs, only the signed APKs and the tests' `test.xml` come to this machine (`--remote_download_regex` in `.bazelrc`); the rest stays
+  on grotz. To read another one, such as a deploy jar or a ProGuard map, add `--remote_download_outputs=toplevel`. That was the setting before: every
+  output of the targets is 1.9 GB, and a build with every result cached took 248 to 271 s from a Mac, against 37 and 46 s now (2026-12-29).
 - **Maven versions.** `ondevice/android/maven.MODULE.bazel` is where they are: every artifact the
   BUILD files name and every one those need, each at one version for the whole build.
   `maven_install.json` is its lock. To bump one, or every one a BOM names, run

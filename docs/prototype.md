@@ -230,7 +230,8 @@ any app with the agent. A spec shown that way is gone at the next start: the app
 An app of its own can post and schedule notifications, which a prototype inside another app can't. simee takes
 `--template`, then `SIMEE_PROTOTYPE_VIEWER`, then the newest of `prototype-viewer/` beside simee or one directory up
 and the checkout's `ondevice/out/ios/`. Refused, with nothing written: a capability the viewer lacks, background work
-other than a push, and assets that aren't images or fonts (the viewer opens no video or audio of its own yet). A
+other than a push, and assets other than images, fonts, MP4, M4A, MP3 and WebVTT captions (iOS can't play WebM or
+Ogg). Video and sound given with `--asset` are files of the app, which plays them; it has no network for a URL. A
 folder at the path that isn't such an app is never replaced.
 
 ## Showing one on a device
@@ -928,7 +929,7 @@ The stamped apps' `map` template has all four ABIs too: "As an Android app of it
 ## The `videoPlayer` node
 
 A `videoPlayer` node plays an uploaded MP4 inside the prototype (#4078): with Media3's ExoPlayer in CtrlProxy
-and the stamped app shell, and with `AVPlayer` in the iOS agent. ProtoViewer has no player: it doesn't
+and the stamped app shell, and with `AVPlayer` in the iOS agent and in stamped iOS apps. ProtoViewer has no player: it doesn't
 advertise `prototype_platform_media_v1` and refuses a spec that needs it.
 
 - **What it does.** Play, pause, seek, rate, volume, mute and loop, by the `media.*` calls, by the node's own
@@ -971,7 +972,7 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   picture alone, without the prototype's captions or controls. `pictureInPicture` in the player's state and
   `media.pictureInPictureChanged {player, pictureInPicture}` tell the mode. A host needs
   `prototype_platform_media_pip_v1`, which only a stamped Android app has: CtrlProxy's overlay is no window that
-  could shrink, and stamped iOS apps have no video player yet. A device without such windows, such as Android 7,
+  could shrink, and stamped iOS apps don't have it yet. A device without such windows, such as Android 7,
   draws no button and answers the call with `unavailable`.
 - **Decoders.** At most three players hold a decoder at once; another one takes the place of the one unused
   longest, which keeps its position and loads again when it is played. A player gives up its decoder and its

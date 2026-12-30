@@ -32,7 +32,8 @@
 
         static func makeSystemRegistry(
             notifications: (any NotificationCenterClient)? = nil,
-            webView: PrototypeWebViewModule? = nil
+            webView: PrototypeWebViewModule? = nil,
+            media: PrototypeMediaModule? = nil
         )
             -> PrototypePlatformRegistry
         {
@@ -54,7 +55,8 @@
                 secureStorage: KeychainPrototypeSecureValueStore(),
                 share: UIKitShareSheet(),
                 notifications: notifications,
-                webView: webView
+                webView: webView,
+                media: media
             )
         }
     }
