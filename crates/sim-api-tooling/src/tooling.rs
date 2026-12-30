@@ -28,6 +28,7 @@
 pub mod android_setup;
 pub mod apple;
 pub mod apple_change;
+mod apple_installed;
 pub mod apple_native;
 pub mod change;
 pub mod check;
@@ -377,6 +378,17 @@ fn android_setup_facts(root: &Path, req: &sim_core::android_setup::Request) -> s
     }
 }
 
+/// The shared runtime cache of a call that names none.
+fn runtime_cache() -> Option<String> {
+    std::env::var("SIMEE_RUNTIME_CACHE").ok().or_else(|| sim_core::dirs::download_dir("runtimes").map(|d| d.display().to_string()))
+}
+
+/// Whether the call `method` may store a simulator runtime in a cache on this host: whoever stops waiting for it
+/// must cancel it, or gigabytes of an unfinished entry stay ([`apple_change::may_store`]).
+pub fn stores_runtime(method: &str, p: &Value) -> bool {
+    method == "tooling_stage" && apple_change::may_store(p, runtime_cache().as_deref())
+}
+
 /// What a `tooling_stage` or `tooling_apply` with `platform: ios` reads and runs on this host.
 fn apple_view<'a>(state: &'a Path, fetch: &'a dyn sim_apple_tooling::runtime_fetch::Fetch) -> apple_change::AppleChangeView<'a> {
     apple_change::AppleChangeView {
@@ -393,9 +405,7 @@ fn apple_view<'a>(state: &'a Path, fetch: &'a dyn sim_apple_tooling::runtime_fet
         native: apple_native::Native {
             fetch,
             catalog_url: apple_native::catalog_url(),
-            cache_default: std::env::var("SIMEE_RUNTIME_CACHE")
-                .ok()
-                .or_else(|| sim_core::dirs::download_dir("runtimes").map(|d| d.display().to_string())),
+            cache_default: runtime_cache(),
             var: &sim_apple_tooling::runtime_fetch::aws_credentials::process_var,
             arch: sim_apple_tooling::runtime_catalog::Arch::host(),
         },

@@ -988,6 +988,26 @@ other hosts then take it from there. Without the option nothing is written to a 
   uploads after a day.
 - The role needs `s3:GetObject`, `s3:PutObject` and `s3:AbortMultipartUpload` on the prefix.
 
+**From a runtime that is installed (#6183).** Apple's catalog has no link for a runtime that comes through its MobileAsset
+service (iOS 18 and later), and some Xcodes' `xcodebuild -downloadPlatform` installs one without leaving its `.dmg`. When
+that happens in a stage that fills a cache, simee stores the installed runtime's own image, and `cache_fill` has
+`from: "installed image"`. For a runtime that is already there, without a download:
+
+```bash
+simee tooling stage --platform ios ios:23E244 --source installed --cache /srv/runtimes
+simee tooling stage --platform ios ios:23E244 --source installed --cache s3://farm-cache/runtimes --cache-write
+```
+
+- The installed image is only read. On the volume it is on (APFS) the entry is a clone, which takes no space; elsewhere
+  simee checks the free space and copies it. The manifest comes last, and a canceled store leaves no part of an entry:
+  a Ctrl-C of any stage that may fill a cache cancels it, on a server too, and with it a download that still runs. What a process that was killed left
+  (`*.part`) goes with the next store of that build, once nothing has changed the file for a day. When only the manifest can't be written, the image stays, as another host's
+  manifest may name it. A bucket gets it as above.
+- The runtime must be `Ready` and have one `.dmg` that nothing changes meanwhile, and where the image has a `Restore.plist` beside it, that must name the
+  same build. Otherwise nothing is stored, `reason` says why, and with `--source installed` the item is `failed`.
+- An entry whose image has its manifest's size and SHA-256 is left alone (`was_there: true`). In a directory, a damaged one gets a new image and manifest.
+- What was tried of taking such an image to another Mac, and what wasn't: [ios-versions.md](ios-versions.md#move-an-installed-runtime).
+
 **Credentials for a bucket.** simee uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with
 `AWS_SESSION_TOKEN` for temporary ones) when they are set. Otherwise it asks the AWS CLI, version 2,
 with `aws configure export-credentials --format process`, for up to 30 s, so a profile, a sign-in or

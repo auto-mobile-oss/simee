@@ -644,16 +644,20 @@ type AppleInventoryHelpersItem struct {
 type AppleInventoryItemsItem struct {
 	Bytes *int64 `json:"bytes,omitzero"`
 	// Nil is null or absent: both mean no value.
-	DeviceSpecific *bool                       `json:"device_specific,omitzero"`
-	ID             string                      `json:"id"`
-	InUse          *bool                       `json:"in_use"`
-	InUseBy        []string                    `json:"in_use_by"`
-	Kind           AppleInventoryItemsItemKind `json:"kind"`
-	LastUsedUnix   *int64                      `json:"last_used_unix,omitzero"`
-	Managed        bool                        `json:"managed"`
-	Note           *string                     `json:"note,omitzero"`
-	Path           *string                     `json:"path"`
-	ReferencedBy   []map[string]any            `json:"referenced_by"`
+	DeviceSpecific *bool  `json:"device_specific,omitzero"`
+	ID             string `json:"id"`
+	// Nil is null or absent: both mean no value.
+	ImageKind *string `json:"image_kind,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ImagePath    *string                     `json:"image_path,omitzero"`
+	InUse        *bool                       `json:"in_use"`
+	InUseBy      []string                    `json:"in_use_by"`
+	Kind         AppleInventoryItemsItemKind `json:"kind"`
+	LastUsedUnix *int64                      `json:"last_used_unix,omitzero"`
+	Managed      bool                        `json:"managed"`
+	Note         *string                     `json:"note,omitzero"`
+	Path         *string                     `json:"path"`
+	ReferencedBy []map[string]any            `json:"referenced_by"`
 	// Nil is null or absent: both mean no value.
 	Revision *string `json:"revision,omitzero"`
 }
