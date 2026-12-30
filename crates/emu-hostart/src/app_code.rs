@@ -17,17 +17,17 @@ use sim_core::host_art;
 use sim_core::host_test::Ending;
 
 use crate::app::{self, BASE, Host, Limits, More};
-use crate::image::{Made, Store};
+use crate::image::{self, Made, Store};
 use crate::{Error, Result, boot_profile, mapped};
 
 /// What there is of one, under its folder: named for the APK as a run has it ([`BASE`]).
-const FILES: [&str; 2] = ["arm64/base.odex", "arm64/base.vdex"];
+const FILES: [&str; 2] = ["base.odex", "base.vdex"];
 /// How long the recording gets, which takes about 6 s.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The store at `dir`.
-pub fn store(dir: impl Into<PathBuf>) -> Result<Store> {
-    Store::of(dir, &FILES)
+/// The store at `dir`, for code of the instruction set `isa` (`sim_core::host_art::Build::isa`).
+pub fn store(dir: impl Into<PathBuf>, isa: &'static str) -> Result<Store> {
+    Store::of(dir, isa, &FILES)
 }
 
 /// What `apk`'s code is known by: its dex files' names, checksums and sizes. None for a directory of APKs, and for one
@@ -153,7 +153,7 @@ fn compile(host: &Host<'_>, apk: &Path, profile: &Path, to: &Path, work: &Path) 
     }
     boot_profile::run_compiler(&command, host.canceled)?;
     for file in FILES {
-        let (from, to) = (out.join(Path::new(file).file_name().unwrap_or_default()), to.join(file));
+        let (from, to) = (out.join(file), to.join(image::under(host.runtime.build().isa, file)));
         std::fs::copy(&from, &to).map_err(Error::io(&from))?;
     }
     Ok(())

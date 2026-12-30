@@ -63,9 +63,9 @@ fn apk() -> Result<Vec<u8>> {
     Ok(zip.finish().map_err(bad)?.into_inner())
 }
 
-/// Whether this runtime can make one: it has the compiler, and comes with no image.
+/// Whether this runtime can make one: it has the compiler.
 pub fn can_make(host: &Host<'_>) -> bool {
-    host.runtime.build().starts_from_jars() && host.runtime.root().join(host_art::COMPILER).is_file()
+    host.runtime.root().join(host_art::COMPILER).is_file()
 }
 
 /// The image a run on `host` starts from, if one is there and whole.
@@ -82,7 +82,7 @@ pub fn make(host: &Host<'_>, stubs: &Path, store: &Store, session: &str, work: &
     let key = app::image_key(host)?;
     store.make(&key, session, host.canceled, &|to| {
         let (profile, fonts) = record(host, stubs, work)?;
-        let table = to.join(image::FONTS);
+        let table = to.join(image::under(host.runtime.build().isa, image::FONTS));
         std::fs::copy(&fonts, &table).map_err(Error::io(&table))?;
         compile(host, &profile, to, work)
     })
@@ -155,6 +155,8 @@ pub(crate) fn run_compiler(compiler: &Command, canceled: &(dyn Fn() -> bool + Sy
     let mut command = Command::new("/usr/bin/nice");
     command.args([OsStr::new("-n"), OsStr::new("15"), compiler.get_program()]).args(compiler.get_args());
     command.env_clear().envs(compiler.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    // Errors, not only fatal ones: what a failed compile says is the message of its error.
+    command.env("ANDROID_LOG_TAGS", "*:e");
     command.current_dir(compiler.get_current_dir().unwrap_or(Path::new("/")));
     let seen = launch::supervise(&mut command, Leftovers::Kill, TIMEOUT, 16 << 10, &|_| {}, canceled)?;
     match seen.ending {

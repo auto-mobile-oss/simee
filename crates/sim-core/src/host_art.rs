@@ -2,18 +2,15 @@
 //! what the runtime flags and environment are, and which Android API levels it can stand in for.
 //! Pure: `emu-hostart` runs the process, `emu-sdk` fetches the files.
 //!
-//! Each host has its own runtime, a [`Build`]. Linux x86_64 has R8's prebuilt host ART of Android 15
-//! ([`LINUX_X86_64`]), a glibc `dalvikvm64` with its libcore, ICU and boot image. An Apple silicon Mac
-//! has simee's own build of Android 16's from source ([`MACOS_ARM64`], auto-mobile-oss/host-art), with
-//! no boot image. Neither has `android.*`: a test that touches the framework needs a [`Framework`], the
-//! boot jars of a system image plus layoutlib's host `libandroid_runtime`, all of the runtime's own
-//! Android release (section 9): API 35 on Linux, API 36 on a Mac. A test that doesn't runs with the
-//! runtime's own libcore alone, the `jvm` profile.
+//! Each host has its own runtime, a [`Build`], and all of them are simee's own build of Android 16's from
+//! source (auto-mobile-oss/host-art): [`LINUX_X86_64`] and [`MACOS_ARM64`] share everything but their files,
+//! their native library's name and layoutlib's library, and neither has `android.*`. A Mac's comes with the
+//! compiler `dex2oat`, so that a boot image of the framework is made once on the user's machine; Linux's
+//! archive has none yet, so it starts from the boot jars alone. A test that touches the framework needs a
+//! [`Framework`], the boot jars of a system image plus layoutlib's host `libandroid_runtime`, all of the
+//! runtime's own Android release (section 9): API 36 on both. A test that doesn't runs with the runtime's
+//! own libcore alone, the `jvm` profile.
 //!
-//! Two things the prebuilt insists on, both written once here: the boot image loads only when
-//! `-Xbootclasspath-locations` names the jars as the build recorded them
-//! (`out/host/linux-x86/apex/<apex>/javalib/<jar>.jar`) while `-Xbootclasspath` points at the real
-//! files; and its libraries come from `lib64/` through `LD_LIBRARY_PATH`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -31,97 +28,56 @@ pub struct Build {
     pub installed: &'static str,
     /// The boot jars, relative to its root, in order.
     boot_jars: &'static [&'static str],
-    /// What a boot jar's recorded location has before its relative path, when a boot image was built
-    /// over it under another path; else the file is its own location.
-    recorded_under: Option<&'static str>,
-    /// The boot image's location, as `-Ximage:` names it: ART adds the instruction set's directory
-    /// (`x86_64/boot.art`) itself. Without one the runtime starts from the boot jars' dex.
-    boot_image: Option<&'static str>,
     /// `ANDROID_ROOT`, `ANDROID_ART_ROOT`, `ANDROID_I18N_ROOT` and `ANDROID_TZDATA_ROOT`.
     roots: [&'static str; 4],
-    /// Where its libraries are, when they don't find each other themselves.
-    library_path: Option<&'static str>,
     /// simee's own framework natives, for the classes of [`ApiProfile::own_native_classes`].
-    natives: Option<&'static str>,
+    natives: &'static str,
+    /// The instruction set it runs and its compiler (`bin/dex2oat`) compiles for, as ART names it: the directory of a boot image's files.
+    pub isa: &'static str,
     /// The framework it runs: a runtime takes the libcore of its own Android release only.
     pub profile: &'static ApiProfile,
 }
 
-/// R8's prebuilt host ART of Android 15: `tools/linux/host/art-15.0.0-beta2.tar.gz.sha1`. The files are
-/// the `dalvikvm64` binary, the libraries it loads (the closure of `DT_NEEDED` over `libart`, the JNI
-/// libraries libcore loads and `libjavacrypto`) and the boot image's main files; the directories the
-/// boot image, libcore's jars, ICU and time zone data. About 92 MB of the 1.5 GB tarball.
+/// What a runtime of simee's own build has on every host: the libcore in one jar, the roots the runtime reads under
+/// `root/`, a `lib/` that finds itself, and the licenses. `release`, the files that differ, the size, the natives'
+/// name and the profile are the host's.
+const OWN: Build = Build {
+    release: "",
+    files: &[],
+    dirs: &["lib", "root", "LICENSES"],
+    installed: "",
+    boot_jars: &["framework/core-all.jar"],
+    roots: ["root/system", "root/art", "root/i18n", "root/tzdata"],
+    natives: "",
+    isa: "",
+    profile: &API_36_MACOS,
+};
+
+/// simee's own host ART of Android 16 (`android-16.0.0_r4`) for Linux x86_64, a release of
+/// auto-mobile-oss/host-art (`build/package.sh` there packs it). Its `bin/dex2oat` makes the boot image, as a
+/// Mac's does. `lib/` holds `libsimee_natives.so` beside the runtime's libraries, which find each other through the
+/// `RUNPATH` of `bin/dalvikvm64`.
 pub static LINUX_X86_64: Build = Build {
-    release: "art-15.0.0-beta2",
-    files: &[
-        "bin/dalvikvm64",
-        "apex/art_boot_images/javalib/x86_64/boot.art",
-        "apex/art_boot_images/javalib/x86_64/boot.oat",
-        "apex/art_boot_images/javalib/x86_64/boot.vdex",
-        "lib64/libandroidio.so",
-        "lib64/libart-disassembler.so",
-        "lib64/libart.so",
-        "lib64/libartbase.so",
-        "lib64/libartpalette.so",
-        "lib64/libbase.so",
-        "lib64/libc++.so",
-        "lib64/libcrypto-host.so",
-        "lib64/libdexfile.so",
-        "lib64/libexpat-host.so",
-        "lib64/libicu.so",
-        "lib64/libicu_jni.so",
-        "lib64/libicui18n-host.so",
-        "lib64/libicuuc-host.so",
-        "lib64/libjavacore.so",
-        "lib64/libjavacrypto.so",
-        "lib64/liblog.so",
-        "lib64/liblz4.so",
-        "lib64/liblzma.so",
-        "lib64/libnativebridge.so",
-        "lib64/libnativehelper.so",
-        "lib64/libnativeloader.so",
-        "lib64/libopenjdk.so",
-        "lib64/libopenjdkjvm.so",
-        "lib64/libprofile.so",
-        "lib64/libsigchain.so",
-        "lib64/libunwindstack.so",
-        "lib64/libz-host.so",
-        "lib64/libziparchive.so",
-    ],
-    dirs: &["apex", "com.android.i18n", "com.android.tzdata"],
-    installed: "about 92 MB",
-    boot_jars: &[
-        "apex/com.android.art/javalib/core-oj.jar",
-        "apex/com.android.art/javalib/core-libart.jar",
-        "apex/com.android.art/javalib/okhttp.jar",
-        "apex/com.android.art/javalib/bouncycastle.jar",
-        "apex/com.android.art/javalib/apache-xml.jar",
-        "apex/com.android.i18n/javalib/core-icu4j.jar",
-        "apex/com.android.conscrypt/javalib/conscrypt.jar",
-    ],
-    recorded_under: Some("out/host/linux-x86/"),
-    boot_image: Some("apex/art_boot_images/javalib/boot.art"),
-    roots: ["", "com.android.art", "com.android.i18n", "com.android.tzdata"],
-    library_path: Some("lib64"),
-    natives: None,
-    profile: &API_35,
+    release: "art-16.0.0_r4-4",
+    files: &["bin/dalvikvm64", COMPILER, "framework/core-all.jar"],
+    installed: "about 87 MB",
+    natives: "lib/libsimee_natives.so",
+    isa: "x86_64",
+    profile: &API_36_LINUX,
+    ..OWN
 };
 
 /// simee's own host ART of Android 16 (`android-16.0.0_r4`) for Apple silicon Macs, a release of
-/// auto-mobile-oss/host-art (`build/package.sh` there packs it).
-/// `lib/` also holds each library's `.so` name as a link.
+/// auto-mobile-oss/host-art. `lib/` also holds each library's `.so` name as a link, and `bin/dex2oat`
+/// makes the boot image.
 pub static MACOS_ARM64: Build = Build {
     release: "art-16.0.0_r4-3",
     files: &["bin/dalvikvm64", COMPILER, "framework/core-all.jar"],
-    dirs: &["lib", "root", "LICENSES"],
     installed: "about 68 MB",
-    boot_jars: &["framework/core-all.jar"],
-    recorded_under: None,
-    boot_image: None,
-    roots: ["root/system", "root/art", "root/i18n", "root/tzdata"],
-    library_path: None,
-    natives: Some("lib/libsimee_natives.dylib"),
+    natives: "lib/libsimee_natives.dylib",
+    isa: "arm64",
     profile: &API_36_MACOS,
+    ..OWN
 };
 
 /// The runtime a host runs, or why it has none.
@@ -137,15 +93,10 @@ pub fn build_for(os: &str, arch: &str) -> Result<&'static Build, String> {
 }
 
 impl Build {
-    /// The boot jars, relative to its root, that a process reads the dex of at each start: all of them
-    /// with no boot image, else none. A copy of each can stand in for it ([`Input::boot_dir`]).
+    /// The boot jars, relative to its root, that a process reads the dex of at each start: all of them, as
+    /// no runtime comes with a boot image. A copy of each can stand in for it ([`Input::boot_dir`]).
     pub fn jars_read_at_start(&self) -> &'static [&'static str] {
-        if self.boot_image.is_none() { self.boot_jars } else { &[] }
-    }
-
-    /// Whether it comes with no boot image, so that one made on the host helps.
-    pub fn starts_from_jars(&self) -> bool {
-        self.boot_image.is_none()
+        self.boot_jars
     }
 
     /// The framework profile of an API level on this runtime, or why it can't stand in for it.
@@ -193,111 +144,16 @@ pub struct ApiProfile {
     pub own_native_classes: &'static [&'static str],
 }
 
-/// Android 15: layoutlib 15.0.1's `libandroid_runtime` registers 72 of the 75 class names its
-/// strings hold (the rest it aborts on); found by trying each name alone, in the order they
-/// accept (docs/research/host-art.md section 9, `scripts/host-art/lib.sh`'s `layoutlib-flags`).
-static API_35: ApiProfile = ApiProfile {
-    api: 35,
-    layoutlib: "15.0.1",
-    native_lib: "data/linux/lib64/libandroid_runtime.so",
-    image_abi: "x86_64",
-    core_native_classes: &[
-        "android.animation.PropertyValuesHolder",
-        "android.content.res.ApkAssets",
-        "android.content.res.AssetManager",
-        "android.content.res.StringBlock",
-        "android.content.res.XmlBlock",
-        "android.database.CursorWindow",
-        "android.database.sqlite.SQLiteConnection",
-        "android.database.sqlite.SQLiteDebug",
-        "android.database.sqlite.SQLiteGlobal",
-        "android.database.sqlite.SQLiteRawStatement",
-        "android.media.ImageReader",
-        "android.media.PublicFormatUtils",
-        "android.os.FileObserver",
-        "android.os.MessageQueue",
-        "android.os.Parcel",
-        "android.os.SystemClock",
-        "android.os.SystemProperties",
-        "android.os.Trace",
-        "android.text.AndroidCharacter",
-        "android.util.EventLog",
-        "android.util.Log",
-        "android.util.jar.StrictJarFile",
-        "android.view.InputDevice",
-        "android.view.KeyCharacterMap",
-        "android.view.KeyEvent",
-        "android.view.MotionEvent",
-        "android.view.Surface",
-        "android.view.VelocityTracker",
-        "android.os.Binder",
-    ],
-    graphics_native_classes: &[
-        "android.graphics.Bitmap",
-        "android.graphics.BitmapFactory",
-        "android.graphics.BitmapRegionDecoder",
-        "android.graphics.ByteBufferStreamAdaptor",
-        "android.graphics.Camera",
-        "android.graphics.Canvas",
-        "android.graphics.CanvasProperty",
-        "android.graphics.Color",
-        "android.graphics.ColorFilter",
-        "android.graphics.ColorSpace",
-        "android.graphics.CreateJavaOutputStreamAdaptor",
-        "android.graphics.DrawFilter",
-        "android.graphics.FontFamily",
-        "android.graphics.Gainmap",
-        "android.graphics.HardwareRenderer",
-        "android.graphics.HardwareRendererObserver",
-        "android.graphics.ImageDecoder",
-        "android.graphics.Interpolator",
-        "android.graphics.MaskFilter",
-        "android.graphics.Matrix",
-        "android.graphics.Mesh",
-        "android.graphics.MeshSpecification",
-        "android.graphics.NinePatch",
-        "android.graphics.Paint",
-        "android.graphics.Path",
-        "android.graphics.PathEffect",
-        "android.graphics.PathIterator",
-        "android.graphics.PathMeasure",
-        "android.graphics.Picture",
-        "android.graphics.RecordingCanvas",
-        "android.graphics.Region",
-        "android.graphics.RenderEffect",
-        "android.graphics.RenderNode",
-        "android.graphics.Shader",
-        "android.graphics.Typeface",
-        "android.graphics.YuvImage",
-        "android.graphics.animation.NativeInterpolatorFactory",
-        "android.graphics.animation.RenderNodeAnimator",
-        "android.graphics.drawable.AnimatedImageDrawable",
-        "android.graphics.drawable.AnimatedVectorDrawable",
-        "android.graphics.drawable.VectorDrawable",
-        "android.graphics.fonts.Font",
-        "android.graphics.fonts.FontFamily",
-        "android.graphics.text.GraphemeBreak",
-        "android.graphics.text.LineBreaker",
-        "android.graphics.text.MeasuredText",
-        "android.graphics.text.TextRunShaper",
-        "android.util.PathParser",
-        "android.graphics.Graphics",
-    ],
-    // Whose functions in `core/jni` of android-15.0.0_r1 take `CRITICAL_JNI_PARAMS`.
-    plain_jni_classes: &["android.content.res.XmlBlock", "android.os.SystemProperties", "android.view.MotionEvent"],
-    real_critical: &[("android.view.MotionEvent", "nativeGetSurfaceRotation")],
-    own_native_classes: &[],
-};
-
-/// Android 16 on macOS arm64: layoutlib 16.0.1's library there registers 75 class names (found as
-/// Android 15's were, by `scripts/host-art/framework-smoke.sh`), and simee's own natives
+/// Android 16 on every host: layoutlib 16.0.1's library registers 75 class names (found, as Android 15's
+/// were, by trying each name alone: `scripts/host-art/framework-smoke.sh`), and simee's own natives
 /// (`natives/` in auto-mobile-oss/host-art), which the runtime's archive holds, the ones it lacks. Those take
-/// `JNIEnv*` and `jclass` everywhere.
-static API_36_MACOS: ApiProfile = ApiProfile {
+/// `JNIEnv*` and `jclass` everywhere. What a host adds is its library of layoutlib's and the ABI of the
+/// image it takes the framework from.
+const API_36: ApiProfile = ApiProfile {
     api: 36,
     layoutlib: "16.0.1",
-    native_lib: "data/mac-arm/lib64/libandroid_runtime.dylib",
-    image_abi: "arm64-v8a",
+    native_lib: "",
+    image_abi: "",
     core_native_classes: &[
         "android.animation.PropertyValuesHolder",
         "android.content.res.ApkAssets",
@@ -395,6 +251,13 @@ static API_36_MACOS: ApiProfile = ApiProfile {
     ],
 };
 
+/// Android 16 on Apple silicon: layoutlib's library for it, and an arm64-v8a image.
+static API_36_MACOS: ApiProfile =
+    ApiProfile { native_lib: "data/mac-arm/lib64/libandroid_runtime.dylib", image_abi: "arm64-v8a", ..API_36 };
+
+/// Android 16 on Linux x86_64: layoutlib's library for it, and an x86_64 image.
+static API_36_LINUX: ApiProfile = ApiProfile { native_lib: "data/linux/lib64/libandroid_runtime.so", image_abi: "x86_64", ..API_36 };
+
 /// The system image's framework as a test sees it: the boot jars of the image (device paths and
 /// where each is on this host), layoutlib's native runtime and what it reads at load.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -454,9 +317,9 @@ pub fn boot_classpath(runtime: &Path, build: &Build, boot_dir: Option<&Path>, fr
     let mut files = Vec::new();
     let mut locations = Vec::new();
     for jar in build.boot_jars {
-        let copy = boot_dir.filter(|_| build.jars_read_at_start().contains(jar)).zip(Path::new(jar).file_name());
+        let copy = boot_dir.zip(Path::new(jar).file_name());
         let file = copy.map_or_else(|| runtime.join(jar), |(dir, name)| dir.join(name)).to_string_lossy().into_owned();
-        locations.push(build.recorded_under.map_or_else(|| file.clone(), |under| format!("{under}{jar}")));
+        locations.push(file.clone());
         files.push(file);
     }
     if let Some(f) = framework {
@@ -484,7 +347,7 @@ pub fn launch(input: &Input<'_>) -> Launch {
     let (bcp, locations) = boot_classpath(root, build, input.boot_dir, input.framework);
     let mut args: Vec<OsString> = vec!["-XXlib:libart.so".into()];
     // An image runs at the address it was made for: moving it would write to most of its pages.
-    match build.boot_image.map(|image| root.join(image)).or(input.image.map(Path::to_owned)) {
+    match input.image {
         Some(image) => args.extend(["-Xnorelocate".into(), format!("-Ximage:{}", image.display()).into()]),
         None => args.push("-Xnoimage-dex2oat".into()),
     }
@@ -502,10 +365,8 @@ pub fn launch(input: &Input<'_>) -> Launch {
         args.push(format!("-Dcore_native_classes={}", f.profile.core_native_classes.join(",")).into());
         args.push(format!("-Dgraphics_native_classes={}", f.profile.graphics_native_classes.join(",")).into());
         runner.extend(["--native-lib".into(), f.native_lib.display().to_string()]);
-        if let Some(natives) = build.natives {
-            args.push(format!("-Dsimee_native_classes={}", f.profile.own_native_classes.join(",")).into());
-            runner.extend(["--native-lib".into(), root.join(natives).display().to_string()]);
-        }
+        args.push(format!("-Dsimee_native_classes={}", f.profile.own_native_classes.join(",")).into());
+        runner.extend(["--native-lib".into(), root.join(build.natives).display().to_string()]);
         runner.extend(["--props".into(), f.build_prop.display().to_string()]);
         runner.extend(["--fonts".into(), f.fonts.display().to_string()]);
     }
@@ -519,12 +380,10 @@ pub fn launch(input: &Input<'_>) -> Launch {
 
 /// What the runtime's programs read of their environment.
 fn environment(root: &Path, build: &Build, data_dir: &Path) -> Vec<(String, OsString)> {
-    let under = |dir: &str| if dir.is_empty() { root.as_os_str().to_owned() } else { root.join(dir).into_os_string() };
     let mut env = vec![("ANDROID_DATA".to_owned(), data_dir.as_os_str().to_owned())];
     for (name, dir) in ["ANDROID_ROOT", "ANDROID_ART_ROOT", "ANDROID_I18N_ROOT", "ANDROID_TZDATA_ROOT"].iter().zip(build.roots) {
-        env.push(((*name).to_owned(), under(dir)));
+        env.push(((*name).to_owned(), root.join(dir).into_os_string()));
     }
-    env.extend(build.library_path.map(|dir| ("LD_LIBRARY_PATH".to_owned(), under(dir))));
     // The runtime logs through liblog to stderr; only fatal messages (a crash's reason) stay.
     env.push(("ANDROID_LOG_TAGS".to_owned(), "*:f".into()));
     env
@@ -545,7 +404,7 @@ pub struct Image<'a> {
     pub data_dir: &'a Path,
     /// Which classes and methods a start needs, as ART recorded them. The rest stays as dex.
     pub profile: &'a Path,
-    /// Where the image goes: `arm64/` in this directory, which exists.
+    /// Where the image goes: the build's [`Build::isa`] directory in this one, which exists.
     pub to: &'a Path,
     /// Its address in ART's heap, from [`image_address`].
     pub address: u32,
@@ -576,13 +435,13 @@ pub fn compile_image(i: &Image<'_>) -> Launch {
     for (file, location) in bcp.split(':').zip(locations.split(':')) {
         args.extend([format!("--dex-file={file}").into(), format!("--dex-location={location}").into()]);
     }
-    let to = i.to.join("arm64");
+    let to = i.to.join(i.build.isa);
     args.extend([
         format!("--image={}", to.join("boot.art").display()).into(),
         format!("--oat-file={}", to.join("boot.oat").display()).into(),
         format!("--oat-location={}", i.to.join("boot.oat").display()).into(),
         format!("--base={:#x}", i.address).into(),
-        "--instruction-set=arm64".into(),
+        format!("--instruction-set={}", i.build.isa).into(),
         "--no-watch-dog".into(),
         format!("--android-root={}", i.runtime.join(i.build.roots[0]).display()).into(),
         "--compiler-filter=speed-profile".into(),
@@ -629,7 +488,7 @@ pub fn compile_app(c: &AppCode<'_>) -> Option<Launch> {
         format!("--oat-file={}", odex.display()).into(),
         format!("--oat-location={}", odex.display()).into(),
         "--class-loader-context=PCL[]".into(),
-        "--instruction-set=arm64".into(),
+        format!("--instruction-set={}", c.build.isa).into(),
         "--no-watch-dog".into(),
         format!("--android-root={}", c.runtime.join(c.build.roots[0]).display()).into(),
         "--compiler-filter=speed-profile".into(),
@@ -791,15 +650,12 @@ mod tests {
             build_prop: "/fw/system/build.prop".into(),
             fonts: "/ll/data/fonts".into(),
             profile: ApiProfile {
-                api: 35,
-                layoutlib: "15.0.1",
-                native_lib: "data/linux/lib64/libandroid_runtime.so",
-                image_abi: "x86_64",
                 core_native_classes: &["android.os.Parcel", "android.util.Log"],
                 graphics_native_classes: &["android.graphics.Graphics"],
                 plain_jni_classes: &[],
                 real_critical: &[],
-                own_native_classes: &[],
+                own_native_classes: &["android.os.Binder"],
+                ..API_36_LINUX
             },
         }
     }
@@ -820,63 +676,63 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_runtime_with_no_boot_image_starts_from_its_boot_jar() {
-        let l = launch(&Input {
-            runtime: Path::new("/rt"),
-            build: &MACOS_ARM64,
-            boot_dir: None,
-            image: None,
-            options: &[],
-            data_dir: Path::new("/data"),
-            classpath: &[PathBuf::from("/x/t.jar")],
-            framework: None,
-            runner_args: &[],
-        });
-        assert_eq!(l.program, Path::new("/rt/bin/dalvikvm64"));
-        assert_eq!(arg(&l, "-Xbootclasspath:").as_deref(), Some("-Xbootclasspath:/rt/framework/core-all.jar"));
-        assert_eq!(arg(&l, "-Xbootclasspath-locations:").as_deref(), Some("-Xbootclasspath-locations:/rt/framework/core-all.jar"));
-        assert!(arg(&l, "-Ximage:").is_none() && arg(&l, "-Xnoimage-dex2oat").is_some(), "{:?}", l.args);
-        let get = |k: &str| l.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.to_string_lossy().into_owned());
-        assert_eq!(get("ANDROID_ROOT").as_deref(), Some("/rt/root/system"));
-        assert_eq!(get("ANDROID_TZDATA_ROOT").as_deref(), Some("/rt/root/tzdata"));
-        assert_eq!(get("LD_LIBRARY_PATH"), None, "its libraries find each other");
+    fn an_image_made_here_is_started_from_where_it_was_made_for() {
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let l = launch(&Input {
+                runtime: Path::new("/rt"),
+                build,
+                boot_dir: Some(Path::new("/copies")),
+                image: Some(Path::new("/images/k-1/boot.art")),
+                options: &["-Xmore".into()],
+                data_dir: Path::new("/data"),
+                classpath: &[],
+                framework: None,
+                runner_args: &[],
+            });
+            assert_eq!(arg(&l, "-Ximage:").as_deref(), Some("-Ximage:/images/k-1/boot.art"));
+            assert!(arg(&l, "-Xnorelocate").is_some() && arg(&l, "-Xnoimage-dex2oat").is_none(), "{:?}", l.args);
+            let at = |a: &str| l.args.iter().position(|x| x == a);
+            assert!(at("-Xmore").is_some() && at("-Xmore") < at("-cp"), "{:?}", l.args);
+            let c = compile_image(&Image {
+                runtime: Path::new("/rt"),
+                build,
+                boot_dir: Some(Path::new("/copies")),
+                framework: None,
+                data_dir: Path::new("/data"),
+                profile: Path::new("/work/boot.prof"),
+                to: Path::new("/images/k-1"),
+                address: 0x7100_0000,
+            });
+            assert_eq!(c.program, Path::new("/rt/bin/dex2oat"));
+            // The same jars under the same names, or ART refuses the image.
+            assert_eq!(arg(&c, "-Xbootclasspath:"), arg(&l, "-Xbootclasspath:"));
+            assert_eq!(arg(&c, "-Xbootclasspath-locations:"), arg(&l, "-Xbootclasspath-locations:"));
+            assert_eq!(arg(&c, "--dex-location=").as_deref(), Some("--dex-location=/copies/core-all.jar"));
+            assert_eq!(arg(&c, "--image=").as_deref(), Some(format!("--image=/images/k-1/{}/boot.art", build.isa).as_str()));
+            assert_eq!(arg(&c, "--base=").as_deref(), Some("--base=0x71000000"));
+            // The compiler's instruction set is the runtime's own: the image is for the CPU that runs it.
+            assert_eq!(arg(&c, "--instruction-set=").as_deref(), Some(format!("--instruction-set={}", build.isa).as_str()));
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn an_image_made_here_is_started_from_where_it_was_made_for() {
-        let l = launch(&Input {
-            runtime: Path::new("/rt"),
-            build: &MACOS_ARM64,
-            boot_dir: Some(Path::new("/copies")),
-            image: Some(Path::new("/images/k-1/boot.art")),
-            options: &["-Xmore".into()],
-            data_dir: Path::new("/data"),
-            classpath: &[],
-            framework: None,
-            runner_args: &[],
-        });
-        assert_eq!(arg(&l, "-Ximage:").as_deref(), Some("-Ximage:/images/k-1/boot.art"));
-        assert!(arg(&l, "-Xnorelocate").is_some() && arg(&l, "-Xnoimage-dex2oat").is_none(), "{:?}", l.args);
-        let at = |a: &str| l.args.iter().position(|x| x == a);
-        assert!(at("-Xmore").is_some() && at("-Xmore") < at("-cp"), "{:?}", l.args);
-        let c = compile_image(&Image {
-            runtime: Path::new("/rt"),
-            build: &MACOS_ARM64,
-            boot_dir: Some(Path::new("/copies")),
-            framework: None,
-            data_dir: Path::new("/data"),
-            profile: Path::new("/work/boot.prof"),
-            to: Path::new("/images/k-1"),
-            address: 0x7100_0000,
-        });
-        assert_eq!(c.program, Path::new("/rt/bin/dex2oat"));
-        // The same jars under the same names, or ART refuses the image.
-        assert_eq!(arg(&c, "-Xbootclasspath:"), arg(&l, "-Xbootclasspath:"));
-        assert_eq!(arg(&c, "-Xbootclasspath-locations:"), arg(&l, "-Xbootclasspath-locations:"));
-        assert_eq!(arg(&c, "--dex-location=").as_deref(), Some("--dex-location=/copies/core-all.jar"));
-        assert_eq!(arg(&c, "--image=").as_deref(), Some("--image=/images/k-1/arm64/boot.art"));
-        assert_eq!(arg(&c, "--base=").as_deref(), Some("--base=0x71000000"));
+    fn an_apps_code_is_compiled_for_the_runtimes_own_instruction_set() {
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let c = compile_app(&AppCode {
+                runtime: Path::new("/rt"),
+                build,
+                boot_dir: None,
+                framework: None,
+                image: Path::new("/images/k-1/boot.art"),
+                data_dir: Path::new("/data"),
+                apk: Path::new("/x/base.apk"),
+                profile: Path::new("/work/app.prof"),
+                to: Path::new("/out"),
+            })
+            .expect("an APK with a name");
+            assert_eq!(arg(&c, "--instruction-set=").as_deref(), Some(format!("--instruction-set={}", build.isa).as_str()));
+        }
     }
 
     #[test]
@@ -891,64 +747,48 @@ mod tests {
     // The runtime is Linux's, so are its paths: joined on Windows they have a backslash.
     #[cfg(unix)]
     #[test]
-    fn copies_stand_in_for_the_boot_jars_a_start_reads_and_for_no_others() {
-        let bcp = |build| boot_classpath(Path::new("/rt"), build, Some(Path::new("/copies")), None);
-        let own = "/copies/core-all.jar".to_owned();
-        assert_eq!(bcp(&MACOS_ARM64), (own.clone(), own));
-        assert_eq!(bcp(&LINUX_X86_64), boot_classpath(Path::new("/rt"), &LINUX_X86_64, None, None), "its boot image names its jars");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_jvm_profile_boots_on_the_runtimes_own_libcore_with_the_recorded_locations() {
-        let l = launch(&Input {
-            runtime: Path::new("/rt"),
-            build: &LINUX_X86_64,
-            boot_dir: None,
-            image: None,
-            options: &[],
-            data_dir: Path::new("/data"),
-            classpath: &[PathBuf::from("/x/runner.dex"), PathBuf::from("/x/tests.jar")],
-            framework: None,
-            runner_args: &["--results".into(), "/r.jsonl".into()],
-        });
-        assert_eq!(l.program, Path::new("/rt/bin/dalvikvm64"));
-        let bcp = arg(&l, "-Xbootclasspath:").expect("bcp");
-        let loc = arg(&l, "-Xbootclasspath-locations:").expect("locations");
-        assert!(bcp.starts_with("-Xbootclasspath:/rt/apex/com.android.art/javalib/core-oj.jar:"), "{bcp}");
-        assert!(bcp.ends_with("/rt/apex/com.android.conscrypt/javalib/conscrypt.jar"), "{bcp}");
-        assert!(loc.starts_with("-Xbootclasspath-locations:out/host/linux-x86/apex/com.android.art/javalib/core-oj.jar:"), "{loc}");
-        assert_eq!(bcp.matches(':').count(), 7, "seven jars: {bcp}");
-        assert!(l.args.iter().take_while(|a| *a != "-cp").any(|a| a == NO_JVM_CONSCRYPT), "a flag of the runtime's, before the class path");
-        assert_eq!(loc.matches(':').count(), 7, "{loc}");
-        assert_eq!(arg(&l, "-Ximage:").as_deref(), Some("-Ximage:/rt/apex/art_boot_images/javalib/boot.art"));
-        assert!(arg(&l, "-Dcore_native_classes").is_none(), "no framework flags");
-        let after: Vec<&str> = l.args.iter().filter_map(|a| a.to_str()).skip_while(|a| *a != "-cp").collect();
-        assert_eq!(after, ["-cp", "/x/runner.dex:/x/tests.jar", "SimeeRunner", "--results", "/r.jsonl"]);
+    fn copies_stand_in_for_the_boot_jars() {
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let own = "/copies/core-all.jar".to_owned();
+            assert_eq!(boot_classpath(Path::new("/rt"), build, Some(Path::new("/copies")), None), (own.clone(), own));
+        }
     }
 
     // The runtime is Linux's, so are its paths: joined on Windows they have a backslash.
     #[cfg(unix)]
     #[test]
-    fn the_environment_names_the_runtimes_directories() {
-        let l = launch(&Input {
-            runtime: Path::new("/rt"),
-            build: &LINUX_X86_64,
-            boot_dir: None,
-            image: None,
-            options: &[],
-            data_dir: Path::new("/data"),
-            classpath: &[],
-            framework: None,
-            runner_args: &[],
-        });
-        let get = |k: &str| l.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.to_string_lossy().into_owned());
-        assert_eq!(get("ANDROID_DATA").as_deref(), Some("/data"));
-        assert_eq!(get("ANDROID_ROOT").as_deref(), Some("/rt"));
-        assert_eq!(get("ANDROID_ART_ROOT").as_deref(), Some("/rt/com.android.art"));
-        assert_eq!(get("ANDROID_I18N_ROOT").as_deref(), Some("/rt/com.android.i18n"));
-        assert_eq!(get("ANDROID_TZDATA_ROOT").as_deref(), Some("/rt/com.android.tzdata"));
-        assert_eq!(get("LD_LIBRARY_PATH").as_deref(), Some("/rt/lib64"));
+    fn the_jvm_profile_boots_on_the_runtimes_own_libcore_and_the_environment_names_its_directories() {
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let l = launch(&Input {
+                runtime: Path::new("/rt"),
+                build,
+                boot_dir: None,
+                image: None,
+                options: &[],
+                data_dir: Path::new("/data"),
+                classpath: &[PathBuf::from("/x/runner.dex"), PathBuf::from("/x/tests.jar")],
+                framework: None,
+                runner_args: &["--results".into(), "/r.jsonl".into()],
+            });
+            assert_eq!(l.program, Path::new("/rt/bin/dalvikvm64"));
+            assert_eq!(arg(&l, "-Xbootclasspath:").as_deref(), Some("-Xbootclasspath:/rt/framework/core-all.jar"));
+            assert_eq!(arg(&l, "-Xbootclasspath-locations:").as_deref(), Some("-Xbootclasspath-locations:/rt/framework/core-all.jar"));
+            assert!(
+                l.args.iter().take_while(|a| *a != "-cp").any(|a| a == NO_JVM_CONSCRYPT),
+                "a flag of the runtime's, before the class path"
+            );
+            assert!(arg(&l, "-Ximage:").is_none() && arg(&l, "-Xnoimage-dex2oat").is_some(), "no boot image comes with it");
+            assert!(arg(&l, "-Dcore_native_classes").is_none(), "no framework flags");
+            let after: Vec<&str> = l.args.iter().filter_map(|a| a.to_str()).skip_while(|a| *a != "-cp").collect();
+            assert_eq!(after, ["-cp", "/x/runner.dex:/x/tests.jar", "SimeeRunner", "--results", "/r.jsonl"]);
+            let get = |k: &str| l.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.to_string_lossy().into_owned());
+            assert_eq!(get("ANDROID_DATA").as_deref(), Some("/data"));
+            assert_eq!(get("ANDROID_ROOT").as_deref(), Some("/rt/root/system"));
+            assert_eq!(get("ANDROID_ART_ROOT").as_deref(), Some("/rt/root/art"));
+            assert_eq!(get("ANDROID_I18N_ROOT").as_deref(), Some("/rt/root/i18n"));
+            assert_eq!(get("ANDROID_TZDATA_ROOT").as_deref(), Some("/rt/root/tzdata"));
+            assert_eq!(get("LD_LIBRARY_PATH"), None, "its libraries find each other");
+        }
     }
 
     #[test]
@@ -974,25 +814,31 @@ mod tests {
         assert_eq!(arg(&l, "-Dgraphics_native_classes=").as_deref(), Some("-Dgraphics_native_classes=android.graphics.Graphics"));
         assert_eq!(arg(&l, "-Dicu.data.path=").as_deref(), Some("-Dicu.data.path=/ll/data/icu/icudt75l.dat"));
         let after: Vec<&str> = l.args.iter().filter_map(|a| a.to_str()).skip_while(|a| *a != "SimeeRunner").collect();
+        // The runtime's own path, which has a backslash where it is joined on Windows.
+        let natives = Path::new("/rt").join("lib/libsimee_natives.so").display().to_string();
+        let natives = natives.as_str();
         assert_eq!(
-            after[..7],
+            after[..9],
             [
                 "SimeeRunner",
                 "--native-lib",
                 "/ll/data/linux/lib64/libandroid_runtime.so",
+                "--native-lib",
+                natives,
                 "--props",
                 "/fw/system/build.prop",
                 "--fonts",
                 "/ll/data/fonts"
             ]
         );
-        assert_eq!(after[7..], ["--results", "/r"]);
+        assert_eq!(after[9..], ["--results", "/r"]);
     }
 
     #[test]
     fn only_a_runtimes_own_api_level_has_a_profile_and_the_others_say_what_they_need() {
-        for (build, api) in [(&LINUX_X86_64, 35), (&MACOS_ARM64, 36)] {
-            assert_eq!(build.api_profile(api).expect("its own").api, api);
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let api = 36;
+            assert_eq!(build.api_profile(api).expect("its own").api, build.profile.api);
             let new = build.api_profile(api + 1).expect_err("newer");
             assert!(new.contains("needs a newer host ART") && new.contains(&format!("API {api} here")), "{new}");
             let old = build.api_profile(api - 1).expect_err("older");
@@ -1010,7 +856,7 @@ mod tests {
             all.sort_unstable();
             all.dedup();
             assert_eq!(all.len(), n, "API {}", p.api);
-            assert_eq!(p.own_native_classes.is_empty(), build.natives.is_none());
+            assert!(!p.own_native_classes.is_empty() && build.natives.starts_with("lib/libsimee_natives."));
         }
     }
 
@@ -1047,14 +893,9 @@ mod tests {
             let held = |p: &str| build.files.contains(&p) || build.dirs.iter().any(|d| p.starts_with(&format!("{d}/")));
             assert!(build.boot_jars.iter().all(|j| held(j)), "{}", build.release);
         }
-        // An install keeps these files alone, and without its compiler a runtime makes no boot image.
-        assert!(MACOS_ARM64.files.contains(&COMPILER));
-        let real = LINUX_X86_64.files.iter().find(|f| f.ends_with("/boot.art")).expect("the image's file");
-        assert_eq!(
-            Some(real.replace("/x86_64/", "/").as_str()),
-            LINUX_X86_64.boot_image,
-            "the location is the file without its ISA directory"
-        );
+        // An install keeps these files alone, and without its compiler a runtime makes no boot image: both have one.
+        assert!(MACOS_ARM64.files.contains(&COMPILER) && LINUX_X86_64.files.contains(&COMPILER));
+        assert_eq!((LINUX_X86_64.isa, MACOS_ARM64.isa), ("x86_64", "arm64"));
     }
 
     #[test]

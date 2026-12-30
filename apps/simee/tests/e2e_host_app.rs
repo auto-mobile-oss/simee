@@ -245,9 +245,8 @@ fn a_start_is_exact() {
     assert!(names.any(|p| p.extension().is_some_and(|e| e == "dm")), "no note in {}", copies.display());
 }
 
-/// A boot image made on this Mac serves each later start. More than one start: what the runtime does once an app's start
+/// A boot image made on this machine serves each later start. More than one start: what the runtime does once an app's start
 /// is over runs beside the app, and art-16.0.0_r4-3's first build ended some runs there.
-#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs host ART, a system image and simee's Playground APK"]
 fn a_boot_image_serves_every_start() {
@@ -443,9 +442,8 @@ fn an_app_draws_in_its_own_surfaces() {
     assert!(passed, "{v:#}");
     let output = v["output"].as_str().unwrap_or_default();
     let mut lines = output.lines().filter_map(|l| l.split_once("simee.drawing: ")).map(|l| l.1);
-    // `ANativeActivity.sdkVersion`, and the configuration's: the platform's SDK version, which is Android 15's on Linux (API 35,
-    // the image CI runs) and Android 16's on a Mac (API 36).
-    let api = if cfg!(target_os = "macos") { 36 } else { 35 };
+    // `ANativeActivity.sdkVersion`, and the configuration's: the platform's SDK version, which is Android 16's (API 36) on both hosts.
+    let api = 36;
     let create = format!("create: sdk {api} saved 0, the configuration's {api}, touch 3");
     for told in [
         create.as_str(),
