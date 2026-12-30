@@ -1396,6 +1396,9 @@ fn settle_unless(android: &Android, d: &sim_android::Device, p: &Value, canceled
 /// `profile` on a running AVD: the named set of packages off for user 0 (or with `undo`, on), in
 /// iOS's result shape (`not_loaded`: packages this image doesn't have).
 fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    if p.get("name").is_none_or(Value::is_null) {
+        return Err("`profile` lists the applied ones on iOS alone: name the one to turn off, or to undo (slim)".into());
+    }
     let profile = sim_android::profile::profile(need_str(p, "name")?)?;
     let undo = opt_bool(p, "undo")?.unwrap_or(false);
     if d.running.is_none() {
@@ -7093,7 +7096,10 @@ mod tests {
         );
         assert_eq!(waits(&calls), 3);
         assert_eq!(run(&mut s, "profile", json!({"name": "tiny"})), Err("unknown profile `tiny` (slim)".into()));
-        assert_eq!(run(&mut s, "profile", json!({})), Err("missing string parameter `name`".into()));
+        assert_eq!(
+            run(&mut s, "profile", json!({})),
+            Err("`profile` lists the applied ones on iOS alone: name the one to turn off, or to undo (slim)".into())
+        );
         std::fs::remove_dir_all(root).ok();
     }
 

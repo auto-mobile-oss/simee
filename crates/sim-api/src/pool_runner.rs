@@ -799,6 +799,9 @@ pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: boo
     // A lost member's device is gone from the host, so its lease can't be read and nobody holds it.
     for r in book.members.iter().filter(|r| !r.member.lost) {
         if let Some(holder) = leased_by_other(t, name, &r.member.id) {
+            if let Some(undoing) = crate::lease::undoing_by(&r.member.id, &holder) {
+                return Err(format!("{undoing}; nothing shut down, pool `{name}` kept"));
+            }
             let said = format!("{} is leased by {holder}: nothing shut down, pool `{name}` kept", r.member.id);
             return Err(sim_core::error_detail::coded("device_owned_by_other", said));
         }
@@ -1756,6 +1759,10 @@ mod tests {
         let err = delete(&mut t, &dir, "p", true).expect_err("leased");
         assert!(err.contains("b is leased by session:s1"), "{err}");
         assert!(t.called("shutdown").is_empty(), "a is idle and free, but nothing drains");
+        t.leases.insert("b".into(), "simee-undo-7".into());
+        let err = delete(&mut t, &dir, "p", true).expect_err("being undone");
+        assert!(err.starts_with("device_undoing: b is being shut down") && err.ends_with("pool `p` kept"), "{err}");
+        assert!(t.called("shutdown").is_empty());
         assert!(pools_dir(&dir).join("p.json").exists() && load_book(&dir, "p").expect("book").members.len() == 2);
         std::fs::remove_dir_all(&dir).ok();
     }

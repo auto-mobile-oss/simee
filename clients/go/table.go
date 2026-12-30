@@ -17,21 +17,21 @@ var methodHashes = [...]uint64{
 	0xd25a0a8a9f9a6222, // runtimes
 	0x514484e24accdf1d, // devices_partial
 	0xea7d8589f8e5c1b3, // runtimes_partial
-	0x6c832e8f69797e14, // tooling_inventory
-	0x104d3de96609203a, // tooling_check
+	0x4a09d4a8ee11b9f6, // tooling_inventory
+	0xfed0dacf42b27ad8, // tooling_check
 	0xaccc4b476735ee02, // tooling_sdk
 	0x1797cf1976057430, // tooling_install
 	0x316846b012011f3f, // tooling_images
-	0x40f4b62abf4ced72, // tooling_stage
+	0x6092ee735907bb83, // tooling_stage
 	0xd238a4a5d6068539, // tooling_apply
 	0x633a7af8f24fee43, // tooling_rollback
 	0xb3bb8c9c5121ddfe, // tooling_cleanup
 	0xfe500d8a63904f91, // storage
 	0x71bc8da69603ea35, // reclaim
 	0x31f502df627db2fb, // storage_mark
-	0x5f5cde912a1dd23b, // tooling_setup_plan
+	0x5adae49b164d6973, // tooling_setup_plan
 	0xb9b67489e8d62e5f, // tooling_xcode
-	0x15c40b58aae8f9d7, // tooling_setup
+	0x8b1df90f6ccef4c2, // tooling_setup
 	0xb10f3ac58c84c09e, // tooling_policy
 	0xdfd26c0ff1c4f0cd, // tooling_pin
 	0x9cceb53c564ac5fb, // device_types
@@ -58,7 +58,7 @@ var methodHashes = [...]uint64{
 	0x57d0a3ebb3fb473b, // journal_revert
 	0x8f16eed410273dec, // highlight
 	0x9c291b254daec101, // settle
-	0x9008d59fb976ec9b, // profile
+	0xae5b057bdb76d780, // profile
 	0xbac821021a1f9e6e, // device_resources
 	0x441fe640e5f63443, // clone
 	0x9910e6ccbba86c86, // golden_ensure
@@ -151,14 +151,14 @@ var methodHashes = [...]uint64{
 	0x55fdb4abcc9bbbbd, // pool_drain
 	0x6ab7d65e19e1d375, // pool_delete
 	0x09474ad7330b1584, // requirement_resolve
-	0x2705cb56962c20fc, // session_open
-	0xfadf95284d7c0140, // session_close
+	0xe3381aae41a775fb, // session_open
+	0x849012267e6dda5b, // session_close
 	0x6a5027a0ec412001, // session_heartbeat
 	0xd9dbd06176ac3338, // session_token
-	0xe3f36a6a40429f95, // session_status
+	0x82ce4fd1adbc96a1, // session_status
 	0x2a5fe8c462866909, // session_watch
 	0xde5d2fcc3995a62f, // device_incidents
-	0xac226ffeb9c75aa1, // sessions
+	0xa5d756f02b0288cb, // sessions
 	0xefb22a6e1cf02ea2, // a11y_tree
 	0x84278e2e3b50e93e, // a11y_element
 	0xad4ddae14a90c8db, // a11y_audit

@@ -7,10 +7,11 @@
 //!   stock tool), `auto` (cache, then catalog, then `xcodebuild`).
 //! - **The cache**: `<cache>/<os>-<build>/manifest.json` names the image beside it and its size
 //!   and SHA-256; a directory is a path, a mirror is the same files over HTTP, and `s3` reads them
-//!   from a bucket with signed requests (`sigv4`, `aws_credentials`). A host verifies an
+//!   from a bucket with signed requests (`sigv4`, `aws_credentials`, `instance_role`). A host verifies an
 //!   entry as if it had downloaded it: the image must have the manifest's size and digest, or it
 //!   is refused, so a cache that was edited or truncated never stages a bad image. A stage fills a
-//!   directory ([`store`]) and, when asked to, a bucket (`s3::write`).
+//!   directory ([`store`]) and, when asked to, a bucket (`s3::write`), and `installed` makes an entry of a runtime
+//!   that is on this Mac (sim-api-tooling's `apple_installed.rs`).
 //! - **Bounds**: every download has a size limit (the catalog's stated size, at most
 //!   [`MAX_IMAGE_BYTES`]; a manifest or catalog has its own, smaller one) and stops past it.
 //! - **Paths**: a name from a catalog URL or a manifest is one path component
@@ -22,6 +23,7 @@
 //! `.xip` from an address or a bucket through the same code and by the same rules (#3662).
 
 pub mod aws_credentials;
+mod instance_role;
 pub mod s3;
 mod sigv4;
 
@@ -60,6 +62,8 @@ pub enum Source {
     Catalog,
     Xcodebuild,
     Cache,
+    /// A runtime this Mac has installed, for the cache only: nothing is downloaded or staged (#6183).
+    Installed,
 }
 
 impl Source {
@@ -69,7 +73,8 @@ impl Source {
             "catalog" => Ok(Source::Catalog),
             "xcodebuild" => Ok(Source::Xcodebuild),
             "cache" => Ok(Source::Cache),
-            other => Err(format!("`source` is auto, catalog, xcodebuild or cache, not '{other}'")),
+            "installed" => Ok(Source::Installed),
+            other => Err(format!("`source` is auto, catalog, xcodebuild, cache or installed, not '{other}'")),
         }
     }
 
@@ -79,6 +84,7 @@ impl Source {
             Source::Catalog => "catalog",
             Source::Xcodebuild => "xcodebuild",
             Source::Cache => "cache",
+            Source::Installed => "installed",
         }
     }
 
@@ -106,7 +112,8 @@ pub enum Cache {
     /// echoed.
     Url { base: String, query: Option<String> },
     /// `s3://bucket/prefix`, on AWS or on the store at `endpoint` (`https://host[:port]`). `prefix`
-    /// has no slash at either end and may be empty. `region`: `None` asks the AWS CLI's configuration.
+    /// has no slash at either end and may be empty. `region`: `None` asks the AWS CLI's configuration, then
+    /// the instance on a host that is set to (`aws_credentials`).
     S3 { bucket: String, prefix: String, endpoint: Option<String>, region: Option<String> },
 }
 
@@ -299,6 +306,21 @@ pub fn hash_file_watched(path: &Path, canceled: &dyn Fn() -> bool, progress: &dy
     Ok((total, hex(&hasher.finalize())))
 }
 
+/// A SHA-256 of bytes that come one block after the other.
+#[derive(Default)]
+pub struct Hash(Sha256);
+
+impl Hash {
+    pub fn add(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    /// Lower-case hex.
+    pub fn hex(self) -> String {
+        hex(&self.0.finalize())
+    }
+}
+
 /// The SHA-256 of `bytes`, lower-case hex.
 pub fn hash_bytes(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
@@ -471,6 +493,15 @@ fn setting(name: &str, value: &str) -> Result<String, String> {
     Ok(format!("{name} = \"{}\"\n", value.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
+/// Leaves the `AWS_*` among `names`, the environment's variables, out of what `curl` gets.
+fn keep_aws_variables_from(curl: &mut Command, names: impl IntoIterator<Item = std::ffi::OsString>) {
+    for key in names {
+        if key.to_string_lossy().starts_with("AWS_") {
+            curl.env_remove(key);
+        }
+    }
+}
+
 /// How one try ended.
 struct Tried {
     exit: ExitStatus,
@@ -588,11 +619,7 @@ impl Curl {
             .args(["--speed-limit", &STALL_BYTES.to_string(), "--speed-time", &stall_secs.to_string()])
             .args(["--connect-timeout", "30", "--max-filesize", &max.to_string(), "--config", "-", "--output"])
             .arg(dest);
-        for key in names {
-            if key.to_string_lossy().starts_with("AWS_") {
-                curl.env_remove(key);
-            }
-        }
+        keep_aws_variables_from(&mut curl, names);
         curl
     }
 

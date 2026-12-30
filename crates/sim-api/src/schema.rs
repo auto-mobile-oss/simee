@@ -733,6 +733,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "channel" => Str,
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
+        // The tooling methods' simulator OSes (#6185)
+        "os" => Strings,
         "when" => Str,
         // tooling_images (#3673): short image names (`36`, `36/play`)
         "images" => Strings,
@@ -1475,12 +1477,12 @@ mod tests {
         let create = schema("create");
         assert_eq!((create["properties"]["profile"].get("default"), &create["properties"]["profile"]["enum"]), (None, &profiles));
         assert_eq!(create["properties"]["profile"]["description"], "iOS only");
-        // `profile`'s `name(slim|slim-wallpaper|automobile)` has no `?`: the dispatcher requires it.
+        // `profile` without a `name` reads (#6186); no default.
         // A quoted single value on an optional parameter is its one choice, not a default.
         let quoted = parse_atom("kind?(\"x\")", None).expect("a parameter");
         assert_eq!((quoted.optional, quoted.choices, quoted.default), (true, vec![json!("x")], None));
         let profile = schema("profile");
-        assert_eq!(profile["required"], json!(["device", "name"]));
+        assert_eq!(profile["required"], json!(["device"]));
         assert_eq!((profile["properties"]["name"]["enum"].clone(), profile["properties"]["name"].get("default")), (profiles, None));
         assert_eq!(boot["properties"]["audio"]["default"], false);
         assert_eq!(schema("boot_many")["properties"]["first_port"]["default"], 5554);

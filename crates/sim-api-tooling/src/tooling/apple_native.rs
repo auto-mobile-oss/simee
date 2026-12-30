@@ -308,21 +308,36 @@ pub fn fill_cache(v: &AppleChangeView, cache: &Cache, item: &Item, image: &Path,
         }
         Cache::S3 { .. } => {
             let Some(scratch) = image.parent() else { return not_stored(format!("{} has no folder", image.display())) };
-            let step = |n| call_step("storing", n, entry.bytes, format!("{id}: into the bucket"));
-            step(0);
-            let fill = rf::Fill { os, build, image, entry, scratch };
-            match v.native.fetch.store(cache, &fill, &call_canceled, &step) {
-                // The same manifest, and an image of the right size, which is all `store` looks at.
-                Ok(s) if s.was_there && refused => not_stored(format!(
-                    "the bucket's image for this build failed its check when this runtime was staged, and simee doesn't replace an entry: \
-                     unless someone has replaced it since, remove {}/{}/ there to have this one stored",
-                    cache.describe(),
-                    rf::entry_dir(os, build)
-                )),
-                Ok(s) => json!({"stored": true, "object": s.object, "was_there": s.was_there}),
-                Err(e) => not_stored(e),
-            }
+            fill_bucket(v, cache, item, image, entry, scratch, refused)
         }
         Cache::Url { .. } => not_stored("an https mirror is read only".into()),
+    }
+}
+
+/// [`fill_cache`] for a bucket. The upload's parts go through the folder `scratch`; `image` is only read.
+pub(super) fn fill_bucket(
+    v: &AppleChangeView,
+    cache: &Cache,
+    item: &Item,
+    image: &Path,
+    entry: &Entry,
+    scratch: &Path,
+    refused: bool,
+) -> Value {
+    let (os, build, id) = (item.os.as_str(), item.build.as_str(), item.id());
+    let not_stored = |why: String| json!({"stored": false, "reason": why});
+    let step = |n| call_step("storing", n, entry.bytes, format!("{id}: into the bucket"));
+    step(0);
+    let fill = rf::Fill { os, build, image, entry, scratch };
+    match v.native.fetch.store(cache, &fill, &call_canceled, &step) {
+        // The same manifest, and an image of the right size, which is all `store` looks at.
+        Ok(s) if s.was_there && refused => not_stored(format!(
+            "the bucket's image for this build failed its check when this runtime was staged, and simee doesn't replace an entry: \
+             unless someone has replaced it since, remove {}/{}/ there to have this one stored",
+            cache.describe(),
+            rf::entry_dir(os, build)
+        )),
+        Ok(s) => json!({"stored": true, "object": s.object, "was_there": s.was_there}),
+        Err(e) => not_stored(e),
     }
 }

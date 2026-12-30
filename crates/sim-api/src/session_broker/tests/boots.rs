@@ -31,6 +31,8 @@ struct Boots {
     /// The devices a canceled boot shut down.
     stopped: Vec<String>,
     booting: usize,
+    /// A shutdown waits until the test lets it go on.
+    stops_held: bool,
     /// The most devices that ran or booted at once.
     most: usize,
 }
@@ -75,6 +77,10 @@ impl Host {
                     if goes(&b) == Goes::Fails { Err("the emulator exited".into()) } else { Ok(()) }
                 }),
                 stop: Box::new(move |id| {
+                    let b = ended.0.lock().expect("boots");
+                    let (b, late) = ended.1.wait_timeout_while(b, LONG, |b| b.stops_held).expect("boots");
+                    assert!(!late.timed_out(), "{id} was never let go");
+                    drop(b);
                     stopped.upgrade().expect("the host").running.lock().expect("running").retain(|r| r["id"] != id);
                     let mut b = ended.0.lock().expect("boots");
                     // One still booting ends.
@@ -233,13 +239,17 @@ impl Methods for Table<'_> {
                 let mut leases = self.host.leases.lock().expect("leases");
                 // An empty owner: a device nobody holds.
                 let holder = leases.get(&id).cloned().filter(|o| !o.is_empty());
+                // The undos are in the real table, which refuses for them.
+                let undoing = crate::lease::undoing(&id);
                 match params["action"].as_str() {
+                    Some("status") if undoing.is_some() => Ok(json!({"held": true, "holder": {"owner": "simee-undo-1"}})),
                     Some("status") => Ok(json!({"held": holder.is_some(), "holder": holder.map(|o| json!({"owner": o}))})),
                     Some("release") => {
                         // One that was deleted isn't listed again.
                         leases.entry(id).and_modify(String::clear);
                         Ok(json!({"released": true}))
                     }
+                    _ if undoing.is_some() => Err(undoing.expect("just seen")),
                     _ if holder.is_some_and(|h| h != owner) => Err("device_owned_by_other".into()),
                     _ => {
                         leases.insert(id, owner);
@@ -507,6 +517,7 @@ fn a_canceled_open_gives_back_what_its_boot_still_undoes_once_that_is_over() {
             owner: "session:1",
             booted: false,
             created: true,
+            ours: true,
             device_type: None,
             api_level: None,
             pools: None,
@@ -532,11 +543,58 @@ fn no_boot_starts_a_device_that_is_being_undone() {
     let undo = crate::undo::hold(DevicePlatform::Android, "undone-x").map_err(drop).expect("free");
     let many = host.call("boot_many", json!({"devices": ["undone-x", "undone-y"], "concurrency": 1})).expect("a partial result");
     let said = many["devices"][0]["error"].as_str().unwrap_or_default();
-    assert!(said.contains("being shut down after a canceled call") && said.ends_with("try again in a few seconds"), "{many}");
+    assert!(
+        said.contains("device_undoing: undone-x is being shut down after a canceled call") && said.ends_with("try again in a few seconds"),
+        "{many}"
+    );
     assert_eq!((&many["failed"], host.how.0.lock().expect("boots").begun.clone()), (&json!(1), vec!["undone-y".to_owned()]));
     assert!(host.boot("undone-x").is_err_and(|e| e.contains("being shut down after a canceled call")));
     drop(undo);
     host.boot("undone-x").expect("boots");
+}
+
+/// A canceled `session_open` asked again with its `request_id` while its undo still has the device (#6214)
+/// hears that and when to ask again, not that somebody owns it; asked once the undo is over, it opens.
+#[test]
+fn a_replay_during_the_undo_is_told_to_come_back_and_then_opens() {
+    use sim_core::error_detail::classify;
+    const ID: &str = "undoing-x";
+    let android = DevicePlatform::Android;
+    let host = Host::new("undoing", &[], &[ID], &json!({"ceiling": 3}));
+    host.leases.lock().expect("leases").values_mut().for_each(String::clear);
+    host.set(None, Goes::Held);
+    host.how.0.lock().expect("boots").stops_held = true;
+    let mut p = want();
+    p["request_id"] = json!("3f2b8c1e-7a4d-4e9b-9c61-5d0a8e7f2b35");
+    p["create"] = json!("never");
+    // It answers while the shutdown it began is held.
+    crate::undo::TEST_LIMIT.set(Some(Duration::from_millis(50)));
+    let how = host.how.clone();
+    let hooks = crate::CallHooks { canceled: Box::new(move || !how.0.lock().expect("boots").begun.is_empty()), progress: Box::new(|_| {}) };
+    let canceled = crate::with_call_hooks(hooks, || host.open_as(&p)).expect_err("canceled");
+    assert!(canceled.contains("canceled"), "{canceled}");
+
+    for _ in 0..2 {
+        let refused = host.open_as(&p).expect_err("its undo has the device");
+        let detail = json!({"code": "device_undoing", "class": "device", "retryable": true, "retry_after_ms": 2000, "same_device": true});
+        assert_eq!(classify(&refused).to_json(None), detail, "{refused}");
+        assert!(refused.contains("being shut down after a canceled call"), "{refused}");
+        // By which the JUnit runners released before the code wait.
+        assert!(refused.ends_with("; try again in a few seconds (retryable, retry_after_ms 2000)"), "{refused}");
+    }
+    let resolve = || super::super::resolve::resolve(&mut host.table(), &host.state, &p, false).expect("resolves");
+    let said = resolve()["refusal"].clone();
+    assert_eq!((&said["code"], &said["retry_after_ms"]), (&json!("device_undoing"), &json!(2000)), "{said}");
+
+    host.how.0.lock().expect("boots").stops_held = false;
+    host.how.1.notify_all();
+    // A step after the undo's own: once it has run, the device is free.
+    let after = crate::undo::start(android, ID, || ()).map_err(drop).expect("the undo's");
+    assert_eq!(after.wait(Instant::now() + LONG), Some(()));
+    assert_eq!(resolve()["device"], ID);
+    host.set(Some(ID), Goes::Up);
+    let opened = host.open_as(&p).expect("opens");
+    assert_eq!((&opened["device"], opened.get("replayed")), (&json!(ID), None), "{opened}");
 }
 
 /// Sends `method` on a connection, hangs up once `when` returns, and returns what the call answered nobody.

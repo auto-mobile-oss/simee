@@ -618,8 +618,13 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 As built (#5467, #5516, #5517): ends and names.
 
 - **A close waits for an undo.** While a canceled call is undone on the device (#6042), nobody may reset it:
-  `session_close` is refused with "try again in a few seconds", the session stays open, and one whose time is up ends
+  `session_close` is refused with `device_undoing` ("try again in a few seconds"), the session stays open, and one whose time is up ends
   at the next look after that.
+- **An open that finds only such a device** is refused with `device_undoing` and `retry_after_ms`, not `device_cap`
+  (#6214): that is what a client meets that lost its connection and sends its `request_id` again. As with any held
+  match, another match is taken or another device made first, and with `admission: wait` the open goes on waiting; one whose `timeout_s` ends
+  meanwhile is refused with `device_cap`, as any that waited for held devices, and its reasons say which device is being undone. When the
+  host's verdict stops a boot of another match, the refusal is the host's.
 - **A close can be retried.** `session_close` of a session that ended, whoever ended it, touches nothing and
   answers that end again with `already_closed: true`. The end's fields (`released`, `reset`, `clean`,
   `reset_reason`, ...) are in the session's record, so `sessions {session: <id>}` has them too, until the
@@ -680,6 +685,27 @@ As built (#5455): `admission: wait` and `state`.
   leaves an app of the baseline missing, fails the open (`state_unavailable`) and gives the device back. The
   receipt's acquisition has `baseline` {name, kind, golden?} and `restore_ms`. Android has no recorded
   goldens: name a snapshot. Goldens themselves are never handed to a session.
+
+As built (#6186): the launchd profile of a boot.
+
+- **A golden's clone boots with the golden's profile**, read from `ios-goldens.json` at each open that boots it: the
+  one that makes the clone, and any later one that finds it off, in any process. A golden's UDID never changes its
+  profile, since a rebuild with another makes another device.
+- **`session_open {profile}`** wins over it, and is used for any simulator the open boots; `none` is a plain boot
+  (AutoMobile's word for it too). It is refused for Android. Pools make no clones of goldens (their `requirements`
+  have no `state`), so nothing changes there. A running device is still preferred, whatever its profile.
+- **Not guessed**: a golden built with a profile this simee doesn't have (a newer one made it) is refused
+  (`state_unavailable`) before the clone is made, unless the open names a `profile`. A record with none is of a golden
+  built without one. A registry that can't be read refuses the open, as before.
+- **`acquisition.profile`** {name, from: golden | request, error?} is what the open's boot used, by `boot`'s own
+  answer; `error` says why that isn't exactly what is in force. A device that was running has none.
+- **`acquisition.earlier_profiles`** {names, error?} are those that were on the device before the open and still are.
+  They come from simee's ledger beside the device's launchd overrides (`simee-profiles`, listed
+  by `profile` without a `name`), which `boot`, `create` and `profile` write, so a failed open, a pruned session and a call
+  outside any session count too. What somebody turned off with other tools is in no ledger and isn't told.
+- **Jobs stay off across boots** on iOS 18.6 and newer, so a plain boot of a clone that ran `slim` would still be
+  slim. An open that boots a device a session made first undoes the profiles it doesn't use itself (`profile
+  {undo}`), also when it names none. On any other device they may be the owner's: they stay, and are told.
 
 As built (#4283): `session_open {artifacts: {dir, capture}}` is one folder for what a session produces.
 

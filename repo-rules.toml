@@ -16,6 +16,8 @@ allow = [
   { files = "crates/emu-kvm/**", why = "Linux KVM" },
   { files = "crates/emu-whpx/**", why = "the Windows Hypervisor Platform" },
   { files = "crates/emu-x86run/**", why = "simee's own x86-64 CPU: the code cache's two mappings, vCPU areas, entering translated code, its fault handler, raw guest memory" },
+  { files = "crates/emu-a64diff/tests/host.rs", why = "runs integer instructions on the host's arm64 CPU with `asm!`, to compare the interpreter with it" },
+  { files = "crates/emu-arm64stub/**", why = "native arm64 guest user code without KVM: the stub's assembly, its process and seccomp filters, guest RAM shared with it, and ptrace" },
   { files = "crates/emu-elfload/**", why = "an app's native libraries in host ART's process: mapping and running their code, JNI, and the C functions they call" },
   { files = "crates/emu-gfxstream/**", why = "the renderer's FFI" },
   { files = "crates/sim-winpipe/**", why = "Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, private directories' access lists, Job Objects" },
@@ -25,6 +27,7 @@ allow = [
   { files = "crates/emu-sparse/src/{macos,windows}.rs", why = "macOS: fcntl(F_PUNCHHOLE), getattrlist for a file's private size, fchflags(UF_COMPRESSED) and libcompression's LZFSE encoder (a public library) for compressed files; Windows: DeviceIoControl and GetFileInformationByHandleEx (FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA, FILE_STANDARD_INFO's allocation size)" },
   { files = "desktop/src/{surface,app_id}.rs", why = "the zero-copy bridge; one Windows shell call, the AppUserModelID" },
   { files = "docs/research/x86-translator/*.rs", why = "an experiment nothing links: the machine code a CPU translator would emit, timed on a hosted runner" },
+  { files = "docs/research/arm64-translator/*.rs", why = "an experiment nothing links: the system calls, signals and loads an arm64 CPU emulator would use, timed on a hosted runner" },
   { files = "crates/emu-hostart/src/sandbox_linux.rs", why = "Linux's confinement of an app's process: Landlock, seccomp and close_range through `libc::syscall`, which neither std nor rustix wraps, and `pre_exec`" },
   { files = "crates/sim-camera/src/{avf,mf,v4l2}.rs", why = "AVFoundation capture; Windows Media Foundation capture, device notifications and the camera privacy keys (COM and registry calls); V4L2 ioctls" },
 ]
@@ -48,7 +51,7 @@ why = "use `[lints] workspace = true`; a crate with its own lint table must be l
 files = ["**/Cargo.toml"]
 pattern = '^\[lints\.'
 allow = [
-  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-whpx,emu-x86run,emu-elfload,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
+  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-whpx,emu-x86run,emu-a64diff,emu-arm64stub,emu-elfload,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
   { files = "crates/emu-hostart/Cargo.toml", why = "denies `unsafe` for the crate and allows it in one module, `sandbox_linux.rs`" },
   { files = "apps/emu/Cargo.toml", why = "an unsafe boundary: `shutdown_signals` and the console control handler" },
   { files = "{desktop,website}/Cargo.toml", why = "a separate workspace with its own lints (desktop/ has the zero-copy bridge)" },

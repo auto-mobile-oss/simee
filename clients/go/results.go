@@ -579,15 +579,17 @@ type AppearanceResult struct {
 
 // AppleCheck is part of a result.
 type AppleCheck struct {
-	Errors           []string              `json:"errors,omitzero"`
-	Items            []AppleCheckItemsItem `json:"items"`
-	Matches          []SDKMatch            `json:"matches"`
-	Mismatches       int64                 `json:"mismatches"`
-	Note             *string               `json:"note,omitzero"`
-	Platform         Platform              `json:"platform"`
-	PublishedUnknown *string               `json:"published_unknown,omitzero"`
-	Updates          int64                 `json:"updates"`
-	Xcodes           []XcodeFirstRun       `json:"xcodes,omitzero"`
+	Errors           []string                 `json:"errors,omitzero"`
+	Items            []AppleCheckItemsItem    `json:"items"`
+	Matches          []SDKMatch               `json:"matches"`
+	Mismatches       int64                    `json:"mismatches"`
+	Note             *string                  `json:"note,omitzero"`
+	Platform         Platform                 `json:"platform"`
+	PublishedUnknown *string                  `json:"published_unknown,omitzero"`
+	ScopedBy         *AppleCheckScopedBy      `json:"scoped_by,omitzero"`
+	ScopedTo         []AppleCheckScopedToItem `json:"scoped_to,omitzero"`
+	Updates          int64                    `json:"updates"`
+	Xcodes           []XcodeFirstRun          `json:"xcodes,omitzero"`
 }
 
 // AppleCheckItemsItem is part of a result.
@@ -612,6 +614,8 @@ type AppleInventory struct {
 	Items        []AppleInventoryItemsItem            `json:"items"`
 	Mismatches   []SDKMatch                           `json:"mismatches"`
 	Platform     Platform                             `json:"platform"`
+	ScopedBy     *AppleInventoryScopedBy              `json:"scoped_by,omitzero"`
+	ScopedTo     []AppleInventoryScopedToItem         `json:"scoped_to,omitzero"`
 	Totals       map[string]AppleInventoryTotalsValue `json:"totals"`
 	// Nil is null or absent: both mean no value.
 	XcodeSelect *string `json:"xcode_select,omitzero"`
@@ -640,16 +644,20 @@ type AppleInventoryHelpersItem struct {
 type AppleInventoryItemsItem struct {
 	Bytes *int64 `json:"bytes,omitzero"`
 	// Nil is null or absent: both mean no value.
-	DeviceSpecific *bool                       `json:"device_specific,omitzero"`
-	ID             string                      `json:"id"`
-	InUse          *bool                       `json:"in_use"`
-	InUseBy        []string                    `json:"in_use_by"`
-	Kind           AppleInventoryItemsItemKind `json:"kind"`
-	LastUsedUnix   *int64                      `json:"last_used_unix,omitzero"`
-	Managed        bool                        `json:"managed"`
-	Note           *string                     `json:"note,omitzero"`
-	Path           *string                     `json:"path"`
-	ReferencedBy   []map[string]any            `json:"referenced_by"`
+	DeviceSpecific *bool  `json:"device_specific,omitzero"`
+	ID             string `json:"id"`
+	// Nil is null or absent: both mean no value.
+	ImageKind *string `json:"image_kind,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ImagePath    *string                     `json:"image_path,omitzero"`
+	InUse        *bool                       `json:"in_use"`
+	InUseBy      []string                    `json:"in_use_by"`
+	Kind         AppleInventoryItemsItemKind `json:"kind"`
+	LastUsedUnix *int64                      `json:"last_used_unix,omitzero"`
+	Managed      bool                        `json:"managed"`
+	Note         *string                     `json:"note,omitzero"`
+	Path         *string                     `json:"path"`
+	ReferencedBy []map[string]any            `json:"referenced_by"`
 	// Nil is null or absent: both mean no value.
 	Revision *string `json:"revision,omitzero"`
 }
@@ -5817,13 +5825,14 @@ type ProfileFold struct {
 
 // ProfileResult is part of a result.
 type ProfileResult struct {
-	Already        *int64   `json:"already,omitzero"`
-	Disabled       *int64   `json:"disabled,omitzero"`
-	Enabled        *int64   `json:"enabled,omitzero"`
-	Failed         []string `json:"failed"`
-	Name           string   `json:"name"`
-	NotLoaded      []string `json:"not_loaded,omitzero"`
-	PostersStopped *int64   `json:"posters_stopped,omitzero"`
+	Already        *int64           `json:"already,omitzero"`
+	Applied        map[string]*bool `json:"applied,omitzero"`
+	Disabled       *int64           `json:"disabled,omitzero"`
+	Enabled        *int64           `json:"enabled,omitzero"`
+	Failed         []string         `json:"failed,omitzero"`
+	Name           *string          `json:"name,omitzero"`
+	NotLoaded      []string         `json:"not_loaded,omitzero"`
+	PostersStopped *int64           `json:"posters_stopped,omitzero"`
 }
 
 // ProfileVMResult is part of a result.
@@ -6182,25 +6191,27 @@ type Receipt struct {
 
 // ReceiptAcquisition is part of a result.
 type ReceiptAcquisition struct {
-	Admission       SessionAdmission                 `json:"admission"`
-	AdmissionWaitMs *int64                           `json:"admission_wait_ms,omitzero"`
-	APILevel        *int64                           `json:"api_level,omitzero"`
-	AppsMs          *int64                           `json:"apps_ms,omitzero"`
-	Baseline        *ReceiptAcquisitionBaseline      `json:"baseline,omitzero"`
-	BootMs          *int64                           `json:"boot_ms,omitzero"`
-	CompletedAtMs   *int64                           `json:"completed_at_ms,omitzero"`
-	CreateMs        *int64                           `json:"create_ms,omitzero"`
-	DeviceType      *string                          `json:"device_type,omitzero"`
-	Outcome         ReceiptAcquisitionOutcome        `json:"outcome"`
-	QueueMs         *int64                           `json:"queue_ms,omitzero"`
-	ReadyMs         *int64                           `json:"ready_ms,omitzero"`
-	Reasons         []string                         `json:"reasons,omitzero"`
-	ResetBaseline   *ReceiptAcquisitionResetBaseline `json:"reset_baseline,omitzero"`
-	RestoreMs       *int64                           `json:"restore_ms,omitzero"`
-	SettleMs        *int64                           `json:"settle_ms,omitzero"`
-	StartedAtMs     int64                            `json:"started_at_ms"`
-	TotalMs         *int64                           `json:"total_ms,omitzero"`
-	Verdict         *string                          `json:"verdict,omitzero"`
+	Admission       SessionAdmission                   `json:"admission"`
+	AdmissionWaitMs *int64                             `json:"admission_wait_ms,omitzero"`
+	APILevel        *int64                             `json:"api_level,omitzero"`
+	AppsMs          *int64                             `json:"apps_ms,omitzero"`
+	Baseline        *ReceiptAcquisitionBaseline        `json:"baseline,omitzero"`
+	BootMs          *int64                             `json:"boot_ms,omitzero"`
+	CompletedAtMs   *int64                             `json:"completed_at_ms,omitzero"`
+	CreateMs        *int64                             `json:"create_ms,omitzero"`
+	DeviceType      *string                            `json:"device_type,omitzero"`
+	EarlierProfiles *ReceiptAcquisitionEarlierProfiles `json:"earlier_profiles,omitzero"`
+	Outcome         ReceiptAcquisitionOutcome          `json:"outcome"`
+	Profile         *ReceiptAcquisitionProfile         `json:"profile,omitzero"`
+	QueueMs         *int64                             `json:"queue_ms,omitzero"`
+	ReadyMs         *int64                             `json:"ready_ms,omitzero"`
+	Reasons         []string                           `json:"reasons,omitzero"`
+	ResetBaseline   *ReceiptAcquisitionResetBaseline   `json:"reset_baseline,omitzero"`
+	RestoreMs       *int64                             `json:"restore_ms,omitzero"`
+	SettleMs        *int64                             `json:"settle_ms,omitzero"`
+	StartedAtMs     int64                              `json:"started_at_ms"`
+	TotalMs         *int64                             `json:"total_ms,omitzero"`
+	Verdict         *string                            `json:"verdict,omitzero"`
 }
 
 // ReceiptAcquisitionBaseline is part of a result.
@@ -6208,6 +6219,19 @@ type ReceiptAcquisitionBaseline struct {
 	Golden *string                        `json:"golden,omitzero"`
 	Kind   ReceiptAcquisitionBaselineKind `json:"kind"`
 	Name   string                         `json:"name"`
+}
+
+// ReceiptAcquisitionEarlierProfiles is part of a result.
+type ReceiptAcquisitionEarlierProfiles struct {
+	Error *string                                      `json:"error,omitzero"`
+	Names []ReceiptAcquisitionEarlierProfilesNamesItem `json:"names"`
+}
+
+// ReceiptAcquisitionProfile is part of a result.
+type ReceiptAcquisitionProfile struct {
+	Error *string                       `json:"error,omitzero"`
+	From  ReceiptAcquisitionProfileFrom `json:"from"`
+	Name  ReceiptAcquisitionProfileName `json:"name"`
 }
 
 // ReceiptAcquisitionResetBaseline is part of a result.
@@ -8745,6 +8769,8 @@ type ToolingSetupPlanResult struct {
 	PlanToken string                               `json:"plan_token"`
 	Platform  Platform                             `json:"platform"`
 	Prompts   *int64                               `json:"prompts,omitzero"`
+	ScopedBy  *ToolingSetupPlanResultScopedBy      `json:"scoped_by,omitzero"`
+	ScopedTo  []ToolingSetupPlanResultScopedToItem `json:"scoped_to,omitzero"`
 	Steps     []ToolingSetupPlanResultStepsItem    `json:"steps"`
 	// Nil is null or absent: both mean no value.
 	Target *ToolingSetupPlanResultTarget `json:"target,omitzero"`
@@ -8838,6 +8864,8 @@ type ToolingSetupResult struct {
 	PlanToken        string                                   `json:"plan_token"`
 	Platform         Platform                                 `json:"platform"`
 	Results          []ToolingSetupResultResultsItem          `json:"results,omitzero"`
+	ScopedBy         *ToolingSetupResultScopedBy              `json:"scoped_by,omitzero"`
+	ScopedTo         []ToolingSetupResultScopedToItem         `json:"scoped_to,omitzero"`
 	Status           *ToolingSetupResultStatus                `json:"status,omitzero"`
 	Steps            []map[string]any                         `json:"steps,omitzero"`
 	Stopped          *string                                  `json:"stopped,omitzero"`
@@ -8898,14 +8926,16 @@ type ToolingSetupResultResultsItem struct {
 
 // ToolingStageResult is part of a result.
 type ToolingStageResult struct {
-	Done              int64            `json:"done"`
-	Method            string           `json:"method"`
-	NeedsConfirmation bool             `json:"needs_confirmation"`
-	Note              *string          `json:"note,omitzero"`
-	NoteEmulator      *string          `json:"note_emulator,omitzero"`
-	Platform          Platform         `json:"platform"`
-	PolicyNote        *string          `json:"policy_note,omitzero"`
-	Results           []map[string]any `json:"results"`
+	Done              int64                            `json:"done"`
+	Method            string                           `json:"method"`
+	NeedsConfirmation bool                             `json:"needs_confirmation"`
+	Note              *string                          `json:"note,omitzero"`
+	NoteEmulator      *string                          `json:"note_emulator,omitzero"`
+	Platform          Platform                         `json:"platform"`
+	PolicyNote        *string                          `json:"policy_note,omitzero"`
+	Results           []map[string]any                 `json:"results"`
+	ScopedBy          *ToolingStageResultScopedBy      `json:"scoped_by,omitzero"`
+	ScopedTo          []ToolingStageResultScopedToItem `json:"scoped_to,omitzero"`
 }
 
 // ToolingXcodeResult is part of a result.

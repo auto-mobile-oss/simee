@@ -7,7 +7,8 @@
 //!   of the first matching device nobody holds: a booted one is a `reuse`; a shut-down one is
 //!   booted (a `create`) when the host's verdict from `farm_status` admits it. A second open of
 //!   one requirement skips the device the first holds. With every match held, or the host on hold
-//!   or backoff, it is refused with a retryable code (`device_cap`, `host_hold`, `host_backoff`).
+//!   or backoff, it is refused with a retryable code (`device_cap`, `host_hold`, `host_backoff`;
+//!   `device_undoing` when a match is only held by the undo of a canceled call, #6214).
 //!   When nothing matches at all, or every match is held and the host has a [`place`] for one more
 //!   (#5918), one is created (`sim_core::broker::requirement::provision`), tagged `created_by:
 //!   broker`; `create: "never"` leaves that out. Any device without a `reset` baseline has one recorded before
@@ -49,7 +50,7 @@
 //! requirement matches the device rows as `devices` lists them (hardware by device type, never by the
 //! device's name or id, `os` against the release of the row's runtime).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -63,7 +64,8 @@ use sim_core::broker::liveness::{HEARTBEAT_MS, Lapse, MAX_ONE_SHOT_IDLE_MS, Rule
 use sim_core::broker::pool::{Platform as PoolPlatform, Verdict};
 use sim_core::broker::provider::{Health, Providers, Reservation};
 use sim_core::broker::receipt::{
-    Acquisition, AcquisitionOutcome, Admission, Baseline, DEFAULT_RETENTION_DAYS, Release, RevertCounts, SessionReceipt,
+    Acquisition, AcquisitionOutcome, Admission, Baseline, BaselineKind, BootProfile, DEFAULT_RETENTION_DAYS, ProfileFrom, Release,
+    RevertCounts, SessionReceipt,
 };
 use sim_core::broker::recovery::{self, Action, DeviceRow, LeaseRow, LeaseState, Liveness, ReleaseOutcome};
 use sim_core::broker::requirement::{self, Archetype, Hardware, Requirement, from_automobile_v1};
@@ -331,6 +333,12 @@ fn refuse(code: Code, message: impl std::fmt::Display) -> String {
         Some(ms) => format!("{}: {message} (retryable, retry_after_ms {ms})", code.as_str()),
         None => format!("{}: {message}", code.as_str()),
     }
+}
+
+/// The refusal of an open that found only a device the undo of a canceled call has, from the undo's own `text`. It
+/// ends as [`refuse`]'s retryable ones do: the JUnit runners released before `device_undoing` wait by that.
+fn undone_soon(text: &str) -> String {
+    format!("{text} (retryable, retry_after_ms {})", sim_core::error_detail::UNDO_RETRY_AFTER_MS)
 }
 
 /// A device as `devices` lists it.
@@ -675,6 +683,12 @@ fn open_session(
     }
     let limit_s = seconds("timeout_s", DEFAULT_TIMEOUT_S)?;
     check(&req)?;
+    if asked.profile.is_some() && req.platform != Platform::Ios {
+        return Err(refuse(
+            Code::InvalidRequirement,
+            "`profile` names launchd jobs an iOS simulator boots without, and Android has none: leave it out",
+        ));
+    }
     let deadline = &Deadline { clock, at_ms: now_ms + limit_s * 1000, limit_s };
     // The lease outlasts the open, whose end sets it to the session's own ([`Lease`]).
     let opening_ttl_s = (limit_s + 60).min(MAX_S);
@@ -747,6 +761,10 @@ struct Look {
     /// The golden its `state` names.
     golden: Option<Baseline>,
     golden_form_factor: Option<FormFactor>,
+    /// The profile that golden was built with, or the refusal when this simee doesn't have it.
+    golden_profile: Option<Result<BootProfile, String>>,
+    /// The devices sessions made.
+    made: BTreeSet<String>,
     /// How each match can be put at its `state`.
     baselines: BTreeMap<String, Baseline>,
     /// The devices open sessions have.
@@ -756,6 +774,16 @@ struct Look {
 }
 
 impl Look {
+    /// The profile an open boots a device with: the one it `asked` for, else its golden's when it is a clone
+    /// of one. The refusal when that is needed and unknown.
+    fn profile(&self, asked: Option<&str>, clone: bool) -> Result<Option<BootProfile>, String> {
+        match (asked, &self.golden_profile) {
+            (Some(name), _) => Ok(Some(BootProfile { name: name.to_owned(), from: ProfileFrom::Request, error: None })),
+            (None, Some(golden)) if clone => golden.clone().map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// Whether another session has `d`, or is being given it: no lease says the latter yet.
     fn taken(&self, d: &Listed) -> bool {
         let is = |id: &String| d.id.eq_ignore_ascii_case(id) || d.row["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(id));
@@ -816,7 +844,9 @@ fn look(t: &mut dyn Methods, store: &Store, req: &Requirement, within: Within<'_
         .as_ref()
         .and_then(|g| kept.iter().find(|d| g.golden.as_ref() == Some(&d.id)))
         .and_then(|d| d.row["form_factor"].as_str().and_then(FormFactor::parse));
-    Ok(Look { want, runtimes, matches, golden, golden_form_factor, baselines, open_devices, in_places })
+    let golden_profile = golden.as_ref().map(|g| state::golden_profile(&goldens, g));
+    let made = state::made(&records);
+    Ok(Look { want, runtimes, matches, golden, golden_form_factor, golden_profile, made, baselines, open_devices, in_places })
 }
 
 /// The order an open takes devices in: a pool's idle ones, the longest idle first, then the booted
@@ -909,7 +939,11 @@ fn make(
 ) -> Result<Value, NotMade> {
     let deadline = open.deadline;
     let failed = |refusal: String| NotMade { refusal, device: deadline.left_ms() > 0 && !crate::progress::call_canceled() };
-    let mut ready = Ready::default();
+    // Before the clone is made: a golden whose profile this simee doesn't have gives none.
+    let profile = look
+        .profile(open.asked.profile.as_deref(), matches!(what, Another::Clone(_)))
+        .map_err(|refusal| NotMade { refusal, device: false })?;
+    let mut ready = Ready { profile, ..Ready::default() };
     ready.phases.admission_wait_ms = turn.waits().then(|| deadline.now().saturating_sub(open.started_at_ms));
     turn.took(None, true);
     let started = deadline.now();
@@ -976,15 +1010,21 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
     order(&mut candidates, &open.store.state, req.platform);
     let mut verdict = Verdict::Admit;
     let mut reasons: Vec<String> = tried.iter().map(|x| x.why.clone()).collect();
+    // The refusal of a match that the undo of a canceled call has: it is free in seconds.
+    let mut undoing = None;
     for d in candidates {
         if crate::progress::call_canceled() {
             return Err(refuse(Code::NotReady, "canceled").into());
         }
         if held(t, &d.id) {
+            undoing = undoing.or_else(|| crate::undo::refuse(req.platform, &d.id).err());
             continue;
         }
         let mut booting = None;
+        let mut profile = None;
         if !d.booted {
+            let clone = baselines.get(&d.id).is_some_and(|b| b.kind == BaselineKind::Golden);
+            profile = look.profile(open.asked.profile.as_deref(), clone)?;
             match place(t, d.row["form_factor"].as_str().and_then(FormFactor::parse), Some(&d.id)) {
                 Ok(place) => booting = Some(place),
                 Err(held) => {
@@ -995,14 +1035,15 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
             }
         }
         if lease(t, &d.id, "acquire", owner, open.lease_ttl_s).is_err() {
+            undoing = undoing.or_else(|| crate::undo::refuse(req.platform, &d.id).err());
             continue;
         }
         // Its pool counts the use and unparks it. One a busy pool misses is marked by the pool's next pass.
         if let Err(e) = crate::pool_runner::assign(t, &open.store.state, &d.id, owner) {
             reasons.push(e);
         }
-        let target = target_of(d, open, false);
-        let mut ready = Ready { baseline: baselines.remove(&d.id), ..Ready::default() };
+        let target = Target { ours: look.made.contains(&d.id), ..target_of(d, open, false) };
+        let mut ready = Ready { baseline: baselines.remove(&d.id), profile, ..Ready::default() };
         ready.phases.admission_wait_ms = wait_ms(turn);
         turn.took(Some(&d.id), !d.booted);
         match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
@@ -1051,6 +1092,15 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
             Err(why) => reasons.push(why),
         }
     }
+    // The canceled call's own retry, maybe (#6214). One that waits just goes on waiting, and says so if its time ends.
+    if !turn.waits()
+        && verdict == Verdict::Admit
+        && tried.is_empty()
+        && let Some(text) = &undoing
+    {
+        return Err(undone_soon(text).into());
+    }
+    reasons.extend(undoing);
     // Those a wait may still get.
     let left: Vec<String> = matches.iter().map(|d| d.id.clone()).filter(|id| !tried.iter().any(|x| x.id == *id)).collect();
     if verdict != Verdict::Admit {
@@ -1102,6 +1152,7 @@ fn target_of<'a>(d: &'a Listed, open: &Opening<'a>, created: bool) -> Target<'a>
         owner: open.owner,
         booted: d.booted,
         created,
+        ours: created,
         device_type: d.row["device_type_id"].as_str(),
         api_level: d.row["runtime_id"].as_str().and_then(requirement::api_of),
         pools: Some(&open.store.state),
@@ -1185,6 +1236,8 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
                 completed_at_ms: Some(done),
                 phases: ready.phases,
                 baseline: ready.baseline,
+                profile: ready.profile,
+                earlier_profiles: ready.earlier_profiles,
                 device_type: target.device_type.map(str::to_owned),
                 api_level: target.api_level,
                 reset_baseline: ready.reset_baseline,
@@ -1248,6 +1301,10 @@ fn open_remote(
     }
     if let Err(e) = lease(t, &reservation.address, "acquire", &owner, opening_ttl_s) {
         let _ = provider.release(&reservation);
+        // A fixed device a canceled call's undo has is free in seconds (#6214).
+        if sim_core::error_detail::classify(&e).code == "device_undoing" {
+            return Err(undone_soon(&e));
+        }
         return Err(refuse(Code::DeviceCap, format!("{}: {e}", reservation.address)));
     }
     let mut ready = Ready::default();
@@ -1260,6 +1317,7 @@ fn open_remote(
         owner: &owner,
         booted: true,
         created: false,
+        ours: false,
         device_type: None,
         api_level: None,
         pools: None,

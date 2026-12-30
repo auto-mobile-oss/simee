@@ -1,9 +1,11 @@
 -- simee's Aeneas proofs (docs/verification.md): one module per verified crate.
+import Simee.A64walk.Proofs
 import Simee.Aapframe.Proofs
 import Simee.Adbframe.Proofs
 import Simee.Blockmath.Proofs
 import Simee.Diskmath.Proofs
 import Simee.Elfmath.Proofs
+import Simee.Gicv3.Proofs
 import Simee.Gpumath.Proofs
 import Simee.Guestclock.Proofs
 import Simee.Ioapic.Proofs

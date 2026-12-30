@@ -17,11 +17,20 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
-/** simee answered a call with an error; [message] is the server's. */
-internal class SimeeApiException(message: String) : RuntimeException(message)
+/**
+ * simee answered a call with an error; [message] is the server's. [retryable] and [retryAfterMs] are
+ * its `error_detail`'s, null when that doesn't say.
+ */
+internal class SimeeApiException(
+  message: String,
+  val retryable: Boolean? = null,
+  val retryAfterMs: Long? = null,
+) : RuntimeException(message)
 
 /** No simee server answered, or the connection to it broke: after the request was [sent], or before. */
 internal open class SimeeUnavailableException(
@@ -112,7 +121,12 @@ internal class SimeeClient(val socketPath: String = SimeeSocketPath.resolve()) :
         throw SimeeUnavailableException("the server at $socketPath doesn't speak simee's API", e)
       } ?: throw SimeeUnavailableException("the server at $socketPath doesn't speak simee's API")
     if (reply["ok"] == JsonPrimitive(true)) return reply["result"] ?: JsonNull
-    throw SimeeApiException((reply["error"] as? JsonPrimitive)?.content ?: "error")
+    val detail = reply["error_detail"] as? JsonObject
+    throw SimeeApiException(
+      (reply["error"] as? JsonPrimitive)?.content ?: "error",
+      (detail?.get("retryable") as? JsonPrimitive)?.booleanOrNull,
+      (detail?.get("retry_after_ms") as? JsonPrimitive)?.longOrNull,
+    )
   }
 
   private companion object {

@@ -227,7 +227,9 @@ place: the new one is deleted and the call fails.
 `golden_ensure {profile: "slim"}` (`simee golden ensure --profile slim`) is the golden's recipe
 (#2736): its one boot runs with that launchd profile, so it stores only what a slim first boot
 leaves. Its clones inherit that data, not the profile's disables (those are kept on the host by
-UDID), so boot them with `profile` too. A golden built with another profile than the one asked for
+UDID), so boot them with `profile` too; `session_open` boots a session's clone with the golden's
+profile by itself, and its receipt names a profile that was on
+the simulator before (#6186). A golden built with another profile than the one asked for
 (none when `profile` is absent) is rebuilt. The cost is cosmetic: the wallpaper is black and the
 home-screen widgets are blank, because the poster and widget services never stored their state
 (keeping PosterBoard on costs 253-410 MB a device, [The `slim` profile](#the-slim-profile)).
@@ -942,6 +944,21 @@ Not yet measured: how much a pre-warmed cache or a rebuilt golden shortens the f
 settle time of the next device. Until a quiet-host run (`scripts/bench/`, 3 or more rounds) puts
 a row in `docs/benchmarks.md`, nothing above claims a speedup.
 
+## Only the OSes a host serves
+
+Every Xcode pairs an SDK with a runtime for iOS, tvOS, watchOS and visionOS, and `tooling_stage {platform: "ios"}` with no
+`items` stages every pairing that is missing one. On a host that serves only iPhones and iPads, name what it serves:
+
+- for one call, `os: ["ios"]` (`--os ios`), one or more of `ios`, `tvos`, `watchos` and `visionos`;
+- for the host, `SIMEE_APPLE_OSES=ios` (`ios,tvos` for two) in the environment of every simee there. A call's `os` wins over it.
+
+`tooling_stage`, `tooling_inventory`, `tooling_check`, `tooling_setup_plan` and `tooling_setup` read both, and the answer says
+`scoped_to` (the OSes) and `scoped_by` (`os` or `SIMEE_APPLE_OSES`). The other OSes' pairings are left out of the inventory's
+`mismatches` and the check's counts; what is installed stays in the inventory whatever its OS. An `items` entry or a setup
+runtime outside the scope is refused. With neither set, nothing is limited. The desktop's
+Tooling pane says when its SDK mismatches are limited. The other methods, such as `tooling_apply` and
+`tooling_cleanup`, don't read it.
+
 ## A shared runtime cache
 
 A simulator runtime is 4 to 11 GB, and `tooling_stage {platform: "ios"}` can take it from a cache the
@@ -973,16 +990,56 @@ other hosts then take it from there. Without the option nothing is written to a 
   uploads after a day.
 - The role needs `s3:GetObject`, `s3:PutObject` and `s3:AbortMultipartUpload` on the prefix.
 
+**From a runtime that is installed (#6183).** Apple's catalog has no link for a runtime that comes through its MobileAsset
+service (iOS 18 and later), and some Xcodes' `xcodebuild -downloadPlatform` installs one without leaving its `.dmg`. When
+that happens in a stage that fills a cache, simee stores the installed runtime's own image, and `cache_fill` has
+`from: "installed image"`. For a runtime that is already there, without a download:
+
+```bash
+simee tooling stage --platform ios ios:23E244 --source installed --cache /srv/runtimes
+simee tooling stage --platform ios ios:23E244 --source installed --cache s3://farm-cache/runtimes --cache-write
+```
+
+- The installed image is only read. On the volume it is on (APFS) the entry is a clone, which takes no space; elsewhere
+  simee checks the free space and copies it. The manifest comes last, and a canceled store leaves no part of an entry:
+  a Ctrl-C of any stage that may fill a cache cancels it, on a server too, and with it a download that still runs. What a process that was killed left
+  (`*.part`) goes with the next store of that build, once nothing has changed the file for a day. When only the manifest can't be written, the image stays, as another host's
+  manifest may name it. A bucket gets it as above.
+- The runtime must be `Ready` and have one `.dmg` that nothing changes meanwhile, and where the image has a `Restore.plist` beside it, that must name the
+  same build. Otherwise nothing is stored, `reason` says why, and with `--source installed` the item is `failed`.
+- An entry whose image has its manifest's size and SHA-256 is left alone (`was_there: true`). In a directory, a damaged one gets a new image and manifest.
+- What was tried of taking such an image to another Mac, and what wasn't: [ios-versions.md](ios-versions.md#move-an-installed-runtime).
+
 **Credentials for a bucket.** simee uses `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with
 `AWS_SESSION_TOKEN` for temporary ones) when they are set. Otherwise it asks the AWS CLI, version 2,
 with `aws configure export-credentials --format process`, for up to 30 s, so a profile, a sign-in or
-a machine's role works as far as the CLI knows it. simee reads no AWS file and calls no metadata
-endpoint itself. The CLI can't ask you anything then, such as a one-time code: sign in with it first. When simee finds no credentials, the message says what is missing. Each try is signed anew, so a long
+a machine's role works as far as the CLI knows it. simee reads no AWS file, and calls no metadata
+endpoint itself unless the host is set to (next). The CLI can't ask you anything then, such as a one-time code: sign in with it first. When simee finds no credentials, the message says what is missing. Each try is signed anew, so a long
 download that breaks off goes on where it stopped; when the store answers 400 or 403, simee asks for the credentials once more.
 
+**An EC2 Mac's own role, without the AWS CLI.** Set `SIMEE_RUNTIME_CACHE_CREDENTIALS=instance` on the host (#6184), where
+`simee serve` or the command runs. simee then uses the keys in the environment when they are set, and otherwise the role in the
+instance's profile, which it asks the instance metadata service for. This holds for reading a bucket, filling one, and an Xcode's `.xip` in one.
+
+- It is a host's setting and not a call's parameter: without it simee sends the metadata service nothing, whatever a call says. Every
+  process that may use simee on that host can then read, and with `cache_write` write, what the role can, so keep the role small.
+  A value simee doesn't know is an error that names the setting.
+- Only version 2 of the service (IMDSv2) is used, at its fixed address `169.254.169.254`, so over IPv4 only, without a proxy. When
+  simee runs in a container or a VM on the instance, the instance's metadata hop limit has to allow for it.
+- Credentials are kept in memory and replaced 4 minutes before they end, or when the store answers 400 or 403. A long download goes on where
+  it stopped, and an upload with its next part.
+- What fails is named: no metadata service (the host isn't an EC2 instance, or the service is off), no token (it has version 1 only),
+  no role attached, or the role refused. A lookup takes about 5 s at most, the credentials and the region each; on a host that isn't on EC2 it ends after 1 or 2 s. When the store refuses the
+  credentials and there are no new ones, the message has both reasons. During a transfer, credentials that have ended are asked for up to three times. The stage then goes on to its next source, as it does without credentials.
+- The credentials endpoints of ECS and EKS aren't read.
+
 **Region.** `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `aws configure get region`, then `us-east-1`
-when the CLI is missing or names none; a CLI that doesn't answer in time is an error.
+when the CLI is missing or names none; a CLI that doesn't answer in time is an error. With
+`SIMEE_RUNTIME_CACHE_CREDENTIALS=instance` the instance's own region takes the place of `us-east-1`; when the service doesn't tell it,
+that is an error, so set `AWS_REGION` for a store that isn't AWS on a host that isn't an instance.
 simee doesn't follow a store's redirect to another region: it says to check the region.
+simee knows AWS's addresses in its public regions, GovCloud, China and the European Sovereign Cloud. For another region, such as an isolated one, it asks for
+`SIMEE_RUNTIME_CACHE_ENDPOINT` (next).
 
 **A compatible store.** Set `SIMEE_RUNTIME_CACHE_ENDPOINT=https://store.example:9000` on the host. It
 is a host's setting and not a call's parameter, so a caller can't choose where signed requests go. It is a scheme, a

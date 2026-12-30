@@ -153,7 +153,9 @@ impl World {
                 }
                 Some("simctl") if argv[2] == "add" => {
                     let dmg = PathBuf::from(&argv[3]);
-                    let build = dmg.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit('_').next()).unwrap_or_default().to_owned();
+                    let build = dmg.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit('_').next()).unwrap_or_default();
+                    // An entry made from an installed image ends in its digest.
+                    let build = build.split('-').next().unwrap_or_default().to_owned();
                     fs::remove_file(&dmg).expect("moved");
                     let mut inv = inv.borrow_mut();
                     add_runtime(&mut inv, &build);
@@ -671,6 +673,9 @@ fn apply_with_nothing_staged_says_when_apples_tools_are_missing() {
     assert_eq!(r["results"], json!([]));
 }
 
+#[path = "apple_installed_tests.rs"]
+mod installed;
+
 // The catalog and cache sources (#3663), against a local server: no request leaves this machine.
 mod native_sources {
     use sim_apple_tooling::fake_http::{Server, Slow};
@@ -1016,7 +1021,7 @@ mod native_sources {
     impl HostFetch<'_> {
         fn s3(&self) -> S3Fetch<'_> {
             let program = std::env::temp_dir().join("simee-no-such-dir/aws");
-            let source = Source { var: self.var, program, limit: Duration::from_secs(20) };
+            let source = Source::new(self.var, program, Duration::from_secs(20));
             S3Fetch { curl: &self.curl, source, now: &std::time::SystemTime::now }
         }
     }
@@ -1150,7 +1155,7 @@ mod native_sources {
     const MANIFEST: &str = "/farm/rt/tvos-24K122/manifest.json";
 
     /// Stages with `s3://farm/rt` on `store` as the cache, whose uploads have parts of 40,000 bytes.
-    fn stage_with_store(w: &World, store: &Store, credentials: bool, extra: Value) -> Value {
+    pub(super) fn stage_with_store(w: &World, store: &Store, credentials: bool, extra: Value) -> Value {
         let curl = Curl { longest_wait: Duration::ZERO, part_bytes: 40_000, ..Curl::default() };
         stage_from_bucket_with(curl, w, &store.base, credentials, extra)
     }
@@ -1341,6 +1346,16 @@ mod native_sources {
             p[key] = json!("https://store.example");
             let err = stage_options(&p).expect_err("refused");
             assert!(err.contains(&format!("unknown parameter `{key}`")) && err.contains("SIMEE_RUNTIME_CACHE_ENDPOINT"), "{err}");
+        }
+    }
+
+    #[test]
+    fn where_credentials_come_from_is_no_parameter_of_a_call() {
+        for key in ["credentials", "cache_credentials"] {
+            let mut p = json!({"platform": "ios", "cache": "s3://farm/rt"});
+            p[key] = json!("instance");
+            let err = stage_options(&p).expect_err("refused");
+            assert!(err.contains(&format!("unknown parameter `{key}`")) && err.contains("SIMEE_RUNTIME_CACHE_CREDENTIALS"), "{err}");
         }
     }
 

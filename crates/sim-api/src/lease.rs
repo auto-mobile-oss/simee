@@ -485,9 +485,17 @@ pub(crate) fn key(platform: sim_core::platform::Platform, id: &str) -> String {
     if platform == sim_core::platform::Platform::Ios { id.to_ascii_lowercase() } else { id.to_owned() }
 }
 
+/// What the owner of a process's undos starts with.
+const UNDO: &str = "simee-undo-";
+
 /// The owner of this process's undos ([`crate::undo`]).
 fn undo_owner() -> String {
-    format!("simee-undo-{}", std::process::id())
+    format!("{UNDO}{}", std::process::id())
+}
+
+/// The refusal of a call on `device` when its `holder`, as `device_lease` answers it, is an undo.
+pub(crate) fn undoing_by(device: &str, holder: &str) -> Option<String> {
+    holder.starts_with(UNDO).then(|| device_lease::Refusal::Undoing { by: holder.to_owned() }.message(device))
 }
 
 /// Gives the device `key` to the undo of the call on this thread ([`acting`]), in one step with the look at

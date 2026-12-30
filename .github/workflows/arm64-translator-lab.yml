@@ -1,0 +1,49 @@
+name: arm64 translator lab
+
+# What an arm64 guest without KVM pays on an arm64 Linux host (docs/research/arm64-translator.md). Never a required
+# check. A hosted runner is a shared VM: compare arms only inside one job. The second run is inside a container with
+# Docker's default seccomp profile, where most users without KVM are.
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/arm64-translator-plan]
+    paths: [docs/research/arm64-translator/**, .github/workflows/arm64-translator-lab.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-translator-lab-${{ github.ref }}
+
+jobs:
+  costs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The host
+        run: |
+          {
+            lscpu
+            uname -r
+            getconf PAGE_SIZE
+            ls -l /dev/kvm || echo "no /dev/kvm"
+            sysctl vm.max_map_count vm.mmap_min_addr vm.unprivileged_userfaultfd
+          } 2>&1 | tee host.txt
+      - name: Costs
+        run: |
+          rustc -V
+          rustc -O --edition 2024 -o "$RUNNER_TEMP/costs" docs/research/arm64-translator/costs.rs
+          "$RUNNER_TEMP/costs" | tee costs.tsv
+      - name: Costs in a container
+        run: docker run --rm -v "$RUNNER_TEMP:/lab:ro" ubuntu:24.04 /lab/costs | tee costs-container.tsv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: arm64-translator-costs
+          path: |
+            host.txt
+            costs.tsv
+            costs-container.tsv

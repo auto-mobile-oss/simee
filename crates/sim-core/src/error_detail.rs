@@ -105,6 +105,13 @@ pub const CODES: &[Code] = &[
     row("host_hold", Class::Capacity, true, false, "the host is loaded and holds new devices"),
     row("host_backoff", Class::Capacity, true, false, "the host asks for a backoff before new devices"),
     row("state_unavailable", Class::Host, false, true, "no matching device can be put at the state a session's requirement names"),
+    row(
+        "device_undoing",
+        Class::Device,
+        true,
+        true,
+        "a canceled call's undo is shutting the device down; nobody holds it, so send the same call again",
+    ),
     row("device_lost", Class::Device, true, false, "the device exited, hung or dropped off adb"),
     row(
         "control_connection_lost",
@@ -132,6 +139,12 @@ pub const CODES: &[Code] = &[
     row("timeout", Class::Timeout, true, true, "the call's wait ran out"),
     row("failed", Class::Internal, false, true, "an error no rule names"),
 ];
+
+/// `retry_after_ms` of a `device_undoing` refusal. An estimate: the undo can't tell when its shutdown will
+/// be over, which is mostly a matter of seconds. All it has is the time after which it is given up
+/// (minutes), and a client told that would wait long after the device is free. This is the pace a waiting
+/// `session_open` looks for a free device at; one that asks too early is told the same again.
+pub const UNDO_RETRY_AFTER_MS: u64 = 2_000;
 
 /// A failed call's detail.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,10 +198,12 @@ pub fn app_failure(code: &str, message: impl std::fmt::Display) -> String {
 }
 
 /// `error`, of a `method` that ran on `device` and found it up, when the device is now gone. What
-/// the request or its caller got wrong stays what it was.
+/// the request or its caller got wrong stays what it was, and so does the refusal of a device that an undo
+/// shuts down: it goes away because of that, and the same call works once it has.
 pub fn lost(device: &str, method: &str, error: String) -> String {
     let seen = classify(&error);
-    if seen.code == "device_lost" && prefix(&error).is_some()
+    if seen.code == "device_undoing"
+        || seen.code == "device_lost" && prefix(&error).is_some()
         || matches!(seen.class, Class::Request | Class::Unsupported | Class::Ownership | Class::Capacity)
     {
         return error;
@@ -330,7 +345,7 @@ pub fn classify(message: &str) -> ErrorDetail {
         code: code.code,
         class: code.class,
         retryable: code.retryable,
-        retry_after_ms: retry_after_ms(message),
+        retry_after_ms: if code.code == "device_undoing" { Some(UNDO_RETRY_AFTER_MS) } else { retry_after_ms(message) },
         same_device: code.same_device,
     }
 }
@@ -401,6 +416,24 @@ mod tests {
         assert_eq!((d.code, d.class, d.retry_after_ms), ("device_cap", Class::Capacity, Some(30000)));
         assert!(!d.same_device);
         assert_eq!(classify("session_cap: x").retry_after_ms, None);
+    }
+
+    /// The undo of a canceled call has the device (#6214): no lease's refusal, and no lost device.
+    #[test]
+    fn a_device_being_undone_says_when_to_ask_again() {
+        let refused = crate::device_lease::Refusal::Undoing { by: "simee-undo-7".into() }.message("emulator-5554");
+        let detail = json!({"code": "device_undoing", "class": "device", "retryable": true, "retry_after_ms": 2000,
+            "same_device": true, "device": "emulator-5554"});
+        assert_eq!(classify(&refused).to_json(Some("emulator-5554")), detail);
+        // Its device goes away meanwhile: that is the undo's doing.
+        assert_eq!(lost("emulator-5554", "boot", refused.clone()), refused);
+        // Under what a caller put before it too.
+        let wrapped = format!("boot: {refused}");
+        assert_eq!(classify(&wrapped).to_json(Some("emulator-5554")), detail);
+        assert_eq!(lost("emulator-5554", "plan_run", wrapped.clone()), wrapped);
+        assert!(app_failure("app_launch_failed", wrapped).starts_with("device_undoing: "));
+        let owned = crate::device_lease::Refusal::Owned { holder: "alice".into(), expires_in_ms: 9_000 }.message("d");
+        assert_eq!((classify(&owned).code, classify(&owned).retry_after_ms), ("device_owned_by_other", None));
     }
 
     #[test]

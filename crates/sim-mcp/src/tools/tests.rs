@@ -102,6 +102,15 @@ fn a_lifecycle_result_carries_its_admission_in_structured_content_and_one_line_o
     assert!(text("admission_check", admission()).contains("\"reasons\""));
 }
 
+/// #6214: an agent can tell a device that a canceled call's undo has from one somebody owns.
+#[test]
+fn a_device_being_undone_is_a_tool_error_that_says_when_to_ask_again() {
+    let refused = sim_core::device_lease::Refusal::Undoing { by: "simee-undo-7".into() }.message("d1");
+    let out = result("session_open", Err(refused.clone()), Era::Modern);
+    let detail = json!({"code": "device_undoing", "class": "device", "retryable": true, "retry_after_ms": 2000, "same_device": true});
+    assert_eq!((&out["isError"], &out["structuredContent"]), (&json!(true), &json!({"error": refused, "error_detail": detail})));
+}
+
 #[test]
 fn there_is_a_tool_for_every_method_in_the_table() {
     let tools = all();

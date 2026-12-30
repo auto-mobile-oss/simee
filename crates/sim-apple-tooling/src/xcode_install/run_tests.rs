@@ -448,7 +448,7 @@ struct Signed<'a>(Curl, Var<'a>);
 impl Signed<'_> {
     fn s3(&self) -> S3Fetch<'_> {
         let program = std::env::temp_dir().join("simee-no-such-dir/aws");
-        let source = aws_credentials::Source { var: self.1, program, limit: Duration::from_secs(20) };
+        let source = aws_credentials::Source::new(self.1, program, Duration::from_secs(20));
         S3Fetch { curl: &self.0, source, now: &std::time::SystemTime::now }
     }
 }

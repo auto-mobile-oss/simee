@@ -97,7 +97,7 @@ every later AVD of that image from a clone of it (#226).
   fresh) and warns; the log of the build is `<avd>/simee/golden-build.log`. Hosts that can't boot
   the image (an arm64 image on x86_64 Linux, any image on a host with no emulator backend) skip the golden and say so. So do hosts with no gfxstream renderer in the SDK,
   where Android doesn't reach `boot completed` (#2270; the message names `emu -provision-renderer`
-  and `-no-golden`), and arm64 KVM hosts, where no full Android boot has been verified yet (#2239): the
+  and `-no-golden`), and arm64 KVM hosts, where goldens haven't been verified (#2239): the
   build refuses at once instead of waiting 30 minutes. While it waits, it prints a progress line every 30 s.
 - **Opt out.** `-no-golden` neither builds nor uses a golden: a pristine first boot, as stock's
   AVDs have. `scripts/farm-bench-android.sh`'s `MODE=fresh` passes it.

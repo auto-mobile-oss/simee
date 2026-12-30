@@ -30,7 +30,15 @@ pub const DIR: &str = "apple-staged";
 pub const MANIFEST: &str = "staged.json";
 
 /// The OSes a runtime item may name, as the inventory's `platform` names them.
-const OSES: &[AppleOs] = &[AppleOs::Ios, AppleOs::TvOs, AppleOs::WatchOs, AppleOs::VisionOs];
+pub const OSES: &[AppleOs] = &[AppleOs::Ios, AppleOs::TvOs, AppleOs::WatchOs, AppleOs::VisionOs];
+
+/// An OS as items, `os` and the inventory's `platform` name it: `ios`, `tvOS`, `xros`.
+pub fn parse_os(text: &str) -> Option<AppleOs> {
+    match text.to_ascii_lowercase().as_str() {
+        "xros" => Some(AppleOs::VisionOs),
+        lower => OSES.iter().copied().find(|o| o.as_str() == lower),
+    }
+}
 
 /// One runtime build: `ios:24B8118`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,10 +79,7 @@ pub fn parse_item(text: &str) -> Result<Item, String> {
         )
     };
     let (os, build) = text.trim().split_once(':').ok_or_else(bad)?;
-    let os = match os.to_ascii_lowercase().as_str() {
-        "xros" => AppleOs::VisionOs,
-        lower => *OSES.iter().find(|o| o.as_str() == lower).or_else(|| OSES.iter().find(|o| o.label() == os)).ok_or_else(bad)?,
-    };
+    let os = parse_os(os).ok_or_else(bad)?;
     if !is_build(build) {
         return Err(bad());
     }

@@ -28,6 +28,7 @@
 pub mod android_setup;
 pub mod apple;
 pub mod apple_change;
+mod apple_installed;
 pub mod apple_native;
 pub mod change;
 pub mod check;
@@ -35,6 +36,7 @@ pub mod cleanup;
 pub mod cleanup_ios;
 pub mod images;
 pub mod install;
+pub mod os_scope;
 pub mod policy;
 pub mod registry;
 pub mod sdk;
@@ -80,24 +82,32 @@ pub fn is_method(method: &str) -> bool {
 }
 
 pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, String> {
+    os_scope::refuse_on_android(method, p)?;
+    let host_oses = os_scope::host();
     match method {
         "tooling_inventory" => {
             let (kind, sizes, platform) = options(p)?;
-            host_inventory(s, kind, sizes.into(), platform)
+            let apple = platform == Some("ios") || apple_beside(kind, platform);
+            let scope = os_scope::half(p, platform, apple, host_oses.as_deref())?;
+            let mut out = host_inventory(s, kind, sizes.into(), platform)?;
+            os_scope::narrow(&mut out, scope, os_scope::Scope::inventory);
+            Ok(out)
         }
         "tooling_check" => {
             let opts = check::options(p)?;
+            let apple = opts.platform == Some("ios") || opts.platform.is_none() && cfg!(target_os = "macos");
+            let scope = os_scope::half(p, opts.platform, apple, host_oses.as_deref())?;
             if opts.platform == Some("ios") {
-                let mut out = apple::check(opts.offline)?;
-                add_project(&mut out);
+                let mut out = apple::check(opts.offline, scope?.as_ref())?;
+                add_project(&mut out, host_oses.as_deref());
                 return Ok(out);
             }
             let (scan, _) = scan_now(s, Sizes::None);
             let items = inventory(&scan, None)?;
             let mut out = check::run(scan.sdk_root.as_deref(), &items, &opts, crate::state_dir().as_deref())?;
             if opts.platform.is_none() && cfg!(target_os = "macos") {
-                out["apple"] = apple::check(opts.offline).unwrap_or_else(|e| json!({"error": e}));
-                add_project(&mut out["apple"]);
+                out["apple"] = scope.and_then(|s| apple::check(opts.offline, s.as_ref())).unwrap_or_else(|e| json!({"error": e}));
+                add_project(&mut out["apple"], host_oses.as_deref());
             }
             Ok(out)
         }
@@ -115,7 +125,8 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
         "tooling_stage" if apple_change::is_ios(p) => {
             let o = apple_change::stage_options(p)?;
             let curl = sim_apple_tooling::runtime_fetch::Curl::default();
-            apple_change::stage(&apple_view(&state_dir()?, &curl), &o)
+            let scope = os_scope::scope(p, host_oses.as_deref())?;
+            os_scope::stage(apple_view(&state_dir()?, &curl), &o, scope.as_ref())
         }
         "tooling_apply" if apple_change::is_ios(p) => {
             let o = apple_change::apply_options(p)?;
@@ -197,6 +208,10 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
         }
         "tooling_setup_plan" | "tooling_setup" => {
             let mut o = setup::options(p)?;
+            let scope = os_scope::scope(p, host_oses.as_deref())?;
+            if let Some(s) = &scope {
+                s.allows_runtimes(&o.request.runtimes, p.get("runtimes").is_some_and(|r| !r.is_null()))?;
+            }
             let state = state_dir()?;
             let host = xcode::Real { state_dir: &state };
             setup::pin_to_project(&mut o.request, &xcode::project_digest, &|| xcode::Host::installed(&host))?;
@@ -212,7 +227,10 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             let out = if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) };
             sim_apple_tooling::xcode_host::invalidate();
             out.map(|mut out| {
-                add_project(&mut out);
+                if let Some(s) = &scope {
+                    s.setup(&mut out);
+                }
+                add_project(&mut out, host_oses.as_deref());
                 out
             })
         }
@@ -312,14 +330,16 @@ pub(crate) fn project_pins() -> Result<sim_apple_tooling::project_pins::ProjectP
 
 /// The working directory's `.simee/tooling.toml` pins against what is installed: `project` in an
 /// Apple check or setup plan (#3663). Nothing when the project pins nothing; an unreadable file
-/// says so (its pins are unknown, so no drift is claimed).
-pub(crate) fn add_project(out: &mut Value) {
+/// says so (its pins are unknown, so no drift is claimed). A fix names its OS where the host's
+/// setting `host_oses` would refuse it (#6185).
+pub(crate) fn add_project(out: &mut Value, host_oses: Option<&str>) {
     let Some(found) = std::env::current_dir().ok().and_then(|d| sim_apple_tooling::project_pins::read_up(&d)) else { return };
     out["project"] = match &found.pins {
         Err(_) => json!({"file": found.file, "error": found.explain()}),
         Ok(pins) => match apple::inventory(None, Sizes::None) {
             Ok(inv) => {
-                let mut d = pins.drift(inv["items"].as_array().map_or(&[][..], Vec::as_slice));
+                let mut d =
+                    pins.drift(inv["items"].as_array().map_or(&[][..], Vec::as_slice), &|os| os_scope::has_to_be_named(os, host_oses));
                 d["file"] = json!(found.file);
                 d
             }
@@ -358,6 +378,17 @@ fn android_setup_facts(root: &Path, req: &sim_core::android_setup::Request) -> s
     }
 }
 
+/// The shared runtime cache of a call that names none.
+fn runtime_cache() -> Option<String> {
+    std::env::var("SIMEE_RUNTIME_CACHE").ok().or_else(|| sim_core::dirs::download_dir("runtimes").map(|d| d.display().to_string()))
+}
+
+/// Whether the call `method` may store a simulator runtime in a cache on this host: whoever stops waiting for it
+/// must cancel it, or gigabytes of an unfinished entry stay ([`apple_change::may_store`]).
+pub fn stores_runtime(method: &str, p: &Value) -> bool {
+    method == "tooling_stage" && apple_change::may_store(p, runtime_cache().as_deref())
+}
+
 /// What a `tooling_stage` or `tooling_apply` with `platform: ios` reads and runs on this host.
 fn apple_view<'a>(state: &'a Path, fetch: &'a dyn sim_apple_tooling::runtime_fetch::Fetch) -> apple_change::AppleChangeView<'a> {
     apple_change::AppleChangeView {
@@ -374,9 +405,7 @@ fn apple_view<'a>(state: &'a Path, fetch: &'a dyn sim_apple_tooling::runtime_fet
         native: apple_native::Native {
             fetch,
             catalog_url: apple_native::catalog_url(),
-            cache_default: std::env::var("SIMEE_RUNTIME_CACHE")
-                .ok()
-                .or_else(|| sim_core::dirs::download_dir("runtimes").map(|d| d.display().to_string())),
+            cache_default: runtime_cache(),
             var: &sim_apple_tooling::runtime_fetch::aws_credentials::process_var,
             arch: sim_apple_tooling::runtime_catalog::Arch::host(),
         },
@@ -407,15 +436,20 @@ impl Changing {
     }
 }
 
+/// Whether an inventory of `kind` has Apple's half beside Android's.
+fn apple_beside(kind: Option<&str>, platform: Option<&str>) -> bool {
+    let apple_kind = kind.is_some_and(|k| sim_apple_tooling::apple_tooling::KINDS.contains(&k));
+    platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos"))
+}
+
 /// `tooling_inventory`'s answer, measuring what `sizes` says: also what `storage` reads (#1546).
 /// The Apple half (simctl calls, Xcode walks) runs on a thread of its own beside the Android scan.
 pub fn host_inventory(s: &mut dyn crate::Ctx, kind: Option<&str>, sizes: Sizes, platform: Option<&str>) -> Result<Value, String> {
-    let apple_kind = kind.is_some_and(|k| sim_apple_tooling::apple_tooling::KINDS.contains(&k));
     if platform == Some("ios") {
         return ios_inventory(kind, sizes);
     }
     // Off macOS, an Apple `kind` says why it is empty; with no `kind` the Android half stands alone.
-    let with_apple = platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos"));
+    let with_apple = apple_beside(kind, platform);
     let env = s.android_env();
     let fake_processes = s.fake_processes();
     let (android, apple) = std::thread::scope(|scope| {

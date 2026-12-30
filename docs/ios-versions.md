@@ -69,6 +69,7 @@ Without `--xcode` it sets up the Xcode simee uses, else the one `xcode-select` n
 newest installed. The plan also names every license it accepts: the Xcode and Apple SDKs
 Agreement, with its version (`licenseID` in the app's `LicenseInfo.plist`) when the Xcode is
 installed already; it covers the runtimes `-downloadPlatform` fetches.
+A `--runtime` outside `--os`, or outside the host's `SIMEE_APPLE_OSES`, is refused ([farm.md](farm.md#only-the-oses-a-host-serves)).
 
 **One consent.** The plan carries a token that hashes the options, every command and the page a browser is sent to. The CLI shows
 the plan and asks once; `--plan-token` runs a plan reviewed earlier. `--json` goes only with
@@ -136,6 +137,33 @@ written for a user outside `admin` can't be read without root: with one, run `si
 
 With `--backend stock`, xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
 speedup.
+
+## Move an installed runtime
+
+`simctl runtime add` takes a copy of the disk image an installed runtime runs from, so one Mac's runtime can fill
+[a farm's cache](farm.md#a-shared-runtime-cache) (`simee tooling stage --platform ios <os>:<build> --source installed --cache <cache>`, #6183).
+`simctl runtime list -j` says where the image is (`path`), by the runtime's `kind`:
+
+| `kind` | How it came | `path` |
+| --- | --- | --- |
+| `Disk Image` | added from a `.dmg` | `/Library/Developer/CoreSimulator/Images/<uuid>.dmg` |
+| `Patchable Cryptex Disk Image` | through Apple's MobileAsset service | `/System/Library/AssetsV2/com_apple_MobileAsset_<OS>SimulatorRuntime/<hash>.asset/AssetData`, or the `.dmg` in its `Restore/` folder |
+
+A MobileAsset's `Restore/` has one `.dmg` signed by Apple (`iOSSimulatorRuntime_Cryptex.dmg`, or a name like `094-56758-089.dmg`) and a
+`Restore.plist` whose `ProductBuildVersion` is the runtime's build.
+
+What was run, in December 2026:
+
+- macOS 26.7.3 with Xcode 26.6: the `.dmg` of iOS 26.2 (23C54, `Patchable Cryptex Disk Image`) was copied, the runtime deleted with
+  `simctl runtime delete`, and `simctl runtime add <copy>.dmg` made it `Ready` again, now as a `Disk Image`. A device booted on it.
+- macOS 27.3 with Xcode 27.2: `simctl runtime add` verified a copy of the watchOS 26.5 image (`signatureState: Verified`) and refused it
+  only because that runtime was installed.
+- The whole way with simee's own commands, on macOS 26.7.3 with Xcode 26.6: iOS 26.5 (23F77, `Patchable Cryptex Disk Image`, 10.6 GB) was
+  stored with `--source installed` in 41 s, its build checked against simctl's list and `Restore.plist`. The runtime was deleted, staged
+  with `--source cache` and added with `simee tooling apply`. It came back `Ready` as a `Disk Image`, and a device booted on it.
+
+**Not tried:** each of these was done on one Mac. Adding the copy on another Mac than the one it came from, or on another
+macOS version, is untried: try one host before a farm relies on it.
 
 ## A project's Xcode
 

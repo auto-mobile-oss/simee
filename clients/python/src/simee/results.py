@@ -586,6 +586,8 @@ class AppleCheck(_AppleCheck, total=False):
     errors: List[str]
     note: str
     published_unknown: str
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     xcodes: List[XcodeFirstRun]
 
 
@@ -616,6 +618,8 @@ class AppleInventory(_AppleInventory, total=False):
     developer_dir: Dict[str, Any]
     errors: List[str]
     helpers: List[AppleInventoryHelpersItem]
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     xcode_select: Optional[str]  # None or absent: no value
 
 
@@ -653,6 +657,8 @@ class _AppleInventoryItemsItem(TypedDict):
 class AppleInventoryItemsItem(_AppleInventoryItemsItem, total=False):
     bytes: int
     device_specific: Optional[bool]  # None or absent: no value
+    image_kind: Optional[str]  # None or absent: no value
+    image_path: Optional[str]  # None or absent: no value
     last_used_unix: int
     note: str
     revision: Optional[str]  # None or absent: no value
@@ -5916,15 +5922,13 @@ class ProfileFold(TypedDict):
     folded_width: float
 
 
-class _ProfileResult(TypedDict):
-    failed: List[str]
-    name: str
-
-
-class ProfileResult(_ProfileResult, total=False):
+class ProfileResult(TypedDict, total=False):
     already: int
+    applied: Dict[str, Optional[bool]]
     disabled: int
     enabled: int
+    failed: List[str]
+    name: str
     not_loaded: List[str]
     posters_stopped: int
 
@@ -6295,6 +6299,8 @@ class ReceiptAcquisition(_ReceiptAcquisition, total=False):
     completed_at_ms: int
     create_ms: int
     device_type: str
+    earlier_profiles: ReceiptAcquisitionEarlierProfiles
+    profile: ReceiptAcquisitionProfile
     queue_ms: int
     ready_ms: int
     reasons: List[str]
@@ -6312,6 +6318,24 @@ class _ReceiptAcquisitionBaseline(TypedDict):
 
 class ReceiptAcquisitionBaseline(_ReceiptAcquisitionBaseline, total=False):
     golden: str
+
+
+class _ReceiptAcquisitionEarlierProfiles(TypedDict):
+    names: List[Literal["slim", "slim-wallpaper", "automobile"]]
+
+
+class ReceiptAcquisitionEarlierProfiles(_ReceiptAcquisitionEarlierProfiles, total=False):
+    error: str
+
+
+_ReceiptAcquisitionProfile = TypedDict("_ReceiptAcquisitionProfile", {
+    "from": "Literal[\"golden\", \"request\"]",
+    "name": "Literal[\"slim\", \"slim-wallpaper\", \"automobile\", \"none\"]",
+})
+
+
+class ReceiptAcquisitionProfile(_ReceiptAcquisitionProfile, total=False):
+    error: str
 
 
 class _ReceiptAcquisitionResetBaseline(TypedDict):
@@ -8925,6 +8949,8 @@ class ToolingSetupPlanResult(_ToolingSetupPlanResult, total=False):
     next: str
     note: str
     prompts: int
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     target: Optional[ToolingSetupPlanResultTarget]  # None or absent: no value
     whpx: Optional[ToolingSetupPlanResultWhpx]  # None or absent: no value
 
@@ -9014,6 +9040,8 @@ class ToolingSetupResult(_ToolingSetupResult, total=False):
     note: str
     notes: List[str]
     results: List[ToolingSetupResultResultsItem]
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     status: Literal["replanned", "complete", "needs_restart", "needs_license", "needs_admin", "needs_download", "declined", "failed", "cancelled"]
     steps: List[Dict[str, Any]]
     stopped: str
@@ -9081,6 +9109,8 @@ class ToolingStageResult(_ToolingStageResult, total=False):
     note: str
     note_emulator: str
     policy_note: str
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
 
 
 class _ToolingXcodeResult(TypedDict):

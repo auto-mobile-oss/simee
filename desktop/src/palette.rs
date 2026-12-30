@@ -1029,6 +1029,7 @@ mod tests {
                 (confirm_scene as fn(&mut State), "tool-confirm"),
                 (crate::device_menu::confirm_scene, "confirm"),
                 (crate::admission::scene, "admission"),
+                (crate::lower_memory::scene, "lower-memory"),
             ] {
                 let rt = root(scene);
                 let band = crate::panes::title_h();
@@ -1050,6 +1051,7 @@ mod tests {
                 (confirm_scene as fn(&mut State), "tool-confirm"),
                 (crate::device_menu::confirm_scene, "confirm"),
                 (crate::admission::scene, "admission"),
+                (crate::lower_memory::scene, "lower-memory"),
             ] {
                 let rt = root(scene);
                 assert!(info(&rt, &format!("{key}-smoke")).is_none(), "{key}: no smoke on macOS");
@@ -1119,10 +1121,11 @@ mod tests {
         type Dialog = (fn(&mut State), &'static str);
 
         /// The dialogs drawn in the window's root.
-        const DIALOGS: [Dialog; 4] = [
+        const DIALOGS: [Dialog; 5] = [
             (confirm_scene, "tool-confirm"),
             (crate::device_menu::confirm_scene, "confirm"),
             (crate::admission::many_scene, "admission"),
+            (crate::lower_memory::scene, "lower-memory"),
             (crate::record::quit_scene, "quit-save"),
         ];
 
@@ -1213,6 +1216,12 @@ mod tests {
                 if key == "admission" {
                     assert_eq!(rt.state.actions, [crate::Action::BootNow(vec!["pixel_9".into()])], "Boot 1 booted the first");
                     assert!(info(&rt, "admission-sheet").is_none(), "answered");
+                } else if key == "lower-memory" {
+                    assert_eq!(
+                        rt.state.actions,
+                        [crate::Action::BootAnswered("pixel_tablet".into(), "no".into())],
+                        "the memory it takes anyway"
+                    );
                 } else {
                     nothing_done(&rt, key);
                     assert!(!rt.state.record.quit.asking(), "{key}: not quitting");

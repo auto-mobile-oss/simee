@@ -25,7 +25,8 @@
 //!   accepted on the host), then `xcodebuild`; the others use that one only. Every image is checked
 //!   for its size and SHA-256 before it is staged, a download stops at its stated size, and what a stage
 //!   fetched is stored in a cache directory, and in a bucket with `cache_write: true` (`apple_native.rs`, #6104). `items` also takes a
-//!   release (`ios:18.6`), which the catalog resolves to a build.
+//!   release (`ios:18.6`), which the catalog resolves to a build. `installed` stages nothing: it stores the image of a
+//!   runtime this Mac has in the cache, as a stage does whose `xcodebuild` installed the runtime itself (`apple_installed.rs`, #6183).
 //!
 //! Each build has a lock, `<state dir>/apple-staged/.locks/<os>-<build>.lock`, held while it is
 //! staged or applied (as `emu-sdk`'s `stage.rs` holds a package's): a second call for the same
@@ -51,6 +52,7 @@ use sim_core::platform::AppleOs;
 use sim_core::support::Version;
 use sim_core::tooling_policy::{Action, Class, Mode};
 
+use super::apple_installed as from_installed;
 use super::apple_native::{self as native, Catalogs, Miss, Native, Staged};
 use super::change::{Rules, Switch, Timing, ask_fields, clear_with, items_param, result, timing};
 use super::setup::Exec;
@@ -122,6 +124,10 @@ pub fn stage_options(p: &Value) -> Result<StageOptions, String> {
     if let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| k.contains("endpoint"))) {
         return Err(format!("unknown parameter `{k}`: a compatible store's endpoint is this host's setting, {}", rf::s3::ENDPOINT_ENV));
     }
+    if let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| k.contains("credentials"))) {
+        let setting = rf::aws_credentials::CREDENTIALS_ENV;
+        return Err(format!("unknown parameter `{k}`: where a bucket's credentials come from is this host's setting, {setting}"));
+    }
     let source = str_param(p, "source").map(Source::parse).transpose()?.unwrap_or(Source::Auto);
     let cache = str_param(p, "cache").map(str::to_owned);
     if let Some(c) = &cache {
@@ -141,14 +147,32 @@ pub fn stage_options(p: &Value) -> Result<StageOptions, String> {
         );
     }
     let named = items_param(p)?.is_some();
+    let cache_write = opt_bool(p, "cache_write")?;
+    if source == Source::Installed && builds.is_empty() {
+        return Err("`source: installed` stores the runtimes named in `items` (`ios:23E244`) in the cache: name one".into());
+    }
+    if source == Source::Installed && cache_write == Some(false) {
+        return Err("`source: installed` only stores in the cache, which `cache_write: false` forbids".into());
+    }
     Ok(StageOptions {
         items: named.then_some(builds),
         releases,
         confirm: opt_bool(p, "confirm")?.unwrap_or(false),
         source,
         cache,
-        cache_write: opt_bool(p, "cache_write")?,
+        cache_write,
     })
+}
+
+/// Whether the `tooling_stage` call `p` may store a runtime in a cache, a copy or an upload of several GB that a cancel
+/// must end and undo (#6104, #6183). `default`: the cache of a call that names none.
+pub fn may_store(p: &Value, default: Option<&str>) -> bool {
+    match (p["cache_write"].as_bool(), str_param(p, "source")) {
+        (Some(true), _) | (_, Some("installed")) => true,
+        (Some(false), _) | (_, Some("cache")) => false,
+        // A directory is filled without being asked to, a bucket or a mirror isn't.
+        _ => is_ios(p) && str_param(p, "cache").or(default).is_some_and(|c| !c.trim().is_empty() && !c.contains("://")),
+    }
 }
 
 /// `tooling_apply {platform: ios}`'s parameters.
@@ -330,7 +354,7 @@ fn report(method: &str, results: Vec<Value>, rules: &Rules, extra: Value) -> Val
     let mut out = json!({
         "platform": "ios",
         "method": method,
-        "done": count("staged") + count("applied") + count("installed"),
+        "done": count("staged") + count("applied") + count("installed") + count("stored"),
         "needs_confirmation": count("needs_confirmation") > 0,
         "results": results,
         "note_xcode": "Xcode itself isn't staged or applied here: it needs an Apple ID, which simee never handles (`tooling_setup_plan` with `xcode` gets one through your browser)",
@@ -407,6 +431,9 @@ pub fn stage(v: &AppleChangeView, o: &StageOptions) -> Result<Value, String> {
             None => "`cache_write` needs a cache: pass `cache` (a directory or s3://bucket/prefix) or set SIMEE_RUNTIME_CACHE".into(),
         });
     }
+    if o.source == Source::Installed && ctx.fills().is_none() {
+        return Err(from_installed::needs_cache(ctx.cache.as_ref()));
+    }
     let mut todo: Vec<Wanted> = match &o.items {
         Some(items) => items.iter().map(|item| Wanted { item: item.clone(), version: None, reason: None }).collect(),
         None => rt::wanted(&inv),
@@ -471,6 +498,9 @@ pub fn stage(v: &AppleChangeView, o: &StageOptions) -> Result<Value, String> {
 fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: &Wanted, ctx: &StageCtx) -> Value {
     let item = &w.item;
     let id = item.id();
+    if let Some(cache) = ctx.fills().filter(|_| ctx.source == Source::Installed) {
+        return lock_item(v, item).map_or_else(|r| r, |_lock| from_installed::stage(v, item, cache));
+    }
     if let Some(r) = rt::installed(inv, item) {
         return already_installed(item, r, ctx);
     }
@@ -611,7 +641,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
             let mut errors = Vec::new();
             let by_itself = |errors: &[String], ran: &[String]| {
                 let done = SelfInstalled { errors, ran, skipped: &skipped, by: if by_policy { "policy" } else { "api" } };
-                self_installed(v, item, &dir, ctx.fills().is_some(), &done)
+                self_installed(v, item, &dir, ctx.fills().map(|c| (c, bad_entry)), &done)
             };
             if matches!(exec, Exec::Failed { .. }) && v.arm64 && !call_canceled() {
                 errors.push(failed(&exec));
@@ -727,7 +757,8 @@ fn already_installed(item: &Item, r: &Value, ctx: &StageCtx) -> Value {
         fields["hint"] = json!(sim_core::runtime_why::image_fix(item.os.label()));
     }
     if ctx.asked_to_fill().is_some() {
-        fields["cache_fill"] = json!({"stored": false, "reason": "nothing was fetched, and an installed runtime has no image to store"});
+        fields["cache_fill"] =
+            json!({"stored": false, "reason": "nothing was fetched; `source: installed` stores the installed runtime's own image"});
     }
     result(&item.id(), "skipped", fields)
 }
@@ -765,8 +796,15 @@ struct SelfInstalled<'a> {
 /// to export it (#6021: Xcode 26.6 does, and can then fail with "CoreSimulator did not return
 /// status for the downloaded disk image"): `installed` when it is `Ready`, else `failed` with its
 /// state. `None`: the build isn't installed; `Err`: the
-/// inventory couldn't be read again, so that isn't known.
-fn self_installed(v: &AppleChangeView, item: &Item, dir: &Path, fills: bool, d: &SelfInstalled) -> Result<Option<Value>, String> {
+/// inventory couldn't be read again, so that isn't known. `fills`: the cache that then gets the installed runtime's
+/// image, and whether the cache's own failed its check.
+fn self_installed(
+    v: &AppleChangeView,
+    item: &Item,
+    dir: &Path,
+    fills: Option<(&Cache, bool)>,
+    d: &SelfInstalled,
+) -> Result<Option<Value>, String> {
     let unknown =
         |why: &str| format!("the installed runtimes couldn't be read again ({why}), so whether xcodebuild installed it isn't known");
     let now = (v.inventory)(false).map_err(|e| unknown(&e))?;
@@ -822,9 +860,8 @@ fn self_installed(v: &AppleChangeView, item: &Item, dir: &Path, fills: bool, d: 
     if !d.skipped.is_empty() {
         fields["native_skipped"] = json!(d.skipped);
     }
-    if fills {
-        fields["cache_fill"] =
-            json!({"stored": false, "reason": "xcodebuild left no image to copy, so the cache got no entry for this build"});
+    if let Some((cache, refused)) = fills {
+        fields["cache_fill"] = from_installed::fill(v, cache, item, r, refused);
     }
     Ok(Some(result(&item.id(), "installed", fields)))
 }
