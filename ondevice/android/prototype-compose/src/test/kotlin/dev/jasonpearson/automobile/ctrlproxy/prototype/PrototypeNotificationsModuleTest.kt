@@ -564,4 +564,40 @@ class PrototypeNotificationsModuleTest {
 
     override fun setChangeListener(listener: PrototypeAssetChangeListener?) = Unit
   }
+
+  @Test
+  fun `a push to a closed prototype is shown and its tap reads the data`() = runTest {
+    val spec = spec("notify-channels-block")
+    suspend fun push(json: String) =
+      PrototypeClosedPush.post(
+        PrototypeNotificationsModule(
+          source,
+          null,
+          { testScheduler.currentTime },
+          StandardTestDispatcher(testScheduler),
+          takesPushes = true,
+        ),
+        spec,
+        args(json),
+      )
+
+    val outcome =
+      push("""{"type":"message","data":{"from":"Ada"},"notification":{"title":"Ada","body":"Hi"}}""")
+    assertEquals(
+      args("""{"type":"message","delivery":"notification","handled":false}"""),
+      outcome.event["data"],
+    )
+    val posted = source.requests.single()
+    assertEquals(listOf("Ada", "Hi", "messages"), listOf(posted.title, posted.body, posted.channel.id))
+    assertEquals(args("""{"from":"Ada"}"""), posted.data)
+    assertTrue(source.closed)
+
+    val silent = runCatching { push("""{"type":"sync"}""") }.exceptionOrNull()
+    assertTrue(silent?.message.orEmpty(), silent?.message.orEmpty().contains("nothing to show"))
+    source.permission = PrototypePermissionState.DENIED
+    val denied =
+      runCatching { push("""{"type":"message","notification":{"title":"Ada"}}""") }.exceptionOrNull()
+    assertTrue(denied?.message.orEmpty(), denied?.message.orEmpty().contains("permission"))
+    assertEquals(1, source.requests.size)
+  }
 }

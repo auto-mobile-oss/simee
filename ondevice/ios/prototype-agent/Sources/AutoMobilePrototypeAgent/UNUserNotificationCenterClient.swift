@@ -168,7 +168,8 @@
         {
             let content = notification.request.content
             let info = content.userInfo
-            guard let recordId = info["recordId"] as? String else { return [] }
+            let pushed = PrototypeHostPush.data(in: info) != nil
+            guard let recordId = info["recordId"] as? String ?? (pushed ? "" : nil) else { return [] }
             let prototypeId = info["prototypeId"] as? String
             let notificationId = info["notificationId"] as? String
             let scheduled = info["fireAt"] != nil
@@ -201,7 +202,8 @@
             // does (simee#4052): a tap on a notification of an app in the background ended the app.
             nonisolated(unsafe) let done = completionHandler
             let info = response.notification.request.content.userInfo
-            guard let recordId = info["recordId"] as? String,
+            let pushed = PrototypeHostPush.data(in: info)
+            guard let recordId = info["recordId"] as? String ?? pushed.map({ _ in "" }),
                   let prototypeId = info["prototypeId"] as? String,
                   let notificationId = info["notificationId"] as? String
             else {
@@ -217,10 +219,10 @@
             Task { @MainActor in
                 defer { done() }
                 if let badge { Self.recordBadge(badge, date: date) }
-                guard let record = records.first(where: { $0.identifier == recordId }) else { return }
+                guard let data = pushed ?? records.first(where: { $0.identifier == recordId })?.data else { return }
                 onResponse?(PrototypeNotificationResponse(
                     prototypeId: prototypeId, notificationId: notificationId,
-                    actionId: action, reply: reply, data: record.data,
+                    actionId: action, reply: reply, data: data,
                     occurrence: dismissed ? .dismissed : .response
                 ))
                 onChange?()

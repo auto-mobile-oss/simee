@@ -3,6 +3,7 @@
 package dev.jasonpearson.automobile.prototype.appshell
 
 import dev.jasonpearson.automobile.protocol.PrototypeEvent
+import dev.jasonpearson.automobile.protocol.PrototypePushDelivery
 import dev.jasonpearson.automobile.protocol.PrototypeResult
 import dev.jasonpearson.automobile.protocol.WebSocketResponse
 import java.security.MessageDigest
@@ -47,6 +48,9 @@ internal interface AttachTarget {
   suspend fun patch(id: String, baseRevision: Long?, ops: JsonArray): PrototypeResult
 
   suspend fun status(): JsonObject
+
+  /** What came of a simulated push (#4093); null when no prototype runs here. */
+  suspend fun push(id: String, push: JsonObject): PrototypePushDelivery.Outcome? = null
 }
 
 /** Uses exactly the response encoding used by CtrlProxy's WebSocketServer. */
