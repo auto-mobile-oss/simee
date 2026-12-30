@@ -915,14 +915,15 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
   `AndroidSource` a real Android device uses and the same encode loop `stream_start` runs
   (`publish.rs`: pacing with a 500 ms heartbeat, PLI to an IDR, bandwidth estimates to the encoder),
   so what differs from a device is only the emulator.
-- **Chromium** (`chrome.rs`, `cdp.rs`): headless (`--headless=new`) on a temporary profile with
+- **Chromium** (`chrome.rs`, over `simee-api-core`'s `browser`, which `prototype_run` uses too): headless (`--headless=new`) on a temporary profile with
   `--autoplay-policy=no-user-gesture-required`, found through `$CHROME_BIN` or `chrome`,
   `google-chrome`, `chromium` on `PATH`. `--no-sandbox` is on (containers, root and recent Ubuntu
   refuse the sandbox's user namespaces; the pages are the tests' own and talk to loopback), and
   `WebRtcHideLocalIpsWithMdns` is off so the browser's candidates are loopback addresses MediaMTX
-  can use. The DevTools client is a blocking WebSocket (`tungstenite`, no async runtime) over
-  `--remote-debugging-port=0`, one connection driving every tab through flattened sessions. The
-  child is killed by the PID that was spawned, and its profile removed, on drop; a failing test
+  can use. The DevTools client is blocking
+  (no async runtime), one connection driving every tab through flattened sessions, over the
+  debugging pipe (`--remote-debugging-pipe`, no port). The
+  browser is asked to close and its process group, by the PID that was spawned, killed, and its profile removed, on drop; a failing test
   prints the pages' console and Chromium's stderr.
 - **The player** (`player.js`) is a minimal WHEP client (POST an SDP offer, `201` with the answer;
   DELETE on stop) that records stage times on the clock the Rust side uses (epoch milliseconds, same

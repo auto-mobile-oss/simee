@@ -61,7 +61,7 @@ fn all_but_a_few_are_translated() {
     assert_eq!(left.iter().map(String::as_str).collect::<Vec<_>>(), expect);
     let new = ["Sha1rnds4", "Sha1nexte", "Sha1msg1", "Sha1msg2", "Sha256rnds2", "Sha256msg1", "Sha256msg2"];
     let aes = ["Aesenc", "Aesenclast", "Aesdec", "Aesdeclast", "Aesimc", "Aeskeygenassist"];
-    assert!(new.iter().chain(&aes).all(|op| taken.contains(*op)), "{taken:?}");
+    assert!(new.iter().chain(&aes).chain(&["Pclmulqdq"]).all(|op| taken.contains(*op)), "{taken:?}");
     assert!(taken.len() > 300, "{} instructions: {taken:?}", taken.len());
 }
 
@@ -151,6 +151,9 @@ fn what_can_fault_has_a_point() {
     for bytes in [&[0x0f, 0x28, 0xc1][..], &[0x66, 0x0f, 0xef, 0xc1], &[0x66, 0x0f, 0x70, 0xc1, 0], &[0xdb, 0xe3]] {
         assert_eq!(point(bytes), 0, "{bytes:02x?}");
     }
+    // pclmulqdq xmm0, [rbx] may be misaligned too.
+    let clmul = block(&user(), &[0x66, 0x0f, 0x3a, 0x44, 0x03, 0]).expect("a block").0.points.len();
+    assert_eq!(clmul, block(&user(), &[0x0f, 0x28, 0x03]).expect("a block").0.points.len());
     // movaps xmm0, [rbx] may be misaligned, movups can't.
     let aligned = block(&user(), &[0x0f, 0x28, 0x03]).expect("a block").0.points.len();
     let any = block(&user(), &[0x0f, 0x10, 0x03]).expect("a block").0.points.len();
