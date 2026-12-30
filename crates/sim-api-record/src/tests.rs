@@ -1332,7 +1332,7 @@ mod owners {
     fn seed(rig: &Rig, bytes: usize, keep: bool, video: VideoState, unix_s: u64) -> String {
         let device = ManifestDevice { id: "pixel".into(), name: "pixel".into(), platform: Some(Platform::Android), ..Default::default() };
         let clock = ManifestClock::start("CLOCK_MONOTONIC", 1_000, unix_s * 1_000_000_000);
-        let r = rig.rec.store.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock).unwrap();
+        let r = rig.rec.store.create(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, clock).unwrap();
         let id = r.manifest.id.clone();
         std::fs::create_dir_all(r.dir.join("video")).unwrap();
         std::fs::write(r.dir.join("video/seg-0.m4s"), vec![0u8; bytes]).unwrap();
@@ -2484,6 +2484,25 @@ mod log_tap {
         let id = id_of(&rig.start(json!({})));
         let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
         assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "error: logs: adb: not found"), "{stopped}");
+    }
+
+    /// #6294: also what is noted after the take finished (the pair read at the stop).
+    #[test]
+    fn a_takes_warnings_name_no_host_path_in_the_manifest() {
+        let rig = Rig::new();
+        rig.rec.set_log_sources(Arc::new(|_, _| Err("/Users/somebody/sdk/adb: not found".into())));
+        let reads = AtomicUsize::new(0);
+        rig.rec.set_guest_pairs(Arc::new(move |_, _| match reads.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok(Some(sim_core::clock::MonotonicPair { guest_ns: 1, host_mono_ns: 1, bracket_ns: 0, reads: 1 })),
+            _ => Err("/Users/somebody/sdk/adb: gone".into()),
+        }));
+        let id = id_of(&rig.start(json!({})));
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let warnings = rig.manifest(&id).warnings;
+        for want in ["error: logs: <path>/adb: not found", "error: guest clock at stop: <path>/adb: gone"] {
+            assert!(warnings.iter().any(|w| w == want), "{want}: {warnings:?}");
+        }
+        assert!(warnings.iter().all(|w| !w.contains("somebody")), "{warnings:?}");
     }
 }
 

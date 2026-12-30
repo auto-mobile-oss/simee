@@ -1,0 +1,60 @@
+{"t":86545026,"src_t":1000086545026,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 0)"}
+{"t":136178598,"src_t":1000136178598,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 1)"}
+{"t":233761335,"src_t":1000233761335,"lvl":"E","tag":"Network","pid":4242,"msg":"PUT /v1/settings answered 500 (line 2)"}
+{"t":409849415,"src_t":1000409849415,"lvl":"D","tag":"Layout","pid":4242,"msg":"measured the root view (line 3)"}
+{"t":523085892,"src_t":1000523085892,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 4)"}
+{"t":605696942,"src_t":1000605696942,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 5)"}
+{"t":692586085,"src_t":1000692586085,"lvl":"D","tag":"Layout","pid":4242,"msg":"measured the root view (line 6)"}
+{"t":852357890,"src_t":1000852357890,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 7)"}
+{"t":914037328,"src_t":1000914037328,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 8)"}
+{"t":1065623689,"src_t":1001065623689,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 9)"}
+{"t":1165376993,"src_t":1001165376993,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 10)"}
+{"t":1203448856,"src_t":1001203448856,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 11)"}
+{"t":1359150425,"src_t":1001359150425,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 12)"}
+{"t":1491249388,"src_t":1001491249388,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 13)"}
+{"t":1537387676,"src_t":1001537387676,"lvl":"D","tag":"Layout","pid":4242,"msg":"measured the root view (line 14)"}
+{"t":1666289943,"src_t":1001666289943,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 15)"}
+{"t":1833941367,"src_t":1001833941367,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 16)"}
+{"t":1883015630,"src_t":1001883015630,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 17)"}
+{"t":2032061350,"src_t":1002032061350,"lvl":"D","tag":"Layout","pid":4242,"msg":"measured the root view (line 18)"}
+{"t":2059486263,"src_t":1002059486263,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 19)"}
+{"t":2189247700,"src_t":1002189247700,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 20)"}
+{"t":2347663792,"src_t":1002347663792,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 21)"}
+{"t":2392952344,"src_t":1002392952344,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 22)"}
+{"t":2586392092,"src_t":1002586392092,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 23)"}
+{"t":2603222316,"src_t":1002603222316,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 24)"}
+{"t":2737359027,"src_t":1002737359027,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 25)"}
+{"t":2917617941,"src_t":1002917617941,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 26)"}
+{"t":2941641537,"src_t":1002941641537,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 27)"}
+{"t":3121495451,"src_t":1003121495451,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 28)"}
+{"t":3188607960,"src_t":1003188607960,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 29)"}
+{"t":3343327733,"src_t":1003343327733,"lvl":"D","tag":"Layout","pid":4242,"msg":"measured the root view (line 30)"}
+{"t":3462064064,"src_t":1003462064064,"lvl":"D","tag":"Layout","pid":4242,"msg":"measured the root view (line 31)"}
+{"t":3478531789,"src_t":1003478531789,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 32)"}
+{"t":3675505749,"src_t":1003675505749,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 33)"}
+{"t":3703704805,"src_t":1003703704805,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 34)"}
+{"t":3844392264,"src_t":1003844392264,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 35)"}
+{"t":3900180869,"src_t":1003900180869,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 36)"}
+{"t":4054426751,"src_t":1004054426751,"lvl":"D","tag":"Layout","pid":4242,"msg":"measured the root view (line 37)"}
+{"t":4191145214,"src_t":1004191145214,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 38)"}
+{"t":4263158664,"src_t":1004263158664,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 39)"}
+{"t":4388336983,"src_t":1004388336983,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 40)"}
+{"t":4524973532,"src_t":1004524973532,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 41)"}
+{"t":4609284397,"src_t":1004609284397,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 42)"}
+{"t":4702340387,"src_t":1004702340387,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 43)"}
+{"t":4869675910,"src_t":1004869675910,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 44)"}
+{"t":4952434613,"src_t":1004952434613,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 45)"}
+{"t":5035123284,"src_t":1005035123284,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 46)"}
+{"t":5105163684,"src_t":1005105163684,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 47)"}
+{"t":5275801428,"src_t":1005275801428,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 48)"}
+{"t":5387968360,"src_t":1005387968360,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 49)"}
+{"t":5441618961,"src_t":1005441618961,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 50)"}
+{"t":5577588242,"src_t":1005577588242,"lvl":"I","tag":"Network","pid":4242,"msg":"GET /v1/items finished (line 51)"}
+{"t":5732702606,"src_t":1005732702606,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 52)"}
+{"t":5819821970,"src_t":1005819821970,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 53)"}
+{"t":5908026300,"src_t":1005908026300,"lvl":"D","tag":"Fixture","pid":4242,"msg":"timer fired (line 54)"}
+{"t":6058008834,"src_t":1006058008834,"lvl":"D","tag":"Layout","pid":4242,"msg":"measured the root view (line 55)"}
+{"t":6174053614,"src_t":1006174053614,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 56)"}
+{"t":6269800889,"src_t":1006269800889,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 57)"}
+{"t":6314760593,"src_t":1006314760593,"lvl":"V","tag":"Input","pid":4242,"msg":"a touch moved (line 58)"}
+{"t":6400086083,"src_t":1006400086083,"lvl":"I","tag":"Fixture","pid":4242,"msg":"list drew 24 rows (line 59)"}
