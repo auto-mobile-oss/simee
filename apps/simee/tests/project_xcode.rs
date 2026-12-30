@@ -26,6 +26,7 @@ impl Drop for Server {
 impl Home {
     fn new(tag: &str) -> Home {
         let home = Home { dir: sim_core::scratch::Scratch::new(tag) };
+        std::fs::create_dir_all(home.dir.join("tmp")).expect("tmp");
         for version in ["990.1", "990.3"] {
             let contents = home.app(version).join("Contents");
             let kit = contents.join("SharedFrameworks/SimulatorKit.framework");
@@ -56,6 +57,8 @@ impl Home {
     fn simee(&self, cwd: &Path, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_simee"));
         cmd.args(args).current_dir(cwd).env("HOME", &*self.dir).env("SIMEE_STATE_DIR", self.dir.join("state"));
+        // `build_app` never removes its lock: it goes with the home.
+        cmd.env("TMPDIR", self.dir.join("tmp"));
         cmd.env("SIMEE_AUTOSTART", "0").env_remove("DEVELOPER_DIR").env_remove("SIMEE_XCODE_DIR");
         cmd
     }

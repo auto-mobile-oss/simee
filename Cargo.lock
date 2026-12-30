@@ -3721,6 +3721,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-a64walk"
+version = "0.7.1"
+
+[[package]]
 name = "simee-emu-adbframe"
 version = "0.7.1"
 
