@@ -23,6 +23,9 @@ You can mix the two: boot with simee, install with Xcode.
 | Warm boot, until `sys.boot_completed` | 3.5 s | 17.1 s |
 | Peak RSS, process tree, cold / warm | 3.76 / 2.09 GB | 4.99 / 3.78 GB |
 
+emu's 2.09 GB is likely too low: memory was read about once a second, which can miss the end of a warm boot, where it
+grows fastest. A rerun is due ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
+
 Medians of 3 boots of one API 36 AVD; the setup is in [benchmarks.md](benchmarks.md). They were measured on
 a Mac with Google's build of the renderer, which was emu's default there until 2026-12-26; simee's own build,
 the default since, hasn't been measured against it yet.
