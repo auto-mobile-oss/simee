@@ -1675,6 +1675,10 @@ so far, and what it doesn't:
   buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Every
   other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
   container's root can't, and the user namespace is what holds.
+- **Control group (`cgroup.rs`).** init starts no service without a control group that belongs to the
+  container's root, so the container starts in a systemd scope of its own with `Delegate=yes`, handed to
+  container root: the user's systemd for a user (a host without login sessions needs
+  `loginctl enable-linger`), the host's for root. A host without systemd can't run the container.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
   the overlay, `/dev`, devpts, `/proc` and its masks, `/sys` read-only throughout, and the pivot:

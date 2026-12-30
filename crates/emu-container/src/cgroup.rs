@@ -120,6 +120,12 @@ impl Group {
         Ok(Group { dir, idmap: idmap.clone() })
     }
 
+    /// The group of a process that has none.
+    #[cfg(test)]
+    pub(crate) fn nowhere() -> Group {
+        Group { dir: "/nonexistent".into(), idmap: IdMap::Root { uid: (1, 1), gid: (1, 1) } }
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }

@@ -568,7 +568,7 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
 
     let mut init = vec!["/init".to_string()];
     init.extend(spec.init_args());
-    Ok(Plan { root, state_dir: spec.dir.clone(), idmap, helper, steps, init, net })
+    Ok(Plan { root, state_dir: spec.dir.clone(), idmap, helper, steps, init, net, scope })
 }
 
 /// Files under `/proc` that expose the host kernel: bound over with `/dev/null`.
@@ -1369,7 +1369,7 @@ mod tests {
         let bound = |p: &Plan, n: &str| p.mount_commands().iter().any(|c| c[c.len() - 2] == format!("/dev/{n}"));
         let bare = FakeView::container_host();
         let mut none = bare.clone();
-        none.paths.clear();
+        none.paths.retain(|p| !p.starts_with("/dev/"));
         let p = plan_of(&spec(), &none);
         for n in ["fuse", "ion", "dri", "dma_heap"] {
             assert!(!bound(&p, n), "{n}");
@@ -1838,7 +1838,7 @@ mod tests {
         let alive = |pid: u32| rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid as i32).expect("pid")).is_ok();
         let child = Command::new("sleep").arg("600").spawn().expect("sleep");
         let pid = child.id();
-        let c = Container { child, net: Session::default(), _kmsg: None };
+        let c = Container { child, attached: Attached { net: Session::default(), group: Group::nowhere() }, _kmsg: None };
         assert!(alive(pid));
         drop(c);
         assert!(!alive(pid));
