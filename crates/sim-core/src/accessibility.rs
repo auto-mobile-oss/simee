@@ -504,6 +504,34 @@ fn ios_set(field: Field, on: bool) -> Vec<Argv> {
     cmds
 }
 
+/// What a command of iOS's comes to when the host can do it without starting a program in the device
+/// (about 0.15 s each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostSide<'a> {
+    /// `notifyutil -p`: post this Darwin notification.
+    Post(&'a str),
+    /// `launchctl list`: whether this service's process runs ([`service_line`] is the answer).
+    Runs(&'a str),
+    /// `launchctl kill`: nothing to do while this service has no process.
+    Stop(&'a str),
+}
+
+/// [`HostSide`] of `argv`, if it is one.
+pub fn host_side(argv: &Argv) -> Option<HostSide<'_>> {
+    let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["notifyutil", "-p", name] => Some(HostSide::Post(name)),
+        ["launchctl", "list", label] => Some(HostSide::Runs(label)),
+        ["launchctl", "kill", _, service] => service.strip_prefix("system/").map(HostSide::Stop),
+        _ => None,
+    }
+}
+
+/// `launchctl list`'s line for a service whose process is `pid`; empty when it has none.
+pub fn service_line(pid: Option<i32>) -> String {
+    pid.map_or_else(String::new, |pid| format!("\t\"PID\" = {pid};\n"))
+}
+
 fn ios_read(sh: &mut impl Exec, field: Field) -> Result<Value, String> {
     if field == Field::VoiceOver {
         // The service, not the preference: a preference nothing acted on is not VoiceOver on.
@@ -1065,6 +1093,30 @@ mod tests {
         let e = apply(&mut g, Platform::Android, 36, &req(json!({"talkback": true}))).expect_err("absent");
         assert!(e.contains("isn't installed") && g.log.is_empty(), "{e}");
         assert!(apply(&mut g, Platform::Ios, 0, &req(json!({"talkback": true}))).expect_err("ios").contains("voiceover"));
+    }
+
+    #[test]
+    fn the_host_can_do_every_ios_command_but_defaults_and_kickstart() {
+        for (field, on) in [(Field::ReduceMotion, true), (Field::VoiceOver, false), (Field::VoiceOver, true), (Field::Invert, true)] {
+            for cmd in ios_set(field, on) {
+                let guest = cmd[0] == "defaults" || cmd[1] == "kickstart";
+                assert_eq!(host_side(&cmd).is_none(), guest, "{cmd:?}");
+            }
+        }
+        assert_eq!(host_side(&words(&["launchctl", "list", IOS_VOICEOVER])), Some(HostSide::Runs(IOS_VOICEOVER)));
+        assert_eq!(host_side(&ios_set(Field::VoiceOver, false)[3]), Some(HostSide::Stop(IOS_VOICEOVER)));
+        /// Answers every read with one text.
+        struct Says(String);
+        impl Exec for Says {
+            fn run(&mut self, _: &Argv) -> Result<String, String> {
+                Ok(self.0.clone())
+            }
+            fn read(&mut self, _: &Argv) -> Result<String, String> {
+                Ok(self.0.clone())
+            }
+        }
+        assert_eq!(ios_read(&mut Says(service_line(Some(41))), Field::VoiceOver), Ok(json!(true)));
+        assert_eq!(ios_read(&mut Says(service_line(None)), Field::VoiceOver), Ok(json!(false)));
     }
 
     #[test]
