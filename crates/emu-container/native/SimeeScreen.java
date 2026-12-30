@@ -205,6 +205,16 @@ public final class SimeeScreen {
 
     /** Events the system takes as a user's: injected, as `adb shell input` does, with no process for each. */
     private static final class Input {
+        /**
+         * What the emulator's keyboard (`qwerty2.kl`, read from Google's API 35 image) makes of a Linux keycode where the
+         * generic keyboard's table has another key or none: clients send the emulator's codes, and a container's
+         * image has only the generic table.
+         */
+        private static final String EMULATOR_KEYS =
+                "1=BACK 59=MENU 60=SOFT_LEFT 61=CALL 62=ENDCALL 68=MENU 102=HOME 107=ENDCALL 127=SEARCH 215=AT 227=STAR 228=POUND"
+                        + " 229=MENU 230=SOFT_RIGHT 231=CALL 232=DPAD_CENTER 399=GRAVE 452=MOVE_HOME 453=MOVE_END"
+                        + " 581=STEM_PRIMARY 582=STEM_1 583=STEM_2 584=STEM_3 585=ASSIST";
+
         private final Object manager;
         private final Method inject;
         private final Map<Integer, Integer> keys = new HashMap<>();
@@ -215,7 +225,11 @@ public final class SimeeScreen {
             Class<?> global = Class.forName("android.hardware.input.InputManagerGlobal");
             manager = global.getMethod("getInstance").invoke(null);
             inject = global.getMethod("injectInputEvent", InputEvent.class, int.class);
-            // The image's own table from Linux keycodes to Android's, which a keyboard device would go through.
+            for (String key : EMULATOR_KEYS.split(" ")) {
+                String[] w = key.split("=");
+                keys.put(Integer.parseInt(w[0]), KeyEvent.keyCodeFromString("KEYCODE_" + w[1]));
+            }
+            // Every other key is as the image's own table has it.
             try (BufferedReader kl = new BufferedReader(new FileReader("/system/usr/keylayout/Generic.kl"))) {
                 for (String line; (line = kl.readLine()) != null; ) {
                     String[] w = line.trim().split("\\s+");

@@ -15,14 +15,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use emu_container::launch::{Display, SCREEN};
+use emu_container::launch::{Display, SCREEN, SCREEN_PROGRAM};
 use emu_vmm::display::{DisplaySink, FrameStore};
 use sim_core::gesture::Phase;
 
 use crate::display_server::Controls;
 
-/// The program, as `crates/sim-android/native/build.sh` builds it.
-static DEX: &[u8] = include_bytes!("../../../crates/emu-container/native/SimeeScreen.dex");
 /// Where it is in the guest.
 const GUEST_DEX: &str = "/data/local/tmp/simee-screen.dex";
 /// The file's frame slots (the program's `SLOTS`).
@@ -186,7 +184,7 @@ impl Screen {
 
     fn run_once(&self, adb: &Path, serial: &str) -> Result<()> {
         let dex = self.path.with_extension("dex");
-        std::fs::write(&dex, DEX).with_context(|| format!("writing {}", dex.display()))?;
+        std::fs::write(&dex, SCREEN_PROGRAM).with_context(|| format!("writing {}", dex.display()))?;
         let from = dex.display().to_string();
         crate::authorize::run(adb, &["-s", serial, "push", &from, GUEST_DEX], Duration::from_secs(20)).map_err(anyhow::Error::msg)?;
         let program = format!("CLASSPATH={GUEST_DEX} exec app_process /system/bin SimeeScreen {SCREEN} {}", self.shared.slot_bytes);
@@ -365,6 +363,7 @@ mod tests {
         let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/emu-container/native");
         let read = |name: &str| std::fs::read(native.join(name)).expect(name);
         let sums = String::from_utf8(read("SimeeScreen.sha256")).expect("text");
+        assert_eq!(read("SimeeScreen.dex"), SCREEN_PROGRAM);
         for (line, name) in sums.lines().zip(["SimeeScreen.java", "SimeeScreen.dex"]) {
             let (sum, file) = line.split_once("  ").expect("a sum and a name");
             assert_eq!(

@@ -93,6 +93,10 @@ pub struct Spec {
 /// Where the guest finds [`Spec::screen`].
 pub const SCREEN: &str = "/dev/simee-screen";
 
+/// The program that puts the guest's frames there and injects input, `native/SimeeScreen.java` as
+/// `crates/sim-android/native/build.sh` builds it.
+pub static SCREEN_PROGRAM: &[u8] = include_bytes!("../native/SimeeScreen.dex");
+
 /// Whether the guest's adbd asks for an authorized key. The pinned image ships with it off
 /// (`ro.adb.secure=0`), which is safe only because the port is on loopback; with keys, other users
 /// of the same host can't use the loopback port either.
