@@ -54,7 +54,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     let supportsSimulation = true
     nonisolated static let fullscreenCapability = "prototype_platform_media_fullscreen_v1"
 
-    /// No host here has it: the overlay never may, and an app of its own has no video player yet.
+    /// No host here has it: the overlay never may, and an app of its own doesn't yet.
     nonisolated static let pictureInPictureCapability = "prototype_platform_media_pip_v1"
 
     /// Whether a node asks for the button that `pictureInPictureCapability` gates.
