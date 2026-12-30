@@ -173,7 +173,7 @@ fn without_an_os_every_answer_is_byte_for_byte_what_it_was() {
         let mut v = v.clone();
         for r in v["results"].as_array_mut().into_iter().flatten() {
             for key in ["command", "would"] {
-                r[key] = json!(r[key].as_str().map(|s| s.split('/').next().unwrap_or_default().to_owned()));
+                r[key] = json!(r[key].as_str().map(|s| s.split(['/', '\\']).next().unwrap_or_default().to_owned()));
             }
         }
         v.to_string()
