@@ -15,7 +15,7 @@ impl Temp {
 }
 
 /// A fake `ffmpeg`: logs each call (its niceness and arguments), and for the last pass writes
-/// `$0.out` to the output, and keeps a copy of an `audio.pcm` input as `$0.pcm`. `$0.fail` makes it exit 1; `$0.gate` makes it wait for `$0.go` after
+/// `$0.out` to the output, and keeps a copy of an `audio.pcm` input as `$0.pcm`. `$0.fail` makes it exit 1; `$0.say` makes it print that file to stderr and exit 1; `$0.gate` makes it wait for `$0.go` after
 /// reporting half its progress and writing `$0.pid`, with `$0.waiting` saying it is there; `$0.slow` holds each call for 20 ms.
 /// [`sim_android::testing::write_script`] adds the `#!/bin/sh` line.
 const FAKE: &str = r#"me="$0"
@@ -31,6 +31,7 @@ fi
 [ -f "$me.slow" ] && sleep 0.02
 if [ -f "$me.die" ]; then kill -KILL $$; fi
 echo "pgid=$(ps -o pgid= -p $$ | tr -d " ") ppgid=$(ps -o pgid= -p $PPID | tr -d " ")" > "$me.pg"
+if [ -f "$me.say" ]; then cat "$me.say" >&2; exit 1; fi
 if [ -f "$me.fail" ]; then echo "boom: no space left" >&2; exit 1; fi
 echo "out_time_us=1000000"
 case "$last" in *.part) cp "$me.out" "$last";; esac
@@ -88,8 +89,10 @@ impl Rig {
     /// A complete recording of `device` with `n` two-second segments, in `state`.
     fn recording(&self, device: &str, state: VideoState) -> String {
         let device = Device { id: device.into(), name: device.into(), platform: Some(Platform::Android), ..Device::default() };
-        let rec =
-            self.store.create(device, Origin { kind: OriginKind::Manual, reason: None }, Clock::start("CLOCK_MONOTONIC", 1, 1)).unwrap();
+        let rec = self
+            .store
+            .create(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, Clock::start("CLOCK_MONOTONIC", 1, 1))
+            .unwrap();
         let video = rec.dir.join("video");
         fs::create_dir_all(&video).unwrap();
         fs::write(video.join("init.mp4"), b"init").unwrap();
@@ -344,6 +347,46 @@ fn ffmpeg_failing_keeps_the_segments_and_records_why() {
     assert_eq!(m.video.unwrap().state, VideoState::Failed);
     assert_eq!(m.warnings, [format!("transcode_failed:{why}")]);
     assert!(!is_pending(&rig.manifest("dev", &id)), "a failed recording isn't requeued");
+}
+
+/// #6294: a recording's directory is copied elsewhere, so what ffmpeg says is kept without this
+/// host's paths: in a failed transcode's warning, a failed audio retry's and a missing ffmpeg's.
+#[test]
+fn a_warning_with_ffmpegs_words_names_no_host_path_or_home() {
+    let clean = |warnings: &[String], root: &Path| {
+        assert!(!warnings.is_empty());
+        for w in warnings {
+            assert!(!w.contains("somebody") && !w.contains("/opt") && !w.contains(&root.display().to_string()), "{w}");
+        }
+    };
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    let say = PathBuf::from(format!("{}.say", rig.script.display()));
+    fs::write(&say, format!("{}/video.tmp/run-0.mp4: bad data; /opt/x/libvpx.so; /Users/somebody/a.log\n", dir.display())).unwrap();
+    assert!(matches!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Failed(_)));
+    let warnings = rig.manifest("dev", &id).warnings;
+    assert_eq!(warnings, ["transcode_failed:ffmpeg_exit_1: video.tmp/run-0.mp4: bad data; <path>/libvpx.so; <path>/a.log"]);
+    clean(&warnings, rig.store.root());
+
+    // Masked, the line fits in what is kept; cut first, it would end in `/Users/somebod`.
+    let id = rig.recording("dev", VideoState::Segments);
+    fs::write(&say, format!("{} /Users/somebody/a.log\n", "w".repeat(185))).unwrap();
+    run_job(&rig.store, &rig.env, "dev", &id).unwrap();
+    assert_eq!(rig.manifest("dev", &id).warnings, [format!("transcode_failed:ffmpeg_exit_1: {} <path>/a.log", "w".repeat(185))]);
+
+    let id = rig.recording("dev", VideoState::Segments);
+    assert_eq!(mark_unavailable(&rig.store, "ffmpeg 4.0 at /opt/somebody/bin/ffmpeg lacks the libopus encoder").unwrap(), 1);
+    assert_eq!(rig.manifest("dev", &id).warnings, ["transcode_off:ffmpeg 4.0 at <path>/ffmpeg lacks the libopus encoder"]);
+
+    let rig = Rig::new();
+    let (id, dir, repair) = kept_take(&rig);
+    repair();
+    fs::write(format!("{}.say", rig.script.display()), format!("{}/video.webm: /Users/somebody/x: bad\n", dir.display())).unwrap();
+    assert!(matches!(retry_audio(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Failed(_)));
+    let warnings = rig.manifest("dev", &id).warnings;
+    assert!(warnings.contains(&"audio_retry_failed:ffmpeg_exit_1: video.webm: <path>/x: bad".to_owned()), "{warnings:?}");
+    clean(&warnings, rig.store.root());
 }
 
 #[test]

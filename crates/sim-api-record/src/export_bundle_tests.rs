@@ -60,7 +60,7 @@ fn fixture(rig: &Rig) -> (String, PathBuf) {
                 kind: "perfetto".into(),
                 ..Default::default()
             });
-            m.tracks.events = Some(sim_recording::recording::EventsTrack { file: "events.jsonl".into(), count: 5 });
+            m.tracks.events = Some(sim_recording::recording::EventsTrack { file: "events.jsonl".into(), count: 5, ..Default::default() });
             m.tracks.network =
                 Some(sim_recording::recording::NetworkTrack { file: "network/flows.jsonl".into(), count: 1, ..Default::default() });
         })
@@ -160,6 +160,33 @@ fn reveal_bundles_the_secrets_and_the_attachments_and_still_warns_of_the_video()
     assert_eq!(file(&files, "attachments/app.perfetto-trace"), b"cmdline attach-secret");
     let m: Manifest = serde_json::from_slice(file(&files, "manifest.json")).unwrap();
     assert_eq!((m.redaction.state.as_str(), m.attachments.len()), ("raw", 1));
+}
+
+/// #6294: the tracks a bundle doesn't carry yet are named, in its manifest and in the answer.
+#[test]
+fn a_bundle_names_the_client_and_device_state_tracks_it_leaves_out() {
+    use sim_recording::recording::{ClientTrack, DeviceStateTrack};
+    let rig = Rig::new();
+    let (id, _) = fixture(&rig);
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            m.tracks.client = vec![ClientTrack { name: "a".into(), file: "client/a.jsonl".into(), ..Default::default() }];
+            m.tracks.device_state = Some(DeviceStateTrack { file: "device_state.jsonl".into(), ..Default::default() });
+        })
+        .unwrap();
+    for reveal in [false, true] {
+        let out = rig.root.join(format!("out-{reveal}.tar"));
+        let answer = export(&rig, &id, &out, json!({"reveal": reveal})).unwrap();
+        let files = files(&out, &id);
+        let m: Manifest = serde_json::from_slice(file(&files, "manifest.json")).unwrap();
+        for name in ["client/a.jsonl", "device_state.jsonl"] {
+            assert!(m.redaction.omitted.iter().any(|o| o == name), "{:?}", m.redaction.omitted);
+            assert!(answer["omitted"].as_array().unwrap().iter().any(|o| o == name), "{answer}");
+            assert!(files.iter().all(|(n, _)| n != name));
+        }
+        assert!(m.tracks.client.is_empty() && m.tracks.device_state.is_none());
+    }
 }
 
 #[test]
