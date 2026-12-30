@@ -24,9 +24,16 @@ const INLINE_DATA_FL: u32 = 0x1000_0000;
 const S_IFMT: u16 = 0o170000;
 const S_IFDIR: u16 = 0o040000;
 const S_IFREG: u16 = 0o100000;
+const S_IFLNK: u16 = 0o120000;
 const ROOT_INO: u32 = 2;
 /// Deeper extent trees than this are corrupt (ext4's own limit is 5).
 const MAX_DEPTH: u16 = 5;
+/// The longest symbolic link target ext4 has (one block, `PATH_MAX`).
+const MAX_LINK: u64 = 4096;
+/// The most entries [`Reader::tree`] lists.
+const MAX_ENTRIES: usize = 1 << 20;
+/// How much of a file [`Reader::copy_to`] holds in memory at a time.
+const COPY: u64 = 1 << 20;
 /// Extent runs (and index nodes followed) a file may have beyond one per block of its size.
 const EXTENT_SLACK: u64 = 16;
 
@@ -56,9 +63,34 @@ pub struct Reader<'a> {
     incompat: u32,
 }
 
+/// What an entry of [`Reader::tree`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    Dir,
+    /// A regular file of this many bytes.
+    File(u64),
+    /// A symbolic link to this target.
+    Link(Vec<u8>),
+}
+
+/// One entry of [`Reader::tree`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The names from the root down; empty for the root itself. No name is empty, `.` or `..`, or holds a `/` or a NUL.
+    pub path: Vec<Vec<u8>>,
+    pub kind: Kind,
+    /// The permission bits, with setuid, setgid and sticky.
+    pub mode: u16,
+    pub uid: u32,
+    pub gid: u32,
+    ino: u32,
+}
+
 /// One inode's fields that reading needs.
 struct Inode {
     mode: u16,
+    uid: u32,
+    gid: u32,
     links: u16,
     size: u64,
     flags: u32,
@@ -126,6 +158,8 @@ impl<'a> Reader<'a> {
         i_block.copy_from_slice(&raw[0x28..0x64]);
         Ok(Inode {
             mode: u16_at(&raw, 0),
+            uid: u32::from(u16_at(&raw, 0x02)) | (u32::from(u16_at(&raw, 0x78)) << 16),
+            gid: u32::from(u16_at(&raw, 0x18)) | (u32::from(u16_at(&raw, 0x7A)) << 16),
             links: u16_at(&raw, 0x1A),
             size: u64::from(u32_at(&raw, 0x04)) | (u64::from(u32_at(&raw, 0x6C)) << 32),
             flags: u32_at(&raw, 0x20),
@@ -353,6 +387,88 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(false)
+    }
+
+    /// Everything in the filesystem, each directory before what it holds, starting with the root.
+    /// Devices, sockets and pipes are an error (no Android image has one), and so is a directory
+    /// reached twice.
+    pub fn tree(&self) -> io::Result<Vec<Entry>> {
+        let mut out = vec![self.entry(Vec::new(), ROOT_INO)?];
+        let mut dirs = std::collections::HashSet::from([ROOT_INO]);
+        let mut next = 0;
+        while next < out.len() {
+            if out[next].kind == Kind::Dir {
+                let parent = out[next].path.clone();
+                for (name, ino) in self.entries(out[next].ino)? {
+                    if name == b"." || name == b".." {
+                        continue;
+                    }
+                    if name.is_empty() || name.iter().any(|b| matches!(b, b'/' | 0)) {
+                        return Err(bad(format!("a file name in inode {} is not one", out[next].ino)));
+                    }
+                    let mut path = parent.clone();
+                    path.push(name);
+                    let entry = self.entry(path, ino)?;
+                    if entry.kind == Kind::Dir && !dirs.insert(ino) {
+                        return Err(bad(format!("directory inode {ino} is in two places")));
+                    }
+                    if out.len() == MAX_ENTRIES {
+                        return Err(bad(format!("more than {MAX_ENTRIES} files")));
+                    }
+                    out.push(entry);
+                }
+            }
+            next += 1;
+        }
+        Ok(out)
+    }
+
+    fn entry(&self, path: Vec<Vec<u8>>, ino: u32) -> io::Result<Entry> {
+        let inode = self.inode(ino)?;
+        let kind = match inode.mode & S_IFMT {
+            S_IFDIR => Kind::Dir,
+            S_IFREG => Kind::File(inode.size),
+            // A short target lies where the block map would.
+            S_IFLNK if inode.flags & (EXTENTS_FL | INLINE_DATA_FL) == 0 && inode.size < inode.i_block.len() as u64 => {
+                Kind::Link(inode.i_block[..inode.size as usize].to_vec())
+            }
+            S_IFLNK => Kind::Link(self.contents_up_to(&inode, MAX_LINK)?),
+            other => return Err(bad(format!("inode {ino} is neither a file, a directory nor a link (type {other:o})"))),
+        };
+        Ok(Entry { path, kind, mode: inode.mode & 0o7777, uid: inode.uid, gid: inode.gid, ino })
+    }
+
+    /// Writes the contents of `entry`, a regular file from [`Reader::tree`] of any size, into the
+    /// empty file `out`. What the filesystem doesn't store (holes, unwritten extents) stays a hole.
+    pub fn copy_to(&self, entry: &Entry, out: &File) -> io::Result<()> {
+        let inode = self.inode(entry.ino)?;
+        if inode.mode & S_IFMT != S_IFREG {
+            return Err(bad(format!("inode {} is not a regular file", entry.ino)));
+        }
+        if inode.flags & INLINE_DATA_FL != 0 {
+            return out.write_all_at(&self.contents(&inode)?, 0);
+        }
+        if inode.flags & EXTENTS_FL == 0 {
+            return Err(bad("a block-mapped (ext2/3-style) file is not read; Android's images use extents"));
+        }
+        let mut runs = Vec::new();
+        self.extents(&inode.i_block, MAX_DEPTH, &mut self.extent_budget(inode.size), &mut runs)?;
+        out.set_len(inode.size)?;
+        let mut buf = vec![0u8; COPY as usize];
+        for (logical, physical, len) in runs.into_iter().filter(|r| r.1 != 0) {
+            let overflows = || bad("extent overflows");
+            let mut to = logical.checked_mul(self.block).ok_or_else(overflows)?;
+            let mut from = physical.checked_mul(self.block).ok_or_else(overflows)?;
+            let end = len.checked_mul(self.block).and_then(|n| n.checked_add(to)).ok_or_else(overflows)?.min(inode.size);
+            while to < end {
+                let n = (end - to).min(COPY);
+                let part = &mut buf[..n as usize];
+                self.read_at(from, part)?;
+                out.write_all_at(part, to)?;
+                (to, from) = (to + n, from + n);
+            }
+        }
+        Ok(())
     }
 
     fn regular(&self, path: &str) -> io::Result<Inode> {
@@ -596,6 +712,81 @@ pub(crate) mod tests {
         assert!(r.byte_runs("/etc", 0, 1).is_err(), "a directory");
         assert_eq!(r.byte_runs("/etc/nope", 0, 1).expect_err("missing").kind(), ErrorKind::NotFound);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// Adds entries `(name, inode number)` to `etc` after [`add_file`], in its last entry's slack.
+    fn add_to_etc(file: &File, names: &[(&[u8], u32)]) {
+        let dir_block = SIZE / BS - 1 - 10;
+        let mut dir = vec![0u8; BS as usize];
+        file.read_exact_at(&mut dir, dir_block * BS).expect("etc");
+        put16(&mut dir, 24 + 4, 16); // plat.cil's rec_len
+        let mut off = 40;
+        for (i, (name, ino)) in names.iter().enumerate() {
+            let len = if i + 1 == names.len() { BS as usize - off } else { (8 + name.len()).next_multiple_of(4) };
+            off = dirent(&mut dir, off, *ino, len as u16, name);
+        }
+        file.write_all_at(&dir, dir_block * BS).expect("etc");
+    }
+
+    #[test]
+    fn a_tree_lists_modes_owners_and_links_and_copies_files() {
+        let (path, file) = image("tree-of");
+        let data = sample(5 * BS as usize + 123);
+        add_file(&file, &data, true);
+        // plat.cil: setuid, owned by ids whose high halves are set.
+        let mut own = vec![0u8; INODE_SIZE as usize];
+        file.read_exact_at(&mut own, inode_offset(&file, 13)).expect("inode 13");
+        put16(&mut own, 0, 0o104755);
+        for (at, v) in [(0x02, 1000), (0x18, 2000), (0x78, 1), (0x7A, 2)] {
+            put16(&mut own, at, v);
+        }
+        file.write_all_at(&own, inode_offset(&file, 13)).expect("inode 13");
+        // A short link's target is in the inode, a long one's in a block.
+        let mut short = inode(0o120777, 1, 8, &[], 0).expect("inode");
+        put32(&mut short, 0x20, 0);
+        short[0x28..0x64].fill(0);
+        short[0x28..0x30].copy_from_slice(b"plat.cil");
+        file.write_all_at(&short, inode_offset(&file, 14)).expect("short");
+        let long_block = SIZE / BS - 1 - 20;
+        file.write_all_at(&[b'a'; 100], long_block * BS).expect("target");
+        let long = inode(0o120777, 1, 100, &[(long_block, 1)], 0).expect("inode");
+        file.write_all_at(&long, inode_offset(&file, 15)).expect("long");
+        add_to_etc(&file, &[(b"short", 14), (b"long", 15)]);
+
+        let r = Reader::open(&file, 0, SIZE).expect("open");
+        let tree = r.tree().expect("tree");
+        let find = |p: &[&[u8]]| tree.iter().position(|e| e.path == p).expect("listed");
+        let at = find(&[b"etc", b"plat.cil"]);
+        assert!(find(&[]) == 0 && find(&[b"etc"]) < at, "a directory before what it holds");
+        assert_eq!(tree.len(), 6, "with lost+found: {tree:?}");
+        let e = &tree[at];
+        assert_eq!((&e.kind, e.mode, e.uid, e.gid), (&Kind::File(data.len() as u64), 0o4755, 0x1_0000 + 1000, 0x2_0000 + 2000));
+        assert_eq!(tree[find(&[b"etc"])].mode, 0o755);
+        assert_eq!(tree[find(&[b"etc", b"short"])].kind, Kind::Link(b"plat.cil".to_vec()));
+        assert_eq!(tree[find(&[b"etc", b"long"])].kind, Kind::Link(vec![b'a'; 100]));
+
+        let to = path.with_extension("copy");
+        let out = File::options().read(true).write(true).create(true).truncate(true).open(&to).expect("copy");
+        r.copy_to(e, &out).expect("copy");
+        assert_eq!(std::fs::read(&to).expect("read"), data);
+        assert!(r.copy_to(&tree[0], &out).is_err(), "a directory");
+        for p in [path, to] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn a_tree_refuses_a_loop_and_names_that_would_leave_it() {
+        for (names, why) in
+            [(&[(&b"again"[..], 12)][..], "two places"), (&[(&b"a/b"[..], 13)][..], "not one"), (&[(&b"a\0"[..], 13)][..], "not one")]
+        {
+            let (path, file) = image("bad-tree");
+            add_file(&file, b"x", false);
+            add_to_etc(&file, names);
+            let err = Reader::open(&file, 0, SIZE).expect("open").tree().expect_err("refused");
+            assert!(err.to_string().contains(why), "{err}");
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]
