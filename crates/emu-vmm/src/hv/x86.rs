@@ -27,8 +27,8 @@ pub use emu_x86soft::Error as SoftError;
 #[cfg(hv_kvm_x86)]
 pub const CPU_VAR: &str = "EMU_X86_CPU";
 
-/// The MiB of translated code that simee's own CPU keeps, [`soft_x86::CODE_CACHE_MB`](super::soft_x86::CODE_CACHE_MB) without it. More of
-/// it opens apps sooner, and takes as much more memory. Nothing reads it on KVM.
+/// The MiB of translated code that simee's own CPU keeps, `soft_x86::CODE_CACHE_MB` without it. More of it opens apps sooner, and
+/// takes as much more memory. Nothing reads it on KVM.
 #[cfg(hv_kvm_x86)]
 pub const CODE_CACHE_VAR: &str = "EMU_X86_CODE_CACHE_MB";
 
