@@ -242,6 +242,10 @@ connections are your computer's; the answer has `network: true`. `--no-network` 
   `android.permission.INTERNET` gets no socket, and plain HTTP is refused where the app's own settings refuse it, as on a phone.
 - HTTPS works from Java and Kotlin, and certificates are checked as on a phone: the app trusts the system image's own certificates and what its
   `networkSecurityConfig` says. There are no certificates a user added.
+- `dns` (`--dns` as JSON) gives the run its own names: `{"hosts": {"api.example.com": "127.0.0.1"}}` answers a name before anyone is
+  asked, for a server of your own under its real name, and `"servers": ["127.0.0.1:5353"]` are asked for every other name in place of
+  your computer's resolver (port 53 unless said, UDP, and TCP for an answer that is cut off). Java's and Kotlin's lookups,
+  `DnsResolver` and native libraries' `getaddrinfo` all go by it. A certificate is still checked against the name asked for.
 - An app's own native libraries have the same network: their sockets and name lookups are your computer's, an app without the
   permission gets no socket, and the system's certificates are at the paths a phone has them (`/system/etc/security/cacerts` and
   `/apex/com.android.conscrypt/cacerts`), for a library with its own TLS. On a Mac they see `lo` alone in `getifaddrs`, and

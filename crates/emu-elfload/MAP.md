@@ -30,6 +30,7 @@ which library comes next, and this crate maps, writes and calls.
 - `loads.rs` (`Runtime.nativeLoad`: which libraries are loaded, in `emu-libset`'s order, and running their code)
 - `looper.rs` (`ALooper`: a thread's Looper, and the files a library has it watch)
 - `memory.rs` (the image and the pages of code written at run time)
+- `names.rs` (the names of a run given its own `dns`: listed ones, its servers asked over UDP and TCP, and the DNS messages that answer `DnsResolver`)
 - `ndk.rs` (the NDK's own libraries by name, the same on both hosts: looper, configuration, input, window, activity, assets, bitmap, sound, camera)
 - `network.rs` (what the phone has of a network for the libraries: none, the host's, or refused without the permission; `Natives.network` says)
 - `opensl.rs` (`libOpenSLES.so`: an engine, an output mix and an audio player with an Android simple buffer queue that is used up at a speaker's pace, its callbacks on a thread of the player's own; no recorder, nothing is heard)
