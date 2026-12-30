@@ -50,6 +50,27 @@ and this CPU, as `hv/x86.rs` does.
 
 The last row matters most: a guest that reaches the host's kernel has escaped the emulator.
 
+## The interpreter
+
+`emu-a64cpu` holds a vCPU and `emu-a64interp` runs it, at EL0 and EL1. Nothing in `emu` calls them yet.
+
+It runs the general instructions of Armv8.0, CRC32, LSE, LRCPC and LRCPC2, SB and PAN, takes exceptions and translates
+with `emu-a64walk`. The ID registers offer exactly that, with floating point and Advanced SIMD absent. Of the words
+[research/arm64-coverage.md](../research/arm64-coverage.md) decoded in the API 36 image, those general forms are
+181,902,493 of 194,235,005 (93.65%; the kernel's 99.83%). Another 6.3% are floating point and Advanced SIMD, which end
+in `Step::Unimplemented`. The rest are HLT, LDRAA, LDRAB, LDLAR and STLLR, undefined on the CPU offered. These count
+forms, not which system registers the MRS and MSR words name: that needs a boot.
+
+Not built:
+
+- floating point and Advanced SIMD, and `CPACR_EL1`'s trap of them;
+- breakpoints, watchpoints and software single step: the registers hold what is written and never fire, though Armv8
+  requires them;
+- asynchronous SError, and `ISR_EL1`, which `Env` has to answer;
+- a `WFE` event register: `WFE` is only handed to the caller;
+- a store-exclusive compares the bytes with what the load saw, so another vCPU's write of the same value goes unseen;
+- barriers, acquire and release are the host's full fence.
+
 ## The stub
 
 `crates/emu-arm64stub`, the gate of piece 8 (simee#6234).
@@ -131,7 +152,8 @@ Epic simee#6227; each piece is an issue under it (#6228 to #6235). Pure code a g
 1. Stage 1 page walk (`emu-a64walk`, proved).
 2. Decoder (`emu-a64dec`), measured against what an Android image holds
    ([research/arm64-coverage.md](../research/arm64-coverage.md)); what a boot executes is still to be counted.
-3. Interpreter: integer, system, exceptions; then floating point and Advanced SIMD.
+3. Interpreter: integer, system, exceptions ([The interpreter](#the-interpreter)); then floating point and Advanced
+   SIMD.
 4. Comparison of the interpreter with the host CPU on random instructions.
 5. GICv3 and the generic timer (register state proved where pure).
 6. The arm64 Linux seam: choose KVM or this CPU at run time.

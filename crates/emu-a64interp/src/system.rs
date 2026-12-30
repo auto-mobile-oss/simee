@@ -255,7 +255,7 @@ fn sys<E: Env>(cx: &mut Cx<'_, E>, op1: u8, crn: u8, crm: u8, op2: u8, rt: Reg) 
             if el0 && cx.cpu.sys.sctlr & sctlr::UCI == 0 {
                 return Err(trap);
             }
-            let mapped = cx.resolve(value, Kind::Cache { write: false }, false)?;
+            let mapped = without_pan(cx, |cx| cx.resolve(value, Kind::Cache { write: false }, false))?;
             if crm == 5 {
                 cx.env.invalidate_code(Some(mapped.address));
             }
@@ -265,7 +265,7 @@ fn sys<E: Env>(cx: &mut Cx<'_, E>, op1: u8, crn: u8, crm: u8, op2: u8, rt: Reg) 
         _ if el0 => Err(Exception::undefined()),
         // DC IVAC, which needs write permission.
         (0, 7, 6, 1) => {
-            cx.resolve(value, Kind::Cache { write: true }, false)?;
+            without_pan(cx, |cx| cx.resolve(value, Kind::Cache { write: true }, false))?;
             Ok(())
         }
         // DC ISW, CSW and CISW: there is no cache.
@@ -300,6 +300,16 @@ fn sys<E: Env>(cx: &mut Cx<'_, E>, op1: u8, crn: u8, crm: u8, op2: u8, rt: Reg) 
     }
 }
 
+/// Runs `f` with PSTATE.PAN clear: PAN doesn't apply to cache maintenance by address (but for
+/// `DC ZVA`, a store) or to `AT S1E1R` and `S1E1W` (Arm ARM D8.4, "Privileged Access Never").
+fn without_pan<E: Env, T>(cx: &mut Cx<'_, E>, f: impl FnOnce(&mut Cx<'_, E>) -> T) -> T {
+    let pan = cx.cpu.pstate.pan;
+    cx.cpu.pstate.pan = false;
+    let out = f(cx);
+    cx.cpu.pstate.pan = pan;
+    out
+}
+
 /// `DC ZVA`: zeroes the block the address is in.
 fn zero<E: Env>(cx: &mut Cx<'_, E>, value: u64) -> Result<(), Exception> {
     let start = value & !(id::ZVA_BYTES - 1);
@@ -322,10 +332,7 @@ fn zero<E: Env>(cx: &mut Cx<'_, E>, value: u64) -> Result<(), Exception> {
 fn address_translation<E: Env>(cx: &mut Cx<'_, E>, va: u64, write: bool, unprivileged: bool) {
     let access = cx.access(if write { Kind::Write } else { Kind::Read }, unprivileged);
     // PAN doesn't apply without FEAT_PAN2.
-    let pan = cx.cpu.pstate.pan;
-    cx.cpu.pstate.pan = false;
-    let found = cx.translate(va, access);
-    cx.cpu.pstate.pan = pan;
+    let found = without_pan(cx, |cx| cx.translate(va, access));
     // Bit 11 is RES1.
     cx.cpu.sys.par = match found {
         Ok(mapped) => {

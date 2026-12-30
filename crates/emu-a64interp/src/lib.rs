@@ -37,7 +37,9 @@ pub trait Env {
     fn read(&mut self, address: u64, into: &mut [u8]) -> bool;
     fn write(&mut self, address: u64, from: &[u8]) -> bool;
     /// Writes `new` if the `size` bytes (1, 2, 4, 8 or 16) at `address`, aligned to their size,
-    /// hold `current`, as one atomic step, and says whether it did. `None`: nothing answers there.
+    /// hold `current`, as one atomic step, and says whether it did. `None`: nothing answers there,
+    /// or what does isn't memory. An atomic retries while this says `false`, so `read` and this
+    /// have to see the same bytes.
     fn compare_exchange(&mut self, address: u64, size: u8, current: u128, new: u128) -> Option<bool>;
     /// `MRS` at EL1, or a timer register EL0 may read, of a register the CPU doesn't hold: the
     /// GIC's `ICC_*` and the generic timer's `CNT*`, by their number (`emu_a64cpu::reg`). `None`:
@@ -133,11 +135,9 @@ fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
         _ => return fp::execute(cx, insn),
     }
     match insn.args {
-        Args::Branch { .. }
-        | Args::CondBranch { .. }
-        | Args::CompareBranch { .. }
-        | Args::TestBranch { .. }
-        | Args::BranchReg { .. } => branch(cx.cpu, insn),
+        Args::Branch { .. } | Args::CondBranch { .. } | Args::CompareBranch { .. } | Args::TestBranch { .. } | Args::BranchReg { .. } => {
+            branch(cx.cpu, insn)
+        }
         Args::Mem { .. } | Args::Pair { .. } | Args::Prefetch { .. } => memory::execute(cx, insn),
         Args::Exclusive { .. } | Args::Atomic { .. } => atomic::execute(cx, insn),
         Args::None | Args::Imm { .. } | Args::SysReg { .. } | Args::Sys { .. } | Args::PState { .. } => system::execute(cx, insn),
