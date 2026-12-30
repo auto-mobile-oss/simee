@@ -782,6 +782,9 @@ fn a_run_starts_with_the_permissions_it_is_given() {
     let (passed, v) =
         host_app(&[apk, "--activity", "simee.fixture.broadcasts.Granted", "--grant", both[0], "--grant", both[1], "--step", "observe"]);
     assert!(passed && texts(&v, 0).contains("files true, camera true"), "{v:#}");
+    // One the app asks for as its activity is made is given with the answer, not before.
+    let (passed, v) = host_app(&[apk, "--activity", "simee.fixture.broadcasts.Permitted", "--step", "observe"]);
+    assert!(passed && texts(&v, 0).contains("asked false, resumed false, answered true, resumed true"), "{v:#}");
     let (passed, v) = host_app(&[apk, "--grant", "android.permission.RECORD_AUDIO"]);
     assert!(!passed && v["error"].to_string().contains("doesn't ask for"), "{v:#}");
 }
@@ -835,6 +838,8 @@ const PHONE: &[&str] = &[
     "pixels: [[0, -1, 0, 0, -1, true], [0, -1, 0, 0, -1, true]]",
     "pixels from the middle: [[0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0], 8, [0, 0, 0, 0, -1, 0, 0, -1, 0], [0, -16776961, 0, 0], 2, 0, -16776961, 0, -2048]",
     "drawn: true 0",
+    "kinds of file: [txt, jpg, mp3, image/webp, application/vnd.android.package-archive]",
+    "web agent: true",
     "services: [true, true, true, true, false, false]",
 ];
 

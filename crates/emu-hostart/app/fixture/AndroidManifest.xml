@@ -29,6 +29,7 @@
       <meta-data android:name="android.app.lib_name" android:value="drawing" />
     </activity>
     <activity android:name=".Granted" android:exported="true" />
+    <activity android:name=".Permitted" android:exported="true" />
     <activity android:name=".OpenGl" android:exported="true">
       <meta-data android:name="android.app.lib_name" android:value="opengl" />
     </activity>
