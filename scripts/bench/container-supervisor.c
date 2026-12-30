@@ -3,7 +3,7 @@
 //   become-root  starts the supervisor, which is root of the container's user namespace, outside its pid namespace
 //   pivot        installs the seccomp filter and hands its listener to the supervisor, then runs the real helper
 //   the rest     goes to the real helper as it is
-// What it answers: mounts of /proc and /sys by init (the launcher's stay), of bpf (a tmpfs) and of a loop device (a bind of
+// What it answers: init's mount of /proc (the launcher's stays) and of /sys, of bpf (a tmpfs) and of a loop device (a bind of
 // the APEX unpacked under /simee/apex); the loop ioctls; bpf(), with maps, programs and pins kept here and run by nobody;
 // raised limits and priorities. Everything else goes on to the kernel, which decides as before: this is no security boundary.
 #define _GNU_SOURCE
@@ -111,16 +111,14 @@ static int put(const char *path, const char *text) {
   close(fd);
   return n < 0 ? -1 : 0;
 }
-static int stand_ins(void *unused) {
+// init's own /sys, writable for its control groups, which the launcher's isn't, with the loop devices' settings in it.
+static int sys_job(void *unused) {
   (void)unused;
   char p[128];
   umask(022);
-  if (mkdir("/dev/block", 0755) && errno != EEXIST) return -1;
-  if (put("/dev/loop-control", "")) return -1;
+  if (mount("sysfs", "/sys", "sysfs", 0, NULL)) return -1;
   if (mount("tmpfs", "/sys/block", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=755")) return -1;
   for (int i = 0; i < LOOPS; i++) {
-    snprintf(p, sizeof p, "/dev/block/loop%d", i);
-    if (put(p, "")) return -1;
     snprintf(p, sizeof p, "/sys/block/loop%d", i);
     if (mkdir(p, 0755)) return -1;
     strcat(p, "/queue");
@@ -132,6 +130,18 @@ static int stand_ins(void *unused) {
     if (put(p, "none\n")) return -1;
     strcpy(p + n, "/nr_requests");
     if (put(p, "128\n")) return -1;
+  }
+  return 0;
+}
+static int stand_ins(void *unused) {
+  (void)unused;
+  char p[128];
+  umask(022);
+  if (mkdir("/dev/block", 0755) && errno != EEXIST) return -1;
+  if (put("/dev/loop-control", "")) return -1;
+  for (int i = 0; i < LOOPS; i++) {
+    snprintf(p, sizeof p, "/dev/block/loop%d", i);
+    if (put(p, "")) return -1;
   }
   // Settings of the host's that the BPF loader must be able to write; a namespace's net/core lacks two of them altogether.
   if (mount("tmpfs", "/proc/sys/net/core", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=755")) return -1;
@@ -210,7 +220,12 @@ static long on_mount(int pid, const __u64 *a, int *handled) {
       say("init's own /proc: skipped; the stand-ins: %s", strerror(-rc));
       return 0;
     }
-    if (!strcmp(type, "sysfs") && !strcmp(j.to, "/sys")) return *handled = 1, 0;
+    if (!strcmp(type, "sysfs") && !strcmp(j.to, "/sys")) {
+      *handled = 1;
+      int rc = in_mounts_of(pid, sys_job, NULL);
+      say("init's own /sys: %s", strerror(-rc));
+      return rc;
+    }
     if (!strcmp(type, "bpf")) {
       *handled = 1;
       int rc = in_mounts_of(pid, bpffs_job, &j);
