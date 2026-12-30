@@ -210,7 +210,8 @@ internal fun RenderPrototypeSegmentedButton(
 /**
  * A Material top app bar: small (default), centerAligned, medium or large. The title is the node's
  * text; the navigation icon and each action are icon buttons labelled by their `label` and tagged
- * `<testTag>.navigation` and `<testTag>.actions.<index>`. Insets come only from `safeAreaPadding`.
+ * `<testTag>.navigation` and `<testTag>.actions.<index>`. Insets come only from `safeAreaPadding`,
+ * and the bar's colour is drawn behind them.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -234,7 +235,7 @@ internal fun RenderPrototypeTopAppBar(
   val colors = prototypeTopAppBarColors(node)
   val behavior = prototypeTopBarBehavior(node)
   if (source.onScroll == "enterAlways" && behavior?.state?.collapsedFraction == 1f) return
-  val insets = WindowInsets(0, 0, 0, 0)
+  val insets = prototypeSafeAreaInsets(node) ?: WindowInsets(0, 0, 0, 0)
   when (source.variant) {
     "centerAligned" ->
       CenterAlignedTopAppBar(

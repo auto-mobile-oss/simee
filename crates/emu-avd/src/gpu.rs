@@ -18,6 +18,17 @@ pub enum Backend {
     Lavapipe,
 }
 
+impl Backend {
+    /// The `-gpu` mode that names it: `host`, `swiftshader` or `lavapipe`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Backend::Host => "host",
+            Backend::SwiftShader => "swiftshader",
+            Backend::Lavapipe => "lavapipe",
+        }
+    }
+}
+
 /// The decision for one boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuChoice {
