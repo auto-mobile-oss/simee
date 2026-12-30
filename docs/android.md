@@ -3553,8 +3553,14 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   `N`): there KVM gives a page filled ahead no access, and the guest stops at each all the same. Those are Intel CPUs before Haswell
   (2013), and VMs whose hypervisor hides the bits, as some of GitHub's machines do. Intel machines with the bits turned off,
   2026-12-28: a guest wrote 1 MB in 3.9 ms after 0.4 ms of filling, and in 4.4 ms without (six machines), and SystemUI crashed in 8 of 24
-  warm boots with it and in 9 of 24 without (eight machines). So on such a host Android XR's SystemUI can still crash as it starts
-  ([#5900](https://github.com/auto-mobile-oss/simee/issues/5900)).
+  warm boots with it and in 9 of 24 without (eight machines). There, and on kernels before 6.11, a headset's blobs come in 2 MB pages
+  (`MADV_COLLAPSE`, Linux 6.1), so the guest stops once for each 2 MB
+  ([#5900](https://github.com/auto-mobile-oss/simee/issues/5900)). Host address, guest address and blob have to line up for it, so the
+  capsets ask for 2 MB blobs and `deferredMapping` is off. On eight Intel machines with the bits turned off, 2026-12-29, SystemUI crashed
+  in 0 of 16 warm boots with aligned 2 MB pages and in 10 of 32 without
+  ([one](https://github.com/auto-mobile-oss/simee/actions/runs/52611433250), [two](https://github.com/auto-mobile-oss/simee/actions/runs/52618202349)),
+  and in 0 of 36 on six machines with the change as it is now ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52629057982)).
+  The pages took about 0.9 s of a boot to make, and emu's peak was about 200 MB (3%) higher.
 - Not done: Windows hosts, where emu boots no guest with graphics yet (#247).
 
 ### API 29 to 33 on x86-64 Linux

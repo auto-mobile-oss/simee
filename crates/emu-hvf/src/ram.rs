@@ -131,6 +131,10 @@ const GUARD: u64 = 4 << 30;
 /// No byte of the RAM is in this range, and no access touches it.
 const NO_HOLE: Range<u64> = u64::MAX..u64::MAX;
 
+/// The larger page of an x86-64 or 4 KiB arm64 host.
+#[cfg(unix)]
+const LARGE_PAGE: u64 = 2 << 20;
+
 /// [`GuestRam::discard`] works in host pages; 16 KiB is the host page size on Apple silicon and a
 /// multiple of it elsewhere, and the alignment [`GuestRam::new`] requires.
 pub const DISCARD_GRANULE: u64 = 0x4000;
@@ -198,6 +202,27 @@ impl GuestRam {
         })
     }
 
+    /// [`GuestRam::reserve`] at a host address as far into a [`LARGE_PAGE`] as `base`, which a host needs to
+    /// put one behind both.
+    #[cfg(unix)]
+    fn reserve_in_step(base: u64, len: u64) -> Result<GuestRam> {
+        let mut ram = Self::reserve(base, len.checked_add(LARGE_PAGE).ok_or(Error::Mmap(usize::MAX))?, NO_HOLE)?;
+        let before = (base % LARGE_PAGE + LARGE_PAGE - ram.ptr as u64 % LARGE_PAGE) % LARGE_PAGE;
+        let (before, after) = (before as usize, (LARGE_PAGE - before) as usize);
+        let start = ram.ptr;
+        // SAFETY: `before + after` is what was reserved beyond `len` and its guard, so both ends are inside the
+        // reservation, and nothing uses it yet. `ram` is left with exactly what stays.
+        unsafe {
+            ram.ptr = start.add(before);
+            ram.len = len;
+            if before > 0 {
+                sys::free(start, before);
+            }
+            sys::free(ram.ptr.add((len + GUARD) as usize), after);
+        }
+        Ok(ram)
+    }
+
     /// Puts zeroed memory in all of a [`GuestRam::reserve`]d one but its hole.
     fn commit(&self) -> Result<()> {
         for (gpa, n) in self.regions() {
@@ -221,7 +246,11 @@ impl GuestRam {
             return Err(Error::Invalid("shared guest RAM must be a non-zero whole number of pages at a page offset"));
         }
         let off = libc::off_t::try_from(offset).map_err(|_| Error::Invalid("shared guest RAM offset out of range"))?;
-        let mut ram = Self::reserve(base, len, NO_HOLE)?;
+        let mut ram = if len >= LARGE_PAGE && base.is_multiple_of(page) {
+            Self::reserve_in_step(base, len)
+        } else {
+            Self::reserve(base, len, NO_HOLE)
+        }?;
         // SAFETY: MAP_FIXED over the first `len` bytes of the reservation just made, which nothing else
         // uses; the result is checked. The descriptor is borrowed only for the call.
         let ptr = unsafe {
@@ -239,6 +268,24 @@ impl GuestRam {
         }
         ram.shared = true;
         Ok(ram)
+    }
+
+    /// Puts 2 MiB pages behind a [`GuestRam::map_shared`] mapping, as far as it has whole ones: how many bytes. All of its
+    /// memory is there afterwards. None where the kernel can't (before Linux 6.1, or memory of another kind than a memfd's);
+    /// the mapping works as before then.
+    #[cfg(target_os = "linux")]
+    pub fn use_large_pages(&self) -> u64 {
+        let whole = self.len / LARGE_PAGE * LARGE_PAGE;
+        if !self.shared || whole == 0 || !self.base.is_multiple_of(LARGE_PAGE) {
+            return 0;
+        }
+        // SAFETY: our own live mapping; the first brings in its pages, the second moves them together, and
+        // neither changes what is in them.
+        let done = unsafe {
+            libc::madvise(self.ptr.cast(), self.len as usize, libc::MADV_POPULATE_WRITE) == 0
+                && libc::madvise(self.ptr.cast(), whole as usize, libc::MADV_COLLAPSE) == 0
+        };
+        if done { whole } else { 0 }
     }
 
     /// Applies the host `madvise` hints `advice` selects to the whole mapping (Linux only: other
@@ -1434,6 +1481,32 @@ mod tests {
         let fd = rustix::fs::memfd_create("x", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
         assert!(GuestRam::map_shared(0, 0x1001, fd.as_fd(), 0).is_err(), "not whole pages");
         assert!(GuestRam::map_shared(0, 0x1000, fd.as_fd(), 0x10).is_err(), "unaligned offset");
+    }
+
+    /// A shared mapping lies in the host as it does in the guest, to the 2 MiB, and large pages change nothing in it.
+    #[cfg(unix)]
+    #[test]
+    fn shared_ram_can_have_large_pages() {
+        use std::os::fd::AsFd;
+        const LEN: u64 = 2 * LARGE_PAGE + 0x4000;
+        let path = std::env::temp_dir().join(format!("emu-large-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).expect("file");
+        std::fs::remove_file(&path).expect("unlinked");
+        file.set_len(LEN).expect("size");
+        for base in [0, 0x4000, 7 * LARGE_PAGE, 7 * LARGE_PAGE + 0x1c_0000] {
+            let ram = GuestRam::map_shared(base, LEN, file.as_fd(), 0).expect("map");
+            let at = ram.host_range(base, 4).expect("host").as_ptr() as u64;
+            assert_eq!(at % LARGE_PAGE, base % LARGE_PAGE, "{base:#x}");
+            ram.write(base + LEN - 4, b"last").expect("write");
+            #[cfg(target_os = "linux")]
+            {
+                let large = ram.use_large_pages();
+                assert!(large == 0 || large == 2 * LARGE_PAGE && base.is_multiple_of(LARGE_PAGE), "{base:#x}: {large:#x}");
+            }
+            let mut last = [0; 4];
+            ram.read(base + LEN - 4, &mut last).expect("read");
+            assert_eq!(&last, b"last");
+        }
     }
 
     const WATCHED: u64 = 0x4000_0000;
