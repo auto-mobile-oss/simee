@@ -58,9 +58,9 @@ def programs(amd, bugs):
     yield "a region written again", n + to(OLD, "N") + forget("N", OLD) + new("P", 1) + to(OLD, "P")
     yield "an order after another", n + to(OLD, "N") + [("order",)] + forget("N", OLD)
     # `Cache::retire` waits for nobody. So who is in N may stay, and its calls come back there, after M is gone too: the cache takes back a
-    # dead block's exit like any other.
-    dead_exit = [] if "dead-exit-kept" in bugs else ["N"]
-    yield "a dead block's exit", n + m + to("N", "M") + [("drop", "N"), ("order",)] + forget("M", dead_exit)
+    # block's own exits when it forgets the block.
+    dead_exit = [] if "dead-exit-kept" in bugs else [("link", "N", None)]
+    yield "a dead block's exit", n + m + to("N", "M") + [("drop", "N"), *dead_exit, ("order",)] + forget("M", "")
     yield "a region written again, no link", n + forget("N", "") + new("P", 1)
     swapped = new("P", 2) + new("Q", 1) + to(OLD, "P") + to("P", "Q")
     yield "two written again, swapped", n + m + to(OLD, "N") + to("N", "M") + forget("NM", [OLD, "N"]) + swapped

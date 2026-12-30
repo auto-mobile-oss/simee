@@ -255,7 +255,7 @@ fn rev_text(r: Option<Revision>) -> String {
 /// simee's own ([`CURRENT`], or the newest complete install). An SDK package of unknown revision
 /// wins over simee's copy: nothing shows it older.
 pub fn choose(sdk_root: &Path, override_dir: Option<&Path>) -> Result<Option<Choice>, String> {
-    choose_for_source(sdk_root, override_dir, std::env::var(crate::fork::SOURCE_ENV).ok().as_deref())
+    choose_for_source(sdk_root, override_dir, crate::fork::source_text().as_deref())
 }
 
 /// [`choose`] with `source` as the text of [`crate::fork::SOURCE_ENV`].
@@ -383,8 +383,13 @@ pub fn check_override(dir: &Path) -> Result<(), String> {
 /// bad override, one that can't is an error, never a quiet other renderer. An override wins over the
 /// name, and no choice at all is for the caller to refuse.
 pub fn check_named_source(named: Option<crate::fork::Preference>, choice: Option<&Choice>) -> Result<(), String> {
-    use crate::fork::{Preference, SOURCE_ENV};
-    let (Some(want), Some(c)) = (named, choice) else { return Ok(()) };
+    named.map_or(Ok(()), |want| check_source(want, &crate::fork::asked_by(want), choice))
+}
+
+/// [`check_named_source`] for the source `want`, `by` being what names it.
+pub fn check_source(want: crate::fork::Preference, by: &str, choice: Option<&Choice>) -> Result<(), String> {
+    use crate::fork::Preference;
+    let Some(c) = choice else { return Ok(()) };
     let loads = match c.source {
         Source::Override => return Ok(()),
         Source::Fork => Preference::Fork,
@@ -395,8 +400,8 @@ pub fn check_named_source(named: Option<crate::fork::Preference>, choice: Option
     }
     let why = if c.skipped.is_empty() { "it is not installed".to_owned() } else { c.skipped.join("; ") };
     Err(format!(
-        "{SOURCE_ENV}={want} names a renderer that can't be used: {why}. emu -provision-renderer installs what this host has; without \
-         {SOURCE_ENV} the one in {} runs",
+        "{by} names a renderer that can't be used: {why}. emu -provision-renderer installs what this host has; without it the one in {} \
+         runs",
         c.lib64.display()
     ))
 }

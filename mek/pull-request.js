@@ -175,6 +175,7 @@ const MAC_CRATES = [
   "simee-emu-kvm",
   "simee-emu-sdk",
   "simee-emu-sparse",
+  "simee-emu-supervisor",
   "simee-emu-vmm",
   "simee-emu-x86cache",
   "simee-emu-x86diff",
@@ -200,7 +201,8 @@ const macos = reach.platforms?.macos;
 const macCrates = !macos || macos.everything ? onMac : onMac.filter((c) => macos.crates.includes(c));
 const macTerms = macCrates.map((c) => (macos && !macos.everything && macos.tests?.[c]) || `package(=${c})`);
 // mek refuses a filter over 8192 bytes, even of a job whose `when` is false, and then no job of the run gets an answer. So the
-// longest terms give way to their whole crates until it fits: more tests, never fewer.
+// longest terms give way to their whole crates until it fits: more tests, never fewer. It refuses an empty one the same way: that is
+// `none()`, for a change that reaches no crate of the Mac's.
 const longestFirst = macTerms.map((_, i) => i).sort((a, b) => macTerms[b].length - macTerms[a].length);
 for (const i of longestFirst) {
   if (macTerms.join(" | ").length <= 8192) break;
@@ -281,6 +283,6 @@ await Promise.all([
     advisory: true,
     profile: "ci",
     packages: macCrates,
-    filter: macTerms.join(" | "),
+    filter: macTerms.join(" | ") || "none()",
   }),
 ]);

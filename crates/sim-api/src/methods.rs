@@ -62,7 +62,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "doctor",
-        "platform?(android|ios)",
+        "platform?(android|ios), recommend?, project_file?",
         "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it \
          removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode (the one in use, and `installed`: each Xcode's license_accepted, first_launch_done and needs_root, null where it can't be told), hypervisor (hv_support on a Mac; on Linux kvm \
          {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or \
@@ -75,7 +75,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
          counts the findings by status, and its `ready` is whether none is a fail. `platform` judges the host for that platform alone (#6024): \
          `features` and `findings` leave the other's out, the host's own (disk, drives, volumes) stay, and `summary.platform` says what was \
-         judged (`android`, `ios`, or `all`). `simee doctor` renders it",
+         judged (`android`, `ios`, or `all`). `recommend: true` adds `recommended` (#6174, Android only): what this kind of host should run \
+         devices with. host_class, supported (false: `why` and `instead` say what to do), and settings: rows `{key, value, after_fix, \
+         applied_by_default, why, evidence, status, fix, overridden_by, pinned}` for accel, gpu, renderer_source, x11_libs, external_memory, guest_egl \
+         (one entry per installed image), huge_pages, memory_mb, cores and devices_that_fit. `value` is what a boot does now, from the same code as the boot, \
+         `after_fix` what it would do once `fix` is done, and `evidence` whether that was `measured` (a document), a `probe` of this host or an \
+         `estimate`; stock_equivalent is the nearest command line of the SDK's emulator. `pinned` is what the project pins for this kind of host \
+         (`[android.host.<class>]` in `project_file`, an absolute path; without it nothing is) and whether \
+         simee's pick is known to be better. `simee doctor` renders it",
     ),
     (
         "devices_usage",
@@ -429,15 +436,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "boot",
-        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
+        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?, project_file?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; \
          Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?, lower_memory?(yes|no|ask)",
-        "Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: lower_memory ask: `question`: not booted. companions: linked too. admission: refuse unless admitted, or wait",
+        "Boot and wait. iOS: shaped (net shaper), profile (daemons off), ready ui (SpringBoard). \
+         Android: lower_memory ask: `question`: not booted. companions: linked",
     ),
     (
         "boot_many",
-        "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, park_spare?; iOS: clone_from?, count?, env?, shaped?, \
+        "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, park_spare?, project_file?; iOS: clone_from?, count?, env?, shaped?, \
          settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), \
          set?; Android: first_port?(5554), balloon?, balloon_mib?, lower_memory?(yes|no|ask)",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
@@ -452,7 +459,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
          refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again \
          every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not \
-         started and fail with the reason. Linked devices listed together are one unit, phone first: admitted and paced whole",
+         started and fail with the reason. Linked devices listed together are one unit, phone first: admitted and paced whole. `project_file` (Android; ignored on iOS): an absolute path, whose `[android.host.<class>]` pins each boot takes; the result's `project_file` says they did.",
     ),
     (
         "park",
@@ -3155,7 +3162,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the device first and a node that differs is refused with stale. An action is never sent twice: an error with the code ambiguous \
          (\"ambiguous: the action may or may not have run...\") means the connection failed after it was sent, so observe \
          before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates. iOS \
-         (#2434) runs set_text, append_text and clear_text on a text field: a tap focuses it, Cmd+A and Delete empty it, \
+         (#2434) runs set_text, append_text and clear_text on a text field: a tap (VoiceOver's press when it is on) focuses it, Cmd+A and Delete empty it, \
          the text is typed as type types it, and the answer adds value (read back; null for a secure field), secure and \
          verified (false with a warning when the field holds something else after 3 s); it waits at most 10.2 s in all \
          (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: \
@@ -3254,7 +3261,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, \
          suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id \
          (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. \
-         Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error",
+         Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error. \
+         With a screen reader on, the target gets the reader's own press, once, or an error says why not (ambiguous when an iOS sheet stays as it was, so nothing says that it was pressed); iOS's dismiss and Android's backend stock (but for list) are then unsupported",
     ),
     // A form in one call (#4776).
     (
@@ -3269,7 +3277,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Answers {set: whether all are as asked, fields: [{selector, kind: text|switch|wheel|menu, ok, changed, verified, observed?, \
          normalized?, error?, not_attempted?}] in the order given, changed: how many, waited_ms}. verified is null for what can't be read \
          back: a secure field, which is typed each time. normalized: the app reformatted the text (observed). timeout_ms (45000, at most 120000) \
-         starts no field after it",
+         starts no field after it. With a screen reader on, a field or choice gets the reader's own press, once, or its error says why not; one that must be scrolled to is refused, \
+         and Android's backend stock is unsupported",
     ),
     // What is in front (#2447): AutoMobile reads it around most observes and actions.
     (
@@ -3799,7 +3808,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
          another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row \
          that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a \
-         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
+         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. With a screen reader on, what is tapped gets the reader's own press, once, or an error says why not; on iOS a dismissal is VoiceOver's own Clear action; what needs a swipe (on iOS a row out of reach, or a `button` or reply on a row that a hold doesn't open, as on iOS 27) \
+         is unsupported, as is Android's backend stock but for find and wait. Not on a watch, whose stream isn't a shade",
     ),
     (
         "notification_post",
@@ -6354,7 +6364,7 @@ fn boot_set(
     }
     // A companion boots with the caller's timeout and admission, not the main device's own settings.
     let mut theirs = json!({});
-    for key in ["timeout_s", "admission", "admission_timeout_s", "lower_memory"] {
+    for key in ["timeout_s", "admission", "admission_timeout_s", "lower_memory", "project_file"] {
         if let Some(v) = p.get(key) {
             theirs[key] = v.clone();
         }
@@ -8182,7 +8192,8 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The open share sheet (#4100): read by this session's `observe`, worked by its gestures.
     if method == "share_sheet" {
         let req = crate::share_sheet::Request::parse(p)?;
-        let (platform, _) = resolve(s, p)?;
+        let (platform, udid) = resolve(s, p)?;
+        crate::reader_press::refuse_stock(s, platform, &udid, method, p)?;
         let mut live = crate::by_selector::Live {
             session: s,
             platform,
@@ -8196,7 +8207,8 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // A form (#4776): read by this session's `observe`, set by its gestures.
     if method == "set_ui_state" {
         let req = crate::ui_state::Request::parse(p)?;
-        let (platform, _) = resolve(s, p)?;
+        let (platform, udid) = resolve(s, p)?;
+        crate::reader_press::refuse_stock(s, platform, &udid, method, p)?;
         let mut live = crate::by_selector::Live {
             session: s,
             platform,
@@ -8229,7 +8241,8 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The tray (#2471): read by this session's `observe`, acted on by its gestures. A simulator whose store of them can't be read is asked for the rows it draws.
     if method == "notification" || method == "notifications" {
         let req = (method == "notification").then(|| crate::notification::Request::parse(p)).transpose()?;
-        let (platform, _) = resolve(s, p)?;
+        let (platform, udid) = resolve(s, p)?;
+        crate::reader_press::refuse_stock(s, platform, &udid, method, p)?;
         let mut live = crate::by_selector::Live {
             session: s,
             platform,

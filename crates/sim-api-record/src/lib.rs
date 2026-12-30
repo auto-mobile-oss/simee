@@ -934,7 +934,7 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
-            extra: Default::default(),
+            ..Default::default()
         };
         let io = |what: &str| {
             let what = what.to_owned();
@@ -943,7 +943,7 @@ impl Recorders {
         // The live lock first: a reader that finds the manifest finds the take held, never dead.
         let (recording, live) = self
             .store
-            .create_with(device, Origin { kind: OriginKind::Manual, reason: None }, clock.clone(), take::hold_live)
+            .create_with(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, clock.clone(), take::hold_live)
             .map_err(io("recording"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let discard = |why: String| {

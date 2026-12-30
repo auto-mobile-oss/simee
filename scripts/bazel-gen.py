@@ -143,6 +143,7 @@ INTEGRATION = {
     "simee-emu-gfxstream",
     "simee-emu-hvf",
     "simee-emu-proto",
+    "simee-emu-supervisor",
     "simee-emu-vmm",
     "simee-emu-x86dec",
     "simee-emu-x86diff",
@@ -154,6 +155,7 @@ INTEGRATION = {
     "simee-netshape",
     "simee-plan",
     "simee-prototype",
+    "simee-recording",
     "simee-rtc",
 }
 # Integration test files Bazel leaves to Cargo, by crate, each with why.

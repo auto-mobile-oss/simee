@@ -13,7 +13,7 @@ use serde_json::Value as Json;
 use crate::apk_zip::Archive;
 use crate::app_icon::Layers;
 use crate::arsc_edit::Table;
-use crate::axml_edit::{self as axml, Attr, Node, attr};
+use crate::axml_edit::{self as axml, Attr, Node, Value, attr};
 use crate::prototype_template::{self, Kind, Points};
 
 const MANIFEST: &str = "AndroidManifest.xml";
@@ -23,6 +23,9 @@ const PAYLOAD: &str = "assets/prototype/";
 const SPLASH_BACKGROUND: &str = "windowSplashScreenBackground";
 /// `android:name`.
 const NAME: u32 = 0x0101_0003;
+/// `android:usesPermissionFlags`, and its `neverForLocation` as the hex integer `aapt2` writes.
+const USES_PERMISSION_FLAGS: u32 = 0x0101_0644;
+const NEVER_FOR_LOCATION: Value = Value::Typed { kind: 0x11, data: 0x0001_0000 };
 /// The largest resource table read. The template's is 574 KB.
 const MAX_TABLE: usize = 32 << 20;
 
@@ -133,7 +136,14 @@ fn stamp_manifest(nodes: &mut Vec<Node>, points: &Points, s: &Stamp<'_>) -> Resu
     let at = nodes.iter().position(|n| is_permission(n) || application(n)).ok_or_else(|| missing("application"))?;
     nodes.retain(|n| !is_permission(n));
     let asked = s.permissions.iter().flat_map(|p| {
-        let attrs = vec![Attr::android("name", NAME, p)];
+        let mut attrs = vec![Attr::android("name", NAME, p)];
+        // A prototype's scan never says where the device is. Without this, Android 12 and later
+        // would give it no results unless the app held the location permission too.
+        if p == "android.permission.BLUETOOTH_SCAN" {
+            let mut flags = Attr::android("usesPermissionFlags", USES_PERMISSION_FLAGS, "");
+            (flags.raw, flags.value) = (None, NEVER_FOR_LOCATION);
+            attrs.push(flags);
+        }
         let name: std::rc::Rc<str> = "uses-permission".into();
         [Node::Start { line: 0, namespace: None, name: name.clone(), attrs }, Node::End { line: 0, namespace: None, name }]
     });
@@ -265,6 +275,21 @@ mod tests {
             std::fs::write(path, manifest(&out)).unwrap();
         }
         assert_eq!(manifest(&out), include_str!("../testdata/apk-stamp/stamped-manifest.txt"));
+    }
+
+    #[test]
+    fn a_scan_permission_says_it_never_locates() {
+        let permissions = ["android.permission.BLUETOOTH_CONNECT".to_owned(), "android.permission.BLUETOOTH_SCAN".to_owned()];
+        let out = Template::read(TEMPLATE).unwrap().stamp(&stamp(&permissions, None)).unwrap();
+        let out = manifest(&out);
+        let asked: Vec<&str> = out.lines().map(str::trim).filter(|l| l.starts_with("uses-permission")).collect();
+        assert_eq!(
+            asked,
+            [
+                "uses-permission android:name=\"android.permission.BLUETOOTH_CONNECT\"",
+                "uses-permission android:name=\"android.permission.BLUETOOTH_SCAN\" android:usesPermissionFlags=0x10000",
+            ]
+        );
     }
 
     #[test]
