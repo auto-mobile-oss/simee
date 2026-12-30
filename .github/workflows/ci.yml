@@ -1271,9 +1271,9 @@ jobs:
         part: [rest, big, api]
     env:
       BIG: simee-core simee-prototype simee-body simee-emu-vmm simee-recording simee-plan simee-a11y simee-trace
-      # simee-netshape is here for its `inspect` feature: only a command that also tests simee-api or simee turns it on, and
-      # without it 67 of its tests are silently left out.
-      API: simee-api simee simee-mcp simee-whep-tests simee-netshape
+      # The last three are here for features (`inspect`, `tls`) that only a command which also tests simee-api or simee turns
+      # on: apart from those, 67 of simee-netshape's tests are silently left out.
+      API: simee-api simee simee-mcp simee-whep-tests simee-netshape simee-api-record simee-api-stream
     steps:
       # Two commits deep: `cargo xtask check` lists the changed files against the first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
