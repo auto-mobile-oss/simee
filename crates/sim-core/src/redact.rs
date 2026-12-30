@@ -166,6 +166,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("prototype_launch", "args", "an app's launch arguments: a command line, not typed text"),
     ("car_start", "input", "an input source's name"),
     ("vehicle", "value", "a vehicle property's value (a gear, a speed, a flag)"),
+    ("tooling_xcode", "pin", "whether to save the installed Xcode as simee's pin: a boolean"),
 ];
 
 /// Whether `tool`'s parameter `name` is removed from the log as content.

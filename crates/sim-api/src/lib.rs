@@ -138,6 +138,7 @@ mod gym_check;
 mod highlight;
 mod host_app;
 mod host_app_ios;
+pub mod host_codecs;
 mod host_test;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
@@ -547,6 +548,7 @@ pub use storage::executes as reclaim_executes;
 pub use table_hash::{method_hashes, table_hash};
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::images::changes as images_change;
+pub use tooling::xcode_get::fetches as xcode_fetches;
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
 pub use undo::refuse as refuse_undone;
 
@@ -558,6 +560,12 @@ pub fn setup_consent(args: &serde_json::Value) -> String {
         return tooling::android_setup::consent(state_dir().as_deref(), args);
     }
     tooling::setup::consent(state_dir().as_deref(), args)
+}
+
+/// What a `tooling_xcode` install with no `xip` does, for the person confirming it: the page it opens in their
+/// browser, or the tool it runs.
+pub fn xcode_consent(args: &serde_json::Value) -> String {
+    tooling::xcode_get::consent(state_dir().as_deref(), args)
 }
 
 /// The default socket path: `$SIMEE_SOCKET`, else `simee.sock` in `$SIMEE_STATE_DIR` when that is

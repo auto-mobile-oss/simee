@@ -11,6 +11,7 @@ mod a11y_cli;
 mod android_test_cli;
 mod autostart;
 mod build_app_cli;
+mod cmd_parts;
 mod create_cli;
 mod desktop_cli;
 mod doctor;
@@ -181,10 +182,9 @@ struct VisionArgs {
     command: Vec<String>,
 }
 
-/// `simee ui-updates`'s arguments. A struct of their own, not fields of a `Cmd` variant: clap
-/// builds every variant's arguments in one generated function, and in a debug build each one
-/// grows that function's stack frame, which a rejected argument's error walks through (the
-/// Windows test thread overflowed at 2 MB).
+/// `simee ui-updates`'s arguments. A struct of their own, not fields of a `Cmd` variant: in a debug
+/// build each argument grows the stack frame of the function that builds its command
+/// (`cmd_parts.rs`).
 #[derive(clap::Args)]
 struct UiUpdatesArgs {
     device: String,
@@ -294,7 +294,8 @@ struct LinkStatusArgs {
     json: bool,
 }
 
-#[derive(Subcommand)]
+// Each command gets a parser function of its own: `cmd_parts.rs` says why.
+cmd_parts::split_subcommands! {
 enum Cmd {
     /// List devices. A platform that can't be listed is said on stderr, after the other one's
     /// devices, and the command fails.
@@ -3151,6 +3152,7 @@ enum Cmd {
         args: Vec<String>,
     },
 }
+}
 
 /// `simee camera`'s commands.
 #[derive(Subcommand)]
@@ -3726,6 +3728,18 @@ mod exec_exit_tests {
     }
 
     #[test]
+    fn a_canceled_command_exits_as_its_signal_says_and_a_failed_one_as_any() {
+        let ended = |ran: anyhow::Result<()>, signal| {
+            let mut err = Vec::new();
+            let code = super::ended_by(ran, signal, &mut err).map_err(|e| e.downcast::<super::ProgramExit>().map(|p| p.0).ok());
+            (code, String::from_utf8(err).expect("text"))
+        };
+        assert_eq!(ended(Err(anyhow::anyhow!("canceled: x")), Some(2)), (Err(Some(130)), "Error: canceled: x\n".to_owned()));
+        assert_eq!(ended(Err(anyhow::anyhow!("refused")), None), (Err(None), String::new()));
+        assert_eq!(ended(Ok(()), Some(2)), (Ok(()), String::new()));
+    }
+
+    #[test]
     fn the_programs_failure_is_the_commands() {
         assert_eq!(exec_exit_code(&json!({"exit_code": 1})), Some(1));
         assert_eq!(exec_exit_code(&json!({"exit_code": 0})), None);
@@ -3746,6 +3760,14 @@ impl std::fmt::Display for ProgramExit {
 }
 
 impl std::error::Error for ProgramExit {}
+
+/// What `ran` came to; when it failed after `signal` stopped it, its message goes to `err` and the command
+/// exits as one a signal ended (130 for Ctrl-C), so a script can tell a cancel from a failure.
+fn ended_by(ran: Result<()>, signal: Option<i32>, err: &mut dyn Write) -> Result<()> {
+    let (Err(e), Some(signal)) = (&ran, signal) else { return ran };
+    writeln!(err, "Error: {e:#}")?;
+    Err(ProgramExit(sim_api::shutdown::exit_code(signal)).into())
+}
 
 /// Exit status of a command whose reader closed the pipe (`simee ... | head -1`): 128 + SIGPIPE,
 /// as other Unix tools end (#4423).
@@ -3796,6 +3818,11 @@ fn main() -> Result<()> {
 
 /// The command: `main` wraps it so a closed stdout ends quietly (#4423).
 fn real_main() -> Result<()> {
+    // Before anything that reads this user's files: that process is confined, and has none.
+    if std::env::args_os().nth(1).is_some_and(|a| a == sim_api::host_codecs::COMMAND) {
+        return Ok(sim_api::host_codecs::serve()?);
+    }
+    sim_api::host_codecs::offer();
     let args = help_for_method(help_for_exec(std::env::args_os()));
     let argv: Vec<_> = args.clone().into_iter().collect();
     let namespace = namespace::requested(&argv, std::env::var_os(sim_core::namespace::ENV));
@@ -6475,7 +6502,35 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
-        Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
+        Cmd::Tooling { command } => {
+            use std::io::IsTerminal;
+            // An Xcode takes minutes: a person watching sees what it waits for.
+            let watched = std::io::stderr().is_terminal();
+            let status = std::rc::Rc::new(std::cell::RefCell::new(std::io::stderr())) as tooling_cli::Status;
+            let (mut signals, mut canceled) = (false, false);
+            let mut call = |method: &str, params: Value| {
+                if !tooling_cli::gets_xcode(method, &params) {
+                    return transport.call(method, params);
+                }
+                // As `HostTest`: a Ctrl-C ends the call, which stops the wait for the browser, `xip` or setup's step
+                // (in groups of their own) and removes the gigabytes an install had written. From here only: at the
+                // question before it, a Ctrl-C ends the command as ever.
+                if !signals {
+                    sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+                    signals = true;
+                }
+                let here = || transport.call_here(method, params);
+                let r = if watched { tooling_cli::told(&status, here) } else { here() }?;
+                canceled |= r["stopped"] == "cancelled";
+                Ok(r)
+            };
+            let ran = tooling_cli::run(command, &mut call, out, &mut ask_a_person);
+            ended_by(ran, if signals { sim_api::shutdown::signal() } else { None }, err)?;
+            // A canceled setup answers with what it did, and `setup && build` must not go on.
+            if canceled && let Some(sig) = sim_api::shutdown::signal() {
+                return Err(perf_cli::CheckExit { code: sim_api::shutdown::exit_code(sig), message: "setup was canceled".into() }.into());
+            }
+        }
         Cmd::Storage(a) => {
             use std::io::IsTerminal;
             // Progress only for a person watching: never with --json, never into a pipe or file.

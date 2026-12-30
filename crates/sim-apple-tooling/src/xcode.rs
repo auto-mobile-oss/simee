@@ -5,7 +5,8 @@
 //! no SimulatorKit. [`choose`] takes what was found (the caller probes the filesystem, see
 //! [`crate::xcode_host`]) and picks one, with the reason, so every place that needs Xcode agrees.
 //!
-//! Order: an explicit `DEVELOPER_DIR` always wins (it is a pin); then simee's own pin (a developer
+//! Order: an explicit `DEVELOPER_DIR` always wins (it is a pin); then the Xcode the project's file
+//! names ([`crate::project_xcode`], decided before [`choose`]); then simee's own pin (a developer
 //! directory saved with `tooling_xcode`, used when it still has SimulatorKit, passed over when it
 //! doesn't); then the `xcode-select` link and
 //! `xcode-select -p`, when they have SimulatorKit; then the newest installed Xcode that has it.
@@ -19,6 +20,8 @@ use sim_core::support::Version;
 pub enum Source {
     /// The `DEVELOPER_DIR` environment variable.
     Env,
+    /// The Xcode a project's `.xcode-version` or `.simee/tooling.toml` selects ([`crate::project_xcode`]).
+    Project,
     /// The developer directory simee's own pin names (`tooling_xcode`): simee and its children use
     /// it without `xcode-select` or `DEVELOPER_DIR` changing for anyone else.
     Pinned,
@@ -35,6 +38,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::Env => "DEVELOPER_DIR",
+            Source::Project => "project file",
             Source::Pinned => "simee pin",
             Source::Link => "xcode-select",
             Source::XcodeSelect => "xcode-select -p",
@@ -122,7 +126,7 @@ pub fn newest_installed(candidates: &[Candidate], kit: bool) -> Option<&Candidat
 }
 
 /// A beta app: "beta" in the app's name (`Xcode-beta.app`, `Xcode-28.0-Beta.app`).
-fn is_beta(dir: &str) -> bool {
+pub(crate) fn is_beta(dir: &str) -> bool {
     dir.split("/Contents/").next().and_then(|app| app.rsplit('/').next()).is_some_and(|n| n.to_ascii_lowercase().contains("beta"))
 }
 
@@ -144,7 +148,7 @@ pub fn not_found(candidates: &[Candidate]) -> String {
         None => "run `sudo xcode-select -s /Applications/Xcode-<version>.app`".to_owned(),
     };
     format!(
-        "no Xcode with SimulatorKit found (tried {tried}). Install Xcode ({SETUP} installs and prepares one through xcodes), or {fix}, or set DEVELOPER_DIR"
+        "no Xcode with SimulatorKit found (tried {tried}). Install Xcode ({SETUP} gets one through your browser and prepares it), or {fix}, or set DEVELOPER_DIR"
     )
 }
 
@@ -172,7 +176,7 @@ pub fn no_simulator_kit(dir: &str, source: Source, tried: &[String], installed: 
             let app = sim_core::support::xcode_app(&c.dir).unwrap_or(&c.dir);
             format!("unset it, or set it to {}; with it unset, `simee tooling xcode {app}` pins that Xcode for simee alone", c.dir)
         }
-        None => format!("unset it, and install an Xcode: {SETUP} installs and prepares one through xcodes"),
+        None => format!("unset it, and install an Xcode: {SETUP} gets one through your browser and prepares it"),
     };
     format!("DEVELOPER_DIR={dir} has no SimulatorKit{clt} (tried {tried}): {fix}")
 }
@@ -411,7 +415,7 @@ mod tests {
     #[test]
     fn no_xcode_names_simee_tooling_setup() {
         let msg = not_found(&[c(CLT, Source::XcodeSelect, true, false, None)]);
-        assert!(msg.contains("`simee tooling setup` installs and prepares one through xcodes"), "{msg}");
+        assert!(msg.contains("`simee tooling setup` gets one through your browser and prepares it"), "{msg}");
         assert!(not_found(&[]).contains("`simee tooling setup`"));
     }
 
@@ -441,7 +445,7 @@ mod tests {
         let kitless = [c(X27, Source::Installed, true, false, Some((27, 2, 0)))];
         for installed in [&[][..], &kitless[..]] {
             let msg = no_simulator_kit(CLT, Source::Env, &kit_paths(CLT), installed);
-            assert!(msg.contains("unset it, and install an Xcode: `simee tooling setup` installs"), "{msg}");
+            assert!(msg.contains("unset it, and install an Xcode: `simee tooling setup` gets one"), "{msg}");
             assert!(!msg.contains("Xcode-27.2.0.app"), "{msg}");
         }
     }

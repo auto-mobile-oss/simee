@@ -540,6 +540,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
         if !crate::tooling::xcode_sets(params) {
             return Some(Effect::Read);
         }
+        // An install adds an app and replaces none.
+        if params.get("action").and_then(serde_json::Value::as_str) == Some("install") {
+            return Some(Effect::Act);
+        }
         // Pinning and unpinning (no `action`) is simee's own state; a remove keeps the method's Destroy.
         if params.get("action").is_none_or(serde_json::Value::is_null) {
             return Some(Effect::Set);
@@ -707,7 +711,8 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 /// Whether `method` reaches beyond the device and the host: `open_url` hands a URL to the device,
 /// which may fetch it from anywhere, `stream_start` sends the screen to a media server that
 /// relays it to any viewer, `tooling_check` fetches Google's SDK manifests and `tooling_stage` its
-/// archives, and `tooling_setup` downloads Homebrew, formulae, an Xcode and runtimes. Everything else stays on this machine.
+/// archives, `tooling_setup_plan` the list of Xcode releases, and `tooling_setup` and `tooling_xcode` get an Xcode from Apple
+/// through the browser, and setup its runtimes. Everything else stays on this machine.
 pub fn open_world(method: &str) -> bool {
     matches!(
         method,
@@ -719,6 +724,8 @@ pub fn open_world(method: &str) -> bool {
             | "tooling_images"
             | "tooling_apply"
             | "tooling_setup"
+            | "tooling_setup_plan"
+            | "tooling_xcode"
     )
 }
 
@@ -1076,6 +1083,7 @@ mod tests {
         assert_eq!(e(json!({"action": "remove", "version": "16.2", "dry_run": true})), Some(Effect::Read));
         assert_eq!(e(json!({"developer_dir": "/x"})), Some(Effect::Set));
         assert_eq!(e(json!({"unpin": true})), Some(Effect::Set));
+        assert_eq!(e(json!({"action": "install", "version": "26.4", "xip": "/x/Xcode_26.4.xip"})), Some(Effect::Act));
         assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Read));
         assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Set));
     }
@@ -1143,6 +1151,7 @@ mod tests {
         }
         assert!(!effect("tap").expect("tap").idempotent() && effect("appearance").expect("appearance").idempotent());
         assert!(open_world("open_url") && open_world("stream_start") && !open_world("tap") && !open_world("stream_status"));
+        assert!(open_world("tooling_setup_plan") && open_world("tooling_xcode"));
         assert!(open_world("tooling_check") && !open_world("tooling_inventory"));
         assert!(open_world("tooling_stage") && open_world("tooling_apply") && !open_world("tooling_rollback"));
     }

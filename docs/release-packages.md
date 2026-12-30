@@ -262,6 +262,10 @@ one manifest set per release. MSIX and code signing wait until enterprise users 
 desktop need them (MSIX's package identity would give notifications and a clean uninstall, but
 needs a signed package; SmartScreen warns about an unsigned `simee.exe` either way).
 
+**Not submitted yet** (owner decision, 2026-12-29): nothing goes to `microsoft/winget-pkgs` until the
+Windows binaries are signed. 0.7.1's manifests passed `winget validate`, and a local-manifest install
+and uninstall worked on a `windows-2025` runner ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52685014867)).
+
 `scripts/winget-manifest.sh` renders the three files winget-pkgs takes, from the release's
 version and its `simee-v<version>-x86_64-pc-windows-msvc.zip` with that zip's `.sha256`:
 

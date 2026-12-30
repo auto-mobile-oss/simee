@@ -78,6 +78,9 @@ object Natives {
   /** And has them told of an ImageReader's Surface and images, which [surface] and [image] made. */
   @JvmStatic external fun readers(reader: Class<*>, surface: Long, image: Long): Boolean
 
+  /** Has MediaCodec's natives and MediaCodecList's answered by [answers] (Codecs.kt). */
+  @JvmStatic external fun codecs(codec: Class<*>, list: Class<*>, answers: Class<*>): Boolean
+
   /** Has android.os.Trace's sections, and this program's spans, kept from here on. */
   @JvmStatic external fun spans(trace: Class<*>): Boolean
 

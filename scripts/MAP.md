@@ -60,13 +60,14 @@
 - `check-feature-unification.py`: fails a registry dependency that the commands CI runs in turn (clippy, the codec-feature clippy, doc) build with different features, which rebuilds it and every crate above it (#4293); reads `cargo --unit-graph`, compiles nothing
 - `check-fixture-provenance.py`: fails a `testdata/` or `fixtures/` directory with no `provenance.jsonc` here or above it (#4111); `check-fixture-provenance-baseline.txt` lists the directories that predate it and only shrinks
 - `check-rustdoc-fresh.py`: fails a CI job that uses `tinkworks/ci-setup` and runs `cargo doc` without an `rm -rf target/doc` step before the first one and after the last: rustdoc merges each crate into the restored doc directory, 200 s against 23 s on an empty one (#3309, docs/build.md "rustdoc's restored output")
-- `check-broker-lease.sh` (tlala over every `docs/specs/BrokerLease` config, each with its expected exit code: a passing config passes, a seeded-gap config still fails; not in PR CI, #2792, #5163)
 - `check-imports.sh` (fails when a release `emu` or `simee` strongly imports a symbol newer than macOS 11.0 (CoreAudio imports must be weak))
+- `check-loom.sh` (the loom model of the frame ring's seqlock: every schedule passes, and without the writer's or the reader's fences it must fail; `models.yml` runs it, #2285)
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
 - `check-merge.sh` (pre-push checks `check.sh` can't see from the branch alone: every workspace's lockfile resolves offline, and the branch merged with a moved `origin/main` still builds)
 - `check-new-crates.sh` (lists publishable workspace crates crates.io has never heard of and stops with the steps (a first version is published by hand), #1430; `--strict` also fails when the index can't be asked)
 - `check-package-files.py`: fails a published crate whose `include` leaves out a file it compiles in, a module or its build script, which otherwise shows only when a release builds the packages; reads the sources and `cargo package --list`, compiles nothing; CI's `checks` job runs it
 - `check-porting-map.py`: fails when a simee method named in docs/automobile-tool-matrix.md's porting map is not in `METHODS` (#2537); CI's `checks` job runs it
+- `check-specs.sh` (tlala over every config in `docs/specs`, each with its expected exit code: a passing config passes, a seeded-gap config still fails; `models.yml` runs it, #2286, #2792, #5163)
 - `check-tmp-leaks.sh` (runs the workspace tests with a private `$TMPDIR` and fails when they leave `simee-*`, `sa-*`, `tlc-*`, `emu-*` or `sim-*` directories behind; the tests step of the pre-push checks, #2754)
 - `check-volumes.sh` (mounts ext4, XFS, Btrfs, exFAT, tmpfs, overlayfs and NFS, or APFS and exFAT disk images on a Mac, and runs emu-avd's file system probe and a device's clone, write and move on each, #5614)
 - `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in)
@@ -175,7 +176,7 @@
 - `x86-coherence-mistakes.sh` (plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the coherence test that has to find it; `--check` only says which patches don't apply; `x86-coherence-nightly.yml` runs it; `test-x86-coherence-mistakes.sh` tests it with a stub cargo)
 - `worktree-init.sh`: seeds a new git worktree's target dirs by APFS clone from a donor checkout (#1771)
 - `test-issue-gate.sh`: `issues.py` and its hook on planted hostile issues (`pytests/test_issue_gate.py`)
-- `test-lint.sh`: `lint.sh` against a fixture repository, each installed linter passing a clean tree and failing one seeded defect
+- `test-lint.sh`: `lint.sh` against a fixture repository, each installed linter passing a clean tree and failing one seeded defect, and `cmd-enum` failing when the enum is gone
 - `xcode-env.sh` (sourced: sets `DEVELOPER_DIR` when the selected Xcode can't build for the simulator and an installed one can, in the order `sim_core::xcode` uses)
 - `test-repo-rules.sh`: `repo-rules.sh` on a copy of the rule-read files: the rules pass, a planted `unsafe`, a drifted nextest version and an unpinned CI tool each fail (#4004)
 - `verify.sh`: the Aeneas proofs (docs/verification.md): translates each verified crate (its `crates` list) to Lean with the pinned Charon and Aeneas release (SHA-256 per platform, downloaded once into `target/tools/`), fails when `verify/`'s committed model is stale (`--regen` rewrites it), then `lake build`s the proofs; `.github/workflows/verify.yml` runs it

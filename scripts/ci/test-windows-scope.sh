@@ -48,6 +48,7 @@ for EVENT_NAME in pull_request merge_group; do
   check true "host_windows.rs" apps/emu/src/host_windows.rs
   check true "sim-winpipe" crates/sim-winpipe/src/lib.rs
   check true "emu-whpx" crates/emu-whpx/src/lib.rs
+  check true "a win.rs" crates/emu-hvf/src/win.rs
   check true "the file with the line windows-cross-lint can't build" crates/sim-rtc/src/publisher.rs
   check false "its neighbor" crates/sim-rtc/src/lib.rs
   check true "a windows module" crates/emu-sparse/src/windows.rs

@@ -389,6 +389,8 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
     // No SIM: none of its numbers is one.
     "isub" to listOf("getDefaultSubId", "getDefaultSubIdAsUser", "getDefaultDataSubId", "getDefaultSmsSubId", "getDefaultSmsSubIdAsUser", "getDefaultVoiceSubId", "getDefaultVoiceSubIdAsUser", "getPhoneId", "getSlotIndex", "getActiveDataSubscriptionId")
       .associateWith { _ -> { _: Array<out Any?> -> -1 } },
+    // On no network, which is in no country: empty, as Android promises text.
+    "phone" to mapOf("getNetworkCountryIsoForPhone" to { _ -> "" }),
     "audio" to mapOf("startWatchingRoutes" to { _ -> android.media.AudioRoutesInfo() }),
     // In flight mode it is off, and that is a state it tells.
     "wifi" to mapOf(

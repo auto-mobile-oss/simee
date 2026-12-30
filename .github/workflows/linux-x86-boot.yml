@@ -135,6 +135,7 @@ on:
       - "crates/sim-host/**"
       - "crates/sim-hostapp/**"
       - "crates/sim-hostclock/**"
+      - "crates/sim-seqlock/**"
       - "crates/sim-mcp/**"
       - "crates/sim-netshape/**"
       - "crates/sim-plan/**"

@@ -21,6 +21,13 @@ pub const EXECUTE: c_int = 4;
 const PRIVATE_ANONYMOUS: c_int = 0x22;
 pub const F_DUPFD_CLOEXEC: c_int = 1030;
 
+/// `struct timespec`, Android's and glibc's.
+#[repr(C)]
+pub struct TimeSpec {
+    pub seconds: i64,
+    pub nanoseconds: i64,
+}
+
 /// glibc's `pthread_key_t`.
 pub type Key = c_uint;
 pub type AtFork = Option<unsafe extern "C" fn()>;
@@ -34,6 +41,7 @@ unsafe extern "C" {
     pub fn pthread_setspecific(key: Key, value: *const c_void) -> c_int;
     pub fn pthread_self() -> *mut c_void;
     pub fn gettid() -> c_int;
+    pub fn clock_gettime(clock: c_int, to: *mut TimeSpec) -> c_int;
     pub fn free(at: *mut c_void);
     pub fn memcpy(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void;
     pub fn pthread_atfork(before: AtFork, parent: AtFork, child: AtFork) -> c_int;

@@ -11,18 +11,26 @@
 //! - The chunks, concatenated, are an odc cpio archive (`070707` headers, `TRAILER!!!`). Chunk
 //!   boundaries fall anywhere inside an entry, so the cpio reader is a streaming state machine.
 //!
+//! [`check`] compares the archive's own checksums (the table of contents', then `Content`'s) with what the
+//! file holds and adds up the expanded size, before anything is written. The archive's signature covers
+//! the table's checksum, so with `pkgutil`'s answer the two reach every byte that is expanded.
+//!
 //! [`expand`] reads the chunks in order, decodes them on worker threads (xz dominates the time)
 //! and hands the results to the cpio writer in order, so files are created in archive order with a
-//! bounded number of chunks in flight; a few more threads fill the small ones. It does not check
-//! the signature (`pkgutil`'s job, run before expanding) or the table of contents' checksum.
+//! bounded number of chunks in flight; a few more threads fill the small ones. It checks neither the
+//! checksums ([`check`]) nor the signature (`pkgutil`'s job): `xcode_install` does both first.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use sha1::Sha1;
+use sha2::{Digest, Sha256, Sha512};
 
 const XAR_MAGIC: u32 = 0x7861_7221;
 const XAR_HEADER_LEN: u64 = 28;
@@ -41,6 +49,12 @@ const S_IFREG: u32 = 0o100_000;
 const S_IFDIR: u32 = 0o040_000;
 const S_IFLNK: u32 = 0o120_000;
 
+/// The longest symlink target taken: it is held in memory, and no system resolves a longer one.
+const MAX_LINK: u64 = 4096;
+
+/// What the filler under a later name of a file begins with; the rest of it is zeros.
+const FILLER: &[u8] = b"NULLcanary";
+
 /// Why an xip could not be read or expanded.
 #[derive(Debug)]
 pub enum XipError {
@@ -53,8 +67,12 @@ pub enum XipError {
     Cpio(String),
     /// An entry whose path would leave the destination (`..`, absolute, or through a symlink).
     UnsafePath(String),
+    /// The bytes don't have the checksum the archive states, or it states none.
+    Checksum(String),
     /// Valid, but something this reader doesn't do (a member encoding, a file type, a platform).
     Unsupported(String),
+    /// The caller said to stop.
+    Canceled,
 }
 
 impl fmt::Display for XipError {
@@ -65,7 +83,9 @@ impl fmt::Display for XipError {
             XipError::Pbzx(m) => write!(f, "xip content is damaged: {m}"),
             XipError::Cpio(m) => write!(f, "xip payload is damaged: {m}"),
             XipError::UnsafePath(p) => write!(f, "xip entry {p:?} would leave the destination"),
+            XipError::Checksum(m) => write!(f, "xip checksum: {m}"),
             XipError::Unsupported(m) => write!(f, "xip: {m}"),
+            XipError::Canceled => f.write_str("canceled"),
         }
     }
 }
@@ -76,6 +96,24 @@ impl From<io::Error> for XipError {
     fn from(e: io::Error) -> Self {
         XipError::Io(e)
     }
+}
+
+/// A checksum the archive states.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stated {
+    /// `sha1`, `sha256`, `sha512`: the element's `style`.
+    pub style: String,
+    /// Lower-case hex.
+    pub hex: String,
+}
+
+/// Where the heap keeps the table of contents' checksum.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TocChecksum {
+    pub style: String,
+    /// Offset into the heap.
+    pub offset: u64,
+    pub size: u64,
 }
 
 /// One member of the archive's table of contents.
@@ -91,6 +129,8 @@ pub struct XarFile {
     pub size: u64,
     /// The `encoding` style, `application/octet-stream` for stored bytes.
     pub encoding: String,
+    /// The checksum of the stored bytes.
+    pub archived: Option<Stated>,
 }
 
 /// A xar archive's table of contents.
@@ -99,12 +139,154 @@ pub struct Xar {
     /// Where the heap starts in the file.
     pub heap_start: u64,
     pub files: Vec<XarFile>,
+    /// Where the table's own checksum is; `None`: the table names none.
+    pub checksum: Option<TocChecksum>,
+    /// The table as stored (compressed), which that checksum is of.
+    packed: Vec<u8>,
 }
 
 impl Xar {
     pub fn find(&self, path: &str) -> Option<&XarFile> {
         self.files.iter().find(|f| f.path == path)
     }
+
+    /// `Content`, stored as is, and where it starts in the file.
+    fn content(&self) -> Result<(&XarFile, u64), XipError> {
+        let content = self.find("Content").ok_or_else(|| XipError::NotXar("no `Content` member".into()))?;
+        if content.encoding != "application/octet-stream" && !content.encoding.is_empty() {
+            return Err(XipError::Unsupported(format!("`Content` is encoded as {}", content.encoding)));
+        }
+        Ok((content, self.at(content.offset)?))
+    }
+
+    /// The place in the file of `offset` in the heap.
+    fn at(&self, offset: u64) -> Result<u64, XipError> {
+        self.heap_start.checked_add(offset).ok_or_else(|| XipError::NotXar("offset out of range".into()))
+    }
+}
+
+/// Lets a long read stop and say how far it is. Both are called on the caller's thread.
+pub struct Watch<'a> {
+    pub canceled: &'a dyn Fn() -> bool,
+    /// Told the bytes done so far.
+    pub progress: &'a dyn Fn(u64),
+}
+
+impl Watch<'_> {
+    /// Nobody watches.
+    pub const NONE: Watch<'static> = Watch { canceled: &|| false, progress: &|_| {} };
+
+    fn check(&self) -> Result<(), XipError> {
+        if (self.canceled)() { Err(XipError::Canceled) } else { Ok(()) }
+    }
+}
+
+/// A checksum in the styles xar uses.
+enum Hasher {
+    Sha1(Sha1),
+    Sha256(Sha256),
+    Sha512(Sha512),
+}
+
+impl Hasher {
+    fn new(style: &str) -> Result<Hasher, XipError> {
+        match style {
+            "sha1" => Ok(Hasher::Sha1(Sha1::new())),
+            "sha256" => Ok(Hasher::Sha256(Sha256::new())),
+            "sha512" => Ok(Hasher::Sha512(Sha512::new())),
+            other => Err(XipError::Unsupported(format!("a checksum of style {other:?}"))),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Hasher::Sha1(_) => 20,
+            Hasher::Sha256(_) => 32,
+            Hasher::Sha512(_) => 64,
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Hasher::Sha1(h) => h.update(bytes),
+            Hasher::Sha256(h) => h.update(bytes),
+            Hasher::Sha512(h) => h.update(bytes),
+        }
+    }
+
+    fn finish(self) -> Vec<u8> {
+        match self {
+            Hasher::Sha1(h) => h.finalize().to_vec(),
+            Hasher::Sha256(h) => h.finalize().to_vec(),
+            Hasher::Sha512(h) => h.finalize().to_vec(),
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What [`check`] read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// The stored size of `Content`.
+    pub content: u64,
+    /// The payload's size once decoded: the files' bytes and their headers.
+    pub expanded: u64,
+    pub chunks: u64,
+}
+
+/// Compares the table of contents and `Content` with the checksums the archive states, and reads each
+/// chunk's header for the expanded size. Writes nothing, and holds one block of `Content` at a time.
+/// `watch` is told the bytes of `Content` read.
+pub fn check<R: Read + Seek>(r: &mut R, watch: &Watch<'_>) -> Result<Checked, XipError> {
+    let xar = read_xar(r)?;
+    let toc = xar.checksum.as_ref().ok_or_else(|| XipError::Checksum("the table of contents names none for itself".into()))?;
+    let mut hash = Hasher::new(&toc.style)?;
+    if toc.size != hash.len() as u64 {
+        return Err(XipError::Checksum(format!("the table's is {} bytes, which {} isn't", toc.size, toc.style)));
+    }
+    let mut want = vec![0u8; hash.len()];
+    r.seek(SeekFrom::Start(xar.at(toc.offset)?))?;
+    r.read_exact(&mut want).map_err(|_| XipError::NotXar("the table's checksum is cut short".into()))?;
+    hash.update(&xar.packed);
+    let have = hash.finish();
+    if have != want {
+        return Err(XipError::Checksum(format!("the table of contents has {}, not the {} stated", hex(&have), hex(&want))));
+    }
+
+    let (content, start) = xar.content()?;
+    let stated = content.archived.as_ref().ok_or_else(|| XipError::Checksum("the archive states none for `Content`".into()))?;
+    let mut hash = Hasher::new(&stated.style)?;
+    r.seek(SeekFrom::Start(start))?;
+    let (mut left, mut buf) = (content.length, vec![0u8; 1 << 20]);
+    while left > 0 {
+        watch.check()?;
+        let take = left.min(buf.len() as u64) as usize;
+        r.read_exact(&mut buf[..take]).map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof => XipError::Pbzx("`Content` is cut short".into()),
+            _ => XipError::Io(e),
+        })?;
+        hash.update(&buf[..take]);
+        left -= take as u64;
+        (watch.progress)(content.length - left);
+    }
+    let have = hex(&hash.finish());
+    if have != stated.hex {
+        return Err(XipError::Checksum(format!("`Content` has {have}, not the {} stated", stated.hex)));
+    }
+
+    r.seek(SeekFrom::Start(start))?;
+    let mut pbzx = PbzxReader::new(&mut *r, content.length)?;
+    let mut out = Checked { content: content.length, expanded: 0, chunks: 0 };
+    while let Some((size, stored)) = pbzx.next_header()? {
+        pbzx.r.seek_relative(stored as i64)?;
+        pbzx.left -= stored;
+        out.chunks += 1;
+        out.expanded = out.expanded.checked_add(size).ok_or_else(|| XipError::Pbzx("an expanded size out of range".into()))?;
+    }
+    Ok(out)
 }
 
 /// Read the header and table of contents.
@@ -132,14 +314,15 @@ pub fn read_xar<R: Read + Seek>(r: &mut R) -> Result<Xar, XipError> {
     if xml.len() as u64 > MAX_TOC {
         return Err(XipError::NotXar("table of contents is implausibly large".into()));
     }
-    let files = parse_toc(&xml)?;
+    let (files, checksum) = parse_toc(&xml)?;
     let heap_start = header_len.checked_add(packed).ok_or_else(|| XipError::NotXar("offset out of range".into()))?;
-    Ok(Xar { heap_start, files })
+    Ok(Xar { heap_start, files, checksum, packed: compressed })
 }
 
-/// The files of a xar table of contents. A small tag scanner: the table is machine-written and
-/// only `file`, `name`, `data`, `offset`, `length`, `size` and `encoding` matter.
-fn parse_toc(xml: &str) -> Result<Vec<XarFile>, XipError> {
+/// The files of a xar table of contents, and where its own checksum is. A small tag scanner: the table is
+/// machine-written and only `checksum`, `file`, `name`, `data`, `offset`, `length`, `size`, `encoding` and
+/// `archived-checksum` matter.
+fn parse_toc(xml: &str) -> Result<(Vec<XarFile>, Option<TocChecksum>), XipError> {
     struct Open {
         name: String,
         file: Option<XarFile>,
@@ -148,6 +331,8 @@ fn parse_toc(xml: &str) -> Result<Vec<XarFile>, XipError> {
     let mut stack: Vec<Open> = Vec::new();
     let mut files = Vec::new();
     let mut in_data = 0usize;
+    // The table's own checksum, outside every file.
+    let (mut checksum, mut in_checksum) = (None::<TocChecksum>, false);
     let mut rest = xml;
     while let Some(lt) = rest.find('<') {
         rest = &rest[lt + 1..];
@@ -166,6 +351,7 @@ fn parse_toc(xml: &str) -> Result<Vec<XarFile>, XipError> {
                     }
                 }
                 "data" => in_data = in_data.saturating_sub(1),
+                "checksum" => in_checksum = false,
                 _ => {}
             }
             continue;
@@ -184,7 +370,7 @@ fn parse_toc(xml: &str) -> Result<Vec<XarFile>, XipError> {
                 }
                 stack.push(Open {
                     name: String::new(),
-                    file: Some(XarFile { path: parent, offset: 0, length: 0, size: 0, encoding: String::new() }),
+                    file: Some(XarFile { path: parent, offset: 0, length: 0, size: 0, encoding: String::new(), archived: None }),
                 });
             }
             "name" if !self_closing && in_data == 0 => {
@@ -196,6 +382,25 @@ fn parse_toc(xml: &str) -> Result<Vec<XarFile>, XipError> {
                 }
             }
             "data" if !self_closing => in_data += 1,
+            "checksum" if !self_closing && stack.is_empty() => {
+                if checksum.is_some() {
+                    return Err(bad("two checksums of its own"));
+                }
+                checksum = Some(TocChecksum { style: attr(attrs, "style").unwrap_or_default().to_ascii_lowercase(), offset: 0, size: 0 });
+                in_checksum = true;
+            }
+            "offset" | "size" if in_checksum => {
+                let n: u64 = text.parse().map_err(|_| bad(&format!("the checksum's `{elem}` is not a number")))?;
+                if let Some(c) = &mut checksum {
+                    *(if elem == "offset" { &mut c.offset } else { &mut c.size }) = n;
+                }
+            }
+            "archived-checksum" if in_data > 0 => {
+                if let Some(f) = stack.last_mut().and_then(|o| o.file.as_mut()) {
+                    let style = attr(attrs, "style").unwrap_or_default().to_ascii_lowercase();
+                    f.archived = Some(Stated { style, hex: text.to_ascii_lowercase() });
+                }
+            }
             "offset" | "length" | "size" if in_data > 0 => {
                 let n: u64 = text.parse().map_err(|_| bad(&format!("`{elem}` is not a number")))?;
                 if let Some(f) = stack.last_mut().and_then(|o| o.file.as_mut()) {
@@ -217,7 +422,7 @@ fn parse_toc(xml: &str) -> Result<Vec<XarFile>, XipError> {
     if !stack.is_empty() {
         return Err(bad("unclosed <file>"));
     }
-    Ok(files)
+    Ok((files, checksum))
 }
 
 fn be_u32(b: &[u8]) -> u32 {
@@ -258,28 +463,33 @@ impl<R: Read> PbzxReader<R> {
         let mut h = [0u8; 12];
         r.read_exact(&mut h).map_err(|_| XipError::Pbzx("shorter than a pbzx header".into()))?;
         if &h[..4] != b"pbzx" {
-            return Err(XipError::Pbzx("no `pbzx` magic".into()));
+            return Err(XipError::Unsupported("`Content` has no `pbzx` magic".into()));
         }
         Ok(PbzxReader { r, left: len.saturating_sub(12) })
     }
 
-    /// The next chunk, or `None` at a clean end.
-    fn next_chunk(&mut self) -> Result<Option<Chunk>, XipError> {
-        let mut h = [0u8; 16];
-        let mut got = 0;
-        while got < h.len() {
-            match self.r.read(&mut h[got..])? {
-                0 if got == 0 => return Ok(None),
-                0 => return Err(XipError::Pbzx("a chunk header is cut short".into())),
-                n => got += n,
-            }
+    /// The next chunk's decoded size and stored length, or `None` at the stream's end. Its bytes follow in `r`.
+    fn next_header(&mut self) -> Result<Option<(u64, u64)>, XipError> {
+        if self.left == 0 {
+            return Ok(None);
         }
+        if self.left < 16 {
+            return Err(XipError::Pbzx("a chunk header is cut short".into()));
+        }
+        let mut h = [0u8; 16];
+        self.r.read_exact(&mut h).map_err(|_| XipError::Pbzx("a chunk header is cut short".into()))?;
         let size = be_u64(&h[0..8]);
         let stored_len = be_u64(&h[8..16]);
-        self.left = self.left.saturating_sub(16);
+        self.left -= 16;
         if size > MAX_CHUNK || stored_len > MAX_CHUNK || stored_len > self.left {
             return Err(XipError::Pbzx(format!("a chunk of {size}/{stored_len} bytes")));
         }
+        Ok(Some((size, stored_len)))
+    }
+
+    /// The next chunk, or `None` at a clean end.
+    fn next_chunk(&mut self) -> Result<Option<Chunk>, XipError> {
+        let Some((size, stored_len)) = self.next_header()? else { return Ok(None) };
         let mut stored = vec![0u8; stored_len as usize];
         self.r.read_exact(&mut stored).map_err(|_| XipError::Pbzx("a chunk is cut short".into()))?;
         self.left -= stored_len;
@@ -331,19 +541,23 @@ impl Default for ExpandOptions {
     }
 }
 
-/// Expand the xip in `r` into `dest` (created if missing).
-pub fn expand<R: Read + Seek + Send>(r: &mut R, dest: &Path, opts: &ExpandOptions) -> Result<ExpandStats, XipError> {
+/// Expand the xip in `r` into `dest` (created if missing). `watch` is told the decoded bytes so far;
+/// canceled, what was written stays for the caller to remove, and no thread still writes.
+pub fn expand<R: Read + Seek + Send>(r: &mut R, dest: &Path, opts: &ExpandOptions, watch: &Watch<'_>) -> Result<ExpandStats, XipError> {
     let xar = read_xar(r)?;
-    let content = xar.find("Content").ok_or_else(|| XipError::NotXar("no `Content` member".into()))?;
-    if content.encoding != "application/octet-stream" && !content.encoding.is_empty() {
-        return Err(XipError::Unsupported(format!("`Content` is encoded as {}", content.encoding)));
-    }
-    let start = xar.heap_start.checked_add(content.offset).ok_or_else(|| XipError::NotXar("offset out of range".into()))?;
+    let (content, start) = xar.content()?;
     r.seek(SeekFrom::Start(start))?;
     let pbzx = PbzxReader::new(r.take(content.length), content.length)?;
     fs::create_dir_all(dest)?;
     let mut cpio = CpioWriter::new(dest.to_path_buf());
-    let chunks = decode_in_order(pbzx, opts, |data| cpio.feed(data))?;
+    let mut done = 0;
+    let chunks = decode_in_order(pbzx, opts, watch, |data| {
+        cpio.feed(data)?;
+        done += data.len() as u64;
+        (watch.progress)(done);
+        Ok(())
+    })?;
+    watch.check()?;
     let mut stats = cpio.finish()?;
     stats.chunks = chunks;
     Ok(stats)
@@ -354,6 +568,7 @@ pub fn expand<R: Read + Seek + Send>(r: &mut R, dest: &Path, opts: &ExpandOption
 fn decode_in_order<R: Read + Send>(
     mut pbzx: PbzxReader<R>,
     opts: &ExpandOptions,
+    watch: &Watch<'_>,
     mut sink: impl FnMut(&[u8]) -> Result<(), XipError>,
 ) -> Result<u64, XipError> {
     let window = opts.window.max(1);
@@ -412,7 +627,13 @@ fn decode_in_order<R: Read + Send>(
             let mut next = 0u64;
             // The producer ends the stream by dropping its senders, so the channel closing with
             // nothing pending is the clean end.
-            while let Ok((index, decoded)) = done_rx.recv() {
+            loop {
+                watch.check()?;
+                let (index, decoded) = match done_rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(done) => done,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
                 pending.insert(index, decoded?);
                 while let Some(data) = pending.remove(&next) {
                     sink(&data)?;
@@ -456,6 +677,8 @@ enum Sink {
     /// A file of at most [`SMALL`] bytes, collected here and written by a helper thread.
     Small(File, Vec<u8>),
     Link(Vec<u8>),
+    /// The filler under a later name of a file, and how much of it came.
+    Filler(u64),
     Skip,
 }
 
@@ -556,13 +779,18 @@ struct CpioWriter {
     /// Bytes of a header or name split across feeds.
     buf: Vec<u8>,
     stats: ExpandStats,
-    /// Files with several links, by (device, inode): where the first was written.
-    links: HashMap<(u64, u64), PathBuf>,
+    /// Files with several links, by (device, inode): where the first was written, and how many bytes.
+    links: HashMap<(u64, u64), (PathBuf, u64)>,
+    /// Every entry's name in lower case: an archive that names a path twice would expand differently on a
+    /// volume that tells case apart than on one that doesn't.
+    names: HashSet<String>,
     /// Directories whose mode is applied at the end (a read-only one would block its children).
     dir_modes: Vec<(PathBuf, u32)>,
     /// The last parent directory checked for symlinks.
     checked_parent: Option<PathBuf>,
     helpers: Helpers,
+    /// The first header was read.
+    started: bool,
 }
 
 impl CpioWriter {
@@ -573,9 +801,11 @@ impl CpioWriter {
             buf: Vec::new(),
             stats: ExpandStats::default(),
             links: HashMap::new(),
+            names: HashSet::new(),
             dir_modes: Vec::new(),
             checked_parent: None,
             helpers: Helpers::new(),
+            started: false,
         }
     }
 
@@ -588,6 +818,11 @@ impl CpioWriter {
                     self.buf.extend_from_slice(&data[..take]);
                     data = &data[take..];
                     if self.buf.len() == ODC_HEADER_LEN {
+                        // Something else from the first byte on is another format, not damage.
+                        if !self.started && &self.buf[..6] != ODC_MAGIC {
+                            return Err(XipError::Unsupported("the payload isn't an odc cpio archive".into()));
+                        }
+                        self.started = true;
                         let header = parse_odc(&self.buf)?;
                         self.buf.clear();
                         self.phase = Phase::Name { header };
@@ -600,7 +835,7 @@ impl CpioWriter {
                     data = &data[take..];
                     if self.buf.len() == header.name_len {
                         let raw = std::mem::take(&mut self.buf);
-                        self.begin_entry(header, &raw)?;
+                        self.begin_entry(header, &raw).map_err(|e| at_entry(e, &raw))?;
                     }
                 }
                 Phase::Data { entry, left } => {
@@ -611,6 +846,13 @@ impl CpioWriter {
                             *written += take as u64;
                         }
                         Sink::Small(_, bytes) | Sink::Link(bytes) => bytes.extend_from_slice(&data[..take]),
+                        Sink::Filler(at) => {
+                            if !is_filler(*at, &data[..take]) {
+                                let path = entry.path.display();
+                                return Err(XipError::Unsupported(format!("{path}: another name of a file, with bytes of its own")));
+                            }
+                            *at += take as u64;
+                        }
                         Sink::Skip => {}
                     }
                     *left -= take as u64;
@@ -645,6 +887,11 @@ impl CpioWriter {
             }
             None => return Err(XipError::UnsafePath(name.to_string())),
         };
+        // By its parts: `./a` and `a` are one path.
+        let known = path.strip_prefix(&self.dest).unwrap_or(&path).to_string_lossy().to_lowercase();
+        if !self.names.insert(known) {
+            return Err(twice(name));
+        }
         if let Some(parent) = path.parent() {
             self.ensure_parent(parent, name)?;
         }
@@ -659,31 +906,39 @@ impl CpioWriter {
                 self.dir_modes.push((path.clone(), h.mode));
                 Sink::Skip
             }
+            S_IFLNK if h.size > MAX_LINK => {
+                return Err(XipError::Cpio(format!("{name}: a symlink target of {} bytes", h.size)));
+            }
             S_IFLNK => Sink::Link(Vec::new()),
             S_IFREG => {
                 let key = (h.dev, h.ino);
                 let first = if h.nlink > 1 { self.links.get(&key).cloned() } else { None };
                 match first {
-                    // A later name of a file already written: link it, and take the bytes if this
-                    // entry carries them (newc puts them on the last name).
-                    Some(first) if h.size == 0 => {
+                    // A later name of a file already written: link it. Apple's archives have a file's bytes under
+                    // its first name, and as many of filler (`NULLcanary`, then zeros) under each later one,
+                    // so those are passed over; only a file whose first name came empty takes them here.
+                    Some((first, written)) if written > 0 || h.size == 0 => {
+                        if h.size != 0 && h.size != written {
+                            return Err(XipError::Unsupported(format!("{name}: another name of a file, with another size")));
+                        }
                         self.check_link_source(&first, name)?;
-                        self.replace(&path)?;
+                        Self::unused(&path, name)?;
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
-                        Sink::Skip
+                        Sink::Filler(0)
                     }
-                    Some(first) => {
+                    Some((first, _)) => {
                         self.check_link_source(&first, name)?;
-                        self.replace(&path)?;
+                        Self::unused(&path, name)?;
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
+                        self.links.insert(key, (path.clone(), h.size));
                         Sink::File(open_existing(&path)?, 0)
                     }
                     None => {
-                        self.replace(&path)?;
+                        Self::unused(&path, name)?;
                         if h.nlink > 1 {
-                            self.links.insert(key, path.clone());
+                            self.links.insert(key, (path.clone(), h.size));
                         }
                         self.stats.files += 1;
                         let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
@@ -720,27 +975,19 @@ impl CpioWriter {
             }
             Sink::Link(target) => {
                 let target = String::from_utf8(target).map_err(|_| XipError::Cpio("a symlink target is not UTF-8".into()))?;
-                self.replace(&entry.path)?;
+                Self::unused(&entry.path, &target)?;
                 make_symlink(&target, &entry.path)?;
                 self.stats.symlinks += 1;
             }
-            Sink::Skip => {}
+            Sink::Filler(_) | Sink::Skip => {}
         }
         Ok(())
     }
 
-    /// Remove whatever is at `path` and forget what was recorded at or under it: a hard-link
-    /// source, a directory mode to apply at the end, the verified parent. Everything recorded exists,
-    /// so where nothing was there is nothing to forget: a fresh expansion never searches the records
-    /// (Xcode has 126,000 files and 11,000 directories).
-    fn replace(&mut self, path: &Path) -> io::Result<()> {
-        if !remove_if_exists(path)? {
-            return Ok(());
-        }
-        self.links.retain(|_, p| !p.starts_with(path));
-        self.dir_modes.retain(|(p, _)| !p.starts_with(path));
-        self.checked_parent = None;
-        Ok(())
+    /// Refuses a `path` that is there already: the destination starts empty, so an entry put it there under a
+    /// name this volume takes for the same.
+    fn unused(path: &Path, name: &str) -> Result<(), XipError> {
+        if fs::symlink_metadata(path).is_ok() { Err(twice(name)) } else { Ok(()) }
     }
 
     /// A hard link's source must still be a regular file with no symlink on its way.
@@ -790,8 +1037,14 @@ impl CpioWriter {
     }
 }
 
-/// Open a file that exists for writing from the start, never following a symlink.
+/// Open a file this expansion wrote for writing from the start, never following a symlink. It has its own mode
+/// by now, often a read-only one: the caller seals it again.
 fn open_existing(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
     let mut o = fs::OpenOptions::new();
     o.write(true).truncate(true);
     #[cfg(unix)]
@@ -802,14 +1055,22 @@ fn open_existing(path: &Path) -> io::Result<File> {
     o.open(path)
 }
 
-/// Removes what is at `path`; whether anything was.
-fn remove_if_exists(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(path)?,
-        Ok(_) => fs::remove_file(path)?,
-        Err(_) => return Ok(false),
-    }
-    Ok(true)
+/// Names the entry an I/O error is about.
+fn at_entry(e: XipError, raw_name: &[u8]) -> XipError {
+    let XipError::Io(e) = e else { return e };
+    let name = String::from_utf8_lossy(raw_name);
+    XipError::Io(io::Error::new(e.kind(), format!("{}: {e}", name.trim_end_matches('\0'))))
+}
+
+fn twice(name: &str) -> XipError {
+    XipError::Cpio(format!("{name} is in the archive twice"))
+}
+
+/// Whether `data`, from byte `at` on, is what Apple's archives have under a file's later names.
+fn is_filler(at: u64, data: &[u8]) -> bool {
+    let mark = FILLER.get(usize::try_from(at).unwrap_or(usize::MAX)..).unwrap_or_default();
+    let (head, rest) = data.split_at(mark.len().min(data.len()));
+    (mark.starts_with(head) || head.iter().all(|b| *b == 0)) && rest.iter().all(|b| *b == 0)
 }
 
 /// `name` under `dest` when every component is a plain name; `None` for `.`, `..` or an absolute path.

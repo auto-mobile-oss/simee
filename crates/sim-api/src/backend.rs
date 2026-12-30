@@ -432,6 +432,13 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("sdk_request", Platform::Ios, Support::All, Support::Missing),
     ("sdk_capabilities", Platform::Android, Support::All, Support::Missing),
     ("sdk_capabilities", Platform::Ios, Support::All, Support::Missing),
+    // `tooling_xcode {action: install}` (#3662), its other calls have one path and refuse `backend`. Native: simee's
+    // `.xip` reader. Stock: `xip --expand`. It picks for itself: only a format native doesn't read goes on to stock.
+    // With no `xip`, native waits for the browser's download; stock is an installed `xcodes` or `mas`, only when asked for.
+    ("tooling_xcode", Platform::Ios, Support::All, Support::All),
+    // How a missing Xcode gets here: that browser step, or an installed `xcodes`.
+    ("tooling_setup_plan", Platform::Ios, Support::All, Support::All),
+    ("tooling_setup", Platform::Ios, Support::All, Support::All),
 ];
 
 /// Whether `method` may change the device: anything the catalog doesn't call read-only (an
@@ -717,6 +724,10 @@ mod tests {
             }
             // They run in `simee-api-record`, whose own test reads its source.
             if matches!(*m, "record_start" | "record_stop") {
+                continue;
+            }
+            // They run in `simee-api-tooling`, which has no device: `xcode_install`, `xcode_get` and `setup`'s tests hold them to both paths.
+            if matches!(*m, "tooling_xcode" | "tooling_setup_plan" | "tooling_setup") {
                 continue;
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).

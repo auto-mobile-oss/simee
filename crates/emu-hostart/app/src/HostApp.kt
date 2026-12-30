@@ -202,6 +202,7 @@ object HostApp {
     check(Natives.strongRefs(Class.forName("com.android.internal.util.VirtualRefBasePtr"))) { "VirtualRefBasePtr was not replaced" }
     Natives.pixels()
     Surfaces.install()
+    Codecs.install(work)
     EmptyWebView.install()
     // API 36's are other methods, and layoutlib 16 answers them.
     if (android.os.Build.VERSION.SDK_INT < 36) {
@@ -227,8 +228,15 @@ object HostApp {
     }
     check(Natives.processFacts(android.os.Process::class.java, SystemClock::class.java, android.os.Debug::class.java)) { "Process's natives were not replaced" }
     noMemoryReports()
+    asZygote()
     System.setProperty("java.io.tmpdir", work.path)
     if (Looper.myLooper() == null) @Suppress("DEPRECATION") Looper.prepareMainLooper()
+  }
+
+  /** What a phone's zygote sets for every app: which file names go with which kinds of file, and how the app names itself to web servers. */
+  private fun asZygote() {
+    libcore.content.type.MimeMap.setDefaultSupplier(java.util.function.Supplier { method(Class.forName("android.content.type.DefaultMimeMapFactory"), "create", 0).on(null) as libcore.content.type.MimeMap })
+    System.setProperty("http.agent", method(Class.forName("com.android.internal.os.RuntimeInit"), "getDefaultUserAgent", 0).on(null) as String)
   }
 
   /**

@@ -14,6 +14,8 @@ use sim_apple_tooling::xcode_releases::{self, Origin, Release};
 use sim_apple_tooling::xcode_remove::{self, Facts, Installed};
 use sim_apple_tooling::{project_pins, xcode_version};
 
+use super::xcode_get;
+use super::xcode_install::{self, Install};
 use crate::params::{opt_bool, opt_u64, str_param};
 
 /// `developer_dir` and `unpin`; naming both is refused.
@@ -36,14 +38,15 @@ pub(crate) fn prepare(p: &Value) -> Result<Option<Request>, String> {
             return Err(format!("`prepare` is `plan`, not '{other}': simee prints the privileged steps, an administrator runs them"));
         }
     }
-    if let Some(k) = ["action", "developer_dir"].into_iter().find(|k| str_param(p, k).is_some()) {
+    let others = ["action", "developer_dir"].iter().chain(xcode_install::ONLY);
+    if let Some(k) = others.into_iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null() && v != &Value::Bool(false))) {
         return Err(format!("`prepare` doesn't take `{k}`: name the Xcode with `version`"));
     }
     if opt_bool(p, "unpin")?.unwrap_or(false) {
         return Err("`prepare` doesn't take `unpin`".into());
     }
     let xcode = str_param(p, "version").map(apple_setup::parse_xcode).transpose()?;
-    Ok(Some(Request { xcode, runtimes: Vec::new(), select: opt_bool(p, "select")?.unwrap_or(false) }))
+    Ok(Some(Request { xcode, select: opt_bool(p, "select")?.unwrap_or(false), ..Request::default() }))
 }
 
 /// What `action` asks for besides reading and pinning (#3662).
@@ -53,13 +56,21 @@ pub(crate) enum Action<'a> {
     List { refresh: bool, prerelease: bool, limit: usize },
     /// Move an installed Xcode to the Trash: named by `version` or by `developer_dir`.
     Remove { version: Option<&'a str>, developer_dir: Option<&'a str>, dry_run: bool },
+    /// Install a release from a `.xip` this host can read, or get it first.
+    Install(Install),
 }
 
 /// The `action` a call names, or `None` for the read-and-pin call. `list` and `remove` take no
 /// `unpin`; `remove` names its Xcode with `version` or `developer_dir`, never both and never
-/// neither.
+/// neither. What only an install takes is refused elsewhere, not ignored.
 pub(crate) fn action(p: &Value) -> Result<Option<Action<'_>>, String> {
-    let Some(name) = str_param(p, "action") else {
+    let name = str_param(p, "action");
+    if name != Some("install")
+        && let Some(k) = xcode_install::ONLY.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null() && v != &Value::Bool(false)))
+    {
+        return Err(format!("`{k}` is for `action: install`"));
+    }
+    let Some(name) = name else {
         return Ok(None);
     };
     if opt_bool(p, "unpin")?.unwrap_or(false) {
@@ -83,7 +94,8 @@ pub(crate) fn action(p: &Value) -> Result<Option<Action<'_>>, String> {
             (Some(_), Some(_)) => Err("name the Xcode with `version` or `developer_dir`, not both".into()),
             _ => Ok(Some(Action::Remove { version, developer_dir: dir, dry_run: opt_bool(p, "dry_run")?.unwrap_or(false) })),
         },
-        other => Err(format!("unknown `action` {other:?}: `list` or `remove` (omit it to read or pin)")),
+        "install" => xcode_install::options(p).map(|i| Some(Action::Install(i))),
+        other => Err(format!("unknown `action` {other:?}: `list`, `install` or `remove` (omit it to read or pin)")),
     }
 }
 
@@ -92,6 +104,10 @@ pub(crate) trait Host {
     fn installed(&self) -> Vec<Installed>;
     /// The Xcode in use and why.
     fn in_use(&self) -> Option<(String, String)>;
+    /// The project's file, when it decides the Xcode in use.
+    fn in_use_file(&self) -> Option<PathBuf>;
+    /// The one in use outside the working directory's project, and why.
+    fn in_use_elsewhere(&self) -> Option<(String, String)>;
     fn simee_pin(&self) -> Option<String>;
     fn xcode_version_file(&self) -> Option<xcode_version::FoundPin>;
     fn tooling_file(&self) -> Option<project_pins::FoundPins>;
@@ -99,6 +115,7 @@ pub(crate) trait Host {
     fn service_apps(&self) -> Option<Vec<String>>;
     fn releases(&self, refresh: bool) -> Result<(Vec<Release>, Origin), String>;
     fn trash(&self, app: &Path) -> Result<PathBuf, String>;
+    fn install(&self, i: &Install) -> Result<Value, String>;
 }
 
 /// This host: its filesystem, `simctl` and the process list, the state dir's cache and pin.
@@ -113,6 +130,15 @@ impl Host for Real<'_> {
 
     fn in_use(&self) -> Option<(String, String)> {
         xcode_host::resolve().chosen.ok().map(|c| (c.dir, c.reason))
+    }
+
+    fn in_use_file(&self) -> Option<PathBuf> {
+        xcode_host::resolve().chosen.ok().filter(|c| c.source == sim_apple_tooling::xcode::Source::Project)?;
+        sim_apple_tooling::project_xcode::read_up(&std::env::current_dir().ok()?).map(|w| w.file)
+    }
+
+    fn in_use_elsewhere(&self) -> Option<(String, String)> {
+        xcode_host::resolve_outside_projects().chosen.ok().map(|c| (c.dir, c.reason))
     }
 
     fn simee_pin(&self) -> Option<String> {
@@ -177,11 +203,20 @@ impl Host for Real<'_> {
     fn trash(&self, app: &Path) -> Result<PathBuf, String> {
         xcode_remove::trash(app)
     }
+
+    fn install(&self, i: &Install) -> Result<Value, String> {
+        match &i.fetch {
+            Some(fetch) => xcode_get::here(self.state_dir, self.installed(), i, fetch),
+            None => xcode_install::here(self.state_dir, &self.installed(), i),
+        }
+    }
 }
 
 fn facts(host: &dyn Host) -> Facts {
     Facts {
         in_use: host.in_use(),
+        in_use_file: host.in_use_file(),
+        in_use_elsewhere: host.in_use_elsewhere(),
         simee_pin: host.simee_pin(),
         xcode_version_file: host.xcode_version_file(),
         tooling_file: host.tooling_file(),
@@ -195,6 +230,7 @@ pub(crate) fn run(host: &dyn Host, action: &Action<'_>) -> Result<Value, String>
     match action {
         Action::List { refresh, prerelease, limit } => Ok(list(host, *refresh, *prerelease, *limit)),
         Action::Remove { version, developer_dir, dry_run } => remove(host, *version, *developer_dir, *dry_run),
+        Action::Install(i) => host.install(i),
     }
 }
 
@@ -401,6 +437,8 @@ mod tests {
     /// A host with two Xcodes installed, 27.2 in use, and nothing else in the way.
     struct Fake {
         in_use: Option<(String, String)>,
+        in_use_file: Option<PathBuf>,
+        in_use_elsewhere: Option<(String, String)>,
         simee_pin: Option<String>,
         version_file: Option<&'static str>,
         booted: Vec<String>,
@@ -413,6 +451,8 @@ mod tests {
         fn new() -> Self {
             Fake {
                 in_use: Some((format!("{NEW}/Contents/Developer"), "the newest installed Xcode".into())),
+                in_use_file: None,
+                in_use_elsewhere: None,
                 simee_pin: None,
                 version_file: None,
                 booted: Vec::new(),
@@ -437,11 +477,17 @@ mod tests {
         fn in_use(&self) -> Option<(String, String)> {
             self.in_use.clone()
         }
+        fn in_use_file(&self) -> Option<PathBuf> {
+            self.in_use_file.clone()
+        }
+        fn in_use_elsewhere(&self) -> Option<(String, String)> {
+            self.in_use_elsewhere.clone()
+        }
         fn simee_pin(&self) -> Option<String> {
             self.simee_pin.clone()
         }
         fn xcode_version_file(&self) -> Option<xcode_version::FoundPin> {
-            self.version_file.and_then(|t| xcode_version::find(Path::new("/proj"), |_| Some(t.to_owned())))
+            self.version_file.and_then(|t| xcode_version::find(Path::new("/proj"), |_| Ok(t.to_owned())))
         }
         fn tooling_file(&self) -> Option<project_pins::FoundPins> {
             None
@@ -458,6 +504,9 @@ mod tests {
         fn trash(&self, app: &Path) -> Result<PathBuf, String> {
             self.trashed.borrow_mut().push(app.to_owned());
             Ok(PathBuf::from(format!("/home/u/.Trash/{}", app.file_name().unwrap().to_str().unwrap())))
+        }
+        fn install(&self, _: &Install) -> Result<Value, String> {
+            unreachable!("`xcode_install`'s tests install")
         }
     }
 
@@ -545,6 +594,23 @@ mod tests {
         assert!(host.trashed.borrow().is_empty());
         // The other Xcode is free of all of it.
         assert!(run(&host, &Action::Remove { version: Some("27.2"), developer_dir: None, dry_run: true }).is_ok());
+    }
+
+    #[test]
+    fn remove_refuses_the_xcode_used_outside_the_project_and_names_a_file_that_chose_a_stand_in() {
+        let act = |version| Action::Remove { version: Some(version), developer_dir: None, dry_run: false };
+        let mut host = Fake::new();
+        host.in_use_elsewhere = Some((format!("{APP}/Contents/Developer"), "xcode-select names it".into()));
+        let err = run(&host, &act("16.2")).unwrap_err();
+        assert!(err.contains("outside this project"), "{err}");
+        host.in_use_file = Some("/proj/.xcode-version".into());
+        let err = run(&host, &act("27.2")).unwrap_err();
+        assert!(err.contains("the release /proj/.xcode-version names"), "{err}");
+        // A file that says nothing readable may pin any of them.
+        host = Fake::new();
+        host.version_file = Some("soon");
+        assert!(run(&host, &act("16.2")).unwrap_err().contains(".xcode-version"));
+        assert!(host.trashed.borrow().is_empty());
     }
 
     #[test]

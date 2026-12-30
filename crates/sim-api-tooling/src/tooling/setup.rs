@@ -1,23 +1,25 @@
 //! `tooling_setup_plan` and `tooling_setup` (#1357): guided Apple setup. The plan reads the host
-//! (Homebrew, xcodes, aria2, each Xcode's license and first-launch state, the runtimes its SDKs are
-//! paired with, `xcode-select`) and returns the exact commands that would run, every license they
+//! (each Xcode's license and first-launch state, the runtimes its SDKs are paired with, xcodes,
+//! `xcode-select`) and returns the exact commands that would run, every license they
 //! accept by name, and a `plan_token` (`sim_apple_tooling::apple_setup`, which holds the logic). Running it
 //! takes `tooling_setup` with the same options and that token: the token is the one consent for
-//! everything in the plan, Homebrew's install and the license included. A changed plan needs a new
+//! everything in the plan, the download and the license included. A changed plan needs a new
 //! token; a plan that is a part of the reviewed one (steps done since, by a run that stopped or by
 //! the user in their terminal) runs what is left.
 //!
-//! simee runs the user's own tools and bundles none. A step that needs root runs as `sudo -n`, and
+//! An Xcode that isn't installed comes through the user's browser (`xcode_get`, #3662): that step runs in
+//! this process, and a download that takes longer than its wait ends the run with `needs_download`, which the
+//! same call continues. A step that needs root runs as `sudo -n`, and
 //! when sudo wants a password the run stops and names the command for the user's terminal. A user
 //! who can't use sudo (#6016) never tries it: the run stops with `needs_admin` and saves
-//! `xcode-prepare.sh`, the script an administrator runs once, and the same call then goes on. An
-//! Apple ID sign-in is never simee's: the run stops and says to run `xcodes signin`.
+//! `xcode-prepare.sh`, the script an administrator runs once, and the same call then goes on; a plan that
+//! would first download an Xcode such a user can't finish is blocked. An
+//! Apple sign-in is never simee's: it is on Apple's page, or in `xcodes signin`.
 //!
 //! What it keeps, in `<state>/tooling/setup/` (0700): `plans/<token>.json` (each plan's commands,
 //! target and licenses under its token, saved by `tooling_setup_plan`; the newest 20, none older
 //! than a day), `log.jsonl` (0600: every step run, with a failed step's exit and reason, and every
-//! accepted license with its version and time), `run.lock` (held for a run: one at a time) and
-//! `homebrew-install.sh` (Homebrew's installer, downloaded by a plan that installs Homebrew).
+//! accepted license with its version and time) and `run.lock` (held for a run: one at a time).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,7 +27,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_apple_tooling::apple_setup::{self as setup, Plan, Probe, Request, Step};
-use sim_apple_tooling::xcode_prepare;
+use sim_apple_tooling::xcode_releases::Release;
+use sim_apple_tooling::{xcode_download, xcode_install, xcode_prepare};
+use sim_core::backend::Requested;
 
 use crate::params::str_param;
 use crate::progress::{call_canceled, call_step};
@@ -63,8 +67,13 @@ pub fn options(p: &Value) -> Result<Options, String> {
         Some(_) => return Err("`runtimes` is a list: iOS, watchOS, tvOS, visionOS".into()),
     };
     let select = crate::params::opt_bool(p, "select")?.unwrap_or(false);
+    let backend = Requested::parse(str_param(p, "backend"))?;
+    let sha256 = str_param(p, "xip_sha256").map(xcode_install::parse_sha256).transpose()?;
+    if sha256.is_some() && xcode.is_none() {
+        return Err("`xip_sha256` is of one release's .xip: name the release with `xcode`".into());
+    }
     Ok(Options {
-        request: Request { xcode, runtimes, select },
+        request: Request { xcode, runtimes, select, backend, sha256 },
         plan_token: str_param(p, "plan_token").map(str::to_owned),
         try_sudo: crate::params::opt_bool(p, "try_sudo")?.unwrap_or(false),
     })
@@ -87,6 +96,10 @@ pub struct SetupView<'a> {
     pub state: &'a Path,
     pub probe: &'a dyn Fn() -> Result<Probe, String>,
     pub exec: &'a dyn Fn(&Step) -> Exec,
+    /// The releases Apple has published.
+    pub releases: &'a dyn Fn() -> Result<Vec<Release>, String>,
+    /// `tooling_xcode {action: install}` with no `xip`: its answer.
+    pub get: &'a dyn Fn(&setup::Get) -> Result<Value, String>,
 }
 
 /// `named`: with its command. A step this user leaves to an administrator is only described: root runs
@@ -101,6 +114,9 @@ fn step_json(s: &Step, named: bool) -> Value {
     });
     if named {
         out["command"] = json!(s.command());
+    }
+    if let Some(g) = &s.get {
+        out["download"] = json!({"url": g.download.url(), "file": g.download.file(), "requires_macos": g.download.requires});
     }
     out
 }
@@ -177,11 +193,6 @@ pub(super) fn plans_dir(state: &Path) -> PathBuf {
     setup_dir(state).join("plans")
 }
 
-/// Where a plan that installs Homebrew saves its installer before running it.
-pub fn installer_path(state: &Path) -> PathBuf {
-    setup_dir(state).join("homebrew-install.sh")
-}
-
 /// How many saved plans are kept, and for how long: a token older than that is planned again.
 const PLANS_KEPT: usize = 20;
 const PLAN_AGE: Duration = Duration::from_secs(24 * 3600);
@@ -200,6 +211,7 @@ fn save_plan(state: &Path, token: &str, req: &Request, p: &Plan) {
         "select": req.select,
         "target": p.target.as_ref().map(|t| t.app.clone()),
         "lines": p.lines(),
+        "opens": p.steps.iter().find_map(|s| s.get.as_ref()).map(|g| g.download.url()),
         "licenses": p.licenses.iter().map(|l| json!({"name": l.name, "license_id": l.license_id, "covers": l.covers})).collect::<Vec<_>>(),
     });
     let path = dir.join(format!("{token}.json"));
@@ -266,12 +278,15 @@ pub fn consent(state: Option<&Path>, args: &Value) -> String {
         return format!(
             "run the Apple setup plan with token `{token}` on this Mac ({asked}). No plan with that token and these options is saved here, \
              so the commands can't be listed: nothing runs unless the host's plan now hashes to that token, and then every command it \
-             lists runs (it may install Homebrew, xcodes and aria2, an Xcode and simulator runtimes, and run `sudo xcodebuild -license \
+             lists runs (it may open Apple's download page in your browser, install an Xcode and simulator runtimes, and run `sudo xcodebuild -license \
              accept`) and YOU ACCEPT the {} and any other license it names. Review the plan from `tooling_setup_plan` first",
             setup::XCODE_LICENSE
         );
     };
     let steps = p["lines"].as_array().map_or(0, Vec::len);
+    let opens = p["opens"].as_str().map_or(String::new(), |url| {
+        format!(" It opens {url} in your browser, where you sign in to Apple yourself, and installs the Xcode you download there.")
+    });
     let licenses: Vec<String> = p["licenses"]
         .as_array()
         .into_iter()
@@ -284,7 +299,7 @@ pub fn consent(state: Option<&Path>, args: &Value) -> String {
     let accepts = if licenses.is_empty() { "it accepts no license".to_owned() } else { format!("YOU ACCEPT {}", licenses.join("; and ")) };
     format!(
         "run the Apple setup plan with token `{token}` on this Mac ({asked}; target {}): its {steps} command{} run{} as \
-         `tooling_setup_plan` listed them, without further prompts, and {accepts}. Nothing runs if the plan changed since",
+         `tooling_setup_plan` listed them, without further prompts, and {accepts}.{opens} Nothing runs if the plan changed since",
         p["target"].as_str().unwrap_or("?"),
         if steps == 1 { "" } else { "s" },
         if steps == 1 { "s" } else { "" },
@@ -353,18 +368,29 @@ pub(super) fn unix(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The host as `v` reads it, with the place a plan saves Homebrew's installer.
-fn probe(v: &SetupView) -> Result<Probe, String> {
+/// The host as `v` reads it, with where Apple has the Xcode asked for when it has to come through the browser.
+fn probe(v: &SetupView, req: &Request) -> Result<Probe, String> {
     let mut p = (v.probe)()?;
-    p.installer = installer_path(v.state).display().to_string();
+    if let Some(want) = req.xcode.filter(|w| req.backend != Requested::Stock && !p.installed.iter().any(|x| x.version == Some(*w))) {
+        p.download = Some((v.releases)().and_then(|r| xcode_download::find(&r, want, p.arm64)));
+    }
     Ok(p)
+}
+
+/// The plan for `o` on this host, blocked before a download this user can't finish.
+fn planned(probe: &Probe, o: &Options) -> Plan {
+    let mut p = setup::plan(probe, &o.request);
+    if !o.try_sudo {
+        setup::stop_without_admin(&mut p, probe);
+    }
+    p
 }
 
 /// `tooling_setup_plan`: reads the host and saves the plan under its token (pruning old plans);
 /// it installs, accepts and runs nothing.
 pub fn plan(v: &SetupView, o: &Options) -> Result<Value, String> {
-    let probe = probe(v)?;
-    let p = setup::plan(&probe, &o.request);
+    let probe = probe(v, &o.request)?;
+    let p = planned(&probe, o);
     let token = setup::token(&o.request, &p.lines());
     if p.blocked.is_none() && !p.steps.is_empty() {
         save_plan(v.state, &token, &o.request, &p);
@@ -394,8 +420,8 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
     let _lock = lock_run(v.state)?;
     #[cfg(unix)]
     let _record = Record::start(&_lock);
-    let probe = probe(v)?;
-    let fresh = setup::plan(&probe, &o.request);
+    let probe = probe(v, &o.request)?;
+    let fresh = planned(&probe, o);
     let token = setup::token(&o.request, &fresh.lines());
     let replanned = |note: String| {
         if fresh.blocked.is_none() && !fresh.steps.is_empty() {
@@ -407,8 +433,8 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         out["note"] = json!(note);
         Ok(out)
     };
-    if fresh.blocked.is_some() {
-        return replanned("the plan is blocked: nothing was run".into());
+    if let Some(why) = &fresh.blocked {
+        return replanned(format!("the plan is blocked, so nothing was run: {why}"));
     }
     let (steps, done_before): (Vec<&Step>, Vec<String>) = if given == token {
         (fresh.steps.iter().collect(), Vec::new())
@@ -422,7 +448,7 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         match setup::reconcile(&reviewed, &fresh) {
             Ok(s) => (s, setup::already_done(&reviewed, &fresh)),
             Err(new) => {
-                let new: Vec<&str> = fresh.steps.iter().filter(|s| new.contains(&s.command())).map(|s| s.what.as_str()).collect();
+                let new: Vec<&str> = fresh.steps.iter().filter(|s| new.contains(&s.line())).map(|s| s.what.as_str()).collect();
                 return replanned(format!(
                     "the host changed since that plan and it would now take steps it didn't list ({}): nothing was run. Review this plan, then repeat with its `plan_token`",
                     new.join("; ")
@@ -435,6 +461,7 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
     let total = steps.len() as u64;
     let mut stopped = None;
     let mut needs_admin = None;
+    let mut needs_download = None;
     for (i, s) in steps.iter().enumerate() {
         let entry = |status: &str| json!({"id": s.id, "command": s.command(), "status": status});
         // One that didn't run says what it is, not a command to type.
@@ -463,13 +490,38 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         call_step("setup", i as u64, total, s.what.clone());
         let started = unix(SystemTime::now());
         // A cancelled call starts nothing more.
-        let outcome = if call_canceled() { Exec::Cancelled } else { (v.exec)(s) };
         let mut r = entry("done");
+        let outcome = match &s.get {
+            _ if call_canceled() => Exec::Cancelled,
+            None => (v.exec)(s),
+            Some(g) => match (v.get)(g) {
+                Ok(got) if got["status"] == "needs_download" => {
+                    let why = format!("{} The same `plan_token` goes on.", got["next"].as_str().unwrap_or("the .xip isn't there yet."));
+                    r["status"] = json!("needs_download");
+                    r["reason"] = json!(why);
+                    stopped = Some(why);
+                    needs_download = Some(got);
+                    Exec::Done
+                }
+                Ok(got) => {
+                    if let Some(note) = got["note"].as_str() {
+                        r["note"] = json!(note);
+                    }
+                    Exec::Done
+                }
+                Err(_) if call_canceled() => Exec::Cancelled,
+                Err(e) => Exec::Failed { status: "not installed".into(), tail: e },
+            },
+        };
         match &outcome {
             Exec::Done => {}
             Exec::Cancelled => {
                 r["status"] = json!("cancelled");
-                r["reason"] = json!("the call was cancelled: the step's process group got SIGINT, then SIGTERM, then SIGKILL");
+                r["reason"] = json!(if s.get.is_some() {
+                    "the call was cancelled: a download your browser began goes on, and the same call finds it"
+                } else {
+                    "the call was cancelled: the step's process group got SIGINT, then SIGTERM, then SIGKILL"
+                });
                 stopped = Some("cancelled".to_owned());
             }
             Exec::Failed { status, tail } => {
@@ -483,16 +535,18 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
                             s.command()
                         ),
                     )
-                } else if s.id == "xcode_install" && setup::needs_sign_in(tail) {
+                } else if s.id == "xcode_install" && s.get.is_none() && setup::needs_sign_in(tail) {
                     (
                         "needs_sign_in",
-                        "xcodes needs an Apple ID session: run `xcodes signin` in your own terminal (simee never reads, stores or types your Apple ID or password), then repeat this call with the same `plan_token`".to_owned(),
+                        "xcodes needs an Apple Account session: run `xcodes signin` in your own terminal (simee never reads, stores or types your account or password), then repeat this call with the same `plan_token`".to_owned(),
                     )
                 } else if s.terminal {
                     (
                         "needs_terminal",
                         format!("it failed here: run `{}` in your terminal, then repeat this call with the same `plan_token`", s.command()),
                     )
+                } else if s.get.is_some() {
+                    ("failed", format!("{tail}: nothing after it was run"))
                 } else {
                     ("failed", format!("`{}` failed ({status}): nothing after it was run", s.command()))
                 };
@@ -509,6 +563,7 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         }
         log(v.state, &line);
         if outcome == Exec::Done
+            && stopped.is_none()
             && let Some(name) = &s.accepts
         {
             // Its version now: the Xcode may have been installed by this run.
@@ -545,6 +600,10 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
     if let Some(admin) = needs_admin {
         out["status"] = json!("needs_admin");
         out["needs_admin"] = admin;
+    }
+    if let Some(got) = needs_download {
+        out["status"] = json!("needs_download");
+        out["needs_download"] = got;
     }
     Ok(out)
 }
@@ -650,7 +709,13 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 /// sudo relays SIGINT and SIGTERM to the root command it started, which simee can't signal itself.
 #[cfg(unix)]
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &dyn Fn() -> bool, grace: Duration) -> Exec {
+pub(crate) fn run_command(cmd: std::process::Command, id: &str, cancelled: &dyn Fn() -> bool, grace: Duration) -> Exec {
+    run_command_said(cmd, id, cancelled, grace).0
+}
+
+/// [`run_command`], with the end of what the command printed (both streams, at least the last 4 KB of it).
+#[cfg(unix)]
+pub(crate) fn run_command_said(mut cmd: std::process::Command, id: &str, cancelled: &dyn Fn() -> bool, grace: Duration) -> (Exec, String) {
     use std::io::Read;
     use std::process::Stdio;
     use std::sync::{Arc, Mutex, PoisonError};
@@ -661,7 +726,7 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
     cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return Exec::Failed { status: "not started".into(), tail: e.to_string() },
+        Err(e) => return (Exec::Failed { status: "not started".into(), tail: e.to_string() }, String::new()),
     };
     // Its group is on record until the step ends: a hard exit signals it, a later run sees it.
     let _active = ActiveGroup::start(i32::try_from(child.id()).unwrap_or(0));
@@ -697,7 +762,7 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
             Ok(Some(status)) => break status,
             Ok(None) if cancelled() => {
                 stop_group(&mut child, grace);
-                return Exec::Cancelled;
+                return (Exec::Cancelled, String::new());
             }
             Ok(None) => {
                 std::thread::sleep(Duration::from_millis(100));
@@ -715,7 +780,7 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
             }
             Err(e) => {
                 stop_group(&mut child, grace);
-                return Exec::Failed { status: "lost".into(), tail: e.to_string() };
+                return (Exec::Failed { status: "lost".into(), tail: e.to_string() }, String::new());
             }
         }
     };
@@ -723,7 +788,7 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
         let _ = r.join();
     }
     let tail = tail.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    if status.success() { Exec::Done } else { Exec::Failed { status: status.to_string(), tail } }
+    (if status.success() { Exec::Done } else { Exec::Failed { status: status.to_string(), tail: tail.clone() } }, tail)
 }
 
 /// The process group of the step running now (0 while none): what a hard exit signals, since each

@@ -22,19 +22,44 @@ runtime, capture the keyboard keys per field type like `crates/sim-a11y/testdata
 and add it to `IOS_KEYS` in `crates/sim-a11y/src/keyboard_tests.rs`: its tests fail if the number pad's
 blank key gets a label (the phone-pad rule, #2837) or a layout reads wrong.
 
+## A new Mac
+
+With nothing but simee on the Mac, from no Xcode to a simulator:
+
+1. Run `simee tooling setup --xcode 27.2`. It shows what it will do, with the page it opens and the license it
+   accepts, and asks once.
+2. Your browser opens at developer.apple.com. Sign in with your Apple Account there. simee doesn't see that
+   page, your account or your password.
+3. The browser downloads one file, `Xcode_27.2.xip` or a name like it: a few gigabytes (Xcode 27.2's is
+   2.0 GB). Leave it in Downloads. simee waits, checks that the file is Apple's, and installs it.
+4. When macOS wants your password for the license, simee stops and prints the command. Run it in your terminal,
+   then run the command of step 1 again: it goes on where it stopped. The simulator runtime comes last.
+
+You need no Homebrew and no other tool. If the download takes more than 30 minutes, or simee can't open a browser
+(over SSH, for example), it stops and prints the address: open it in any browser, put the file in Downloads on that
+Mac, and run the same command again. The first time, macOS may ask whether your terminal may read Downloads. If you
+say no, move the file to another folder and run `simee tooling xcode install 27.2 --xip <file>`.
+
+The downloaded file stays where it is. You can delete it once Xcode is installed.
+
+Not yet: this whole path hasn't been tried on a clean Mac, with a real sign-in and download. Its parts are tested with
+stand-ins for the browser and for Apple's tools. It also hasn't been tried whether Safari expands the `.xip` by itself and
+leaves only `Xcode.app` in Downloads. If it does, simee says so and installs nothing from that app: turn off Safari's
+"Open 'safe' files after downloading", move the app out of Downloads, and run the command again.
+
 ## Set up Xcode
 
 `simee tooling setup` (the API's `tooling_setup_plan` and `tooling_setup`, #1357) gets a Mac to an
-Xcode and its simulator runtimes with the user's own installers; simee bundles none of them. It
-plans first from what is there: Homebrew (`brew`), `xcodes` and `aria2c` with their versions, each
+Xcode and its simulator runtimes. It
+plans first from what is there: each
 Xcode with whether its license is accepted and its first launch done, the runtimes its SDKs are
-paired with, and the `xcode-select` path. The plan is the exact commands, in order:
+paired with, and the `xcode-select` path; it also shows `xcodes`, `aria2c` and Homebrew with their versions, and
+needs none of them. The plan is the exact commands, in order:
 
 | When | Command |
 | --- | --- |
-| Homebrew is missing and an Xcode is to be installed | `/usr/bin/curl -fsSL -o <state dir>/tooling/setup/homebrew-install.sh https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh`, then `NONINTERACTIVE=1 /bin/bash <state dir>/tooling/setup/homebrew-install.sh` (Homebrew's official installer, from the default branch of github.com/Homebrew/install: downloaded to a file first, so a failed download stops the run instead of running nothing) |
-| `xcodes` or `aria2` is missing and an Xcode is to be installed | `$PREFIX/bin/brew install xcodes aria2` (only what is missing; homebrew/core only, never a third-party tap; `HOMEBREW_NO_ASK=1` where `HOMEBREW_ASK` is set). `$PREFIX` is the installed brew's (`/usr/local` for an Intel Homebrew on Apple silicon), else where the installer puts it on this Mac |
-| `--xcode` names a release that isn't installed | `xcodes install 26.4 --directory /Applications --aria2 <aria2c> --experimental-unxip --no-superuser --no-color` |
+| `--xcode` names a release that isn't installed | `simee tooling xcode install 26.4 --dir /Applications`, which setup runs itself: [your browser gets the file](#through-your-browser) |
+| The same, with `--backend stock` | `xcodes install 26.4 --directory /Applications --experimental-unxip --no-superuser --no-color` (with `--aria2 <aria2c>` when that is installed). `xcodes` has to be installed already |
 | The license isn't accepted | `sudo <Xcode>/Contents/Developer/usr/bin/xcodebuild -license accept` |
 | The first launch isn't done | `sudo <Xcode>/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch` |
 | `--select`, and `xcode-select` names another | `sudo /usr/bin/xcode-select -s <Xcode>/Contents/Developer` |
@@ -43,25 +68,25 @@ paired with, and the `xcode-select` path. The plan is the exact commands, in ord
 Without `--xcode` it sets up the Xcode simee uses, else the one `xcode-select` names, else the
 newest installed. The plan also names every license it accepts: the Xcode and Apple SDKs
 Agreement, with its version (`licenseID` in the app's `LicenseInfo.plist`) when the Xcode is
-installed already; it covers the runtimes `-downloadPlatform` fetches, and the Command Line Tools
-Homebrew's installer adds when they are missing.
+installed already; it covers the runtimes `-downloadPlatform` fetches.
 
-**One consent.** The plan carries a token that hashes the options and every command. The CLI shows
+**One consent.** The plan carries a token that hashes the options, every command and the page a browser is sent to. The CLI shows
 the plan and asks once; `--plan-token` runs a plan reviewed earlier. `--json` goes only with
 `--plan` (the plan as JSON) or `--plan-token`, so the question is never asked for a plan you
 haven't seen. Planning installs and runs nothing, but saves the plan under its token in
 `<state dir>/tooling/setup/plans/` (the newest 20, none older than a day), which a run checks its
 token against. The API runs nothing without
 the token, and a plan that changed (another Xcode, a new step) needs a new one. A plan that is a
-part of the reviewed one, because steps were done since, runs what is left. The MCP server asks the
+part of the reviewed one, because steps were done since, runs what is left. A plan saved by an older simee that
+installs Homebrew or `xcodes` runs nothing and shows the new plan. The MCP server asks the
 user before every `tooling_setup`, so an agent can't accept a license on its own.
 
 **What stays yours.** For a user who can use sudo, a step that needs root runs as `sudo -n`: when sudo wants a password the run
 stops and names the command to type in your terminal, then `simee tooling setup` again finishes the
-plan. `xcodes` signs in to Apple with your Apple ID: simee never reads, stores or types it or your
-password. When xcodes has no session the run stops and asks you to run `xcodes signin` in your own
+plan. You sign in to Apple on Apple's page: simee never reads, stores or types your account or
+password. With `--backend stock`, when xcodes has no session, the run stops and asks you to run `xcodes signin` in your own
 terminal. One run at a time: a second `tooling setup` while one runs is refused (`run.lock`). Each
-step runs in its own process group, so cancelling the call stops what it started (xcodes and its
+command runs in its own process group, so cancelling the call stops what it started (xcodes and its
 downloads, sudo and the command it runs): SIGINT, then SIGTERM and SIGKILL 5 seconds apart. Each
 step (a failed one with its exit status and reason) and each accepted license (name, version,
 Xcode, time) is logged to `<state dir>/tooling/setup/log.jsonl`, which only you can read (0600, in
@@ -72,7 +97,9 @@ before it asks Apple: a directory, an https mirror, or a bucket on AWS or a comp
 (`--cache s3://bucket/prefix`, #6014), which it reads with the host's own credentials. simee doesn't write to a bucket yet (#6104),
 and the hash it checks is the cache's own, so give hosts a read-only role: [farm.md](farm.md#a-shared-runtime-cache).
 
-**A user without sudo.** A service user that is neither root nor in the `admin` group can't take the
+**A user without sudo.** When an Xcode has to be downloaded first, the plan is `blocked` and nothing is downloaded:
+this user couldn't accept its license. An administrator installs it (`simee tooling xcode install 26.4 --dir
+/Applications`) and runs the script below, and then setup goes on. With the Xcode there already, a service user that is neither root nor in the `admin` group can't take the
 license, first-launch and `--select` steps, and simee doesn't try `sudo` for one (#6016). The run
 does what needs no root, then ends with `status: needs_admin` and the path of
 `<state dir>/tooling/setup/xcode-prepare.sh`. That file is the service user's, so an administrator
@@ -107,10 +134,48 @@ The script:
 written for a user outside `admin` can't be read without root: with one, run `simee tooling setup
 --try-sudo` (`try_sudo: true`).
 
-xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
+With `--backend stock`, xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
 speedup.
 
-## List and remove Xcodes
+## A project's Xcode
+
+A project says which Xcode it builds with in `.xcode-version` (the file `xcodes` reads: one release, such as
+`27.2` or `16.0 Beta 3`) or in `.simee/tooling.toml`:
+
+```toml
+xcode = "27.2"
+xcode_xip_sha256 = "<64 hex digits>" # optional: the SHA-256 of that release's .xip
+```
+
+simee reads the digest and checks only that it is 64 hex digits: no command compares it with a `.xip` yet.
+
+simee takes the first of these that works: `DEVELOPER_DIR`, the project's file, simee's own pin
+(`simee tooling xcode <path>`), the `xcode-select` selection, the newest installed Xcode. `simee tooling xcode`
+says which one decided and names the file. Without a project file nothing is different.
+
+- **Which file.** The nearest one at or above the working directory, up to and including the repository's
+  root (the directory with `.git`) or the home folder. In one directory `.xcode-version` decides; a
+  `.simee/tooling.toml` that names another release gets a warning.
+- **A release that isn't installed.** The newest installed Xcode of the same major stands in when it is newer
+  (`26.6` for `26.5`), with a warning; a beta does so only when no final release can. An older one or another major never does: the file is passed over,
+  the reason says so, and simee goes on with the next in the order.
+- **Several apps of that release.** The one simee's pin names, then `xcode-select`'s, then the smaller path. An
+  app with "beta" in its name comes last, or first when the file asks for a beta; which beta isn't checked.
+  A beta for a final release, or the reverse, gives a warning.
+- **A file that doesn't read or parse**, or is larger than 64 KB, selects nothing and gives a warning. Only
+  `simee tooling xcode remove` fails over it, since it may pin the Xcode to remove.
+- **Warnings** go to stderr, or to the server's log, once per process for each message.
+- **`build_app`** uses the file of the project it builds, wherever it is called from.
+- **Through a server.** The working directory is that of the process that does the work. `simee tooling xcode` always
+  runs in the caller. A command that a `simee serve` runs, `simee mcp` and the desktop use their own directory: a
+  server started by `SIMEE_AUTOSTART` runs in `/`, so it has no project. `simee doctor` and `simee tooling inventory`
+  then report the server's Xcode, the one its device commands use. To use the project's, run the command with
+  `--in-process`, or set `DEVELOPER_DIR` for both.
+
+`scripts/xcode-env.sh` picks the same way for simee's own scripts. It reads only the `xcode` line of
+`.simee/tooling.toml`, so it doesn't notice a mistake elsewhere in that file.
+
+## List, install and remove Xcodes
 
 `simee tooling xcode list` (`tooling_xcode` with `action: list`, #3662) shows the Xcodes installed in
 `/Applications` and `~/Applications`, each as `removable` or with what blocks it, and the releases
@@ -126,13 +191,85 @@ deleting it. It refuses, naming every reason at once:
 
 | Reason | Where it comes from |
 | --- | --- |
-| The Xcode in use | `DEVELOPER_DIR`, simee's pin, `xcode-select` or the newest installed: the reason `tooling_xcode` reports |
+| The Xcode in use, here and outside this project | `DEVELOPER_DIR`, a project's file, simee's pin, `xcode-select` or the newest installed: the reason `tooling_xcode` reports |
 | simee's own pin | `<state dir>/xcode-pin` |
-| A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version |
+| A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version. A file that can't be read or doesn't parse holds every Xcode until it is fixed |
 | A booted device | any booted device in the default device set while the running CoreSimulatorService executes from that Xcode, or while it can't be told which Xcode that is |
 
-`--dry-run` checks and moves nothing. Installing an Xcode is not part of these actions; setup's
-Xcode steps are unchanged.
+`--dry-run` checks and moves nothing.
+
+`simee tooling xcode install 27.2 --xip <file | folder>` (`action: install`) installs a final release
+from a `.xip` you downloaded from [developer.apple.com](https://developer.apple.com/download/all/), with
+no Homebrew, `xcodes` or Apple ID on the host. In a folder it takes the one named for the release
+(`Xcode_27.2.xip`, `Xcode_27.2_Apple_silicon.xip`), on Apple silicon the Apple silicon one first. Without `--xip`,
+[your browser gets the file](#through-your-browser).
+
+1. It copies the `.xip` into a private folder on the destination's volume (`.simee-xcode-install-<uid>`)
+   and reads only that copy.
+2. `--xip-sha256 <hex>`: another digest is refused. It is recommended: Apple's signature says the file is
+   Apple's, not that it is the file you chose. Without it the answer has `pinned: false` and the digest to pin.
+3. `pkgutil --check-signature` must say Apple's own signature. A Developer ID one is refused.
+4. The archive is expanded, the app must be the release and build it says, no beta, and must pass
+   `codesign` as Apple's Xcode.
+5. One rename puts it at `Xcode-27.2.0.app` in `--dir` (default `SIMEE_XCODE_DIR`, else `/Applications`).
+
+A check that fails ends the install. It never replaces an app: one that is in the way is refused, and an
+installed release answers `already_installed`. A failed or canceled install (Ctrl-C) removes its folder; after a
+crash the next install into the same folder does. A folder that can't be removed is named (`leftover`).
+A release candidate calls itself by the final version, so it is refused only when the releases this host knows
+(`xcode list --refresh`) have its build; `release_checked: false` says they don't. `--pin` also saves it as simee's pin, which decides wherever no project file names a release.
+
+| `--backend` | Reader |
+| --- | --- |
+| `native` | simee's own, in this process. It checks the archive's checksums and the free space first |
+| `stock` | `/usr/bin/xip --expand`. It asks for free space of 3 times the `.xip`, an estimate. `xip` works in `~/Library/Group Containers/group.com.apple.xip.PKSignedContainer`; a canceled one leaves files there, and the answer says so |
+| `auto` (default) | `native`, and `stock` only for a format `native` doesn't read (`fallback_reason`), never after a failed check |
+
+The native reader writes files without file system compression, so the app takes its full size: Xcode 27.2
+takes 9.1 GB, and 3.7 GB when `xip` expands it. Both keep the archive's hard links.
+
+No license is accepted and nothing runs as root. The answer says what is left (`license_accepted`,
+`first_launch_done`, `needs_root`, `next`), and an administrator does it with the script of `simee tooling
+xcode prepare --print`. That script takes only an Xcode in `/Applications`: a user who can't write
+there can install into `--dir ~/Applications`, but the license and first launch still need an administrator.
+
+### Through your browser
+
+`simee tooling xcode install 27.2`, with no `--xip`:
+
+1. It finds the release's file in the release list, and takes from the list only a path it has checked. The site is
+   fixed in simee: `https://developer.apple.com/services-account/download?path=…`. When the list has no such path,
+   nothing opens and simee says to download the file yourself and use `--xip`.
+2. A finished file that is already in Downloads is used, and no browser opens. Numbered copies (`Xcode_27.2 (1).xip`,
+   `Xcode_27.2-1.xip`) and names with spaces count. A partial download (`.download`, `.crdownload`, `.part`,
+   `.opdownload`) doesn't: the file has to keep its size and be whole by its own table of contents.
+3. Otherwise it checks that this Mac's macOS is new enough and that there is room for an Xcode (about 12 GB, by what
+   Xcode 27.2 takes), and refuses with the reason before anything is downloaded. Then it opens the page and waits, 30 minutes or `--wait-minutes`. You sign in.
+4. It installs the file with every check above, and leaves the file where it is. Of several complete files it takes the one
+   with the digest you gave (`--xip-sha256`); without one, the one for this kind of Mac, then the newest, and names it.
+
+When there is no file yet, the answer is `status: needs_download` with the address, the file's name, the folder and
+the reason:
+
+| `reason` | What happened |
+| --- | --- |
+| `waiting` | the time ran out and no download was seen |
+| `downloading` | the time ran out while the browser was still writing the file |
+| `expanded_app` | Downloads has an Xcode app of that release from the last day and no `.xip`: the browser expanded it. simee can't check that app as it checks the `.xip`, so it takes nothing from it |
+| `no_browser` | simee runs over SSH, in a container or without a desktop session, or the browser didn't open |
+| `downloads_unreadable` | macOS doesn't let simee read Downloads: allow it in System Settings, or use `--xip` with another folder |
+
+Run the same command again to go on. The command fails (exit code 1) while there is no Xcode, so `simee tooling xcode
+install 27.2 && next` stops. Chrome calls a running download `Unconfirmed 1234.crdownload`, which doesn't say what it is:
+simee then opens no page, waits, and says not to start a second download. Ctrl-C ends the wait and installs nothing;
+a download your browser began goes on, and the next call finds it. `tooling setup` ends the same way.
+
+`--backend stock` without `--xip` uses a tool you already have, and simee never picks it by itself: `xcodes` when it is
+installed, else [`mas`](https://github.com/mas-cli/mas), which gets the App Store's Xcode, so only the newest release and
+only into `/Applications`. `mas` needs root and asks for your password itself: simee runs it only where sudo needs no
+password, and otherwise prints the command for your terminal (`status: needs_terminal`). Both run without a terminal, so
+neither can wait for a password there, and for at most 3 hours. Neither has been tried with a
+real download yet.
 
 ## iPhone
 

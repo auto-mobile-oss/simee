@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use sim_apple_tooling::apple_setup::{Tool, XcodeState};
+use sim_apple_tooling::xcode_releases::Channel;
 use sim_core::platform::AppleOs;
 use sim_core::support::Version;
 
@@ -17,7 +18,13 @@ struct Host {
     ran: RefCell<Vec<String>>,
     /// Step ids that fail, and with what output.
     fail: RefCell<Vec<(String, String)>>,
+    /// What getting an Xcode through the browser answers instead of installing it.
+    got: RefCell<Option<Result<Value, String>>>,
 }
+
+const ADDRESS: &str = "https://developer.apple.com/services-account/download?path=/Developer_Tools/Xcode_26.4/Xcode_26.4.xip";
+/// A plan's steps for an Xcode that isn't there.
+const ALL: [&str; 4] = ["xcode_install", "license", "first_launch", "runtime_iOS"];
 
 impl Host {
     fn new(name: &str) -> Host {
@@ -28,6 +35,7 @@ impl Host {
             probe: RefCell::new(Probe { arm64: true, ..Probe::default() }),
             ran: RefCell::new(Vec::new()),
             fail: RefCell::new(Vec::new()),
+            got: RefCell::new(None),
         }
     }
 
@@ -37,13 +45,7 @@ impl Host {
         }
         self.ran.borrow_mut().push(s.id.clone());
         let mut p = self.probe.borrow_mut();
-        let found = |name: &str| Tool { path: Some(format!("/opt/homebrew/bin/{name}")), version: Some("1".into()) };
         match s.id.as_str() {
-            "homebrew" => p.brew = found("brew"),
-            "brew_install" => {
-                p.xcodes = found("xcodes");
-                p.aria2 = found("aria2c");
-            }
             "xcode_install" => p.installed.push(XcodeState {
                 app: "/Applications/Xcode-26.4.0.app".into(),
                 version: Some(Version::new(26, 4, 0)),
@@ -66,10 +68,51 @@ impl Host {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let probe = || Ok(self.probe.borrow().clone());
         let exec = |s: &Step| self.exec(s);
-        let v = SetupView { state: &self.state, probe: &probe, exec: &exec };
+        let releases = || {
+            let address = "https://download.developer.apple.com/Developer_Tools/Xcode_26.4/Xcode_26.4.xip";
+            Ok(vec![Release {
+                version: Version::new(26, 4, 0),
+                build: "17E192".into(),
+                channel: Channel::Release,
+                date: None,
+                requires: None,
+                download: Some(address.into()),
+            }])
+        };
+        let get = |g: &setup::Get| {
+            assert_eq!((g.download.url().as_str(), g.dir.as_str()), (ADDRESS, "/Applications"));
+            if let Some(answer) = self.got.borrow().clone() {
+                return answer;
+            }
+            self.exec(&step("xcode_install"));
+            Ok(json!({"status": "installed", "note": "you can delete it"}))
+        };
+        let v = SetupView { state: &self.state, probe: &probe, exec: &exec, releases: &releases, get: &get };
         let o = options(&params)?;
         if method == "plan" { plan(&v, &o) } else { run(&v, &o) }
     }
+}
+
+/// A command with no arguments of its own.
+fn step(id: &str) -> Step {
+    Step {
+        id: id.into(),
+        what: String::new(),
+        argv: Vec::new(),
+        env: Vec::new(),
+        sudo: false,
+        terminal: false,
+        installs: Vec::new(),
+        accepts: None,
+        get: None,
+    }
+}
+
+/// A Mac that has xcodes, and `backend: stock` asked for.
+fn stock(name: &str) -> (Host, Value) {
+    let h = Host::new(name);
+    h.probe.borrow_mut().xcodes = Tool { path: Some("/opt/homebrew/bin/xcodes".into()), version: Some("1".into()) };
+    (h, json!({"xcode": "26.4", "runtimes": ["iOS"], "backend": "stock"}))
 }
 
 fn want() -> Value {
@@ -86,7 +129,10 @@ fn the_plan_lists_commands_and_licenses_and_runs_nothing() {
     let h = Host::new("plan");
     let r = h.call("plan", want()).expect("plan");
     let ids: Vec<&str> = r["steps"].as_array().expect("steps").iter().filter_map(|s| s["id"].as_str()).collect();
-    assert_eq!(ids, ["homebrew_download", "homebrew", "brew_install", "xcode_install", "license", "first_launch", "runtime_iOS"]);
+    assert_eq!(ids, ALL);
+    assert_eq!(r["steps"][0]["download"], json!({"url": ADDRESS, "file": "Xcode_26.4.xip", "requires_macos": null}));
+    assert!(r["steps"][0]["what"].as_str().is_some_and(|w| w.contains(ADDRESS) && w.contains("GB")), "{r}");
+    assert!(r["steps"][1].get("download").is_none());
     assert!(
         r["licenses"].as_array().expect("licenses").iter().any(|l| l["name"] == "Xcode and Apple SDKs Agreement" && l["step"] == "license")
     );
@@ -110,17 +156,15 @@ fn the_plans_token_runs_every_step_and_logs_the_license() {
     let token = h.call("plan", want()).expect("plan")["plan_token"].clone();
     let r = h.call("run", with_token(want(), &token)).expect("run");
     assert_eq!(r["complete"], true, "{r}");
-    assert_eq!(
-        *h.ran.borrow(),
-        ["homebrew_download", "homebrew", "brew_install", "xcode_install", "license", "first_launch", "runtime_iOS"]
-    );
+    assert_eq!(*h.ran.borrow(), ALL);
+    assert_eq!(r["results"][0]["note"], "you can delete it");
     let lic = &r["licenses_accepted"][0];
     assert_eq!(
         (lic["name"].as_str(), lic["license_id"].as_str(), lic["version"].as_str()),
         (Some("Xcode and Apple SDKs Agreement"), Some("EA1990"), Some("26.4.0"))
     );
     let log = std::fs::read_to_string(log_path(&h.state)).expect("log");
-    assert_eq!(log.lines().count(), 8, "seven steps and one license:\n{log}");
+    assert_eq!(log.lines().count(), 5, "four steps and one license:\n{log}");
     assert!(log.contains("\"license_accepted\""));
     // Done now: a plan of nothing.
     assert!(h.call("plan", want()).expect("plan")["steps"].as_array().expect("steps").is_empty());
@@ -143,16 +187,16 @@ fn a_sudo_password_stops_the_run_and_the_same_token_finishes_it() {
     h.probe.borrow_mut().installed[0].license_accepted = Some(true);
     let r = h.call("run", with_token(want(), &token)).expect("run");
     assert_eq!(r["complete"], true, "{r}");
-    assert_eq!(r["results"].as_array().expect("results").iter().filter(|x| x["status"] == "already_done").count(), 5);
-    assert_eq!(h.ran.borrow()[4..], ["first_launch", "runtime_iOS"]);
+    assert_eq!(r["results"].as_array().expect("results").iter().filter(|x| x["status"] == "already_done").count(), 2);
+    assert_eq!(h.ran.borrow()[1..], ["first_launch", "runtime_iOS"]);
 }
 
 #[test]
 fn a_sign_in_is_left_to_the_user() {
-    let h = Host::new("signin");
+    let (h, want) = stock("signin");
     h.fail.borrow_mut().push(("xcode_install".into(), "Apple ID: Missing username or a password. Please try again.".into()));
-    let token = h.call("plan", want()).expect("plan")["plan_token"].clone();
-    let r = h.call("run", with_token(want(), &token)).expect("run");
+    let token = h.call("plan", want.clone()).expect("plan")["plan_token"].clone();
+    let r = h.call("run", with_token(want.clone(), &token)).expect("run");
     let x = r["results"].as_array().expect("results").iter().find(|x| x["id"] == "xcode_install").expect("install").clone();
     assert_eq!(x["status"], "needs_sign_in");
     assert!(x["reason"].as_str().is_some_and(|w| w.contains("xcodes signin")));
@@ -192,19 +236,60 @@ fn options_parse() {
     assert!(options(&json!({"platform": "android"})).is_err());
     assert!(options(&json!({"xcode": "27 beta"})).is_err());
     assert!(options(&json!({"runtimes": "iOS"})).is_err());
+    assert!(options(&json!({"backend": "xcodes"})).is_err());
+    assert!(options(&json!({"xcode": "26.4", "xip_sha256": "ab"})).is_err());
+    assert!(options(&json!({"xip_sha256": "a".repeat(64)})).expect_err("no release").contains("`xcode`"));
     let o = options(&json!({"runtimes": ["tvos", "TVOS"], "select": true})).expect("options");
     assert_eq!((o.request.runtimes, o.request.select), (vec![AppleOs::TvOs], true));
 }
 
-// The commands are macOS's, and a Windows temp path (backslashes) is quoted in them.
-#[cfg(unix)]
 #[test]
-fn the_plan_saves_homebrews_installer_in_the_private_state_dir() {
-    let h = Host::new("installer");
-    let r = h.call("plan", want()).expect("plan");
-    let installer = installer_path(&h.state).display().to_string();
-    assert_eq!(r["steps"][0]["command"], format!("/usr/bin/curl -fsSL -o {installer} {}", setup::HOMEBREW_INSTALL_URL));
-    assert_eq!(r["steps"][1]["command"], format!("NONINTERACTIVE=1 /bin/bash {installer}"));
+fn a_download_that_takes_longer_stops_the_run_and_the_same_token_goes_on() {
+    let h = Host::new("needs-download");
+    let token = h.call("plan", want()).expect("plan")["plan_token"].clone();
+    let answer = json!({"status": "needs_download", "url": ADDRESS, "next": "Repeat this call."});
+    *h.got.borrow_mut() = Some(Ok(answer.clone()));
+    let r = h.call("run", with_token(want(), &token)).expect("run");
+    assert_eq!((&r["status"], &r["complete"], &r["done"]), (&json!("needs_download"), &json!(false), &json!(0)), "{r}");
+    assert_eq!(r["needs_download"], answer);
+    let statuses: Vec<&str> = r["results"].as_array().expect("results").iter().filter_map(|x| x["status"].as_str()).collect();
+    assert_eq!(statuses, ["needs_download", "not_run", "not_run", "not_run"]);
+    assert!(r["stopped"].as_str().is_some_and(|w| w.starts_with("Repeat this call.") && w.contains("plan_token")), "{r}");
+    assert!(h.ran.borrow().is_empty() && r["licenses_accepted"] == json!([]), "no license before there is an Xcode");
+    *h.got.borrow_mut() = Some(Err("Xcode 26.4 was not installed: not signed by Apple".into()));
+    let r = h.call("run", with_token(want(), &token)).expect("run");
+    assert_eq!(r["results"][0]["status"], "failed");
+    assert!(r["stopped"].as_str().is_some_and(|w| w.contains("not signed by Apple")) && h.ran.borrow().is_empty(), "{r}");
+    *h.got.borrow_mut() = None;
+    let r = h.call("run", with_token(want(), &token)).expect("run");
+    assert_eq!((&r["complete"], r.get("status")), (&json!(true), None), "{r}");
+    assert_eq!(*h.ran.borrow(), ALL);
+}
+
+#[test]
+fn a_plan_reviewed_before_the_browser_runs_nothing_and_says_why() {
+    let h = Host::new("old-plan");
+    let req = options(&want()).expect("options").request;
+    let lines = ["/opt/homebrew/bin/brew install xcodes aria2", "/opt/homebrew/bin/xcodes install 26.4"].map(str::to_owned);
+    let token = setup::token(&req, &lines);
+    std::fs::create_dir_all(plans_dir(&h.state)).expect("dir");
+    let saved = json!({"request": req.canonical(), "lines": lines, "licenses": []});
+    std::fs::write(plans_dir(&h.state).join(format!("{token}.json")), saved.to_string()).expect("saved");
+    let r = h.call("run", with_token(want(), &json!(token))).expect("run");
+    assert_eq!((&r["status"], &r["executed"]), (&json!("replanned"), &json!(false)));
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("through your browser") && n.contains("nothing was run")), "{r}");
+    assert!(h.ran.borrow().is_empty());
+}
+
+#[test]
+fn stock_runs_the_users_xcodes_and_no_browser() {
+    let (h, want) = stock("stock");
+    *h.got.borrow_mut() = Some(Err("the browser was used".into()));
+    let planned = h.call("plan", want.clone()).expect("plan");
+    assert!(planned["steps"][0]["command"].as_str().is_some_and(|c| c.starts_with("/opt/homebrew/bin/xcodes install 26.4 ")), "{planned}");
+    assert!(planned["steps"][0].get("download").is_none());
+    assert_eq!(h.call("run", with_token(want, &planned["plan_token"])).expect("run")["complete"], true);
+    assert_eq!(*h.ran.borrow(), ALL);
 }
 
 #[test]
@@ -254,7 +339,7 @@ fn saved_plans_are_pruned_to_the_newest_twenty_within_a_day() {
 fn the_log_is_private_and_records_a_failed_steps_exit_and_reason() {
     use sim_core::hostfs::PermissionsExt;
     let h = Host::new("log");
-    h.fail.borrow_mut().push(("brew_install".into(), "Error: no bottle\n".into()));
+    h.fail.borrow_mut().push(("runtime_iOS".into(), "Error: no network\n".into()));
     let token = h.call("plan", want()).expect("plan")["plan_token"].clone();
     let r = h.call("run", with_token(want(), &token)).expect("run");
     assert_eq!(r["complete"], false);
@@ -263,7 +348,7 @@ fn the_log_is_private_and_records_a_failed_steps_exit_and_reason() {
     assert_eq!(mode(&setup_dir(&h.state)), 0o700);
     assert_eq!(mode(&plans_dir(&h.state)), 0o700);
     let log = std::fs::read_to_string(log_path(&h.state)).expect("log");
-    let failed: Value = serde_json::from_str(log.lines().find(|l| l.contains("brew_install")).expect("logged")).expect("json");
+    let failed: Value = serde_json::from_str(log.lines().find(|l| l.contains("runtime_iOS")).expect("logged")).expect("json");
     assert_eq!((failed["status"].as_str(), failed["exit"].as_str()), (Some("failed"), Some("exit status: 1")), "{failed}");
     assert!(failed["reason"].as_str().is_some_and(|w| w.contains("nothing after it was run")), "{failed}");
 }
@@ -295,6 +380,11 @@ fn the_consent_names_the_request_the_step_count_and_the_licenses() {
     ] {
         assert!(text.contains(want), "{want} in {text}");
     }
+    // A download names the page that is opened.
+    let new = Host::new("consent-download");
+    let token_of_new = new.call("plan", want()).expect("plan")["plan_token"].clone();
+    let text = consent(Some(&new.state), &with_token(want(), &token_of_new));
+    assert!(text.contains(ADDRESS) && text.contains("you sign in to Apple yourself"), "{text}");
     // Another request under that token, or a token with no saved plan: said so.
     let other = consent(Some(&h.state), &with_token(json!({"xcode": "26.4"}), &token));
     assert!(other.contains("No plan with that token and these options is saved"), "{other}");
@@ -440,16 +530,8 @@ fn a_running_step_is_recorded_in_run_lock_and_cleared_when_it_ends() {
 fn the_directory_an_xcode_goes_to_is_made_first() {
     let dir = sim_core::scratch::Scratch::new("simee-setup-xcode-dir");
     let to = dir.join("drive/Xcodes");
-    let step = |id: &str| Step {
-        id: id.into(),
-        what: String::new(),
-        argv: ["xcodes", "install", "26.4", "--directory", to.to_str().expect("text"), "--no-color"].map(String::from).to_vec(),
-        env: Vec::new(),
-        sudo: false,
-        terminal: false,
-        installs: Vec::new(),
-        accepts: None,
-    };
+    let argv = ["xcodes", "install", "26.4", "--directory", to.to_str().expect("text"), "--no-color"].map(String::from).to_vec();
+    let step = |id: &str| Step { argv: argv.clone(), ..step(id) };
     assert_eq!(make_directory(&step("license")), Ok(()));
     assert!(!to.exists());
     assert_eq!(make_directory(&step("xcode_install")), Ok(()));
@@ -582,14 +664,20 @@ fn a_user_with_a_sudo_rule_says_so_and_sudo_is_tried() {
 }
 
 #[test]
-fn steps_that_need_no_root_run_before_the_stop() {
-    let h = Host::new("admin-after-install");
+fn a_user_without_sudo_downloads_nothing_until_it_can_be_finished() {
+    let h = Host::new("admin-before-download");
     h.probe.borrow_mut().can_sudo = Some(false);
-    let token = h.call("plan", want()).expect("plan")["plan_token"].clone();
-    let r = h.call("run", with_token(want(), &token)).expect("run");
-    assert_eq!(r["status"], "needs_admin", "{r}");
-    assert_eq!(*h.ran.borrow(), ["homebrew_download", "homebrew", "brew_install", "xcode_install"]);
-    assert_eq!(r["needs_admin"]["license"]["license_id"], "EA1990", "read from the Xcode this run installed");
+    let planned = h.call("plan", want()).expect("plan");
+    assert!(planned["blocked"].as_str().is_some_and(|b| b.contains("An administrator runs")), "{planned}");
+    let r = h.call("run", with_token(want(), &planned["plan_token"])).expect("run");
+    assert_eq!((&r["status"], &r["executed"]), (&json!("replanned"), &json!(false)));
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("nothing is downloaded")), "{r}");
+    assert!(h.ran.borrow().is_empty());
+    // With a sudo rule it runs.
+    let mut ask = want();
+    ask["try_sudo"] = json!(true);
+    assert!(h.call("plan", ask.clone()).expect("plan").get("blocked").is_none());
+    assert_eq!(h.call("run", with_token(ask, &planned["plan_token"])).expect("run")["complete"], true);
 }
 
 #[test]

@@ -40,6 +40,8 @@ pub mod registry;
 pub mod sdk;
 pub mod setup;
 pub mod xcode;
+pub mod xcode_get;
+pub mod xcode_install;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -196,7 +198,14 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
         "tooling_setup_plan" | "tooling_setup" => {
             let o = setup::options(p)?;
             let state = state_dir()?;
-            let v = setup::SetupView { state: &state, probe: &apple::setup_probe, exec: &apple::setup_exec };
+            let host = xcode::Real { state_dir: &state };
+            let v = setup::SetupView {
+                state: &state,
+                probe: &apple::setup_probe,
+                exec: &apple::setup_exec,
+                releases: &|| xcode::Host::releases(&host, false).map(|(list, _)| list),
+                get: &|g| xcode_get::for_setup(&state, xcode::Host::installed(&host), g),
+            };
             // Setup installs and selects Xcodes: look at the host again before and after.
             sim_apple_tooling::xcode_host::invalidate();
             let out = if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) };
@@ -552,7 +561,7 @@ pub fn pin_sets(p: &Value) -> bool {
 }
 
 /// Whether a `tooling_xcode` call changes anything: it names a `developer_dir` or unpins, or
-/// removes an Xcode (a dry run, a list and a `prepare` plan only read).
+/// installs or removes an Xcode (a dry run, a list and a `prepare` plan only read).
 pub fn xcode_sets(p: &Value) -> bool {
     if let Ok(Some(_)) = xcode::prepare(p) {
         return false;
@@ -560,6 +569,7 @@ pub fn xcode_sets(p: &Value) -> bool {
     match xcode::action(p) {
         Ok(Some(xcode::Action::Remove { dry_run, .. })) => !dry_run,
         Ok(Some(xcode::Action::List { .. })) => false,
+        Ok(Some(xcode::Action::Install(_))) => true,
         Ok(None) => xcode::options(p).map_or(true, |(dir, unpin)| dir.is_some() || unpin),
         Err(_) => true,
     }

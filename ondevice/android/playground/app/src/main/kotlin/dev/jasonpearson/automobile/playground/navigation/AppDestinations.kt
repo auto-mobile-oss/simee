@@ -62,6 +62,8 @@ data class HomeDestination(
 
 @Serializable data object DemoAccessibilityFieldsDestination : AppDestination
 
+@Serializable data object DemoGlassEffectsDestination : AppDestination
+
 @Serializable data object DemoEmbeddedPrototypeDestination : AppDestination
 
 @Serializable data object DesignSystemDemoDestination : AppDestination

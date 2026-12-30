@@ -63,6 +63,7 @@ private fun DemoIndexEntry(destination: DemoIndexDestination, state: NavigationS
           onNavigateToSharedRowIdList = { backStack.add(DemoSharedRowIdListDestination) },
           onNavigateToControlShapes = { backStack.add(DemoControlShapesDestination) },
           onNavigateToAccessibilityFields = { backStack.add(DemoAccessibilityFieldsDestination) },
+          onNavigateToGlassEffects = { backStack.add(DemoGlassEffectsDestination) },
           onNavigateToEmbeddedPrototype = { backStack.add(DemoEmbeddedPrototypeDestination) },
           onNavigateToDesignSystem = { backStack.add(DesignSystemDemoDestination) },
           onNavigateBack = { backStack.popOrGoHome(HomeDestination()) },

@@ -11,6 +11,9 @@ load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 
 _NAMESPACE = "dev.simee.composesample"
 
+# docs/research/compose-trace/sample's release build uses it too.
+exports_files(["release.pro"])
+
 kt_android_library(
     name = "lib",
     srcs = glob(["app/src/main/kotlin/**/*.kt"]),

@@ -22,7 +22,7 @@ pub fn is_android(p: &Value) -> bool {
 
 /// The options both methods take: the image, and the token for a run.
 pub fn options(p: &Value) -> Result<(Request, Option<String>), String> {
-    for key in ["xcode", "runtimes", "select", "try_sudo"] {
+    for key in ["xcode", "runtimes", "select", "try_sudo", "backend", "xip_sha256"] {
         if p.get(key).is_some_and(|v| !v.is_null()) {
             return Err(format!("`{key}` is Apple's: Android's setup takes `api` and `tag`"));
         }

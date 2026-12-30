@@ -25,6 +25,10 @@ pub struct Installed {
 pub struct Facts {
     /// The developer directory simee and its children use now, and why.
     pub in_use: Option<(String, String)>,
+    /// The project's file, when it is what decides `in_use`.
+    pub in_use_file: Option<PathBuf>,
+    /// The one used outside this project, when the project's file decides `in_use`, and why.
+    pub in_use_elsewhere: Option<(String, String)>,
     /// The developer directory simee's own pin names (`tooling_xcode`).
     pub simee_pin: Option<String>,
     /// The nearest `.xcode-version`.
@@ -70,6 +74,13 @@ fn app_of(dir: &str) -> &str {
     xcode_app(dir).unwrap_or(dir.trim_end_matches('/'))
 }
 
+/// The app `dir` is in, links resolved: `Xcode.app` may be a link to `Xcode-26.6.app`. A path that isn't
+/// there stands for itself.
+fn real_app(dir: &str) -> String {
+    let real = std::fs::canonicalize(dir).ok().and_then(|p| p.into_os_string().into_string().ok());
+    app_of(real.as_deref().unwrap_or(dir)).to_owned()
+}
+
 /// Whether a project pin names this Xcode: the same release. The installed app doesn't say if it
 /// is a beta, so `16.0 Beta 3` and `16.0` name the same app.
 fn pin_names(pin: &XcodePin, installed: &Installed) -> bool {
@@ -79,17 +90,30 @@ fn pin_names(pin: &XcodePin, installed: &Installed) -> bool {
 /// Every reason `target` must not be removed; empty means it may go.
 pub fn decide(target: &Installed, facts: &Facts) -> Vec<Refusal> {
     let app = app_of(&target.dir);
+    let real = real_app(&target.dir);
+    let is_target = |dir: &str| app_of(dir) == app || real_app(dir) == real;
     let mut out = Vec::new();
     if let Some((dir, why)) = &facts.in_use
-        && app_of(dir) == app
+        && is_target(dir)
+    {
+        let way_out = match &facts.in_use_file {
+            // simee's pin comes after the file, so pinning another changes nothing here.
+            Some(file) => format!("install the release {} names, or change the file, first", file.display()),
+            None => "select another with `simee tooling xcode <path>` first".to_owned(),
+        };
+        out.push(Refusal { why: Why::InUse, reason: format!("{app} is the Xcode simee uses now ({why}): {way_out}") });
+    }
+    if let Some((dir, why)) = &facts.in_use_elsewhere
+        && is_target(dir)
+        && (out.is_empty() || facts.in_use_file.is_some())
     {
         out.push(Refusal {
             why: Why::InUse,
-            reason: format!("{app} is the Xcode simee uses now ({why}): select another with `simee tooling xcode <path>` first"),
+            reason: format!("{app} is the Xcode simee uses outside this project ({why}): select another there first"),
         });
     }
     if let Some(dir) = &facts.simee_pin
-        && app_of(dir) == app
+        && is_target(dir)
     {
         out.push(Refusal {
             why: Why::SimeePin,
@@ -114,9 +138,12 @@ pub fn decide(target: &Installed, facts: &Facts) -> Vec<Refusal> {
             reason: format!("{} is pinned as {:?} by {}: change the file first", app, pin.raw, found.file.display()),
         });
     }
+    for file in unreadable_pins(facts) {
+        out.push(Refusal { why: Why::ProjectPin, reason: format!("{file} may pin {app}: fix or remove the file first") });
+    }
     if !facts.booted.is_empty() {
         let uses = match &facts.service_apps {
-            Some(apps) => apps.iter().any(|a| app_of(a) == app),
+            Some(apps) => apps.iter().any(|a| is_target(a)),
             // The service's Xcode is unknown, so any Xcode might be the one the devices run on.
             None => true,
         };
@@ -138,7 +165,8 @@ pub fn decide(target: &Installed, facts: &Facts) -> Vec<Refusal> {
 }
 
 /// A pin or a pending warning that matters for an Xcode that can't be told from its version: an
-/// unreadable project pin file is reported, never ignored, because it may name this Xcode.
+/// unreadable project pin file is reported, never ignored, because it may name this Xcode
+/// ([`decide`] refuses every Xcode over it).
 pub fn unreadable_pins(facts: &Facts) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(f) = &facts.xcode_version_file
@@ -229,6 +257,10 @@ mod tests {
         "/Applications/Xcode-27.2.app/Contents/Developer".to_owned()
     }
 
+    fn absent() -> std::io::Error {
+        std::io::ErrorKind::NotFound.into()
+    }
+
     fn whys(facts: &Facts) -> Vec<Why> {
         decide(&target(), facts).iter().map(|r| r.why).collect()
     }
@@ -248,6 +280,17 @@ mod tests {
     }
 
     #[test]
+    fn the_xcode_used_outside_the_project_is_refused_too() {
+        let elsewhere = Some((target().dir, "xcode-select names it".into()));
+        let facts = Facts { in_use: Some((other(), "/p/.xcode-version".into())), in_use_elsewhere: elsewhere.clone(), ..Facts::default() };
+        let r = decide(&target(), &facts);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].why == Why::InUse && r[0].reason.contains("outside this project"), "{}", r[0].reason);
+        let same = Facts { in_use: elsewhere.clone(), in_use_elsewhere: elsewhere, ..Facts::default() };
+        assert_eq!(whys(&same), [Why::InUse], "said once");
+    }
+
+    #[test]
     fn simees_own_pin_is_refused() {
         let facts = Facts { simee_pin: Some(format!("{APP}/Contents/Developer/")), ..Facts::default() };
         assert_eq!(whys(&facts), [Why::SimeePin]);
@@ -255,7 +298,9 @@ mod tests {
 
     #[test]
     fn an_xcode_version_file_names_where_the_pin_came_from() {
-        let file = xcode_version::find(Path::new("/work/app"), |p| (p == Path::new("/work/.xcode-version")).then(|| "16.2\n".to_owned()));
+        let file = xcode_version::find(Path::new("/work/app"), |p| {
+            (p == Path::new("/work/.xcode-version")).then(|| "16.2\n".to_owned()).ok_or_else(absent)
+        });
         let facts = Facts { xcode_version_file: file, ..Facts::default() };
         let r = decide(&target(), &facts);
         assert_eq!(r.iter().map(|r| r.why).collect::<Vec<_>>(), [Why::ProjectPin]);
@@ -264,12 +309,57 @@ mod tests {
             "{}",
             r[0].reason
         );
-        // Another release, or a file that doesn't parse, doesn't name this Xcode.
-        let facts = Facts { xcode_version_file: xcode_version::find(Path::new("/w"), |_| Some("27.2".to_owned())), ..Facts::default() };
+        // Another release doesn't name this Xcode; a file that doesn't parse, or can't be read, might.
+        let facts = Facts { xcode_version_file: xcode_version::find(Path::new("/w"), |_| Ok("27.2".to_owned())), ..Facts::default() };
         assert!(decide(&target(), &facts).is_empty());
-        let facts = Facts { xcode_version_file: xcode_version::find(Path::new("/w"), |_| Some("soon".to_owned())), ..Facts::default() };
-        assert!(decide(&target(), &facts).is_empty());
-        assert_eq!(unreadable_pins(&facts).len(), 1);
+        for read in [|| Ok("soon".to_owned()), || Err(std::io::ErrorKind::PermissionDenied.into())] {
+            let facts = Facts { xcode_version_file: xcode_version::find(Path::new("/w"), |_| read()), ..Facts::default() };
+            let r = decide(&target(), &facts);
+            assert_eq!((r.len(), r[0].why), (1, Why::ProjectPin));
+            assert!(r[0].reason.contains(&Path::new("/w").join(".xcode-version").display().to_string()), "{}", r[0].reason);
+            assert_eq!(unreadable_pins(&facts).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_stand_in_the_projects_file_chose_names_the_file_not_simees_pin() {
+        let in_use = Some((target().dir, "/p/.xcode-version pins Xcode 16.1".to_owned()));
+        let facts = Facts { in_use: in_use.clone(), in_use_file: Some("/p/.xcode-version".into()), ..Facts::default() };
+        let r = decide(&target(), &facts);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].reason.contains("the release /p/.xcode-version names") && !r[0].reason.contains("simee tooling xcode"));
+        // Used outside the project as well: changing the file alone wouldn't do, so both are said.
+        let both = Facts { in_use_elsewhere: in_use, ..facts };
+        assert_eq!(whys(&both), [Why::InUse, Why::InUse]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_xcode_named_through_a_link_is_the_same_xcode() {
+        let d = sim_core::scratch::Scratch::new("simee-remove-link");
+        let dir = |app: &str| d.join(app).join("Contents/Developer").to_str().unwrap().to_owned();
+        for app in ["Xcode-26.6.app", "Xcode-27.2.app"] {
+            std::fs::create_dir_all(dir(app)).unwrap();
+        }
+        std::os::unix::fs::symlink("Xcode-26.6.app", d.join("Xcode.app")).unwrap();
+        let at = |app: &str| Installed { dir: dir(app), version: None };
+        let linked = || Some((dir("Xcode.app"), "xcode-select".to_owned()));
+        for facts in [
+            Facts { in_use: linked(), ..Facts::default() },
+            Facts { in_use_elsewhere: linked(), ..Facts::default() },
+            Facts { simee_pin: Some(dir("Xcode.app")), ..Facts::default() },
+            Facts {
+                booted: vec!["iPhone 17 (A1)".into()],
+                service_apps: Some(vec![d.join("Xcode.app").to_str().unwrap().to_owned()]),
+                ..Facts::default()
+            },
+        ] {
+            assert_eq!(decide(&at("Xcode-26.6.app"), &facts).len(), 1, "{facts:?}");
+            assert!(decide(&at("Xcode-27.2.app"), &facts).is_empty(), "{facts:?}");
+        }
+        // And the link, when the app itself is in use.
+        let direct = Facts { in_use: Some((dir("Xcode-26.6.app"), "xcode-select".into())), ..Facts::default() };
+        assert_eq!(decide(&at("Xcode.app"), &direct).len(), 1);
     }
 
     #[test]

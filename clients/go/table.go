@@ -29,9 +29,9 @@ var methodHashes = [...]uint64{
 	0xfe500d8a63904f91, // storage
 	0x71bc8da69603ea35, // reclaim
 	0x31f502df627db2fb, // storage_mark
-	0x383872a816ddfd86, // tooling_setup_plan
-	0xacafeacec686705e, // tooling_xcode
-	0xbc10e9c3f67d713f, // tooling_setup
+	0x5f5cde912a1dd23b, // tooling_setup_plan
+	0x35612ca81d3eaa65, // tooling_xcode
+	0x15c40b58aae8f9d7, // tooling_setup
 	0xb10f3ac58c84c09e, // tooling_policy
 	0xdfd26c0ff1c4f0cd, // tooling_pin
 	0x9cceb53c564ac5fb, // device_types

@@ -246,7 +246,7 @@ pub fn entry_manifest(os: &str, build: &str, e: &Entry) -> String {
     json!({"manifest_version": 1, "platform": os, "build": build, "name": e.name, "bytes": e.bytes, "sha256": e.sha256}).to_string()
 }
 
-fn is_sha256(s: &str) -> bool {
+pub(crate) fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -266,6 +266,11 @@ pub fn parse_entry(text: &str, os: &str, build: &str) -> Result<Entry, String> {
 
 /// The size and SHA-256 of `path`, read in blocks; `Err` when `canceled` says so.
 pub fn hash_file(path: &Path, canceled: &dyn Fn() -> bool) -> Result<(u64, String), String> {
+    hash_file_watched(path, canceled, &|_| {})
+}
+
+/// [`hash_file`], telling `progress` the bytes read so far.
+pub fn hash_file_watched(path: &Path, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<(u64, String), String> {
     let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (mut hasher, mut total, mut buf) = (Sha256::new(), 0u64, vec![0u8; 1 << 20]);
     loop {
@@ -278,6 +283,7 @@ pub fn hash_file(path: &Path, canceled: &dyn Fn() -> bool) -> Result<(u64, Strin
         }
         hasher.update(&buf[..n]);
         total += n as u64;
+        progress(total);
     }
     Ok((total, hex(&hasher.finalize())))
 }

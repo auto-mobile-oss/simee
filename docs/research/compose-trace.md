@@ -406,6 +406,7 @@ that drew nothing gives zeros and says nothing shows whether it uses Compose.
 # The sample (Gradle 9.9, JDK 21, the installed SDK; no wrapper is checked in)
 cd docs/research/compose-trace/sample && gradle assemble
 adb -s <serial> install -r app/build/outputs/apk/plain/release/app-plain-release.apk
+# Or the plain flavor alone, without Gradle: bazel build --config=android //docs/research/compose-trace/sample:plain
 
 # One measured run: the app's own count beside the capture's summary
 docs/research/compose-trace/measure.sh <serial> dev.simee.composesample.plain none ticker /tmp/run 10 100

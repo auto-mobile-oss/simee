@@ -183,9 +183,9 @@ simee screenshot booted out.png
 simee tap booted 600 1300
 ```
 
-No Xcode yet? `simee tooling setup --xcode 26.4` prints every command it would run (Homebrew,
-`xcodes`, `aria2`, `xcodebuild -license accept`, the runtime download) and every license it would
-accept, asks once, then runs them with your own tools: [docs/ios-versions.md](docs/ios-versions.md#set-up-xcode).
+No Xcode yet? `simee tooling setup --xcode 26.4` prints every command it would run and every license it
+would accept, and asks once. Xcode comes from Apple through your browser, where you sign in yourself; simee checks and
+installs the file, with no Homebrew: [docs/ios-versions.md](docs/ios-versions.md#a-new-mac). The whole path hasn't been tried on a clean Mac yet.
 
 Android, with no Android Studio and no Java:
 

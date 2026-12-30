@@ -38,6 +38,7 @@ simee_binary(
         "mcp": "tests/mcp.rs",
         "namespace": "tests/namespace.rs",
         "parity_backend": "tests/parity_backend.rs",
+        "project_xcode": "tests/project_xcode.rs",
         "serve_log": "tests/serve_log.rs",
         "signals": "tests/signals.rs",
         "transport": "tests/transport.rs",

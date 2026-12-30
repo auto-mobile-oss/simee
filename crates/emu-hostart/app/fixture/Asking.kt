@@ -233,6 +233,12 @@ class Asking : Activity() {
       small.copyPixelsToBuffer(shorts)
       listOf(bytes.array().toList(), bytes.position(), part.array().toList().subList(0, 9), ints.array().toList(), ints.position(), direct.get(0), direct.get(1), direct.get(2), shorts.get(0))
     }
+    of("kinds of file") {
+      val all = android.webkit.MimeTypeMap.getSingleton()
+      listOf("text/plain", "image/jpeg", "audio/mpeg").map(all::getExtensionFromMimeType) + listOf("webp", "apk").map(all::getMimeTypeFromExtension)
+    }
+    of("web agent") { System.getProperty("http.agent")!!.matches(Regex("Dalvik/\\S+ \\(Linux; U; Android .+\\)")) }
+    of("countries") { getSystemService(android.telephony.TelephonyManager::class.java).let { listOf(it.networkCountryIso, it.simCountryIso) } }
     of("services") { listOf("wifi", "wifip2p", "servicediscovery", "media_router", "tv_input", "consumer_ir").map { getSystemService(it) != null } }
   }
 

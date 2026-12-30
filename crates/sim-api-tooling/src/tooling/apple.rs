@@ -65,6 +65,21 @@ pub fn first_runs(_: Option<&str>) -> Vec<FirstRun> {
     Vec::new()
 }
 
+/// Whether the license is accepted and the first launch done for the Xcode at the developer directory
+/// `dir`; `None`: it couldn't be asked.
+#[cfg(not(target_os = "macos"))]
+pub fn first_run_of(_dir: &str) -> (Option<bool>, Option<bool>) {
+    (None, None)
+}
+
+/// A helper on `PATH`, or where Homebrew puts it (a server's `PATH` may not name Homebrew's).
+#[cfg(unix)]
+pub(crate) fn helper(name: &str) -> Option<String> {
+    sim_core::exe::find(name)
+        .or_else(|| ["/opt/homebrew/bin", "/usr/local/bin"].iter().map(|d| std::path::Path::new(d).join(name)).find(|p| p.is_file()))
+        .map(|p| p.display().to_string())
+}
+
 /// What guided setup (`tooling_setup_plan`, #1357) reads of this host.
 #[cfg(not(target_os = "macos"))]
 pub fn setup_probe() -> Result<sim_apple_tooling::apple_setup::Probe, String> {
@@ -78,11 +93,11 @@ pub fn setup_exec(_step: &sim_apple_tooling::apple_setup::Step) -> super::setup:
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{change_exec, check, delete_runtime, first_runs, inventory, runtime_hints, setup_exec, setup_probe};
+pub use mac::{change_exec, check, delete_runtime, first_run_of, first_runs, inventory, runtime_hints, setup_exec, setup_probe};
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::FirstRun;
+    use super::{FirstRun, helper};
     use std::io::Read;
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -127,7 +142,7 @@ mod mac {
             Err(e) => json!({"error": e}),
         };
         out["xcode_select"] = json!(select_link());
-        // What guided setup (`tooling_setup_plan`, #1357) would use to install an Xcode.
+        // What guided setup (`tooling_setup_plan`, #1357) shows of the helpers; it needs none.
         out["helpers"] = json!(
             [
                 ("brew", helper_tool("brew", "--version", setup::parse_brew_version)),
@@ -369,13 +384,6 @@ mod mac {
         run(cmd, SIMCTL, &format!("simctl {}", args.join(" ")))
     }
 
-    /// A helper on `PATH`, or where Homebrew puts it (a server's `PATH` may not name Homebrew's).
-    fn helper(name: &str) -> Option<String> {
-        sim_core::exe::find(name)
-            .or_else(|| ["/opt/homebrew/bin", "/usr/local/bin"].iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file()))
-            .map(|p| p.display().to_string())
-    }
-
     fn helper_tool(name: &str, arg: &str, parse: fn(&str) -> Option<String>) -> setup::Tool {
         let path = helper(name);
         let version = path.as_ref().and_then(|p| {
@@ -488,8 +496,8 @@ mod mac {
             xcode_select: selected,
             homebrew_ask: std::env::var_os("HOMEBREW_ASK").is_some_and(|v| !v.is_empty()),
             arm64: cfg!(target_arch = "aarch64"),
-            // Set by `tooling::setup`, which owns the state directory.
-            installer: String::new(),
+            // `tooling::setup` looks it up when an Xcode is to be installed.
+            download: None,
             can_sudo: id("-u").zip(id("-Gn")).and_then(|(uid, groups)| sim_apple_tooling::xcode_prepare::can_sudo(&uid, &groups)),
         })
     }
@@ -509,6 +517,12 @@ mod mac {
             passes(cmd, limit)
         };
         (asked(&["-license", "check"]), asked(&["-checkFirstLaunchStatus"]))
+    }
+
+    /// `first_run` of an Xcode that was just installed (`tooling_xcode {action: install}`): its first
+    /// `xcodebuild` may take a while.
+    pub fn first_run_of(dir: &str) -> (Option<bool>, Option<bool>) {
+        first_run(dir, SIMCTL)
     }
 
     /// Each installed Xcode with its first-run state (#6016), each asked once; `also`, the developer
@@ -540,6 +554,10 @@ mod mac {
         use super::super::setup::{CANCEL_GRACE, Exec, make_directory, run_command};
         if let Err(tail) = make_directory(step) {
             return Exec::Failed { status: "not started".into(), tail };
+        }
+        // xcodes may ask on the terminal: it gets none, and an end.
+        if step.id == "xcode_install" && !step.sudo {
+            return super::super::xcode_get::tool("xcodes", &step.argv);
         }
         let mut cmd = if step.sudo {
             let mut c = Command::new("/usr/bin/sudo");

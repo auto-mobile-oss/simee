@@ -61,13 +61,15 @@ names=$(awk '/add device/ { event = $NF; sub(/.*event/, "", event) } /name:/ { s
   sort -n | cut -d' ' -f2- | grep -E 'virtio|qwerty' | xargs)
 [ "$names" = "virtio_input_multi_touch_1 qwerty2 virtio_input_rotary" ] || fail "the input devices are: $names"
 # Android's radio service gives eth0 its address, and it doesn't get that far without graphics: root
-# does it here, with a rule past netd's, which know no network yet.
+# does it here, with a rule past netd's, which know no network yet. At priority 0: without graphics Android
+# restarts netd every few seconds, and each start deletes every rule but those (RouteController's flushRules),
+# so one at priority 1 could go between two pings: "Network is unreachable".
 adb root >/dev/null || true
 for _ in $(seq 1 50); do
   [ "$(adb shell id -u 2>/dev/null | tr -d '\r')" != 0 ] || break
   sleep 0.2
 done
-adb shell 'ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip rule add pref 1 lookup main; ip -o addr
+adb shell 'ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; ip rule add pref 0 lookup main; ip -o addr
   ping -c 3 -W 2 10.0.2.2' 2>&1 | tr -d '\r' | tee "$out/net.txt" || true
 grep -q ' 0% packet loss' "$out/net.txt" || fail "the guest can't reach the host over eth0"
 adb emu power capacity 37 >/dev/null

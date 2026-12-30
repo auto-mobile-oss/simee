@@ -8950,9 +8950,16 @@ class ToolingSetupPlanResultStepsItem(_ToolingSetupPlanResultStepsItem, total=Fa
     accepts: Optional[str]  # None or absent: no value
     action: Dict[str, Any]
     command: str
+    download: ToolingSetupPlanResultStepsItemDownload
     elevated: bool
     installs: List[str]
     sudo: bool
+
+
+class ToolingSetupPlanResultStepsItemDownload(TypedDict):
+    file: str
+    requires_macos: Optional[str]
+    url: str
 
 
 class ToolingSetupPlanResultTarget(TypedDict):
@@ -8981,11 +8988,12 @@ class ToolingSetupResult(_ToolingSetupResult, total=False):
     licenses_accepted: List[ToolingSetupResultLicensesAcceptedItem]
     log: str
     needs_admin: ToolingSetupResultNeedsAdmin
+    needs_download: ToolingSetupResultNeedsDownload
     next: str
     note: str
     notes: List[str]
     results: List[ToolingSetupResultResultsItem]
-    status: Literal["replanned", "complete", "needs_restart", "needs_license", "needs_admin", "declined", "failed", "cancelled"]
+    status: Literal["replanned", "complete", "needs_restart", "needs_license", "needs_admin", "needs_download", "declined", "failed", "cancelled"]
     steps: List[Dict[str, Any]]
     stopped: str
     target: Optional[Dict[str, Any]]  # None or absent: no value
@@ -9014,14 +9022,27 @@ class ToolingSetupResultNeedsAdminLicense(TypedDict):
     name: str
 
 
+class ToolingSetupResultNeedsDownload(TypedDict):
+    action: Literal["install"]
+    file: str
+    folder: str
+    next: str
+    opened_browser: bool
+    reason: Literal["no_browser", "downloads_unreadable", "expanded_app", "downloading", "waiting"]
+    status: Literal["needs_download"]
+    url: str
+    version: str
+
+
 class _ToolingSetupResultResultsItem(TypedDict):
-    status: Literal["done", "already_done", "needs_terminal", "needs_sign_in", "needs_restart", "needs_license", "needs_admin", "declined", "failed", "cancelled", "not_run"]
+    status: Literal["done", "already_done", "needs_terminal", "needs_sign_in", "needs_restart", "needs_license", "needs_admin", "needs_download", "declined", "failed", "cancelled", "not_run"]
 
 
 class ToolingSetupResultResultsItem(_ToolingSetupResultResultsItem, total=False):
     command: str
     exit: str
     id: str
+    note: str
     output_tail: str
     reason: str
     what: str
@@ -9123,6 +9144,61 @@ class ToolingXcodeResult4License(TypedDict):
     license_id: Optional[str]
     name: str
     text: str
+
+
+class _ToolingXcodeResult5(TypedDict):
+    action: Literal["install"]
+    app: str
+    first_launch_done: Optional[bool]
+    license_accepted: Optional[bool]
+    needs_root: Optional[bool]
+    next: str
+    status: Literal["installed", "already_installed"]
+    version: str
+
+
+class ToolingXcodeResult5(_ToolingXcodeResult5, total=False):
+    backend_used: Literal["native", "stock"]
+    build: str
+    fallback_reason: str
+    installed_by: Literal["xcodes", "mas"]
+    leftover: str
+    note: str
+    opened_browser: bool
+    pin_error: str
+    pinned: bool
+    release_checked: bool
+    sha256: str
+    signature: ToolingXcodeResult5Signature
+    simee_pin: Optional[str]  # None or absent: no value
+    url: str
+    xip: str
+    xip_bytes: int
+
+
+class ToolingXcodeResult5Signature(TypedDict):
+    chain: List[str]
+    status: str
+
+
+class ToolingXcodeResult6(TypedDict):
+    action: Literal["install"]
+    file: str
+    folder: str
+    next: str
+    opened_browser: bool
+    reason: Literal["no_browser", "downloads_unreadable", "expanded_app", "downloading", "waiting"]
+    status: Literal["needs_download"]
+    url: str
+    version: str
+
+
+class ToolingXcodeResult7(TypedDict):
+    action: Literal["install"]
+    command: str
+    next: str
+    status: Literal["needs_sign_in", "needs_terminal"]
+    version: str
 
 
 class ToolingXcodeResultInUse(TypedDict):

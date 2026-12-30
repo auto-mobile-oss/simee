@@ -1,0 +1,52 @@
+load("@rules_android//android:rules.bzl", "android_binary")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+
+# The Compose list that bench-linux.yml's one-device suites scroll, a release build with R8:
+#
+#   bazel build --config=android //docs/research/compose-trace/sample:plain
+#
+# The other flavors (docs/research/compose-trace.md) need two versions of Compose; app/build.gradle.kts has them.
+
+_NAMESPACE = "dev.simee.composesample"
+
+kt_android_library(
+    name = "lib",
+    srcs = glob(["app/src/main/kotlin/**/*.kt"]),
+    custom_package = _NAMESPACE,
+    manifest = "LibManifest.xml",
+    plugins = ["//bazel/android/kotlin:compose"],
+    tags = ["manual"],
+    deps = [
+        "@maven//:androidx_activity_activity",
+        "@maven//:androidx_activity_activity_compose",
+        "@maven//:androidx_compose_animation_animation",
+        "@maven//:androidx_compose_animation_animation_core",
+        "@maven//:androidx_compose_foundation_foundation",
+        "@maven//:androidx_compose_foundation_foundation_layout",
+        "@maven//:androidx_compose_material3_material3",
+        "@maven//:androidx_compose_runtime_runtime",
+        "@maven//:androidx_compose_ui_ui",
+        "@maven//:androidx_compose_ui_ui_graphics",
+        "@maven//:androidx_compose_ui_ui_text",
+        "@maven//:androidx_compose_ui_ui_unit",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+android_binary(
+    name = "plain",
+    custom_package = _NAMESPACE,
+    manifest = "app/src/main/AndroidManifest.xml",
+    manifest_values = {
+        "applicationId": _NAMESPACE + ".plain",
+        "debuggable": "false",
+        "minSdkVersion": "26",
+        "targetSdkVersion": "36",
+        "versionCode": "1",
+        "versionName": "1",
+    },
+    # Naming a rules file is what makes the rules run R8.
+    proguard_specs = ["//tests/compose-sample:release.pro"],
+    tags = ["manual"],
+    deps = [":lib"],
+)

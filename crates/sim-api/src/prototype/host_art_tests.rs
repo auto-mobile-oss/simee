@@ -283,3 +283,58 @@ fn a_real_app_that_is_never_greeted_ends() {
     assert!(ended, "it still ran after 40 s");
     assert_eq!(why.as_deref(), Some("it ended by itself"));
 }
+
+/// What the user typed and how far they scrolled stay with a patch to the data, to a node on the screen and to a row
+/// that is scrolled off it.
+#[test]
+#[ignore = "needs host ART, a system image and a template in SIMEE_PROTOTYPE_TEMPLATE"]
+fn typed_text_and_the_scroll_position_stay_with_a_patch() {
+    let rows: Vec<Value> = (1..=40).map(|n| json!({"id": n, "name": format!("Row {n}")})).collect();
+    let spec = json!({
+        "id": "typed",
+        "window": {"placement": {"type": "fullscreen"}},
+        "state": {"name": ""},
+        "data": {"title": "First title", "rows": rows},
+        "root": {"type": "column", "style": {"width": "fill", "height": "fill"}, "children": [
+            {"type": "text", "id": "title", "text": "{data:/title}"},
+            {"type": "textField", "id": "name", "stateKey": "name", "label": "Name"},
+            {"type": "list", "id": "rows", "style": {"width": "fill", "height": "fill"}, "repeat": {"items": {"path": "/rows"}, "as": "row", "key": "id"},
+             "children": [{"type": "text", "text": "{row.name}", "style": {"padding": {"top": 24, "bottom": 24}}}]}
+        ]}
+    });
+    let apps = Mutex::default();
+    let steps = ["swipe 500,1900 500,900 400", "tap Name", "text Ada Lovelace"];
+    let begin = |of: Stamped, used: Arc<Use>| start_with(&steps, of, used);
+    let call = |p: Value| act(&apps, &How { stamp: &stamp, start: &begin }, parse(&p).unwrap(), &p);
+    call(json!({"action": "show", "spec": spec})).unwrap();
+    // The answer to a show doesn't wait for the steps.
+    let end = Instant::now() + Duration::from_secs(20);
+    let typed = loop {
+        let there = call(json!({"action": "inspect"})).unwrap();
+        if there.to_string().contains("Ada Lovelace") || Instant::now() > end {
+            break there;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(typed.to_string().contains("Ada Lovelace"), "nothing was typed: {typed:#}");
+
+    let patch = |op: Value| {
+        let answer = call(json!({"action": "patch", "id": "typed", "patch": [op]})).unwrap();
+        let texts: Vec<String> = serde_json::from_value(answer["screen"]["texts"].clone()).unwrap();
+        let rows: Vec<String> = texts.iter().filter(|t| t.starts_with("Row ")).cloned().collect();
+        (texts, rows)
+    };
+    let (texts, before) = patch(json!({"op": "replace", "path": "/data/title", "value": "Second title"}));
+    assert!(texts.iter().any(|t| t == "Second title") && texts.iter().any(|t| t.contains("Ada Lovelace")), "{texts:?}");
+    assert!(!before.is_empty() && !before.contains(&"Row 1".to_owned()), "the list isn't scrolled: {texts:?}");
+    let node = json!({"type": "text", "id": "title", "text": "Now {data:/title}"});
+    for (op, new) in [
+        (json!({"op": "replaceNode", "id": "title", "node": node}), "Now Second title"),
+        (json!({"op": "replace", "path": "/data/rows/0/name", "value": "Another first row"}), "Now Second title"),
+    ] {
+        let (texts, rows) = patch(op.clone());
+        assert!(texts.iter().any(|t| t == new) && texts.iter().any(|t| t.contains("Ada Lovelace")), "{op}: {texts:?}");
+        assert_eq!(rows, before, "{op}");
+    }
+    dismiss_apps(&apps, None).unwrap();
+}

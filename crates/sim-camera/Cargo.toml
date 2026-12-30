@@ -51,6 +51,9 @@ objc2-foundation.workspace = true
 # V4L2 enumeration: `open` and `ioctl` on /dev/video*.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+
+# The video decoders: for `video:` files on Linux, and for an app on host ART ([`codec`]) there and on a Mac.
+[target.'cfg(unix)'.dependencies]
 openh264 = { workspace = true, optional = true }
 re_rav1d = { workspace = true, optional = true }
 rust_h265 = { workspace = true, optional = true }
