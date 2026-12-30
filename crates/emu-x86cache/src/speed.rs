@@ -150,7 +150,7 @@ fn speed_copies() {
             finds.push(began.elapsed());
             let Some(sibling) = sibling else { continue };
             let began = Instant::now();
-            copied += u64::from(matches!(cache.copy_sibling(&inside, sibling, k, &memory, true), Copied::Block(_)));
+            copied += u64::from(matches!(cache.copy_sibling(&inside, sibling, k, &memory, true, &mut Vec::new()), Copied::Block(_)));
             holds.push(began.elapsed());
         }
         show(&format!("finding and reading {what}"), &mut finds);

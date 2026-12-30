@@ -115,6 +115,10 @@ fn a_copy_of_a_linked_block_goes_to_its_own_next_one() {
                 a.mov(eax, n)?;
                 a.mov(dx, DEVICE)?;
                 a.out(dx, eax)?;
+                // The second block alone, so that the first of the two is made after it, and the copies the other way round: with the same
+                // distance between them a link that was kept would lead to the right one.
+                a.mov(rax, order(n)[0] + FUNCTION + 10)?;
+                a.call(rax)?;
                 for at in [order(n), order(n)].concat() {
                     // More often than a link waits.
                     a.mov(ebx, 1000)?;
