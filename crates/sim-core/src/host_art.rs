@@ -32,6 +32,8 @@ pub struct Build {
     roots: [&'static str; 4],
     /// simee's own framework natives, for the classes of [`ApiProfile::own_native_classes`].
     natives: &'static str,
+    /// The instruction set it runs and its compiler (`bin/dex2oat`) compiles for, as ART names it: the directory of a boot image's files.
+    pub isa: &'static str,
     /// The framework it runs: a runtime takes the libcore of its own Android release only.
     pub profile: &'static ApiProfile,
 }
@@ -47,19 +49,20 @@ const OWN: Build = Build {
     boot_jars: &["framework/core-all.jar"],
     roots: ["root/system", "root/art", "root/i18n", "root/tzdata"],
     natives: "",
+    isa: "",
     profile: &API_36_MACOS,
 };
 
 /// simee's own host ART of Android 16 (`android-16.0.0_r4`) for Linux x86_64, a release of
-/// auto-mobile-oss/host-art (`build/package.sh` there packs it). Its archive has no `dex2oat` yet: a run
-/// starts from the boot jars' dex with no boot image, and a boot image of the framework can't be made here.
-/// `lib/` holds `libsimee_natives.so` beside the runtime's libraries, which find each other through the
+/// auto-mobile-oss/host-art (`build/package.sh` there packs it). Its `bin/dex2oat` makes the boot image, as a
+/// Mac's does. `lib/` holds `libsimee_natives.so` beside the runtime's libraries, which find each other through the
 /// `RUNPATH` of `bin/dalvikvm64`.
 pub static LINUX_X86_64: Build = Build {
     release: "art-0.0.0_r0-0",
-    files: &["bin/dalvikvm64", "framework/core-all.jar"],
-    installed: "about 69 MB",
+    files: &["bin/dalvikvm64", COMPILER, "framework/core-all.jar"],
+    installed: "about 87 MB",
     natives: "lib/libsimee_natives.so",
+    isa: "x86_64",
     profile: &API_36_LINUX,
     ..OWN
 };
@@ -72,6 +75,7 @@ pub static MACOS_ARM64: Build = Build {
     files: &["bin/dalvikvm64", COMPILER, "framework/core-all.jar"],
     installed: "about 68 MB",
     natives: "lib/libsimee_natives.dylib",
+    isa: "arm64",
     profile: &API_36_MACOS,
     ..OWN
 };
@@ -400,7 +404,7 @@ pub struct Image<'a> {
     pub data_dir: &'a Path,
     /// Which classes and methods a start needs, as ART recorded them. The rest stays as dex.
     pub profile: &'a Path,
-    /// Where the image goes: `arm64/` in this directory, which exists.
+    /// Where the image goes: the build's [`Build::isa`] directory in this one, which exists.
     pub to: &'a Path,
     /// Its address in ART's heap, from [`image_address`].
     pub address: u32,
@@ -431,13 +435,13 @@ pub fn compile_image(i: &Image<'_>) -> Launch {
     for (file, location) in bcp.split(':').zip(locations.split(':')) {
         args.extend([format!("--dex-file={file}").into(), format!("--dex-location={location}").into()]);
     }
-    let to = i.to.join("arm64");
+    let to = i.to.join(i.build.isa);
     args.extend([
         format!("--image={}", to.join("boot.art").display()).into(),
         format!("--oat-file={}", to.join("boot.oat").display()).into(),
         format!("--oat-location={}", i.to.join("boot.oat").display()).into(),
         format!("--base={:#x}", i.address).into(),
-        "--instruction-set=arm64".into(),
+        format!("--instruction-set={}", i.build.isa).into(),
         "--no-watch-dog".into(),
         format!("--android-root={}", i.runtime.join(i.build.roots[0]).display()).into(),
         "--compiler-filter=speed-profile".into(),
@@ -484,7 +488,7 @@ pub fn compile_app(c: &AppCode<'_>) -> Option<Launch> {
         format!("--oat-file={}", odex.display()).into(),
         format!("--oat-location={}", odex.display()).into(),
         "--class-loader-context=PCL[]".into(),
-        "--instruction-set=arm64".into(),
+        format!("--instruction-set={}", c.build.isa).into(),
         "--no-watch-dog".into(),
         format!("--android-root={}", c.runtime.join(c.build.roots[0]).display()).into(),
         "--compiler-filter=speed-profile".into(),
@@ -673,38 +677,62 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_image_made_here_is_started_from_where_it_was_made_for() {
-        let l = launch(&Input {
-            runtime: Path::new("/rt"),
-            build: &MACOS_ARM64,
-            boot_dir: Some(Path::new("/copies")),
-            image: Some(Path::new("/images/k-1/boot.art")),
-            options: &["-Xmore".into()],
-            data_dir: Path::new("/data"),
-            classpath: &[],
-            framework: None,
-            runner_args: &[],
-        });
-        assert_eq!(arg(&l, "-Ximage:").as_deref(), Some("-Ximage:/images/k-1/boot.art"));
-        assert!(arg(&l, "-Xnorelocate").is_some() && arg(&l, "-Xnoimage-dex2oat").is_none(), "{:?}", l.args);
-        let at = |a: &str| l.args.iter().position(|x| x == a);
-        assert!(at("-Xmore").is_some() && at("-Xmore") < at("-cp"), "{:?}", l.args);
-        let c = compile_image(&Image {
-            runtime: Path::new("/rt"),
-            build: &MACOS_ARM64,
-            boot_dir: Some(Path::new("/copies")),
-            framework: None,
-            data_dir: Path::new("/data"),
-            profile: Path::new("/work/boot.prof"),
-            to: Path::new("/images/k-1"),
-            address: 0x7100_0000,
-        });
-        assert_eq!(c.program, Path::new("/rt/bin/dex2oat"));
-        // The same jars under the same names, or ART refuses the image.
-        assert_eq!(arg(&c, "-Xbootclasspath:"), arg(&l, "-Xbootclasspath:"));
-        assert_eq!(arg(&c, "-Xbootclasspath-locations:"), arg(&l, "-Xbootclasspath-locations:"));
-        assert_eq!(arg(&c, "--dex-location=").as_deref(), Some("--dex-location=/copies/core-all.jar"));
-        assert_eq!(arg(&c, "--image=").as_deref(), Some("--image=/images/k-1/arm64/boot.art"));
-        assert_eq!(arg(&c, "--base=").as_deref(), Some("--base=0x71000000"));
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let l = launch(&Input {
+                runtime: Path::new("/rt"),
+                build,
+                boot_dir: Some(Path::new("/copies")),
+                image: Some(Path::new("/images/k-1/boot.art")),
+                options: &["-Xmore".into()],
+                data_dir: Path::new("/data"),
+                classpath: &[],
+                framework: None,
+                runner_args: &[],
+            });
+            assert_eq!(arg(&l, "-Ximage:").as_deref(), Some("-Ximage:/images/k-1/boot.art"));
+            assert!(arg(&l, "-Xnorelocate").is_some() && arg(&l, "-Xnoimage-dex2oat").is_none(), "{:?}", l.args);
+            let at = |a: &str| l.args.iter().position(|x| x == a);
+            assert!(at("-Xmore").is_some() && at("-Xmore") < at("-cp"), "{:?}", l.args);
+            let c = compile_image(&Image {
+                runtime: Path::new("/rt"),
+                build,
+                boot_dir: Some(Path::new("/copies")),
+                framework: None,
+                data_dir: Path::new("/data"),
+                profile: Path::new("/work/boot.prof"),
+                to: Path::new("/images/k-1"),
+                address: 0x7100_0000,
+            });
+            assert_eq!(c.program, Path::new("/rt/bin/dex2oat"));
+            // The same jars under the same names, or ART refuses the image.
+            assert_eq!(arg(&c, "-Xbootclasspath:"), arg(&l, "-Xbootclasspath:"));
+            assert_eq!(arg(&c, "-Xbootclasspath-locations:"), arg(&l, "-Xbootclasspath-locations:"));
+            assert_eq!(arg(&c, "--dex-location=").as_deref(), Some("--dex-location=/copies/core-all.jar"));
+            assert_eq!(arg(&c, "--image=").as_deref(), Some(format!("--image=/images/k-1/{}/boot.art", build.isa).as_str()));
+            assert_eq!(arg(&c, "--base=").as_deref(), Some("--base=0x71000000"));
+            // The compiler's instruction set is the runtime's own: the image is for the CPU that runs it.
+            assert_eq!(arg(&c, "--instruction-set=").as_deref(), Some(format!("--instruction-set={}", build.isa).as_str()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_apps_code_is_compiled_for_the_runtimes_own_instruction_set() {
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let c = compile_app(&AppCode {
+                runtime: Path::new("/rt"),
+                build,
+                boot_dir: None,
+                framework: None,
+                image: Path::new("/images/k-1/boot.art"),
+                data_dir: Path::new("/data"),
+                apk: Path::new("/x/base.apk"),
+                profile: Path::new("/work/app.prof"),
+                to: Path::new("/out"),
+            })
+            .expect("an APK with a name");
+            assert_eq!(arg(&c, "--instruction-set=").as_deref(), Some(format!("--instruction-set={}", build.isa).as_str()));
+        }
     }
 
     #[test]
@@ -865,9 +893,9 @@ mod tests {
             let held = |p: &str| build.files.contains(&p) || build.dirs.iter().any(|d| p.starts_with(&format!("{d}/")));
             assert!(build.boot_jars.iter().all(|j| held(j)), "{}", build.release);
         }
-        // An install keeps these files alone, and without its compiler a runtime makes no boot image: the Mac's has one, the
-        // Linux archive of the same source does not yet.
-        assert!(MACOS_ARM64.files.contains(&COMPILER) && !LINUX_X86_64.files.contains(&COMPILER));
+        // An install keeps these files alone, and without its compiler a runtime makes no boot image: both have one.
+        assert!(MACOS_ARM64.files.contains(&COMPILER) && LINUX_X86_64.files.contains(&COMPILER));
+        assert_eq!((LINUX_X86_64.isa, MACOS_ARM64.isa), ("x86_64", "arm64"));
     }
 
     #[test]

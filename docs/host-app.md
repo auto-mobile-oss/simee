@@ -27,11 +27,10 @@ first run also builds a small C library, which needs a C compiler (`xcode-select
 
 ## Boot image
 
-On a Mac, simee compiles the part of Android that every app uses at its start, once, on the user's own machine, and later runs
+On a Mac and on Linux, simee compiles the part of Android that every app uses at its start, once, on the user's own machine, and later runs
 start from the result (a boot image, #5702). It takes about 8 s, 18 MB on disk and 150 MB of memory while it is made.
 `--install` makes it before the run; `simee serve` makes it after the first run that had none, at low priority; any other run
-goes without and says so in `no_boot_image`. The answer's `boot_image` says whether this run had one. Linux's runtime archive has no `dex2oat` yet, so on Linux there is no image: `boot_image` is `false` and
-`no_boot_image` says the runtime has none. A start there reads the framework's dex from the jars, as a Mac's does before its image is made.
+goes without and says so in `no_boot_image`. The answer's `boot_image` says whether this run had one.
 
 - Which code goes in comes from a run of simee's own sample screen, in the sandbox. Nothing of an app's goes in.
 - The table of the system's fonts is kept with it (0.7 MB). A run maps it, as an app on a phone does, where building it takes over 20 ms.

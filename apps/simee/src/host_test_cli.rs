@@ -34,7 +34,7 @@ pub struct HostTestArgs {
     /// The system image for `--framework`, else the SDK's: API 36 x86_64 on Linux, API 36 arm64-v8a on a Mac.
     #[arg(long)]
     pub system_image: Option<String>,
-    /// Fetch the pinned host ART runtime (about 29 MB to download, 69 MB installed) if it isn't installed.
+    /// Fetch the pinned host ART runtime (about 34 MB to download, 87 MB installed) if it isn't installed.
     #[arg(long)]
     pub install: bool,
     /// The project's directory: its tests are dexed for host ART, or run by its Bazel or Gradle build.

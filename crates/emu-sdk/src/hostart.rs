@@ -23,15 +23,15 @@ pub struct Pinned {
 }
 
 /// simee's own host ART of Android 16 for Linux x86_64, a release of auto-mobile-oss/host-art. Pinned by size
-/// and SHA-256 of the archive its `linux` workflow made (run 52533754694, artifact `art-0.0.0_r0-0-linux-x86_64`).
+/// and SHA-256 of the archive its `linux` workflow made (run 52671114041 of host-art's pull request 4, which adds `bin/dex2oat`; artifact `art-0.0.0_r0-0-linux-x86_64`).
 ///
 /// PLACEHOLDER: the archive has no release yet, so the URL below is the one it will have by the release's name
 /// and `NOT-RELEASED` in its place. The owner publishes the release and replaces `NOT-RELEASED`; until then
 /// [`Sdk::install_host_art`] refuses this pin with a message that says so, and nothing is fetched from it.
 pub const RUNTIME_LINUX: Pinned = Pinned {
     url: "https://github.com/auto-mobile-oss/host-art/releases/download/NOT-RELEASED/art-0.0.0_r0-0-linux-x86_64.tar.gz",
-    size: 28_622_496,
-    sha256: "40aab641178f55488598c9253bbdfd902cde7611e5db565487ccaf82e3df223a",
+    size: 34_253_827,
+    sha256: "11e74965efbeb831a0db46ecc6f2fcf32d1a77c2d95d8601e0d44622e0b29806",
 };
 
 /// simee's own host ART for Apple silicon Macs, a release of its fork of Android's sources,

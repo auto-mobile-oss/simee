@@ -245,9 +245,8 @@ fn a_start_is_exact() {
     assert!(names.any(|p| p.extension().is_some_and(|e| e == "dm")), "no note in {}", copies.display());
 }
 
-/// A boot image made on this Mac serves each later start. More than one start: what the runtime does once an app's start
+/// A boot image made on this machine serves each later start. More than one start: what the runtime does once an app's start
 /// is over runs beside the app, and art-16.0.0_r4-3's first build ended some runs there.
-#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs host ART, a system image and simee's Playground APK"]
 fn a_boot_image_serves_every_start() {

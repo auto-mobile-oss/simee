@@ -63,7 +63,7 @@ fn apk() -> Result<Vec<u8>> {
     Ok(zip.finish().map_err(bad)?.into_inner())
 }
 
-/// Whether this runtime can make one: it has the compiler (a Mac's does, Linux's archive has none yet).
+/// Whether this runtime can make one: it has the compiler.
 pub fn can_make(host: &Host<'_>) -> bool {
     host.runtime.root().join(host_art::COMPILER).is_file()
 }
@@ -82,7 +82,7 @@ pub fn make(host: &Host<'_>, stubs: &Path, store: &Store, session: &str, work: &
     let key = app::image_key(host)?;
     store.make(&key, session, host.canceled, &|to| {
         let (profile, fonts) = record(host, stubs, work)?;
-        let table = to.join(image::FONTS);
+        let table = to.join(image::under(host.runtime.build().isa, image::FONTS));
         std::fs::copy(&fonts, &table).map_err(Error::io(&table))?;
         compile(host, &profile, to, work)
     })

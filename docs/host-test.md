@@ -212,7 +212,7 @@ share the module's directory, so tests that write the same file there, or take t
 simee's own natives, a glibc x86-64 build on Linux), pinned in `emu-sdk`'s `hostart.rs` by URL, size and SHA-256.
 `install: true` fetches it through `emu-sdk`'s verified download (resumable, deleted on a size or hash mismatch, never
 unpacked unverified), keeps the archive's files under `<sdk>/simee/host-art/<release>/`, and deletes the archive. It is never fetched at build time, and a run with
-no `install` and no runtime says how to get one (29 MB downloaded, 69 MB on disk). Until the Linux archive has a release, its pin's URL is a placeholder, and
+no `install` and no runtime says how to get one (34 MB downloaded, 87 MB on disk). Until the Linux archive has a release, its pin's URL is a placeholder, and
 `install: true` says so instead of fetching.
 
 **Starting from the dex** (#4718). Two passes over every byte of the dex took a large part of each process's
@@ -243,7 +243,7 @@ other `api` is refused with why.
 
 | Host | Runtime | `framework: true` |
 |---|---|---|
-| Linux x86_64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 29 MB archive, 69 MB on disk; no `dex2oat` in it yet, so no boot image | yes, with an API 36 image |
+| Linux x86_64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 34 MB archive, 87 MB on disk, with `dex2oat` for [host_app's boot image](host-app.md#boot-image) | yes, with an API 36 image |
 | macOS arm64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 29 MB archive, 68 MB on disk | yes, with an API 36 image |
 
 simee's own is built, checked and published by [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art),

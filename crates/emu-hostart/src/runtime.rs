@@ -109,7 +109,14 @@ pub(crate) mod tests {
         assert!(Runtime::at(dir.join("none"), &LINUX_X86_64).is_err());
         fake_runtime(&dir);
         assert_eq!(Runtime::at(&*dir, &LINUX_X86_64).expect("whole").root(), &*dir);
-        assert!(Runtime::at(&*dir, &MACOS_ARM64).is_err(), "another host's");
+        // Both hosts load the same files, each its own libraries: the compiler is one of them.
+        let compiler = dir.join(sim_core::host_art::COMPILER);
+        std::fs::rename(&compiler, dir.join("away")).expect("moved");
+        for build in [&LINUX_X86_64, &MACOS_ARM64] {
+            let e = Runtime::at(&*dir, build).expect_err("no compiler").to_string();
+            assert!(e.contains("bin/dex2oat") && e.contains("lacks 1 file"), "{e}");
+        }
+        std::fs::rename(dir.join("away"), &compiler).expect("back");
         std::fs::remove_file(dir.join("framework/core-all.jar")).expect("remove");
         let e = Runtime::at(&*dir, &LINUX_X86_64).expect_err("incomplete").to_string();
         assert!(e.contains("framework/core-all.jar") && e.contains("lacks 1 file"), "{e}");

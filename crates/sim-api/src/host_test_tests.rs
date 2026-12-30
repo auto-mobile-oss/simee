@@ -217,7 +217,7 @@ fn a_runtime_that_is_not_installed_says_how_to_install_it() {
     let mut h = host(&d);
     h.runtime = provision::RUNTIME_LINUX;
     let e = call(&h, json!({"tests": [dex(&d)], "backend": "native"})).expect_err("not installed");
-    assert!(e.contains("install: true") && e.contains("MB download") && e.contains("69 MB installed"), "{e}");
+    assert!(e.contains("install: true") && e.contains("MB download") && e.contains("87 MB installed"), "{e}");
 }
 
 #[test]
