@@ -721,7 +721,7 @@ mod tests {
         assert_eq!(emu_vmm::hv::x86::soft_usable().map_err(|e| e.to_string()), Ok(()));
         // (Unless the environment names another board or CPU.)
         if [BOARD_VAR, CPU_VAR, QEMU_VAR].iter().all(|var| std::env::var_os(var).is_none()) {
-            assert_eq!(x86_board(Some(false)), Ok(instance::X86Board::Soft));
+            assert_eq!(x86_board(Some(false), None), Ok(instance::X86Board::Soft));
         }
     }
 
