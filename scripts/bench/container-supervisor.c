@@ -147,6 +147,9 @@ static int stand_ins(void *unused) {
     snprintf(p, sizeof p, "/dev/block/loop%d", i);
     if (put(p, "")) return -1;
   }
+  // The container's network namespace has these to itself.
+  if (mount("/proc/sys/net", "/proc/sys/net", NULL, MS_BIND, NULL)) return -1;
+  if (mount(NULL, "/proc/sys/net", NULL, MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) return -1;
   // Settings of the host's that the BPF loader must be able to write; a namespace's net/core lacks two of them altogether.
   if (mount("tmpfs", "/proc/sys/net/core", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=755")) return -1;
   static const char *const core[][2] = {{"somaxconn", "4096\n"}, {"bpf_jit_enable", "1\n"}, {"bpf_jit_kallsyms", "1\n"}, {"rmem_max", "212992\n"},

@@ -69,6 +69,10 @@ if [ -n "$adb_at" ]; then
 fi
 if [ -n "$boot_at" ]; then
   sleep 30
+  sh_ 'ip addr; ip route show table all; ping -c 2 -W 3 10.0.2.2; ping -c 2 -W 3 1.1.1.1; curl -sS -m 10 -o /dev/null -w "http %{http_code}\n" https://example.com' >"$out/net.txt"
+  sh_ dumpsys connectivity >"$out/connectivity.txt"
+  grep -m2 -E 'NetworkAgentInfo|Active default network' "$out/connectivity.txt" | cut -c1-250 | tee -a "$out/summary.txt"
+  sh_ top -b -n 1 -m 12 >"$out/top.txt"
   sh_ dumpsys SurfaceFlinger >"$out/surfaceflinger.txt"
   grep -m3 -iE 'GLES:|Vulkan|RenderEngine' "$out/surfaceflinger.txt" | tee -a "$out/summary.txt"
   sh_ cmd gpu vkjson >"$out/vkjson.txt"
