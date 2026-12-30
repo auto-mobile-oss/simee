@@ -839,7 +839,7 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 | PCID, INVPCID, PGE, 1 GiB pages, NX | fewer entries dropped, shorter walks |
 | SMEP, SMAP | SMAP is what separates the kernel's table from the user's |
 | FSGSBASE, x2APIC, TSC deadline, invariant TSC | cheaper switches, timers and clocks |
-| SHA and AES, where the host has both | a first boot takes half the instructions: 88 billion instead of 179 ([x86-coverage.md](../research/x86-coverage.md)) |
+| SHA, AES and PCLMULQDQ, where the host has all three | with SHA and AES a first boot takes half the instructions: 88 billion instead of 179 ([x86-coverage.md](../research/x86-coverage.md)). PCLMULQDQ comes with AES: API 29's kernel (4.14) uses it for AES-GCM whenever there is AES, and without it dies of an invalid opcode early in the boot (#6112) |
 | RDRAND, RDSEED, each where the host has it | the kernel's random number generator is ready at once. Without them it waits for the timing of interrupts, and init waits for it |
 | ERMS, FSRM | the kernel's copies become `rep movsb`, which runs as one `memcpy` for each page |
 | `RDCL_NO` and the other "not affected" bits, enhanced IBRS (`IA32_SPEC_CTRL`) | no page-table isolation or retpolines in the guest, which the translator would pay for on every system call |
@@ -854,8 +854,8 @@ x86-64-v2 (`emu_x86dec::Model::ANDROID`), which is what Android's ABI requires.
 check would have refused, emu's own memory included. Architecturally the check holds. Masking every address
 would cost cycles on every load; a host that runs untrusted guests should use KVM.
 
-SHA and AES run as they are. PCLMULQDQ, MOVBE and BMI would too, but offering them as well saved nothing in a first boot and
-1.5% in use, so they stay out. 32-bit and 16-bit code is interpreted today: the generator takes
+SHA, AES and PCLMULQDQ run as they are. MOVBE and BMI would too, but offering them and PCLMULQDQ as well saved nothing in a
+first boot of a newer image and 1.5% in use, so MOVBE and BMI stay out. 32-bit and 16-bit code is interpreted today: the generator takes
 64-bit code only.
 
 **Random numbers are the host's and no other.** The interpreter runs the host's instruction once (`emu_x86run::rdrand`, `rdseed`) and gives the
@@ -1336,7 +1336,7 @@ pub struct Config { pub cpus: usize, pub ram: Arc<GuestRam>, pub model: CpuModel
 pub struct Message { pub vector: u8, pub dest: u8, pub logical: bool, pub delivery: u8, pub level: bool }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End { Stopped, /** A triple fault, with the registers. */ Shutdown(String) }
-/// The CPU to offer a guest here: with the SHA and AES instructions where the host has them.
+/// The CPU to offer a guest here: with the SHA, AES and PCLMULQDQ instructions where the host has them.
 pub fn host_model(physical_bits: u8) -> CpuModel;
 pub struct Machine { /* private */ }
 impl Machine {

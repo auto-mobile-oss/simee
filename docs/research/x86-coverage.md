@@ -8,7 +8,7 @@ their lists from here.
 
 - **Decoder: `iced-x86`** (MIT), behind `crates/emu-x86dec`. Writing one was not worth it: the crate
   decodes everything two booted guests ran, and agrees with a second decoder.
-- **CPU model: x86-64-v2, no AVX, and SHA and AES where the host has them.** API 36 boots and runs apps on it. In 440 billion executed
+- **CPU model: x86-64-v2, no AVX, and SHA, AES and PCLMULQDQ where the host has them.** API 36 boots and runs apps on it. In 440 billion executed
   instructions there was no AVX instruction, nothing else outside the model, and no SIGILL in the log.
 - **Coverage, executed, API 36:** 758 instruction forms over a first boot and a boot with use.
   70 forms make up 90% of the executions, 197 make up 99%, 367 make up 99.9% and 488 make up 99.99%.
@@ -76,6 +76,9 @@ workflow run (2026-12-24, instructions in billions):
 had no SIGILL and an empty crash log. So the guest is offered both where the host has them
 (`Model::ANDROID_SHA_AES`, `CpuModel::with_sha_aes`), and not the others. QEMU's software mode in emu already
 offers them: its model is `max`.
+
+PCLMULQDQ is offered with them since 2026-12-30 although it saves nothing here: API 29's kernel (4.14) takes it for
+granted on a CPU with AES and doesn't boot without it (#6112).
 
 ## Decoder
 
