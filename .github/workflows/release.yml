@@ -251,7 +251,7 @@ jobs:
           mkdir -p "dist/$name"
           cp LICENSE README.md CHANGELOG.md "dist/$name/"
           python3 scripts/release/licenses.py "dist/$name/THIRD_PARTY_LICENSES.txt" --target "$TARGET" \
-            --package simee --package simee-emu --features simee/openh264,simee/vp9,simee/av1,simee-emu/openh264
+            --package simee --package simee-emu --features simee/openh264,simee/vp9,simee/av1,simee/aac,simee/opus,simee-emu/openh264
           cp "target/$TARGET/dist/simee" "target/$TARGET/dist/emu" "dist/$name/"
           if [ -f target/ios-camera/libsimee-camera.dylib ] && [ -f target/ios-camera/libsimee-camera-hooks.dylib ]; then
             mkdir "dist/$name/ios-camera"
@@ -289,7 +289,7 @@ jobs:
           mkdir -p "dist/$name/emulator"
           cp LICENSE README.md CHANGELOG.md "dist/$name/"
           python3 scripts/release/licenses.py "dist/$name/THIRD_PARTY_LICENSES.txt" --target "$TARGET" \
-            --package simee --package simee-emu --features simee/openh264,simee/vp9,simee/av1,simee-emu/openh264
+            --package simee --package simee-emu --features simee/openh264,simee/vp9,simee/av1,simee/aac,simee/opus,simee-emu/openh264
           cp "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe" "dist/$name/"
           # simee starts emu as emulator/emu, as on the other targets; a zip has no hard links.
           cp "target/$TARGET/dist/emu.exe" "dist/$name/emulator/emu.exe"

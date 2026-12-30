@@ -463,7 +463,7 @@ jobs:
         run: |
           for target in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
             python3 scripts/release/licenses.py "$RUNNER_TEMP/licenses.txt" --target "$target" --package simee --package simee-emu \
-              --features simee/openh264,simee/vp9,simee/av1,simee-emu/openh264
+              --features simee/openh264,simee/vp9,simee/av1,simee/aac,simee/opus,simee-emu/openh264
           done
       # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
