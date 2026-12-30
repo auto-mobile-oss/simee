@@ -10,6 +10,8 @@ use crate::xcode_releases::{Channel, parse};
 
 const V: Version = Version::new(27, 2, 0);
 const LIMIT: Duration = Duration::from_secs(60);
+/// Nothing speaks against the download.
+const OK: fn() -> Result<(), String> = || Ok(());
 
 fn release(version: Version, channel: Channel, address: &str) -> Release {
     Release { version, build: "27B52".into(), channel, date: None, requires: Some("26.6".into()), download: Some(address.into()) }
@@ -180,8 +182,8 @@ fn it_opens_apples_page_once_and_takes_the_file_when_the_browser_is_done() {
         7 => fs::rename(&part, &file).unwrap(),
         _ => {}
     });
-    let found = wait(&desk, &download(), &dir, LIMIT, true).unwrap();
-    assert_eq!(found, Found::File { path: file.clone(), opened: true });
+    let found = wait(&desk, &download(), &dir, LIMIT, true, &OK).unwrap();
+    assert_eq!(found, Found::File { path: file.clone(), others: vec![], opened: true });
     assert_eq!(*desk.opened.borrow(), [download().url()]);
     assert_eq!(desk.pauses.get(), 8, "two looks at the whole file");
     let said = desk.said.borrow().join("\n");
@@ -197,8 +199,8 @@ fn a_whole_file_that_was_there_counts_and_opens_nothing() {
     fs::write(dir.join("Xcode_27.2-1.xip"), b"<html>sign in</html>").unwrap();
     fs::write(dir.join("Xcode_26.4.xip"), xip()).unwrap();
     let desk = Fake::new(|_| {});
-    let found = wait(&desk, &download(), &dir, Duration::ZERO, true).unwrap();
-    assert_eq!(found, Found::File { path: dir.join("Xcode 27.2.xip"), opened: false });
+    let found = wait(&desk, &download(), &dir, Duration::ZERO, true, &OK).unwrap();
+    assert_eq!(found, Found::File { path: dir.join("Xcode 27.2.xip"), others: vec![], opened: false });
     assert!(desk.opened.borrow().is_empty());
 }
 
@@ -216,7 +218,7 @@ fn a_file_cut_short_or_still_growing_is_not_taken() {
     fs::write(&file, &all).unwrap();
     assert!(whole(&file).unwrap());
     let grows = Fake::new(|n| fs::write(&file, [&all[..], &vec![0; n as usize]].concat()).unwrap());
-    let found = wait(&grows, &download(), &dir, Duration::from_secs(10), true).unwrap();
+    let found = wait(&grows, &download(), &dir, Duration::from_secs(10), true, &OK).unwrap();
     assert!(matches!(found, Found::NotYet { why: Why::Time { coming: true, .. }, opened: false, .. }), "{found:?}");
 }
 
@@ -229,15 +231,18 @@ fn a_running_download_is_waited_for_without_a_second_page() {
     let mut desk = Fake::new(|_| {});
     // Without a desktop too: the user started it.
     desk.refuses = Some("no desktop");
-    let found = wait(&desk, &download(), &dir, Duration::from_secs(4), true).unwrap();
-    assert_eq!(found, Found::NotYet { why: Why::Time { limit: Duration::from_secs(4), coming: true }, opened: false, unfinished: None });
+    let found = wait(&desk, &download(), &dir, Duration::from_secs(4), true, &OK).unwrap();
+    assert_eq!(
+        found,
+        Found::NotYet { why: Why::Time { limit: Duration::from_secs(4), coming: true }, opened: false, unfinished: None, other: None }
+    );
     // One the browser gave up on days ago hides nothing.
     let old = SystemTime::now() - Duration::from_secs(86_400);
     File::options().write(true).open(inner.join("Xcode_27.2.xip")).unwrap().set_modified(old).unwrap();
     fs::rename(inner.join("Xcode_27.2.xip"), dir.join("Xcode_27.2.xip.part")).unwrap();
     fs::remove_dir(&inner).unwrap();
     let desk = Fake::new(|_| {});
-    let found = wait(&desk, &download(), &dir, Duration::from_secs(4), true).unwrap();
+    let found = wait(&desk, &download(), &dir, Duration::from_secs(4), true, &OK).unwrap();
     assert!(matches!(found, Found::NotYet { why: Why::Time { coming: false, .. }, opened: true, .. }), "{found:?}");
 }
 
@@ -246,13 +251,13 @@ fn the_wait_ends_at_its_limit_and_the_next_call_goes_on() {
     let dir = folder();
     let missing = dir.join("Downloads");
     let desk = Fake::new(|_| {});
-    let found = wait(&desk, &download(), &missing, LIMIT, true).unwrap();
-    assert_eq!(found, Found::NotYet { why: Why::Time { limit: LIMIT, coming: false }, opened: true, unfinished: None });
+    let found = wait(&desk, &download(), &missing, LIMIT, true, &OK).unwrap();
+    assert_eq!(found, Found::NotYet { why: Why::Time { limit: LIMIT, coming: false }, opened: true, unfinished: None, other: None });
     assert_eq!(desk.time.get(), LIMIT);
     fs::create_dir(&missing).unwrap();
     fs::write(missing.join("Xcode_27.2.xip"), xip()).unwrap();
     let again = Fake::new(|_| {});
-    assert!(matches!(wait(&again, &download(), &missing, LIMIT, true).unwrap(), Found::File { opened: false, .. }));
+    assert!(matches!(wait(&again, &download(), &missing, LIMIT, true, &OK).unwrap(), Found::File { opened: false, .. }));
 }
 
 #[test]
@@ -260,7 +265,7 @@ fn a_file_that_never_gets_whole_is_named() {
     let dir = folder();
     let file = dir.join("Xcode_27.2.xip");
     fs::write(&file, b"<html>").unwrap();
-    let found = wait(&Fake::new(|_| {}), &download(), &dir, Duration::from_secs(4), true).unwrap();
+    let found = wait(&Fake::new(|_| {}), &download(), &dir, Duration::from_secs(4), true, &OK).unwrap();
     assert!(matches!(found, Found::NotYet { unfinished: Some(f), .. } if f == file));
 }
 
@@ -271,7 +276,7 @@ fn a_cancel_ends_the_wait_and_leaves_the_folder_alone() {
     fs::write(&part, "half").unwrap();
     let mut desk = Fake::new(|_| {});
     desk.cancel_at = Some(2);
-    assert_eq!(wait(&desk, &download(), &dir, LIMIT, true), Err(Fail::Canceled));
+    assert_eq!(wait(&desk, &download(), &dir, LIMIT, true, &OK), Err(Fail::Canceled));
     assert_eq!((desk.pauses.get(), fs::read(&part).unwrap()), (2, b"half".to_vec()));
 }
 
@@ -280,8 +285,8 @@ fn without_a_browser_it_answers_at_once() {
     let dir = folder();
     let mut desk = Fake::new(|_| {});
     desk.refuses = Some("simee runs over SSH");
-    let found = wait(&desk, &download(), &dir, LIMIT, true).unwrap();
-    assert_eq!(found, Found::NotYet { why: Why::NoBrowser("simee runs over SSH".into()), opened: false, unfinished: None });
+    let found = wait(&desk, &download(), &dir, LIMIT, true, &OK).unwrap();
+    assert_eq!(found, Found::NotYet { why: Why::NoBrowser("simee runs over SSH".into()), opened: false, unfinished: None, other: None });
     assert!(desk.opened.borrow().is_empty() && desk.pauses.get() == 0);
 }
 
@@ -296,7 +301,7 @@ fn an_unreadable_folder_is_said_before_anything_is_opened() {
     // Root reads it all the same.
     if fs::read_dir(&closed).is_err() {
         let desk = Fake::new(|_| {});
-        let found = wait(&desk, &download(), &closed, LIMIT, true).unwrap();
+        let found = wait(&desk, &download(), &closed, LIMIT, true, &OK).unwrap();
         assert!(matches!(found, Found::NotYet { why: Why::Unreadable(_), opened: false, .. }), "{found:?}");
         assert!(desk.opened.borrow().is_empty());
     }
@@ -314,4 +319,85 @@ fn a_browser_is_opened_only_on_the_users_own_desktop() {
     for session in [Some("Background"), None] {
         assert!(why(false, false, false, session).contains("without a desktop session"));
     }
+}
+
+#[test]
+fn a_download_that_would_be_for_nothing_opens_no_page() {
+    let d = download();
+    let mac = |minor| Some(Version::new(26, minor, 0));
+    assert_eq!(fits(&d, mac(6), Some(20_000_000_000), Some(20_000_000_000)), Ok(()));
+    assert_eq!(fits(&d, None, None, None), Ok(()), "what isn't known refuses nothing");
+    let old = fits(&d, mac(5), None, None).unwrap_err();
+    assert!(old.contains("needs macOS 26.6") && old.contains("has 26.5"), "{old}");
+    assert!(fits(&d, mac(6), Some(9_000_000_000), None).unwrap_err().contains("9.0 GB free"));
+    assert!(fits(&d, mac(6), None, Some(1_000_000_000)).unwrap_err().contains("download folder"));
+    let dir = folder();
+    let desk = Fake::new(|_| {});
+    let no = || Err("not enough space".to_owned());
+    assert_eq!(wait(&desk, &d, &dir, LIMIT, true, &no), Err(Fail::Refused("not enough space".into())));
+    assert!(desk.opened.borrow().is_empty());
+    // A file that is there already needs no page, so nobody is asked.
+    fs::write(dir.join("Xcode_27.2.xip"), xip()).unwrap();
+    assert!(matches!(wait(&desk, &d, &dir, LIMIT, true, &no), Ok(Found::File { .. })));
+}
+
+#[test]
+fn a_download_without_a_name_starts_no_second_one() {
+    let dir = folder();
+    let part = dir.join("Unconfirmed 1234.crdownload");
+    fs::write(&part, "half").unwrap();
+    let desk = Fake::new(|_| {});
+    let found = wait(&desk, &download(), &dir, Duration::from_secs(4), true, &OK).unwrap();
+    assert!(matches!(&found, Found::NotYet { other: Some(o), opened: false, .. } if *o == part), "{found:?}");
+    assert!(desk.opened.borrow().is_empty() && desk.said.borrow()[0].contains("waiting to see"));
+    // It was something else: now the page is opened.
+    let desk = Fake::new(|n| {
+        if n == 1 {
+            fs::remove_file(&part).unwrap()
+        }
+    });
+    let found = wait(&desk, &download(), &dir, Duration::from_secs(4), true, &OK).unwrap();
+    assert!(matches!(found, Found::NotYet { other: None, opened: true, .. }), "{found:?}");
+}
+
+#[test]
+fn an_app_the_browser_expanded_is_named_and_not_taken() {
+    let dir = folder();
+    let app = dir.join("Xcode.app");
+    let write = |version: &str| {
+        fs::create_dir_all(app.join("Contents")).unwrap();
+        let plist = format!(
+            "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>{version}</string><key>ProductBuildVersion</key><string>27B52</string></dict></plist>"
+        );
+        fs::write(app.join("Contents/version.plist"), plist).unwrap();
+    };
+    let desk = Fake::new(|n| {
+        if n == 2 {
+            write("27.2")
+        }
+    });
+    let expanded = |opened| Found::NotYet { why: Why::Expanded(app.clone()), opened, unfinished: None, other: None };
+    assert_eq!(wait(&desk, &download(), &dir, LIMIT, true, &OK).unwrap(), expanded(true));
+    // The next call says the same and starts no second download.
+    let desk = Fake::new(|_| {});
+    assert_eq!(wait(&desk, &download(), &dir, Duration::ZERO, true, &OK).unwrap(), expanded(false));
+    assert!(desk.opened.borrow().is_empty() && app.exists());
+    // Its `.xip` beside it is what counts; another release's app isn't it.
+    let file = dir.join("Xcode_27.2.xip");
+    fs::write(&file, xip()).unwrap();
+    assert!(matches!(wait(&desk, &download(), &dir, LIMIT, true, &OK).unwrap(), Found::File { path, .. } if path == file));
+    fs::remove_file(&file).unwrap();
+    write("26.4");
+    let desk = Fake::new(|_| {});
+    assert!(matches!(wait(&desk, &download(), &dir, Duration::ZERO, true, &OK).unwrap(), Found::NotYet { opened: true, .. }));
+}
+
+#[test]
+fn of_several_whole_files_one_is_taken_and_the_others_are_named() {
+    let dir = folder();
+    let (own, plain) = (dir.join("Xcode_27.2_Apple_silicon.xip"), dir.join("Xcode_27.2 (1).xip"));
+    fs::write(&own, xip()).unwrap();
+    fs::write(&plain, xip()).unwrap();
+    let found = wait(&Fake::new(|_| {}), &download(), &dir, LIMIT, true, &OK).unwrap();
+    assert_eq!(found, Found::File { path: own, others: vec![plain], opened: false });
 }

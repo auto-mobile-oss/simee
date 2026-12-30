@@ -574,6 +574,11 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             } else {
                 print_xcode_action(&r, out)?;
             }
+            // `install 27.2 && build` must not go on without the Xcode.
+            if let Some(what) = r["status"].as_str().filter(|s| r["action"] == "install" && s.starts_with("needs_")) {
+                let message = format!("Xcode {} isn't installed yet: {what}", text(&r["version"]));
+                return Err(crate::perf_cli::CheckExit { code: 1, message }.into());
+            }
         }
         ToolingCmd::Xcode(XcodeArgs { path, unpin, json, action: None }) => {
             let r = call("tooling_xcode", json!({"developer_dir": path, "unpin": unpin}))?;
@@ -2762,11 +2767,27 @@ mod tests {
         let (out, calls) = printed(cmd(Some("Xcode_27.2.xip"), None), reply);
         assert!(calls[0].1["dir"].is_null());
         assert!(out.contains("already installed: /A/Xcode-27.2.0.app") && !out.contains("sha256"), "{out}");
-        // Without a .xip the server gets it; one that isn't there yet says what to do.
+        // Without a .xip simee gets it. One that isn't there yet says what to do, and fails: `install && build` stops.
         let waits = json!({"action": "install", "status": "needs_download", "version": "27.2", "next": "repeat this call"});
-        let (out, calls) = printed(cmd(None, None), waits);
-        assert!(calls[0].1["xip"].is_null());
-        assert_eq!(out, "Xcode 27.2 isn't installed yet (needs download): repeat this call\n");
+        for as_json in [false, true] {
+            let mut cmd = cmd(None, None);
+            if let ToolingCmd::Xcode(XcodeArgs { action: Some(XcodeAction::Install { json, .. }), .. }) = &mut cmd {
+                *json = as_json;
+            }
+            let mut out = Vec::new();
+            let mut call = |_: &str, p: Value| {
+                assert!(p["xip"].is_null());
+                Ok(waits.clone())
+            };
+            let e = run(cmd, &mut call, &mut out, &mut |_| panic!("nothing here asks")).expect_err("no Xcode yet");
+            assert_eq!(e.downcast::<crate::perf_cli::CheckExit>().expect("its exit").code, 1);
+            let out = String::from_utf8(out).expect("utf8");
+            if as_json {
+                assert_eq!(serde_json::from_str::<Value>(&out).expect("json"), waits);
+            } else {
+                assert_eq!(out, "Xcode 27.2 isn't installed yet (needs download): repeat this call\n");
+            }
+        }
     }
 
     #[test]

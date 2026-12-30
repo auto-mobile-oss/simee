@@ -91,3 +91,16 @@ fn a_source_is_an_absolute_path_and_a_digest_is_64_hex_digits() {
     }
     assert_eq!(app_name(Version::new(27, 2, 0)), "Xcode-27.2.0.app");
 }
+
+/// The file Apple serves for 27.2 is called `Xcode_27.2.xip`, with an underscore.
+#[test]
+fn a_folder_and_the_download_folder_know_the_same_names() {
+    let v = Version::new(27, 2, 0);
+    let pick = |names: &[&str]| pick(&names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>(), v, true).map(str::to_owned);
+    for name in ["Xcode_27.2.xip", "Xcode 27.2.xip", "Xcode_27.2 (1).xip", "Xcode_27.2-2.xip"] {
+        assert_eq!(named_for(name, v), Some(Flavor::Plain), "{name}");
+        assert_eq!(pick(&[name, "Xcode_26.4.xip"]).as_deref(), Ok(name));
+    }
+    assert_eq!(pick(&["Xcode_27.2 (1).xip", "Xcode_27.2.xip"]).as_deref(), Ok("Xcode_27.2.xip"));
+    assert!(pick(&["Xcode_27.2 (1).xip", "Xcode_27.2 (2).xip"]).unwrap_err().contains("name one of them"));
+}

@@ -555,6 +555,10 @@ mod mac {
         if let Err(tail) = make_directory(step) {
             return Exec::Failed { status: "not started".into(), tail };
         }
+        // xcodes may ask on the terminal: it gets none, and an end.
+        if step.id == "xcode_install" && !step.sudo {
+            return super::super::xcode_get::tool("xcodes", &step.argv);
+        }
         let mut cmd = if step.sudo {
             let mut c = Command::new("/usr/bin/sudo");
             c.arg("-n").args(&step.argv);

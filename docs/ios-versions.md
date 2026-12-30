@@ -43,7 +43,9 @@ say no, move the file to another folder and run `simee tooling xcode install 27.
 The downloaded file stays where it is. You can delete it once Xcode is installed.
 
 Not yet: this whole path hasn't been tried on a clean Mac, with a real sign-in and download. Its parts are tested with
-stand-ins for the browser and for Apple's tools.
+stand-ins for the browser and for Apple's tools. It also hasn't been tried whether Safari expands the `.xip` by itself and
+leaves only `Xcode.app` in Downloads. If it does, simee says so and installs nothing from that app: turn off Safari's
+"Open 'safe' files after downloading", move the app out of Downloads, and run the command again.
 
 ## Set up Xcode
 
@@ -187,8 +189,10 @@ the next install into the same folder does. `--pin` also makes it the Xcode sime
 2. A finished file that is already in Downloads is used, and no browser opens. Numbered copies (`Xcode_27.2 (1).xip`,
    `Xcode_27.2-1.xip`) and names with spaces count. A partial download (`.download`, `.crdownload`, `.part`,
    `.opdownload`) doesn't: the file has to keep its size and be whole by its own table of contents.
-3. Otherwise it opens the page and waits, 30 minutes or `--wait-minutes`. You sign in.
-4. It installs the file with every check above, and leaves the file where it is.
+3. Otherwise it checks that this Mac's macOS is new enough and that there is room for an Xcode (about 12 GB, by what
+   Xcode 27.2 takes), and refuses with the reason before anything is downloaded. Then it opens the page and waits, 30 minutes or `--wait-minutes`. You sign in.
+4. It installs the file with every check above, and leaves the file where it is. Of several complete files it takes the one
+   with the digest you gave (`--xip-sha256`); without one, the one for this kind of Mac, then the newest, and names it.
 
 When there is no file yet, the answer is `status: needs_download` with the address, the file's name, the folder and
 the reason:
@@ -197,15 +201,19 @@ the reason:
 | --- | --- |
 | `waiting` | the time ran out and no download was seen |
 | `downloading` | the time ran out while the browser was still writing the file |
+| `expanded_app` | Downloads has an Xcode app of that release from the last day and no `.xip`: the browser expanded it. simee can't check that app as it checks the `.xip`, so it takes nothing from it |
 | `no_browser` | simee runs over SSH, in a container or without a desktop session, or the browser didn't open |
 | `downloads_unreadable` | macOS doesn't let simee read Downloads: allow it in System Settings, or use `--xip` with another folder |
 
-Run the same command again to go on. Canceling installs nothing, and a download your browser began goes on.
+Run the same command again to go on. The command fails (exit code 1) while there is no Xcode, so `simee tooling xcode
+install 27.2 && next` stops. Chrome calls a running download `Unconfirmed 1234.crdownload`, which doesn't say what it is:
+simee then opens no page, waits, and says not to start a second download. Canceling installs nothing, and a download your browser began goes on.
 
 `--backend stock` without `--xip` uses a tool you already have, and simee never picks it by itself: `xcodes` when it is
 installed, else [`mas`](https://github.com/mas-cli/mas), which gets the App Store's Xcode, so only the newest release and
 only into `/Applications`. `mas` needs root and asks for your password itself: simee runs it only where sudo needs no
-password, and otherwise prints the command for your terminal (`status: needs_terminal`). Neither has been tried with a
+password, and otherwise prints the command for your terminal (`status: needs_terminal`). Both run without a terminal, so
+neither can wait for a password there, and for at most 3 hours. Neither has been tried with a
 real download yet.
 
 | `--backend` | Reader |

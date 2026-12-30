@@ -139,7 +139,10 @@ fn a_new_xcode_on_a_bare_mac_comes_through_the_browser_and_installs_no_helper() 
     assert!(!shown.contains("brew") && !shown.contains("xcodes"), "{shown}");
     // The same with every helper installed: they are not asked for.
     let probe = Probe { download: bare().download, ..full() };
-    assert_eq!(plan(&probe, &new_xcode()).steps, p.steps);
+    let both = plan(&probe, &new_xcode());
+    assert_eq!(both.steps, p.steps);
+    // One who has xcodes hears of the other way.
+    assert!(both.notes.iter().any(|n| n.contains("--backend stock")), "{:?}", both.notes);
 }
 
 #[test]

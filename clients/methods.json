@@ -8277,6 +8277,7 @@
                 "enum": [
                   "no_browser",
                   "downloads_unreadable",
+                  "expanded_app",
                   "downloading",
                   "waiting"
                 ],
@@ -8563,6 +8564,7 @@
                 "enum": [
                   "no_browser",
                   "downloads_unreadable",
+                  "expanded_app",
                   "downloading",
                   "waiting"
                 ],

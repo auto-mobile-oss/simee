@@ -1550,3 +1550,23 @@ fn a_client_limited_to_some_devices_clears_only_there() {
 }
 
 mod reach;
+
+/// An install that would open the user's browser, or run their `xcodes` or `mas`, is asked about first (#3662).
+#[test]
+fn an_xcode_install_that_opens_the_browser_is_confirmed_with_its_address() {
+    let open = Safety::default();
+    for args in [json!({"action": "install", "version": "27.2"}), json!({"action": "install", "version": "27.2", "xip": null})] {
+        let Verdict::Confirm(c, prepared) = open.check(&TwoSets, "agent", "tooling_xcode", &args) else { panic!("must be confirmed") };
+        for want in ["https://developer.apple.com/services-account/download?path=", "in your browser", "Xcode 27.2"] {
+            assert!(c.message.contains(want), "{want}: {}", c.message);
+        }
+        assert!(prepared.args(&args).get("confirm").is_none(), "the method takes no `confirm`");
+    }
+    let stock = json!({"action": "install", "version": "27.2", "backend": "stock"});
+    let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "tooling_xcode", &stock) else { panic!("must be confirmed") };
+    assert!(c.message.contains("`xcodes`") && c.message.contains("`mas`"), "{}", c.message);
+    for args in [json!({}), json!({"action": "list"}), json!({"action": "install", "version": "27.2", "xip": "/x/Xcode_27.2.xip"})] {
+        assert!(matches!(open.check(&TwoSets, "agent", "tooling_xcode", &args), Verdict::Go(_)), "{args}");
+    }
+    assert!(may_confirm("tooling_xcode"));
+}

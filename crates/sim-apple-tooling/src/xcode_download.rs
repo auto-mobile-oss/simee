@@ -17,16 +17,16 @@ use std::io::{self, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use sim_core::support::Version;
+use sim_core::support::{Version, xcode_version};
 
-use crate::xcode_install::{Fail, Flavor, pick, release_of};
+use crate::xcode_install::{Fail, Flavor, named_for, pick, release_of};
 use crate::xcode_releases::{Release, SOURCE_URL};
 use crate::xip::{self, XipError};
 
 /// Apple's page of every download, for a person.
 pub const PAGE: &str = "https://developer.apple.com/download/all/";
 /// Signs in when the browser has no session, then downloads the file at the path.
-const GATE: &str = "https://developer.apple.com/services-account/download?path=";
+pub const GATE: &str = "https://developer.apple.com/services-account/download?path=";
 /// Where the list's addresses are; only what follows is used.
 const SERVER: &str = "https://download.developer.apple.com";
 /// Every Xcode's folder on that server.
@@ -36,6 +36,14 @@ const FOLDER: &str = "/Developer_Tools/";
 pub const PAUSE: Duration = Duration::from_secs(2);
 /// A partial file not written to for this long is one the browser gave up on.
 const STALE: Duration = Duration::from_secs(120);
+/// How long an Xcode a browser expanded by itself is taken for this download: a repeated call has to find it too.
+const EXPANDED: Duration = Duration::from_secs(24 * 3600);
+
+/// What an Xcode takes: Xcode 27.2's `.xip`, and the app it expands to. The list has neither size.
+const FILE_BYTES: u64 = 2_050_000_000;
+const APP_BYTES: u64 = 8_900_000_000;
+/// What is left free beside them.
+const SPARE: u64 = 1 << 30;
 
 /// A release's `.xip` on Apple's server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,28 +98,33 @@ pub fn find(releases: &[Release], version: Version, arm64: bool) -> Result<Downl
     Ok(Download { version, requires: release.requires.clone(), path: (*path).to_owned() })
 }
 
+/// Why downloading `d` would be for nothing here: this Mac's macOS, and the bytes free where the app goes and in
+/// the download folder. What isn't known refuses nothing.
+pub fn fits(d: &Download, macos: Option<Version>, app: Option<u64>, downloads: Option<u64>) -> Result<(), String> {
+    if let Some((needs, has)) = d.requires.as_deref().and_then(Version::parse).zip(macos)
+        && has < needs
+    {
+        return Err(format!("it needs macOS {needs} or later, and this Mac has {has}: nothing was downloaded"));
+    }
+    let gb = |n: u64| n as f64 / 1e9;
+    for (what, free, need) in [
+        ("the volume the app goes to", app, FILE_BYTES + APP_BYTES + SPARE),
+        ("the volume of the download folder", downloads, FILE_BYTES + SPARE),
+    ] {
+        if let Some(free) = free.filter(|f| *f < need) {
+            return Err(format!(
+                "not enough space: {what} has {:.1} GB free, and an Xcode takes about {:.1} GB there (as Xcode 27.2 does): nothing was downloaded",
+                gb(free),
+                gb(need)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The newest final release in the list.
 pub fn newest(releases: &[Release]) -> Option<Version> {
     releases.iter().filter(|r| r.channel.is_final()).map(|r| r.version).max()
-}
-
-/// Which Macs the `.xip` called `name` is for, when it is one of the release `version`: Apple's name, with spaces
-/// for its underscores, or a browser's numbered copy of either (`Xcode_27.2 (1).xip`, `Xcode_27.2-2.xip`).
-pub fn named_for(name: &str, version: Version) -> Option<Flavor> {
-    let name = name.to_ascii_lowercase().replace(' ', "_");
-    let stem = name.strip_suffix(".xip")?;
-    let of = |stem: &str| release_of(&format!("{stem}.xip")).filter(|(v, _)| *v == version).map(|(_, f)| f);
-    of(stem).or_else(|| of(uncopied(stem)?))
-}
-
-/// `stem` without the number a browser gave a copy.
-fn uncopied(stem: &str) -> Option<&str> {
-    let (rest, number) = match stem.strip_suffix(')') {
-        Some(s) => s.rsplit_once('(')?,
-        None => stem.rsplit_once(['-', '_'])?,
-    };
-    let number = (1..=4).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
-    number.then(|| rest.trim_end_matches('_'))
 }
 
 /// Whether `name` is what a browser calls the release while it downloads: Safari's `.download` (a folder),
@@ -163,6 +176,35 @@ struct Look {
     coming: Option<u64>,
     /// A file with the release's name that isn't whole.
     unfinished: Option<PathBuf>,
+    /// A download that is being written and doesn't say of what: Chrome's `Unconfirmed 1234.crdownload`.
+    other: Option<PathBuf>,
+    /// An app of the release: a browser expanded the file by itself.
+    expanded: Option<PathBuf>,
+}
+
+/// When `meta`'s file came to where it is: a time an archive can't set.
+fn came(meta: &fs::Metadata) -> Option<SystemTime> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        u64::try_from(meta.ctime()).ok().map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s))
+    }
+    #[cfg(not(unix))]
+    {
+        meta.created().ok()
+    }
+}
+
+/// Whether the file at `path`, called `name`, is an app of the release that came here lately.
+fn expanded(path: &Path, name: &str, version: Version) -> bool {
+    let name = name.to_ascii_lowercase();
+    // A link is an app that is somewhere else.
+    let lately = || {
+        let meta = fs::symlink_metadata(path).ok().filter(fs::Metadata::is_dir)?;
+        Some(SystemTime::now().duration_since(came(&meta)?).unwrap_or_default() < EXPANDED)
+    };
+    let of = || xcode_version(&fs::read_to_string(path.join("Contents/version.plist")).ok()?).map(|(v, _)| v);
+    name.starts_with("xcode") && name.ends_with(".app") && !name.contains("beta") && lately() == Some(true) && of() == Some(version)
 }
 
 fn look(folder: &Path, version: Version, arm64: bool) -> io::Result<Look> {
@@ -178,6 +220,16 @@ fn look(folder: &Path, version: Version, arm64: bool) -> io::Result<Look> {
         let Ok(name) = entry.file_name().into_string() else { continue };
         let flavor = named_for(&name, version);
         if flavor.is_none() && !partial(&name, version) {
+            let path = entry.path();
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with("unconfirmed ") && lower.ends_with(".crdownload") {
+                let written = fs::metadata(&path).and_then(|m| m.modified()).ok();
+                if written.is_some_and(|at| SystemTime::now().duration_since(at).unwrap_or_default() < STALE) {
+                    out.other = Some(path);
+                }
+            } else if expanded(&path, &name, version) {
+                out.expanded = Some(path);
+            }
             continue;
         }
         let path = entry.path();
@@ -236,10 +288,11 @@ pub trait Desk {
 /// How a wait ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
-    /// The whole file.
-    File { path: PathBuf, opened: bool },
+    /// The whole file, and the other whole ones of the release.
+    File { path: PathBuf, others: Vec<PathBuf>, opened: bool },
     /// Not yet: the user downloads it, and another call goes on.
-    NotYet { why: Why, opened: bool, unfinished: Option<PathBuf> },
+    /// `other`: a running download that may be it or not, for which no page was opened.
+    NotYet { why: Why, opened: bool, unfinished: Option<PathBuf>, other: Option<PathBuf> },
 }
 
 /// Why there is no file yet.
@@ -249,30 +302,50 @@ pub enum Why {
     NoBrowser(String),
     /// The download folder can't be read, so a file in it wouldn't be seen.
     Unreadable(String),
+    /// There is an app of the release and no `.xip`: the browser expanded it, so nothing says it is as Apple sent it.
+    Expanded(PathBuf),
     /// The time is up. `coming`: a download was still being written.
     Time { limit: Duration, coming: bool },
 }
 
 /// Finds the `.xip` of `download` in `folder`, after opening its page when neither the file nor a running download
-/// of it is there. Waits up to `limit`, and longer only for the second look at a file that is there.
-pub fn wait(desk: &dyn Desk, download: &Download, folder: &Path, limit: Duration, arm64: bool) -> Result<Found, Fail> {
+/// of it is there. Waits up to `limit`, and longer only for the second look at a file that is there. `fits` is asked
+/// before the page is opened, and refuses it.
+pub fn wait(
+    desk: &dyn Desk,
+    download: &Download,
+    folder: &Path,
+    limit: Duration,
+    arm64: bool,
+    fits: &dyn Fn() -> Result<(), String>,
+) -> Result<Found, Fail> {
     let start = desk.now();
     let (mut asked, mut opened) = (false, false);
     let mut before: Vec<Whole> = Vec::new();
+    let mut app: Option<PathBuf> = None;
     loop {
         if desk.canceled() {
             return Err(Fail::Canceled);
         }
         let look = match look(folder, download.version, arm64) {
             Ok(l) => l,
-            Err(e) => return Ok(Found::NotYet { why: Why::Unreadable(e.to_string()), opened, unfinished: None }),
+            Err(e) => return Ok(Found::NotYet { why: Why::Unreadable(e.to_string()), opened, unfinished: None, other: None }),
         };
         if let Some(same) = look.whole.iter().find(|w| before.contains(w)) {
-            return Ok(Found::File { path: same.path.clone(), opened });
+            let others = look.whole.iter().filter(|w| before.contains(w) && w.path != same.path).map(|w| w.path.clone()).collect();
+            return Ok(Found::File { path: same.path.clone(), others, opened });
         }
-        let not_yet = |why: Why, opened: bool| Ok(Found::NotYet { why, opened, unfinished: look.unfinished.clone() });
-        if look.whole.is_empty() && look.coming.is_none() && !asked {
+        let not_yet =
+            |why: Why, opened: bool| Ok(Found::NotYet { why, opened, unfinished: look.unfinished.clone(), other: look.other.clone() });
+        let nothing = look.whole.is_empty() && look.coming.is_none();
+        // Twice, as a file: an app that is still being expanded may be followed by its `.xip`.
+        if nothing && let Some(there) = look.expanded.clone().filter(|_| look.expanded == app) {
+            return not_yet(Why::Expanded(there), opened);
+        }
+        // A download that doesn't say what it is may be this one: a second page would start it again.
+        if nothing && look.other.is_none() && look.expanded.is_none() && !asked {
             asked = true;
+            fits()?;
             let refused = desk.no_browser().or_else(|| desk.open(&download.url()).err());
             if let Some(why) = refused {
                 return not_yet(Why::NoBrowser(why), false);
@@ -280,17 +353,19 @@ pub fn wait(desk: &dyn Desk, download: &Download, folder: &Path, limit: Duration
             opened = true;
         }
         let waited = desk.now().saturating_sub(start);
-        let last = if look.whole.is_empty() { limit } else { limit + PAUSE * 2 };
+        let last = if look.whole.is_empty() && look.expanded.is_none() { limit } else { limit + PAUSE * 2 };
         if waited >= last {
             return not_yet(Why::Time { limit, coming: look.coming.is_some() || !look.whole.is_empty() }, opened);
         }
         let message = match look.coming {
             _ if !look.whole.is_empty() => format!("{} is there: making sure it is finished", download.file()),
             Some(bytes) => format!("your browser downloads {}: {:.1} GB so far", download.file(), bytes as f64 / 1e9),
+            None if look.other.is_some() => format!("your browser downloads something: waiting to see whether it is {}", download.file()),
             None => format!("sign in to Apple in your browser and let it save {} in {}", download.file(), folder.display()),
         };
         desk.step(waited.as_secs().min(limit.as_secs()), limit.as_secs(), &message);
         before = look.whole;
+        app = look.expanded;
         desk.pause(PAUSE);
     }
 }

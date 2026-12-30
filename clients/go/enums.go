@@ -4436,6 +4436,7 @@ type ToolingSetupResultNeedsDownloadReason string
 const (
 	ToolingSetupResultNeedsDownloadReasonNoBrowser           ToolingSetupResultNeedsDownloadReason = "no_browser"
 	ToolingSetupResultNeedsDownloadReasonDownloadsUnreadable ToolingSetupResultNeedsDownloadReason = "downloads_unreadable"
+	ToolingSetupResultNeedsDownloadReasonExpandedApp         ToolingSetupResultNeedsDownloadReason = "expanded_app"
 	ToolingSetupResultNeedsDownloadReasonDownloading         ToolingSetupResultNeedsDownloadReason = "downloading"
 	ToolingSetupResultNeedsDownloadReasonWaiting             ToolingSetupResultNeedsDownloadReason = "waiting"
 )
@@ -4443,7 +4444,7 @@ const (
 // IsKnown reports whether v is one of the constants above.
 func (v ToolingSetupResultNeedsDownloadReason) IsKnown() bool {
 	switch v {
-	case ToolingSetupResultNeedsDownloadReasonNoBrowser, ToolingSetupResultNeedsDownloadReasonDownloadsUnreadable, ToolingSetupResultNeedsDownloadReasonDownloading, ToolingSetupResultNeedsDownloadReasonWaiting:
+	case ToolingSetupResultNeedsDownloadReasonNoBrowser, ToolingSetupResultNeedsDownloadReasonDownloadsUnreadable, ToolingSetupResultNeedsDownloadReasonExpandedApp, ToolingSetupResultNeedsDownloadReasonDownloading, ToolingSetupResultNeedsDownloadReasonWaiting:
 		return true
 	}
 	return false
@@ -4620,6 +4621,7 @@ type ToolingXcodeResult6Reason string
 const (
 	ToolingXcodeResult6ReasonNoBrowser           ToolingXcodeResult6Reason = "no_browser"
 	ToolingXcodeResult6ReasonDownloadsUnreadable ToolingXcodeResult6Reason = "downloads_unreadable"
+	ToolingXcodeResult6ReasonExpandedApp         ToolingXcodeResult6Reason = "expanded_app"
 	ToolingXcodeResult6ReasonDownloading         ToolingXcodeResult6Reason = "downloading"
 	ToolingXcodeResult6ReasonWaiting             ToolingXcodeResult6Reason = "waiting"
 )
@@ -4627,7 +4629,7 @@ const (
 // IsKnown reports whether v is one of the constants above.
 func (v ToolingXcodeResult6Reason) IsKnown() bool {
 	switch v {
-	case ToolingXcodeResult6ReasonNoBrowser, ToolingXcodeResult6ReasonDownloadsUnreadable, ToolingXcodeResult6ReasonDownloading, ToolingXcodeResult6ReasonWaiting:
+	case ToolingXcodeResult6ReasonNoBrowser, ToolingXcodeResult6ReasonDownloadsUnreadable, ToolingXcodeResult6ReasonExpandedApp, ToolingXcodeResult6ReasonDownloading, ToolingXcodeResult6ReasonWaiting:
 		return true
 	}
 	return false

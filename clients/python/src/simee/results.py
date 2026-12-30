@@ -9028,7 +9028,7 @@ class ToolingSetupResultNeedsDownload(TypedDict):
     folder: str
     next: str
     opened_browser: bool
-    reason: Literal["no_browser", "downloads_unreadable", "downloading", "waiting"]
+    reason: Literal["no_browser", "downloads_unreadable", "expanded_app", "downloading", "waiting"]
     status: Literal["needs_download"]
     url: str
     version: str
@@ -9186,7 +9186,7 @@ class ToolingXcodeResult6(TypedDict):
     folder: str
     next: str
     opened_browser: bool
-    reason: Literal["no_browser", "downloads_unreadable", "downloading", "waiting"]
+    reason: Literal["no_browser", "downloads_unreadable", "expanded_app", "downloading", "waiting"]
     status: Literal["needs_download"]
     url: str
     version: str

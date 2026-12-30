@@ -345,6 +345,9 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
     if !target.installed {
         match install_step(probe, req, target.version.unwrap_or(Version::new(0, 0, 0)), &target.app) {
             Ok((step, note)) => {
+                if step.get.is_some() && probe.xcodes.path.is_some() {
+                    out.notes.push("xcodes is installed here too: plan with `backend: stock` (`--backend stock`) to install this Xcode with it instead of your browser".into());
+                }
                 out.steps.push(step);
                 out.notes.push(note);
             }

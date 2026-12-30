@@ -3,16 +3,19 @@
 #![allow(clippy::unwrap_used)]
 
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 use serde_json::json;
 use sim_apple_tooling::fake_xip;
-use sim_apple_tooling::xcode_download::Desk;
+use sim_apple_tooling::xcode_download::{self, Desk};
 use sim_apple_tooling::xcode_install::{Fail, Host};
 use sim_apple_tooling::xcode_releases::{Channel, Release};
+use sim_core::backend::Requested;
 use sim_core::scratch::Scratch;
+use sim_core::script::write_script;
 use sim_core::support::Version;
 
-use super::unix::{Env, Stock, get};
+use super::unix::{Env, Screen, Stock, Users, get, run_tool, setup_step};
 use super::*;
 use crate::tooling::setup::Exec;
 use crate::tooling::xcode_install::options;
@@ -48,6 +51,8 @@ struct Bench {
     ran: RefCell<Vec<String>>,
     /// The newest release Apple has published.
     newest: Version,
+    /// Bytes free on every volume.
+    free: Option<u64>,
 }
 
 impl Bench {
@@ -68,6 +73,7 @@ impl Bench {
             tool: Exec::Done,
             ran: RefCell::default(),
             newest: Version::new(26, 4, 0),
+            free: None,
         }
     }
 
@@ -75,34 +81,39 @@ impl Bench {
         self.dir.join("Downloads/Xcode_26.4.xip")
     }
 
+    /// Every release there is.
+    fn list(&self) -> Vec<Release> {
+        let release = |version: Version| Release {
+            version,
+            build: "17E1".into(),
+            channel: Channel::Release,
+            date: None,
+            requires: Some("26.2".into()),
+            download: Some(format!("https://download.developer.apple.com/Developer_Tools/Xcode_{version}/Xcode_{version}.xip")),
+        };
+        vec![release(Version::new(26, 4, 0)), release(self.newest)]
+    }
+
+    fn env<T>(&self, f: impl FnOnce(&Env<'_>) -> T) -> T {
+        f(&Env {
+            apple: self,
+            first_run: &|_| (Some(false), Some(false)),
+            desk: self,
+            stock: self,
+            releases: &|| Ok(self.list()),
+            state: &self.dir.join("state"),
+            installed: Vec::new(),
+            applications: &self.dir.join("Applications"),
+            macos: &|| Some(Version::new(26, 2, 0)),
+        })
+    }
+
     fn call(&self, extra: Value) -> Result<Value, String> {
         let mut p = json!({"action": "install", "version": "26.4", "dir": self.dir.join("Applications"), "timeout_ms": null});
         p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let i = options(&p).unwrap();
         let wait = i.fetch.as_ref().unwrap().wait;
-        let list = || {
-            let release = |version: Version| Release {
-                version,
-                build: "17E1".into(),
-                channel: Channel::Release,
-                date: None,
-                requires: None,
-                download: Some(format!("https://download.developer.apple.com/Developer_Tools/Xcode_{version}/Xcode_{version}.xip")),
-            };
-            Ok(vec![release(Version::new(26, 4, 0)), release(self.newest)])
-        };
-        let applications = self.dir.join("Applications");
-        let e = Env {
-            apple: self,
-            first_run: &|_| (Some(false), Some(false)),
-            desk: self,
-            stock: self,
-            releases: &list,
-            state: &self.dir.join("state"),
-            installed: Vec::new(),
-            applications: &applications,
-        };
-        get(&e, &i, &Fetch { folder: self.dir.join("Downloads"), wait }, None)
+        self.env(|e| get(e, &i, &Fetch { folder: self.dir.join("Downloads"), wait }, None))
     }
 
     fn apps(&self) -> Vec<String> {
@@ -121,7 +132,7 @@ impl Host for Bench {
         unreachable!("simee's own reader reads it")
     }
     fn free(&self, _: &Path) -> Option<u64> {
-        None
+        self.free
     }
     fn flush(&self, _: &Path) -> Result<(), String> {
         Ok(())
@@ -320,4 +331,126 @@ fn mas_gets_the_newest_release_only_and_never_a_password() {
     std::fs::write(&plist, PLIST.replace("26.4", "26.3")).unwrap();
     assert!(b.call(stock).unwrap_err().contains("replaces nothing"));
     assert_eq!(b.ran.borrow().len(), 1);
+}
+
+#[test]
+fn too_little_space_is_said_before_the_browser_opens() {
+    let mut b = Bench::new();
+    b.free = Some(5_000_000_000);
+    let e = b.call(json!({})).unwrap_err();
+    assert!(e.contains("not enough space") && e.contains("5.0 GB free") && b.opened.borrow().is_empty(), "{e}");
+}
+
+#[test]
+fn of_several_downloads_the_digest_picks_the_file() {
+    let mut b = Bench::new();
+    let (first, second) = (b.dir.join("Downloads/Xcode_26.4_Apple_silicon.xip"), b.dir.join("Downloads/Xcode_26.4.xip"));
+    // Whole, preferred by its name, and not the file asked for.
+    std::fs::write(&first, [xip(), b"more".to_vec()].concat()).unwrap();
+    std::fs::write(&second, xip()).unwrap();
+    let (_, sha) = sim_apple_tooling::runtime_fetch::hash_file_watched(&second, &|| false, &|_| {}).unwrap();
+    b.signature = "   Status: no signature\n";
+    let e = b.call(json!({"xip_sha256": sha})).unwrap_err();
+    assert!(e.contains("isn't signed by Apple") && e.contains(second.to_str().unwrap()), "past the digest, with that file: {e}");
+    b.signature = SIGNED;
+    std::fs::write(&first, xip()).unwrap();
+    let r = b.call(json!({})).unwrap();
+    assert_eq!(r["xip"], json!(first));
+    assert!(r["note"].as_str().is_some_and(|n| n.contains(first.to_str().unwrap()) && n.contains("of 2 whole files")), "{r}");
+}
+
+#[test]
+fn a_tool_that_asks_for_a_password_after_all_is_left_to_the_users_terminal() {
+    let mut b = Bench::new();
+    (b.tools, b.root) = (vec!["mas"], true);
+    b.tool = Exec::Failed { status: "exit status: 1".into(), tail: "sudo: a terminal is required to read the password".into() };
+    let r = b.call(json!({"backend": "stock"})).unwrap();
+    assert_eq!((&r["status"], &r["command"]), (&json!("needs_terminal"), &json!("mas install 497799835")));
+    b.tools = vec!["xcodes"];
+    let r = b.call(json!({"backend": "stock"})).unwrap();
+    assert!(r["command"].as_str().is_some_and(|c| c.starts_with("xcodes install 26.4 --directory ")), "{r}");
+}
+
+/// perl is macOS's own, and most Linux hosts have it.
+#[test]
+fn a_tool_has_no_terminal_to_wait_at_and_an_end() {
+    if !Path::new("/usr/bin/perl").exists() {
+        return;
+    }
+    let dir = Scratch::new("simee-xcode-tool");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("tool");
+    write_script(&script, "if (: < /dev/tty) 2>/dev/null; then echo a terminal; else echo \"none for $1\"; fi\nexit 3\n");
+    let argv = |arg: &str| vec![script.display().to_string(), arg.to_owned()];
+    let Exec::Failed { status, tail } = run_tool("tool", &argv("me too"), Duration::from_secs(60)) else { panic!("it exits 3") };
+    assert!(status.contains('3') && tail.contains("none for me too"), "{status}: {tail}");
+    write_script(&script, "echo $$ > \"$1\"\nexec sleep 60\n");
+    let pid = dir.join("pid");
+    let begun = Instant::now();
+    let Exec::Failed { tail, .. } = run_tool("tool", &argv(pid.to_str().unwrap()), Duration::from_secs(2)) else { panic!("stopped") };
+    assert!(tail.contains("didn't end within") && begun.elapsed() < Duration::from_secs(30), "{tail}");
+    // It went with the call, though it is in a session of its own.
+    let pid = rustix::process::Pid::from_raw(std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap()).unwrap();
+    assert!(rustix::process::test_kill_process(pid).is_err(), "still running");
+}
+
+#[test]
+fn the_screen_asks_launchctl_and_hands_open_the_address() {
+    let dir = Scratch::new("simee-xcode-screen");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (launchctl, open, said) = (dir.join("launchctl"), dir.join("open"), dir.join("said"));
+    write_script(&launchctl, "[ \"$1\" = managername ] && echo Aqua\n");
+    write_script(&open, &format!("echo \"$*\" > '{}'\n", said.display()));
+    let none = |_: &str| false;
+    let ssh = |k: &str| k == "SSH_CONNECTION";
+    let screen = |set, root| Screen { start: Instant::now(), launchctl: &launchctl, open: &open, root, set };
+    // A test may run in a container itself.
+    if !["/.dockerenv", "/run/.containerenv"].iter().any(|f| Path::new(f).exists()) {
+        assert_eq!(screen(&none, false).no_browser(), None);
+        assert!(screen(&ssh, false).no_browser().unwrap().contains("SSH"));
+        assert!(screen(&none, true).no_browser().unwrap().contains("root"));
+        write_script(&launchctl, "echo Background\n");
+        assert!(screen(&none, false).no_browser().unwrap().contains("desktop session"));
+    }
+    screen(&none, false).open(URL).unwrap();
+    assert_eq!(std::fs::read_to_string(&said).unwrap().trim(), URL);
+    write_script(&open, "echo 'no application' >&2\nexit 1\n");
+    assert!(screen(&none, false).open(URL).unwrap_err().contains("no application"));
+}
+
+#[test]
+fn root_is_had_only_where_sudo_asks_for_nothing_and_never_tried_for_others() {
+    let dir = Scratch::new("simee-xcode-root");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (id, sudo, asked) = (dir.join("id"), dir.join("sudo"), dir.join("asked"));
+    let root = |uid: &str, groups: &str, sudo_says: u8| {
+        write_script(&id, &format!("if [ \"$1\" = -u ]; then echo {uid}; else echo {groups}; fi\n"));
+        write_script(&sudo, &format!("echo \"$*\" >> '{}'\nexit {sudo_says}\n", asked.display()));
+        Users { id: &id, sudo: &sudo }.root()
+    };
+    assert!(root("0", "wheel", 1));
+    assert!(!root("502", "staff", 0));
+    assert!(!asked.exists(), "sudo was never run");
+    assert!(root("501", "'staff admin'", 0));
+    assert!(!root("501", "'staff admin'", 1));
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "-n -v\n-n -v\n");
+}
+
+#[test]
+fn setups_step_makes_the_folder_and_opens_the_address_of_its_plan() {
+    let b = Bench::new();
+    let dir = b.dir.join("Apps/Xcodes");
+    let g = Get {
+        download: xcode_download::find(&b.list(), Version::new(26, 4, 0), true).unwrap(),
+        dir: dir.display().to_string(),
+        backend: Requested::Auto,
+        sha256: None,
+    };
+    let fetch = Fetch { folder: b.dir.join("Downloads"), wait: Duration::from_secs(60) };
+    let r = b.env(|e| setup_step(e, &g, &fetch)).unwrap();
+    assert_eq!((&r["status"], &r["app"]), (&json!("installed"), &json!(dir.join("Xcode-26.4.0.app"))));
+    assert_eq!(*b.opened.borrow(), [URL]);
+    // A pinned digest goes along.
+    let other = Get { dir: b.dir.join("More").display().to_string(), sha256: Some("0".repeat(64)), ..g };
+    assert!(b.env(|e| setup_step(e, &other, &fetch)).unwrap_err().contains("not the 000"));
 }

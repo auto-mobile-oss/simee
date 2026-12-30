@@ -98,14 +98,35 @@ pub fn release_of(name: &str) -> Option<(Version, Flavor)> {
     Some((Version::parse(version)?, flavor))
 }
 
+/// Which Macs the `.xip` called `name` is for, when it is one of the release `version`: Apple's name, with spaces
+/// for its underscores, or a browser's numbered copy of either (`Xcode_27.2 (1).xip`, `Xcode_27.2-2.xip`).
+pub fn named_for(name: &str, version: Version) -> Option<Flavor> {
+    let name = name.to_ascii_lowercase().replace(' ', "_");
+    let stem = name.strip_suffix(".xip")?;
+    let of = |stem: &str| release_of(&format!("{stem}.xip")).filter(|(v, _)| *v == version).map(|(_, f)| f);
+    of(stem).or_else(|| of(uncopied(stem)?))
+}
+
+/// `stem` without the number a browser gave a copy.
+fn uncopied(stem: &str) -> Option<&str> {
+    let (rest, number) = match stem.strip_suffix(')') {
+        Some(s) => s.rsplit_once('(')?,
+        None => stem.rsplit_once(['-', '_'])?,
+    };
+    let number = (1..=4).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
+    number.then(|| rest.trim_end_matches('_'))
+}
+
 /// The `.xip` of `version` among a folder's `names`: on Apple silicon the one for it, else the universal
-/// one. Two that fit equally are refused rather than guessed at.
+/// one. Of copies, the one with the name as Apple gives it. Others that fit equally are refused rather than
+/// guessed at.
 pub fn pick(names: &[String], version: Version, arm64: bool) -> Result<&str, String> {
     let order: &[Flavor] =
         if arm64 { &[Flavor::AppleSilicon, Flavor::Universal, Flavor::Plain] } else { &[Flavor::Universal, Flavor::Plain] };
     for flavor in order {
-        let fits: Vec<&str> = names.iter().map(String::as_str).filter(|n| release_of(n) == Some((version, *flavor))).collect();
-        match fits[..] {
+        let fits: Vec<&str> = names.iter().map(String::as_str).filter(|n| named_for(n, version) == Some(*flavor)).collect();
+        let exact: Vec<&str> = fits.iter().copied().filter(|n| release_of(n).is_some()).collect();
+        match if exact.is_empty() { &fits[..] } else { &exact[..] } {
             [] => {}
             [one] => return Ok(one),
             _ => return Err(format!("{} hold Xcode {version}: name one of them", fits.join(" and "))),
