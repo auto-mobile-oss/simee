@@ -41,6 +41,17 @@ START = [
 ]
 
 
+class Filled(unittest.TestCase):
+    def test_a_start_with_all_that_is_made_once_goes_on(self):
+        bench.filled({'boot_image': True, 'compiled': True}, 'small r8 new')
+
+    def test_one_without_ends_the_run_and_says_what_it_lacked(self):
+        with self.assertRaisesRegex(SystemExit, 'small r8 new: started without boot_image and compiled .none is made yet'):
+            bench.filled({'boot_image': False, 'compiled': False, 'no_boot_image': 'none is made yet'}, 'small r8 new')
+        with self.assertRaisesRegex(SystemExit, 'without compiled'):
+            bench.filled({'boot_image': True}, 'small r8 again')
+
+
 class Partition(unittest.TestCase):
     def test_the_innermost_span_with_a_part_has_the_time(self):
         got = bench.partition([span('stamp.sign', 0, 10), span('unknown', 2, 6), span('stamp.key', 3, 4)], 0, 12 * MS)

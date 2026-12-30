@@ -283,7 +283,8 @@ fn a_screen_is_looked_at_once_it_has_loaded() {
     assert!(v["start_ms"].as_u64().expect("a time") < 8_000, "{v:#}");
 }
 
-/// A media session finds its service through a module of the framework, which only a started process has set up.
+/// A media session finds its service through a module of the framework, which only a started process has set up. An
+/// accessibility service is on, without which Flutter tells no texts.
 #[test]
 #[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
 fn a_media_session_opens() {
@@ -296,7 +297,7 @@ fn a_media_session_opens() {
     let (passed, v) = host_app(&args);
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"].as_array().expect("texts");
-    assert!(texts.iter().any(|t| t == "SESSION: true [Phone true]"), "{v:#}");
+    assert!(texts.iter().any(|t| t == "SESSION: true [Phone true], accessible true"), "{v:#}");
 }
 
 /// Video in each format this build decodes, into buffers and on a surface: what the fixture says is what it says on an

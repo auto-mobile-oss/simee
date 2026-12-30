@@ -8,6 +8,7 @@ simee_library(
     crate_name = "sim_apple_tooling",
     crate_features = ["testing"],
     deps = [
+        "//crates/emu-sparse:simee-emu-sparse",
         "//crates/sim-core:simee-core",
     ],
     test_data = [
