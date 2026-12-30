@@ -260,6 +260,99 @@ echo '{"event":"done"}' >> "$R"
         assert_eq!(read("platform-signers.txt"), read("signers.txt"), "and the system, alike here");
     }
 
+    /// Runs a program that starts beside the sandbox's test and goes on once it is told to. `sandbox-exec` is one whose
+    /// test ends only once the program has started, and says of what it has to stop that it ended with `code`.
+    fn beside_the_test(dir: &Path, code: u8) -> (Result<launch::Outcome>, std::path::PathBuf) {
+        fake_runtime(dir);
+        write_script(
+            &dir.join("bin/dalvikvm64"),
+            r#"[ -e sandbox-tested ] && echo early >> seen
+echo $$ > started
+while [ ! -e sandbox-tested ]; do sleep 0.01; done
+echo tested >> seen
+"#,
+        );
+        write_script(
+            &dir.join("sandbox-exec"),
+            &format!(
+                r#"for last in "$@"; do :; done
+case "$last" in */env) code=0;; */true) code={code};; *) shift 2; exec "$@";; esac
+n=0
+while [ ! -s started ]; do n=$((n + 1)); [ $n -lt 1000 ] || exit 9; sleep 0.01; done
+exit $code
+"#
+            ),
+        );
+        let runtime = Runtime::at(dir, &LINUX_X86_64).expect("runtime");
+        let resources = system(dir);
+        let native = Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") };
+        let real = dir.join("libandroid_runtime.so");
+        std::fs::write(&real, b"").expect("written");
+        std::fs::create_dir_all(&native.dir).expect("dir");
+        for file in crate::framework::beside(&resources) {
+            std::fs::write(&file, b"").expect("written");
+        }
+        let framework = Framework {
+            boot_jars: Vec::new(),
+            native_lib: real.clone(),
+            icu_data: real.clone(),
+            keyboard: real.clone(),
+            build_prop: real,
+            fonts: dir.join("native"),
+            ..framework()
+        };
+        let sandbox = Sandbox::at(dir.join("sandbox-exec")).expect("there");
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).expect("dir");
+        // What an earlier start left says nothing of this one.
+        std::fs::write(work.join(TESTED), b"").expect("written");
+        let out = run(&Request {
+            host: Host {
+                runtime: &runtime,
+                framework: &framework,
+                resources: &resources,
+                native: &native,
+                opengl: None,
+                image: None,
+                sandbox: Some(&sandbox),
+                canceled: &|| false,
+            },
+            stubs: &resources,
+            work: &work,
+            apk: &signed_app(dir),
+            activity: None,
+            steps: &[],
+            grant: &[],
+            animations: true,
+            strict: None,
+            live: None,
+            code: None,
+            limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
+        });
+        (out, work)
+    }
+
+    #[test]
+    fn the_program_starts_beside_the_sandboxs_test_and_goes_on_once_it_passed() {
+        let dir = Scratch::new("emu-hostart-beside");
+        let (out, work) = beside_the_test(&dir, 1);
+        let out = out.expect("runs");
+        assert_eq!(out.ending, Ending::Completed, "{}", String::from_utf8_lossy(&out.output));
+        assert_eq!(std::fs::read_to_string(work.join("seen")).expect("seen"), "tested\n");
+    }
+
+    #[test]
+    fn a_sandbox_that_fails_its_test_ends_the_program_before_it_goes_on() {
+        let dir = Scratch::new("emu-hostart-beside-fails");
+        let (out, work) = beside_the_test(&dir, 0);
+        let e = out.expect_err("refused").to_string();
+        assert!(e.contains("ran a program it was told not to") && e.contains("--no-sandbox"), "{e}");
+        assert!(!work.join("seen").exists() && !work.join(TESTED).exists(), "it was never told to go on");
+        let pid = std::fs::read_to_string(work.join("started")).expect("it had started");
+        let there = std::process::Command::new("kill").args(["-0", pid.trim()]).output().expect("kill").status.success();
+        assert!(!there, "{pid} still runs");
+    }
+
     /// The system's own package, signed as the app is.
     fn system(dir: &Path) -> std::path::PathBuf {
         let resources = dir.join("framework-res.apk");
