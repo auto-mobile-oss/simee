@@ -884,7 +884,7 @@ starts several, nothing is started and the result has a `question`. Call again w
 
 No other call is held up. A call without `lower_memory` takes the host's setting, `SIMEE_LOWER_MEMORY=yes|no|ask` or `lower_memory` in
 `host.toml`, or else the default; with the setting at `yes` or `no`, `ask` doesn't ask either. The result's `lower_memory` has what the
-device took (`on`) and `why`. `simee boot` and `boot-many` ask on a terminal, and never without one or with `CI` set (`--lower-memory`
+device took (`on`) and `why`. The desktop's Boot button asks in a dialog; `simee boot` and `boot-many` ask on a terminal, and never without one or with `CI` set (`--lower-memory`
 says it for one start). `EMU_X86_CODE_CACHE_MB`, where it is set, has the exact size and wins. With KVM and on other hosts nothing
 is kept, so nothing is asked.
 
