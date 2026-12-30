@@ -9160,6 +9160,7 @@ class _ToolingXcodeResult5(TypedDict):
 class ToolingXcodeResult5(_ToolingXcodeResult5, total=False):
     backend_used: Literal["native", "stock"]
     build: str
+    digest_file: str
     fallback_reason: str
     installed_by: Literal["xcodes", "mas"]
     leftover: str

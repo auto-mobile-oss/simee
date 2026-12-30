@@ -2,8 +2,9 @@
 //! what may be asked for, where the `.xip` comes from, and what `pkgutil` must say of it. The work
 //! itself is [`run`].
 //!
-//! - **One copy.** The `.xip` is copied into a private folder beside the destination, and only that copy
-//!   is hashed, checked and expanded, so a source that changes meanwhile changes nothing.
+//! - **One copy.** The `.xip` is copied or downloaded into a private folder beside the destination, and only
+//!   that copy is hashed, checked and expanded, so a source that changes meanwhile changes nothing.
+//! - **Same checks for every source.** A download is trusted no more than a file on this host.
 //! - **Order.** The digest (when one is given), then Apple's signature, then the archive's own
 //!   checksums, then expanding, then the app's version, build and code signature, then one rename that
 //!   replaces nothing. A check that fails ends the install.
@@ -21,7 +22,8 @@ use std::path::{Path, PathBuf};
 use sim_core::backend::{self, Requested};
 use sim_core::support::Version;
 
-use crate::runtime_fetch::is_sha256;
+use crate::runtime_fetch::aws_credentials::Var;
+use crate::runtime_fetch::{Cache, Fetch, is_sha256};
 
 /// What an install is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +43,25 @@ pub struct Request {
 pub enum Source {
     /// A `.xip` file, or a folder that holds one named for the release.
     Local(PathBuf),
+    /// The same on an https server or in a bucket.
+    Remote(Remote),
+}
+
+/// A `.xip` that is downloaded into staging, by the rules and with the credentials of a runtime cache
+/// ([`crate::runtime_fetch`]). Its `Debug` has no query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    /// The folder the `.xip` is in, with the query an address had.
+    store: Cache,
+    /// The `.xip` in it; `None`: the one named for the release, which only a bucket can be asked for.
+    object: Option<String>,
+}
+
+impl Remote {
+    /// What answers, errors and logs say: no query.
+    pub fn shown(&self) -> String {
+        format!("{}/{}", self.store.describe(), self.object.as_deref().unwrap_or_default())
+    }
 }
 
 impl Source {
@@ -48,7 +69,7 @@ impl Source {
     pub fn parse(text: &str) -> Result<Source, String> {
         let text = text.trim();
         if let Some((scheme, _)) = text.split_once("://") {
-            return Err(format!("`xip` is a file or folder on this host, not a {scheme} address"));
+            return Err(format!("`xip` is a file or folder on this host, not a {scheme} address: `from` takes https and s3 ones"));
         }
         let path = PathBuf::from(text);
         if !path.is_absolute() {
@@ -57,6 +78,42 @@ impl Source {
             ));
         }
         Ok(Source::Local(path))
+    }
+
+    /// `--from`'s value: the https address of a `.xip`, or `s3://bucket/key.xip`, or `s3://bucket/prefix/` for the
+    /// one there that is named for the release. The rules and the environment (`var`) are a runtime cache's: https,
+    /// except from this host, and no credentials in the address.
+    pub fn parse_from(text: &str, var: Var<'_>) -> Result<Source, String> {
+        let text = text.trim();
+        // The text isn't repeated: it may be an address with a secret in it, mistyped.
+        let store = Cache::remote(text, var).ok_or(
+            "`from` is the https address of a .xip, or s3://bucket/key.xip or s3://bucket/prefix/: a file or folder on this host goes in `xip`",
+        )??;
+        let remote = match store {
+            Cache::Url { base, query } => {
+                let named = !text.split('?').next().is_some_and(|t| t.ends_with('/'));
+                let whole = base.split_once("://").is_some_and(|(_, rest)| rest.contains('/'));
+                let Some((folder, file)) = base.rsplit_once('/').filter(|_| named && whole) else {
+                    return Err(format!(
+                        "`from` '{base}/' names no file: a web server has no list simee reads, so give the .xip's own address"
+                    ));
+                };
+                Remote { object: Some(file.to_owned()), store: Cache::Url { base: folder.to_owned(), query } }
+            }
+            Cache::S3 { bucket, prefix, endpoint, region } if prefix.is_empty() || text.ends_with('/') => {
+                Remote { store: Cache::S3 { bucket, prefix, endpoint, region }, object: None }
+            }
+            Cache::S3 { bucket, prefix: key, endpoint, region } => {
+                if !key.to_ascii_lowercase().ends_with(".xip") {
+                    return Err(format!("`from` 's3://{bucket}/{key}' isn't a .xip: end a folder's address with `/`"));
+                }
+                let (prefix, file) = key.rsplit_once('/').unwrap_or(("", key.as_str()));
+                let object = Some(file.to_owned());
+                Remote { store: Cache::S3 { bucket, prefix: prefix.to_owned(), endpoint, region }, object }
+            }
+            Cache::Dir(_) => return Err("`from` is an address: a file or folder on this host goes in `xip`".into()),
+        };
+        Ok(Source::Remote(remote))
     }
 }
 
@@ -203,8 +260,8 @@ pub enum Outcome {
 pub struct Done {
     pub app: PathBuf,
     pub build: String,
-    /// The `.xip` as named by the source.
-    pub xip: PathBuf,
+    /// The `.xip` as named by the source: its path, or its address without the query.
+    pub xip: String,
     pub xip_bytes: u64,
     pub sha256: String,
     pub signature: Signature,
@@ -254,6 +311,8 @@ pub trait Host {
     fn stock_work(&self) -> Option<PathBuf> {
         None
     }
+    /// What gets a [`Source::Remote`].
+    fn fetch(&self) -> &dyn Fetch;
     /// Bytes free on the volume of `dir`; `None`: not known.
     fn free(&self, dir: &Path) -> Option<u64>;
     /// Has the disk hold everything written so far.

@@ -147,7 +147,16 @@ xcode = "27.2"
 xcode_xip_sha256 = "<64 hex digits>" # optional: the SHA-256 of that release's .xip
 ```
 
-simee reads the digest and checks only that it is 64 hex digits: no command compares it with a `.xip` yet.
+When simee installs that release from the project's directory ([below](#list-install-and-remove-xcodes)), the `.xip`
+must have this digest, wherever it comes from. `--xip-sha256` may repeat it; one that differs is refused.
+
+- The digest belongs to the `xcode` in the same file, or without one to the `.xcode-version` beside it. A digest of
+  another release isn't used, nor is one that has neither: the install's `note` then names the file.
+- It counts even when the project uses another release. simee looks from the working directory up to the repository's
+  root or the home folder and takes the nearest digest of the release it installs.
+- A `.simee/tooling.toml` on the way that can't be read may have the digest, so the install is refused, whichever release
+  it is of. Mend the file or give `--xip-sha256`. One above the file that has the digest doesn't matter, nor does any of
+  this for a release that is installed already.
 
 simee takes the first of these that works: `DEVELOPER_DIR`, the project's file, simee's own pin
 (`simee tooling xcode <path>`), the `xcode-select` selection, the newest installed Xcode. `simee tooling xcode`
@@ -201,13 +210,15 @@ deleting it. It refuses, naming every reason at once:
 `simee tooling xcode install 27.2 --xip <file | folder>` (`action: install`) installs a final release
 from a `.xip` you downloaded from [developer.apple.com](https://developer.apple.com/download/all/), with
 no Homebrew, `xcodes` or Apple ID on the host. In a folder it takes the one named for the release
-(`Xcode_27.2.xip`, `Xcode_27.2_Apple_silicon.xip`), on Apple silicon the Apple silicon one first. Without `--xip`,
+(`Xcode_27.2.xip`, `Xcode_27.2_Apple_silicon.xip`), on Apple silicon the Apple silicon one first. `--from <address>` downloads it
+[from your server or bucket](#from-a-server-or-a-bucket). Without either,
 [your browser gets the file](#through-your-browser).
 
-1. It copies the `.xip` into a private folder on the destination's volume (`.simee-xcode-install-<uid>`)
+1. It copies or downloads the `.xip` into a private folder on the destination's volume (`.simee-xcode-install-<uid>`)
    and reads only that copy.
-2. `--xip-sha256 <hex>`: another digest is refused. It is recommended: Apple's signature says the file is
-   Apple's, not that it is the file you chose. Without it the answer has `pinned: false` and the digest to pin.
+2. `--xip-sha256 <hex>`, or a [project's](#a-projects-xcode) `xcode_xip_sha256`: another digest is refused. It is recommended: Apple's signature says the file is
+   Apple's, not that it is the file you chose. The answer has `pinned: true`, and `digest_file` when the project's file had it.
+   With neither, every other check still runs, and the answer has `pinned: false`, a `note` that says so, and the digest to pin.
 3. `pkgutil --check-signature` must say Apple's own signature. A Developer ID one is refused.
 4. The archive is expanded, the app must be the release and build it says, no beta, and must pass
    `codesign` as Apple's Xcode.
@@ -233,9 +244,35 @@ No license is accepted and nothing runs as root. The answer says what is left (`
 xcode prepare --print`. That script takes only an Xcode in `/Applications`: a user who can't write
 there can install into `--dir ~/Applications`, but the license and first launch still need an administrator.
 
+### From a server or a bucket
+
+For many Macs, keep one `.xip` where they can all read it, and let each install from there:
+
+```bash
+simee tooling xcode install 27.2 --from https://files.example/xcode/Xcode_27.2.xip
+simee tooling xcode install 27.2 --from s3://bucket/xcode/Xcode_27.2.xip
+simee tooling xcode install 27.2 --from s3://bucket/xcode/     # the one named for the release
+```
+
+- **An address** is `https` (`http` for this host only) and names the file. A signed one works: its query isn't shown in an
+  answer, a message or the MCP audit log. Quote it for your shell. A redirect is followed to `https` only.
+- **A bucket** is read as [the shared runtime cache](farm.md#a-shared-runtime-cache) is: the same credentials, region and
+  `SIMEE_RUNTIME_CACHE_ENDPOINT`. An object's name ends in `.xip`, a folder's address in `/`. In a folder simee takes
+  the file named for the release, as in a folder on this Mac. That needs the right to list the bucket (`s3:ListBucket`);
+  without it simee asks for `Xcode_27.2.xip`, Apple's name for that release.
+- **Before the download** simee asks for room for the `.xip` and the app: 6 times the `.xip` when a bucket's list gave its
+  size, an estimate, and otherwise about 11 GB, by what Xcode 27.2 takes. During it, it stops when the volume has less than
+  1.1 GB left. A download that breaks off goes on where it stopped, or starts again, once, when the server can only
+  send the whole file. A server that sends nothing for a minute is tried again, up to three times.
+- **After it**, a file that isn't a `.xip`, such as a sign-in page, is refused as that, before its digest is compared.
+- Everything after that is as for a file: the same checks, and nothing left behind when one fails or you press Ctrl-C.
+
+`--from` and `--xip` exclude each other, and `--backend` only picks the reader. `simee tooling setup` doesn't use `--from`:
+install the Xcode this way first, then run setup for the rest.
+
 ### Through your browser
 
-`simee tooling xcode install 27.2`, with no `--xip`:
+`simee tooling xcode install 27.2`, with neither `--xip` nor `--from`:
 
 1. It finds the release's file in the release list, and takes from the list only a path it has checked. The site is
    fixed in simee: `https://developer.apple.com/services-account/download?path=…`. When the list has no such path,
@@ -246,7 +283,7 @@ there can install into `--dir ~/Applications`, but the license and first launch 
 3. Otherwise it checks that this Mac's macOS is new enough and that there is room for an Xcode (about 12 GB, by what
    Xcode 27.2 takes), and refuses with the reason before anything is downloaded. Then it opens the page and waits, 30 minutes or `--wait-minutes`. You sign in.
 4. It installs the file with every check above, and leaves the file where it is. Of several complete files it takes the one
-   with the digest you gave (`--xip-sha256`); without one, the one for this kind of Mac, then the newest, and names it.
+   with the digest you or the project gave; without one, the one for this kind of Mac, then the newest, and names it.
 
 When there is no file yet, the answer is `status: needs_download` with the address, the file's name, the folder and
 the reason:
@@ -264,7 +301,7 @@ install 27.2 && next` stops. Chrome calls a running download `Unconfirmed 1234.c
 simee then opens no page, waits, and says not to start a second download. Ctrl-C ends the wait and installs nothing;
 a download your browser began goes on, and the next call finds it. `tooling setup` ends the same way.
 
-`--backend stock` without `--xip` uses a tool you already have, and simee never picks it by itself: `xcodes` when it is
+`--backend stock` without `--xip` and `--from` uses a tool you already have, which picks its own file, so a digest is refused with it. simee never picks it by itself: `xcodes` when it is
 installed, else [`mas`](https://github.com/mas-cli/mas), which gets the App Store's Xcode, so only the newest release and
 only into `/Applications`. `mas` needs root and asks for your password itself: simee runs it only where sudo needs no
 password, and otherwise prints the command for your terminal (`status: needs_terminal`). Both run without a terminal, so

@@ -73,7 +73,21 @@ fn a_log_rows_msg_is_scrubbed_and_the_rest_kept() {
 #[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
-    assert_eq!(RULES, 10);
+    assert_eq!(RULES, 11);
+}
+
+#[test]
+fn a_download_address_leaves_the_audit_row_without_its_query_and_user() {
+    for (from, kept) in [
+        ("https://me:s3cret@farm.example/x/Xcode_27.2.xip?X-Amz-Signature=s3cret#s3cret", "https://farm.example/x/Xcode_27.2.xip"),
+        ("s3://farm/xcode/", "s3://farm/xcode/"),
+    ] {
+        let out = redact("tooling_xcode", &json!({"action": "install", "version": "27.2", "from": from}));
+        assert_eq!((&out["from"], &out["version"]), (&json!(kept), &json!("27.2")));
+        assert_eq!(redact("tooling_stage", &json!({"platform": "ios", "cache": from}))["cache"], json!(kept));
+    }
+    // Another method's `from` isn't an address.
+    assert_eq!(redact("drag_and_drop", &json!({"from": {"x": 1}}))["from"], json!({"x": 1}));
 }
 
 #[test]

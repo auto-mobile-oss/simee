@@ -1565,6 +1565,16 @@ fn an_xcode_install_that_opens_the_browser_is_confirmed_with_its_address() {
     let stock = json!({"action": "install", "version": "27.2", "backend": "stock"});
     let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "tooling_xcode", &stock) else { panic!("must be confirmed") };
     assert!(c.message.contains("`xcodes`") && c.message.contains("`mas`"), "{}", c.message);
+    // One from an address: the question names it, without what a signed one has in its query.
+    for (from, says) in [
+        ("https://farm.example/x/Xcode_27.2.xip?X-Amz-Signature=s3cret", "https://farm.example/x/Xcode_27.2.xip"),
+        ("s3://farm/xcode/", "this Mac's AWS credentials"),
+    ] {
+        let args = json!({"action": "install", "version": "27.2", "from": from});
+        let Verdict::Confirm(c, _) = open.check(&TwoSets, "agent", "tooling_xcode", &args) else { panic!("must be confirmed") };
+        assert!(c.message.contains(says) && c.message.contains("gigabytes") && !c.message.contains("s3cret"), "{}", c.message);
+        assert!(!c.message.contains("browser"), "{}", c.message);
+    }
     for args in [json!({}), json!({"action": "list"}), json!({"action": "install", "version": "27.2", "xip": "/x/Xcode_27.2.xip"})] {
         assert!(matches!(open.check(&TwoSets, "agent", "tooling_xcode", &args), Verdict::Go(_)), "{args}");
     }

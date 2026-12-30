@@ -27,9 +27,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_apple_tooling::apple_setup::{self as setup, Plan, Probe, Request, Step};
+use sim_apple_tooling::project_xcode::Digest;
 use sim_apple_tooling::xcode_releases::Release;
+use sim_apple_tooling::xcode_remove::Installed;
 use sim_apple_tooling::{xcode_download, xcode_install, xcode_prepare};
 use sim_core::backend::Requested;
+use sim_core::support::Version;
 
 use crate::params::str_param;
 use crate::progress::{call_canceled, call_step};
@@ -73,10 +76,27 @@ pub fn options(p: &Value) -> Result<Options, String> {
         return Err("`xip_sha256` is of one release's .xip: name the release with `xcode`".into());
     }
     Ok(Options {
-        request: Request { xcode, runtimes, select, backend, sha256 },
+        request: Request { xcode, runtimes, select, backend, sha256, project_sha256: None },
         plan_token: str_param(p, "plan_token").map(str::to_owned),
         try_sudo: crate::params::opt_bool(p, "try_sudo")?.unwrap_or(false),
     })
+}
+
+/// Gives `req` the digest the working directory's `project` has for the Xcode it names, by the rules of
+/// `tooling_xcode {action: install}`. One that is `installed` needs no `.xip`, so nothing about its digest stops a plan.
+pub(crate) fn pin_to_project(
+    req: &mut Request,
+    project: &dyn Fn(Version) -> Digest,
+    installed: &dyn Fn() -> Vec<Installed>,
+) -> Result<(), String> {
+    let Some(version) = req.xcode else { return Ok(()) };
+    match super::xcode_install::digest(version, req.sha256.clone(), project(version)) {
+        Ok((sha256, Some(_))) => req.project_sha256 = sha256,
+        Ok((_, None)) => {}
+        Err(_) if installed().iter().any(|i| i.version == Some(version)) => {}
+        Err(why) => return Err(why),
+    }
+    Ok(())
 }
 
 /// How one step ended.
@@ -98,7 +118,7 @@ pub struct SetupView<'a> {
     pub exec: &'a dyn Fn(&Step) -> Exec,
     /// The releases Apple has published.
     pub releases: &'a dyn Fn() -> Result<Vec<Release>, String>,
-    /// `tooling_xcode {action: install}` with no `xip`: its answer.
+    /// `tooling_xcode {action: install}` with neither `xip` nor `from`: its answer.
     pub get: &'a dyn Fn(&setup::Get) -> Result<Value, String>,
 }
 

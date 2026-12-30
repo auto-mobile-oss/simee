@@ -120,9 +120,16 @@ pub struct Request {
     pub backend: Requested,
     /// The SHA-256 its `.xip` must have.
     pub sha256: Option<String>,
+    /// The one the working directory's project has for it, when the user named none. It is no option of the call:
+    /// the token binds it through the step's command.
+    pub project_sha256: Option<String>,
 }
 
 impl Request {
+    fn digest(&self) -> Option<&String> {
+        self.sha256.as_ref().or(self.project_sha256.as_ref())
+    }
+
     /// What the token binds besides the steps. The last two only when given, so a token from before they were
     /// options still names its plan.
     pub fn canonical(&self) -> String {
@@ -456,8 +463,8 @@ fn install_step(probe: &Probe, req: &Request, v: Version, app: &str) -> Result<(
         get: None,
     };
     if req.backend == Requested::Stock {
-        if req.sha256.is_some() {
-            return Err("xcodes picks the file it downloads: `xip_sha256` doesn't go with `backend: stock`".into());
+        if req.digest().is_some() {
+            return Err("xcodes picks the file it downloads, so a digest (`xip_sha256`, or `xcode_xip_sha256` in the project's .simee/tooling.toml) doesn't go with `backend: stock`: leave `backend` out".into());
         }
         let Some(xcodes) = &probe.xcodes.path else {
             return Err(format!(
@@ -484,10 +491,10 @@ fn install_step(probe: &Probe, req: &Request, v: Version, app: &str) -> Result<(
     if req.backend != Requested::Auto {
         step.argv.extend(["--backend".into(), backend_name(req.backend).into()]);
     }
-    if let Some(sha) = &req.sha256 {
+    if let Some(sha) = req.digest() {
         step.argv.extend(["--xip-sha256".into(), sha.clone()]);
     }
-    step.get = Some(Get { download, dir, backend: req.backend, sha256: req.sha256.clone() });
+    step.get = Some(Get { download, dir, backend: req.backend, sha256: req.digest().cloned() });
     let note = "you sign in to Apple on Apple's own page: simee never sees your account or password. It waits for the download; if that takes longer, the run stops with `needs_download`, and the same call with the same token goes on";
     Ok((step, note.into()))
 }

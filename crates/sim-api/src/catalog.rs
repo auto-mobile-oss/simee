@@ -712,7 +712,8 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 /// which may fetch it from anywhere, `stream_start` sends the screen to a media server that
 /// relays it to any viewer, `tooling_check` fetches Google's SDK manifests and `tooling_stage` its
 /// archives, `tooling_setup_plan` the list of Xcode releases, and `tooling_setup` and `tooling_xcode` get an Xcode from Apple
-/// through the browser, and setup its runtimes. Everything else stays on this machine.
+/// through the browser, or `tooling_xcode` one from an address or a bucket, and setup its runtimes. Everything
+/// else stays on this machine.
 pub fn open_world(method: &str) -> bool {
     matches!(
         method,
