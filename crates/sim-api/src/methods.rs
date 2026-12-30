@@ -11897,7 +11897,7 @@ pub(crate) mod tests {
         const EVERY: Duration = Duration::from_millis(300);
 
         fn settle(&self, canceled: &dyn Fn() -> bool) -> Result<Value, String> {
-            let settled = crate::settle::tests::beside_busy(Self::EVERY, Duration::from_secs(600)).finish(canceled)?;
+            let settled = crate::settle::testing::beside_busy(Self::EVERY, Duration::from_secs(600)).finish(canceled)?;
             let e = settled.canceled_after(crate::settle::Rule::default(), 0.1, 0.5);
             self.ended.lock().expect("ended").push((e.clone(), std::time::Instant::now()));
             Err(e)

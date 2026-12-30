@@ -190,7 +190,7 @@ allow = [
   { dirs = "crates/sim-android/testdata/leakapp/src/com/rl01/leak", why = "predates the rule" },
   { dirs = "crates/sim-api/tests/fixtures/compare", why = "predates the rule" },
   { dirs = "crates/sim-api/tests/fixtures/duo", why = "predates the rule" },
-  { dirs = "crates/sim-api/tests/fixtures/memtools", why = "predates the rule" },
+  { dirs = "crates/sim-api-base/tests/fixtures/memtools", why = "predates the rule" },
   { dirs = "crates/sim-apple-tooling/testdata", why = "predates the rule" },
   { dirs = "crates/sim-audio/fixtures", why = "predates the rule" },
   { dirs = "crates/sim-body/testdata", why = "predates the rule" },
