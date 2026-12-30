@@ -171,6 +171,14 @@ class DeepLinkManagerTest {
   }
 
   @Test
+  fun testParseDemoGlassEffectsDeepLink() {
+    val uri = Uri.parse("automobile://playground/demos/effects/glass")
+    assertTrue(DeepLinkManager.isValidDeepLink(uri))
+    assertEquals(DemoGlassEffectsDestination, DeepLinkManager.parseDeepLink(uri))
+    assertEquals("Demo Glass Effects", DeepLinkManager.getDestinationName(uri))
+  }
+
+  @Test
   fun testParseInvalidScheme() {
     val uri = Uri.parse("https://playground/onboarding")
     val destination = DeepLinkManager.parseDeepLink(uri)
@@ -249,7 +257,7 @@ class DeepLinkManagerTest {
   @Test
   fun testGetAllDeepLinks() {
     val allLinks = DeepLinkManager.getAllDeepLinks()
-    assertEquals(29, allLinks.size)
+    assertEquals(30, allLinks.size)
 
     val linkUrls = allLinks.map { it.second }
     assertTrue(linkUrls.all { it.startsWith("automobile://playground/") })
@@ -271,5 +279,6 @@ class DeepLinkManagerTest {
     assertTrue(linkUrls.contains("automobile://playground/demos/lists/shared_row_id"))
     assertTrue(linkUrls.contains("automobile://playground/demos/controls/shapes"))
     assertTrue(linkUrls.contains("automobile://playground/demos/a11y/fields"))
+    assertTrue(linkUrls.contains("automobile://playground/demos/effects/glass"))
   }
 }

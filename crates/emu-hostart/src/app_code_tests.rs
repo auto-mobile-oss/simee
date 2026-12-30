@@ -64,6 +64,7 @@ fn with(dir: &Path, image: Option<&Path>, then: &dyn Fn(&Host<'_>)) {
         resources: &dir.join("framework-res.apk"),
         native: &native,
         opengl: None,
+        codecs: None,
         image,
         sandbox: None,
         canceled: &|| false,

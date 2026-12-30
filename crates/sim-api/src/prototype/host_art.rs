@@ -203,10 +203,15 @@ struct Stamped {
 }
 
 fn start(app: Stamped, used: Arc<Use>) -> Result<(JoinHandle<Option<String>>, Vec<StoodIn>), String> {
+    start_with(&[], app, used)
+}
+
+/// Starts an app that does `steps` before it takes a patch.
+fn start_with(steps: &[&str], app: Stamped, used: Arc<Use>) -> Result<(JoinHandle<Option<String>>, Vec<StoodIn>), String> {
     if let Some(records) = left::records("prototype-apps") {
         left::end(&records, &Native, &left::kill_group);
     }
-    let with = Staying::prepare(&app.apk)?;
+    let with = Staying::prepare(&app.apk, steps)?;
     let libraries = with.libraries().to_vec();
     Ok((run(with, app, used)?, libraries))
 }

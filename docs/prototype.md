@@ -182,7 +182,8 @@ serving the call, then the newest of `prototype-template/` beside simee or one d
 It is refused, with nothing written, when:
 
 - the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders; a map, when
-  `--template` names `base`);
+  `--template` names `base`). A value from an event (`{"event": "/reply"}`), `upsertData` and `maxItems` work without the
+  realtime module; channels don't;
 - `requires.background` names work that needs a foreground service;
 - an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
@@ -295,7 +296,7 @@ says which way a call went: `host_art`, `ctrlproxy` or `prototype_agent`.
 
 | Change | What happens |
 | --- | --- |
-| `/data`, `/state` or a whole node (`replaceNode`) | `patch` changes the running app; it keeps the rest of its state |
+| `/data`, `/state` or a whole node (`replaceNode`) | `patch` changes the running app; it keeps the rest of its state, what was typed and how far a list was scrolled |
 | anything else: the window, the theme, storage, the requirements, an asset, the label | `patch` refuses it and says so; `show` the new spec, which starts a new app with the spec's own state (`restarted: true`); its revisions go on from the last |
 
 - A patch's `screen` says when the change was on the screen: `first_frame_ms` and `last_frame_ms` count from the request's arrival in
