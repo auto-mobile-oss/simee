@@ -1144,6 +1144,8 @@ impl Cache {
     pub fn publish_across(&self, source: &Source, key: &Key, page: Option<PageId>, next: (&Key, PageId), unit: &Unit, host: &dyn Host) -> Result<BlockId, Refused>;
     /// Copies a living block of the same guest code from another virtual address to `key`'s.
     pub fn copy(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host) -> Copied;
+    /// And adds to `ways` which exits of the original are linked, and the keys that the copy's own lead to.
+    pub fn copy_ways(&self, inside: &Inside<'_>, key: &Key, host: &dyn Host, ways: &mut Vec<Way>) -> Copied;
     /// The lines of the page that hold code.
     pub fn watched(&self, frame: u64) -> u64;
     /// `insert` gives a TLB entry a write tag. False: the page holds code, take the tag away again. A tag is checked and used only

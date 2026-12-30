@@ -45,7 +45,7 @@ mod waited;
 
 #[cfg(feature = "tear")]
 pub use books::Sibling;
-pub use cache::{Block, BlockId, Cache, Copied, Evictions, Link, Linked, PageId, Refused, Removed, Settling, Source, Watched};
+pub use cache::{Block, BlockId, Cache, Copied, Evictions, Link, Linked, PageId, Refused, Removed, Settling, Source, Watched, Way};
 #[cfg(feature = "tear")]
 pub use grace::Claim;
 pub use grace::{Exclusive, Grace, Inside, Polled, Waiting};

@@ -20,7 +20,7 @@ use emu_x86math::{REGIONS, Regions, line_mask};
 use crate::index::{self, Index};
 use crate::siblings::Siblings;
 use crate::table::{Packed, Placed, Table, Writer};
-use crate::{BlockId, CacheId, Host, Link, Linked, PageId, Patch};
+use crate::{BlockId, CacheId, Host, Link, Linked, PageId, Patch, Way};
 
 /// A block or an exit: its region in the top 4 bits, its index there below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +146,8 @@ pub struct Copy {
     pub exits: Vec<Exit>,
     pub source_len: u16,
     pub spots: Vec<u32>,
+    /// Where the exits go that the original's links lead through.
+    pub ways: Vec<Way>,
 }
 
 #[derive(Debug, Default)]
@@ -423,7 +425,8 @@ impl Books {
         let (entry, pc) = (from.entry(), from.packed().pc);
         let by = to.pc.wrapping_sub(pc);
         copy.exits.clear();
-        for e in &region.exits[b.exits_at as usize..][..usize::from(b.exits)] {
+        copy.ways.clear();
+        for (exit, e) in (0..).zip(&region.exits[b.exits_at as usize..][..usize::from(b.exits)]) {
             let (at, stub) = (e.at - entry, e.stub - entry);
             let Some(field) = code.get_mut(at as usize..).and_then(|f| f.first_chunk_mut()) else { return Some(false) };
             *field = stub.wrapping_sub(at + 4).to_le_bytes();
@@ -431,6 +434,10 @@ impl Books {
             let goes = matches!(e.kind, ExitKind::SamePage | ExitKind::OtherPage | ExitKind::Alone);
             let target = if goes { e.target.wrapping_add(by) } else { e.target };
             copy.exits.push(Exit::new(at, stub, e.kind, target));
+            // A block without groups isn't copied.
+            if let Some(next) = e.to.get().filter(|_| goes && e.kind != ExitKind::Alone) {
+                copy.ways.push(Way { exit, key: unpack(Packed { pc: target, ..self.indexed(next).packed() }) });
+            }
         }
         let end = region.blocks.get(at.index() + 1).map_or(region.spots.len(), |n| n.spots_at as usize);
         copy.spots.clear();

@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, Link, Linked, NewCode, PageId, Patch, Refused, Timed, Wait};
+use emu_x86cache::{Block, BlockId, Cache, Copied, Host, Inside, Link, Linked, NewCode, PageId, Patch, Refused, Timed, Wait, Way};
 use emu_x86cpu::{CodeMode, CodeSize, CpuState, Event, Exception, rflags};
 use emu_x86dec::{Fault, MAX_LEN, Mode, Model};
 use emu_x86gen::{Beyond, HostCpu, Key, Moves, Point, Unit, generate_across, generate_movable};
@@ -37,6 +37,8 @@ const RETIRE: usize = 8;
 /// doesn't wait for more.
 const LINKS: usize = 64;
 const TAKEN: u32 = 8;
+/// How many blocks at most are copied along with one, because the original's links lead there: 0.3 ms' worth.
+const AHEAD: u64 = 128;
 
 /// A vCPU's area until it runs, and how others reach it.
 struct Slot {
@@ -265,6 +267,9 @@ pub(crate) struct Ahead {
     interpreted: bool,
     /// Where the interpreter goes on after an access that a block was left for.
     behind: Option<u64>,
+    /// Where the links of the last copy's original lead, and those that are to be followed.
+    ways: Vec<Way>,
+    queue: Vec<(BlockId, Way)>,
     unit: Unit,
     moves: Moves,
     /// The guest's bytes for it.
@@ -643,11 +648,12 @@ impl Vcpu<'_> {
             return Err(None);
         }
         let before = self.bus.counters.spent.enter(Part::Translating);
-        let copied = self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy(i, &place.key, &code));
+        let copied = self.bus.inside.as_ref().map_or(Copied::Nothing, |i| cache.copy_ways(i, &place.key, &code, &mut self.ahead.ways));
         if let Copied::Block(block) = copied {
             let counters = &mut self.bus.counters;
             (counters.copied, counters.blocks) = (counters.copied + 1, counters.blocks + 1);
             self.ahead.made_one(code);
+            self.copy_ahead(code, block.id());
             self.bus.counters.spent.leave(before);
             return Ok(block);
         }
@@ -675,6 +681,46 @@ impl Vcpu<'_> {
             None => self.ahead.given_up.again(place.key.frame),
         }
         block.ok_or(None)
+    }
+
+    /// Copies the blocks that the last copy's original is linked to as well, and those that theirs are, and links them: another address
+    /// space's program went that way. Each would be left for and looked up otherwise.
+    ///
+    /// In another page it is a guess, as another one may be mapped there. That block is found by nobody, and a link to it arrives where the
+    /// page's number is compared.
+    fn copy_ahead(&mut self, code: Code<'_>, first: BlockId) {
+        let Registers::Area(area) = &self.regs else { unreachable!("a translator has areas") };
+        let inside = self.bus.inside.as_ref().expect("the loop goes in");
+        let (cache, ahead) = (&code.translator.cache, &mut self.ahead);
+        let mut queue = std::mem::take(&mut ahead.queue);
+        queue.clear();
+        queue.extend(ahead.ways.drain(..).map(|way| (first, way)));
+        let (mut made, mut at) = (0, 0);
+        // Nobody waits for it: not an interrupt, and not who wants every vCPU to stop.
+        while made < AHEAD
+            && !area.has_requests()
+            && let Some(&(from, way)) = queue.get(at)
+        {
+            at += 1;
+            let to = match cache.find(inside, &way.key) {
+                Some(block) => block.id(),
+                None => {
+                    let Copied::Block(block) = cache.copy_ways(inside, &way.key, &code, &mut ahead.ways) else { continue };
+                    made += 1;
+                    ahead.made_one(code);
+                    queue.extend(ahead.ways.drain(..).map(|way| (block.id(), way)));
+                    block.id()
+                }
+            };
+            ahead.links.push((Link { from, exit: way.exit, to }, 0));
+        }
+        ahead.queue = queue;
+        let counters = &mut self.bus.counters;
+        (counters.copied, counters.blocks) = (counters.copied + made, counters.blocks + made);
+        if ahead.links.len() >= LINKS {
+            let links: Vec<Link> = ahead.links.drain(..).map(|(l, _)| l).collect();
+            cache.link_all(&links, &code);
+        }
     }
 
     /// Translates the block at `key`, if that is in RAM. Code in mapped host memory is the interpreter's: whoever else has that memory,
@@ -1745,6 +1791,45 @@ mod tests {
                 assert_eq!(cpu.regs.get().gpr[0], 50 * each, "at {at:#x}");
             }
             assert_eq!(cpu.bus.counters.copied, copied, "at {at:#x}");
+        }
+    }
+
+    /// A page that goes on in the next one, at three addresses, and at the second another page comes next. With the first page's block the next
+    /// one's is copied too, since the original is linked to it. It is the wrong one there, and must not run.
+    #[test]
+    fn a_block_that_is_copied_ahead_for_the_wrong_page_does_not_run() {
+        const FIRST: u64 = 0x8_0000;
+        const JUMP: u64 = 0xf00;
+        const NEXT: u64 = 0x1000;
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        let word = |at: u64, value: u64| assert!(r.inner.memory.write(at, &value.to_le_bytes()));
+        // Above 6 GiB, as a block with a low address isn't copied: a directory and a table for each.
+        let places = [(8 << 30, 0x1_0000, 0x8_1000), (16 << 30, 0x1_2000, 0x8_5000), (24 << 30, 0x1_4000, 0x8_1000)];
+        for (at, tables, next) in places {
+            word(0x2000 + (at >> 30) * 8, tables | 7);
+            word(tables, (tables + 0x1000) | 7);
+            word(tables + 0x1000, FIRST | 7);
+            word(tables + 0x1008, next | 7);
+        }
+        // jmp to the next page: mov eax, which page it is; hlt
+        assert!(r.inner.memory.write(FIRST + JUMP, &[0xe9, (NEXT - JUMP - 5) as u8, 0, 0, 0]));
+        assert!([0x8_1000, 0x8_5000].iter().all(|&at| r.inner.memory.write(at, &[0xb8, (at >> 12) as u8, 0, 0, 0, 0xf4])));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let translator = r.inner.code().expect("a translator");
+        // Beside the first block, the one that is wrong, and the one that is right: no more at the third address, however often it runs.
+        for ((at, _, next), blocks, copied) in [(places[0], 2, 0), (places[1], 5, 2), (places[2], 7, 4), (places[1], 7, 4)] {
+            // More often than a link waits.
+            for _ in 0..3 * TAKEN {
+                let s = cpu.regs.get_mut();
+                (s.rip, s.gpr[0]) = (at + JUMP, 0);
+                while cpu.regs.get().rip != at + NEXT + 5 {
+                    assert!(cpu.translated(translator).is_ok());
+                }
+                assert_eq!(cpu.regs.get().gpr[0], next >> 12, "at {at:#x}");
+            }
+            assert_eq!((cpu.bus.counters.blocks, cpu.bus.counters.copied), (blocks, copied), "at {at:#x}");
         }
     }
 
