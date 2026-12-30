@@ -85,6 +85,7 @@ pub fn create(mut params: Value, extras: Extras, call: Call, err: &mut dyn Write
             let args = SetupArgs {
                 xcode: None,
                 runtimes: vec![os.to_owned()],
+                os: vec![],
                 select: false,
                 try_sudo: false,
                 backend: None,

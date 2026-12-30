@@ -56,3 +56,29 @@ mod tests {
         assert!(all.get("apple").is_none(), "{all}");
     }
 }
+
+#[cfg(test)]
+mod os_tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// #6185: each method reads `os`, and refuses before it reads the host.
+    #[test]
+    fn the_tooling_methods_refuse_an_os_that_doesnt_fit_the_call() {
+        let refused = |method: &str, p: Value| {
+            crate::schema::check_params(method, &p).expect("a parameter the method takes");
+            sim_api_tooling::tooling::call(&mut Session::default(), method, &p).expect_err(method)
+        };
+        for method in ["tooling_stage", "tooling_inventory", "tooling_check", "tooling_setup_plan", "tooling_setup"] {
+            let e = refused(method, json!({"platform": "android", "os": ["ios"]}));
+            assert!(e.contains("platform: android"), "{method}: {e}");
+            let e = refused(method, json!({"platform": "ios", "os": ["ipados"]}));
+            assert!(e.contains("ipados"), "{method}: {e}");
+        }
+        let e = refused("tooling_stage", json!({"platform": "ios", "os": ["ios"], "items": ["tvos:24K122"]}));
+        assert!(e.contains("tvos:24K122") && e.contains("(ios)"), "{e}");
+        let e = refused("tooling_setup_plan", json!({"os": ["ios"], "runtimes": ["tvOS"]}));
+        assert!(e.contains("tvOS") && e.contains("(ios)"), "{e}");
+    }
+}

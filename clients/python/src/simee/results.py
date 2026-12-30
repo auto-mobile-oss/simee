@@ -586,6 +586,8 @@ class AppleCheck(_AppleCheck, total=False):
     errors: List[str]
     note: str
     published_unknown: str
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     xcodes: List[XcodeFirstRun]
 
 
@@ -616,6 +618,8 @@ class AppleInventory(_AppleInventory, total=False):
     developer_dir: Dict[str, Any]
     errors: List[str]
     helpers: List[AppleInventoryHelpersItem]
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     xcode_select: Optional[str]  # None or absent: no value
 
 
@@ -8904,6 +8908,8 @@ class ToolingSetupPlanResult(_ToolingSetupPlanResult, total=False):
     next: str
     note: str
     prompts: int
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     target: Optional[ToolingSetupPlanResultTarget]  # None or absent: no value
     whpx: Optional[ToolingSetupPlanResultWhpx]  # None or absent: no value
 
@@ -8993,6 +8999,8 @@ class ToolingSetupResult(_ToolingSetupResult, total=False):
     note: str
     notes: List[str]
     results: List[ToolingSetupResultResultsItem]
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
     status: Literal["replanned", "complete", "needs_restart", "needs_license", "needs_admin", "needs_download", "declined", "failed", "cancelled"]
     steps: List[Dict[str, Any]]
     stopped: str
@@ -9060,6 +9068,8 @@ class ToolingStageResult(_ToolingStageResult, total=False):
     note: str
     note_emulator: str
     policy_note: str
+    scoped_by: Literal["os", "SIMEE_APPLE_OSES"]
+    scoped_to: List[Literal["ios", "tvos", "watchos", "visionos"]]
 
 
 class _ToolingXcodeResult(TypedDict):

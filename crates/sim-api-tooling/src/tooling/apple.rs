@@ -21,9 +21,10 @@ pub fn inventory(_kind: Option<&str>, _sizes: super::Sizes) -> Result<Value, Str
     Err(NOT_HERE.to_owned())
 }
 
-/// The Apple check: `sim_apple_tooling::apple_tooling::check`. `offline` leaves xcodes out (it fetches).
+/// The Apple check: `sim_apple_tooling::apple_tooling::check`. `offline` leaves xcodes out (it fetches);
+/// `scope` leaves the other OSes out, and out of the question whether Apple's catalog is needed.
 #[cfg(not(target_os = "macos"))]
-pub fn check(_offline: bool) -> Result<Value, String> {
+pub fn check(_offline: bool, _scope: Option<&super::os_scope::Scope>) -> Result<Value, String> {
     Err(NOT_HERE.to_owned())
 }
 
@@ -202,7 +203,7 @@ mod mac {
         run_command(cmd, id, &crate::progress::call_canceled, CANCEL_GRACE)
     }
 
-    pub fn check(offline: bool) -> Result<Value, String> {
+    pub fn check(offline: bool, scope: Option<&super::super::os_scope::Scope>) -> Result<Value, String> {
         let simee_dir = xcode_host::developer_dir().ok();
         let xcodes = xcodes(simee_dir.as_deref(), false);
         let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| sim_core::apple_runtime::parse_runtimes(&o));
@@ -222,18 +223,18 @@ mod mac {
         let types = device_types();
         let known = Known { device_types: types.as_ref().ok(), catalog: None };
         let installed = runtimes.as_deref().unwrap_or_default();
-        let mut out = at::check(&xcodes, installed, &available, &known);
+        let check = |known: &Known| {
+            let mut out = at::check(&xcodes, installed, &available, known);
+            if let Some(s) = scope {
+                s.check(&mut out);
+            }
+            out
+        };
+        let mut out = check(&known);
         // Apple's catalog is asked only when a download is the fix: whether that build exists there.
         if at::wants_download(&out) {
             match if offline { Err("offline: it wasn't read".to_owned()) } else { catalog() } {
-                Ok(c) => {
-                    out = at::check(
-                        &xcodes,
-                        installed,
-                        &available,
-                        &Known { catalog: Some((&c, sim_apple_tooling::runtime_catalog::Arch::host())), ..known },
-                    )
-                }
+                Ok(c) => out = check(&Known { catalog: Some((&c, sim_apple_tooling::runtime_catalog::Arch::host())), ..known }),
                 Err(e) => out["published_unknown"] = json!(format!("whether Apple publishes the builds to download isn't known: {e}")),
             }
         }

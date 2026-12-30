@@ -35,6 +35,7 @@ pub mod cleanup;
 pub mod cleanup_ios;
 pub mod images;
 pub mod install;
+pub mod os_scope;
 pub mod policy;
 pub mod registry;
 pub mod sdk;
@@ -80,15 +81,23 @@ pub fn is_method(method: &str) -> bool {
 }
 
 pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, String> {
+    os_scope::refuse_on_android(method, p)?;
+    let host_oses = os_scope::host();
     match method {
         "tooling_inventory" => {
             let (kind, sizes, platform) = options(p)?;
-            host_inventory(s, kind, sizes.into(), platform)
+            let apple = platform == Some("ios") || apple_beside(kind, platform);
+            let scope = os_scope::half(p, platform, apple, host_oses.as_deref())?;
+            let mut out = host_inventory(s, kind, sizes.into(), platform)?;
+            os_scope::narrow(&mut out, scope, os_scope::Scope::inventory);
+            Ok(out)
         }
         "tooling_check" => {
             let opts = check::options(p)?;
+            let apple = opts.platform == Some("ios") || opts.platform.is_none() && cfg!(target_os = "macos");
+            let scope = os_scope::half(p, opts.platform, apple, host_oses.as_deref())?;
             if opts.platform == Some("ios") {
-                let mut out = apple::check(opts.offline)?;
+                let mut out = apple::check(opts.offline, scope?.as_ref())?;
                 add_project(&mut out);
                 return Ok(out);
             }
@@ -96,7 +105,7 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             let items = inventory(&scan, None)?;
             let mut out = check::run(scan.sdk_root.as_deref(), &items, &opts, crate::state_dir().as_deref())?;
             if opts.platform.is_none() && cfg!(target_os = "macos") {
-                out["apple"] = apple::check(opts.offline).unwrap_or_else(|e| json!({"error": e}));
+                out["apple"] = scope.and_then(|s| apple::check(opts.offline, s.as_ref())).unwrap_or_else(|e| json!({"error": e}));
                 add_project(&mut out["apple"]);
             }
             Ok(out)
@@ -115,7 +124,8 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
         "tooling_stage" if apple_change::is_ios(p) => {
             let o = apple_change::stage_options(p)?;
             let curl = sim_apple_tooling::runtime_fetch::Curl::default();
-            apple_change::stage(&apple_view(&state_dir()?, &curl), &o)
+            let scope = os_scope::scope(p, host_oses.as_deref())?;
+            os_scope::stage(apple_view(&state_dir()?, &curl), &o, scope.as_ref())
         }
         "tooling_apply" if apple_change::is_ios(p) => {
             let o = apple_change::apply_options(p)?;
@@ -197,6 +207,10 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
         }
         "tooling_setup_plan" | "tooling_setup" => {
             let mut o = setup::options(p)?;
+            let scope = os_scope::scope(p, host_oses.as_deref())?;
+            if let Some(s) = &scope {
+                s.allows_runtimes(&o.request.runtimes, p.get("runtimes").is_some_and(|r| !r.is_null()))?;
+            }
             let state = state_dir()?;
             let host = xcode::Real { state_dir: &state };
             setup::pin_to_project(&mut o.request, &xcode::project_digest, &|| xcode::Host::installed(&host))?;
@@ -212,6 +226,9 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             let out = if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) };
             sim_apple_tooling::xcode_host::invalidate();
             out.map(|mut out| {
+                if let Some(s) = &scope {
+                    s.setup(&mut out);
+                }
                 add_project(&mut out);
                 out
             })
@@ -407,15 +424,20 @@ impl Changing {
     }
 }
 
+/// Whether an inventory of `kind` has Apple's half beside Android's.
+fn apple_beside(kind: Option<&str>, platform: Option<&str>) -> bool {
+    let apple_kind = kind.is_some_and(|k| sim_apple_tooling::apple_tooling::KINDS.contains(&k));
+    platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos"))
+}
+
 /// `tooling_inventory`'s answer, measuring what `sizes` says: also what `storage` reads (#1546).
 /// The Apple half (simctl calls, Xcode walks) runs on a thread of its own beside the Android scan.
 pub fn host_inventory(s: &mut dyn crate::Ctx, kind: Option<&str>, sizes: Sizes, platform: Option<&str>) -> Result<Value, String> {
-    let apple_kind = kind.is_some_and(|k| sim_apple_tooling::apple_tooling::KINDS.contains(&k));
     if platform == Some("ios") {
         return ios_inventory(kind, sizes);
     }
     // Off macOS, an Apple `kind` says why it is empty; with no `kind` the Android half stands alone.
-    let with_apple = platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos"));
+    let with_apple = apple_beside(kind, platform);
     let env = s.android_env();
     let fake_processes = s.fake_processes();
     let (android, apple) = std::thread::scope(|scope| {
