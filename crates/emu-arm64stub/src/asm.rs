@@ -551,8 +551,8 @@ simee_guest_sign:
     .global simee_guest_vectors_load
     .hidden simee_guest_vectors_load
 simee_guest_vectors_load:
-    .irp n,0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30
-    ldp q\n, q(\n+1), [x0, #(\n*16)]
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    ldr q\n, [x0, #(\n*16)]
     .endr
     msr fpsr, x1
     brk #1
@@ -560,8 +560,8 @@ simee_guest_vectors_load:
     .global simee_guest_vectors_store
     .hidden simee_guest_vectors_store
 simee_guest_vectors_store:
-    .irp n,0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30
-    stp q\n, q(\n+1), [x0, #(\n*16)]
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    str q\n, [x0, #(\n*16)]
     .endr
     mrs x1, fpsr
     brk #2
