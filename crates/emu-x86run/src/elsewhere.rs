@@ -173,7 +173,7 @@ impl Area {
     }
 }
 
-/// Whether translated code may use the SHA and AES instructions: none runs here.
+/// Whether translated code may use the SHA, AES and PCLMULQDQ instructions: none runs here.
 pub fn sha_aes() -> bool {
     false
 }
