@@ -638,6 +638,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "system" && !["dnd", "animation_scale", "brightness", "screen_timeout_ms"].iter().any(|k| given(k)) {
         return Some(Effect::Read);
     }
+    // `profile` without a `name` lists the ones applied (#6186); an `undo` without one is refused.
+    if method == "profile" && !given("name") {
+        return Some(Effect::Read);
+    }
     // `screen_awake` without `on` reads (#2463).
     if method == "device_resources" && !given("resources") && params.get("restore").and_then(serde_json::Value::as_bool) != Some(true) {
         return Some(Effect::Read);

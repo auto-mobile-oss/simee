@@ -5825,13 +5825,14 @@ type ProfileFold struct {
 
 // ProfileResult is part of a result.
 type ProfileResult struct {
-	Already        *int64   `json:"already,omitzero"`
-	Disabled       *int64   `json:"disabled,omitzero"`
-	Enabled        *int64   `json:"enabled,omitzero"`
-	Failed         []string `json:"failed"`
-	Name           string   `json:"name"`
-	NotLoaded      []string `json:"not_loaded,omitzero"`
-	PostersStopped *int64   `json:"posters_stopped,omitzero"`
+	Already        *int64           `json:"already,omitzero"`
+	Applied        map[string]*bool `json:"applied,omitzero"`
+	Disabled       *int64           `json:"disabled,omitzero"`
+	Enabled        *int64           `json:"enabled,omitzero"`
+	Failed         []string         `json:"failed,omitzero"`
+	Name           *string          `json:"name,omitzero"`
+	NotLoaded      []string         `json:"not_loaded,omitzero"`
+	PostersStopped *int64           `json:"posters_stopped,omitzero"`
 }
 
 // ProfileVMResult is part of a result.
@@ -6190,25 +6191,27 @@ type Receipt struct {
 
 // ReceiptAcquisition is part of a result.
 type ReceiptAcquisition struct {
-	Admission       SessionAdmission                 `json:"admission"`
-	AdmissionWaitMs *int64                           `json:"admission_wait_ms,omitzero"`
-	APILevel        *int64                           `json:"api_level,omitzero"`
-	AppsMs          *int64                           `json:"apps_ms,omitzero"`
-	Baseline        *ReceiptAcquisitionBaseline      `json:"baseline,omitzero"`
-	BootMs          *int64                           `json:"boot_ms,omitzero"`
-	CompletedAtMs   *int64                           `json:"completed_at_ms,omitzero"`
-	CreateMs        *int64                           `json:"create_ms,omitzero"`
-	DeviceType      *string                          `json:"device_type,omitzero"`
-	Outcome         ReceiptAcquisitionOutcome        `json:"outcome"`
-	QueueMs         *int64                           `json:"queue_ms,omitzero"`
-	ReadyMs         *int64                           `json:"ready_ms,omitzero"`
-	Reasons         []string                         `json:"reasons,omitzero"`
-	ResetBaseline   *ReceiptAcquisitionResetBaseline `json:"reset_baseline,omitzero"`
-	RestoreMs       *int64                           `json:"restore_ms,omitzero"`
-	SettleMs        *int64                           `json:"settle_ms,omitzero"`
-	StartedAtMs     int64                            `json:"started_at_ms"`
-	TotalMs         *int64                           `json:"total_ms,omitzero"`
-	Verdict         *string                          `json:"verdict,omitzero"`
+	Admission       SessionAdmission                   `json:"admission"`
+	AdmissionWaitMs *int64                             `json:"admission_wait_ms,omitzero"`
+	APILevel        *int64                             `json:"api_level,omitzero"`
+	AppsMs          *int64                             `json:"apps_ms,omitzero"`
+	Baseline        *ReceiptAcquisitionBaseline        `json:"baseline,omitzero"`
+	BootMs          *int64                             `json:"boot_ms,omitzero"`
+	CompletedAtMs   *int64                             `json:"completed_at_ms,omitzero"`
+	CreateMs        *int64                             `json:"create_ms,omitzero"`
+	DeviceType      *string                            `json:"device_type,omitzero"`
+	EarlierProfiles *ReceiptAcquisitionEarlierProfiles `json:"earlier_profiles,omitzero"`
+	Outcome         ReceiptAcquisitionOutcome          `json:"outcome"`
+	Profile         *ReceiptAcquisitionProfile         `json:"profile,omitzero"`
+	QueueMs         *int64                             `json:"queue_ms,omitzero"`
+	ReadyMs         *int64                             `json:"ready_ms,omitzero"`
+	Reasons         []string                           `json:"reasons,omitzero"`
+	ResetBaseline   *ReceiptAcquisitionResetBaseline   `json:"reset_baseline,omitzero"`
+	RestoreMs       *int64                             `json:"restore_ms,omitzero"`
+	SettleMs        *int64                             `json:"settle_ms,omitzero"`
+	StartedAtMs     int64                              `json:"started_at_ms"`
+	TotalMs         *int64                             `json:"total_ms,omitzero"`
+	Verdict         *string                            `json:"verdict,omitzero"`
 }
 
 // ReceiptAcquisitionBaseline is part of a result.
@@ -6216,6 +6219,19 @@ type ReceiptAcquisitionBaseline struct {
 	Golden *string                        `json:"golden,omitzero"`
 	Kind   ReceiptAcquisitionBaselineKind `json:"kind"`
 	Name   string                         `json:"name"`
+}
+
+// ReceiptAcquisitionEarlierProfiles is part of a result.
+type ReceiptAcquisitionEarlierProfiles struct {
+	Error *string                                      `json:"error,omitzero"`
+	Names []ReceiptAcquisitionEarlierProfilesNamesItem `json:"names"`
+}
+
+// ReceiptAcquisitionProfile is part of a result.
+type ReceiptAcquisitionProfile struct {
+	Error *string                       `json:"error,omitzero"`
+	From  ReceiptAcquisitionProfileFrom `json:"from"`
+	Name  ReceiptAcquisitionProfileName `json:"name"`
 }
 
 // ReceiptAcquisitionResetBaseline is part of a result.

@@ -567,6 +567,7 @@ fn covered(s: &State) -> bool {
     s.panes.toolbar_menu
         || s.sidebar.menu
         || s.admission.sheet.is_some()
+        || !s.lower_memory.open.is_empty()
         || [ViewSlot::WindowMenu, ViewSlot::WindowOverlay].into_iter().any(|slot| !views(slot, s, &cx).is_empty())
 }
 
