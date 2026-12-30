@@ -31,6 +31,8 @@ tls = ["sim-api-stream/tls"]
 hevc = ["sim-camera/hevc"]
 vp9 = ["sim-camera/vp9"]
 av1 = ["sim-camera/av1"]
+aac = ["sim-camera/aac"]
+opus = ["sim-camera/opus"]
 # HTTPS inspection (`network_inspect`, #182): sim-netshape's `inspect` (aws-lc's C). `simee` and the
 # desktop turn it on (#714); the cross-target clippy from macOS builds without.
 inspect = ["sim-netshape/inspect", "sim-api-record/inspect"]

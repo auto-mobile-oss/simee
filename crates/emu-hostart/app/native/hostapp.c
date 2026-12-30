@@ -516,6 +516,139 @@ EXPORT uint8_t Java_simee_host_Natives_surfaces(env e, object c, object surface,
   return answer(e, surface, s, sizeof s / sizeof *s) && answer(e, queue, q, 3);
 }
 
+// AudioTrack's natives, and what AudioSystem says of the way out, which app/src/Sounds.kt answers.
+static object sounds, sound_answers[20];
+#define ASK_SOUNDS(e, slot, result, which, ...) \
+  (((result(*)(env, object, object, ...))(*(e))[slot])(e, sounds, sound_answers[which], ##__VA_ARGS__))
+static int32_t sound_0(env e, object c, object a0, object a1, object a2, int32_t a3, int32_t a4, int32_t a5, int32_t a6, int32_t a7, object a8, object a9, int64_t a10, uint8_t a11, int32_t a12, object a13, object a14) { return ASK_SOUNDS(e, 129, int32_t, 0, c, a0, a1, a2, a3, a4, a5, a6, a7, a8); }
+static void sound_1(env e, object c) { ASK_SOUNDS(e, 141, void, 1, c); }
+static void sound_2(env e, object c) { ASK_SOUNDS(e, 141, void, 1, c); }
+static void sound_3(env e, object c) { ASK_SOUNDS(e, 141, void, 2, c); }
+static void sound_4(env e, object c) { ASK_SOUNDS(e, 141, void, 3, c); }
+static void sound_5(env e, object c) { ASK_SOUNDS(e, 141, void, 4, c); }
+static void sound_6(env e, object c) { ASK_SOUNDS(e, 141, void, 5, c); }
+static int32_t sound_7(env e, object c, object a0, int32_t a1, int32_t a2, int32_t a3, uint8_t a4) { return ASK_SOUNDS(e, 129, int32_t, 6, c, a2, 1, a4); }
+static int32_t sound_8(env e, object c, object a0, int32_t a1, int32_t a2, int32_t a3, uint8_t a4) { return ASK_SOUNDS(e, 129, int32_t, 6, c, a2, 2, a4); }
+static int32_t sound_9(env e, object c, object a0, int32_t a1, int32_t a2, int32_t a3, uint8_t a4) { return ASK_SOUNDS(e, 129, int32_t, 6, c, a2, 4, a4); }
+static int32_t sound_10(env e, object c, object a0, int32_t a1, int32_t a2, int32_t a3, uint8_t a4) { return ASK_SOUNDS(e, 129, int32_t, 6, c, a2, 1, a4); }
+static int32_t sound_11(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 7, c); }
+static int32_t sound_12(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 8, c, 0); }
+static int32_t sound_13(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 8, c, 1); }
+static int32_t sound_14(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 8, c, 2); }
+static int32_t sound_15(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 8, c, 3); }
+static int32_t sound_16(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 8, c, 4); }
+static int32_t sound_17(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 8, c, 5); }
+static int32_t sound_18(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 8, c, 6); }
+static int32_t sound_19(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 8, c, 7); }
+static int32_t sound_20(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 8, c, 8); }
+static int32_t sound_21(env e, object c, int32_t a0) { return ASK_SOUNDS(e, 129, int32_t, 9, c, 0, a0); }
+static int32_t sound_22(env e, object c, int32_t a0) { return ASK_SOUNDS(e, 129, int32_t, 9, c, 2, a0); }
+static int32_t sound_23(env e, object c, int32_t a0) { return ASK_SOUNDS(e, 129, int32_t, 9, c, 3, a0); }
+static int32_t sound_24(env e, object c, int32_t a0) { return ASK_SOUNDS(e, 129, int32_t, 9, c, 4, a0); }
+static int32_t sound_25(env e, object c, int32_t a0) { return ASK_SOUNDS(e, 129, int32_t, 9, c, 5, a0); }
+static int32_t sound_26(env e, object c, int32_t a0) { return ASK_SOUNDS(e, 129, int32_t, 9, c, 8, a0); }
+static int32_t sound_27(env e, object c, int32_t a0, int32_t a1, int32_t a2) { return ASK_SOUNDS(e, 129, int32_t, 10, c, a0, a1, a2); }
+static int32_t sound_28(env e, object c, object a0) { return ASK_SOUNDS(e, 129, int32_t, 11, c, a0); }
+static object sound_29(env e, object c) { return ASK_SOUNDS(e, 114, object, 12, c); }
+static void sound_30(env e, object c, object a0) { ASK_SOUNDS(e, 141, void, 13, c, a0); }
+static int32_t sound_31(env e, object c, object a0, object a1) { return ASK_SOUNDS(e, 129, int32_t, 14, c, a0); }
+static object sound_32(env e, object c, int32_t a0) { return ASK_SOUNDS(e, 114, object, 15, a0); }
+static int32_t sound_33(env e, object c, int32_t a0, int32_t a1, int32_t a2) { return ASK_SOUNDS(e, 129, int32_t, 16, a0, a1, a2); }
+static int32_t sound_34(env e, object c, int32_t a0) { return ASK_SOUNDS(e, 129, int32_t, 17, a0); }
+static int32_t sound_35(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 18); }
+static int32_t sound_36(env e, object c) { return ASK_SOUNDS(e, 129, int32_t, 19); }
+static object no_devices(env e, object c) { return JNI(e, 179, object, int32_t)(e, 0); }
+static int32_t speaker_rate(env e, object c) { return 48000; }
+static int32_t speaker_frames(env e, object c) { return 960; }
+static int32_t speaker_latency(env e, object c, int32_t stream) { return 40; }
+static int32_t most_channels(env e, object c) { return 28; }
+static int32_t most_rate(env e, object c) { return 192000; }
+static int32_t least_rate(env e, object c) { return 4000; }
+static float all_of_it(env e, object c) { return 1; }
+
+EXPORT uint8_t Java_simee_host_Natives_sounds(env e, object c, object track, object system, object answers) {
+  static const char *const asked[][2] = {
+    {"setup", "(Landroid/media/AudioTrack;Ljava/lang/Object;Ljava/lang/Object;[IIIIII[I)I"},
+    {"release", "(Landroid/media/AudioTrack;)V"},
+    {"start", "(Landroid/media/AudioTrack;)V"},
+    {"stop", "(Landroid/media/AudioTrack;)V"},
+    {"pause", "(Landroid/media/AudioTrack;)V"},
+    {"flush", "(Landroid/media/AudioTrack;)V"},
+    {"write", "(Landroid/media/AudioTrack;IIZ)I"},
+    {"reload", "(Landroid/media/AudioTrack;)I"},
+    {"number", "(Landroid/media/AudioTrack;I)I"},
+    {"change", "(Landroid/media/AudioTrack;II)I"},
+    {"loop", "(Landroid/media/AudioTrack;III)I"},
+    {"time", "(Landroid/media/AudioTrack;[J)I"},
+    {"params", "(Landroid/media/AudioTrack;)Landroid/media/PlaybackParams;"},
+    {"setParams", "(Landroid/media/AudioTrack;Landroid/media/PlaybackParams;)V"},
+    {"shape", "(Landroid/media/AudioTrack;Landroid/media/VolumeShaper$Configuration;)I"},
+    {"shaped", "(I)Landroid/media/VolumeShaper$State;"},
+    {"leastBytes", "(III)I"},
+    {"outputRate", "(I)I"},
+    {"session", "()I"},
+    {"player", "()I"},
+  };
+  sounds = JNI(e, 21, object, object)(e, answers);
+  for (size_t i = 0; i < sizeof asked / sizeof *asked; i++)
+    if (!(sound_answers[i] = JNI(e, 113, object, object, const char *, const char *)(e, answers, asked[i][0], asked[i][1]))) return 0;
+  method t[] = {
+    {"native_setup", "(Ljava/lang/Object;Ljava/lang/Object;[IIIIII[ILandroid/os/Parcel;JZILjava/lang/Object;Ljava/lang/String;)I", (void *)sound_0},
+    {"native_release", "()V", (void *)sound_1},
+    {"native_finalize", "()V", (void *)sound_2},
+    {"native_start", "()V", (void *)sound_3},
+    {"native_stop", "()V", (void *)sound_4},
+    {"native_pause", "()V", (void *)sound_5},
+    {"native_flush", "()V", (void *)sound_6},
+    {"native_write_byte", "([BIIIZ)I", (void *)sound_7},
+    {"native_write_short", "([SIIIZ)I", (void *)sound_8},
+    {"native_write_float", "([FIIIZ)I", (void *)sound_9},
+    {"native_write_native_bytes", "(Ljava/nio/ByteBuffer;IIIZ)I", (void *)sound_10},
+    {"native_reload_static", "()I", (void *)sound_11},
+    {"native_get_buffer_size_frames", "()I", (void *)sound_12},
+    {"native_get_buffer_capacity_frames", "()I", (void *)sound_13},
+    {"native_get_playback_rate", "()I", (void *)sound_14},
+    {"native_get_marker_pos", "()I", (void *)sound_15},
+    {"native_get_pos_update_period", "()I", (void *)sound_16},
+    {"native_get_position", "()I", (void *)sound_17},
+    {"native_get_latency", "()I", (void *)sound_18},
+    {"native_get_underrun_count", "()I", (void *)sound_19},
+    {"native_getStartThresholdInFrames", "()I", (void *)sound_20},
+    {"native_set_buffer_size_frames", "(I)I", (void *)sound_21},
+    {"native_set_playback_rate", "(I)I", (void *)sound_22},
+    {"native_set_marker_pos", "(I)I", (void *)sound_23},
+    {"native_set_pos_update_period", "(I)I", (void *)sound_24},
+    {"native_set_position", "(I)I", (void *)sound_25},
+    {"native_setStartThresholdInFrames", "(I)I", (void *)sound_26},
+    {"native_set_loop", "(III)I", (void *)sound_27},
+    {"native_get_timestamp", "([J)I", (void *)sound_28},
+    {"native_get_playback_params", "()Landroid/media/PlaybackParams;", (void *)sound_29},
+    {"native_set_playback_params", "(Landroid/media/PlaybackParams;)V", (void *)sound_30},
+    {"native_applyVolumeShaper", "(Landroid/media/VolumeShaper$Configuration;Landroid/media/VolumeShaper$Operation;)I", (void *)sound_31},
+    {"native_getVolumeShaperState", "(I)Landroid/media/VolumeShaper$State;", (void *)sound_32},
+    {"native_get_min_buff_size", "(III)I", (void *)sound_33},
+    {"native_get_output_sample_rate", "(I)I", (void *)sound_34},
+    {"native_setVolume", "(FF)V", (void *)nothing},
+    {"native_enableDeviceCallback", "()V", (void *)nothing},
+    {"native_disableDeviceCallback", "()V", (void *)nothing},
+    {"native_setPlayerIId", "(I)V", (void *)nothing},
+    {"native_setLogSessionId", "(Ljava/lang/String;)V", (void *)nothing},
+    {"native_set_delay_padding", "(II)V", (void *)nothing},
+    {"native_getRoutedDeviceIds", "()[I", (void *)no_devices},
+  };
+  method s[] = {
+    {"newAudioSessionId", "()I", (void *)sound_35},
+    {"newAudioPlayerId", "()I", (void *)sound_36},
+    {"getPrimaryOutputSamplingRate", "()I", (void *)speaker_rate}, {"getPrimaryOutputFrameCount", "()I", (void *)speaker_frames},
+    {"getOutputLatency", "(I)I", (void *)speaker_latency}, {"getMasterVolume", "()F", (void *)all_of_it},
+    {"native_getMaxChannelCount", "()I", (void *)most_channels}, {"native_getMaxSampleRate", "()I", (void *)most_rate},
+    {"native_getMinSampleRate", "()I", (void *)least_rate},
+  };
+  int32_t n = sizeof t / sizeof *t;
+  // The last is API 36's: before it there was one device.
+  return (answer(e, track, t, n) || answer(e, track, t, n - 1)) && answer(e, system, s, sizeof s / sizeof *s);
+}
+
 // MediaCodec's natives and MediaCodecList's, which app/src/Codecs.kt answers: each passes on what it was given.
 static object codecs, codec_answers[28];
 #define ASK_CODECS(e, slot, result, which, ...) \

@@ -67,6 +67,8 @@ mod mp4;
 pub use feed as ios_feed;
 #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 mod select;
+#[cfg(unix)]
+mod sound;
 pub mod source;
 #[cfg(any(target_os = "linux", windows, test))]
 mod stream;
