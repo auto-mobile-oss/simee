@@ -74,11 +74,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - working-directory: docs/research/compose-trace/sample
+      # On grotz when its secrets are here, as ci.yml's ondevice-android builds; on this runner without them or when that fails.
+      - name: grotz
+        env:
+          GROTZ_APP: ${{ secrets.GROTZ_APP }}
+          GROTZ_KEY: ${{ secrets.GROTZ_KEY }}
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          JAVA_HOME=$JAVA_HOME_17_X64 gradle --no-daemon -q assemblePlainRelease
-          find . -name '*.apk' -exec cp {} "$RUNNER_TEMP/scroll.apk" \;
+          if [ -n "$GROTZ_APP" ] && [ -n "$GROTZ_KEY" ]; then
+            umask 077
+            {
+              printf 'build:cache --remote_cache=grpcs://%s.fly.dev\n' "$GROTZ_APP"
+              printf 'build:cache --remote_header=x-grotz-key=%s\n' "$GROTZ_KEY"
+              printf 'build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/ci\n'
+              printf 'build:rbe --remote_executor=grpcs://%s.fly.dev\n' "$GROTZ_APP"
+            } > user.bazelrc
+          fi
+      - name: Build the sample
+        run: |
+          app=docs/research/compose-trace/sample
+          { [ -f user.bazelrc ] && bazel build --config=ci --config=android --config=rbe-android "//$app:plain"; } ||
+            bazel build --config=ci --config=android "//$app:plain"
+          cp "bazel-bin/$app/plain.apk" "$RUNNER_TEMP/scroll.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scroll-app
