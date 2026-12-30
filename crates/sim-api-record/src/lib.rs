@@ -27,6 +27,9 @@ mod attach;
 #[cfg(test)]
 mod attach_tests;
 pub mod audio;
+mod client_tracks;
+#[cfg(test)]
+mod client_tracks_tests;
 mod decoder;
 #[cfg(test)]
 mod decoder_tests;
@@ -129,6 +132,12 @@ pub fn is_method(method: &str) -> bool {
 pub const OWNER_ROUTED: [&str; 7] =
     ["record_start", "record_stop", "record_status", "record_mark", "record_ring", "record_save", "recording_delete"];
 
+/// Whether the device's recorder owner runs `method`. `record_track_append` isn't in [`OWNER_ROUTED`] yet: every method
+/// there is in the method table, which gets it next (#6296).
+fn owner_routed(method: &str) -> bool {
+    OWNER_ROUTED.contains(&method) || method == client_tracks::APPEND
+}
+
 /// The internal call one process sends an owner for what it saw: not in `METHODS`, not in `help`, not a tool.
 pub const FEED: &str = "record_feed";
 
@@ -152,6 +161,7 @@ pub fn stop_all() {
 }
 
 pub use attach::auto_attach;
+pub use client_tracks::CLIENT_TRACK_METHODS;
 pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, VideoStream, host_codec};
 pub use events::{as_source, note_input};
 pub use logs::{Format as LogFormat, LogSource, LogSources};
@@ -442,6 +452,8 @@ pub(crate) struct Recorders {
     feeders: Mutex<HashMap<(String, String), Arc<feed::Feeder>>>,
     /// The always-on rings, by device (#1049).
     rings: Mutex<HashMap<String, Arc<ring::DeviceRing>>>,
+    /// The tracks clients add to this process's takes, by recording (#6296).
+    client_tracks: client_tracks::Live,
     /// What starts a device's log sources for a take that wants its logs (#1042): the host's
     /// (#1043); none under test unless a test gives fakes.
     log_sources: std::sync::RwLock<Arc<logs::LogSources>>,
@@ -580,6 +592,7 @@ impl Recorders {
             owners: OwnerCache::new(OWNER_TTL),
             feeders: Mutex::default(),
             rings: Mutex::default(),
+            client_tracks: Default::default(),
             log_sources: std::sync::RwLock::new(Arc::new(if hermetic { logs::no_sources } else { live::host_sources })),
             guest_pairs: std::sync::RwLock::new(Arc::new(if hermetic { live::no_guest_pair } else { live::host_guest_pair })),
             audio_sources: std::sync::RwLock::new(Arc::new(audio::host_sources)),
@@ -732,7 +745,7 @@ impl Recorders {
     /// Runs `method`: here when this process owns the device or no one does (and `record_start`
     /// makes it the owner), else on the owner's socket.
     pub(crate) fn call(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
-        if !OWNER_ROUTED.contains(&method) {
+        if !owner_routed(method) {
             return self.call_local(method, p, lookup);
         }
         let Some(device) = self.device_of(method, p, lookup) else {
@@ -789,7 +802,7 @@ impl Recorders {
             match method {
                 FEED => rec.feed_in(p),
                 owner::IDENTITY => Ok(json!({"build": rec.host.build()})),
-                m if OWNER_ROUTED.contains(&m) => {
+                m if owner_routed(m) => {
                     let mut find = |p: &Value, screen: bool| lookup(p, screen);
                     let owned = rec.device_of(m, p, &mut find).and_then(|device| rec.in_owner(&device, m, p, &mut find));
                     match owned {
@@ -859,6 +872,8 @@ impl Recorders {
             "recording_events" => self.events(p),
             "recording_frame" => self.frame(p),
             "recording_attach" => self.attach(p),
+            client_tracks::APPEND => self.track_append(p),
+            client_tracks::IMPORT => self.track_import(p),
             "recording_export" => self.export(p),
             "recording_delete" => self.delete(need_id(p)?),
             other => Err(format!("unknown record method `{other}`")),
@@ -1345,6 +1360,7 @@ impl Recorders {
     /// Ends the takes whose lease lapsed or whose `max_duration_s` is up, each marked with why.
     pub(crate) fn reap(&self) {
         self.tick_stock();
+        self.client_tracks.keep(|id| self.take(id).is_some() || self.is_stock_take(id));
         let now = self.clock.now();
         let past = |at: Option<Instant>| at.is_some_and(|at| at <= now);
         let ended: Vec<Arc<Take>> = self.takes().values().filter(|t| past(t.ends_at()) || past(t.lease_until())).cloned().collect();
