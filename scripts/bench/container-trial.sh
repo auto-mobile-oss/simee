@@ -36,13 +36,13 @@ case $arm in
   *) echo "ARM is simee or docker"; exit 2 ;;
 esac
 start=$(date +%s.%N)
-adb_at='' boot_at=''
+adb_at='' boot_at='' live=''
 alive() { if [ "$arm" = simee ]; then kill -0 "$pid" 2>/dev/null; else [ -n "$(docker ps -q -f name=redroid)" ]; fi; }
 while awk -v s="$(since)" 'BEGIN{exit !(s < 180)}'; do
   alive || { note "$arm: the container ended after $(since) s"; break; }
   adb connect "$s" >/dev/null 2>&1
   if [ "$(timeout 5 adb -s "$s" get-state 2>/dev/null)" = device ]; then
-    [ -n "$adb_at" ] || adb_at=$(since)
+    [ -n "$adb_at" ] || { adb_at=$(since); (while :; do adb -s "$s" logcat -b all -T 1; sleep 0.2; done >"$out/logcat-live.txt" 2>&1) & live=$!; }
     [ "$(timeout 5 adb -s "$s" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { boot_at=$(since); break; }
   fi
   # What zygote has open: it aborts over a descriptor it doesn't know.
@@ -83,6 +83,7 @@ if [ -n "$boot_at" ]; then
   file "$out"/*.png | tee -a "$out/summary.txt"
   sh_ 'ls /data/tombstones' >"$out/tombstones.txt"
 fi
+[ -z "${live:-}" ] || kill "$live"
 [ "$arm" = docker ] && docker logs redroid >"$out/docker.log" 2>&1
 [ "$arm" = simee ] && { cat "$RUNNER_TEMP/container/boot.log" >"$out/boot.log" 2>/dev/null; tail -40 "$out/boot.log"; kill "$pid" 2>/dev/null; }
 sudo dmesg | tail -200 >"$out/dmesg.txt"

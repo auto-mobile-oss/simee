@@ -29,7 +29,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(__x86_64__)
@@ -466,7 +468,11 @@ static void serve(int sock) {
       handled = 1;
       if (a[0] == PRIO_PROCESS && !a[1]) setpriority(PRIO_PROCESS, (id_t)pid, (int)a[2]);
     } else if (nr == __NR_sched_setscheduler) handled = (a[1] & 0xff) == 1 || (a[1] & 0xff) == 2;  // real time: no
-    else if (nr == __NR_setsockopt) handled = 1, rc = on_sockopt(pid, a);
+    else if (nr == __NR_timerfd_create) {
+      // The clocks that wake a sleeping host (8, 9) take host root: the same ones without that.
+      int fd = timerfd_create(a[0] == 8 ? CLOCK_REALTIME : CLOCK_BOOTTIME, (int)(a[1] & TFD_NONBLOCK) | TFD_CLOEXEC);
+      handled = 1, rc = fd < 0 ? -errno : give_fd(q.id, fd, (a[1] & TFD_CLOEXEC) != 0);
+    } else if (nr == __NR_setsockopt) handled = 1, rc = on_sockopt(pid, a);
     else if (nr == __NR_setrlimit) handled = 1, rc = on_limit(pid, 0, (int)a[0], a[1]);
     else if (nr == __NR_prlimit64 && !a[0] && !a[3]) handled = 1, rc = on_limit(pid, 0, (int)a[1], a[2]);
     struct seccomp_notif_resp r = {.id = q.id};
@@ -510,6 +516,11 @@ static void send_listener(int sock) {
       LOAD(ARG(2)),
       BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SO_RCVBUFFORCE, 1, 0),
       BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SO_SNDBUFFORCE, 0, 1),
+      RET(SECCOMP_RET_USER_NOTIF),
+      RET(SECCOMP_RET_ALLOW),
+      CALL(__NR_timerfd_create, 4),
+      LOAD(ARG(0)),
+      BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 8, 0, 1),
       RET(SECCOMP_RET_USER_NOTIF),
       RET(SECCOMP_RET_ALLOW),
       CALL(__NR_mount, 1),
