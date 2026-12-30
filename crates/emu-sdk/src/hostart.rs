@@ -22,12 +22,12 @@ pub struct Pinned {
     pub sha256: &'static str,
 }
 
-/// simee's own host ART of Android 16 for Linux x86_64, release `art-16.0.0_r4-4` of auto-mobile-oss/host-art, which
+/// simee's own host ART of Android 16 for Linux x86_64, release `art-16.0.0_r4-5` of auto-mobile-oss/host-art, which
 /// holds `bin/dex2oat`. Pinned by the size and SHA-256 of the archive on 2026-12-30.
 pub const RUNTIME_LINUX: Pinned = Pinned {
-    url: "https://github.com/auto-mobile-oss/host-art/releases/download/art-16.0.0_r4-4/art-16.0.0_r4-4-linux-x86_64.tar.gz",
-    size: 34_253_888,
-    sha256: "9069f231fb43cd041a62c87618b97db0552a5268920c4d76eceaf6371a2797d7",
+    url: "https://github.com/auto-mobile-oss/host-art/releases/download/art-16.0.0_r4-5/art-16.0.0_r4-5-linux-x86_64.tar.gz",
+    size: 34_253_991,
+    sha256: "0723f9d7bd46b24fd2ca58c52cfaf8eb71b9a0f671a7222cdd561030e83161c3",
 };
 
 /// simee's own host ART for Apple silicon Macs, a release of its fork of Android's sources,
