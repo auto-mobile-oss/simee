@@ -114,10 +114,10 @@ std::arch::global_asm!(
     RFLAGS = const std::mem::offset_of!(Frame, rflags),
 );
 
-/// Whether this CPU has the SHA and AES instructions. Where it does, a guest may be offered them: the decoder's model is
+/// Whether this CPU has the SHA, AES and PCLMULQDQ instructions. Where it does, a guest may be offered them: the decoder's model is
 /// then `Model::ANDROID_SHA_AES`, and CPUID says so after `CpuModel::with_sha_aes`.
 pub fn sha_aes() -> bool {
-    sys::has(Feature::SHA) && sys::has(Feature::AES)
+    sys::has(Feature::SHA) && sys::has(Feature::AES) && sys::has(Feature::PCLMULQDQ)
 }
 
 impl Vector {

@@ -27,6 +27,18 @@ final class PrototypeRepeatAndEffectsTests: XCTestCase {
         }
     }
 
+    func testARepeatedChipBadgeAndImageBindTheirRow() throws {
+        let spec = try decodeSpec("""
+        {"id":"rows","window":{"placement":{"type":"fullscreen"}},
+         "root":{"type":"column","repeat":{"as":"row","items":[{"id":"a","likes":3},{"id":"b","likes":4}]},
+          "children":[{"type":"image","asset":"photo_{row.id}"},{"type":"chip","label":"Like {row.likes}"},
+           {"type":"badge","text":"#{index}"}]}}
+        """)
+        XCTAssertEqual(nodes("image", in: spec.root).map { $0.asset }, ["photo_a", "photo_b"])
+        XCTAssertEqual(nodes("chip", in: spec.root).map { $0.label }, ["Like 3", "Like 4"])
+        XCTAssertEqual(nodes("badge", in: spec.root).map { $0.text }, ["#0", "#1"])
+    }
+
     func testEffectsThatSamplePixelsAreOmittedOverPlatformViews() throws {
         func node(_ json: String) throws -> PrototypeNode {
             try JSONDecoder().decode(PrototypeNode.self, from: Data(json.utf8))

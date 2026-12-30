@@ -23,6 +23,7 @@ fi
 echo "$2 $$" >>"$dir/ran"
 case $2 in
   *bad*) echo "test $2 ... FAILED"; echo "the reason"; exit 101 ;;
+  *slow*) sleep 5; echo "test $2 ... ok" ;;
   *lazy*) echo "test $2 ... ignored, needs a device" ;;
   *) echo "test $2 ... ok" ;;
 esac
@@ -56,6 +57,11 @@ check "an ignored test is named as one" "$(has "test b::lazy ... ignored, needs 
 run $'a::one\na::bad\na::two\n'
 check "one failed test fails the run, with its output, and the others still run" "$([[ $code == 1 && $(wc -l <"$work/ran") -eq 3 ]] &&
   has "the reason" && has "3 tests, each in its own process: FAILED" && echo ok)"
+
+check "quick tests are not listed as slow" "$(! has "slowest" && echo ok)"
+run $'a::one\na::slow\n'
+check "a test of 5 s or more is named with its time" "$([[ $code == 0 ]] && has "slowest tests" && grep -qE '^[5-9] s a::slow$' "$work/out" &&
+  ! grep -qE ' s a::one$' "$work/out" && echo ok)"
 
 run $'a::one\na::two\n' --skip two
 check "--skip leaves a test out" "$([[ $code == 0 && $(cut -d' ' -f1 "$work/ran") == a::one ]] && echo ok)"

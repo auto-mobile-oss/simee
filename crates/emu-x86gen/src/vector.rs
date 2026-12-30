@@ -24,7 +24,7 @@ pub(crate) fn is_one(insn: &Insn, raw: &Raw) -> bool {
         (1, 0xae) => matches!(insn.op(), Op::Ldmxcsr | Op::Stmxcsr),
         // What is left among these are the extensions with 0F B6 and its kind, and `movnti`.
         (1, byte) => matches!(byte, 0x10..=0x17 | 0x28..=0x2f | 0x50..=0x7f | 0xc2 | 0xc4..=0xc6 | 0xd0..=0xfe),
-        // SSSE3 to SSE4.2, SHA and AES. `invept`, `invvpid` and `invpcid` are between them, and `movbe` and `crc32` behind.
+        // SSSE3 to SSE4.2, SHA, AES and, in map 3, PCLMULQDQ. `invept`, `invvpid` and `invpcid` are between them, and `movbe` and `crc32` behind.
         (2, byte) => matches!(byte, 0..=0x41 | 0xc8..=0xcd | 0xdb..=0xdf),
         (_, byte) => matches!(byte, 0..=0x63 | 0xcc | 0xdf),
     }

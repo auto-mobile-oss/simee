@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use emu_x86cpu::CpuModel;
 use emu_x86dec::{Feature, Form, Insn, Mode, Model, Op, decode};
 
-/// What the guest is offered here: SHA and AES, RDRAND, and RDSEED only on a CPU that has them. Where no guest runs, everything, for
+/// What the guest is offered here: SHA, AES and PCLMULQDQ, RDRAND, and RDSEED only on a CPU that has them. Where no guest runs, everything, for
 /// the tests.
 pub fn offered() -> Model {
     let runs = cfg!(all(target_os = "linux", target_arch = "x86_64"));
@@ -216,7 +216,7 @@ pub fn group(insn: &Insn) -> Group {
         Group::Mmx
     } else if has(F::FPU) || has(F::FPU287) || has(F::FPU387) {
         Group::X87
-    } else if [F::SSE, F::SSE2, F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::FXSR, F::SHA, F::AES].into_iter().any(has) {
+    } else if [F::SSE, F::SSE2, F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::FXSR, F::SHA, F::AES, F::PCLMULQDQ].into_iter().any(has) {
         Group::Sse
     } else {
         Group::Integer
@@ -395,6 +395,9 @@ mod tests {
         assert_eq!(of(Mode::Bits64, &[0x0f, 0x6e, 0xc0]), Group::Mmx);
         assert_eq!(of(Mode::Bits64, &[0xd8, 0xc1]), Group::X87);
         assert_eq!(of(Mode::Bits64, &[0x0f, 0x58, 0xc1]), Group::Sse);
+        if offered().has(Feature::PCLMULQDQ) {
+            assert_eq!(of(Mode::Bits64, &[0x66, 0x0f, 0x3a, 0x44, 0xc1, 0]), Group::Sse, "pclmulqdq");
+        }
         assert_eq!(of(Mode::Bits64, &[0xf2, 0x0f, 0x38, 0xf0, 0xc1]), Group::Integer, "crc32");
         if offered().has(Feature::RDRAND) {
             assert_eq!(of(Mode::Bits64, &[0x0f, 0xc7, 0xf0]), Group::Integer, "rdrand");
