@@ -2,7 +2,7 @@
 name = "simee-desktop"
 description = "simee desktop app: one live, interactive window for iOS simulator and Android emulator devices, rendered with Rune."
 # The release's version, as in ../Cargo.toml: scripts/release.sh writes both, build.rs compares them.
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
