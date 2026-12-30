@@ -1,0 +1,69 @@
+# What an arm64 guest without KVM pays
+
+Measurements for [design/arm64-translator.md](../design/arm64-translator.md), taken 2026-12-30. They aren't benchmarks:
+one hosted runner and one loaded Mac, no quiet gate, one run each.
+
+## The host's side
+
+[arm64-translator/costs.rs](arm64-translator/costs.rs) on a GitHub-hosted `ubuntu-24.04-arm` runner (Neoverse-V3, 4
+vCPUs, kernel 7.0, 4 KiB pages, no `/dev/kvm`), run
+[52771222610](https://github.com/auto-mobile-oss/simee/actions/runs/52771222610). Medians of 9 rounds. A second run of
+the same program inside a container with Docker's default seccomp profile gave the same figures within 10%.
+
+| Operation | ns |
+|---|---|
+| System call, not trapped | 126 |
+| System call trapped by seccomp, answered in the SIGSYS handler | 931 |
+| Hand a turn to a spinning thread and back | 266 |
+| Hand a turn to a sleeping thread and back | 12,292 |
+| Page fault: SIGSEGV, `mmap` one page, retry | 3,061 |
+| First touch of a page of a mapped file, no signal | 104 |
+| Replace one mapped page and touch it | 2,486 |
+| Make a page read-only and writable again | 3,539 |
+| Map 1,024 separate pages again | 869,000 |
+| `fork`, exit and wait: 16 areas / 3,000 areas | 181,000 / 5,024,000 |
+| Dependent load: native / through a software TLB, 16 pages | 1.25 / 3.14 |
+| The same, 256 pages | 2.01 / 3.45 |
+
+## The guest's side
+
+API 36 `google_apis` arm64, 4 vCPUs, on HVF (an Apple silicon Mac with a load average above 20). Time in user and kernel
+mode from the guest's `/proc/stat`; system calls, page faults and binder transactions from `simpleperf stat -a`.
+"Busy" is CPU time that wasn't idle; rates are for each busy CPU second.
+
+| Phase | Busy CPU s | In user mode | System calls/s | Page faults/s | Binder/s |
+|---|---|---|---|---|---|
+| Boot to `sys.boot_completed` | 77.9 | 62% | not counted | 71,000 | not counted |
+| Settings, 6 cold starts | 5.3 | 63% | 84,000 | 49,000 | 3,500 |
+| Settings, 20 swipes | 1.5 | 75% | 84,000 | 19,000 | 2,000 |
+| `package compile -m speed` | 22.7 | 93% | 8,800 | 16,000 | 30 |
+| Idle | 0.5 | 23% | 213,000 | 11,000 | 4,000 |
+
+The scroll phase is short, and the idle phase is mostly the measurement itself.
+
+## What follows
+
+Running guest user code natively adds, for each CPU second of guest work, about the system calls times 0.93 µs and the
+faults times 3 µs: 23% for a cold start and 6% for compiling, before the guest kernel's own slowdown. These are
+estimates from the two tables, not a measurement of any guest run that way. They leave out mappings the guest changes,
+and guest process switches, which cost 0.3 to 12 µs depending on whether the other vCPU thread is spinning.
+
+The guest kernel is translated in either design. So a cold start, a third of it kernel time, depends on the translator as
+much as on the entry costs, and compute-bound app code, 93% in user mode, hardly at all.
+
+## Not measured
+
+- The translated kernel's slowdown (there is no translator yet).
+- How often the guest changes mappings (`mmap`, `munmap`, `mprotect` and the kernel's own).
+- A software TLB's cost for stores and independent loads on arm64.
+- Any host with 16 KiB or 64 KiB pages, or 39-bit addresses.
+
+## Existing work
+
+- [gVisor's systrap platform](https://gvisor.dev/docs/architecture_guide/platforms/) (Apache-2.0) runs application code
+  in stub processes and traps system calls with seccomp. It is the same method for the user half; it has no guest kernel.
+- User-Mode Linux has no arm64 port upstream (an RFC of August 2026).
+- Arm64 has no Syscall User Dispatch upstream (a series is open).
+- Permissively licensed A64 decoders in Rust: `disarm64` (Unlicense or MIT), `yaxpeax-arm` (0BSD). `dynarmic` (0BSD,
+  C++) translates user mode only.
+- `a64box` (GPL-3.0) and `Vetro` (AGPL-3.0) emulate whole arm64 systems. Nobody working on this reads their source.
