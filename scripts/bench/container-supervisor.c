@@ -46,11 +46,13 @@ static char backing[LOOPS][256];
 static void die(const char *what) { perror(what); exit(1); }
 
 // ---- The caller's memory, files and descriptors, by its pid on the host.
+// arm64 Android tags its pointers in the top byte.
+#define UNTAG(at) ((at) & 0x00ffffffffffffffull)
 static int rd(int pid, uint64_t at, void *to, size_t n) {
   char p[40];
   snprintf(p, sizeof p, "%d/mem", pid);
   int fd = openat(proc_fd, p, O_RDONLY | O_CLOEXEC);
-  ssize_t got = fd < 0 ? -1 : pread(fd, to, n, (off_t)at);
+  ssize_t got = fd < 0 ? -1 : pread(fd, to, n, (off_t)UNTAG(at));
   if (fd >= 0) close(fd);
   return got == (ssize_t)n ? 0 : -1;
 }
@@ -58,7 +60,7 @@ static int wr(int pid, uint64_t at, const void *from, size_t n) {
   char p[40];
   snprintf(p, sizeof p, "%d/mem", pid);
   int fd = openat(proc_fd, p, O_WRONLY | O_CLOEXEC);
-  ssize_t put = fd < 0 ? -1 : pwrite(fd, from, n, (off_t)at);
+  ssize_t put = fd < 0 ? -1 : pwrite(fd, from, n, (off_t)UNTAG(at));
   if (fd >= 0) close(fd);
   return put == (ssize_t)n ? 0 : -1;
 }
@@ -422,6 +424,23 @@ static long on_limit(int pid, int of, int which, uint64_t at) {
   return 0;
 }
 
+// ---- SO_RCVBUFFORCE and SO_SNDBUFFORCE: as much as the plain option gives.
+static long on_sockopt(int pid, const __u64 *a) {
+  char p[40], text[2048] = {0};
+  int size = 0, tgid = pid;
+  if (rd(pid, a[3], &size, sizeof size)) return -EFAULT;
+  snprintf(p, sizeof p, "%d/status", pid);
+  int st = openat(proc_fd, p, O_RDONLY | O_CLOEXEC);
+  if (st >= 0 && read(st, text, sizeof text - 1) > 0 && strstr(text, "Tgid:")) tgid = atoi(strstr(text, "Tgid:") + 5);
+  if (st >= 0) close(st);
+  int pidfd = (int)syscall(__NR_pidfd_open, tgid, 0);
+  int fd = pidfd < 0 ? -1 : (int)syscall(__NR_pidfd_getfd, pidfd, (int)a[0], 0);
+  int rc = fd < 0 ? -errno : setsockopt(fd, SOL_SOCKET, a[2] == SO_RCVBUFFORCE ? SO_RCVBUF : SO_SNDBUF, &size, sizeof size) ? -errno : 0;
+  if (fd >= 0) close(fd);
+  if (pidfd >= 0) close(pidfd);
+  return rc;
+}
+
 static void serve(int sock) {
   char one, control[CMSG_SPACE(sizeof(int))];
   struct iovec io = {&one, 1};
@@ -443,6 +462,7 @@ static void serve(int sock) {
     else if (nr == __NR_ioctl) rc = on_loop(pid, (int)a[0], (uint32_t)a[1], a[2], &handled);
     else if (nr == __NR_bpf) handled = 1, rc = on_bpf(q.id, pid, (uint32_t)a[0], a[1], (uint32_t)a[2]);
     else if (nr == __NR_setpriority) handled = 1;
+    else if (nr == __NR_setsockopt) handled = 1, rc = on_sockopt(pid, a);
     else if (nr == __NR_setrlimit) handled = 1, rc = on_limit(pid, 0, (int)a[0], a[1]);
     else if (nr == __NR_prlimit64 && !a[0] && !a[3]) handled = 1, rc = on_limit(pid, 0, (int)a[1], a[2]);
     struct seccomp_notif_resp r = {.id = q.id};
@@ -481,6 +501,14 @@ static void send_listener(int sock) {
       BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0),
       RET(SECCOMP_RET_USER_NOTIF),
       RET(SECCOMP_RET_ALLOW),
+      CALL(__NR_setsockopt, 7),
+      LOAD(ARG(1)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SOL_SOCKET, 0, 4),
+      LOAD(ARG(2)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SO_RCVBUFFORCE, 1, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SO_SNDBUFFORCE, 0, 1),
+      RET(SECCOMP_RET_USER_NOTIF),
+      RET(SECCOMP_RET_ALLOW),
       CALL(__NR_mount, 1),
       RET(SECCOMP_RET_USER_NOTIF),
       CALL(__NR_bpf, 1),
@@ -501,6 +529,8 @@ static void send_listener(int sock) {
   if (sendmsg(sock, &m, 0) != 1) die("supervisor: handing over the listener");
   close(fd);
   close(sock);
+  // Nothing of the launcher's stays open in Android: zygote aborts over a descriptor it doesn't know.
+  syscall(__NR_close_range, 3, ~0u, 4 /* CLOSE_RANGE_CLOEXEC */);
 }
 
 int main(int argc, char **argv) {

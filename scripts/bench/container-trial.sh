@@ -45,8 +45,11 @@ while awk -v s="$(since)" 'BEGIN{exit !(s < 180)}'; do
     [ -n "$adb_at" ] || adb_at=$(since)
     [ "$(timeout 5 adb -s "$s" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { boot_at=$(since); break; }
   fi
-  sleep 0.5
+  # What zygote has open: it aborts over a descriptor it doesn't know.
+  for z in $([ "$arm" = simee ] && pgrep -x 'zygote64|main'); do sudo ls -l "/proc/$z/fd" 2>/dev/null | grep -E 'pipe|kmsg' | sed "s/^/$z /"; done >>"$out/zygote-pipes.txt"
+  sleep 0.2
 done
+[ "$arm" = simee ] && sudo ls -l "/proc/$(pgrep -u 165536 -x init | head -1)/fd" >"$out/init-fds.txt" 2>&1
 note "$arm: adb after ${adb_at:-never} s, boot completed after ${boot_at:-never} s"
 if [ "$arm" = simee ]; then
   # Without adb: Android's own log, from inside.
@@ -55,7 +58,7 @@ if [ "$arm" = simee ]; then
   in_ logcat -d -b all >"$out/logcat-inside.txt" 2>&1
   in_ getprop >"$out/props-inside.txt" 2>&1
   in_ ps -A -o USER,PID,PPID,S,NAME >"$out/ps-inside.txt" 2>&1
-  in_ ls -laR /data/tombstones >"$out/tombstones.txt" 2>&1
+  in_ /system/bin/sh -c 'ls -la /data/tombstones; for t in /data/tombstones/tombstone_0[0-9]; do [ -f "$t" ] && grep -aE "^(Cmdline|Abort|signal|    fd )" "$t"; done' >"$out/tombstones.txt" 2>&1
 fi
 if [ -n "$adb_at" ]; then
   sh_ getprop >"$out/props.txt"
