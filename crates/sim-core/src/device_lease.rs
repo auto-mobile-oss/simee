@@ -88,8 +88,10 @@ impl Refusal {
             ),
             Refusal::NoLease => format!("device_not_leased: nobody holds a lease on {device} (it expired or was never taken)"),
             Refusal::TooManyObservers => format!("device_observers_full: {device} has {MAX_OBSERVERS} observers already"),
+            // Its own code: nobody holds the device, and the same call works in seconds. How long is
+            // `error_detail::UNDO_RETRY_AFTER_MS`, as the text names no time.
             Refusal::Undoing { by } => format!(
-                "device_owned_by_other: {device} is being shut down after a canceled call (`{by}`), and nobody can take it over \
+                "device_undoing: {device} is being shut down after a canceled call (`{by}`), and nobody can take it over \
                  meanwhile, its lease's holder included; try again in a few seconds"
             ),
         }
@@ -508,7 +510,7 @@ mod tests {
         assert_eq!(l.begin_undo(D, "undo-2", None, alice, 5_000, 1), Err("undo".into()));
         let undoing = Refusal::Undoing { by: "undo".into() };
         assert_eq!(l.check(D, alice, true, 2), Err(undoing.clone()));
-        assert!(undoing.message(D).starts_with("device_owned_by_other: ") && undoing.message(D).ends_with("try again in a few seconds"));
+        assert!(undoing.message(D).starts_with("device_undoing: ") && undoing.message(D).ends_with("try again in a few seconds"));
         assert_eq!((l.check(D, alice, false, 2), l.check_lease(D, alice, true, 2)), (Ok(()), Ok(())));
         assert_eq!(l.acquire(D, "alice", None, 10_000, 2), Err(undoing.clone()));
         assert_eq!(l.force(D, "bob", None, 10_000, 2).map(drop), Err(undoing));
