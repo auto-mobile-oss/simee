@@ -493,6 +493,23 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   gained nothing outside the spread: with 4 vCPUs 94.3 s (94.0 to 95.4) with 256 MiB and 93.5 (91.7 to 94.4) with 1 GiB (EPYC 7763), with one
   172.5 (166.6 to 175.3) and 167.0 (160.3 to 183.0) (Xeon 8370C). At the end of the boot all processes together had 3.9 GB in place of 2.7
   (proportional set).
+  Apps gain more than boots. API 36 with 4 vCPUs, 512 MiB against 256, 6 alternated rounds on each of two hosts, geometric means with their 95%
+  intervals (run 52695589319, 2026-12-30):
+
+  | | EPYC 9V74 | EPYC 7763 |
+  | --- | --- | --- |
+  | a cold start of Settings | 0.906 (0.887 to 0.926) | 0.897 (0.882 to 0.912) |
+  | cold starts of three apps in turn | 0.823 (0.790 to 0.856) | 0.850 (0.841 to 0.861) |
+  | first boot | 0.992 (0.978 to 1.007) | 0.982 (0.962 to 1.003) |
+  | `emu`'s memory (proportional set) | 3,102 to 3,534 MiB | 3,055 to 3,510 MiB |
+
+  The limit set before the run was 0.90 for Settings on both hosts, and one missed it. The three apps had none. 1 GiB gave 0.872 for Settings and
+  took 1.45 times the memory (run 52686206440, an EPYC 7763, 4 rounds).
+- **Jump caches emptied less often.** For every 500 retired blocks each vCPU empties all of its jump caches (`TELL`), some 300 times in a cold start of
+  Settings, and half of that start's 1.05 million lookups are for addresses that were there before (counted, Xeon 6975P-C, run 52717882285).
+  Yet once for 4,000 blocks gave 0.986 (0.974 to 0.998) and 0.998 (0.957 to 1.041) of the time for cold starts of Settings and three apps, and
+  once a region 0.996 and 0.994, where the limit was 0.98 (two hosts with an EPYC 7763, 5 alternated rounds, run 52720462638, 2026-12-30). Boots, swipes
+  and starts of `true` stayed within 2%.
 - **The seldom-used paths at a cold end of the region**, so that the in-line code of blocks lies closer together: counted, not built. In a first boot
   of API 36 with 4 vCPUs (3.88 million blocks, EPYC 7763, run 51891635028, 2026-12-25), 90% of the fetches come from 402,000 cache lines. They still
   need 402,000 if the entry for other pages stays in line, and 335,000 (17% fewer) if it moves away too. A model of the caches gives 0 to 1% fewer L1I
