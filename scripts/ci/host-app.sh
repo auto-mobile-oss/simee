@@ -47,8 +47,6 @@ pinned() {
   url=$(sed -n "/^pub const $1: Pinned/,/^};/s/.*url: \"\(.*\)\",/\1/p" "$pins")
   sha=$(sed -n "/^pub const $1: Pinned/,/^};/s/.*sha256: \"\(.*\)\",/\1/p" "$pins")
   [[ $url == https://* && ${#sha} == 64 ]] || die "no pin $1 in $pins"
-  # The runtime's pin names a release that doesn't exist until its archive is published (emu-sdk's `unreleased`).
-  [[ $url != */NOT-RELEASED/* ]] || die "$1 is still a placeholder in $pins: its release isn't published"
   get "$url" "$sdk/.downloads/${sha:0:16}-${url##*/}.part"
 }
 

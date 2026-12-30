@@ -22,16 +22,12 @@ pub struct Pinned {
     pub sha256: &'static str,
 }
 
-/// simee's own host ART of Android 16 for Linux x86_64, a release of auto-mobile-oss/host-art. Pinned by size
-/// and SHA-256 of the archive its `linux` workflow made (run 52671114041 of host-art's pull request 4, which adds `bin/dex2oat`; artifact `art-0.0.0_r0-0-linux-x86_64`).
-///
-/// PLACEHOLDER: the archive has no release yet, so the URL below is the one it will have by the release's name
-/// and `NOT-RELEASED` in its place. The owner publishes the release and replaces `NOT-RELEASED`; until then
-/// [`Sdk::install_host_art`] refuses this pin with a message that says so, and nothing is fetched from it.
+/// simee's own host ART of Android 16 for Linux x86_64, release `art-16.0.0_r4-4` of auto-mobile-oss/host-art, which
+/// holds `bin/dex2oat`. Pinned by the size and SHA-256 of the archive on 2026-12-30.
 pub const RUNTIME_LINUX: Pinned = Pinned {
-    url: "https://github.com/auto-mobile-oss/host-art/releases/download/NOT-RELEASED/art-0.0.0_r0-0-linux-x86_64.tar.gz",
-    size: 34_253_827,
-    sha256: "11e74965efbeb831a0db46ecc6f2fcf32d1a77c2d95d8601e0d44622e0b29806",
+    url: "https://github.com/auto-mobile-oss/host-art/releases/download/art-16.0.0_r4-4/art-16.0.0_r4-4-linux-x86_64.tar.gz",
+    size: 34_253_888,
+    sha256: "9069f231fb43cd041a62c87618b97db0552a5268920c4d76eceaf6371a2797d7",
 };
 
 /// simee's own host ART for Apple silicon Macs, a release of its fork of Android's sources,
@@ -42,11 +38,6 @@ pub const RUNTIME_MACOS: Pinned = Pinned {
     size: 29_232_446,
     sha256: "5563bafa2d4cacf5f40e3fcfd30c5f2afa77c955a6d0c30fd21cb16f5c763830",
 };
-
-/// Whether `pin` is still the placeholder of a release that doesn't exist.
-pub fn unreleased(pin: &Pinned) -> bool {
-    pin.url.contains("/NOT-RELEASED/")
-}
 
 /// The archive of `build`.
 pub fn runtime_pin(build: &Build) -> &'static Pinned {
@@ -134,11 +125,6 @@ impl Sdk {
         let _lock = self.lock_package(PACKAGE)?;
         if let Some(dir) = self.installed_host_art(build) {
             return Ok(dir);
-        }
-        if unreleased(pin) {
-            return Err(Error::Command(format!(
-                "the host ART {release} for this host has no release to fetch yet (its pin in emu-sdk's hostart.rs is a placeholder)"
-            )));
         }
         let part = self.fetch_to_part(pin)?;
         self.check_canceled()?;
@@ -288,11 +274,13 @@ mod tests {
             RUNTIME_MACOS.url.ends_with(&format!("/{release}/{release}-macos-aarch64.tar.gz")),
             "the archive of the release a run looks for"
         );
-        // Linux's has no release yet: its URL has the archive's name under a placeholder in the place of the tag.
         let release = LINUX_X86_64.release;
-        assert!(RUNTIME_LINUX.url.ends_with(&format!("/{release}-linux-x86_64.tar.gz")), "{}", RUNTIME_LINUX.url);
-        assert_eq!(unreleased(&RUNTIME_LINUX), RUNTIME_LINUX.url.contains("/NOT-RELEASED/"));
-        assert!(!unreleased(&RUNTIME_MACOS));
+        assert!(
+            RUNTIME_LINUX.url.ends_with(&format!("/{release}/{release}-linux-x86_64.tar.gz")),
+            "the archive of the release a run looks for: {}",
+            RUNTIME_LINUX.url
+        );
+        assert_ne!(LINUX_X86_64.release, MACOS_ARM64.release, "each host's runtime has its own release");
     }
 
     #[test]
@@ -321,16 +309,6 @@ mod tests {
         assert_eq!(sdk.installed_host_art(&LINUX_X86_64), Some(dir.clone()));
         assert!(std::fs::read_dir(sdk.downloads()).map_or(true, |d| d.flatten().next().is_none()), "the archive is deleted");
         assert_eq!(sdk.install_host_art(&pin, &LINUX_X86_64).expect("again"), dir, "an install is kept");
-    }
-
-    #[test]
-    fn a_pin_with_no_release_yet_is_refused_before_anything_is_fetched() {
-        let work = sim_core::scratch::Scratch::new("emu-sdk-hostart-unreleased");
-        let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
-        sdk.quiet = true;
-        let err = sdk.install_host_art(&RUNTIME_LINUX, &LINUX_X86_64).expect_err("a placeholder");
-        assert!(err.to_string().contains("no release to fetch yet"), "{err}");
-        assert!(!sdk.downloads().exists() || std::fs::read_dir(sdk.downloads()).map_or(true, |d| d.flatten().next().is_none()));
     }
 
     #[cfg(unix)]

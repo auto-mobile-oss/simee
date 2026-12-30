@@ -212,8 +212,7 @@ share the module's directory, so tests that write the same file there, or take t
 simee's own natives, a glibc x86-64 build on Linux), pinned in `emu-sdk`'s `hostart.rs` by URL, size and SHA-256.
 `install: true` fetches it through `emu-sdk`'s verified download (resumable, deleted on a size or hash mismatch, never
 unpacked unverified), keeps the archive's files under `<sdk>/simee/host-art/<release>/`, and deletes the archive. It is never fetched at build time, and a run with
-no `install` and no runtime says how to get one (34 MB downloaded, 87 MB on disk). Until the Linux archive has a release, its pin's URL is a placeholder, and
-`install: true` says so instead of fetching.
+no `install` and no runtime says how to get one (34 MB downloaded, 87 MB on disk).
 
 **Starting from the dex** (#4718). Two passes over every byte of the dex took a large part of each process's
 start, and simee spares ART both. The jars it makes or reads out of an image hold their dex stored on a multiple of 4,

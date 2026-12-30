@@ -4,7 +4,7 @@ simee's own code is Apache-2.0 ([LICENSE](LICENSE)). The desktop's bundled asset
 notices in [desktop/assets/THIRD_PARTY_NOTICES.md](desktop/assets/THIRD_PARTY_NOTICES.md). This file
 covers what `emu -provision-renderer` downloads at the user's request and installs under
 `<sdk>/simee/renderer-fork/<tag>/`, and what `simee host-test --install` does on a Mac under
-`<sdk>/simee/host-art/<release>/`.
+`<sdk>/simee/host-art/<release>/`, on a Mac and on Linux x86_64.
 
 ## lavapipe (Mesa and LLVM)
 
@@ -101,9 +101,9 @@ Software.
 
 ## Host ART (Android's runtime and core libraries)
 
-On an Apple silicon Mac `host_test` runs on simee's own build of Android 16's runtime, from
-[auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art) (release
-`art-16.0.0_r4-3`, pinned in `crates/emu-sdk/src/hostart.rs`). It is not an official Android build.
+On an Apple silicon Mac and on Linux x86_64 `host_test` and `host_app` run on simee's own build of Android 16's runtime, from
+[auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art) (releases
+`art-16.0.0_r4-3` for the Mac and `art-16.0.0_r4-4` for Linux, pinned in `crates/emu-sdk/src/hostart.rs`). It is not an official Android build.
 The release's tag is its complete source: 31 Android Open Source Project repositories at
 `android-16.0.0_r4`, simee's changes to them and the build scripts. The archive holds every
 repository's license files in `LICENSES/`, and the install keeps them beside the runtime.
@@ -118,3 +118,12 @@ repository's license files in `LICENSES/`, and the install keeps them beside the
 | zlib, tinyxml2 | zlib License |
 | fdlibm | Sun Microsystems' permission notice |
 | dlmalloc, LZMA SDK, the time zone data | public domain |
+
+The Linux archive also links four libraries of the machine that built it, each license in `LICENSES/`:
+
+| Component | License |
+|---|---|
+| libc++, libc++abi, libunwind (LLVM 19.1.7) | Apache License 2.0 with LLVM exceptions (`LLVM.*.copyright`, `LLVM.Apache-2.0.txt`) |
+| libcap 2.44 | BSD-3-Clause or GPL 2.0 (`libcap.copyright`) |
+
+The archive's `LICENSES/README.txt` names the package and the source of each.

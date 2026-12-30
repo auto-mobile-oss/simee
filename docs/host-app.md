@@ -328,7 +328,7 @@ on the network and a native library that doesn't load here always make a run ine
 
 ## What works on a Mac and on Linux
 
-The Mac's cells are from runs on Apple silicon (Android 16 runtime) on 2026-12-28. Linux's are from a pass on x86_64 on Android 15, with the Playground that CI built on main, on 2026-12-28 and 2026-12-29; the runtime has been Android 16's since #5706. On 2026-12-30 CI's `host-app` job ran the 20 tests of `e2e_host_app` (the Playground and the fixtures) confined, on Android 16 and its API 36 image, and all passed; the cells below are the Android 15 passes and have not been re-taken. An empty cell means there is no result to give.
+The Mac's cells are from runs on Apple silicon (Android 16 runtime) on 2026-12-28. Linux's are from a pass on x86_64 on Android 15, with the Playground that CI built on main, on 2026-12-28 and 2026-12-29; the runtime has been Android 16's since #5706. CI's `host-app` job runs every test of `e2e_host_app` (the Playground, the fixtures, video, OpenGL and the boot image) confined, on Android 16 and its API 36 image, and on 2026-12-30 all of them passed; the cells below are the Android 15 passes and have not been re-taken. An empty cell means there is no result to give.
 
 | Feature | Mac | Linux | Issue |
 |---|---|---|---|

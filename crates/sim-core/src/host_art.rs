@@ -58,7 +58,7 @@ const OWN: Build = Build {
 /// Mac's does. `lib/` holds `libsimee_natives.so` beside the runtime's libraries, which find each other through the
 /// `RUNPATH` of `bin/dalvikvm64`.
 pub static LINUX_X86_64: Build = Build {
-    release: "art-0.0.0_r0-0",
+    release: "art-16.0.0_r4-4",
     files: &["bin/dalvikvm64", COMPILER, "framework/core-all.jar"],
     installed: "about 87 MB",
     natives: "lib/libsimee_natives.so",
