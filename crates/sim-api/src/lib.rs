@@ -931,6 +931,7 @@ impl Threads {
     /// Serves `stream` on an idle thread, or on a new one when none waits.
     fn serve(self: &Arc<Threads>, stream: Stream) -> std::io::Result<()> {
         let mut stream = stream;
+        transport::widen_sends(&stream);
         {
             // Sent under the lock, so a thread that finds itself no longer listed knows a
             // connection is in its channel ([`Threads::run`]).
