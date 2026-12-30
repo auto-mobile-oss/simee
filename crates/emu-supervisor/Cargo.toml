@@ -1,0 +1,30 @@
+[package]
+name = "simee-emu-supervisor"
+description = "Answers, through seccomp user notification, the system calls Android needs and a container without host root can't make: mounts, loop devices, BPF, limits and priorities."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["android", "container", "seccomp", "bpf", "linux"]
+categories = ["emulators"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/tests"]
+
+[lib]
+doctest = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+rustix.workspace = true
+
+# `unsafe` is in `sys.rs` alone; every block carries a SAFETY comment.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

@@ -15,6 +15,7 @@ allow = [
   { files = "crates/emu-hvf/**", why = "Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`" },
   { files = "crates/emu-kvm/**", why = "Linux KVM" },
   { files = "crates/emu-whpx/**", why = "the Windows Hypervisor Platform" },
+  { files = "crates/emu-supervisor/{src/sys,tests/real_kernel}.rs", why = "Linux containers: the seccomp filter and its listener, a thread's own mount namespace, another process's limits; its test makes Android's calls" },
   { files = "crates/emu-x86run/**", why = "simee's own x86-64 CPU: the code cache's two mappings, vCPU areas, entering translated code, its fault handler, raw guest memory" },
   { files = "crates/emu-arm64stub/**", why = "native arm64 guest user code without KVM: the stub's assembly, its process and seccomp filters, guest RAM shared with it, and ptrace" },
   { files = "crates/emu-elfload/**", why = "an app's native libraries in host ART's process: mapping and running their code, JNI, and the C functions they call" },
@@ -50,7 +51,7 @@ why = "use `[lints] workspace = true`; a crate with its own lint table must be l
 files = ["**/Cargo.toml"]
 pattern = '^\[lints\.'
 allow = [
-  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-whpx,emu-x86run,emu-arm64stub,emu-elfload,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
+  { files = "crates/{sim-coresim,emu-hvf,emu-kvm,emu-supervisor,emu-whpx,emu-x86run,emu-arm64stub,emu-elfload,emu-gfxstream,sim-winpipe,sim-hostclock,sim-encode,emu-sparse,sim-camera}/Cargo.toml", why = "an unsafe boundary crate sets its own lints" },
   { files = "crates/emu-hostart/Cargo.toml", why = "denies `unsafe` for the crate and allows it in one module, `sandbox_linux.rs`" },
   { files = "apps/emu/Cargo.toml", why = "an unsafe boundary: `shutdown_signals` and the console control handler" },
   { files = "{desktop,website}/Cargo.toml", why = "a separate workspace with its own lints (desktop/ has the zero-copy bridge)" },

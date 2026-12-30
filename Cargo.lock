@@ -3765,6 +3765,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "simee-emu-supervisor",
  "thiserror 2.0.21",
 ]
 
@@ -3933,6 +3934,14 @@ dependencies = [
  "rustix",
  "simee-emu-blockmath",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "simee-emu-supervisor"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]

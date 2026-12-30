@@ -748,20 +748,30 @@ pub fn prepare_dir(idmap: &IdMap, dir: &Path) -> Result<()> {
 /// credential change comes before the pid namespace: `become-root` clears the parent-death signal
 /// with it and sets it again, checking that this process (`std::process::id()`, the launcher) is
 /// still its parent, which only means something outside the new pid namespace.
+///
+/// A container (`net`) with a `helper` starts the same way when root launches it: its supervisor
+/// (`emu_supervisor`) must be the namespace's root and outside its pid namespace, which is what
+/// `become-root` is.
 pub fn unshare_command(idmap: &IdMap, helper: Option<&Helper>, script: &str, net: bool) -> Result<Vec<String>> {
     let mut argv = vec!["unshare".to_string()];
     let rootless = matches!(idmap, IdMap::Rootless { .. });
-    // The pid namespace comes from the second `unshare` for an unprivileged user.
-    argv.extend(NAMESPACES.iter().filter(|ns| !(rootless && **ns == "--pid")).map(|s| s.to_string()));
+    let supervised = net && helper.is_some();
+    let become_root = rootless || supervised;
+    // The pid namespace comes from the second `unshare` then.
+    argv.extend(NAMESPACES.iter().filter(|ns| !(become_root && **ns == "--pid")).map(|s| s.to_string()));
     if net {
         argv.push("--net".into());
     }
     let pid_ns = ["--fork".to_string(), "--kill-child".to_string()];
-    if rootless {
+    if become_root {
         argv.extend(["--keep-caps".into(), "--".into()]);
         let helper =
             helper.ok_or_else(|| Error::Invalid("an unprivileged container needs the helper: it becomes the namespace's root".into()))?;
-        let request = ["become-root".to_string(), "--parent".into(), std::process::id().to_string(), "--".into()];
+        let mut request = vec!["become-root".to_string(), "--parent".into(), std::process::id().to_string()];
+        if supervised {
+            request.push("--supervise".into());
+        }
+        request.push("--".into());
         argv.extend(helper.argv(&request));
         argv.extend(["unshare".into(), "--pid".into()]);
     }
@@ -1385,10 +1395,10 @@ mod tests {
         assert_eq!(cmd.iter().filter(|a| *a == "--net").count(), 1, "a network namespace of its own: {cmd:?}");
         assert!(cmd.contains(&"--fork".to_string()) && cmd.contains(&"--kill-child".to_string()));
         assert_eq!(cmd[cmd.len() - 4..cmd.len() - 2], ["sh", "-c"]);
-        assert!(!cmd.contains(&"--keep-caps".to_string()), "root maps its own range and needs no help: {cmd:?}");
         // The id mapping's own helpers (an unpack, a `chown`) need no network.
         let bare = unshare_command(&root_map(), None, "true", false).expect("command");
         assert!(!bare.contains(&"--net".to_string()), "{bare:?}");
+        assert!(!bare.contains(&"--keep-caps".to_string()), "root maps its own range and needs no help: {bare:?}");
     }
 
     #[test]
@@ -1678,7 +1688,8 @@ mod tests {
         assert_eq!(cmd[dashdash + 1..dashdash + 3], ["/usr/bin/emu", "__container-helper"]);
         // The helper becomes root, then runs stage two: the pid namespace and the script.
         let request = crate::helper::parse(&cmd[dashdash + 3..]).expect("a helper request");
-        let crate::helper::Request::BecomeRoot { parent, command } = request else { panic!("become-root expected") };
+        let crate::helper::Request::BecomeRoot { parent, supervise, command } = request else { panic!("become-root expected") };
+        assert!(supervise, "a container has its supervisor");
         assert_eq!(parent, std::process::id(), "it re-arms the parent-death signal for this launcher");
         assert_eq!(command, ["unshare", "--pid", "--fork", "--kill-child", "--", "sh", "-c", "true", "simee-container"]);
         // Without the helper there is nothing to become root.
@@ -1687,10 +1698,14 @@ mod tests {
     }
 
     #[test]
-    fn root_keeps_the_one_stage_chain_and_the_launcher_supervises_either() {
+    fn roots_container_becomes_root_the_same_way_and_the_launcher_supervises_either() {
         let cmd = unshare_command(&root_map(), Some(&helper()), "true", true).expect("command");
-        assert!(cmd.contains(&"--pid".to_string()) && cmd.iter().filter(|a| *a == "unshare").count() == 1, "{cmd:?}");
-        assert!(!cmd.iter().any(|a| a == "become-root"), "root needs no become-root: {cmd:?}");
+        // Its supervisor starts between the two, outside the pid namespace.
+        let at = |word: &str| cmd.iter().position(|a| a == word).unwrap_or_else(|| panic!("{word} missing: {cmd:?}"));
+        assert!(at("--keep-caps") < at("become-root") && at("--supervise") < at("--pid"), "{cmd:?}");
+        // An unpack has no init and no supervisor, and root needs no help for it.
+        let unpack = unshare_command(&root_map(), Some(&helper()), "true", false).expect("command");
+        assert!(unpack.contains(&"--pid".to_string()) && !unpack.iter().any(|a| a == "become-root"), "{unpack:?}");
         // Both are wrapped by `die-with-parent` for the launcher, outermost.
         let map = IdMap::Rootless { uid: 1000, gid: 1000, sub_uid: (100000, 65536), sub_gid: (100000, 65536) };
         for idmap in [&root_map(), &map] {
