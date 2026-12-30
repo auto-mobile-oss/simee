@@ -16,7 +16,8 @@
 //!
 //! With `logs` the ring reads the device's log sources through the take's tap ([`super::logs`]):
 //! their lines go in the ring's logs track each with its source's name at the end, which a save
-//! strips as it writes each source's `logs/<source>.jsonl`.
+//! strips as it writes each source's `logs/<source>.jsonl`. How the device is held is kept beside the
+//! ring ([`super::device_state`]), so the state in force at a clip's start is still there.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
@@ -35,10 +36,11 @@ use sim_recording::recording::events::Event;
 use sim_recording::recording::ring::{self, DEFAULT_BUDGET, MAX_SECONDS, MIN_BUDGET, MIN_SECONDS, Ring, Track};
 use sim_recording::recording::track::{DiskSink, TrackSink};
 use sim_recording::recording::{
-    Clock as RecordingClock, Device, EventsTrack, LogTrack, NetworkTrack, Origin, OriginKind, PerfTrack, State, Transcode, Video,
-    VideoState,
+    Clock as RecordingClock, Device, EventsTrack, LogTrack, NetworkTrack, Origin, OriginKind, PerfTrack, SEGMENT_NS, State, Transcode,
+    Video, VideoState,
 };
 
+use super::device_state::{RingStates, Saved};
 use super::logs::{self, LogSource, Tap};
 use super::segments::{Cutter, write_saved};
 use super::{BITRATE_FLOOR, CANCEL_POLL, CLOCK_SOURCE, MAX_LABEL, Newest, Options, Recorders, TAKE_QUEUE, encoder_config, take};
@@ -110,6 +112,8 @@ pub(super) struct DeviceRing {
     /// Set under `logs`'s lock when the worker has ended and stopped the sources: a source started
     /// after that (an arm or resize racing the worker's end) is stopped at once, never kept.
     logs_closed: AtomicBool,
+    /// How the device is held (#6295), while the ring's worker runs.
+    pub(super) device_state: Mutex<Option<RingStates>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -178,6 +182,16 @@ impl DeviceRing {
                 Err(e) => self.log_note(format!("error: logs: {e}")),
             }
         }
+    }
+
+    fn start_device_state(&self, states: Option<RingStates>) {
+        let refused = {
+            let mut slot = lock(&self.device_state);
+            // The worker sets this before it looks here: a reader that came after its end isn't kept.
+            if self.logs_closed.load(Ordering::SeqCst) { states } else { std::mem::replace(&mut *slot, states) }
+        };
+        // Ends its source, so not under the lock.
+        drop(refused);
     }
 
     fn log_note(&self, note: String) {
@@ -339,6 +353,15 @@ impl DeviceRing {
         let mut ready = Some(ready);
         let outcome = self.pump(&sub, &mut ready);
         self.close_logs();
+        // Stopped without the lock: a save meanwhile doesn't wait for the source.
+        let end = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
+        let stop = lock(&self.device_state).as_mut().map(RingStates::take_stop);
+        if let Some(note) = stop.and_then(|mut stop| stop.run()) {
+            self.log_note(note);
+        }
+        if let Some(states) = lock(&self.device_state).as_mut() {
+            states.close(end);
+        }
         if let Err(e) = &outcome {
             lock(&self.progress).error = Some(e.clone());
         }
@@ -363,6 +386,11 @@ impl DeviceRing {
                 self.drain_logs();
                 let now = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
                 lock(&self.held).ring.advance(now);
+                if let Some(states) = lock(&self.device_state).as_mut() {
+                    // The video reaches back up to a segment further than the window.
+                    let window = window(self.settings().seconds) + 2 * Duration::from_nanos(SEGMENT_NS);
+                    states.tick(now, i64::try_from(window.as_nanos()).unwrap_or(i64::MAX));
+                }
             }
         }
         Ok(())
@@ -549,6 +577,7 @@ impl Recorders {
             log_notes: Mutex::default(),
             guest: Mutex::default(),
             logs_closed: AtomicBool::new(false),
+            device_state: Mutex::default(),
         });
         self.rings().insert(target.udid.clone(), ring.clone());
         let (ready_tx, ready_rx) = sync_channel(1);
@@ -578,6 +607,10 @@ impl Recorders {
             return Err(e);
         }
         self.watch_rotations(&target);
+        match self.device_state_ring(&target, ring.origin_mono_ns) {
+            Ok(states) => ring.start_device_state(states),
+            Err(e) => ring.log_note(e),
+        }
         if settings.logs {
             ring.start_logs(self.guest_pair_for(&target.udid, target.platform), self.log_sources_for(&target.udid, target.platform));
         }
@@ -621,14 +654,18 @@ impl Recorders {
         let tracks = snapshot.map(|s| s.tracks).unwrap_or_default();
         let log_sources = lock(&ring.log_sources).clone();
         let log_notes = lock(&ring.log_notes).clone();
-        let taken = Taken { segments, tracks, size, now_ns: now, log_sources, log_notes };
+        // From the first sample's `tfdt`, as `write_save` places the clip's origin.
+        let from = fmp4::tick_floor_ns(segments.first().map_or(0, |s| s.t_ns), fmp4::TIMESCALE);
+        let signed = |ns: u64| i64::try_from(ns).unwrap_or(i64::MAX);
+        let states = lock(&ring.device_state).as_ref().map(|s| s.saved(signed(from), signed(now)));
+        let taken = Taken { segments, tracks, size, now_ns: now, log_sources, log_notes, states };
         let saved = self.write_save(&ring, &taken, label, keep)?;
         lock(&ring.progress).saves += 1;
         Ok(saved)
     }
 
     fn write_save(&self, ring: &DeviceRing, taken: &Taken, label: Option<&str>, keep: bool) -> Result<Value, String> {
-        let Taken { segments, tracks, size: (width, height), now_ns, log_sources, log_notes } = taken;
+        let Taken { segments, tracks, size: (width, height), now_ns, log_sources, log_notes, states } = taken;
         let (width, height, now_ns) = (*width, *height, *now_ns);
         let t0 = segments.first().map_or(0, |s| s.t_ns);
         // The first sample's `tfdt`, read back: it maps to exactly 0 on the saved clock.
@@ -642,9 +679,9 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
-            extra: Default::default(),
+            ..Default::default()
         };
-        let origin = Origin { kind: OriginKind::RingSave, reason: label.map(str::to_owned) };
+        let origin = Origin { kind: OriginKind::RingSave, reason: label.map(str::to_owned), ..Default::default() };
         let (recording, live) = self.store.create_with(device, origin, clock, take::hold_live).map_err(|e| format!("recording: {e}"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let written = (|| -> Result<Value, String> {
@@ -682,6 +719,7 @@ impl Recorders {
                 }
                 counts[*track as usize] = sink.lines();
             }
+            let device_state = states.as_ref().map(|s| s.write(&dir)).transpose()?.flatten();
             let fps = ring.fps;
             let manifest = self
                 .store
@@ -706,9 +744,10 @@ impl Recorders {
                         bytes: video.bytes,
                         shared_encoder: ring.shared_encoder.is_shared(),
                         transcode: Some(Transcode { preset: Preset::Size.as_str().into(), ..Transcode::default() }),
-                        extra: Default::default(),
+                        ..Default::default()
                     });
-                    m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: counts[Track::Events as usize] });
+                    m.tracks.events =
+                        Some(EventsTrack { file: "events.jsonl".into(), count: counts[Track::Events as usize], ..Default::default() });
                     if counts[Track::Network as usize] > 0 {
                         m.tracks.network = Some(NetworkTrack {
                             file: "network/flows.jsonl".into(),
@@ -718,12 +757,15 @@ impl Recorders {
                         });
                     }
                     if counts[Track::Perf as usize] > 0 {
-                        m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics: Vec::new() });
+                        m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics: Vec::new(), ..Default::default() });
                     }
                     m.tracks.logs = log_tracks;
-                    for note in log_notes {
-                        if !m.warnings.contains(note) {
-                            m.warnings.push(note.clone());
+                    m.tracks.device_state = device_state;
+                    for note in
+                        log_notes.iter().chain(states.iter().flat_map(|s| &s.warnings)).map(|n| crate::transcode::masked(n, Some(&dir)))
+                    {
+                        if !m.warnings.contains(&note) {
+                            m.warnings.push(note);
                         }
                     }
                     m.state = State::Complete;
@@ -802,6 +844,7 @@ impl Recorders {
             log_notes: Mutex::default(),
             guest: Mutex::default(),
             logs_closed: AtomicBool::new(false),
+            device_state: Mutex::default(),
         };
         self.rings().insert(device.into(), Arc::new(ring));
     }
@@ -876,6 +919,7 @@ struct Taken {
     now_ns: u64,
     log_sources: Vec<(String, String)>,
     log_notes: Vec<String>,
+    states: Option<Saved>,
 }
 
 /// What ends a log line of `source` in the ring: `,"source":"<name>"}` in place of its `}`.
@@ -937,7 +981,7 @@ fn write_logs(
         if let Some(e) = sink.error() {
             return Err(format!("{file}: {e}"));
         }
-        out.push(LogTrack { source: name.clone(), file, count: sink.lines(), clock: clock.clone() });
+        out.push(LogTrack { source: name.clone(), file, count: sink.lines(), clock: clock.clone(), ..Default::default() });
     }
     Ok(out)
 }

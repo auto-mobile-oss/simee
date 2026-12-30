@@ -210,7 +210,7 @@ mod tests {
         use crate::recording::{Clock, Device, Origin, OriginKind, Video};
         let device = Device { id: "dev".into(), name: "dev".into(), ..Device::default() };
         let clock = Clock::start("CLOCK_MONOTONIC", 1_000, unix_s * 1_000_000_000);
-        let r = store.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock).unwrap();
+        let r = store.create(device, Origin { kind: OriginKind::Manual, reason: None, ..Default::default() }, clock).unwrap();
         let id = r.manifest.id;
         store
             .update("dev", &id, |m| {

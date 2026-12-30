@@ -871,6 +871,11 @@ struct Finished {
     elapsed: Duration,
 }
 
+/// No incremental caches on a Mac, as in `scripts/check.sh`, unless the caller set the variable.
+fn no_incremental(mac: bool, set: bool) -> Option<(&'static str, &'static str)> {
+    (mac && !set).then_some(("CARGO_INCREMENTAL", "0"))
+}
+
 /// Runs one step and prints its start, its end and (when it failed) what it said, each as one
 /// write so lines from steps on other threads don't interleave.
 fn run_step(root: &Path, step: &Step) -> Finished {
@@ -879,7 +884,10 @@ fn run_step(root: &Path, step: &Step) -> Finished {
     let start = Instant::now();
     let dir = step.dir.map_or_else(|| root.to_path_buf(), |d| root.join(d));
     let mut command = Command::new(&step.program);
-    command.args(&step.args).current_dir(&dir);
+    command
+        .args(&step.args)
+        .current_dir(&dir)
+        .envs(no_incremental(std::env::consts::OS == "macos", std::env::var_os("CARGO_INCREMENTAL").is_some()));
     let budget = bound::budget(&step.label, std::env::var(bound::OVERRIDE_VAR).ok().as_deref());
     let (status, captured) = match bound::run_bounded(&mut command, budget, step.stream) {
         Ok(bound::Ended::Exited { status, output }) => (Ok(status.success()), output),
@@ -1239,6 +1247,12 @@ mod tests {
         let (a, b) = (Some("a".to_owned()), Some("b".to_owned()));
         assert_eq!(changed_docs(&[a.clone(), a.clone()], &[a.clone(), b], &DOC_FILES), ["docs/mcp.md"]);
         assert!(changed_docs(&[a.clone(), None], &[a, None], &DOC_FILES).is_empty());
+    }
+
+    #[test]
+    fn a_mac_keeps_no_incremental_caches_unless_asked() {
+        assert_eq!(no_incremental(true, false), Some(("CARGO_INCREMENTAL", "0")));
+        assert_eq!((no_incremental(true, true), no_incremental(false, false)), (None, None));
     }
 
     #[test]

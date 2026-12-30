@@ -144,5 +144,5 @@ pub(super) fn close(
     if merged.len() != live.len() {
         rewrite(&path, &merged).map_err(|e| format!("{FILE}: {e}"))?;
     }
-    Ok(Some(PerfTrack { file: FILE.into(), metrics: metrics_of(&merged) }))
+    Ok(Some(PerfTrack { file: FILE.into(), metrics: metrics_of(&merged), ..Default::default() }))
 }

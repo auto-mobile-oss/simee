@@ -179,7 +179,7 @@ impl Tap {
 
     /// The manifest's entry for this source with `count` lines.
     pub fn track(&self, count: u64) -> LogTrack {
-        LogTrack { source: self.name.clone(), file: file(&self.name), count, clock: self.clock.clone() }
+        LogTrack { source: self.name.clone(), file: file(&self.name), count, clock: self.clock.clone(), ..Default::default() }
     }
 }
 
@@ -362,7 +362,13 @@ mod tests {
         assert!(stopped.load(std::sync::atomic::Ordering::SeqCst), "stopping a tap stops its source");
         assert_eq!(
             tap.track(2),
-            LogTrack { source: "logcat".into(), file: "logs/logcat.jsonl".into(), count: 2, clock: "guest-monotonic".into() }
+            LogTrack {
+                source: "logcat".into(),
+                file: "logs/logcat.jsonl".into(),
+                count: 2,
+                clock: "guest-monotonic".into(),
+                ..Default::default()
+            }
         );
     }
 
