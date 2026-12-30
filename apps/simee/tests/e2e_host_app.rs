@@ -503,6 +503,8 @@ const ONLINE: &[&str] = &[
     "callback available, capabilities, link, blocked false",
     "requested available, capabilities, link, blocked false",
     "cellular",
+    "pending network true, request true",
+    "pending listen network true, request true",
     "changed 1 gone false",
     "wifi changed 3",
     "tcp got tcp, no delay true, keep alive false, to true 127.0.0.1",

@@ -118,6 +118,7 @@ on:
       - "crates/emu-vmm/**"
       - "crates/sim-android/**"
       - "crates/sim-api/**"
+      - "crates/sim-api-base/**"
       - "crates/sim-api-core/**"
       - "crates/sim-prefs-links/**"
       - "crates/sim-api-camera/**"

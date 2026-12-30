@@ -251,7 +251,8 @@ connections are your computer's; the answer has `network: true`. `--no-network` 
   `/apex/com.android.conscrypt/cacerts`), for a library with its own TLS. On a Mac they see `lo` alone in `getifaddrs`, and
   `android_res_nquery`, the NDK's raw DNS question, finds no network.
 - A `WebView` still loads nothing.
-- The network never changes, and `PendingIntent`s that wait for one aren't sent.
+- The network never changes: a `PendingIntent` that asks or listens for one is sent once, at once, when the Wi-Fi is what was
+  asked for, and never otherwise.
 
 ## What stood in for the system
 

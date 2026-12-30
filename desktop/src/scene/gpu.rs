@@ -50,6 +50,7 @@ use rune::wgpu;
 use sim_body::body::{self, Body, Bounds, Detail, Display, HingeAxis, Mesh, Role};
 use sim_body::environment::Quality;
 use sim_body::hinge::face_source;
+use sim_body::scene::glasses;
 use sim_body::screen_hold::{Hold, Show};
 #[cfg(test)]
 use sim_core::screen_spec::Face;
@@ -754,6 +755,8 @@ struct Gpu {
     frame_u: wgpu::Buffer,
     /// The second body's frame uniform: the same, with its own screen's rect.
     mate_frame_u: wgpu::Buffer,
+    /// The frame uniform for a foldable's other screen ([`Stage::other`]).
+    other_frame_u: wgpu::Buffer,
     draw_layout: wgpu::BindGroupLayout,
     draws: Option<(usize, wgpu::Buffer, wgpu::BindGroup)>,
     draw_stride: u64,
@@ -932,6 +935,24 @@ struct Stage<'a> {
     /// Whether `screen` holds sRGB-encoded values the shader must decode: Rune's backdrop does when
     /// the surface blends in sRGB space; a texture of an sRGB format is decoded by the sampler.
     srgb: bool,
+    /// The stage's color, linear, where no environment tints it.
+    bg: [f32; 3],
+    /// The other screen of a foldable, when its picture is at hand too (#6295). With it no frames are
+    /// kept; the window has none, and shows the copies it kept.
+    other: Option<Other<'a>>,
+}
+
+/// The picture of the display that isn't live: the whole of `screen`, encoded as [`Stage::screen`] is.
+struct Other<'a> {
+    screen: &'a wgpu::TextureView,
+    /// Which display it is, how its picture lies and how lit it is.
+    glass: glasses::Other,
+}
+
+/// The stage's color, linear: the window's theme's.
+fn stage_color() -> [f32; 3] {
+    let bg = super::background();
+    [bg.r, bg.g, bg.b]
 }
 
 impl<'a> Stage<'a> {
@@ -965,6 +986,8 @@ impl<'a> Stage<'a> {
             mate_rect: job.mate.as_ref().map(|m| on_backdrop(super::companion_rect(r, scale, data, right, m.aspect))),
             flat: [x + w / 2.0 - (r[0] + r[2] / 2.0), y + h / 2.0 - (r[1] + r[3] / 2.0), h],
             srgb,
+            bg: stage_color(),
+            other: None,
         }
     }
 }
@@ -1074,6 +1097,7 @@ impl Gpu {
             backdrop,
             frame_u: uniform_buffer(device, "simee scene frame", FRAME_BYTES),
             mate_frame_u: uniform_buffer(device, "simee scene mate frame", FRAME_BYTES),
+            other_frame_u: uniform_buffer(device, "simee scene other screen frame", FRAME_BYTES),
             frame_layout,
             draw_layout,
             draws: None,
@@ -1225,10 +1249,11 @@ impl Gpu {
         let [x, y, w, h] = stage.rect;
         // A foldable keeps each display's last lit frame for its face while the other is live, and
         // for the live face through a posture change's blank frames.
-        if job.body.fold.is_some() {
+        if job.body.fold.is_some() && stage.other.is_none() {
             self.cache_live(device, encoder, backdrop, job, stage.rect);
         } else {
-            // A body that doesn't fold keeps no last frames: a foldable's go with it.
+            // A body that doesn't fold keeps no last frames (a foldable's go with it), nor does one
+            // whose other screen's picture is given.
             self.cache.clear();
         }
         let (Some(t), Some(mesh), Some((_, draw_u, draw_group))) = (&self.targets, &self.mesh, &self.draws) else { return };
@@ -1239,9 +1264,8 @@ impl Gpu {
         let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| job.camera.world(v, job.back));
         // The floor lies just under the turned body, which casts its footprint on it.
         let floor = Floor::under(center, half);
-        let bg = super::background();
         // The sky tints the stage the floor and the clear color share.
-        let bg = env.map_or([bg.r, bg.g, bg.b], |e| e.stage);
+        let bg = env.map_or(stage.bg, |e| e.stage);
         // The glass's reflection leaves the live screen as the view comes face on (1:1).
         let sheen = screen_sheen(&job.camera);
         let bd = backdrop.texture();
@@ -1277,20 +1301,25 @@ impl Gpu {
             let at = i * self.draw_stride as usize;
             draws[at..at + DRAW_BYTES as usize].copy_from_slice(&bytes(&d));
         };
-        // The displays with a kept frame: the faces of those not live this frame show it, and so
-        // does the live one's while its frame is blank mid-posture-change (#896).
+        // Each picture besides the live one (its display, frame uniform, view and roll): the other
+        // screen's where the stage has it, else the kept frames. The faces of the displays not live
+        // this frame show theirs, and so does the live one's while its frame is blank
+        // mid-posture-change (#896).
         let live = job.placement.display;
         let held = job.hold.show() == Show::Kept;
-        let cached: Vec<(&Cached, &FrameCopy)> = self
-            .cache
-            .iter()
-            .filter(|c| c.device == job.device && (c.display != live || held))
-            .filter_map(|c| c.copies.kept.as_ref().map(|k| (c, k)))
-            .collect();
-        for (c, k) in &cached {
-            queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], k.quarters, overhang));
+        let cached: Vec<(Display, &wgpu::Buffer, &wgpu::TextureView, u32)> = match &stage.other {
+            Some(o) => vec![(o.glass.display, &self.other_frame_u, o.screen, o.glass.quarters)],
+            None => self
+                .cache
+                .iter()
+                .filter(|c| c.device == job.device && (c.display != live || held))
+                .filter_map(|c| c.copies.kept.as_ref().map(|k| (c.display, &c.frame_u, &k.view, k.quarters)))
+                .collect(),
+        };
+        for (_, uniform, _, quarters) in &cached {
+            queue.write_buffer(uniform, 0, &frame([0.0, 0.0, bw, bh], *quarters, overhang));
         }
-        let kept: Vec<Display> = cached.iter().map(|(c, _)| c.display).collect();
+        let kept: Vec<Display> = cached.iter().map(|c| c.0).collect();
         // The live picture: the live frame, or the live display's kept one while held. A face
         // whose display has nothing kept shows it too.
         let live_cached = kept.iter().position(|k| *k == live);
@@ -1299,13 +1328,21 @@ impl Gpu {
             Some(_) => live_cached,
             None => None,
         };
-        // How lit each display is at the drawn angle: both between closed and open.
-        let light = |d: Display| match &job.body.fold {
-            Some(f) => {
+        // How lit each display is at the drawn angle: both between closed and open. A stage with
+        // both pictures says it, and the live one is lit.
+        let light = |d: Display| match (&stage.other, &job.body.fold) {
+            (Some(o), _) => {
+                if d == live {
+                    1.0
+                } else {
+                    o.glass.light
+                }
+            }
+            (None, Some(f)) => {
                 let range = f.hinge.range;
                 super::hinge::face_light(d, job.hinge, range, super::hinge::opened(super::hinge::profile(&job.body.id), range))
             }
-            None => 1.0,
+            (None, None) => 1.0,
         };
         for (i, part) in job.mesh.parts.iter().enumerate() {
             // Every screen face shows a picture: its display live, its last frame, or the live one.
@@ -1341,13 +1378,13 @@ impl Gpu {
         let (frame_group, mate_group) = (frame_group(&self.frame_u), job.mate.as_ref().map(|_| frame_group(&self.mate_frame_u)));
         let cached_groups: Vec<wgpu::BindGroup> = cached
             .iter()
-            .map(|(c, k)| {
+            .map(|(_, uniform, view, _)| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("simee scene display cache frame"),
                     layout: &self.frame_layout,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: c.frame_u.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&k.view) },
+                        wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
                         wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     ],
                 })
