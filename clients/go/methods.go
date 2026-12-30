@@ -2778,6 +2778,26 @@ func (c *Client) HostApp(ctx context.Context, params HostAppParams) (result Host
 	return result, err
 }
 
+// AndroidTestParams is what Client.AndroidTest takes.
+type AndroidTestParams struct {
+	AppApk  string   `json:"app_apk"`
+	Devices []string `json:"devices"`
+	TestApk string   `json:"test_apk"`
+	// One of "auto", "native", "stock".
+	Backend      *string `json:"backend,omitzero"`
+	Filter       *string `json:"filter,omitzero"`
+	Owner        *string `json:"owner,omitzero"`
+	TestTimeoutS *int    `json:"test_timeout_s,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// AndroidTest calls `android_test`: Runs an androidTest suite on one or more running devices at once and answers with one report in `host_test`'s shape (#5475, docs/android-test.md): {status: passed|failed|no_tests, passed, summary, tests, ok, failures, errors, ignored, assumption_failures, duration_ms, list_ms, install_ms, instrumentation, ending, results: [{class, test, status, code, current, duration_ms, stack?}], devices: [{device, tests, runs, lost?}], notes?, backend_used}. `app_apk` and `test_apk` are installed on every device and stay there; the runner is the one the test APK's manifest declares. The first device lists the suite, then each device takes the next class when it is free. `filter` is `Class`, `Class#method` or `pkg.*`, as `host_test`'s. A test whose process died is an `error` with the app's crash log, and one that says nothing for `test_timeout_s` is an `error` too, its app stopped; the tests of its class not yet run go on, on the next free device. A device that goes away gives its class back and is `lost`; with no device left the tests that never ran are errors. No test is ever left out, and a run whose tests fail answers normally with `passed: false`. Every class is an `am instrument` of its own: native runs it over simee's own adb client (devices simee's emu runs), stock through the `adb` binary. Runs the code in the APKs on the devices. Long-running Platforms: Android.
+func (c *Client) AndroidTest(ctx context.Context, params AndroidTestParams) (result AndroidTestResult, err error) {
+	err = c.do(ctx, "android_test", params, params.Extra, false, &result)
+	return result, err
+}
+
 // HostTestParams is what Client.HostTest takes.
 type HostTestParams struct {
 	API *int `json:"api,omitzero"`

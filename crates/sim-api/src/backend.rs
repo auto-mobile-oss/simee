@@ -139,6 +139,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // runtime and a JUnit runner over the dex files given). Stock: the module's `:tests` target in the project's Bazel build,
     // on a JVM with Robolectric, or the project's Gradle unit test task and its JUnit XML reports.
     ("host_test", Platform::Android, Support::All, Support::All),
+    // `android_test` (#5475): the same `am instrument` lines on each device, native over simee's own adb
+    // client (devices simee's emu runs), stock through the `adb` binary.
+    ("android_test", Platform::Android, Support::All, Support::All),
     // `car_prepare` (#3354) installs the splits it picked through `install`'s two paths.
     ("car_prepare", Platform::Android, Support::All, Support::All),
     // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
@@ -524,6 +527,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // How long each took and each one's own bookkeeping: its processes and runtime, Gradle's command line and
         // reports, what it printed, notes (stock's says an assumption failure reads as ignored), and a failure's stack frames
         // (each runtime's own: the e2e test compares their first lines, the throwable and its message).
+        // How long each took, which device had which class, and a stack's own times.
+        "android_test" => &["duration_ms", "list_ms", "install_ms", "devices", "stack"],
         "host_test" => &[
             "duration_ms",
             "prepare_ms",
@@ -687,6 +692,7 @@ mod tests {
                         include_str!("android_widgets.rs"),
                         include_str!("host_app.rs"),
                         include_str!("host_test.rs"),
+                        include_str!("android_test.rs"),
                         include_str!("android_car_prepare.rs"),
                         include_str!("system_alert.rs")
                     )

@@ -263,6 +263,53 @@ type AlarmsResultAlarmsItem struct {
 	WindowMs         *int64  `json:"window_ms,omitzero"`
 }
 
+// AndroidTestResult is part of a result.
+type AndroidTestResult struct {
+	AssumptionFailures int64                          `json:"assumption_failures"`
+	BackendUsed        Backend                        `json:"backend_used"`
+	Devices            []AndroidTestResultDevicesItem `json:"devices"`
+	DurationMs         int64                          `json:"duration_ms"`
+	Ending             AndroidTestResultEnding        `json:"ending"`
+	Errors             int64                          `json:"errors"`
+	Failures           int64                          `json:"failures"`
+	FallbackReason     *string                        `json:"fallback_reason,omitzero"`
+	Ignored            int64                          `json:"ignored"`
+	InstallMs          int64                          `json:"install_ms"`
+	Instrumentation    string                         `json:"instrumentation"`
+	ListMs             int64                          `json:"list_ms"`
+	Notes              []string                       `json:"notes,omitzero"`
+	Ok                 int64                          `json:"ok"`
+	Passed             bool                           `json:"passed"`
+	Results            []AndroidTestResultResultsItem `json:"results"`
+	Status             AndroidTestResultStatus        `json:"status"`
+	Summary            string                         `json:"summary"`
+	Tests              int64                          `json:"tests"`
+}
+
+// AndroidTestResultDevicesItem is part of a result.
+type AndroidTestResultDevicesItem struct {
+	Device string  `json:"device"`
+	Lost   *string `json:"lost,omitzero"`
+	Runs   int64   `json:"runs"`
+	Tests  int64   `json:"tests"`
+}
+
+// AndroidTestResultEnding is part of a result.
+type AndroidTestResultEnding struct {
+	Kind AndroidTestResultEndingKind `json:"kind"`
+}
+
+// AndroidTestResultResultsItem is part of a result.
+type AndroidTestResultResultsItem struct {
+	Class      string                             `json:"class"`
+	Code       int64                              `json:"code"`
+	Current    int64                              `json:"current"`
+	DurationMs int64                              `json:"duration_ms"`
+	Stack      *string                            `json:"stack,omitzero"`
+	Status     AndroidTestResultResultsItemStatus `json:"status"`
+	Test       string                             `json:"test"`
+}
+
 // ApkCheckResult is part of a result.
 type ApkCheckResult struct {
 	Device      *ApkCheckResultDevice          `json:"device"`

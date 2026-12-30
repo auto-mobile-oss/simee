@@ -6,6 +6,7 @@
 - `am-checkout.sh` (sourced: `am_checkout` prints the AutoMobile checkout's path (the argument, `$AUTO_MOBILE_DIR`, then `../auto-mobile`) and `am_require_xcode` stops with the fix when `xcode-select` points at an Xcode that is gone)
 - `android-bench-summary.sh` (summarizes `android-bench.sh` results and flags CPU-starved runs by comparing each run's `vcpu0_runs` with the median of its kind, boot type and group)
 - `android-bench.sh`
+- `android-test-check.sh` (`android_test` on real devices, #5475: `ondevice/android/android-test-fixture`'s suite on the first device and on all of them, by either backend; the results must be the same, with its crash and its hang each one error, and it prints the wall times)
 - `android-decode-check.sh` (video decode check for a booted Android device with no app or network: plays a color-bar H.264 clip through the image's MediaCodec and reads the bars back from the host's capture and the guest's `screencap`, then searches logcat for native crashes)
 - `android-decode-check/` (`DecodeCheck.java`, run by `app_process`: decodes the clip with MediaCodec into a SurfaceControl layer at the display's corner (API 29 calls only))
 - `android-jank.sh` (frame pacing under launcher swipes, or over another app with `ANDROID_JANK_ACTIVITY`)

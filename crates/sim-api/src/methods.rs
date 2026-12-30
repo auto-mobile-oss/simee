@@ -1605,6 +1605,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
     ),
     (
+        "android_test",
+        "devices(running Android devices), app_apk, test_apk, filter?, test_timeout_s?(300), owner?, backend?(auto|native|stock)",
+        "Runs an androidTest suite on one or more running devices at once and answers with one report in `host_test`'s shape (#5475, docs/android-test.md): \
+         {status: passed|failed|no_tests, passed, summary, tests, ok, failures, errors, ignored, assumption_failures, duration_ms, list_ms, install_ms, instrumentation, ending, \
+         results: [{class, test, status, code, current, duration_ms, stack?}], devices: [{device, tests, runs, lost?}], notes?, backend_used}. \
+         `app_apk` and `test_apk` are installed on every device and stay there; the runner is the one the test APK's manifest declares. The first device lists the suite, then each device takes \
+         the next class when it is free. `filter` is `Class`, `Class#method` or `pkg.*`, as `host_test`'s. A test whose process died is an `error` with the app's crash log, \
+         and one that says nothing for `test_timeout_s` is an `error` too, its app stopped; the tests of its class not yet run go on, on the next free device. \
+         A device that goes away gives its class back and is `lost`; with no device left the tests that never ran are errors. No test is ever left out, and a run whose tests \
+         fail answers normally with `passed: false`. Every class is an `am instrument` of its own: native runs it over simee's own adb client (devices simee's emu runs), stock through the `adb` binary. \
+         Runs the code in the APKs on the devices. Long-running",
+    ),
+    (
         "host_test",
         "tests?, classpath?, filter?, timeout_s?(900), jobs?, framework?, api?(35), system_image?, install?, project?, module?, task?, cwd?, backend?(auto|native|stock)",
         "Runs an Android module's JUnit tests with no emulator and no KVM (#4486, docs/research/host-art.md) and answers in the shape of an instrumentation run: \
@@ -4850,6 +4863,8 @@ const ANDROID_ONLY: &[&str] = &[
     "apk_check",
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
+    // An androidTest suite on the devices `devices` names (`android_test.rs`, #5475).
+    "android_test",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
     "journal",
     "journal_revert",
@@ -7719,6 +7734,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
+        // Finds each of its `devices` itself (#5475).
+        m if crate::android_test::is_method(m) => crate::android_test::call(s, p),
         // Files on the host; with a `device`, the Android backend's (#5474).
         "apk_check" if names_no_device(method, p) => crate::apk_check::call(p, None),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
@@ -12502,6 +12519,10 @@ pub(crate) mod tests {
         (
             "host_test",
             "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime, a fake bazel and a fake gradlew",
+        ),
+        (
+            "android_test",
+            "takes `devices` and two APKs it opens before anything else: android_test_tests.rs drives its parameters and runs a suite on fake guests",
         ),
         (
             "touch_latency",
