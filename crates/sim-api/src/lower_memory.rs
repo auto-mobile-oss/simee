@@ -116,7 +116,7 @@ fn devices(s: &mut Session, method: &str, p: &Value) -> Result<(Vec<String>, Vec
     Ok((running, starting))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::methods::tests::short_android_session;
