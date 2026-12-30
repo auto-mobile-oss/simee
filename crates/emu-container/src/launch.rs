@@ -13,6 +13,7 @@
 //! through `127.0.0.1:<adb_port>` on the host, never on the host's other addresses. Its root is a
 //! subordinate id, never the launching user's own uid or the host's root ([`IdMap`]).
 
+use crate::cgroup::{self, Group, Scope};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -299,6 +300,8 @@ pub struct Plan {
     pub init: Vec<String>,
     /// The container's network namespace and how adb gets out of it.
     pub net: NetPlan,
+    /// Who gives the container its control group.
+    pub scope: Scope,
 }
 
 /// The namespaces `unshare` creates, besides the network namespace a container adds
@@ -384,6 +387,8 @@ impl Spec {
 pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> Result<Plan> {
     spec.validate()?;
     let net = NetPlan::for_host(view, spec.adb_port)?;
+    let scope =
+        Scope::for_host(view).map_err(|m| Error::Invalid(format!("no control group for the container: {} (fix: {})", m.why, m.fix)))?;
     let root = spec.dir.join("merged");
     let at = |sub: &str| root.join(sub);
     let (upper, work) = (spec.dir.join("upper"), spec.dir.join("work"));
@@ -803,6 +808,8 @@ pub const NAMESPACE_DEADLINE: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
     Container,
+    /// The container in its scope, whose command drops to the container's range itself.
+    Scoped,
     Admin,
 }
 
@@ -822,15 +829,24 @@ pub fn spawn_isolated(idmap: &IdMap, script: &str, helper: Option<&Helper>, stdo
 /// pivot refuses to start on a hung-up pipe: [`crate::helper`]): `Container` holds it, and a caller
 /// that waits on the child itself must keep `child.stdin` rather than call `wait_with_output`
 /// straight away.
-pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, stderr: Stdio) -> Result<(Child, Session)> {
-    let argv = unshare_command(&plan.idmap, Some(&plan.helper), script, true)?;
-    spawn_in(&plan.idmap, Role::Container, argv, Some(&plan.helper), stdout, stderr, |pid| {
+pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, stderr: Stdio) -> Result<(Child, Attached)> {
+    let unit = cgroup::unit();
+    let argv = plan.scope.argv(&unit, &plan.idmap, unshare_command(&plan.idmap, Some(&plan.helper), script, true)?);
+    spawn_in(&plan.idmap, Role::Scoped, argv, Some(&plan.helper), stdout, stderr, |pid| {
+        let group = Group::hand_over(pid, &unit, &plan.idmap)?;
         let owner = match plan.idmap {
             IdMap::Root { uid, gid } => Some((uid.0, gid.0)),
             IdMap::Rootless { .. } => None,
         };
-        Session::start(&plan.net, pid, dir, owner, Some(&plan.helper))
+        Ok(Attached { net: Session::start(&plan.net, pid, dir, owner, Some(&plan.helper))?, group })
     })
+}
+
+/// What a running container has on the host beside its processes. Drop it after they are gone.
+pub struct Attached {
+    /// The network helpers and the loopback forward.
+    pub net: Session,
+    pub group: Group,
 }
 
 /// Starts `argv` (an `unshare` command), maps its ids, runs `attach` with its pid, releases it.
@@ -930,7 +946,7 @@ fn wait_for_namespace(child: &mut Child, deadline: Duration) -> Result<()> {
 
 /// Runs `script` in the admin namespace of an unprivileged user (see [`IdMap::admin_actions`]);
 /// errors carry what the script said. `what` and `path` describe it for the message.
-fn run_admin(idmap: &IdMap, script: &str, what: &str, path: &Path) -> Result<()> {
+pub(crate) fn run_admin(idmap: &IdMap, script: &str, what: &str, path: &Path) -> Result<()> {
     let script = format!("set -eu\nread -r _go\n{script}\n");
     let (child, ()) = spawn_in(idmap, Role::Admin, admin_command(&script), None, Stdio::null(), Stdio::piped(), |_| Ok(()))?;
     let out = child.wait_with_output().map_err(io("waiting for the admin namespace's command"))?;
@@ -976,8 +992,8 @@ pub fn remove_tree(idmap: &IdMap, helper: Option<&Helper>, path: &Path) -> Resul
 /// A running container. Dropping it kills it.
 pub struct Container {
     child: Child,
-    /// The network helpers and the loopback forward; dropped (and stopped) after the child.
-    net: Session,
+    /// Dropped (and the network helpers stopped) after the child.
+    attached: Attached,
     /// Keeps the guest's `/dev/kmsg` readable while the container runs.
     _kmsg: Option<Kmsg>,
 }
@@ -1044,7 +1060,7 @@ impl Container {
 
     /// Whether the container's network helpers are still running.
     pub fn network_healthy(&mut self) -> bool {
-        self.net.healthy()
+        self.attached.net.healthy()
     }
 
     /// Waits for the container to exit.
@@ -1080,8 +1096,8 @@ pub fn start(plan: &Plan, log: &Path) -> Result<Container> {
     let err = file.try_clone().map_err(io("duplicating the log handle"))?;
     check_searchable(&plan.idmap, &dir.join("kmsg"))?;
     let kmsg = Kmsg::start(dir.join("kmsg"), file.try_clone().map_err(io("duplicating the log handle"))?)?;
-    let (child, net) = spawn_container(plan, &plan.script_logging_to(&kmsg.path), dir, Stdio::from(file), Stdio::from(err))?;
-    Ok(Container { child, net, _kmsg: Some(kmsg) })
+    let (child, attached) = spawn_container(plan, &plan.script_logging_to(&kmsg.path), dir, Stdio::from(file), Stdio::from(err))?;
+    Ok(Container { child, attached, _kmsg: Some(kmsg) })
 }
 
 #[cfg(test)]
