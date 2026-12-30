@@ -109,6 +109,11 @@ pub(super) fn project_digest(version: sim_core::support::Version) -> project_xco
     std::env::current_dir().map_or(Ok(None), |dir| project_xcode::read_digest_up(&dir, version))
 }
 
+/// The file of the working directory's project with a digest that names no release.
+pub(super) fn project_unnamed_digest() -> Option<PathBuf> {
+    project_xcode::read_unnamed_digest_up(&std::env::current_dir().ok()?)
+}
+
 /// What the actions ask of the host, so a test answers them with fakes.
 pub(crate) trait Host {
     fn installed(&self) -> Vec<Installed>;
@@ -216,7 +221,9 @@ impl Host for Real<'_> {
 
     fn install(&self, i: &Install) -> Result<Value, String> {
         let installed = self.installed();
-        let i = &xcode_install::pinned(i, &installed, project_digest(i.request.version))?;
+        let mut i = xcode_install::pinned(i, &installed, project_digest(i.request.version))?;
+        i.unnamed_digest = project_unnamed_digest();
+        let i = &i;
         match &i.fetch {
             Some(fetch) => xcode_get::here(self.state_dir, installed, i, fetch),
             None => xcode_install::here(self.state_dir, &installed, i),

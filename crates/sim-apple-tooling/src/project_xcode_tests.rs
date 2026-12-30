@@ -79,6 +79,24 @@ fn a_digest_goes_with_the_release_its_file_names_whichever_release_the_project_u
 }
 
 #[test]
+fn a_digest_that_names_no_release_is_found_to_be_told_of() {
+    let line = format!("xcode_xip_sha256 = \"{}\"", "a".repeat(64));
+    let own = format!("xcode = \"27.2\"\n{line}");
+    let unnamed = |files: &[(&str, &str)]| {
+        let is_repo = |d: &Path| d == Path::new("/home/u/p");
+        find_unnamed_digest(Path::new("/home/u/p/app"), Some(Path::new("/home/u")), |p| read_of(files, p), is_repo)
+    };
+    let root = "/home/u/p/.simee/tooling.toml";
+    // Only a `.xcode-version` beside it names its release, not one below.
+    let files = [(root, line.as_str()), ("/home/u/p/app/.xcode-version", "27.2")];
+    assert_eq!(unnamed(&files), Some(Path::new("/home/u/p").join(".simee").join("tooling.toml")));
+    assert_eq!(digest((27, 2), "/home/u/p/app", &files), Ok(None), "it stays unused");
+    assert_eq!(unnamed(&[(root, line.as_str()), ("/home/u/p/.xcode-version", "27.2")]), None);
+    assert_eq!(unnamed(&[(root, own.as_str())]), None);
+    assert_eq!(unnamed(&[("/home/u/.simee/tooling.toml", line.as_str())]), None, "above the repository's root");
+}
+
+#[test]
 fn a_digest_is_looked_for_up_to_the_repository_root() {
     let toml = |release: &str, digit: &str| format!("xcode = \"{release}\"\nxcode_xip_sha256 = \"{}\"", digit.repeat(64));
     let at = |dir: &str, digit: &str| Ok(Some((Path::new(dir).join(".simee").join("tooling.toml"), digit.repeat(64))));

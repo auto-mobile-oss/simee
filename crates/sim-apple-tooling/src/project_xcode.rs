@@ -94,6 +94,29 @@ pub fn find_digest(
     Ok(None)
 }
 
+/// The nearest `.simee/tooling.toml` whose digest [`find_digest`] passes over for every release, since neither it nor a
+/// `.xcode-version` beside it names one. It looks in the same places.
+pub fn find_unnamed_digest(
+    start: &Path,
+    home: Option<&Path>,
+    read: impl Fn(&Path) -> IoResult<String>,
+    is_repo: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    for dir in start.ancestors() {
+        let file = dir.join(project_pins::DIR_NAME).join(project_pins::FILE_NAME);
+        let pins = text(&read, &file).and_then(Result::ok).and_then(|t| project_pins::parse(&t).ok());
+        if pins.is_some_and(|p| p.xcode_xip_sha256.is_some() && p.xcode.is_none())
+            && text(&read, &dir.join(xcode_version::FILE_NAME)).is_none()
+        {
+            return Some(file);
+        }
+        if home == Some(dir) || is_repo(dir) {
+            return None;
+        }
+    }
+    None
+}
+
 /// The nearest file that asks for an Xcode, from `start` up to `home` or the first directory `is_repo`
 /// calls a repository's root. `read` gives a file's text; `NotFound` goes on.
 pub fn find(
@@ -140,6 +163,11 @@ pub fn read_up(start: &Path) -> Option<Wanted> {
 /// [`find_digest`] over the real filesystem, from a `start` as [`read_up`]'s.
 pub fn read_digest_up(start: &Path, version: Version) -> Digest {
     find_digest(version, start, home().as_deref(), xcode_version::read_small, is_repo)
+}
+
+/// [`find_unnamed_digest`] over the real filesystem, from a `start` as [`read_up`]'s.
+pub fn read_unnamed_digest_up(start: &Path) -> Option<PathBuf> {
+    find_unnamed_digest(start, home().as_deref(), xcode_version::read_small, is_repo)
 }
 
 fn home() -> Option<PathBuf> {

@@ -475,10 +475,10 @@ fn setups_step_makes_the_folder_and_opens_the_address_of_its_plan() {
         sha256: None,
     };
     let fetch = Fetch { folder: b.dir.join("Downloads"), wait: Duration::from_secs(60) };
-    let r = b.env(|e| setup_step(e, &g, &fetch)).unwrap();
+    let r = b.env(|e| setup_step(e, &g, &fetch, None)).unwrap();
     assert_eq!((&r["status"], &r["app"]), (&json!("installed"), &json!(dir.join("Xcode-26.4.0.app"))));
     assert_eq!(*b.opened.borrow(), [URL]);
     // A pinned digest goes along.
     let other = Get { dir: b.dir.join("More").display().to_string(), sha256: Some("0".repeat(64)), ..g };
-    assert!(b.env(|e| setup_step(e, &other, &fetch)).unwrap_err().contains("not the 000"));
+    assert!(b.env(|e| setup_step(e, &other, &fetch, None)).unwrap_err().contains("not the 000"));
 }

@@ -29,6 +29,8 @@ pub struct Install {
     pub fetch: Option<Fetch>,
     /// The project's file, when `request.sha256` is the one it has (`pinned`).
     pub digest_file: Option<PathBuf>,
+    /// The project's file with a digest that names no release, for the note of an install without one.
+    pub unnamed_digest: Option<PathBuf>,
 }
 
 /// The digest the `.xip` of `version` must have, and the project's file when only that says so: `given`, the
@@ -99,6 +101,7 @@ pub(crate) fn options(p: &Value) -> Result<Install, String> {
         pin: opt_bool(p, "pin")?.unwrap_or(false),
         fetch,
         digest_file: None,
+        unnamed_digest: None,
     })
 }
 
@@ -266,7 +269,13 @@ mod unix {
                     "backend_used": d.backend.as_str(), "release_checked": d.listed,
                 });
                 if i.request.sha256.is_none() {
-                    out["note"] = json!(UNPINNED);
+                    let unnamed = i.unnamed_digest.as_ref().map_or_else(String::new, |file| {
+                        format!(
+                            ". {} has an `xcode_xip_sha256` that wasn't used, because nothing says which release it is of: if it is of this one, add `xcode = \"{version}\"` to that file",
+                            file.display()
+                        )
+                    });
+                    out["note"] = json!(format!("{UNPINNED}{unnamed}"));
                 }
                 if let Some(file) = &i.digest_file {
                     out["digest_file"] = json!(file);

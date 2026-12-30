@@ -246,6 +246,17 @@ mod tools {
         let r = go(&sha).unwrap();
         assert_eq!((&r["pinned"], &r["digest_file"]), (&json!(true), &json!("/p/.simee/tooling.toml")));
         assert!(r.get("note").is_none(), "{r}");
+        // One that names no release isn't compared, and the note says what it lacks.
+        let b = Bench::new();
+        let p = json!({"action": "install", "version": "26.4", "xip": b.dir.path(), "dir": b.dir.join("apps")});
+        let i = Install { unnamed_digest: Some("/p/.simee/tooling.toml".into()), ..options(&p).unwrap() };
+        let r = with(&b.tools, &|_| (Some(false), None), &b.dir.join("state"), &[], &i).unwrap();
+        let note = r["note"].as_str().unwrap();
+        assert!(
+            note.starts_with(UNPINNED) && note.contains("/p/.simee/tooling.toml has") && note.contains("add `xcode = \"26.4"),
+            "{note}"
+        );
+        assert!(r["pinned"] == false && r.get("digest_file").is_none(), "{r}");
     }
 
     #[test]

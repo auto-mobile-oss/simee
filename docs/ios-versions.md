@@ -151,7 +151,7 @@ When simee installs that release from the project's directory ([below](#list-ins
 must have this digest, wherever it comes from. `--xip-sha256` may repeat it; one that differs is refused.
 
 - The digest belongs to the `xcode` in the same file, or without one to the `.xcode-version` beside it. A digest of
-  another release isn't used.
+  another release isn't used, nor is one that has neither: the install's `note` then names the file.
 - It counts even when the project uses another release. simee looks from the working directory up to the repository's
   root or the home folder and takes the nearest digest of the release it installs.
 - A `.simee/tooling.toml` on the way that can't be read may have the digest, so the install is refused, whichever release

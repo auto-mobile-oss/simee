@@ -292,10 +292,10 @@ mod unix {
 
     /// Guided setup's step: the address is the one its plan showed.
     pub(crate) fn for_setup(state: &Path, installed: Vec<Installed>, g: &Get) -> Result<Value, String> {
-        real(state, installed, |e| setup_step(e, g, &Fetch { folder: downloads(), wait: WAIT }))
+        real(state, installed, |e| setup_step(e, g, &Fetch { folder: downloads(), wait: WAIT }, xcode::project_unnamed_digest()))
     }
 
-    pub(crate) fn setup_step(e: &Env<'_>, g: &Get, fetch: &Fetch) -> Result<Value, String> {
+    pub(crate) fn setup_step(e: &Env<'_>, g: &Get, fetch: &Fetch, unnamed_digest: Option<PathBuf>) -> Result<Value, String> {
         // Setup makes the folder an Xcode goes to, as `xcodes` needs it (#5612).
         std::fs::create_dir_all(&g.dir).map_err(|e| format!("can't make the directory {}: {e}", g.dir))?;
         let request = Request {
@@ -305,7 +305,7 @@ mod unix {
             dir: PathBuf::from(&g.dir),
             backend: g.backend,
         };
-        get(e, &Install { request, pin: false, fetch: None, digest_file: None }, fetch, Some(&g.download))
+        get(e, &Install { request, pin: false, fetch: None, digest_file: None, unnamed_digest }, fetch, Some(&g.download))
     }
 
     /// Gets the release `i` asks for and installs it. `known`: where Apple has it, when that is settled.
