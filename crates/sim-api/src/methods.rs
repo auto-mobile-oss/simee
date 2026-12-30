@@ -425,16 +425,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; \
-         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
-        "Boot and wait. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
-         memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse unless admitted, or wait",
+         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?, lower_memory?(yes|no|ask)",
+        "Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), \
+         ready ui (+SpringBoard readable). Android: lower_memory ask: `question`: not booted. companions: linked too. admission: refuse unless admitted, or wait",
     ),
     (
         "boot_many",
         "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, park_spare?; iOS: clone_from?, count?, env?, shaped?, \
          settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), \
-         set?; Android: first_port?(5554), balloon?, balloon_mib?",
+         set?; Android: first_port?(5554), balloon?, balloon_mib?, lower_memory?(yes|no|ask)",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, the time until all were done, and how many booted at once at most (`concurrency`) and why \
@@ -5629,7 +5628,8 @@ fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> R
 /// [`call`] past the unpark: admission for the lifecycle calls, steps for a watching caller.
 fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
-        "boot" | "boot_many" | "create" | "clone" => admitted(s, method, p),
+        "boot" | "boot_many" => crate::lower_memory::around(s, method, p, |s, p| admitted(s, method, p)),
+        "create" | "clone" => admitted(s, method, p),
         "admission_check" => {
             let (platform, form_factor, count) = check_params(p)?;
             let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default, vcpus: None }; count];
@@ -6342,7 +6342,7 @@ fn boot_set(
     }
     // A companion boots with the caller's timeout and admission, not the main device's own settings.
     let mut theirs = json!({});
-    for key in ["timeout_s", "admission", "admission_timeout_s"] {
+    for key in ["timeout_s", "admission", "admission_timeout_s", "lower_memory"] {
         if let Some(v) = p.get(key) {
             theirs[key] = v.clone();
         }

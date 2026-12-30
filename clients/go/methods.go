@@ -665,7 +665,9 @@ type BootParams struct {
 	Cores       *int           `json:"cores,omitzero"`
 	Env         map[string]any `json:"env,omitzero"`
 	GPU         *string        `json:"gpu,omitzero"`
-	MemoryMb    *int           `json:"memory_mb,omitzero"`
+	// One of "yes", "no", "ask".
+	LowerMemory *string `json:"lower_memory,omitzero"`
+	MemoryMb    *int    `json:"memory_mb,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	// One of "slim", "slim-wallpaper", "automobile".
@@ -685,7 +687,7 @@ type BootParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Boot calls `boot`: Boot and wait. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse unless admitted, or wait Platforms: Android, iOS.
+// Boot calls `boot`: Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: lower_memory ask: `question`: not booted. companions: linked too. admission: refuse unless admitted, or wait Platforms: Android, iOS.
 func (c *Client) Boot(ctx context.Context, params BootParams) (result BootResult, err error) {
 	err = c.do(ctx, "boot", params, params.Extra, true, &result)
 	return result, err
@@ -704,7 +706,9 @@ type BootManyParams struct {
 	Devices           []string       `json:"devices,omitzero"`
 	Env               map[string]any `json:"env,omitzero"`
 	FirstPort         *int           `json:"first_port,omitzero"`
-	ParkSpare         *int           `json:"park_spare,omitzero"`
+	// One of "yes", "no", "ask".
+	LowerMemory *string `json:"lower_memory,omitzero"`
+	ParkSpare   *int    `json:"park_spare,omitzero"`
 	// One of "slim", "slim-wallpaper", "automobile".
 	Profile          *string  `json:"profile,omitzero"`
 	Set              *string  `json:"set,omitzero"`
