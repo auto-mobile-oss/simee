@@ -2,7 +2,7 @@ Found by: x86cache tests::a_copy_is_the_block_as_it_was_published_at_the_other_a
 
 --- a/crates/emu-x86cache/src/books.rs
 +++ b/crates/emu-x86cache/src/books.rs
-@@ -420,7 +420,10 @@
+@@ -432,7 +432,10 @@ impl Books {
              *field = stub.wrapping_sub(at + 4).to_le_bytes();
              // The other kinds have none.
              let goes = matches!(e.kind, ExitKind::SamePage | ExitKind::OtherPage | ExitKind::Alone);
@@ -12,5 +12,5 @@ Found by: x86cache tests::a_copy_is_the_block_as_it_was_published_at_the_other_a
 +                e.target
 +            };
              copy.exits.push(Exit::new(at, stub, e.kind, target));
-         }
-         let end = region.blocks.get(at.index() + 1).map_or(region.spots.len(), |n| n.spots_at as usize);
+             // A block without groups isn't copied.
+             if let Some(next) = e.to.get().filter(|_| goes && e.kind != ExitKind::Alone) {
