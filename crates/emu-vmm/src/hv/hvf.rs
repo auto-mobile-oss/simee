@@ -134,7 +134,7 @@ impl Hypervisor {
         Ok(Hypervisor {
             vm,
             wakers: Arc::new(Wakers::new(n, control, wake::Mode::from_env())),
-            slots: (0..n).map(|_| CpuSlot::off()).collect(),
+            slots: (0..n).map(|_| CpuSlot::new(Power::Off)).collect(),
             clock: OnceLock::new(),
             profiler: OnceLock::new(),
             api_level: OnceLock::new(),

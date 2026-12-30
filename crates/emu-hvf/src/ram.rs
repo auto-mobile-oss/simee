@@ -860,7 +860,7 @@ impl GuestRam {
             2 => exchange!(AtomicU16, u16),
             4 => exchange!(AtomicU32, u32),
             8 => exchange!(AtomicU64, u64),
-            16 if addr % 16 == 0 => {
+            16 if addr.is_multiple_of(16) => {
                 let _held = WIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut now = [0; 16];
                 self.read(addr, &mut now).ok()?;

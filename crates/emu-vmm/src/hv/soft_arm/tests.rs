@@ -19,7 +19,9 @@ impl MmioDevice for Written {
     }
 }
 
-fn machine() -> (Arc<Hypervisor>, Arc<Cpus>, Arc<GuestRam>, Arc<Mutex<Vec<u8>>>) {
+type Bytes = Arc<Mutex<Vec<u8>>>;
+
+fn machine() -> (Arc<Hypervisor>, Arc<Cpus>, Arc<GuestRam>, Bytes) {
     let hv = Arc::new(Hypervisor::new());
     let ram = Arc::new(GuestRam::new(RAM, 1 << 20).expect("ram"));
     hv.map_ram(&ram);

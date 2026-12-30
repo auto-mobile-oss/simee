@@ -42,8 +42,8 @@ pub(crate) struct CpuSlot {
 }
 
 impl CpuSlot {
-    pub(crate) fn off() -> CpuSlot {
-        CpuSlot { power: Mutex::new(Power::Off), cv: Condvar::new() }
+    pub(crate) fn new(power: Power) -> CpuSlot {
+        CpuSlot { power: Mutex::new(power), cv: Condvar::new() }
     }
 
     fn state(&self) -> Power {
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn the_version_and_suspend_follow_whether_the_guest_may_sleep() {
-        let slots = [CpuSlot::off()];
+        let slots = [CpuSlot::new(Power::Off)];
         assert_eq!(ask(&slots, false, [u64::from(VERSION), 0, 0, 0]), Answer::Return(V0_2));
         assert_eq!(ask(&slots, true, [u64::from(VERSION), 0, 0, 0]), Answer::Return(V1_0));
         let suspend = [u64::from(SYSTEM_SUSPEND_64), 0x1000, 7, 0];
@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn a_vcpu_is_turned_on_once() {
-        let slots = [CpuSlot::off(), CpuSlot::off()];
+        let slots = [CpuSlot::new(Power::Off), CpuSlot::new(Power::Off)];
         let on = [u64::from(CPU_ON_64), 1, 0x2000, 9];
         let mut heard = None;
         assert_eq!(call(on, 0, &slots, false, |t| heard = Some(t)), Answer::Return(SUCCESS));

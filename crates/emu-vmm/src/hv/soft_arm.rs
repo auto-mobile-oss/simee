@@ -13,7 +13,7 @@ use emu_gicv3::{Cpu, DIST_SIZE, Distributor, GenericTimers, IccEffect, IccReg, R
 use emu_hvf::GuestRam;
 
 use super::GicInfo;
-use super::psci::{self, CpuSlot};
+use super::psci::{self, CpuSlot, Power};
 use crate::irq::IrqLine;
 use crate::vcpu::{Cpus, ForceExit, StopReason};
 
@@ -119,7 +119,7 @@ impl Hypervisor {
 
     fn run(&self, cpus: &Cpus, entry: u64, dtb: u64) {
         let mut board = self.board(cpus);
-        let slots = [CpuSlot::off()];
+        let slots = [CpuSlot::new(Power::On)];
         let mut cpu = CpuState::new(0);
         cpu.pc = entry;
         cpu.x[0] = dtb;
