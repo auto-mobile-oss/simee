@@ -64,6 +64,9 @@ struct Phone {
     leaving: i32,
     /// The reads say that a screen reader takes the touches; the element each tap was for.
     reader: bool,
+    /// The reads can't say; what the device says when asked, and how often it was.
+    unsaid: Option<Result<bool, String>>,
+    asked: usize,
     aimed: Vec<Option<String>>,
     /// What `act click` answers, with nothing done.
     refusal: Option<Value>,
@@ -169,6 +172,9 @@ impl Io for Phone {
         if self.reader {
             reader_press::note(Takes::Yes);
         }
+        if self.unsaid.is_some() {
+            reader_press::note(Takes::Unknown);
+        }
         let field = |id| n(id, "", [10, 700, 200, 40], &["set_text"], vec![]);
         let source = if self.stock { "uiautomator" } else { "test" };
         if !self.ios {
@@ -241,10 +247,18 @@ impl Io for Phone {
 
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
         let aim = reader_press::sent_for(if self.ios { Platform::Ios } else { Platform::Android }, method)?;
-        if method == "tap" {
-            self.aimed.push(aim);
-        }
         self.sent.push((method.to_owned(), call.clone()));
+        if method == "tap" {
+            self.aimed.push(aim.clone());
+            // On Android each is a tap for its element, which the dispatcher presses.
+            if let Some(key) = aim.filter(|_| !self.ios) {
+                if let Some(why) = self.refusal.as_ref().and_then(|r| r["error"].as_str()) {
+                    return Err(why.to_owned());
+                }
+                self.act(&key, "click", &Value::Null);
+                return Ok(json!({"screen_reader": {"reader": "talkback", "via": "action"}}));
+            }
+        }
         match method {
             "notifications" => {
                 if let Some((_, note)) = self.later.filter(|l| l.0 <= self.now) {
@@ -307,6 +321,11 @@ impl Io for Phone {
             other => panic!("{other} {call}"),
         }
         Ok(json!({"accepted": true}))
+    }
+
+    fn reader_runs(&mut self) -> Result<bool, String> {
+        self.asked += 1;
+        self.unsaid.clone().expect("asked only where the read can't say")
     }
 
     fn now_ms(&mut self) -> u64 {
@@ -701,7 +720,7 @@ fn with_voiceover_on_a_row_is_never_pressed_twice() {
 
 #[test]
 fn a_press_voiceover_didnt_make_is_an_error_with_the_reason() {
-    for (ran, starts) in [(false, "the notification didn't accept `click`: a banner is over it"), (true, "ambiguous: ")] {
+    for (ran, starts) in [(false, "not sent: VoiceOver is on"), (true, "ambiguous: ")] {
         let refusal = json!({"accepted": false, "no_tap": "a banner is over it", "may_have_run": ran});
         for grouped in [vec![], vec!["Ada", "Bob"]] {
             let mut f = Phone { reader: true, refusal: Some(refusal.clone()), grouped, ..iphone(&TWO) };
@@ -709,6 +728,35 @@ fn a_press_voiceover_didnt_make_is_an_error_with_the_reason() {
             assert!(e.starts_with(starts) && e.contains("a banner is over it"), "{e}");
             assert_eq!((sent(&f, "act"), f.aimed.len()), (1, 0), "tried once");
         }
+    }
+}
+
+#[test]
+fn with_voiceover_on_a_stack_that_doesnt_open_is_pressed_once() {
+    // The press is taken and the stack stays closed: found by the store, then by what is drawn.
+    for storeless in [false, true] {
+        let refusal = Some(json!({"accepted": true}));
+        let mut f = Phone { reader: true, refusal, storeless, grouped: vec!["Ada", "Bob"], ..iphone(&TWO) };
+        let e = f.call(json!({"action": "tap", "title": "Ada"})).expect_err("it stays closed");
+        assert!(e.contains("the stack of") && e.contains("open"), "{e}");
+        assert_eq!((sent(&f, "act"), f.aimed.len()), (1, 0), "{:?}", f.sent);
+    }
+    let mut f = Phone { reader: true, grouped: vec!["Ada", "Bob"], ..iphone(&TWO) };
+    f.call(json!({"action": "tap", "title": "Ada"})).expect("opens");
+    assert_eq!((sent(&f, "act"), f.aimed.len(), f.open), (2, 1, false), "the stack, the row and its Open button");
+}
+
+#[test]
+fn where_the_reads_cant_say_the_device_is_asked_once_whether_voiceover_runs() {
+    let inert = |unsaid| Phone { unsaid: Some(unsaid), refusal: Some(json!({"accepted": true})), ..iphone(&TWO) };
+    for (says, once) in [(Ok(true), true), (Err("no answer".to_owned()), true), (Ok(false), false)] {
+        let mut f = inert(says.clone());
+        f.call(json!({"action": "tap", "title": "Ada"})).expect_err("nothing opened");
+        assert_eq!((sent(&f, "act") == 1, f.asked), (once, 1), "{says:?}: {:?}", f.sent);
+        let mut f = inert(says.clone());
+        f.refusal = Some(json!({"accepted": false, "no_tap": "it changed", "may_have_run": true}));
+        let e = f.call(json!({"action": "tap", "title": "Ada"})).expect_err("refused");
+        assert_eq!(e.starts_with("ambiguous: "), once, "{says:?}: {e}");
     }
 }
 
@@ -727,9 +775,14 @@ fn with_voiceover_on_a_swipe_is_refused_and_the_list_says_what_it_leaves_out() {
 fn with_talkback_on_a_notification_is_opened_and_answered_once() {
     let mut f = Phone { reader: true, ..Phone::showing(&TWO) };
     f.call(json!({"action": "tap", "title": "Ada"})).expect("opens");
-    assert_eq!((sent(&f, "act"), f.aimed.len()), (1, 0), "by the click action");
+    assert_eq!((sent(&f, "act"), f.aimed.len()), (0, 1), "a tap for the row, which the dispatcher presses");
+    for why in ["ambiguous: it may have been pressed", "not sent: TalkBack is on"] {
+        let mut f = Phone { reader: true, refusal: Some(json!({"error": why})), ..Phone::showing(&TWO) };
+        let e = f.call(json!({"action": "tap", "title": "Ada"})).expect_err("not pressed");
+        assert!(e.contains(why) && f.aimed.len() == 1, "{e}: {:?}", f.sent);
+    }
     let mut f = Phone { reader: true, ..Phone::showing(&TWO) };
     f.call(json!({"action": "reply", "title": "Ada", "reply": "Yes"})).expect("sends");
     assert_eq!(f.typed.as_deref(), Some("Yes"));
-    assert!(f.sent.iter().all(|(m, _)| m != "swipe" && m != "tap"), "{:?}", f.sent);
+    assert!(sent(&f, "swipe") == 0 && f.aimed.iter().all(Option::is_some), "{:?}", f.aimed);
 }

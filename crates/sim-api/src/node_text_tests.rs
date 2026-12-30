@@ -106,7 +106,8 @@ impl Editor for Fake {
         Ok(self.voiceover.is_some())
     }
 
-    fn click(&mut self, window: i64, key: &str) -> Result<Value, String> {
+    fn click(&mut self, window: i64, key: &str, expect: &Value) -> Result<Value, String> {
+        assert_eq!(*expect, json!({"label": "Search", "identifier": null}), "what the read showed");
         self.log.push(format!("click {window}/{key}"));
         let answer = self.voiceover.clone().expect("a click only with VoiceOver on");
         self.focused = answer["accepted"] == json!(true) && self.deaf_taps == 0;

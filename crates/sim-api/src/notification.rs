@@ -30,7 +30,7 @@ use sim_core::platform::Platform;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::by_selector::{Io, parsed};
-use crate::observe::{code, coded};
+use crate::observe::code;
 use crate::params::{app_param, opt_bool, opt_u64, str_param};
 use crate::reader_press::{self, Press, Takes};
 
@@ -277,6 +277,8 @@ struct Tray<'a> {
     /// The frames are `uiautomator dump`s.
     stock: bool,
     warning: Option<String>,
+    /// What the device said of a screen reader, asked once, for the reads that can't say.
+    asked: Option<Takes>,
 }
 
 /// What an opened iOS notification answered with.
@@ -294,7 +296,7 @@ impl<'a> Tray<'a> {
         let base = ["device", "platform", own].into_iter().filter_map(|k| Some((k.to_owned(), given(k)?))).collect();
         let start = io.now_ms();
         let backend = given("backend").filter(|_| platform == Platform::Android);
-        Tray { io, platform, base, backend, start, waited_ms: 0, path: Map::new(), stock: false, warning: None }
+        Tray { io, platform, base, backend, start, waited_ms: 0, path: Map::new(), stock: false, warning: None, asked: None }
     }
 
     fn answer(self, mut out: Value) -> Value {
@@ -329,6 +331,14 @@ impl<'a> Tray<'a> {
 
     fn read(&mut self) -> Result<ObserveFrame, String> {
         let raw = reader_press::read(self.io)?;
+        if reader_press::last() == Takes::Unknown {
+            let io = &mut *self.io;
+            reader_press::note(*self.asked.get_or_insert_with(|| match io.reader_runs() {
+                Ok(true) => Takes::Yes,
+                Ok(false) => Takes::No,
+                Err(_) => Takes::Unknown,
+            }));
+        }
         self.note_path(&raw);
         let frame = parsed(&raw)?;
         self.stock = frame.source == "uiautomator";
@@ -359,15 +369,11 @@ impl<'a> Tray<'a> {
         if answer.get("accepted") != Some(&json!(false)) {
             return Ok(());
         }
-        let refused = format!("the notification didn't accept `{action}`");
-        // Without a reader the callers tap or press again.
-        let why = text(&answer, "no_tap").filter(|_| reader_on());
-        let Some(why) = why else { return Err(refused) };
-        Err(if answer["may_have_run"] == json!(true) {
-            coded(code::AMBIGUOUS, format!("{refused}, but it may have run: {why}"))
-        } else {
-            format!("{refused}: {why}")
-        })
+        if self.platform == Platform::Ios && reader_on() {
+            return reader_press::pressed_ios(&answer);
+        }
+        // The callers tap or press again.
+        Err(format!("the notification didn't accept `{action}`"))
     }
 
     /// Taps where `at` is, for the node `key` of `window` in `frame`, the last read.
@@ -375,12 +381,16 @@ impl<'a> Tray<'a> {
         Press::of(frame, window, key).run(|| self.by_backend("tap", json!({"x": at.0, "y": at.1}))).map(drop)
     }
 
-    /// Clicks a node, or taps where it is when it takes no click of its own.
+    /// Clicks a node, or taps where it is when it takes no click of its own. With TalkBack on it is a tap for the node, which
+    /// goes out as `tap {selector}`'s does: the click, then TalkBack's double tap for a node that refuses it.
     fn press(&mut self, frame: &ObserveFrame, window: i64, n: &Node) -> Result<(), String> {
-        if tray::offers(n, "click") {
+        let clicks = tray::offers(n, "click");
+        if clicks && !reader_on() {
             return self.act(window, &n.key, "click", json!({}));
         }
-        let at = sim_core::a11y::android_press::press_point(frame, window, &n.key).map_err(|e| e.reason())?;
+        let at = sim_core::a11y::android_press::press_point(frame, window, &n.key);
+        // Its click needs no point: one under the shelf is pressed all the same.
+        let at = at.or_else(|e| n.bounds.filter(|_| clicks).map(center).ok_or_else(|| e.reason()))?;
         self.tap_node(frame, window, &n.key, at)
     }
 
@@ -849,6 +859,8 @@ impl<'a> Tray<'a> {
     /// list scrolled to it and its stack opened. Answers the keys the row holds.
     fn aim(&mut self, keys: &[String], whole: bool) -> Result<(TrayRow, Vec<String>), String> {
         let (mut refused, mut unfolds, mut closed) = (0, 0, 0);
+        // The stacks pressed for a screen reader.
+        let mut pressed: Vec<TrayRow> = Vec::new();
         let (mut last, mut same, mut turns, mut unsure, mut back) = (Vec::new(), 0, 0, false, false);
         for _ in 0..MAX_MOVES {
             // Read before the screen: a row drawn since then only fits no notification.
@@ -921,6 +933,15 @@ impl<'a> Tray<'a> {
                     if hit.is_some() {
                         return Ok((rows[i].clone(), holds[i].clone()));
                     }
+                    if reader_on() {
+                        if pressed.iter().any(|r| r.reads_as(&rows[i])) {
+                            return Err(unopened(&rows[i]));
+                        }
+                        pressed.push(rows[i].clone());
+                        self.open_stack(&frame, &rows[i])?;
+                        last.clear();
+                        continue;
+                    }
                     // A click opens a stack. One refused, as while the list still moves and always on
                     // iOS 26.5, becomes a touch once the row is seen to stand still again.
                     if refused == MAX_REFUSED {
@@ -929,11 +950,7 @@ impl<'a> Tray<'a> {
                     if refused > 0 {
                         self.touch(&frame, &rows[i])?;
                         refused += 1;
-                    } else if let Err(e) = self.act(rows[i].window, &rows[i].key, "click", json!({})) {
-                        // The reader's press was tried with it.
-                        if reader_on() {
-                            return Err(e);
-                        }
+                    } else if self.act(rows[i].window, &rows[i].key, "click", json!({})).is_err() {
                         refused += 1;
                     }
                     self.io.sleep_ms(2 * POLL_MS);
@@ -956,6 +973,8 @@ impl<'a> Tray<'a> {
                 if turns == 1 {
                     self.close()?;
                     self.pull_down()?;
+                    // Opened again, its stacks are closed.
+                    pressed.clear();
                     (turns, same, back) = (2, 0, false);
                     last.clear();
                     continue;
@@ -1123,12 +1142,21 @@ impl<'a> Tray<'a> {
         Err(format!("no notification matches after {} ms; Notification Center shows {}", req.timeout_ms, list_or_none(&names)))
     }
 
+    /// Presses the closed stack `row` of `frame` once, for a screen reader, and waits for it to open: a second press could open
+    /// a notification.
+    fn open_stack(&mut self, frame: &ObserveFrame, row: &TrayRow) -> Result<(), String> {
+        let closed = |f: &ObserveFrame| tray::laid_rows(f).iter().filter(|r| r.stacked && r.reads_as(row)).count();
+        let before = closed(frame);
+        self.act(row.window, &row.key, "click", json!({}))?;
+        self.until(STEP_MS, |t| Ok((closed(&t.read()?) < before).then_some(())))?.ok_or_else(|| unopened(row))
+    }
+
     /// Opens the stack `row` tops: a tap on it opens the stack, not the notification.
     fn unstack(&mut self, row: &TrayRow) -> Result<TrayRow, String> {
         if let Err(e) = self.act(row.window, &row.key, "click", json!({})) {
             // The list was still being laid out when the row was read: the same row has another key now.
-            // It may have opened the stack: a second press would open the notification.
-            if e.starts_with(code::AMBIGUOUS) && reader_on() {
+            // Any other failure was the reader's press, which may have opened the stack: a second would open the notification.
+            if reader_on() && !e.starts_with(code::STALE) {
                 return Err(e);
             }
             let frame = self.read()?;
@@ -1302,9 +1330,15 @@ impl<'a> Tray<'a> {
     }
 }
 
-/// Whether the last read says that a screen reader takes the touches.
+/// Whether a screen reader takes the touches, or may: then nothing is pressed twice.
 fn reader_on() -> bool {
-    reader_press::last() == Takes::Yes
+    reader_press::last() != Takes::No
+}
+
+/// A stack still closed after a screen reader's press.
+fn unopened(row: &TrayRow) -> String {
+    let stack = called(row.title.as_deref(), row.text.as_deref());
+    format!("a screen reader is on, so the stack of {stack} was pressed once, and it isn't open")
 }
 
 fn center(b: Bounds) -> (i32, i32) {

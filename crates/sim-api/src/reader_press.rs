@@ -265,11 +265,7 @@ pub(crate) fn send(s: &mut Session, method: &str, p: &Value, plain: Plain) -> Re
         Some(android) => android.device(&udid).is_ok_and(|d| d.check_display_input().is_ok()),
         None => true,
     };
-    let runs = || match &android {
-        Some(android) => crate::android_settings::talkback_runs(android, &android.device(&udid)?),
-        None => crate::ios::voiceover_runs(&mut s.ios, p),
-    };
-    if !takes_it(takes, touches, runs)? {
+    if !takes_it(takes, touches, || runs(s, platform, &udid, p))? {
         return plain(s, method, p);
     }
     let Some(aim) = aim else { return Err(taken(platform, method, bare.unwrap_or_default())) };
@@ -277,6 +273,15 @@ pub(crate) fn send(s: &mut Session, method: &str, p: &Value, plain: Plain) -> Re
     let answer = plain(s, "act", &acting)?;
     let held = acting["action"] != "click";
     done(platform, &answer, || crate::screen_reader_nav::press_android(s, &udid, &aim.node, held))
+}
+
+/// Whether the platform's reader runs on `udid`, the device that `p` names.
+pub(crate) fn runs(s: &mut Session, platform: Platform, udid: &str, p: &Value) -> Result<bool, String> {
+    if platform == Platform::Android {
+        let android = s.android.backend().clone();
+        return crate::android_settings::talkback_runs(&android, &android.device(udid)?);
+    }
+    crate::ios::voiceover_runs(&mut s.ios, p)
 }
 
 /// The refusal of a touch for no element.
@@ -335,8 +340,7 @@ fn action(platform: Platform, aim: &Aim, p: &Value) -> Result<Value, String> {
 }
 
 /// Whether iOS's `act click`, which answered `acted` with VoiceOver on, pressed: an error says that it didn't, or may not
-/// have (`act`'s text edits, which put the focus on their field so).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// have (`act`'s text edits, which put the focus on their field so, and `notification`).
 pub(crate) fn pressed_ios(acted: &Value) -> Result<(), String> {
     done(Platform::Ios, acted, || Ok(Pressed::Nothing("it has no other way to be pressed".into()))).map(drop)
 }

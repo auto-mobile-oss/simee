@@ -3788,7 +3788,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
          another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row \
          that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a \
-         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. With a screen reader on, what is tapped gets the reader's own press, once, or an error says why not; what needs a swipe (on iOS a dismissal, or a row out of reach) \
+         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. With a screen reader on, what is tapped gets the reader's own press, once, or an error says why not; what needs a swipe (on iOS a dismissal, a row out of reach, or a `button` or reply on a row that a hold doesn't open) \
          is unsupported, as is Android's backend stock but for find and wait. Not on a watch, whose stream isn't a shade",
     ),
     (

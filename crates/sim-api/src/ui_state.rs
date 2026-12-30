@@ -21,6 +21,7 @@
 //! longer shows its hint, so the caption is what still names it on the next call.
 
 use serde_json::{Map, Value, json};
+use sim_android::ui::NOT_SENT;
 use sim_core::a11y::Role;
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::platform::Platform;
@@ -28,6 +29,7 @@ use sim_core::selector::scroll_search::{Direction, Limits};
 use sim_core::selector::{Query, Resolved};
 
 use crate::by_selector::{Goal, Io, Target, ensure_checked, parsed, pick, scroll_to};
+use crate::observe::code;
 use crate::params::{opt_u64, str_param};
 use crate::reader_press::{self, Press};
 
@@ -572,7 +574,10 @@ impl Form<'_> {
         let limits = Limits { max_time_ms: self.left().min(SEARCH_MS), ..Limits::default() };
         let target = Target { query: query.clone(), name: format!("{want:?}") };
         match self.scroll_to(Direction::Down, target, limits) {
-            Err(e) if e.contains(NO_SCROLL) => return Err(format!("it was opened, but {want:?} isn't among the choices on screen: {e}")),
+            // Not looked for: a swipe that a reader takes, or a check for one that failed.
+            Err(e) if e.contains(NO_SCROLL) || e.contains(NOT_SENT) => {
+                return Err(format!("it was opened, but {want:?} isn't among the choices on screen: {e}"));
+            }
             Err(_) => return Ok(None),
             Ok(()) => {}
         }
@@ -598,6 +603,8 @@ impl Form<'_> {
             (Want::Value(v), _) => self.menu(field, at, frame, v, &mut done),
         };
         done.error = set.err();
+        // A press that may have landed may have changed it.
+        done.changed |= done.error.as_ref().is_some_and(|e| e.starts_with(code::AMBIGUOUS));
         done
     }
 

@@ -30,6 +30,9 @@ struct Form {
     reader: bool,
     aimed: Vec<Option<String>>,
     unpressed: bool,
+    /// What a tap answers after it may have landed, and why a swipe isn't sent.
+    unsure: bool,
+    unchecked: bool,
 }
 
 const SIZES: [&str; 4] = ["S", "M", "L", "XL"];
@@ -57,6 +60,8 @@ impl Default for Form {
             reader: false,
             aimed: Vec::new(),
             unpressed: false,
+            unsure: false,
+            unchecked: false,
         }
     }
 }
@@ -169,6 +174,9 @@ impl Io for Form {
             if self.unpressed {
                 return Err("not sent: TalkBack is on, where one tap only selects: a banner is over it".into());
             }
+            if self.unsure {
+                return Err("ambiguous: TalkBack is on, and the element may or may not have been pressed: it changed".into());
+            }
         }
         match method {
             "act" => {
@@ -205,6 +213,7 @@ impl Io for Form {
                 }
                 Ok(Value::Null)
             }
+            "swipe" if self.unchecked => Err("not sent: whether a screen reader runs couldn't be read: adb".into()),
             "swipe" => {
                 self.scrolled = true;
                 Ok(Value::Null)
@@ -434,4 +443,25 @@ fn a_press_the_reader_didnt_make_and_a_swipe_it_takes_are_the_fields_errors() {
     let e = out["fields"][0]["error"].as_str().expect("an error");
     assert!(out["set"] == json!(false) && e.contains("TalkBack is on and takes a swipe") && e.contains("screen_reader_nav"), "{out}");
     assert!(f.sent.is_empty() && f.notes.is_empty(), "{:?}", f.sent);
+}
+
+#[test]
+fn a_press_that_may_have_landed_may_have_changed_the_field() {
+    for name in ["Color", "Minutes"] {
+        for (unsure, starts) in [(true, "ambiguous: "), (false, "not sent: ")] {
+            let mut f = Form { reader: true, unsure, unpressed: !unsure, ..Form::default() };
+            let out = f.fill(json!([{"selector": on(name), "value": "30"}]));
+            let field = &out["fields"][0];
+            assert!(field["error"].as_str().is_some_and(|e| e.starts_with(starts)), "{out}");
+            assert_eq!((&field["changed"], f.aimed.len()), (&json!(unsure), 1), "{out}");
+        }
+    }
+}
+
+#[test]
+fn a_choice_that_couldnt_be_looked_for_isnt_said_to_be_missing() {
+    let mut f = Form { unchecked: true, ..Form::default() };
+    let out = f.fill(json!([{"selector": on("Color"), "value": "Mauve"}]));
+    let e = out["fields"][0]["error"].as_str().expect("an error");
+    assert!(e.contains("whether a screen reader runs couldn't be read") && !e.contains("no choice is"), "{e}");
 }

@@ -40,8 +40,8 @@ impl Editor for Device<'_> {
         reader_press::takes_it(reader_press::last(), || true, || super::voiceover_runs(s, &json!({"device": udid})))
     }
 
-    fn click(&mut self, window: i64, key: &str) -> Result<Value, String> {
-        let p = json!({"device": self.udid, "window": window, "key": key, "action": "click"});
+    fn click(&mut self, window: i64, key: &str, expect: &Value) -> Result<Value, String> {
+        let p = json!({"device": self.udid, "window": window, "key": key, "action": "click", "expect": expect});
         super::act_node(self.s, self.reader, self.udid, &p)
     }
 
