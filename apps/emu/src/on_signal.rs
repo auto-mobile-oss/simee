@@ -66,6 +66,19 @@ pub(crate) fn shutdown_signals() -> std::sync::mpsc::Receiver<i32> {
     rx
 }
 
+/// Undoes, in this thread, the mask a program that emu starts inherits from it ([`shutdown_signals`]):
+/// for one whose own children should be stoppable as usual.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub(crate) fn unblock() {
+    // SAFETY: plain libc signal-mask calls on a stack-allocated, initialized sigset.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+    }
+}
+
 /// Windows has no signals: the console's control events (Ctrl-C, closing the window, logoff,
 /// shutdown) arrive on the same receiver as the signal numbers they stand for.
 #[cfg(windows)]

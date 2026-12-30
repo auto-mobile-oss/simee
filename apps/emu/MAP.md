@@ -6,6 +6,7 @@ the Android emulator binary, a drop-in for the SDK's `emulator`: `args.rs` (SDK 
 
 - `authorize.rs` (the first boot of an API 29/30 user image: a debug boot pushes the host's adb key to `/data/misc/adb/adb_keys`, then the guest reboots normally; #2295)
 - `console.rs` (console server, running-instance file; its commands build and test on any host)
+- `container.rs` (`-backend container`, #210: Android in a container on the host's kernel through `emu_container`, with emu's ports, running-instance file and a console that says what a container lacks; emu itself is the container's helper under a hidden argument)
 - `display_server.rs` (frames and input on `display.sock` (an owner-only named pipe on Windows), frames through a shared ring for clients that ask; builds and tests on any host)
 - `drive.rs` (a device whose drive is unplugged or unmounted stops and says so; a start without it is refused, #5615)
 - `first_boot.rs` (a new device's disks get their names when its first boot is over, and guest flushes reach the drive from then on, #3273)

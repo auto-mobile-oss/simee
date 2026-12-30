@@ -9,6 +9,7 @@ simee_binary(
     cfgs = ["soft", "boots"],
     deps = [
         "//crates/emu-avd:simee-emu-avd",
+        "//crates/emu-container:simee-emu-container",
         "//crates/emu-ext4:simee-emu-ext4",
         "//crates/emu-gfxstream:simee-emu-gfxstream",
         "//crates/emu-hvf:simee-emu-hvf",
