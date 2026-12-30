@@ -153,6 +153,7 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
         &LINUX_X86_64,
         vec![StoodIn::library("libmine.so")],
         &Ready {
+            codecs: None,
             runtime,
             framework,
             resources,

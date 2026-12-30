@@ -104,6 +104,16 @@ fn compile(compiler: &Path, source: &Path, library: &Path, canceled: &(dyn Fn() 
     Ok(())
 }
 
+/// Who decodes, and what.
+#[derive(Clone, Copy, Debug)]
+pub struct Codecs<'a> {
+    /// A program that with `args` answers `sim_camera::codec`'s requests from its input to its output.
+    pub program: &'a Path,
+    pub args: &'a [&'a str],
+    /// The formats it decodes, as Android names them.
+    pub formats: &'a [&'a str],
+}
+
 /// What a run and [`stubs()`] have in common.
 #[derive(Clone, Copy)]
 pub struct Host<'a> {
@@ -114,6 +124,8 @@ pub struct Host<'a> {
     pub native: &'a Native,
     /// The folder with ANGLE's libraries and a renderer in software ([`OPENGL`]), for the app's own OpenGL.
     pub opengl: Option<&'a Path>,
+    /// What decodes video for the app; without it, its list of codecs is empty.
+    pub codecs: Option<Codecs<'a>>,
     /// The boot image a run starts from ([`crate::image`]); without one it starts from the jars.
     pub image: Option<&'a Path>,
     /// What confines the app's code to the run's folder; without one it runs as this user.
@@ -396,7 +408,11 @@ pub(crate) fn run_with(req: &Request<'_>, more: &More<'_>) -> Result<launch::Out
     let runtime = req.host.runtime.build().release;
     let copies = mapped::only_true_notes(req.apk, runtime)?;
     let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket), more: *more };
-    let out = start(&req.host, req.work, &args, &with, &req.limits)?;
+    let go = || start(&req.host, req.work, &args, &with, &req.limits);
+    #[cfg(unix)]
+    let out = crate::codecs::beside(req.host.codecs.as_ref(), req.host.sandbox, req.work, go)?;
+    #[cfg(not(unix))]
+    let out = go()?;
     if spans::on() {
         spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
     }

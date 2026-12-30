@@ -6,8 +6,8 @@ use openh264::OpenH264API;
 use openh264::decoder::{Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
 
+use crate::decoder::{VideoDecoder, Yuv};
 use crate::error::{Error, Result};
-use crate::movie::{VideoDecoder, Yuv};
 
 /// OpenH264 as a [`VideoDecoder`].
 pub(crate) struct OpenH264 {

@@ -348,10 +348,21 @@ fun bind(app: App, config: Configuration, disabled: LongArray, made: (ActivityTh
   return thread
 }
 
-/** Frames come from the handler, not from vsync, but a frame still asks the vsync receiver for its timeline. */
+/**
+ * Frames come from the handler, not from vsync, but a frame still asks the vsync receiver for its timeline: any thread's,
+ * as a player of video has a Choreographer of its own.
+ */
 fun frames() {
-  val choreographer = android.view.Choreographer.getInstance()
-  val receiver = Class.forName("android.view.Choreographer\$FrameDisplayEventReceiver").declaredConstructors.first { it.parameterCount == 4 }
-  receiver.isAccessible = true
-  choreographer.set("mDisplayEventReceiver", receiver.newInstance(choreographer, Looper.getMainLooper(), 0, 0L))
+  val type = android.view.Choreographer::class.java
+  val maker = Class.forName("android.view.Choreographer\$FrameDisplayEventReceiver").declaredConstructors.first { it.parameterCount == 4 }.apply { isAccessible = true }
+  val receiver = field(type, "mDisplayEventReceiver")
+  val threads = field(type, "sThreadInstance")
+  @Suppress("UNCHECKED_CAST") val was = threads.get(null) as ThreadLocal<android.view.Choreographer>
+  // It is final, which reflection keeps to: a class's statics are in the class itself.
+  unsafe.putObject(type, field(java.lang.reflect.Field::class.java, "offset").getInt(threads).toLong(), object : ThreadLocal<android.view.Choreographer>() {
+    override fun get() = was.get()!!.also { if (receiver.get(it) == null) receiver.set(it, maker.newInstance(it, Looper.myLooper(), 0, 0L)) }
+
+    override fun remove() = was.remove()
+  })
+  android.view.Choreographer.getInstance()
 }

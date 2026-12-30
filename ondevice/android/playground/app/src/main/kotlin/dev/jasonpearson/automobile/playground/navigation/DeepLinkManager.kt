@@ -174,6 +174,11 @@ object DeepLinkManager {
           Log.d(TAG, "Parsed as DemoAccessibilityFieldsDestination")
           DemoAccessibilityFieldsDestination
         },
+      PATH_DEMO_GLASS_EFFECTS to
+        { _: String ->
+          Log.d(TAG, "Parsed as DemoGlassEffectsDestination")
+          DemoGlassEffectsDestination
+        },
     )
 
   private fun parseParameterizedPath(path: String): AppDestination? =
@@ -292,6 +297,7 @@ object DeepLinkManager {
       PATH_DEMO_SHARED_ROW_ID_LIST to "Demo Shared Row Id List",
       PATH_DEMO_CONTROL_SHAPES to "Demo Control Shapes",
       PATH_DEMO_A11Y_FIELDS to "Demo Accessibility Fields",
+      PATH_DEMO_GLASS_EFFECTS to "Demo Glass Effects",
     )
 
   private fun parameterizedDestinationName(path: String): String? =
@@ -379,6 +385,7 @@ object DeepLinkManager {
         "Demo Shared Row Id List" to buildUri(PATH_DEMO_SHARED_ROW_ID_LIST),
         "Demo Control Shapes" to buildUri(PATH_DEMO_CONTROL_SHAPES),
         "Demo Accessibility Fields" to buildUri(PATH_DEMO_A11Y_FIELDS),
+        "Demo Glass Effects" to buildUri(PATH_DEMO_GLASS_EFFECTS),
       )
     Log.d(TAG, "Generated ${deepLinks.size} deep links")
     return deepLinks
