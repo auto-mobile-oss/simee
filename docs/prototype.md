@@ -568,14 +568,15 @@ An app of the prototype's own (`prototype_stamp`) needn't be running. Name it wi
 
 ## Live updates on Android
 
-`"progress": {"value": {"value": 0.4, "promote": true}}` asks Android 16 to show the notification as a live update:
+`"progress": {"value": {"value": 0.4, "promote": true}}` asks Android 16 QPR1 (API 36.1) or later to show the
+notification as a live update:
 a chip in the status bar and a place at the top of the shade (#4092). Post it again with the same id to move the bar.
 
 - `promote` makes the notification ongoing, so it stays until it is posted without `promote` or canceled.
 - The system decides. `inspect` has `promoted: true` on the notification while it is shown as one. Android refuses it for
   the `bigPicture`, `inbox` and `messaging` styles, on a channel of importance `min`, and when the user turned live
   updates off for the app.
-- Before Android 16 it is a notification with a progress bar. iOS shows neither the bar nor a Live Activity.
+- Before that, Android 16.0 (API 36.0) included, it is a notification with a progress bar. iOS shows neither the bar nor a Live Activity.
 - In a stamped app, `promote: true` has to be somewhere in the spec. One that only a response brings isn't shown as a
   live update, because the app then lacks the permission.
 
