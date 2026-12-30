@@ -172,6 +172,7 @@ while read -r l; do echo "UID $l"; done < /proc/self/uid_map
 [ -e /proc/1/root/etc/hostname ] && echo LEAK_PROC_ROOT
 [ -s /proc/kcore ] && echo KCORE_VISIBLE
 [ -e /dev/null ] && echo devnull
+[ -e /proc/sys/kernel/kptr_restrict ] && { echo 2 > /proc/sys/kernel/kptr_restrict; read -r v < /proc/sys/kernel/kptr_restrict; echo "KPTR $v"; }
 [ -L /dev/ptmx ] && echo ptmx
 while read -r k v; do case "$k" in Uid:|Gid:|Groups:) echo "PROC $k $v";; esac; done < /proc/self/status
 "#;
@@ -227,6 +228,14 @@ fn real_host_mounts_pivots_and_leaves_no_path_to_the_host() {
         if let Some(o) = opts(path) {
             assert!(o.split(',').any(|f| f == "ro"), "{path} should be read-only: {o}");
         }
+    }
+
+    // The setting Android's init insists on takes a write, which stays in the container.
+    let kptr = "/proc/sys/kernel/kptr_restrict";
+    if FsView.exists(kptr) {
+        assert!(stdout.contains("KPTR 2"), "{stdout}\n{stderr}");
+        let line = mounts.iter().find(|l| mountpoint(l) == kptr).expect("a mount of its own");
+        assert!(line.contains(" - tmpfs tmpfs "), "not the host's: {line}");
     }
 
     // Container root is not host root.

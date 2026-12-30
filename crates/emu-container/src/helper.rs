@@ -1,4 +1,4 @@
-//! The three things the container's launcher needs a process for that a shell script can't do, and
+//! The things the container's launcher needs a process for that a shell script can't do, and
 //! that safe Rust can through `rustix`'s wrappers (so this crate still has no `unsafe`):
 //!
 //! - `die-with-parent --parent <pid> -- <command…>`: asks the kernel to SIGKILL this process when
@@ -30,6 +30,9 @@
 //!   the new pid namespace the parent reads as 0, so that check uses the launcher's control pipe,
 //!   which is stdin and which the launcher keeps open for the container's lifetime: a hung-up
 //!   pipe means the launcher died.
+//! - `uncover-proc <pid>`: joins the container of process `pid` and unmounts the `/proc` that
+//!   Android's `/init` mounted over the launcher's, so that the masked and read-only paths and the
+//!   container's own settings files are what the guest sees. The launcher runs it (`launch::start`).
 //!
 //! The helper is whichever executable the caller names ([`crate::launch::Helper`]): `emu` itself
 //! under a hidden subcommand, or this crate's `simee-container-helper` binary.
@@ -42,6 +45,7 @@ pub enum Request {
     DieWithParent { parent: u32, command: Vec<String> },
     BecomeRoot { parent: u32, command: Vec<String> },
     Pivot { root: String, init: Vec<String> },
+    UncoverProc { pid: u32 },
 }
 
 /// The environment `/init` starts with (Android's init sets up the rest).
@@ -66,19 +70,32 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             }
             Ok(Request::Pivot { root: root.clone(), init: split(rest)? })
         }
+        [cmd, pid] if cmd == "uncover-proc" => {
+            Ok(Request::UncoverProc { pid: pid.parse().map_err(|_| format!("uncover-proc {pid}: not a pid"))? })
+        }
         _ => {
-            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> -- <command…> | pivot <root> -- <init…>"
+            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> -- <command…> | pivot <root> -- <init…> | uncover-proc <pid>"
                 .into())
         }
     }
 }
 
-/// Runs the helper: returns only on failure (success replaces the process).
+/// Runs the helper. For the requests that end in a command it returns only on failure: success
+/// replaces the process.
 pub fn main(args: &[String]) -> ExitCode {
-    let result = parse(args).and_then(|r| run(&r));
-    // `run` returns only when something went wrong.
-    eprintln!("emu: container helper: {}", result.err().unwrap_or_default());
-    ExitCode::from(1)
+    match parse(args).and_then(|r| run(&r)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("emu: container helper: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// How many mounts are stacked on `/proc`, from a `mountinfo` file's text.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn mounts_on_proc(mountinfo: &str) -> usize {
+    mountinfo.lines().filter(|l| l.split(' ').nth(4) == Some("/proc")).count()
 }
 
 #[cfg(target_os = "linux")]
@@ -124,6 +141,26 @@ fn run(req: &Request) -> Result<(), String> {
             }
             let err = Command::new(&init[0]).args(&init[1..]).env_clear().env("PATH", INIT_PATH).exec();
             Err(format!("running {}: {err}", init[0]))
+        }
+        Request::UncoverProc { pid } => {
+            use rustix::mount::{UnmountFlags, unmount};
+            use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
+            use std::os::fd::AsFd;
+            let at = |what: &'static str| move |e: rustix::io::Errno| format!("{what}: {e}");
+            let open = |name: &str| {
+                let path = format!("/proc/{pid}/ns/{name}");
+                std::fs::File::open(&path).map_err(|e| format!("{path}: {e}"))
+            };
+            // All read before joining: this process has no entry in the container's own /proc.
+            let mounts = std::fs::read_to_string(format!("/proc/{pid}/mountinfo")).map_err(|e| format!("the container's mounts: {e}"))?;
+            let (user, mount) = (open("user")?, open("mnt")?);
+            if mounts_on_proc(&mounts) < 2 {
+                return Ok(()); // An image whose init leaves /proc alone.
+            }
+            // The user namespace first: it gives the capabilities the other one asks for.
+            move_into_link_name_space(user.as_fd(), Some(LinkNameSpaceType::User)).map_err(at("joining the user namespace"))?;
+            move_into_link_name_space(mount.as_fd(), Some(LinkNameSpaceType::Mount)).map_err(at("joining the mount namespace"))?;
+            unmount("/proc", UnmountFlags::DETACH).map_err(at("unmounting the /proc init made"))
         }
     }
 }
@@ -193,7 +230,16 @@ mod tests {
             Ok(Request::DieWithParent { parent: 42, command: a("unshare --user -- sh") })
         );
         assert_eq!(parse(&a("become-root --parent 42 -- sh -c true")), Ok(Request::BecomeRoot { parent: 42, command: a("sh -c true") }));
+        assert_eq!(parse(&a("uncover-proc 42")), Ok(Request::UncoverProc { pid: 42 }));
         assert_eq!(parse(&a("pivot /r -- /init qemu=1")), Ok(Request::Pivot { root: "/r".into(), init: a("/init qemu=1") }));
+    }
+
+    #[test]
+    fn counts_the_mounts_on_proc_itself() {
+        let ours = "307 302 0:60 / /proc rw,nosuid - proc proc rw\n308 307 0:60 /sys /proc/sys ro,nosuid - proc proc rw\n";
+        assert_eq!(mounts_on_proc(ours), 1);
+        assert_eq!(mounts_on_proc(&format!("{ours}400 307 0:71 / /proc rw,relatime - proc proc rw,gid=3009,hidepid=invisible\n")), 2);
+        assert_eq!(mounts_on_proc(""), 0);
     }
 
     #[test]
@@ -212,6 +258,8 @@ mod tests {
             "become-root -- sh",
             "become-root --parent x -- sh",
             "become-root --parent 1 --",
+            "uncover-proc",
+            "uncover-proc x",
             "frobnicate",
         ] {
             assert!(parse(&a(bad)).is_err(), "{bad:?}");

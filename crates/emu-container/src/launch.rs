@@ -482,7 +482,9 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     // expose the host kernel (kcore, the sysrq trigger) or tune it (/proc/sys).
     let proc = at("proc");
     steps.push(Step::Mkdir(proc.clone()));
-    steps.push(mount(Some("proc"), "proc", proc.clone(), &["nosuid", "nodev", "noexec"]));
+    // hidepid and gid (AID_READPROC) as Android's init mounts it: this one is what the guest gets
+    // (`start` takes init's off again).
+    steps.push(mount(Some("proc"), "proc", proc.clone(), &["nosuid", "nodev", "noexec", "hidepid=invisible", "gid=3009"]));
     for name in PROC_MASKED_FILES {
         if view.exists(&format!("/proc/{name}")) {
             steps.push(Step::Mount(Mount {
@@ -516,7 +518,9 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     let sysctls = spec.dir.join("sysctl");
     for (i, (name, value)) in SYSCTLS.iter().filter(|(name, _)| view.exists(&format!("/proc/sys/{name}"))).enumerate() {
         if i == 0 {
+            // In memory, and mounted here only until the pivot: no host disk shows up in the guest.
             steps.push(Step::Mkdir(sysctls.clone()));
+            steps.push(mount(Some("tmpfs"), "tmpfs", sysctls.clone(), &["mode=755", "nosuid", "nodev", "noexec"]));
         }
         let own = sysctls.join(name.replace('/', "."));
         steps.push(Step::Write { path: own.clone(), content: format!("{value}\n"), mode: 0o644 });
@@ -954,8 +958,9 @@ struct Kmsg {
 
 impl Kmsg {
     /// Makes the pipe at `path` and copies it to `log`, on a thread, until this and every other
-    /// writer is gone.
-    fn start(path: PathBuf, mut log: std::fs::File) -> Result<Kmsg> {
+    /// writer is gone. `first` runs when the first line has come and before any more is read. The
+    /// pipe holds one page until then, so a guest with more to say waits for `first` to finish.
+    fn start(path: PathBuf, mut log: std::fs::File, first: impl FnOnce(&mut std::fs::File) + Send + 'static) -> Result<Kmsg> {
         use rustix::fs::{Mode, OFlags};
         let what = |doing: &str| format!("{doing} {}", path.display());
         match std::fs::remove_file(&path) {
@@ -971,12 +976,20 @@ impl Kmsg {
             .map_err(|e| io(what("reading"))(e.into()))?;
         let writer = std::fs::OpenOptions::new().write(true).open(&path).map_err(io(what("opening")))?;
         rustix::fs::fcntl_setfl(&reader, OFlags::empty()).map_err(|e| io(what("reading"))(e.into()))?;
+        #[cfg(target_os = "linux")]
+        rustix::pipe::fcntl_setpipe_size(&reader, 4096).map_err(|e| io(what("making room for one page in"))(e.into()))?;
         let mut reader = std::fs::File::from(reader);
         std::thread::Builder::new()
             .name("container-kmsg".into())
             .spawn(move || {
                 // Keeps reading if the log can't take it (a full disk): a full pipe would stop the guest.
                 let mut buf = [0; 4096];
+                if let Ok(n @ 1..) = std::io::Read::read(&mut reader, &mut buf) {
+                    let _ = std::io::Write::write_all(&mut log, &buf[..n]);
+                    first(&mut log);
+                }
+                #[cfg(target_os = "linux")]
+                let _ = rustix::pipe::fcntl_setpipe_size(&reader, 1 << 16);
                 while let Ok(n @ 1..) = std::io::Read::read(&mut reader, &mut buf) {
                     let _ = std::io::Write::write_all(&mut log, &buf[..n]);
                 }
@@ -1039,8 +1052,23 @@ pub fn start(plan: &Plan, log: &Path) -> Result<Container> {
     let file = std::fs::File::create(log).map_err(io(format!("creating {}", log.display())))?;
     let err = file.try_clone().map_err(io("duplicating the log handle"))?;
     check_searchable(&plan.idmap, &dir.join("kmsg"))?;
-    let kmsg = Kmsg::start(dir.join("kmsg"), file.try_clone().map_err(io("duplicating the log handle"))?)?;
+    // Android's init mounts a /proc of its own over the plan's before it logs anything, and tries the
+    // settings in `SYSCTLS` well over a page of log later. So its /proc comes off at the first line.
+    let (pid, started) = std::sync::mpsc::channel::<u32>();
+    let helper = plan.helper.clone();
+    let uncover = move |log: &mut std::fs::File| {
+        let Ok(pid) = started.recv() else { return };
+        let argv = helper.argv(&["uncover-proc".into(), pid.to_string()]);
+        let failed = match Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).output() {
+            Ok(out) if out.status.success() => return,
+            Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            Err(e) => format!("running {}: {e}", argv[0]),
+        };
+        let _ = std::io::Write::write_all(log, format!("emu: the guest's own /proc stays: {failed}\n").as_bytes());
+    };
+    let kmsg = Kmsg::start(dir.join("kmsg"), file.try_clone().map_err(io("duplicating the log handle"))?, uncover)?;
     let (child, net) = spawn_container(plan, &plan.script_logging_to(&kmsg.path), dir, Stdio::from(file), Stdio::from(err))?;
+    let _ = pid.send(child.id());
     Ok(Container { child, net, _kmsg: Some(kmsg) })
 }
 
@@ -1189,6 +1217,7 @@ mod tests {
                 "ro /proc/sys",
                 "bind /proc/sysrq-trigger -> /proc/sysrq-trigger",
                 "ro /proc/sysrq-trigger",
+                "tmpfs /avd/Pixel.avd/simee/container/sysctl",
                 "bind /avd/Pixel.avd/simee/container/sysctl/kernel.kptr_restrict -> /proc/sys/kernel/kptr_restrict",
                 "bind /avd/Pixel.avd/simee/container/sysctl/vm.mmap_rnd_bits -> /proc/sys/vm/mmap_rnd_bits",
                 "rbind /sys -> /sys",
@@ -1479,18 +1508,22 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let (pipe, log) = (dir.join("kmsg"), dir.join("boot.log"));
         std::fs::write(&pipe, "a leftover").expect("an old file");
-        let kmsg = Kmsg::start(pipe.clone(), std::fs::File::create(&log).expect("log")).expect("start");
+        let first = |log: &mut std::fs::File| std::io::Write::write_all(log, b"(first)\n").expect("write");
+        let kmsg = Kmsg::start(pipe.clone(), std::fs::File::create(&log).expect("log"), first).expect("start");
         // Two writers, one after the other, as init and what it starts are.
         for line in ["<6>init: init first stage started!\n", "<3>apexd: no\n"] {
             std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).open(&pipe).expect("open"), line.as_bytes())
                 .expect("write");
         }
-        let want = "<6>init: init first stage started!\n<3>apexd: no\n";
+        // Once, after the first write; the second line may have been in the pipe by then.
+        let (a, b) = ("<6>init: init first stage started!\n", "<3>apexd: no\n");
+        let either = [format!("{a}(first)\n{b}"), format!("{a}{b}(first)\n")];
+        let read = || std::fs::read_to_string(&log).expect("log");
         let end = Instant::now() + Duration::from_secs(10);
-        while std::fs::read_to_string(&log).expect("log") != want && Instant::now() < end {
+        while !either.contains(&read()) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(std::fs::read_to_string(&log).expect("log"), want);
+        assert!(either.contains(&read()), "{}", read());
         drop(kmsg);
         assert!(!pipe.exists());
         std::fs::remove_dir_all(&dir).expect("clean up");

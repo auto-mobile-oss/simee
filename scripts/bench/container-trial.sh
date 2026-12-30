@@ -22,7 +22,9 @@ case $arm in
     ./target/release/examples/boot "$RUNNER_TEMP/container" "$port" 900 >"$out/launcher.txt" 2>&1 &
     pid=$!
     for _ in $(seq 600); do grep -q '^started' "$out/launcher.txt" && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-    cat "$out/launcher.txt" ;;
+    cat "$out/launcher.txt"
+    ps -eo pid,ppid,uid,args >"$out/host-ps.txt"
+    sleep 1; sudo cat "/proc/$(sed -n 's/^started pid //p' "$out/launcher.txt")/mountinfo" | tee "$out/mountinfo.txt" >/dev/null ;;
   docker)
     img=redroid/redroid:15.0.0_64only-250627@sha256:b51bde9cef80f7bd7581148192f2b2f4d41f23c6344cfe88eceeb8ddd67490ee
     docker pull -q "$img"
