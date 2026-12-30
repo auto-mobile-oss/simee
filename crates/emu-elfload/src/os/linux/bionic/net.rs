@@ -196,8 +196,14 @@ pub unsafe extern "C" fn getaddrinfo(node: *const c_char, service: *const c_char
         // SAFETY: strings or null, glibc's hints, and a place for its list.
         let r = unsafe { glibc_getaddrinfo(number.as_ref().map_or(node, |n| n.as_ptr()), service, &ask, &mut list) };
         if r != 0 {
-            // An address of the other family than asked for is left out.
-            refused = if number.is_some() { refused } else { error(r) };
+            // An address of the other family than asked for is left out. Android says of a name nobody knows that it has
+            // no address (`AI_NUMERICHOST`, 4, looks up none).
+            let unknown = r == -2 && !node.is_null() && asked & 4 == 0;
+            refused = match number {
+                Some(_) => refused,
+                None if unknown => EAI_NODATA,
+                None => error(r),
+            };
             continue;
         }
         let mut at = list;
