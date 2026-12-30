@@ -31,6 +31,8 @@ sim-netshape.workspace = true
 signal-hook.workspace = true
 # `process::alive`: signal 0.
 rustix.workspace = true
+# `browser`: the DevTools protocol over a WebSocket (Windows).
+tungstenite.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The API's transport on Windows: a named pipe only its owner can open (`src/transport.rs`).

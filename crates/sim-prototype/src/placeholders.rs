@@ -1,6 +1,6 @@
 //! Advisory placeholder findings: a `{item.x}`, `{index}`, `{props.x}` or `{key}` in a display
-//! field that does not bind it, so the device draws it as written (`chip.label`, `badge.text`,
-//! `textField.placeholder`). The lint reads a spec that validation accepted, reports each by JSON
+//! field that does not bind it, so the device draws it as written (`textField.placeholder`,
+//! `checkbox.label`, state in a `chip.label`). The lint reads a spec that validation accepted, reports each by JSON
 //! path with the reason and never refuses it (the `placeholderFindings` of a `show` answer, at
 //! most [`MAX_FINDINGS`], with `total` when capped).
 //!
@@ -120,8 +120,16 @@ pub fn lint(spec: &Value) -> Findings {
     let scopes = key_scopes(spec, &data);
     let mut findings = Vec::new();
     for (path, text) in crate::gates::text_fields(&crate::tree::Tree::new(spec)) {
-        if bound.contains(&path) || !text.contains('{') {
+        if !text.contains('{') {
             continue;
+        }
+        let mut rows_only = false;
+        if bound.contains(&path) {
+            // A chip's label and a badge's text bind a row's values, not state or props.
+            rows_only = matches!(field_name(spec, &path).as_str(), "chip.label" | "badge.text");
+            if !rows_only {
+                continue;
+            }
         }
         let around = applicable(&scopes, &path);
         let aliases: Vec<&str> =
@@ -129,6 +137,9 @@ pub fn lint(spec: &Value) -> Findings {
         let mut seen = HashSet::new();
         for token in placeholders(text) {
             let Some(kind) = kind(&token[1..token.len() - 1], &aliases, !around.is_empty(), spec) else { continue };
+            if rows_only && kind == "repeat" {
+                continue;
+            }
             if seen.insert(token) {
                 findings.push(Finding {
                     path: path.clone(),

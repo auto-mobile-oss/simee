@@ -42,16 +42,39 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     manifests = ["//:Cargo.toml"],
 )
-# As scripts/bazel-gen.py's OPTIMIZED: the x86 translator's sweeps decode millions of instructions.
-crate.annotation(
-    crate = "iced-x86",
-    repositories = ["crates"],
-    rustc_flags = [
-        "-Copt-level=2",
-        "-Cdebug-assertions=on",
-        "-Coverflow-checks=on",
-    ],
-)
+# The dependencies that Cargo.toml's `[profile.dev.package]` optimizes, checks kept: tests hash, encode and decode a lot with
+# them, and one hashed half a gigabyte for 46 s on grotz. As scripts/bazel-gen.py's OPTIMIZED does for the workspace's own.
+[
+    crate.annotation(
+        crate = name,
+        repositories = ["crates"],
+        rustc_flags = [
+            "-Copt-level=%d" % level,
+            "-Cdebug-assertions=on",
+            "-Coverflow-checks=on",
+        ],
+    )
+    for name, level in {
+        "adler2": 3,
+        "base64": 3,
+        "blake3": 3,
+        "crc32fast": 3,
+        "fdeflate": 3,
+        "flate2": 3,
+        "iced-x86": 2,
+        "jpeg-encoder": 3,
+        "lz4_flex": 3,
+        "miniz_oxide": 3,
+        "png": 3,
+        "serde_json": 3,
+        "sha1": 3,
+        "sha2": 3,
+        "smoltcp": 2,
+        "yaxpeax-arch": 2,
+        "yaxpeax-x86": 2,
+        "zlib-rs": 3,
+    }.items()
+]
 # The codec crates, which the workspace has as optional dependencies only (bazel/codecs/Cargo.toml).
 crate.from_cargo(
     name = "codecs",

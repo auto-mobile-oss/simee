@@ -3484,6 +3484,7 @@ dependencies = [
  "simee-emu-proto",
  "simee-netshape",
  "simee-winpipe",
+ "tungstenite",
 ]
 
 [[package]]
@@ -3709,6 +3710,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-a64cpu"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64walk",
+]
+
+[[package]]
 name = "simee-emu-a64dec"
 version = "0.7.1"
 dependencies = [
@@ -3718,6 +3726,23 @@ dependencies = [
  "yaxpeax-arch",
  "yaxpeax-arm",
  "zip",
+]
+
+[[package]]
+name = "simee-emu-a64diff"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64interp",
+]
+
+[[package]]
+name = "simee-emu-a64interp"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64cpu",
+ "simee-emu-a64dec",
+ "simee-emu-a64walk",
+ "simee-emu-gicv3",
 ]
 
 [[package]]
@@ -4269,8 +4294,6 @@ dependencies = [
 name = "simee-whep-tests"
 version = "0.7.1"
 dependencies = [
- "base64 0.23.1",
- "rustix",
  "serde_json",
  "simee-android",
  "simee-api",
@@ -4278,7 +4301,6 @@ dependencies = [
  "simee-mcp",
  "simee-prototype",
  "simee-rtc",
- "tungstenite",
 ]
 
 [[package]]

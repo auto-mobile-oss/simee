@@ -165,6 +165,7 @@ pub(crate) fn has(feature: Feature) -> bool {
         Feature::CMPXCHG16B => detected!("cmpxchg16b"),
         Feature::AES => detected!("aes"),
         Feature::SHA => detected!("sha"),
+        Feature::PCLMULQDQ => detected!("pclmulqdq"),
         Feature::RDRAND => detected!("rdrand"),
         Feature::RDSEED => detected!("rdseed"),
         _ => true,
@@ -174,7 +175,7 @@ pub(crate) fn has(feature: Feature) -> bool {
 /// An error that names all it lacks if a host with the extensions that `has` says can't run what a guest is offered.
 pub(crate) fn can_run(offered: &Model, has: impl Fn(Feature) -> bool) -> Result<(), Error> {
     use Feature as F;
-    let asked = [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B, F::AES, F::SHA, F::RDRAND, F::RDSEED];
+    let asked = [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B, F::AES, F::SHA, F::PCLMULQDQ, F::RDRAND, F::RDSEED];
     let lacks: Vec<String> = asked.into_iter().filter(|&f| offered.has(f) && !has(f)).map(|f| format!("{f:?}")).collect();
     if lacks.is_empty() { Ok(()) } else { Err(Error::Lacks(lacks.join(", "))) }
 }
