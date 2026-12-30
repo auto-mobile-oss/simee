@@ -9,11 +9,12 @@
 # no-op), `form_factors` (a small table) and `help` (the method list). A round's value is the mean
 # time per call, seen from a Rust client (crates/sim-api/examples/api_overhead.rs), so it holds the
 # client's own reads and writes. That client also times `devices`; it is left out here, because it
-# lists this host's AVDs and simulators, not the API. --quick: one round.
+# lists this host's AVDs and simulators, not the API. Nine rounds after an unrecorded one, about 3 s
+# each. --quick: one round.
 # Reproduces docs/benchmarks.md "One API call".
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
-BENCH_ROUNDS=5
+BENCH_ROUNDS=9
 while [ $# -gt 0 ]; do
   case $1 in
     --simee)
@@ -31,11 +32,13 @@ client="${CARGO_TARGET_DIR:-$BENCH_REPO/target}/release/examples/api_overhead"
 bench_start api-call
 simee_ready
 sock_dir
-for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
+# Round 0 is not recorded: the first two rounds of a run read up to half slower than the rest.
+for BENCH_ROUND in $(seq 0 "$BENCH_ROUNDS"); do
   "$client" --rounds 1 --socket-dir "$SOCK_DIR" "simee=$BENCH_SIMEE" >"$BENCH_WORK/calls" 2>"$BENCH_WORK/calls.err" || {
     cat "$BENCH_WORK/calls.err" >&2
     bench_die "round $BENCH_ROUND: the calls failed"
   }
+  [ "$BENCH_ROUND" = 0 ] && continue
   for method in identity form_factors help; do
     for transport in kept per-call mcp; do
       case $transport in
@@ -48,4 +51,4 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
     done
   done
 done
-bench_finish "kept connection,connection per call,MCP over stdio" "A private simee serve and simee mcp each round; a round is the mean of up to 2,000 calls or 200 ms per cell, after a warm-up."
+bench_finish "kept connection,connection per call,MCP over stdio" "A private simee serve and simee mcp each round; a round is the mean of up to 2,000 calls or 200 ms per cell, after a warm-up and an unrecorded round."
