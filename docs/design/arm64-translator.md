@@ -1,6 +1,7 @@
 # arm64 Android without KVM
 
-A plan, not built. It is the arm64 counterpart of [x86-translator.md](x86-translator.md); measurements are in
+A plan; only the gate of native user code is built ([The stub](#the-stub), `crates/emu-arm64stub`, not used by `emu`
+yet). It is the arm64 counterpart of [x86-translator.md](x86-translator.md); measurements are in
 [research/arm64-translator.md](../research/arm64-translator.md).
 
 ## Hosts
@@ -44,10 +45,84 @@ and this CPU, as `hv/x86.rs` does.
 | Pointer authentication keys belong to the host process | Start a guest's forked process by forking the host's, which keeps the keys; `exec` needs new ones: open |
 | The host kernel answers ID register reads, with the host's features | Offer the guest kernel no feature the host lacks, and accept that an app sees host features the guest hides |
 | `cntvct_el0` is read without a trap | The guest's virtual time is the host's counter less an offset; pausing needs more: open |
-| The vDSO and the guest's own `svc` in trampolines | The filter traps by address range, so only the stub's own calls reach the host |
-| Guest code must not make host system calls | The seccomp filter is a security boundary: allow by the stub's address only, and test it as one |
+| The host's vDSO, and code the guest runs that calls the host directly | The stub unmaps everything that isn't its own or the guest's, the vDSO included |
+| Guest code must not make host system calls | The seccomp filter is a security boundary, and no address of an instruction makes a call safe ([The stub](#the-stub)) |
 
 The last row matters most: a guest that reaches the host's kernel has escaped the emulator.
+
+## The stub
+
+`crates/emu-arm64stub`, the gate of piece 8 (simee#6234).
+
+### The threat
+
+The guest is hostile. It runs natively, so it can run **every instruction in its process, the stub's `svc`s included**,
+with any registers, and it can write any memory that process can write. So a filter that allows calls "from the stub's
+address" protects nothing: the guest branches there. Nor does anything the stub's code checks first: the guest
+branches past it. (An earlier version of this document said to allow by the stub's address only. That is wrong.)
+
+The rule instead: **a system call a thread's filter allows must be harmless to the host whoever makes it, with
+whatever arguments pass the filter.** Instruction addresses appear in the filter only to route calls: the guest's own
+`futex` and `rt_sigreturn` must trap and reach the guest's kernel.
+
+### The design
+
+- **A process of its own.** The stub is a few pages of assembly written into a memory file and `exec`'d, so it starts
+  with none of the supervisor's memory. It then unmaps everything outside its region (the stack the kernel made, the
+  vDSO), and keeps two descriptors besides `/dev/null`: guest RAM and an `eventfd`. `RLIMIT_CORE` is 0.
+- **Guest threads** (one for each vCPU, made at start) may make three calls: `rt_sigreturn`, and `futex` wake and wait
+  on their vCPU's two mailbox words. Everything else traps, `clone`, `mmap`, `mprotect`, `write` and `exit` included.
+  A guest that jumps to the stub's `svc`s gets a signal return (which changes only its own thread) or a `futex` call on
+  its own mailbox.
+- **The mapper**, one more thread, is the only one that may change mappings: `mmap` of the RAM descriptor, shared and
+  fixed, `mprotect` and `munmap`, at most 2 MiB a time, never in the stub's region; `futex` wait on its request word;
+  `write` to the `eventfd`. Anything else kills the process. Guest threads share its address space but can't steer it: it
+  keeps its state in registers, reads only its code and a page mapped read only, and blocks every signal. So a guest
+  process can't map pages of guest RAM the guest's kernel didn't give it, and can't forge "done": only the mapper can
+  write the `eventfd`.
+- **The signal handler** copies registers to the vCPU's mailbox and waits. Its memory is the guest's to corrupt, which
+  gives the guest nothing: a hijacked handler has the same filter.
+- **The supervisor** treats every mailbox as hostile: it copies values once, bounds them, waits with a limit, and must
+  clear `pstate` to EL0's bits before the guest's kernel sees it (`regs::el0_pstate`), or a process could claim to have
+  trapped from EL1.
+- **Fail closed.** A guest that forges a signal frame to block `SIGSYS`, or to move the signal stack to a page that
+  can't be written, is killed by the host's kernel at its next call; the call still doesn't run.
+- **Interrupts.** The supervisor kicks a thread with `SIGUSR1`. A forged frame can block it; `ptrace` then clears the
+  mask. Where `ptrace` isn't allowed, killing the stub is the only recourse.
+
+The host's kernel is still reachable where any native program reaches it: exception entry, page faults, signal delivery,
+the filter itself, and the two calls above. Each stub is a separate process, so speculation attacks between guest
+processes are those between host processes.
+
+### Alternative: `ptrace` only
+
+`PTRACE_SYSEMU` stops a thread at each system call without running it, with no filter and no code in the stub, so there
+is nothing for a guest to jump to. It is easier to argue and costs 13 to 15 µs a call across two CPUs
+([research](../research/arm64-translator.md#the-stub)), so it isn't the design.
+
+### Tests
+
+`tests/escape.rs` runs every system call number from guest code and from every `svc` of the stub with hostile arguments,
+and compares the host's view of the stub's mappings, descriptors and threads before and after; stores to the stub's code
+and request page; loads from the supervisor's addresses; asks the mapper to map over the region; forges signal frames;
+blocks the kick; and fills the mailbox with garbage. The filters' decisions are also tested on every host.
+
+### Open
+
+- **`fork`.** Not built. A forked stub keeps the pointer authentication keys (tested with a plain `fork`). The mapper
+  can't do it: threads it created would inherit its filter, which kills where the guest's must trap. It needs one more
+  register-only thread with its own filter, whose default is a trap, and a way to give the child its own mailboxes and
+  `eventfd`. `exec` takes a new stub, and so new keys.
+- **Scalable vector state (SVE).** The handler switches FPSIMD registers only. On a host with SVE, a frame with live SVE state restores
+  from that, so switching guest threads on a host thread would lose vector registers. Must be fixed before guest
+  threads are scheduled onto stub threads.
+- **39-bit hosts.** The region sits at 2^40, above a 39-bit guest. A 39-bit host has no address above such a guest; a
+  region at 0x20_0000_0000 runs a static program, but an Android guest may want it, and then that process has to be
+  translated. Not tried on a 39-bit kernel.
+- **Code the supervisor writes** into a page a guest runs needs cache maintenance.
+- 16 KiB and 64 KiB host pages, as above.
+- Several vCPU threads of the supervisor must take turns at one mapper.
+- A guest can use all the host CPU and mappings (`vm.max_map_count`) its process is given; limits are the host's.
 
 ## Pieces, in order
 
@@ -76,3 +151,8 @@ On `ubuntu-24.04-arm` without KVM, API 36:
 Piece 8 starts with a gate: a static arm64 program running in a stub, its system calls answered by emu, with the signal
 and mapping costs of the research document. If a trapped call costs much more there, or the filter can't be made tight,
 we stop and translate everything.
+
+The gate's result: the program runs and the filter holds its tests. With both sides spinning, a trapped call costs
+1.4 µs and a fault 5.0 µs on the research document's CPU (Neoverse-V3), 1.5 and 1.6 times its figures; on a
+Neoverse-N2, 1.9 and 6.9 µs ([research](../research/arm64-translator.md#the-stub)). The difference is the hand-over to
+another process, which those figures left out. Whether that is close enough is not decided.
