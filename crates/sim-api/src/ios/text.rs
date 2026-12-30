@@ -1,6 +1,6 @@
 //! `act`'s text edits on an iOS device (#2434): `crate::node_text`'s [`Editor`] over the device's
 //! observe reader (the accessibility helper `observe` keeps) and its HID input: a `tap` at the
-//! field's center, the key chords on the input worker, and the text entered as `type` enters it.
+//! field's center (with VoiceOver on `act click`'s press, #6161), the key chords on the input worker, and the text entered as `type` enters it.
 //! One path, simee's own: `simctl` has no way to focus or edit a node, so `backend: stock` answers
 //! `unsupported`.
 
@@ -14,6 +14,7 @@ use super::{Session, input, press_keys};
 use crate::node_text::{Editor, Request, edit};
 use crate::observe::{Automation, Reader, code, coded};
 use crate::params::str_param;
+use crate::reader_press;
 
 /// Why `backend: stock` can't edit a node.
 const NO_STOCK: &str = "act's text edits have no stock path on iOS: simctl can't focus or edit a node (it has no accessibility \
@@ -32,6 +33,16 @@ impl Editor for Device<'_> {
 
     fn tap(&mut self, x: i32, y: i32) -> Result<(), String> {
         input(self.s, "tap", &json!({"device": self.udid, "x": x, "y": y})).map(drop)
+    }
+
+    fn reader_takes_taps(&mut self) -> Result<bool, String> {
+        let (s, udid) = (&mut *self.s, self.udid);
+        reader_press::takes_it(reader_press::last(), || true, || super::voiceover_runs(s, &json!({"device": udid})))
+    }
+
+    fn click(&mut self, window: i64, key: &str) -> Result<Value, String> {
+        let p = json!({"device": self.udid, "window": window, "key": key, "action": "click"});
+        super::act_node(self.s, self.reader, self.udid, &p)
     }
 
     fn keys(&mut self, keys: &[KeyEvent]) -> Result<(), String> {

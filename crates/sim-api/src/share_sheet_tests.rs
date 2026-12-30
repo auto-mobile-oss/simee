@@ -16,6 +16,9 @@ struct Chooser {
     asks_at: u64,
     sent: Vec<(String, Value)>,
     now: u64,
+    /// The reads say that TalkBack takes the touches; the element each tap was for.
+    reader: bool,
+    aimed: Vec<Option<String>>,
 }
 
 const PAGE: usize = 4;
@@ -34,6 +37,8 @@ impl Chooser {
             asks_at: 0,
             sent: Vec::new(),
             now: 0,
+            reader: false,
+            aimed: Vec::new(),
         }
     }
 
@@ -62,7 +67,12 @@ impl Chooser {
             node(&format!("r{i}"), "group", "", [0, y, 900, 90], json!({"label": null, "actions": ["click"], "native": native, "children": [text]}))
         }).collect();
         let header = plain("h", "android:id/chooser_header", [0, 900, 900, 90], json!({}));
-        let list = plain("l", "android:id/resolver_list", [0, 1000, 900, 400], json!({"children": rows}));
+        let mut turns = Vec::new();
+        if !self.collapsed {
+            turns.extend((self.top + PAGE < self.apps.len()).then_some("scroll_forward"));
+            turns.extend((self.top > 0).then_some("scroll_backward"));
+        }
+        let list = plain("l", "android:id/resolver_list", [0, 1000, 900, 400], json!({"children": rows, "actions": turns}));
         let actions = if self.collapsed { json!(["expand"]) } else { json!([]) };
         plain("p", "android:id/contentPanel", [0, 900, 900, 500], json!({"actions": actions, "children": [header, list]}))
     }
@@ -81,11 +91,24 @@ impl Io for Chooser {
             frame["windows"][0]["app"] = json!("com.android.intentresolver");
         }
         frame["backend_used"] = json!("native");
+        if self.reader {
+            reader_press::note(Takes::Yes);
+        }
         Ok(frame)
     }
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
         let last = self.apps.len().saturating_sub(PAGE);
+        let aim = reader_press::sent_for(Platform::Android, method)?;
+        if method == "tap" {
+            self.aimed.push(aim);
+        }
         match method {
+            "act" => match (call["key"].as_str(), call["action"].as_str()) {
+                (Some("p"), Some("expand")) => self.collapsed = false,
+                (Some("l"), Some("scroll_forward")) => self.top = (self.top + 3).min(last),
+                (Some("l"), Some("scroll_backward")) => self.top = self.top.saturating_sub(3),
+                other => return Err(format!("{other:?}")),
+            },
             "swipe" if self.collapsed => self.collapsed = false,
             "swipe" if call["y1"].as_i64() > call["y2"].as_i64() => self.top = (self.top + 2).min(last),
             "swipe" => self.top = self.top.saturating_sub(2),
@@ -219,6 +242,8 @@ struct Activity {
     shown: bool,
     open: bool,
     sent: Vec<(String, Value)>,
+    reader: bool,
+    aimed: Vec<Option<String>>,
 }
 
 impl Io for Activity {
@@ -243,9 +268,16 @@ impl Io for Activity {
         let region = node("d", "button", "dismiss popup", [0, 0, 1080, 2400], json!({"identifier": "PopoverDismissRegion"}));
         let mut frame = screen(if self.open { vec![region, sheet] } else { vec![] });
         frame["platform"] = json!("ios");
+        if self.reader {
+            reader_press::note(Takes::Yes);
+        }
         Ok(frame)
     }
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
+        let aim = reader_press::sent_for(Platform::Ios, method)?;
+        if method == "tap" {
+            self.aimed.push(aim);
+        }
         if method == "act" {
             self.shown = true
         } else {
@@ -266,7 +298,7 @@ impl Io for Activity {
 #[test]
 fn an_ios_target_out_of_sight_is_brought_onto_the_screen_first() {
     let ask = |p: Value| {
-        let mut d = Activity { shown: false, open: true, sent: Vec::new() };
+        let mut d = Activity { shown: false, open: true, sent: Vec::new(), reader: false, aimed: Vec::new() };
         let r = run(&mut d, Platform::Ios, &p, &Request::parse(&p).expect("a request"));
         (r, d.sent)
     };
@@ -308,4 +340,32 @@ fn a_target_that_asks_which_activity_has_not_closed_the_sheet() {
     assert!(e.contains("`Chat`, `Mail`"), "{e}");
     let out = run(&mut c, Platform::Android, &p, &Request::Dismiss).expect("dismissed");
     assert_eq!((&out["closed"], c.open, c.asking), (&json!(true), false, false), "{out}");
+}
+
+#[test]
+fn with_talkback_on_the_sheet_is_worked_by_actions_and_the_target_pressed_once() {
+    for (label, key) in [("Playground", "r5"), ("Chrome", "r0")] {
+        let mut d = Chooser { collapsed: true, reader: true, ..Chooser::new(&APPS) };
+        let v = call(&mut d, json!({"device": "p", "action": "select", "label": label})).expect("selects");
+        assert_eq!((&v["selected"]["label"], &v["closed"]), (&json!(label), &json!(true)), "{v}");
+        assert_eq!(d.aimed, [Some(key.to_owned())]);
+        assert!(d.sent.iter().all(|(m, _)| m != "swipe"), "TalkBack takes a swipe: {:?}", d.sent);
+    }
+    let mut d = Chooser { collapsed: true, ..Chooser::new(&APPS) };
+    call(&mut d, json!({"device": "p", "action": "select", "label": "Playground"})).expect("selects");
+    assert_eq!(d.aimed, [None], "with it off, a tap");
+    assert!(d.sent.iter().all(|(m, _)| m != "act"), "and drags: {:?}", d.sent);
+}
+
+#[test]
+fn with_voiceover_on_a_cell_is_pressed_and_the_tap_beside_the_sheet_is_refused() {
+    let ask = |p: Value| {
+        let mut d = Activity { shown: false, open: true, sent: Vec::new(), reader: true, aimed: Vec::new() };
+        (run(&mut d, Platform::Ios, &p, &Request::parse(&p).expect("a request")), d)
+    };
+    let (r, d) = ask(json!({"device": "i", "action": "select", "label": "Print"}));
+    assert_eq!((r.expect("selects")["closed"].clone(), d.aimed), (json!(true), vec![Some("b".to_owned())]));
+    let (r, d) = ask(json!({"device": "i", "action": "dismiss"}));
+    let e = r.expect_err("it would only move the focus");
+    assert!(e.starts_with("unsupported: VoiceOver is on") && d.open && d.sent.is_empty(), "{e}");
 }

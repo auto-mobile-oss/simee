@@ -26,6 +26,10 @@ struct Form {
     keys: bool,
     sent: Vec<(String, Value)>,
     now: u64,
+    /// The reads say that a screen reader takes the touches; the element each tap was for, and whether that press fails.
+    reader: bool,
+    aimed: Vec<Option<String>>,
+    unpressed: bool,
 }
 
 const SIZES: [&str; 4] = ["S", "M", "L", "XL"];
@@ -50,6 +54,9 @@ impl Default for Form {
             keys: false,
             sent: Vec::new(),
             now: 0,
+            reader: false,
+            aimed: Vec::new(),
+            unpressed: false,
         }
     }
 }
@@ -147,12 +154,22 @@ impl Io for Form {
     fn observe(&mut self) -> Result<Value, String> {
         let mut s = self.draw();
         s["backend_used"] = json!("native");
+        if self.reader {
+            reader_press::note(reader_press::Takes::Yes);
+        }
         Ok(s)
     }
 
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
         assert_eq!((&call["device"], &call["backend"]), (&json!("d"), &json!("native")), "every call names the device and the backend");
+        let aim = reader_press::sent_for(Platform::Android, method)?;
         self.sent.push((method.to_owned(), call.clone()));
+        if method == "tap" {
+            self.aimed.push(aim);
+            if self.unpressed {
+                return Err("not sent: TalkBack is on, where one tap only selects: a banner is over it".into());
+            }
+        }
         match method {
             "act" => {
                 let text = call["args"]["text"].as_str().unwrap_or_default();
@@ -387,4 +404,34 @@ fn a_call_that_cant_be_read_is_refused_by_name() {
         let e = Request::parse(&p).expect_err(why);
         assert!(e.contains(why), "{e}");
     }
+}
+
+#[test]
+fn with_a_screen_reader_on_each_tap_is_for_its_element_and_made_once() {
+    let fields = json!([{"selector": on("Newsletter"), "selected": true}, {"selector": on("Color"), "value": "Blue"},
+        {"selector": on("Minutes"), "value": "30"}]);
+    let run = |reader| {
+        let mut f = Form { reader, ..Form::default() };
+        let out = f.fill(fields.clone());
+        assert_eq!((&out["set"], f.news, f.color, f.minutes.as_str()), (&json!(true), true, "Blue", "30"), "{out}");
+        f
+    };
+    let (off, on) = (run(false), run(true));
+    assert_eq!(off.aimed, [None, None, None, None]);
+    let keys: Vec<&str> = on.aimed.iter().flatten().map(String::as_str).collect();
+    assert_eq!(keys, ["news", "color", "pick-Blue", "chip"]);
+    assert_eq!(off.sent, on.sent, "the same calls around it");
+}
+
+#[test]
+fn a_press_the_reader_didnt_make_and_a_swipe_it_takes_are_the_fields_errors() {
+    let mut f = Form { reader: true, unpressed: true, ..Form::default() };
+    let out = f.fill(json!([{"selector": on("Color"), "value": "Blue"}]));
+    let e = out["fields"][0]["error"].as_str().expect("an error");
+    assert!(out["set"] == json!(false) && e.starts_with("not sent: ") && f.aimed.len() == 1, "{out}");
+    let mut f = Form { reader: true, ..Form::default() };
+    let out = f.fill(json!([{"selector": on("Notes"), "value": "hi"}]));
+    let e = out["fields"][0]["error"].as_str().expect("an error");
+    assert!(out["set"] == json!(false) && e.contains("TalkBack is on and takes a swipe") && e.contains("screen_reader_nav"), "{out}");
+    assert!(f.sent.is_empty() && f.notes.is_empty(), "{:?}", f.sent);
 }

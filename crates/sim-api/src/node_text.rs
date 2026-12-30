@@ -51,6 +51,10 @@ pub trait Editor {
     fn observe(&mut self) -> Result<Value, String>;
     /// A tap at a screen pixel.
     fn tap(&mut self, x: i32, y: i32) -> Result<(), String>;
+    /// Whether a screen reader takes that tap, by the last read: it would only select the field.
+    fn reader_takes_taps(&mut self) -> Result<bool, String>;
+    /// `act click` on a node of the last read, which presses it with a screen reader on: that call's answer.
+    fn click(&mut self, window: i64, key: &str) -> Result<Value, String>;
     /// Key reports, in order.
     fn keys(&mut self, keys: &[KeyEvent]) -> Result<(), String>;
     /// Selects the focused field's text and deletes it, as `type`'s `clear` does.
@@ -180,8 +184,21 @@ pub fn edit(ed: &mut dyn Editor, req: &Request) -> Result<Value, String> {
     Ok(out)
 }
 
-/// Taps the field until it takes the keyboard's focus; `here` follows it if it moved in the tree.
+/// Taps the field until it takes the keyboard's focus; `here` follows it if it moved in the tree. With VoiceOver on it is
+/// pressed VoiceOver's way, once (#6161).
 fn focus(ed: &mut dyn Editor, field: &Field, here: &mut Request) -> Result<(), String> {
+    if ed.reader_takes_taps()? {
+        crate::reader_press::pressed_ios(&ed.click(here.window, &here.key)?)?;
+        let deadline = ed.now() + FOCUS_WAIT;
+        let (window, key, _) = wait_for(ed, here, deadline, |f| f.focused)?.ok_or_else(|| {
+            let ms = FOCUS_WAIT.as_millis();
+            format!(
+                "VoiceOver is on: the field was pressed once, but it didn't take the keyboard's focus within {ms} ms; nothing was typed"
+            )
+        })?;
+        (here.window, here.key) = (window, key);
+        return Ok(());
+    }
     // A tap can land before the page or view takes touches (seen on iOS 26.5 with a web page just
     // loaded): a field that didn't take the focus is tapped once more.
     for _ in 0..FOCUS_TAPS {

@@ -6558,6 +6558,32 @@ mod tests {
         }
         let (out, read, sent) = go("tap", "{id=0, touchExplorationEnabled=false}");
         assert!(out.is_ok() && read && sent, "as before with TalkBack off: {out:?}");
+        // The methods that find their own elements (#6161).
+        std::fs::write(&state, "{id=0, touchExplorationEnabled=true}").expect("state");
+        for (method, p) in [
+            ("set_ui_state", json!({"fields": [{"selector": {"text": "Hello"}, "value": "a"}], "backend": "stock"})),
+            ("share_sheet", json!({"action": "select", "label": "Hello", "backend": "stock"})),
+            ("notification", json!({"action": "tap", "title": "Hello", "backend": "stock"})),
+        ] {
+            let before = adb.calls().len();
+            let e = run(&mut s, method, p).expect_err("TalkBack is on");
+            assert!(e.starts_with("unsupported: ") && e.contains(method), "{e}");
+            assert!(!adb.calls()[before..].iter().any(|c| c.contains("uiautomator") || c.contains("shell input")), "{method}");
+        }
+    }
+
+    /// With TalkBack on, a swipe for no element is refused before it is sent, and a caller's own goes out (#6161).
+    #[test]
+    fn a_swipe_talkback_would_take_isnt_sent_for_a_method_that_counts_on_it() {
+        use crate::reader_press::{Takes, by_touch, note, was_taken};
+        let (mut s, _root, _adb, _emulator) = session("readerswipe");
+        let swipe = json!({"x1": 10, "y1": 300, "x2": 10, "y2": 100, "duration_ms": 10, "backend": "native"});
+        note(Takes::Yes);
+        let e = by_touch("by hand", || run(&mut s, "swipe", swipe.clone())).expect_err("TalkBack takes it");
+        assert!(was_taken(&e) && e.ends_with("by hand"), "{e}");
+        run(&mut s, "swipe", swipe.clone()).expect("the caller's own");
+        note(Takes::No);
+        by_touch("by hand", || run(&mut s, "swipe", swipe)).expect("TalkBack is off");
     }
 
     /// A TV has no touch screen: `tap` and `swipe` refuse it with no `backend` too (`auto` must not

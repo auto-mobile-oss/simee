@@ -3142,7 +3142,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the device first and a node that differs is refused with stale. An action is never sent twice: an error with the code ambiguous \
          (\"ambiguous: the action may or may not have run...\") means the connection failed after it was sent, so observe \
          before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates. iOS \
-         (#2434) runs set_text, append_text and clear_text on a text field: a tap focuses it, Cmd+A and Delete empty it, \
+         (#2434) runs set_text, append_text and clear_text on a text field: a tap (VoiceOver's press when it is on) focuses it, Cmd+A and Delete empty it, \
          the text is typed as type types it, and the answer adds value (read back; null for a secure field), secure and \
          verified (false with a warning when the field holds something else after 3 s); it waits at most 10.2 s in all \
          (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: \
@@ -3241,7 +3241,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The share sheet an app has open. list answers {kind, collapsed, targets: [{label, title, kind: app|direct|action, app_id? (Android), position?, \
          suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id \
          (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. \
-         Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error",
+         Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error. \
+         With a screen reader on, the target gets the reader's own press, once, or an error says why not; iOS's dismiss and Android's backend stock (but for list) are then unsupported",
     ),
     // A form in one call (#4776).
     (
@@ -3256,7 +3257,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Answers {set: whether all are as asked, fields: [{selector, kind: text|switch|wheel|menu, ok, changed, verified, observed?, \
          normalized?, error?, not_attempted?}] in the order given, changed: how many, waited_ms}. verified is null for what can't be read \
          back: a secure field, which is typed each time. normalized: the app reformatted the text (observed). timeout_ms (45000, at most 120000) \
-         starts no field after it",
+         starts no field after it. With a screen reader on, a field or choice gets the reader's own press, once, or its error says why not; one that must be scrolled to is refused, \
+         and Android's backend stock is unsupported",
     ),
     // What is in front (#2447): AutoMobile reads it around most observes and actions.
     (
@@ -3786,7 +3788,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
          another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row \
          that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a \
-         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
+         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. With a screen reader on, what is tapped gets the reader's own press, once, or an error says why not; what needs a swipe (on iOS a dismissal, or a row out of reach) \
+         is unsupported, as is Android's backend stock but for find and wait. Not on a watch, whose stream isn't a shade",
     ),
     (
         "notification_post",
@@ -8168,7 +8171,8 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The open share sheet (#4100): read by this session's `observe`, worked by its gestures.
     if method == "share_sheet" {
         let req = crate::share_sheet::Request::parse(p)?;
-        let (platform, _) = resolve(s, p)?;
+        let (platform, udid) = resolve(s, p)?;
+        crate::reader_press::refuse_stock(s, platform, &udid, method, p)?;
         let mut live = crate::by_selector::Live {
             session: s,
             platform,
@@ -8182,7 +8186,8 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // A form (#4776): read by this session's `observe`, set by its gestures.
     if method == "set_ui_state" {
         let req = crate::ui_state::Request::parse(p)?;
-        let (platform, _) = resolve(s, p)?;
+        let (platform, udid) = resolve(s, p)?;
+        crate::reader_press::refuse_stock(s, platform, &udid, method, p)?;
         let mut live = crate::by_selector::Live {
             session: s,
             platform,
@@ -8215,7 +8220,8 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The tray (#2471): read by this session's `observe`, acted on by its gestures. A simulator whose store of them can't be read is asked for the rows it draws.
     if method == "notification" || method == "notifications" {
         let req = (method == "notification").then(|| crate::notification::Request::parse(p)).transpose()?;
-        let (platform, _) = resolve(s, p)?;
+        let (platform, udid) = resolve(s, p)?;
+        crate::reader_press::refuse_stock(s, platform, &udid, method, p)?;
         let mut live = crate::by_selector::Live {
             session: s,
             platform,

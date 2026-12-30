@@ -30,6 +30,8 @@ struct Fake {
     type_fails: bool,
     typed: bool,
     keyed: bool,
+    /// VoiceOver takes the taps: what `act click` answers.
+    voiceover: Option<Value>,
     clock: Instant,
     log: Vec<String>,
     gui: bool,
@@ -53,6 +55,7 @@ impl Fake {
             type_fails: false,
             typed: false,
             keyed: false,
+            voiceover: None,
             clock: Instant::now(),
             log: Vec::new(),
             gui: false,
@@ -97,6 +100,17 @@ impl Editor for Fake {
             self.focused = true;
         }
         Ok(())
+    }
+
+    fn reader_takes_taps(&mut self) -> Result<bool, String> {
+        Ok(self.voiceover.is_some())
+    }
+
+    fn click(&mut self, window: i64, key: &str) -> Result<Value, String> {
+        self.log.push(format!("click {window}/{key}"));
+        let answer = self.voiceover.clone().expect("a click only with VoiceOver on");
+        self.focused = answer["accepted"] == json!(true) && self.deaf_taps == 0;
+        Ok(answer)
     }
 
     fn keys(&mut self, keys: &[KeyEvent]) -> Result<(), String> {
@@ -336,4 +350,23 @@ fn the_worst_case_waits_within_the_documented_bound() {
     assert_eq!(ms % 100, 0, "the bound has to be a whole number of tenths");
     let said = format!("at most {}.{} s in all", ms / 1000, ms % 1000 / 100);
     assert!(help.contains(&said), "act's help should say `{said}`");
+}
+
+#[test]
+fn with_voiceover_on_the_field_is_pressed_once_and_then_typed_into() {
+    let set = || req("set_text", json!({"text": "wifi"}));
+    let pressed = json!({"accepted": true, "via": "ax"});
+    let mut fake = Fake { voiceover: Some(pressed.clone()), ..Fake::new("old") };
+    let out = edit(&mut fake, &set()).expect("set");
+    assert_eq!((fake.log.as_slice(), &out["value"]), (&["click 5/field", "select all", "type wifi"].map(String::from)[..], &json!("wifi")));
+    // A press that did nothing isn't made again, and nothing is typed elsewhere.
+    let mut fake = Fake { voiceover: Some(pressed), deaf_taps: 1, ..Fake::new("old") };
+    let e = edit(&mut fake, &set()).expect_err("no focus");
+    assert!(e.contains("nothing was typed") && fake.log == ["click 5/field"], "{e}: {:?}", fake.log);
+    for (ran, says) in [(false, "not sent: "), (true, "ambiguous: ")] {
+        let refused = json!({"accepted": false, "no_tap": "a banner is over it", "may_have_run": ran});
+        let mut fake = Fake { voiceover: Some(refused), ..Fake::new("old") };
+        let e = edit(&mut fake, &set()).expect_err("not pressed");
+        assert!(e.starts_with(says) && e.contains("a banner is over it") && fake.log == ["click 5/field"], "{e}");
+    }
 }

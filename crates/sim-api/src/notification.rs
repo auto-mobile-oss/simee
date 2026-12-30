@@ -14,8 +14,13 @@
 //!   on the screen. Notification Center is opened to act, and [`ios_notifications::place`] says
 //!   which of its rows a listed one is. Without the store, what it draws is all there is
 //!   ([`list_drawn`], `ios_drawn`). `simctl` has neither, so there is no stock path.
+//!
+//! With a screen reader on (#6161), a row, a button and Send get the reader's own press (`reader_press`), and what was
+//! pressed isn't pressed again for want of an effect. A drag, which the reader takes, is refused: so are an iOS dismissal
+//! and a row that would have to be scrolled to there.
 
 use serde_json::{Map, Value, json};
+use sim_core::a11y::Bounds;
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::ios_cover_sheet::{self, CoverSheet};
 use sim_core::ios_notifications::{self, Listed};
@@ -25,7 +30,9 @@ use sim_core::platform::Platform;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::by_selector::{Io, parsed};
+use crate::observe::{code, coded};
 use crate::params::{app_param, opt_bool, opt_u64, str_param};
+use crate::reader_press::{self, Press, Takes};
 
 /// How long a match is waited for.
 const TIMEOUT_MS: u64 = 5_000;
@@ -181,7 +188,13 @@ pub(crate) fn list_drawn(io: &mut dyn Io, p: &Value, why: Option<&str>) -> Resul
             if all.len() == before && scrolled > 0 {
                 break;
             }
-            t.scroll_ios()?;
+            match t.scroll_ios() {
+                Err(e) if reader_press::was_taken(&e) => {
+                    t.warning = Some(format!("only what shows is listed: {e}"));
+                    break;
+                }
+                scrolled => scrolled?,
+            }
         }
         Ok(all)
     })?;
@@ -315,7 +328,7 @@ impl<'a> Tray<'a> {
     }
 
     fn read(&mut self) -> Result<ObserveFrame, String> {
-        let raw = self.io.observe()?;
+        let raw = reader_press::read(self.io)?;
         self.note_path(&raw);
         let frame = parsed(&raw)?;
         self.stock = frame.source == "uiautomator";
@@ -343,10 +356,23 @@ impl<'a> Tray<'a> {
 
     fn act(&mut self, window: i64, key: &str, action: &str, args: Value) -> Result<(), String> {
         let answer = self.by_backend("act", json!({"window": window, "key": key, "action": action, "args": args}))?;
-        if answer.get("accepted") == Some(&json!(false)) {
-            return Err(format!("the notification didn't accept `{action}`"));
+        if answer.get("accepted") != Some(&json!(false)) {
+            return Ok(());
         }
-        Ok(())
+        let refused = format!("the notification didn't accept `{action}`");
+        // Without a reader the callers tap or press again.
+        let why = text(&answer, "no_tap").filter(|_| reader_on());
+        let Some(why) = why else { return Err(refused) };
+        Err(if answer["may_have_run"] == json!(true) {
+            coded(code::AMBIGUOUS, format!("{refused}, but it may have run: {why}"))
+        } else {
+            format!("{refused}: {why}")
+        })
+    }
+
+    /// Taps where `at` is, for the node `key` of `window` in `frame`, the last read.
+    fn tap_node(&mut self, frame: &ObserveFrame, window: i64, key: &str, at: (i32, i32)) -> Result<(), String> {
+        Press::of(frame, window, key).run(|| self.by_backend("tap", json!({"x": at.0, "y": at.1}))).map(drop)
     }
 
     /// Clicks a node, or taps where it is when it takes no click of its own.
@@ -355,17 +381,17 @@ impl<'a> Tray<'a> {
             return self.act(window, &n.key, "click", json!({}));
         }
         let at = sim_core::a11y::android_press::press_point(frame, window, &n.key).map_err(|e| e.reason())?;
-        self.by_backend("tap", json!({"x": at.0, "y": at.1})).map(drop)
+        self.tap_node(frame, window, &n.key, at)
     }
 
-    fn touch(&mut self, row: &TrayRow) -> Result<(), String> {
-        let b = row.bounds;
-        self.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2})).map(drop)
+    fn touch(&mut self, frame: &ObserveFrame, row: &TrayRow) -> Result<(), String> {
+        self.tap_node(frame, row.window, &row.key, center(row.bounds))
     }
 
     /// Drags from one point to another, slowly enough that a list doesn't fly.
     fn drag(&mut self, from: (i32, i32), to: (i32, i32)) -> Result<(), String> {
-        self.by_backend("swipe", json!({"x1": from.0, "y1": from.1, "x2": to.0, "y2": to.1, "duration_ms": 300})).map(drop)
+        let call = json!({"x1": from.0, "y1": from.1, "x2": to.0, "y2": to.1, "duration_ms": 300});
+        reader_press::by_touch("turn the reader off, or do it by hand", || self.by_backend("swipe", call)).map(drop)
     }
 
     // ---- The tray ----------------------------------------------------------------------------
@@ -416,7 +442,11 @@ impl<'a> Tray<'a> {
                 break;
             }
         }
-        opened.ok_or_else(|| "the notifications were asked for, but the screen doesn't show them".to_owned())
+        opened.ok_or_else(|| {
+            let why =
+                if self.platform == Platform::Ios && reader_on() { " (VoiceOver is on, and may take the swipe for them)" } else { "" };
+            format!("the notifications were asked for, but the screen doesn't show them{why}")
+        })
     }
 
     /// Flicks away the banners that take the swipe Notification Center opens with, until none has
@@ -548,7 +578,7 @@ impl<'a> Tray<'a> {
                 let n = node(&frame, window, &key)?;
                 match tray::in_view(&frame, n).filter(|b| !tray::offers(n, "click") && Some(*b) != n.bounds) {
                     // Partly under the shelf: the middle of what isn't.
-                    Some(b) => t.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2})).map(drop),
+                    Some(b) => t.tap_node(&frame, window, &key, center(b)),
                     None => t.press(&frame, window, n),
                 }
             }
@@ -897,9 +927,13 @@ impl<'a> Tray<'a> {
                         return Err(format!("the stack of {} didn't open", called(rows[i].title.as_deref(), rows[i].text.as_deref())));
                     }
                     if refused > 0 {
-                        self.touch(&rows[i])?;
+                        self.touch(&frame, &rows[i])?;
                         refused += 1;
-                    } else if self.act(rows[i].window, &rows[i].key, "click", json!({})).is_err() {
+                    } else if let Err(e) = self.act(rows[i].window, &rows[i].key, "click", json!({})) {
+                        // The reader's press was tried with it.
+                        if reader_on() {
+                            return Err(e);
+                        }
                         refused += 1;
                     }
                     self.io.sleep_ms(2 * POLL_MS);
@@ -1093,9 +1127,14 @@ impl<'a> Tray<'a> {
     fn unstack(&mut self, row: &TrayRow) -> Result<TrayRow, String> {
         if let Err(e) = self.act(row.window, &row.key, "click", json!({})) {
             // The list was still being laid out when the row was read: the same row has another key now.
-            let again = tray::tray_rows(&self.read()?).into_iter().find(|r| r.stacked && r.reads_as(row));
+            // It may have opened the stack: a second press would open the notification.
+            if e.starts_with(code::AMBIGUOUS) && reader_on() {
+                return Err(e);
+            }
+            let frame = self.read()?;
+            let again = tray::tray_rows(&frame).into_iter().find(|r| r.stacked && r.reads_as(row));
             let again = again.ok_or(e)?;
-            self.touch(&again)?;
+            self.touch(&frame, &again)?;
         }
         let alone = |r: &TrayRow| !r.stacked && r.title == row.title && r.text == row.text;
         let single = self.until(STEP_MS, |t| Ok(tray::tray_rows(&t.read()?).into_iter().find(alone)))?;
@@ -1107,18 +1146,22 @@ impl<'a> Tray<'a> {
     fn tap_ios(&mut self, row: &TrayRow) -> Result<(), String> {
         self.act(row.window, &row.key, "click", json!({}))?;
         let mut tapped = self.io.now_ms();
+        // With a reader on, the row and the Open button are each pressed once.
+        let (once, mut opened) = (reader_on(), false);
         let done = self.until(SETTLE_MS, |t| {
             let frame = t.read()?;
             if ios_cover_sheet::detect(&frame).is_none() {
                 return Ok(Some(()));
             }
-            let open = tray::drawn_out(&frame, row).first().and_then(|(_, n)| n.bounds);
-            let due = t.io.now_ms().saturating_sub(tapped) >= STEP_MS;
+            let open = tray::drawn_out(&frame, row).first().and_then(|(w, n)| Some((*w, n.key.clone(), n.bounds?)));
+            let open = open.filter(|_| !(once && opened));
+            let due = !once && t.io.now_ms().saturating_sub(tapped) >= STEP_MS;
             if open.is_some() || (due && stands(&frame, row)) {
-                if let Some(b) = open {
+                if let Some((window, key, b)) = open {
                     // By its place, which is quicker than by its key: it is there for a second or two,
                     // and once it has slid shut the same row is under the touch.
-                    t.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2}))?;
+                    t.tap_node(&frame, window, &key, center(b))?;
+                    opened = true;
                 } else {
                     // Refused when it moved since the read.
                     let _ = t.act(row.window, &row.key, "click", json!({}));
@@ -1197,13 +1240,15 @@ impl<'a> Tray<'a> {
         // stays, unseen, over the button: a press by the button's key is refused as covered.
         let mut last = None;
         let at = self.until(STEP_MS, |t| {
-            let at = tray::reply_field(&t.read()?).and_then(|(_, _, send)| send.bounds);
+            let frame = t.read()?;
+            let send = tray::reply_field(&frame).and_then(|(w, _, send)| Some((w, send.key.clone(), send.bounds?)));
+            let at = send.as_ref().map(|(.., b)| *b);
             let still = at.is_some() && at == last;
             last = at;
-            Ok(at.filter(|_| still))
+            Ok(send.filter(|_| still).map(|send| (frame, send)))
         })?;
-        let b = at.ok_or("the reply is typed, but there is no Send button: nothing was sent")?;
-        self.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2}))?;
+        let (frame, (window, key, b)) = at.ok_or("the reply is typed, but there is no Send button: nothing was sent")?;
+        self.tap_node(&frame, window, &key, center(b)).map_err(|e| format!("{e} (the reply is typed in its field)"))?;
         self.until(STEP_MS, |t| Ok(tray::reply_field(&t.read()?).is_none().then_some(())))?
             .ok_or_else(|| "Send was pressed, but the reply is still in its field".to_owned())
     }
@@ -1255,6 +1300,15 @@ impl<'a> Tray<'a> {
         }
         Err(partly("there were more than one call clears".into(), cleared.len(), "rows"))
     }
+}
+
+/// Whether the last read says that a screen reader takes the touches.
+fn reader_on() -> bool {
+    reader_press::last() == Takes::Yes
+}
+
+fn center(b: Bounds) -> (i32, i32) {
+    (b.x + b.width / 2, b.y + b.height / 2)
 }
 
 fn partly(e: String, cleared: usize, what: &str) -> String {

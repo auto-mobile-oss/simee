@@ -62,6 +62,11 @@ struct Phone {
     deaf: bool,
     /// Reads the unlocked lock screen slides away for, drawn as an open Notification Center.
     leaving: i32,
+    /// The reads say that a screen reader takes the touches; the element each tap was for.
+    reader: bool,
+    aimed: Vec<Option<String>>,
+    /// What `act click` answers, with nothing done.
+    refusal: Option<Value>,
     sent: Vec<(String, Value)>,
     now: u64,
 }
@@ -161,6 +166,9 @@ impl Phone {
 
 impl Io for Phone {
     fn observe(&mut self) -> Result<Value, String> {
+        if self.reader {
+            reader_press::note(Takes::Yes);
+        }
         let field = |id| n(id, "", [10, 700, 200, 40], &["set_text"], vec![]);
         let source = if self.stock { "uiautomator" } else { "test" };
         if !self.ios {
@@ -232,6 +240,10 @@ impl Io for Phone {
     }
 
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
+        let aim = reader_press::sent_for(if self.ios { Platform::Ios } else { Platform::Android }, method)?;
+        if method == "tap" {
+            self.aimed.push(aim);
+        }
         self.sent.push((method.to_owned(), call.clone()));
         match method {
             "notifications" => {
@@ -270,6 +282,7 @@ impl Io for Phone {
             "foreground" => return Ok(json!({"locked": self.locked})),
             "wake_and_unlock" => (self.locked, self.open) = (false, self.leaving > 0),
             "global_action" if call["action"] == "notifications" => self.open = self.now >= self.banner,
+            "act" if self.refusal.is_some() && call["action"] == "click" => return Ok(self.refusal.clone().unwrap_or_default()),
             "act" if self.deaf && !self.expanded && call["action"] == "click" => return Ok(json!({"accepted": false})),
             "tap" if self.ios && !self.grouped.is_empty() && !self.expanded => self.expanded = true,
             "act" if self.moved => {
@@ -654,4 +667,69 @@ fn the_lock_screen_sliding_away_is_no_open_notification_center() {
     assert_eq!((f.notes.len(), f.notes[0].0), (1, "Bob"));
     let opened = f.sent.iter().position(|(m, c)| m == "global_action" && c["action"] == "notifications").expect("opened");
     assert!(f.sent[..opened].iter().all(|(m, _)| m != "swipe"), "{:?}", f.sent);
+}
+
+fn sent(f: &Phone, method: &str) -> usize {
+    f.methods().iter().filter(|m| **m == method).count()
+}
+
+#[test]
+fn with_voiceover_on_the_open_button_and_send_are_pressed_for_their_elements() {
+    for reader in [false, true] {
+        let mut f = Phone { reader, ..iphone(&TWO) };
+        f.call(json!({"action": "tap", "title": "Ada"})).expect("opens");
+        assert_eq!((sent(&f, "act"), f.aimed.len()), (1, 1), "the row, then its Open button");
+        assert_eq!(f.aimed[0].as_deref().is_some_and(|k| k.contains("swipe-action")), reader, "{:?}", f.aimed);
+        let mut f = Phone { reader, ..iphone(&TWO) };
+        f.call(json!({"action": "reply", "title": "Ada", "reply": "Yes"})).expect("sends");
+        assert_eq!((f.typed.as_deref(), f.aimed.len()), (Some("Yes"), 1));
+        assert_eq!(f.aimed[0].as_deref().is_some_and(|k| k.contains("Send")), reader, "{:?}", f.aimed);
+    }
+}
+
+#[test]
+fn with_voiceover_on_a_row_is_never_pressed_twice() {
+    // The press is taken and nothing opens.
+    let taken = Some(json!({"accepted": true}));
+    let mut f = Phone { reader: true, refusal: taken.clone(), ..iphone(&TWO) };
+    let e = f.call(json!({"action": "tap", "title": "Ada"})).expect_err("nothing opened");
+    assert!(e.contains("still up") && sent(&f, "act") == 1 && f.aimed.is_empty(), "{e}: {:?}", f.sent);
+    let mut f = Phone { refusal: taken, ..iphone(&TWO) };
+    f.call(json!({"action": "tap", "title": "Ada"})).expect_err("nothing opened");
+    assert!(sent(&f, "act") > 1, "with it off, as before");
+}
+
+#[test]
+fn a_press_voiceover_didnt_make_is_an_error_with_the_reason() {
+    for (ran, starts) in [(false, "the notification didn't accept `click`: a banner is over it"), (true, "ambiguous: ")] {
+        let refusal = json!({"accepted": false, "no_tap": "a banner is over it", "may_have_run": ran});
+        for grouped in [vec![], vec!["Ada", "Bob"]] {
+            let mut f = Phone { reader: true, refusal: Some(refusal.clone()), grouped, ..iphone(&TWO) };
+            let e = f.call(json!({"action": "tap", "title": "Ada"})).expect_err("not pressed");
+            assert!(e.starts_with(starts) && e.contains("a banner is over it"), "{e}");
+            assert_eq!((sent(&f, "act"), f.aimed.len()), (1, 0), "tried once");
+        }
+    }
+}
+
+#[test]
+fn with_voiceover_on_a_swipe_is_refused_and_the_list_says_what_it_leaves_out() {
+    let mut f = Phone { reader: true, ..iphone(&TWO) };
+    let e = f.call(json!({"action": "dismiss", "title": "Ada"})).expect_err("a swipe");
+    assert!(e.starts_with("unsupported: VoiceOver is on and takes a swipe") && f.notes.len() == 2, "{e}");
+    let mut f = Phone { reader: true, storeless: true, ..iphone(&TWO) };
+    let out = drawn(&mut f, &json!({"device": "d"})).expect("lists");
+    assert_eq!(out["count"], 2, "{out}");
+    assert!(out["warning"].as_str().is_some_and(|w| w.contains("only what shows")), "{out}");
+}
+
+#[test]
+fn with_talkback_on_a_notification_is_opened_and_answered_once() {
+    let mut f = Phone { reader: true, ..Phone::showing(&TWO) };
+    f.call(json!({"action": "tap", "title": "Ada"})).expect("opens");
+    assert_eq!((sent(&f, "act"), f.aimed.len()), (1, 0), "by the click action");
+    let mut f = Phone { reader: true, ..Phone::showing(&TWO) };
+    f.call(json!({"action": "reply", "title": "Ada", "reply": "Yes"})).expect("sends");
+    assert_eq!(f.typed.as_deref(), Some("Yes"));
+    assert!(f.sent.iter().all(|(m, _)| m != "swipe" && m != "tap"), "{:?}", f.sent);
 }

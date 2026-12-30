@@ -1186,7 +1186,12 @@ element as `act click` does, or as a long press with `hold_ms` of 500 or more: o
 focus and double tap for one that refuses it, on iOS as above. The answer's `screen_reader {reader, via, gesture?}` says which. It is
 sent once: `retry_if_no_change` sends nothing again, `ambiguous` means that it may have pressed (an app can refuse an action and run
 it all the same, so a node that changed after the refusal is that too), and `not sent` that nothing was. Where simee has no touch input
-of its own (a stock emulator, a phone) the tap is adb's `input tap` as ever, which goes past TalkBack and presses. A
+of its own (a stock emulator, a phone) the tap is adb's `input tap` as ever, which goes past TalkBack and presses.
+`set_ui_state`, `share_sheet`, `notification` and iOS's `act {action: set_text}` press what they find the same way, once (#6161).
+A reader takes a one-finger swipe for its own, so what they do by one is refused as `unsupported` with the reader named: a field
+or choice that has to be scrolled to, an iOS notification's dismissal or a row out of reach, and the tap beside an iOS share sheet
+that dismisses it. An Android share sheet is opened and paged by its accessibility actions instead. Android's `backend: stock` is
+refused for these calls while TalkBack is on, since `uiautomator dump` restarts it. A
 plan's `doubleTap` stays two taps, which a reader takes as its own double tap. `accessibility_reset` turns either reader off.
 `EnhancedTextLegibilityEnabled` showed no clear effect, and the simulator's color filter keys aren't
 known (#677), so those fields answer unavailable with that reason. `accessibility_reset` deletes the

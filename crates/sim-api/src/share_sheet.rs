@@ -7,12 +7,19 @@
 //! through before anything is tapped, so a label two targets have is refused wherever they are. Rows
 //! with no list index (API 30) that say exactly the same on different pages count as one.
 
+//!
+//! With a screen reader on, the target gets the reader's own press, once (`reader_press`, #6161). TalkBack takes the drags,
+//! so the sheet is opened and its list turned by their accessibility actions; VoiceOver takes the tap beside an iOS sheet
+//! that closes it, so that dismissal is refused.
+
 use serde_json::{Map, Value, json};
+use sim_core::a11y::wire::ObserveFrame;
 use sim_core::platform::Platform;
 use sim_core::share_sheet::{By, ShareTarget, Sheet, activity_choices, detect_sheet, without_repeats};
 
 use crate::by_selector::{Io, SHOWN, parsed};
 use crate::params::str_param;
+use crate::reader_press::{self, Press, Takes};
 
 /// Pages of an Android sheet's list looked through, far more than a phone's apps fill.
 const MAX_PAGES: usize = 12;
@@ -65,6 +72,8 @@ struct Device<'a> {
     path: Map<String, Value>,
     /// The activities the chooser asks to pick from, over the sheet, at the last look.
     choices: Vec<String>,
+    /// The last look.
+    frame: Option<ObserveFrame>,
 }
 
 impl Device<'_> {
@@ -72,7 +81,7 @@ impl Device<'_> {
         if self.io.canceled() {
             return Err("canceled: share_sheet was canceled".into());
         }
-        let frame = self.io.observe()?;
+        let frame = reader_press::read(self.io)?;
         for k in ["backend_used", "fallback_reason"] {
             if let Some(v) = frame.get(k).filter(|v| !v.is_null()) {
                 self.path.insert(k.into(), v.clone());
@@ -80,7 +89,9 @@ impl Device<'_> {
         }
         let frame = parsed(&frame)?;
         self.choices = activity_choices(&frame);
-        Ok(detect_sheet(&frame))
+        let sheet = detect_sheet(&frame);
+        self.frame = Some(frame);
+        Ok(sheet)
     }
 
     fn sheet(&mut self) -> Result<Sheet, String> {
@@ -100,8 +111,21 @@ impl Device<'_> {
     }
 
     fn drag(&mut self, x: i64, from: i64, to: i64) -> Result<(), String> {
-        self.send("swipe", json!({"x1": x, "y1": from, "x2": x, "y2": to, "duration_ms": 350}))?;
+        reader_press::by_touch("turn it off to look through the sheet", || {
+            self.send("swipe", json!({"x1": x, "y1": from, "x2": x, "y2": to, "duration_ms": 350}))
+        })?;
         self.io.sleep_ms(SETTLE_MS);
+        Ok(())
+    }
+
+    /// What a drag does, by the accessibility action `action` of `node`.
+    fn move_by_action(&mut self, (window, key): (i64, String), action: &str) -> Result<(), String> {
+        let answer = self.send("act", json!({"window": window, "key": key, "action": action}))?;
+        if answer.get("accepted") == Some(&json!(false)) {
+            return Err(format!("TalkBack is on, and the share sheet didn't accept `{action}`: nothing was selected"));
+        }
+        // A whole page: longer than a drag's.
+        self.io.sleep_ms(2 * SETTLE_MS);
         Ok(())
     }
 
@@ -111,7 +135,12 @@ impl Device<'_> {
         let (x, y) = (i64::from(list.x) + i64::from(list.width) / 2, i64::from(list.y));
         let height = i64::from(list.height);
         let (upper, lower) = (y + height / 4, y + height * 3 / 4);
-        if down {
+        if reader_press::last() == Takes::Yes {
+            let (node, action) = if down { (sheet.forward.clone(), "scroll_forward") } else { (sheet.backward.clone(), "scroll_backward") };
+            // Not offered at the list's end.
+            let Some(node) = node else { return Ok(false) };
+            self.move_by_action(node, action)?
+        } else if down {
             self.drag(x, lower, upper)?
         } else {
             self.drag(x, upper, lower)?
@@ -143,7 +172,10 @@ impl Device<'_> {
         let mut found = one_page(&sheet, by)?;
         let mut seen: Vec<String> = Vec::new();
         remember(&mut seen, &sheet);
-        if let Some(handle) = sheet.handle.filter(|_| sheet.collapsed) {
+        if let Some(node) = sheet.expander.clone().filter(|_| reader_press::last() == Takes::Yes) {
+            self.move_by_action(node, "expand")?;
+            sheet = self.sheet()?;
+        } else if let Some(handle) = sheet.handle.filter(|_| sheet.collapsed) {
             // From its handle: a drag inside a collapsed sheet's short list snaps back.
             let from = i64::from(handle.y) + i64::from(handle.height) / 2;
             self.drag(i64::from(handle.x) + i64::from(handle.width) / 2, from, from / 4)?;
@@ -171,7 +203,7 @@ impl Device<'_> {
             }
         }
         let at = one_page(&sheet, by)?.pop().ok_or_else(|| format!("{} was in the list and isn't there any more", name(by)))?;
-        self.tap(at.center())?;
+        self.tap(&at)?;
         // The row as it was tapped, with what the first look knew of it.
         let asked = if let By::AppNamed(id, _) = by { Some(id.clone()) } else { None };
         Ok(ShareTarget { app_id: at.app_id.clone().or(found.app_id).or(asked), ..at })
@@ -189,12 +221,15 @@ impl Device<'_> {
             self.io.sleep_ms(SETTLE_MS);
             t = pick(&self.sheet()?)?.filter(|t| !t.off_screen).ok_or_else(|| format!("{} didn't scroll onto the screen", name(by)))?;
         }
-        self.tap(t.center())?;
+        self.tap(&t)?;
         Ok(t)
     }
 
-    fn tap(&mut self, (x, y): (i64, i64)) -> Result<(), String> {
-        self.send("tap", json!({"x": x, "y": y})).map(drop)
+    /// Taps `t`, a row of the last look.
+    fn tap(&mut self, t: &ShareTarget) -> Result<(), String> {
+        let (x, y) = t.center();
+        let press = self.frame.as_ref().map_or(Press::Unnamed, |f| Press::of(f, t.node.0, &t.node.1));
+        press.run(|| self.send("tap", json!({"x": x, "y": y}))).map(drop)
     }
 
     /// Whether the sheet goes away within [`CLOSE_MS`]; it doesn't when it asks which activity to open.
@@ -259,7 +294,7 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
     }
     let keys: &[&str] = if platform == Platform::Android { &["device", "platform", "backend"] } else { &["device", "platform", "set"] };
     let base = keys.iter().filter_map(|k| p.get(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_owned(), v.clone()))).collect();
-    let mut d = Device { io, platform, base, path: Map::new(), choices: Vec::new() };
+    let mut d = Device { io, platform, base, path: Map::new(), choices: Vec::new(), frame: None };
     let mut out = match req {
         Request::List => {
             let s = d.sheet()?;
@@ -282,7 +317,9 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
             }
             let s = d.sheet()?;
             match (d.platform, s.outside) {
-                (Platform::Ios, Some(at)) => d.tap(at)?,
+                (Platform::Ios, Some((x, y))) => {
+                    reader_press::by_touch("close the sheet with its own button", || d.send("tap", json!({"x": x, "y": y})).map(drop))?
+                }
                 (Platform::Ios, None) => {
                     return Err("the share sheet leaves nothing outside it to tap: close it with its own button".into());
                 }

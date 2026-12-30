@@ -14,6 +14,9 @@
 //! - **`value`** on anything else that takes a tap (a spinner, a menu): it is opened, and the choice
 //!   with exactly that text is tapped.
 //!
+//! With a screen reader on, each of those taps is the reader's own press, sent once (`reader_press`, #6161); a field that
+//! would have to be scrolled to is refused, since the reader takes the swipe.
+//!
 //! A selector may name a field by the caption before it, as people do: a filled Android field no
 //! longer shows its hint, so the caption is what still names it on the next call.
 
@@ -26,6 +29,7 @@ use sim_core::selector::{Query, Resolved};
 
 use crate::by_selector::{Goal, Io, Target, ensure_checked, parsed, pick, scroll_to};
 use crate::params::{opt_u64, str_param};
+use crate::reader_press::{self, Press};
 
 /// AutoMobile's result deadline.
 const TIMEOUT_MS: u64 = 45_000;
@@ -42,6 +46,8 @@ const SETTLE_MS: u64 = 300;
 const POLL_MS: u64 = 100;
 /// A read that took this long needs no second one to say the screen is still.
 const SLOW_READ_MS: u64 = 1_000;
+/// What a search says when a screen reader takes its swipes.
+const NO_SCROLL: &str = "scroll the element onto the screen first (`screen_reader_nav`), or turn the reader off";
 /// The rows a wheel is turned one way at most.
 const MAX_ROWS: u32 = 200;
 
@@ -331,6 +337,20 @@ impl Done {
     }
 }
 
+/// Where to tap, and how that goes out with a screen reader on.
+#[derive(Clone, Debug)]
+struct Place {
+    point: (i64, i64),
+    press: Press,
+}
+
+impl Place {
+    /// The node `key` of `window` in `frame`, the last read.
+    fn of(frame: &Screen, window: i64, key: &str, point: (i64, i64)) -> Place {
+        Place { point, press: Press::of(frame, window, key) }
+    }
+}
+
 struct Form<'a> {
     io: &'a mut dyn Io,
     platform: Platform,
@@ -357,7 +377,7 @@ impl Form<'_> {
     }
 
     fn read(&mut self) -> Result<Screen, String> {
-        let raw = self.io.observe()?;
+        let raw = reader_press::read(self.io)?;
         for k in ["backend_used", "fallback_reason"] {
             raw.get(k).and_then(|v| self.path.insert(k.into(), v.clone()));
         }
@@ -406,9 +426,9 @@ impl Form<'_> {
         Ok(answer)
     }
 
-    fn tap(&mut self, (x, y): (i64, i64)) -> Result<(), String> {
+    fn tap(&mut self, Place { point: (x, y), press }: Place) -> Result<(), String> {
         let call = self.call(json!({"x": x, "y": y}));
-        self.io.send("tap", Value::Object(call)).map(drop)
+        press.run(|| self.io.send("tap", Value::Object(call))).map(drop)
     }
 
     fn switch(&mut self, field: &Field, on: bool, done: &mut Done) -> Result<(), String> {
@@ -448,8 +468,8 @@ impl Form<'_> {
     }
 
     /// Types into the field a chip opens in its own place when tapped.
-    fn chip(&mut self, field: &Field, at: &Spot<'_>, want: &str, done: &mut Done) -> Result<(), String> {
-        self.tap(at.point)?;
+    fn chip(&mut self, field: &Field, at: &Spot<'_>, before: &Screen, want: &str, done: &mut Done) -> Result<(), String> {
+        self.tap(Place::of(before, at.window, &at.node.key, at.point))?;
         let from = self.io.now_ms();
         loop {
             self.io.sleep_ms(POLL_MS);
@@ -511,16 +531,16 @@ impl Form<'_> {
             return Ok(());
         }
         let own: Vec<&str> = at.node.walk().into_iter().map(|n| n.key.as_str()).collect();
-        self.tap(at.point)?;
+        self.tap(Place::of(before, at.window, &at.node.key, at.point))?;
         done.changed = true;
         let from = self.io.now_ms();
         let choice = loop {
             self.io.sleep_ms(SETTLE_MS);
             let waited = self.io.now_ms().saturating_sub(from);
             if let Ok(frame) = self.read()
-                && let Some(point) = choice_in(&frame, before, &own, want, waited >= OPEN_MS / 2)
+                && let Some(place) = choice_in(&frame, before, &own, want, waited >= OPEN_MS / 2)
             {
-                break Some(point);
+                break Some(place);
             }
             if let Some(why) = self.stop() {
                 return Err(format!("{why} with the picker open"));
@@ -530,10 +550,10 @@ impl Form<'_> {
             }
         };
         let choice = match choice {
-            Some(point) => point,
-            None => self.scrolled_choice(want).ok_or_else(|| format!("it was opened, but no choice is {want:?}; it may still be open"))?,
+            Some(place) => place,
+            None => self.scrolled_choice(want)?.ok_or_else(|| format!("it was opened, but no choice is {want:?}; it may still be open"))?,
         };
-        self.tap(choice)?;
+        self.tap(choice).map_err(|e| format!("{e} (the picker may still be open)"))?;
         let shows = self.read_back(field, at.window, &at.node.key, SHOW_MS, |n| {
             let right = shows_choice(n, want) || n.label.as_deref() == Some(want);
             (right, right)
@@ -545,16 +565,25 @@ impl Form<'_> {
         Ok(())
     }
 
-    /// A choice further down a long list.
-    fn scrolled_choice(&mut self, want: &str) -> Option<(i64, i64)> {
+    /// A choice further down a long list; an error when a screen reader takes the swipes that look for it.
+    fn scrolled_choice(&mut self, want: &str) -> Result<Option<Place>, String> {
         let map = json!({"text": want, "match": "exact", "caseSensitive": true});
-        let query = Query::from_json(map.as_object()?).ok()?;
+        let Some(query) = map.as_object().and_then(|m| Query::from_json(m).ok()) else { return Ok(None) };
         let limits = Limits { max_time_ms: self.left().min(SEARCH_MS), ..Limits::default() };
         let target = Target { query: query.clone(), name: format!("{want:?}") };
-        scroll_to(self.io, self.platform, self.base.clone(), Direction::Down, target, limits).ok()?;
-        let frame = self.read().ok()?;
-        let found = pick(&frame, &query, Goal::Tap).ok()?;
-        point_on(&frame, found.window, found.node)
+        match self.scroll_to(Direction::Down, target, limits) {
+            Err(e) if e.contains(NO_SCROLL) => return Err(format!("it was opened, but {want:?} isn't among the choices on screen: {e}")),
+            Err(_) => return Ok(None),
+            Ok(()) => {}
+        }
+        let Ok(frame) = self.read() else { return Ok(None) };
+        let Ok(found) = pick(&frame, &query, Goal::Tap) else { return Ok(None) };
+        Ok(point_on(&frame, found.window, found.node).map(|point| Place::of(&frame, found.window, &found.node.key, point)))
+    }
+
+    fn scroll_to(&mut self, direction: Direction, target: Target, limits: Limits) -> Result<(), String> {
+        let (platform, call) = (self.platform, self.base.clone());
+        reader_press::by_touch(NO_SCROLL, || scroll_to(self.io, platform, call, direction, target, limits))
     }
 
     /// Sets one field that is on screen.
@@ -564,7 +593,7 @@ impl Form<'_> {
             (Want::Selected(on), _) => self.switch(field, *on, &mut done),
             (Want::Value(v), Kind::Text) => self.text(field, at, v, &mut done),
             (Want::Value(v), Kind::Wheel) => self.wheel(field, at, v, &mut done),
-            (Want::Value(v), _) if text_chip(at.node) && !on_or_off(v) => self.chip(field, at, v, &mut done),
+            (Want::Value(v), _) if text_chip(at.node) && !on_or_off(v) => self.chip(field, at, frame, v, &mut done),
             (Want::Value(v), _) if at.node.checked.is_some() => Err(format!("it is a switch: give `selected`, not `value` ({v:?})")),
             (Want::Value(v), _) => self.menu(field, at, frame, v, &mut done),
         };
@@ -696,7 +725,7 @@ impl Form<'_> {
 
     fn find(&mut self, field: &Field) -> Result<(), String> {
         let limits = Limits { max_time_ms: self.left().min(SEARCH_MS), ..Limits::default() };
-        scroll_to(self.io, self.platform, self.base.clone(), self.req.direction, field.target.clone(), limits)
+        self.scroll_to(self.req.direction, field.target.clone(), limits)
     }
 }
 
@@ -714,7 +743,7 @@ fn opened_in<'a>(frame: &'a ObserveFrame, at: &Spot<'_>) -> Option<&'a Node> {
 
 /// Where to tap for the choice `want` of a picker just opened over `before`: what wasn't there
 /// before and, once `any` is allowed, anything else that takes a tap and isn't the field itself.
-fn choice_in(frame: &Screen, before: &Screen, own: &[&str], want: &str, any: bool) -> Option<(i64, i64)> {
+fn choice_in(frame: &Screen, before: &Screen, own: &[&str], want: &str, any: bool) -> Option<Place> {
     let nodes = |f: &'_ ObserveFrame| -> Vec<(i64, String)> {
         f.windows
             .iter()
@@ -734,11 +763,12 @@ fn choice_in(frame: &Screen, before: &Screen, own: &[&str], want: &str, any: boo
                 continue;
             }
             let Some(point) = point_on(frame, w.id, n) else { continue };
+            let place = || Place::of(frame, w.id, &n.key, point);
             if !old.iter().any(|(id, key)| *id == w.id && *key == n.key) {
-                return Some(point);
+                return Some(place());
             }
             if clickable(n) {
-                fallback.get_or_insert(point);
+                fallback.get_or_insert_with(place);
             }
         }
     }
