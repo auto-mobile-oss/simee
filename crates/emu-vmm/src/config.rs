@@ -36,6 +36,8 @@ pub struct GpuSpec {
     /// Renderer features to turn off because the image's list leaves them out
     /// (`sim_core::image_features::renderer_features_off`).
     pub features_off: Vec<&'static str>,
+    /// Renderer features the project pins (`VulkanExternalMemoryMode:DmaBuf`), over the ones above; `EMU_RENDERER_FEATURES` wins.
+    pub pinned_features: Option<String>,
     /// How the guest maps Vulkan memory.
     pub vulkan_maps: VulkanMaps,
     /// `-gpu metal`: posted frames are also copied on the GPU into shared IOSurfaces for clients

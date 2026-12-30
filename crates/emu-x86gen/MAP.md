@@ -3,7 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 The code generator of simee's own CPU translator (#4827, docs/design/x86-translator.md sections 1 to 3
-and 8): guest code in, host bytes out, run nowhere here. 64-bit code only. `crates/emu-x86run/tests/generated.rs`
+and 8): guest code in, host bytes out, run nowhere here. 64-bit code, and a program's flat 32-bit code. `crates/emu-x86run/tests/generated.rs`
 runs what it makes against the interpreter.
 
 - `alu.rs` (integer arithmetic, logic, shifts, multiply and divide)

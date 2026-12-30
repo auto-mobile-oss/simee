@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use emu_x86cpu::{CpuState, Exception, Fpu, Segment, rflags, seg};
+use emu_x86cpu::{CodeSize, CpuState, Exception, Fpu, Segment, rflags, seg};
 use emu_x86dec::{Fault, Insn, MAX_LEN, Mode, Op, Uses, decode};
 use emu_x86interp::{By, Env, Flush, Random, Step, step};
 use emu_x86run::{Left, Memory};
@@ -381,14 +381,16 @@ impl Aside<'_, '_> {
     fn instruction(&mut self, s: &CpuState) -> Option<Insn> {
         let mut bytes = [0; MAX_LEN];
         let have = self.fetch(s, s.rip, &mut bytes).ok()?;
-        let first = decode(self.bus.decodes, Mode::Bits64, &bytes[..have], s.rip);
+        // Blocks are of 64-bit code and of flat 32-bit code.
+        let mode = if s.code_size() == CodeSize::Bits32 { Mode::Bits32 } else { Mode::Bits64 };
+        let first = decode(self.bus.decodes, mode, &bytes[..have], s.rip);
         if have == MAX_LEN || !matches!(first, Err(Fault::NeedMore)) {
             return first.ok();
         }
         let mut more = [0; MAX_LEN];
         self.fetch(s, s.rip.wrapping_add(have as u64), &mut more).ok()?;
         bytes[have..].copy_from_slice(&more[..MAX_LEN - have]);
-        decode(self.bus.decodes, Mode::Bits64, &bytes, s.rip).ok()
+        decode(self.bus.decodes, mode, &bytes, s.rip).ok()
     }
 
     /// The registers that the instructions from RIP to the end of the block write.

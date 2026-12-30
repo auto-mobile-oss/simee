@@ -494,6 +494,7 @@ const ONLINE: &[&str] = &[
     "http IOException: Cleartext HTTP traffic to 127.0.0.1 not permitted",
     "https 200 hello",
     "https of nobody trusted SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.",
+    "library tcp got tcp; udp got udp; refused errno 111; localhost 0; no such name 7; certificates many 1, reads 1; of conscrypt many 1, reads 1",
     "trusts many true, all of them the system's true, the same true",
 ];
 
@@ -520,8 +521,12 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
     let ruled = manifest.replace("<application ", "<application android:networkSecurityConfig=\"@xml/network\" ");
     assert_ne!(ruled, manifest);
     std::fs::write(dir.join("AndroidManifest.xml"), ruled).expect("written");
-    let dex = [("classes.dex", fixture().join("Broadcasts.dex"))];
-    pack_with(&dir.join("AndroidManifest.xml"), Some(&res), &dex, &apk).expect("an APK");
+    let files = [
+        ("classes.dex", fixture().join("Broadcasts.dex")),
+        ("lib/arm64-v8a/libnetwork.so", fixture().join("libnetwork.so")),
+        ("lib/x86_64/libnetwork.so", fixture().join("libnetwork.x86_64.so")),
+    ];
+    pack_with(&dir.join("AndroidManifest.xml"), Some(&res), &files, &apk).expect("an APK");
     let port = format!("text {}", echo(tls.port));
     let run = |network: &[&str], waits: usize| {
         let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));

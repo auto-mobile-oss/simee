@@ -12,6 +12,7 @@ use crate::config::MachineConfig;
 use crate::graphics::{self, GpuPlace, Renderers, attach_gpu, settled};
 use crate::guest_kernel::Release;
 use crate::hv::Hypervisor;
+use crate::hv::arm;
 use crate::irq::IrqLine;
 use crate::layout::*;
 use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, join_threads, limit_teardown, publish_exits, teardown_step, wait_for_stop};
@@ -39,7 +40,12 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
         bail!("cpus must be in 1..=16 (got {})", cfg.cpus);
     }
     crate::launch::mark("machine setup started");
-    let vm = Arc::new(Hypervisor::new(cfg.cpus)?);
+    let cpu = arm::cpu()?;
+    if cpu == arm::Cpu::Interpreter && cfg.cpus > 1 {
+        eprintln!("emu: simee's own arm64 CPU runs one vCPU for now, not {}", cfg.cpus);
+        cfg.cpus = 1;
+    }
+    let vm = Arc::new(Hypervisor::on(cpu, cfg.cpus)?);
     vm.use_api_level(cfg.api_level);
     if cfg.launched.is_some() {
         let why = match vm.granule_kib() {

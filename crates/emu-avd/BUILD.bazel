@@ -15,6 +15,7 @@ simee_library(
         "//crates/sim-core:simee-core",
     ],
     test_data = [
+        "//:simee_emu_avd_repo_files",
         "//crates/sim-android:testdata",
     ],
 )

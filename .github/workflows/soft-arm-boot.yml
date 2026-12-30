@@ -1,0 +1,53 @@
+name: arm64 boot without KVM
+
+# An arm64 Android image's kernel on simee's own arm64 CPU, on a hosted arm64 runner, which has no
+# /dev/kvm (scripts/soft-arm-boot.sh, #6233). Never a required check.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/soft-arm-boot.yml
+      - scripts/soft-arm-boot.sh
+      - crates/emu-a64*/**
+      - crates/emu-gicv3/**
+      - crates/emu-vmm/src/hv/**
+
+concurrency:
+  group: soft-arm-boot-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Accepts the Android SDK License (and a preview license) for the SDK packages emu -provision
+  # downloads (#3029, #3622): CI has no terminal to ask at.
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+
+jobs:
+  boot:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: The host
+        run: |
+          lscpu
+          ls -l /dev/kvm || echo "no /dev/kvm"
+      - name: The image
+        run: |
+          export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
+          cargo build --release --locked -p simee-emu
+          target/release/emu -provision 36 -tag default -abi arm64-v8a
+      - run: scripts/soft-arm-boot.sh "$RUNNER_TEMP/sdk/system-images/android-36/default/arm64-v8a" 900
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: soft-arm-boot-log
+          path: target/soft-arm-boot/boot.log
+          if-no-files-found: ignore

@@ -62,7 +62,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "doctor",
-        "platform?(android|ios)",
+        "platform?(android|ios), recommend?, project_file?",
         "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it \
          removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode (the one in use, and `installed`: each Xcode's license_accepted, first_launch_done and needs_root, null where it can't be told), hypervisor (hv_support on a Mac; on Linux kvm \
          {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or \
@@ -75,7 +75,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
          counts the findings by status, and its `ready` is whether none is a fail. `platform` judges the host for that platform alone (#6024): \
          `features` and `findings` leave the other's out, the host's own (disk, drives, volumes) stay, and `summary.platform` says what was \
-         judged (`android`, `ios`, or `all`). `simee doctor` renders it",
+         judged (`android`, `ios`, or `all`). `recommend: true` adds `recommended` (#6174, Android only): what this kind of host should run \
+         devices with. host_class, supported (false: `why` and `instead` say what to do), and settings: rows `{key, value, after_fix, \
+         applied_by_default, why, evidence, status, fix, overridden_by, pinned}` for accel, gpu, renderer_source, x11_libs, external_memory, guest_egl \
+         (one entry per installed image), huge_pages, memory_mb, cores and devices_that_fit. `value` is what a boot does now, from the same code as the boot, \
+         `after_fix` what it would do once `fix` is done, and `evidence` whether that was `measured` (a document), a `probe` of this host or an \
+         `estimate`; stock_equivalent is the nearest command line of the SDK's emulator. `pinned` is what the project pins for this kind of host \
+         (`[android.host.<class>]` in `project_file`, an absolute path; without it nothing is) and whether \
+         simee's pick is known to be better. `simee doctor` renders it",
     ),
     (
         "devices_usage",
@@ -429,15 +436,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "boot",
-        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
+        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?, project_file?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; \
          Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?, lower_memory?(yes|no|ask)",
-        "Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: lower_memory ask: `question`: not booted. companions: linked too. admission: refuse unless admitted, or wait",
+        "Boot and wait. iOS: shaped (net shaper), profile (daemons off), ready ui (SpringBoard). \
+         Android: lower_memory ask: `question`: not booted. companions: linked",
     ),
     (
         "boot_many",
-        "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, park_spare?; iOS: clone_from?, count?, env?, shaped?, \
+        "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, park_spare?, project_file?; iOS: clone_from?, count?, env?, shaped?, \
          settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), \
          set?; Android: first_port?(5554), balloon?, balloon_mib?, lower_memory?(yes|no|ask)",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
@@ -452,7 +459,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
          refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again \
          every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not \
-         started and fail with the reason. Linked devices listed together are one unit, phone first: admitted and paced whole",
+         started and fail with the reason. Linked devices listed together are one unit, phone first: admitted and paced whole. `project_file` (Android; ignored on iOS): an absolute path, whose `[android.host.<class>]` pins each boot takes; the result's `project_file` says they did.",
     ),
     (
         "park",
@@ -6354,7 +6361,7 @@ fn boot_set(
     }
     // A companion boots with the caller's timeout and admission, not the main device's own settings.
     let mut theirs = json!({});
-    for key in ["timeout_s", "admission", "admission_timeout_s", "lower_memory"] {
+    for key in ["timeout_s", "admission", "admission_timeout_s", "lower_memory", "project_file"] {
         if let Some(v) = p.get(key) {
             theirs[key] = v.clone();
         }

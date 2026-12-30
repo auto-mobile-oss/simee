@@ -1,11 +1,31 @@
-//! Which paths of a phone's are its fonts, and where those files are on this host: one rule for both hosts, so the
-//! file functions of the Mac's loader (`bionic/files.rs`) and of x86-64 Linux's (`os/linux/bionic/files.rs`) answer
-//! the same paths with the same files. `Natives.systemFonts` says the folder.
+//! Which paths of a phone's are its fonts and the certificates it trusts, and where those files are on this host: one
+//! rule for both hosts, so the file functions of the Mac's loader (`bionic/files.rs`) and of x86-64 Linux's
+//! (`os/linux/bionic/files.rs`) answer the same paths with the same files. `Natives.systemFonts` says the fonts'
+//! folder, and `Natives.network` the certificates', which only a run with a network has.
 
 use std::ffi::{CStr, CString, c_char};
 use std::sync::OnceLock;
 
 static FOLDER: OnceLock<CString> = OnceLock::new();
+
+static CERTIFICATES: OnceLock<CString> = OnceLock::new();
+
+/// Keeps the folder of the certificates `Natives.network` named.
+pub fn set_certificates(folder: CString) {
+    let _ = CERTIFICATES.set(folder);
+}
+
+/// Where the phone's `path` is in the certificates' `folder`: the folder a phone keeps them in, before Android 14 and
+/// from it on, or a file directly in it.
+pub fn certificate(folder: &[u8], path: &[u8]) -> Option<CString> {
+    let rest =
+        [&b"/system/etc/security/cacerts"[..], b"/apex/com.android.conscrypt/cacerts"].iter().find_map(|at| path.strip_prefix(*at))?;
+    if matches!(rest, b"" | b"/") {
+        return CString::new(folder).ok();
+    }
+    let name = rest.strip_prefix(b"/")?;
+    (name != b"." && name != b".." && !name.contains(&b'/')).then(|| CString::new([folder, b"/", name].concat()).ok()).flatten()
+}
 
 /// Keeps the folder `Natives.systemFonts` named. A second folder would be a mistake of simee's: the first one stays.
 pub fn set_folder(folder: CString) {
@@ -31,18 +51,18 @@ pub fn target(folder: &[u8], path: &[u8]) -> Option<CString> {
     CString::new([folder, b"/", name(path)?].concat()).ok()
 }
 
-/// Where the file at a phone's `path` is, when it is a font or their list and the folder is known. A path that isn't
-/// one allocates nothing.
+/// Where the file at a phone's `path` is, when it is a font, their list or a certificate and the folder is known. A
+/// path that is none of them allocates nothing.
 ///
 /// # Safety
 /// `path` is null or a string that ends.
 pub unsafe fn file(path: *const c_char) -> Option<CString> {
-    let folder = FOLDER.get()?;
     if path.is_null() {
         return None;
     }
     // SAFETY: a string, as every function that takes a path is given.
-    target(folder.to_bytes(), unsafe { CStr::from_ptr(path) }.to_bytes())
+    let path = unsafe { CStr::from_ptr(path) }.to_bytes();
+    FOLDER.get().and_then(|f| target(f.to_bytes(), path)).or_else(|| CERTIFICATES.get().and_then(|f| certificate(f.to_bytes(), path)))
 }
 
 #[cfg(test)]
@@ -87,6 +107,20 @@ mod tests {
         ] {
             assert_eq!(name(path), None, "{}", String::from_utf8_lossy(path));
         }
+    }
+
+    #[test]
+    fn a_certificate_or_their_folder_is_in_the_hosts() {
+        for at in ["/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts"] {
+            let of = |rest: &str| certificate(b"/tmp/c", format!("{at}{rest}").as_bytes()).map(|c| c.to_string_lossy().into_owned());
+            assert_eq!(of(""), Some("/tmp/c".into()));
+            assert_eq!(of("/"), Some("/tmp/c".into()));
+            assert_eq!(of("/00673b5b.0"), Some("/tmp/c/00673b5b.0".into()));
+            for no in ["/..", "/.", "/../x", "/a/b", "//a", "x", "-old/a.0"] {
+                assert_eq!(of(no), None, "{at}{no}");
+            }
+        }
+        assert_eq!(certificate(b"/tmp/c", b"/system/etc/security"), None);
     }
 
     #[test]

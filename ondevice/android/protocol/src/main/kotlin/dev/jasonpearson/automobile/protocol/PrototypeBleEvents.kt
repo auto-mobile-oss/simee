@@ -10,7 +10,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 
 /** Bluetooth UUIDs as `ble.*` calls and simulated peripherals write them (#4095). */
-internal object PrototypeBleUuid {
+object PrototypeBleUuid {
   private const val BASE = "-0000-1000-8000-00805f9b34fb"
 
   fun valid(text: String): Boolean =

@@ -6,10 +6,11 @@ use crate::params::opt_bool;
 use serde_json::{Value, json};
 use sim_core::lower_memory::{Answer, Choice, ENV, FLAG, Host, LOWER_MB, SIZE_ENV, choice, decide, question};
 
-fn host() -> Result<Host, String> {
+/// The host of a launch with `p`, whose project file may pin KVM off. What is wrong with that file is the launch's to say.
+fn host(p: &Value) -> Result<Host, String> {
     let var = |name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
     Ok(Host {
-        software: sim_android::software_mode(),
+        software: sim_android::software_mode_with(&crate::recommend::project(p).unwrap_or_default().flags),
         configured: choice(ENV, var(ENV).as_deref())?,
         size_set: var(SIZE_ENV).is_some_and(|v| !v.trim().is_empty()),
     })
@@ -25,7 +26,7 @@ fn asked(p: &Value) -> Result<Option<Choice>, String> {
 
 /// `emu`'s flags for a launch with `p`. No question comes from here: a launch that nobody asked about takes the setting or the default.
 pub(crate) fn flags(p: &Value) -> Result<&'static [&'static str], String> {
-    flags_on(p, host()?)
+    flags_on(p, host(p)?)
 }
 
 fn flags_on(p: &Value, host: Host) -> Result<&'static [&'static str], String> {
@@ -41,7 +42,7 @@ pub(crate) fn around(
     p: &Value,
     start: impl FnOnce(&mut Session, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let host = host()?;
+    let host = host(p)?;
     around_on(s, method, p, host, start)
 }
 
@@ -197,6 +198,18 @@ mod tests {
         let (given, r) = started(&mut s, "boot", json!({"device": "two", "lower_memory": "yes"}), KVM);
         assert_eq!((given, r["lower_memory"]["on"].clone()), (Some(Value::Null), json!(false)), "{r}");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// `accel = "off"` in the project file is simee's own CPU, with KVM or without (#6174).
+    #[test]
+    fn a_pinned_accel_off_is_a_host_without_kvm() {
+        use sim_core::host_class::HostClass;
+        let dir = sim_core::scratch::Scratch::new("lm-pinned");
+        let file = dir.join("simee.toml");
+        std::fs::write(&file, "[android.host.linux-x86_64]\naccel = \"off\"\n").expect("write");
+        let soft = |p: Value| host(&p).expect("host").software;
+        assert_eq!(soft(json!({})), sim_android::software_mode());
+        assert_eq!(soft(json!({"project_file": file})), sim_android::software_mode() || HostClass::HOST == HostClass::LinuxX86_64);
     }
 
     #[test]
