@@ -1,9 +1,9 @@
 //! Lets container root reach what lies under a directory only its owner may enter. A container
 //! started by a user runs as another user, and a home directory lets no other user in on most
 //! systems (Ubuntu makes them 0750). The helper's `become-root` is the user until it becomes the
-//! namespace's root: before that it takes hold of each tree ([`take`]), and after it puts an empty
+//! namespace's root: before that it takes hold of each tree (`take`), and after it puts an empty
 //! file system over the closed directory, in the container's own mount namespace, and the trees back
-//! where they were ([`Trees::put_back`]). So every path stays what it was, nothing on the host
+//! where they were (`Trees::put_back`). So every path stays what it was, nothing on the host
 //! changes, and the rest of the home directory isn't there at all.
 
 use std::path::{Path, PathBuf};
