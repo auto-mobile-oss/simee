@@ -253,11 +253,11 @@ fn fake(calls: &mut Vec<Value>, method: &str, p: &Value) -> Result<Value, String
             };
             let device = Device { id: "d".into(), ..Default::default() };
             let mut m = Manifest::new("r1".into(), device, Origin::default(), Clock::start("CLOCK_MONOTONIC", 0, 0));
-            m.span = Span { t0_ns: 0, t1_ns: 100 };
-            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 1 });
+            m.span = Span { t0_ns: 0, t1_ns: 100, ..Default::default() };
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 1, ..Default::default() });
             m.tracks.logs = vec![LogTrack { source: "logcat".into(), file: "logs/logcat.jsonl".into(), ..Default::default() }];
             m.tracks.network = Some(NetworkTrack { file: "network/flows.jsonl".into(), ..Default::default() });
-            m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics: vec!["cpu.pct".into()] });
+            m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics: vec!["cpu.pct".into()], ..Default::default() });
             m.attachments = vec![Attachment {
                 name: "a.trace".into(),
                 path: "attachments/a.trace".into(),

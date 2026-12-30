@@ -39,7 +39,7 @@ use sim_core::ffmpeg::{self, Report};
 use sim_recording::fmp4_read;
 use sim_recording::recording::audio as pcm;
 use sim_recording::recording::queue::{self, TranscodeLock};
-use sim_recording::recording::{Audio, Manifest, RecordingStore, Transcode, VideoState};
+use sim_recording::recording::{Audio, Manifest, RecordingStore, Transcode, VideoState, host_text};
 use sim_recording::webm;
 
 /// The host-wide lock's file name, in `recordings/`.
@@ -536,7 +536,7 @@ pub(crate) fn mark_unavailable(store: &RecordingStore, why: &str) -> io::Result<
         if crate::has_live_owner(store, &m.device.id, &m.id) {
             continue;
         }
-        let warning = format!("transcode_off:{why}");
+        let warning = format!("transcode_off:{}", masked(why, None));
         store.update(&m.device.id, &m.id, |m| {
             if is_pending(m) {
                 m.transcode_off = true;
@@ -753,7 +753,7 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
                             why.iter().cloned().collect()
                         }
                     };
-                    for w in warnings {
+                    for w in warnings.iter().map(|w| masked(w, Some(&dir))) {
                         if !m.warnings.contains(&w) {
                             m.warnings.push(w);
                         }
@@ -771,7 +771,7 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
         Err(Stop::Interrupted(reason)) => {
             let tries = store.open(device, id).map_or(0, |r| r.manifest.warnings.iter().filter(|w| w.starts_with(INTERRUPTED)).count());
             if tries + 1 < MAX_INTERRUPTS {
-                let warning = format!("{INTERRUPTED}{reason}");
+                let warning = format!("{INTERRUPTED}{}", masked(&reason, Some(&dir)));
                 store
                     .update(device, id, |m| {
                         set_state(m, VideoState::Segments);
@@ -806,7 +806,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
     let _ = fs::remove_file(dir.join(PART));
     let _ = fs::remove_dir_all(dir.join(WORK));
     let failed = |why: String| -> Result<Outcome, String> {
-        let warning = format!("{AUDIO_RETRY_FAILED}{why}");
+        let warning = format!("{AUDIO_RETRY_FAILED}{}", masked(&why, Some(&dir)));
         store.update(device, id, |m| m.warnings.push(warning)).map_err(|e| e.to_string())?;
         Ok(Outcome::Failed(why))
     };
@@ -825,7 +825,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
                     }
                     m.audio = if matches!(fate, AudioFate::Muxed(_)) { Some(Audio::in_webm(m.audio.as_ref())) } else { None };
                     m.warnings.retain(|w| !w.starts_with(AUDIO_KEPT));
-                    for w in warnings {
+                    for w in warnings.iter().map(|w| masked(w, Some(&dir))) {
                         if !m.warnings.contains(&w) {
                             m.warnings.push(w);
                         }
@@ -890,7 +890,7 @@ fn remux_audio(env: &Env, dir: &Path, m: &Manifest, id: &str) -> Result<(u64, Au
 /// Keeps the segments and records why the transcode failed.
 fn fail(store: &RecordingStore, device: &str, id: &str, dir: &Path, reason: String) -> Result<Outcome, String> {
     let _ = fs::remove_file(dir.join(WEBM).with_extension("webm.part"));
-    let warning = format!("transcode_failed:{reason}");
+    let warning = format!("transcode_failed:{}", masked(&reason, Some(dir)));
     store
         .update(device, id, |m| {
             set_state(m, VideoState::Failed);
@@ -898,6 +898,12 @@ fn fail(store: &RecordingStore, device: &str, id: &str, dir: &Path, reason: Stri
         })
         .map_err(|e| e.to_string())?;
     Ok(Outcome::Failed(reason))
+}
+
+/// `text` as a manifest's warning may hold it: no path of this host, home folder or user name. A
+/// file of the recording (`dir`) is named from its directory.
+pub(crate) fn masked(text: &str, dir: Option<&Path>) -> String {
+    host_text::mask(text, dir, host_text::Owner::host())
 }
 
 fn set_state(m: &mut Manifest, state: VideoState) {
@@ -1140,7 +1146,8 @@ fn run_ffmpeg(argv: &[String], work: &Path, stop: fn() -> bool, progress: impl F
     if status.success() {
         return Ok(());
     }
-    let reason = last_line(&stderr_log);
+    // Masked before it is cut: a path cut short could no longer be told from other text.
+    let reason: String = masked(&last_line(&stderr_log), work.parent()).chars().take(200).collect();
     let suffix = if reason.is_empty() { String::new() } else { format!(": {reason}") };
     // Also an ffmpeg a SIGTERM to the whole process tree (a service stop, a host shutdown) ended
     // before the watcher's next look: it's the shutdown's, not the recording's.
@@ -1182,14 +1189,17 @@ fn reap_stale(dir: &Path) {
     }
 }
 
-/// The last non-empty line of the tail of `path`.
+/// The last non-empty line of the tail of `path`; of one longer than the tail, from its first
+/// blank, so it doesn't begin inside a path.
 fn last_line(path: &Path) -> String {
     let Ok(mut f) = File::open(path) else { return String::new() };
     let len = f.metadata().map_or(0, |m| m.len());
     let _ = f.seek(SeekFrom::Start(len.saturating_sub(2048)));
-    let mut text = String::new();
-    let _ = f.take(2048).read_to_string(&mut text);
-    text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(200).collect()
+    let mut bytes = Vec::new();
+    let _ = f.take(2048).read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    let text = if len > 2048 { text.split_once(char::is_whitespace).map_or("", |(_, rest)| rest) } else { &text };
+    text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned()
 }
 
 #[cfg(all(test, unix))]
