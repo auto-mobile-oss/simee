@@ -18,9 +18,10 @@ impl Model {
     /// docs/research/x86-coverage.md has the boots behind it. The guest's CPUID has to say the same.
     pub const ANDROID: Self = Self::none().with(X86_64_V2).with(KERNEL);
 
-    /// [`Model::ANDROID`] with the SHA and AES instructions, for a host that has them. An Android guest runs half
-    /// the instructions in its first boot when it is offered them.
-    pub const ANDROID_SHA_AES: Self = Self::ANDROID.with(&[Feature::SHA, Feature::AES]);
+    /// [`Model::ANDROID`] with the SHA, AES and PCLMULQDQ instructions, for a host that has them. An Android guest runs
+    /// half the instructions in its first boot when it is offered SHA and AES, and an old kernel that has AES takes
+    /// PCLMULQDQ for granted.
+    pub const ANDROID_SHA_AES: Self = Self::ANDROID.with(&[Feature::SHA, Feature::AES, Feature::PCLMULQDQ]);
 
     /// All that an Android guest may be offered: a host that has everything. RDRAND and RDSEED are each offered where the host
     /// has it.
