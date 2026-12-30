@@ -1812,9 +1812,9 @@ mod tests {
             word(tables + 0x1000, FIRST | 7);
             word(tables + 0x1008, next | 7);
         }
-        // jmp to the next page: mov eax, which page it is; hlt
+        // jmp to the next page: mov eax, which page it is; jmp to: hlt
         assert!(r.inner.memory.write(FIRST + JUMP, &[0xe9, (NEXT - JUMP - 5) as u8, 0, 0, 0]));
-        assert!([0x8_1000, 0x8_5000].iter().all(|&at| r.inner.memory.write(at, &[0xb8, (at >> 12) as u8, 0, 0, 0, 0xf4])));
+        assert!([0x8_1000, 0x8_5000].iter().all(|&at| r.inner.memory.write(at, &[0xb8, (at >> 12) as u8, 0, 0, 0, 0xeb, 0, 0xf4])));
         let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
         cpu.bus.enter();
         let translator = r.inner.code().expect("a translator");
@@ -1824,7 +1824,7 @@ mod tests {
             for _ in 0..3 * TAKEN {
                 let s = cpu.regs.get_mut();
                 (s.rip, s.gpr[0]) = (at + JUMP, 0);
-                while cpu.regs.get().rip != at + NEXT + 5 {
+                while cpu.regs.get().rip != at + NEXT + 7 {
                     assert!(cpu.translated(translator).is_ok());
                 }
                 assert_eq!(cpu.regs.get().gpr[0], next >> 12, "at {at:#x}");
