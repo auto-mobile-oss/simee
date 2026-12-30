@@ -37,6 +37,10 @@ mod macos {
             let dir = Dir(dir);
             let yes = supported(&dir.0);
             assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0, "the trial leaves nothing");
+            let kind = rustix::fs::fstatfs(File::open(&dir.0).unwrap()).unwrap().f_fstypename;
+            let kind: String = kind.iter().take_while(|c| **c != 0).map(|c| char::from(c.cast_unsigned())).collect();
+            assert_eq!(yes, ["apfs", "hfs"].contains(&&*kind), "a volume of kind {kind}");
+            assert_eq!(volume_has(&dir.0.join("not/there")), yes);
             yes.then_some(dir)
         }
     }

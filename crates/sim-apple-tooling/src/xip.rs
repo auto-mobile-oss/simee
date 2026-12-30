@@ -26,6 +26,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -744,7 +745,17 @@ enum Way {
 }
 
 impl Large {
+    /// Writes part `index`, or keeps it until those before it are written.
     fn write(&self, index: u64, data: Vec<u8>) -> io::Result<()> {
+        let done = self.add(index, data);
+        if done.is_err() {
+            // The part they wait for never comes.
+            self.parts.lock().unwrap_or_else(|p| p.into_inner()).waiting.clear();
+        }
+        done
+    }
+
+    fn add(&self, index: u64, data: Vec<u8>) -> io::Result<()> {
         let lock = || self.parts.lock().unwrap_or_else(|p| p.into_inner());
         let plain = matches!(lock().way, Way::Plain);
         let packed = (!plain).then(|| compress::pack(&data));
@@ -809,7 +820,11 @@ struct Helpers {
     compress: bool,
     /// None once [`Helpers::finish`] ran.
     work: Option<mpsc::SyncSender<Job>>,
-    threads: Vec<std::thread::JoinHandle<io::Result<()>>>,
+    /// A job failed: the jobs after it are dropped, and [`Helpers::fill`] says why.
+    failed: Arc<AtomicBool>,
+    /// The first failure, until it is told.
+    error: Arc<Mutex<Option<io::Error>>>,
+    threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Helpers {
@@ -818,38 +833,58 @@ impl Helpers {
         let rx = Arc::new(Mutex::new(rx));
         // Compressing takes processor time, about as much as decoding.
         let count = if compress { std::thread::available_parallelism().map_or(HELPERS, |n| n.get().max(HELPERS)) } else { HELPERS };
+        let (failed, error) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
         let threads = (0..count).map(|_| {
-            let rx = Arc::clone(&rx);
+            let (rx, failed, error) = (Arc::clone(&rx), Arc::clone(&failed), Arc::clone(&error));
             std::thread::spawn(move || {
-                let mut result = Ok(());
                 loop {
                     let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
-                    let Ok(job) = next else { return result };
+                    let Ok(job) = next else { return };
                     // After an error the rest is taken and dropped, so the sender never waits for good.
-                    if result.is_ok() {
-                        result = job.run(compress);
+                    if failed.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    if let Err(e) = job.run(compress) {
+                        error.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(e);
+                        failed.store(true, Ordering::Release);
                     }
                 }
             })
         });
-        Helpers { compress, work: Some(tx), threads: threads.collect() }
+        let threads = threads.collect();
+        Helpers { compress, work: Some(tx), failed, error, threads }
     }
 
-    fn fill(&self, job: Job) -> io::Result<()> {
+    /// Hands `job` to a thread. Once one failed, waits for all to end and gives the first error instead.
+    fn fill(&mut self, job: Job) -> io::Result<()> {
+        self.check()?;
         match &self.work {
             Some(work) => work.send(job).map_err(|_| io::Error::other("the threads that write files are gone")),
             None => job.run(self.compress),
         }
     }
 
+    /// The first error, as soon as a job failed; no thread still writes then.
+    fn check(&mut self) -> io::Result<()> {
+        if !self.failed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.finish()?;
+        Err(io::Error::other("a file could not be written"))
+    }
+
     /// Waits until every file is written; the first error, if one failed.
     fn finish(&mut self) -> io::Result<()> {
         self.work = None;
-        let mut all = Ok(());
+        let mut panicked = false;
         for t in self.threads.drain(..) {
-            all = all.and(t.join().unwrap_or_else(|_| Err(io::Error::other("a thread that writes files panicked"))));
+            panicked |= t.join().is_err();
         }
-        all
+        match self.error.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            Some(e) => Err(e),
+            None if panicked => Err(io::Error::other("a thread that writes files panicked")),
+            None => Ok(()),
+        }
     }
 }
 
@@ -898,6 +933,7 @@ impl CpioWriter {
     }
 
     fn feed(&mut self, mut data: &[u8]) -> Result<(), XipError> {
+        self.helpers.check()?;
         while !data.is_empty() {
             match &mut self.phase {
                 Phase::Done => return Ok(()),

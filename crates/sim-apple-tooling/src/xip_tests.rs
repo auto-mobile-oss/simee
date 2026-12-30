@@ -131,6 +131,7 @@ fn files_are_compressed_on_disk_and_read_back_the_same() {
     let stats = expand(&mut Cursor::new(xip(&payload, 300_001)), &dest, &ExpandOptions::default(), &Watch::NONE).unwrap();
     assert_eq!(stats.bytes, files.iter().map(|f| f.3.len() as u64).sum::<u64>());
     let can = compress::supported(&dest);
+    assert_eq!(can, compress::volume_has(&dest));
     // The writer's own, so a header's time is known.
     let time = parse_odc(&payload).unwrap().mtime as i64;
     for (name, mode, nlink, data, smaller) in &files {
@@ -144,6 +145,58 @@ fn files_are_compressed_on_disk_and_read_back_the_same() {
     }
     assert_eq!(fs::metadata(dest.join("again")).unwrap().ino(), fs::metadata(dest.join("linked")).unwrap().ino());
     assert_eq!(fs::read_dir(&dest).unwrap().count(), files.len() + 1, "nothing else is left there");
+    rm(&dest);
+}
+
+/// A disk that fills up under a large file: the first part that can't be written ends the expansion.
+#[test]
+fn a_part_that_fails_stops_the_expansion_and_keeps_no_later_part() {
+    let dest = scratch("part");
+    let mut w = CpioWriter::new(dest.clone());
+    let (part, parts) = (vec![7u8; SMALL as usize], 400);
+    let head = odc("large", 0o100_644, 1, 1, &[]);
+    // The same header, with the size of what follows.
+    let head = [&head[..65], format!("{:011o}", SMALL * parts).as_bytes(), &head[76..]].concat();
+    w.feed(&head).unwrap();
+    let Phase::Data { entry: Entry { sink: Sink::Large(large, ..), .. }, .. } = &mut w.phase else { panic!("a large file") };
+    // Open for reading only, and so not to be written.
+    let broken = Large {
+        path: large.path.clone(),
+        file: File::open(&large.path).unwrap(),
+        size: large.size,
+        mode: large.mode,
+        mtime: large.mtime,
+        parts: Mutex::new(Parts { way: Way::Plain, next: 0, written: 0, waiting: BTreeMap::new() }),
+    };
+    *large = Arc::new(broken);
+    let large = Arc::clone(large);
+    let threads = w.helpers.threads.len();
+    let fed = (0..parts).position(|_| w.feed(&part).is_err()).expect("the error comes while there is more to read");
+    let bound = WAITING + threads + 2;
+    assert!(fed <= bound, "{fed} parts were taken, {bound} at most can wait");
+    assert!(w.helpers.threads.is_empty(), "no thread still writes");
+    drop(w);
+    assert!(large.parts.lock().unwrap().waiting.len() <= threads, "only parts that were under way");
+    assert_eq!(Arc::strong_count(&large), 1, "nothing holds a part");
+    rm(&dest);
+}
+
+#[test]
+fn the_first_error_is_told_by_the_job_after_it_and_at_the_end() {
+    let dest = scratch("first-error");
+    let path = dest.join("f");
+    fs::write(&path, "").unwrap();
+    let job = || Job::Whole(Filling { file: File::open(&path).unwrap(), data: vec![1], mode: 0o644, mtime: 0 });
+    let mut h = Helpers::new(false);
+    h.fill(job()).unwrap();
+    let e = (0..1000).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(5));
+        h.fill(job()).err()
+    });
+    assert!(e.expect("told").raw_os_error().is_some(), "the system's own error");
+    let mut h = Helpers::new(false);
+    h.fill(job()).unwrap();
+    assert!(h.finish().unwrap_err().raw_os_error().is_some());
     rm(&dest);
 }
 
