@@ -100,3 +100,25 @@ fn the_first_bytes_are_enough_or_known_not_to_be() {
     }
     assert!(short > 500 && long > 500, "{short} from the first bytes, {long} again");
 }
+
+/// Of 32-bit code there are blocks for a program's with flat segments, and no other (#6113).
+#[test]
+fn what_32_bit_code_is_translated() {
+    let compat = CodeMode(1 | 3 << 2 | CodeMode::FLAT | CodeMode::SSE);
+    let takes = |mode, pc, source: &[u8]| {
+        let key = Key { pc, frame: 0x8000, mode };
+        generate(HostCpu::default(), &Model::ANDROID_SHA_AES, &key, None, source, &mut Unit::default()).is_ok()
+    };
+    // inc eax; mov eax, gs:[0]; push eax; ret
+    let code = [0x40, 0x65, 0xa1, 0, 0, 0, 0, 0x50, 0xc3];
+    assert!(takes(compat, 0xf000_1000, &code));
+    // The kernel's, segments that aren't flat, 16-bit code, and the last 64 KiB below 4 GiB.
+    assert!(!takes(CodeMode(1 | CodeMode::FLAT | CodeMode::SSE), 0x1000, &code));
+    assert!(!takes(CodeMode(1 | 3 << 2 | CodeMode::SSE), 0x1000, &code));
+    assert!(!takes(CodeMode(3 << 2 | CodeMode::FLAT | CodeMode::SSE), 0x1000, &code));
+    assert!(!takes(compat, 0xffff_0000, &code));
+    // pushfd; syscall; a store through CS
+    for left in [&[0x9c][..], &[0x0f, 0x05], &[0x2e, 0x89, 0x00]] {
+        assert!(!takes(compat, 0x1000, left), "{left:x?}");
+    }
+}

@@ -204,7 +204,8 @@ options:
                     faults and TLB misses. auto (the default) is on, and off with -balloon,
                     whose fine-grained discard huge pages work against
   -ksm              advise guest RAM mergeable so the host's KSM can share identical pages between
-                    devices (Linux KVM; for farms; needs /sys/kernel/mm/ksm/run = 1)
+                    devices (Linux KVM; needs /sys/kernel/mm/ksm/run = 1). Saves memory, but on
+                    some hosts idle devices then keep nearly every CPU busy; measure yours
   -camera-back S    the back camera's source: emulated (the test card), webcam0 (the host's first
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
                     text:TEXT, image:PATH, solid:COLOR, webcam:NAME, or an id -webcam-list
