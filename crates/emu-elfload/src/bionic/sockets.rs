@@ -506,21 +506,80 @@ fn no_host() -> *const HostEntry {
 pub extern "C" fn host_error() -> *mut c_int {
     HOST_ERROR.with(std::cell::Cell::as_ptr)
 }
-/// As [`getaddrinfo`]: numbers and this machine's own names.
-pub unsafe extern "C" fn gethostbyname2(name: *const c_char, family: c_int) -> *const HostEntry {
-    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
-    let address = match (name, family) {
+/// The address of a name: numbers and this machine's own names.
+fn resolve(name: &str, family: c_int) -> Option<IpAddr> {
+    match (name, family) {
         ("localhost", 2) => Some(Ipv4Addr::LOCALHOST.into()),
         ("ip6-localhost", 10) => Some(Ipv6Addr::LOCALHOST.into()),
         (n, 2) => n.parse::<Ipv4Addr>().ok().map(IpAddr::from),
         (n, 10) => n.parse::<Ipv6Addr>().ok().map(IpAddr::from),
         _ => None,
-    };
-    let Some(address) = address else {
+    }
+}
+/// As [`getaddrinfo`]: numbers and this machine's own names.
+pub unsafe extern "C" fn gethostbyname2(name: *const c_char, family: c_int) -> *const HostEntry {
+    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
+    let Some(address) = resolve(name, family) else {
         say!("a library asked for the address of a name: there is no network here");
         return no_host();
     };
     host(name, address)
+}
+/// `gethostbyname_r(name, entry, buffer, size, result, error)`: as `gethostbyname`, with the answer in the caller's
+/// `entry` and `buffer` (the name, the addresses and their lists, in 8 bytes' alignment). `ERANGE` with a null `*result`
+/// and `-1` (`NETDB_INTERNAL`) in `*error` when `size` is too small; a name with no address is `0`, a null `*result` and
+/// `1` (`HOST_NOT_FOUND`), as glibc answers; a null name, entry or result is `EINVAL`.
+pub unsafe extern "C" fn gethostbyname_r(
+    name: *const c_char,
+    entry: *mut HostEntry,
+    buffer: *mut c_char,
+    size: usize,
+    result: *mut *const HostEntry,
+    error: *mut c_int,
+) -> c_int {
+    if result.is_null() {
+        return 22;
+    }
+    // SAFETY: the caller's place for the answer, and for the reason when it has one.
+    unsafe { result.write(std::ptr::null()) };
+    if name.is_null() || entry.is_null() || buffer.is_null() && size != 0 {
+        return 22;
+    }
+    let set_error = |n: c_int| {
+        if !error.is_null() {
+            // SAFETY: the caller's place for the reason.
+            unsafe { error.write(n) };
+        }
+    };
+    // SAFETY: a string that ends.
+    let text = unsafe { CStr::from_ptr(name) };
+    let name = text.to_str().unwrap_or("");
+    let Some(address) = resolve(name, 2) else {
+        say!("a library asked for the address of a name: there is no network here");
+        set_error(1);
+        return 0;
+    };
+    let IpAddr::V4(four) = address else { return 22 };
+    // Two pointers (the address, and the end of both lists), then the address, then the name.
+    let start = buffer as usize;
+    let lists = start.next_multiple_of(8) - start;
+    let needed = lists + 16 + 4 + text.to_bytes_with_nul().len();
+    if size < needed {
+        set_error(-1);
+        return 34;
+    }
+    // SAFETY: `needed` bytes of the caller's buffer, which `size` covers, written by offsets inside them.
+    unsafe {
+        let base = buffer.add(lists);
+        let (list, bytes, names) = (base.cast::<*const u8>(), base.add(16).cast::<u8>(), base.add(20).cast::<u8>());
+        bytes.copy_from_nonoverlapping(four.octets().as_ptr(), 4);
+        names.copy_from_nonoverlapping(text.as_ptr().cast(), text.to_bytes_with_nul().len());
+        list.write_unaligned(bytes);
+        list.add(1).write_unaligned(std::ptr::null());
+        entry.write(HostEntry { name: names.cast(), aliases: list.add(1).cast(), family: 2, length: 4, addresses: list.cast() });
+        result.write(entry);
+    }
+    0
 }
 pub unsafe extern "C" fn gethostbyname(name: *const c_char) -> *const HostEntry {
     unsafe { gethostbyname2(name, 2) }

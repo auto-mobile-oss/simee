@@ -371,6 +371,12 @@ pub unsafe extern "C" fn gettid_of(thread: *mut c_void) -> c_int {
     // The Mac says ESRCH for one that ended.
     if unsafe { sys::pthread_threadid_np(thread, &mut id) } == 0 { short(id) } else { -1 }
 }
+/// Kept as it is given, as bionic does; a thread here has no guard of this size.
+pub unsafe extern "C" fn attr_setguardsize(a: *mut Attributes, size: usize) -> c_int {
+    // SAFETY: the library's attributes.
+    unsafe { (*a).guard_size = size };
+    0
+}
 pub unsafe extern "C" fn attr_getguardsize(a: &Attributes, to: *mut usize) -> c_int {
     unsafe { to.write(a.guard_size) };
     0

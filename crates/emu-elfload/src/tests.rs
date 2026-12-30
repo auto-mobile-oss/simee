@@ -18,6 +18,8 @@ mod c_functions;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod c_host;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod c_libc;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod c_text;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod fonts;

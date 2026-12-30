@@ -69,6 +69,48 @@ pub unsafe extern "C" fn open(path: Path, flags: c_int, mode: c_uint) -> c_int {
     unsafe { with_path(path, |p| if takes_mode(flags) { host_open(p, flags, mode) } else { host_open(p, flags) }) }
 }
 
+/// `creat(path, mode)`: `open` with `O_WRONLY | O_CREAT | O_TRUNC`, which are the same numbers on Android and glibc.
+pub unsafe extern "C" fn creat(path: Path, mode: c_uint) -> c_int {
+    // SAFETY: as `open`.
+    unsafe { open(path, 0o1101, mode) }
+}
+
+/// `tmpnam(buffer)`: a name in the app's temporary folder that no file has, in the caller's `L_tmpnam` (1024) bytes, or in
+/// one that this function keeps for a null `buffer` and the next call writes again. Null, with `ENAMETOOLONG` (the folder
+/// doesn't fit) or `EEXIST` (a hundred names were taken), when there is no name.
+pub unsafe extern "C" fn tmpnam(buffer: *mut c_char) -> *mut c_char {
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static KEPT: OnceLock<usize> = OnceLock::new();
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let folder = std::env::var_os("TMPDIR");
+    let Some(mut name) = crate::tmpname::template(folder.as_deref().map(OsStrExt::as_bytes)) else {
+        // SAFETY: this thread's `errno`.
+        unsafe { *__errno_location() = 36 };
+        return std::ptr::null_mut();
+    };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let seed = nanos ^ u64::from(std::process::id()).rotate_left(40) ^ COUNT.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x2545_f491);
+    for attempt in 0..100 {
+        crate::tmpname::fill(&mut name, seed.wrapping_add(attempt));
+        let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&name[..name.len() - 1]));
+        if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            let to = if buffer.is_null() {
+                *KEPT.get_or_init(|| Box::leak(Box::new([0u8; crate::tmpname::LENGTH])).as_mut_ptr() as usize) as *mut c_char
+            } else {
+                buffer
+            };
+            // SAFETY: the caller's `L_tmpnam` bytes, or the kept ones: the name and its NUL are at most that long.
+            unsafe { std::ptr::copy_nonoverlapping(name.as_ptr().cast(), to, name.len()) };
+            return to;
+        }
+    }
+    // SAFETY: this thread's `errno`.
+    unsafe { *__errno_location() = 17 };
+    std::ptr::null_mut()
+}
+
 /// `openat` and `openat64`.
 pub unsafe extern "C" fn openat(directory: c_int, path: Path, flags: c_int, mode: c_uint) -> c_int {
     // SAFETY: as `open`.

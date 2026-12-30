@@ -26,6 +26,7 @@ pub(crate) mod maps;
 mod print;
 pub(crate) mod proc;
 mod process;
+mod regex;
 pub(crate) mod signals;
 pub(crate) mod sockets;
 mod streams;
@@ -116,7 +117,7 @@ pub fn find(name: &CStr) -> Option<u64> {
     if let Some(at) = of(b"AMEDIAFORMAT_KEY_", data::media).or_else(|| of(b"SL_IID_", data::sound)).or_else(|| zlib::find(bytes)).or_else(|| crate::gl::find(name)).or_else(|| crate::ndk::find(bytes)) {
         return Some(at);
     }
-    use {checked as c, events as v, sockets as k, data as w, crate::dl as d, files as f, maps as m, process as o, signals as g, streams as s, text as t, threads as p, users as u};
+    use {checked as c, events as v, sockets as k, data as w, crate::dl as d, files as f, maps as m, process as o, signals as g, regex as r, streams as s, text as t, threads as p, users as u};
     Some(names! {
         // The same arguments, results, errno values and meaning.
         b"atoi" => sys::atoi, b"calloc" => sys::calloc, b"close" => v::close, b"free" => sys::free, b"getenv" => o::getenv,
@@ -249,6 +250,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"mallinfo" => o::mallinfo, b"sched_getcpu" => o::getcpu, b"ASharedMemory_setProt" => o::shared_set_protection,
         b"imaxdiv" => sys::ldiv, b"lldiv" => sys::ldiv, b"nexttoward" => t::nexttoward, b"nexttowardf" => t::nexttowardf,
         b"inet_ntoa" => sys::inet_ntoa, b"gethostbyname" => k::gethostbyname, b"gethostbyname2" => k::gethostbyname2,
+        b"gethostbyname_r" => k::gethostbyname_r,
         b"gethostbyaddr" => k::gethostbyaddr, b"__get_h_errno" => k::host_error, b"getprotobyname" => k::no_protocol,
         b"getprotobynumber" => k::no_protocol,
         b"nextafter" => sys::nextafter, b"modf" => sys::modf, b"modff" => sys::modff, b"remainder" => sys::remainder,
@@ -271,7 +273,9 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"wcscmp" => sys::wcscmp, b"wcsncmp" => t::wcsncmp, b"wcscasecmp" => t::wcscasecmp,
         b"wcsncasecmp" => t::wcsncasecmp, b"wcsncpy" => sys::wcsncpy, b"wcslcpy" => sys::wcslcpy, b"wcslcat" => sys::wcslcat,
         b"wcsstr" => sys::wcsstr, b"iswalnum" => t::iswalnum, b"iswalnum_l" => t::iswalnum, b"mbstowcs" => t::mbstowcs,
-        b"setitimer" => o::setitimer, b"tmpfile" => s::tmpfile, b"pthread_exit" => p::exit,
+        b"iswgraph" => t::iswgraph, b"iswgraph_l" => t::iswgraph, b"wcstombs" => t::wcstombs, b"creat" => f::creat,
+        b"regcomp" => r::regcomp, b"regerror" => r::regerror, b"regexec" => r::regexec, b"regfree" => r::regfree,
+        b"setitimer" => o::setitimer, b"tmpfile" => s::tmpfile, b"tmpnam" => s::tmpnam, b"pthread_exit" => p::exit,
         b"flockfile" => s::flockfile, b"funlockfile" => s::funlockfile,
         b"getc_unlocked" => s::getc, b"putc_unlocked" => s::fputc,
         b"mkdtemp" => o::mkdtemp, b"mlock" => o::mlock, b"munlock" => o::munlock, b"alarm" => o::alarm,
@@ -284,6 +288,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"__FD_SET_chk" => c::fd_set, b"__FD_CLR_chk" => c::fd_clear, b"__FD_ISSET_chk" => c::fd_is_set,
         b"__umask_chk" => f::umask, b"__sendto_chk" => c::sendto, b"__assert" => c::assert, b"select" => v::select,
         b"pthread_gettid_np" => p::gettid_of, b"pthread_attr_getguardsize" => p::attr_getguardsize,
+        b"pthread_attr_setguardsize" => p::attr_setguardsize,
         b"pthread_mutexattr_setprotocol" => p::mutexattr_setprotocol, b"__android_log_assert" => s::log_assert,
         b"__android_log_buf_write" => s::log_buf_write,
         // The phone's fonts.
