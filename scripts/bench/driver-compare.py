@@ -27,7 +27,7 @@ import paired  # noqa: E402
 CRASHES = 'guest crashes logged'
 PROBLEMS = 'problems'
 COUNTS = (CRASHES, PROBLEMS)
-RENDERER = re.compile(r'pinned|google|simee-\d{4}\.\d{2}\.\d{2}')
+RENDERER = re.compile(r'pinned|google|simee-\d{4}\.\d{2}\.\d{2}(?:\.\d+)?')
 LAVAPIPE = re.compile(r'lavapipe-\d+\.\d+\.\d+-\d+')
 MODES = ('dmabuf', 'x11', 'software')
 MIN_PAIRS = 3
@@ -40,7 +40,7 @@ def arm(index, spec):
     if moded and mode not in MODES:
         raise ValueError(f'{spec}: expected the mode {", ".join(MODES)}')
     if not plus or not RENDERER.fullmatch(renderer):
-        raise ValueError(f'{spec}: expected RENDERER+DRIVER, with the renderer pinned, google or simee-YYYY.MM.DD')
+        raise ValueError(f'{spec}: expected RENDERER+DRIVER, with the renderer pinned, google or simee-YYYY.MM.DD[.N]')
     release = '-'
     if LAVAPIPE.fullmatch(driver):
         if renderer == 'google':
