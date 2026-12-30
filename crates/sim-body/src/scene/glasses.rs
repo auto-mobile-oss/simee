@@ -62,8 +62,8 @@ pub struct Glasses {
 impl Glasses {
     /// `body` with a frame of `size` live on `live`, and on its other display a last picture of
     /// `other`'s size (none: it has shown nothing). `hinge` is [`Held::hinge`]'s, and `on`
-    /// [`Held::on`]: with the screen off the other glass is dark, while the live one shows its
-    /// frame whatever that is. None when `body` has no such display.
+    /// [`Held::on`]: with the screen off the other glass is dark, and [`crate::screen_hold::Replay`]
+    /// has no frame for the live one either. None when `body` has no such display.
     ///
     /// The other picture fades as the hinge reaches the end where its display is off
     /// ([`hinge::face_light`]); the live one never does.

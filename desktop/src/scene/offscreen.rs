@@ -75,6 +75,12 @@ pub struct Offscreen {
     max_side: u32,
     /// The largest buffer it can make: a readback is one.
     max_buffer: u64,
+    /// The other screen's last picture as uploaded: it stays the same through a stretch of a
+    /// recording, whose other screen it is.
+    second: Option<(Frame, wgpu::TextureView)>,
+    /// How many of them were uploaded.
+    #[cfg(test)]
+    seconds: usize,
 }
 
 impl Offscreen {
@@ -104,7 +110,16 @@ impl Offscreen {
         let max_side = device.limits().max_texture_dimension_2d;
         let gpu = Gpu::new(&device, None, COLOR, true);
         let max_buffer = device.limits().max_buffer_size;
-        Ok(Offscreen { device, queue, gpu, max_side, max_buffer })
+        Ok(Offscreen {
+            device,
+            queue,
+            gpu,
+            max_side,
+            max_buffer,
+            second: None,
+            #[cfg(test)]
+            seconds: 0,
+        })
     }
 
     /// The largest side a take may have on this device.
@@ -119,7 +134,7 @@ impl Offscreen {
         let frame = take.frame.unwrap_or(&glass);
         let (picture, view) = upload(&self.device, &self.queue, frame, self.max_side)?;
         let second = match take.glasses.and_then(|(g, picture)| Some((g.other?, picture))) {
-            Some((side, picture)) => Some((side, upload(&self.device, &self.queue, picture.unwrap_or(&glass), self.max_side)?.1)),
+            Some((side, picture)) => Some((side, self.second_view(picture.filter(|_| side.light > 0.0), &glass)?)),
             None => None,
         };
         let shown = take.glasses.and_then(|(g, _)| g.shown(&take.body)).unwrap_or((frame.width, frame.height));
@@ -135,6 +150,22 @@ impl Offscreen {
             other: second.as_ref().map(|(glass, view)| Other { screen: view, glass: *glass }),
         };
         self.draw_stage(&stage, &job, take.env)
+    }
+
+    /// The other screen's `picture` as a texture, the one it has while the picture is the same, or
+    /// `glass` without one.
+    fn second_view(&mut self, picture: Option<&Frame>, glass: &Frame) -> Result<wgpu::TextureView, String> {
+        let Some(picture) = picture else { return Ok(upload(&self.device, &self.queue, glass, self.max_side)?.1) };
+        if let Some((_, view)) = self.second.as_ref().filter(|(f, _)| f == picture) {
+            return Ok(view.clone());
+        }
+        let view = upload(&self.device, &self.queue, picture, self.max_side)?.1;
+        self.second = Some((picture.clone(), view.clone()));
+        #[cfg(test)]
+        {
+            self.seconds += 1;
+        }
+        Ok(view)
     }
 
     /// A texture of `size` holding `frame` with its top-left at `at` and black elsewhere, as the
@@ -629,6 +660,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The other glass half faded, its picture lying a quarter turned, is the software renderer's
+    /// too: the same colors in the same places.
+    #[test]
+    fn a_faded_and_turned_second_picture_is_the_software_renderers() {
+        use sim_body::body::Display;
+        let Some(mut gpu) = gpu() else { return };
+        // The cover's last picture was landscape: red over green.
+        let (w, h) = (480, 246);
+        let rgba = (0..w * h).flat_map(|i| if i < w * h / 2 { [230, 20, 20, 255] } else { [20, 200, 20, 255] }).collect();
+        let cover = Frame { width: w, height: h, rgba };
+        let inner = plain((480, 400), [30, 60, 220, 255]);
+        let body = sim_body::body::get("pixel_fold").unwrap();
+        // The cover fades over the last 27 degrees: half lit here, and seen from behind.
+        let g = Glasses::new(&body, (Display::Inner, (480, 400)), Some((w, h)), Some(166.5), true).expect("two glasses");
+        let other = g.other.expect("the cover");
+        assert!((other.light - 0.5).abs() < 1e-3 && other.quarters == 3, "{other:?}");
+        let camera = Camera { yaw: 170f32.to_radians(), ..Camera::preset(Preset::Front) };
+        let p = pose(camera, None);
+        let size = (320, 260);
+        let drawn =
+            gpu.draw(&Take { glasses: Some((&g, Some(&cover))), ..take("pixel_fold", &p, size, Some(&inner), None) }).expect("drawn");
+        let ask = Ask {
+            finish: body.finish,
+            body: body.clone(),
+            pose: CameraPose::default(),
+            turn: SceneTurn::default(),
+            size,
+            shown: None,
+            hinge: None,
+            angles: None,
+        };
+        let solved = describe::solve_glasses(&ask, &g, camera, Turn::default()).expect("solves");
+        let software = describe::render_glasses(&ask, &solved, &g, Some(&inner), Some(&cover), false, None);
+        // Half of 230's and of 200's light.
+        for lit in [[169u8, 12, 12], [12, 146, 12]] {
+            let near = |p: &[u8], by| (0..3).all(|k| p[k].abs_diff(lit[k]) <= by);
+            let (mut there, mut same) = (0, 0);
+            for (_, b) in software.rgba.chunks(4).zip(drawn.srgb.chunks(4)).filter(|(a, _)| near(a, 4)) {
+                there += 1;
+                // The glass's sheen lies over it on the GPU alone.
+                same += usize::from(near(b, 45));
+            }
+            assert!(there > 1000 && same * 100 >= there * 95, "{lit:?}: {same} of {there} pixels");
+        }
+    }
+
+    #[test]
+    fn a_second_picture_is_uploaded_once_and_never_in_the_dark() {
+        use sim_body::body::Display;
+        let Some(mut gpu) = gpu() else { return };
+        let (cover, inner) = (plain((246, 480), [220, 30, 30, 255]), plain((480, 400), [30, 60, 220, 255]));
+        let body = sim_body::body::get("pixel_fold").unwrap();
+        let p = pose(Camera::preset(Preset::Front), None);
+        let draw = |gpu: &mut Offscreen, hinge, cover: &Frame| {
+            let g = Glasses::new(&body, (Display::Inner, (480, 400)), Some((246, 480)), Some(hinge), true).expect("two glasses");
+            gpu.draw(&Take { glasses: Some((&g, Some(cover))), ..take("pixel_fold", &p, (64, 64), Some(&inner), None) }).expect("drawn");
+            gpu.seconds
+        };
+        assert_eq!(draw(&mut gpu, 180.0, &cover), 0, "open flat the cover is dark");
+        assert_eq!([90.0, 100.0, 180.0, 90.0].map(|h| draw(&mut gpu, h, &cover)), [1; 4]);
+        assert_eq!(draw(&mut gpu, 90.0, &plain((246, 480), [0, 200, 0, 255])), 2, "another picture is another upload");
     }
 
     #[test]

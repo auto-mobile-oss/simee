@@ -173,30 +173,57 @@ impl<K: Copy + PartialEq> Hold<K> {
 /// How much earlier than a display's stretch its first frame may be, ns: a WebM's times are whole
 /// milliseconds.
 const ROUNDING_NS: u64 = 1_000_000;
-/// The most frames [`Replay::frame`] asks a verdict on: a few seconds of a posture change.
-pub const MAX_LOOKS: usize = 240;
+/// The most frames [`Replay::frame`] looks back over: a few seconds of a posture change.
+pub const MAX_LOOKS: usize = 120;
+
+/// What one row of a device-state track says of the screens, from its time to the next row's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sign {
+    /// Nanoseconds on the recording clock.
+    pub t: u64,
+    /// The hinge moves.
+    pub moving: bool,
+    /// The screen is on (locked is on, and so is a device that doesn't say).
+    pub on: bool,
+}
+
+/// What a glass shows at a time ([`Replay::frame`]). Frames are named by their place in the times.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    /// The frame to draw now; none is dark glass.
+    pub frame: Option<usize>,
+    /// The frame whose verdict would settle it, while it isn't known: decode its GOP, note each
+    /// frame's verdict, and ask again. None once `frame` is final.
+    pub wanted: Option<usize>,
+}
 
 /// Which frame of a recording each display of a two-screen device shows, at any time of it. The
 /// recording has one video, which shows one display and then the other. `K` names a display.
 ///
-/// The answer depends only on the time asked, so a seek shows what playing there does.
+/// Once settled the answer depends only on the time asked, so a seek shows what playing there does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Replay<K> {
     /// From when on the video shows which display, ascending.
     shown: Vec<(u64, K)>,
     /// The posture changes, `from..until`, ascending and apart.
     changes: Vec<(u64, u64)>,
+    /// When the screen was off, the same.
+    off: Vec<(u64, u64)>,
+}
+
+/// The last of `spans` that began at or before `t`.
+fn last_span(spans: &[(u64, u64)], t: u64) -> Option<(u64, u64)> {
+    spans.get(spans.partition_point(|(from, _)| *from <= t).checked_sub(1)?).copied()
 }
 
 impl<K: Copy + PartialEq> Replay<K> {
     /// `shown` is from when on the video shows which display (the manifest's `video.pictures`, or
-    /// the device-state track's `display` where the video doesn't say). `moving` is each row of
-    /// that track: its time and whether the hinge moves from it to the next one. Both ascend, in
-    /// nanoseconds on the recording clock.
+    /// the device-state track's `display` where the video doesn't say), and `signs` are that
+    /// track's rows. Both ascend.
     ///
     /// A posture change is on while the hinge moves and for [`HOLD_AFTER`] after, and for as long
     /// on both sides of a swap of displays. A row that never comes to rest counts for [`MAX_RUN`].
-    pub fn new(shown: impl IntoIterator<Item = (u64, K)>, moving: impl IntoIterator<Item = (u64, bool)>) -> Replay<K> {
+    pub fn new(shown: impl IntoIterator<Item = (u64, K)>, signs: impl IntoIterator<Item = Sign>) -> Replay<K> {
         let ns = |s: f64| (s * 1e9) as u64;
         let (after, run) = (ns(HOLD_AFTER), ns(MAX_RUN));
         let mut kept: Vec<(u64, K)> = Vec::new();
@@ -206,11 +233,19 @@ impl<K: Copy + PartialEq> Replay<K> {
             }
         }
         let mut changes: Vec<(u64, u64)> = kept.iter().skip(1).map(|(t, _)| (t.saturating_sub(after), t.saturating_add(after))).collect();
-        let rows: Vec<(u64, bool)> = moving.into_iter().collect();
-        for (i, (t, _)) in rows.iter().enumerate().filter(|(_, (_, moving))| *moving) {
-            let longest = t.saturating_add(run);
-            let rest = rows.get(i + 1).map_or(longest, |(next, _)| longest.min(*next));
-            changes.push((*t, rest.saturating_add(after)));
+        let mut off: Vec<(u64, u64)> = Vec::new();
+        let signs: Vec<Sign> = signs.into_iter().collect();
+        for (i, sign) in signs.iter().enumerate() {
+            let next = signs.get(i + 1).map_or(u64::MAX, |n| n.t);
+            if sign.moving {
+                changes.push((sign.t, next.min(sign.t.saturating_add(run)).saturating_add(after)));
+            }
+            if !sign.on {
+                match off.last_mut().filter(|(_, until)| *until == sign.t) {
+                    Some((_, until)) => *until = next,
+                    None => off.push((sign.t, next)),
+                }
+            }
         }
         changes.sort_unstable();
         changes.dedup_by(|next, last| {
@@ -223,49 +258,77 @@ impl<K: Copy + PartialEq> Replay<K> {
         for (t, _) in &mut kept {
             *t = t.saturating_sub(ROUNDING_NS);
         }
-        Replay { shown: kept, changes }
+        Replay { shown: kept, changes, off }
     }
 
-    /// The display the video shows at `t`: the live one. None when nothing says which.
-    pub fn live(&self, t: u64) -> Option<K> {
-        let next = self.shown.partition_point(|(from, _)| *from <= t);
+    /// The live display at `t`: the one the newest of the frames at `times` (ascending) shows, so
+    /// it changes with its first frame and never before. Until the first frame it is that one's.
+    /// None when nothing says which.
+    pub fn live(&self, t: u64, times: &[u64]) -> Option<K> {
+        let newest = times.partition_point(|f| *f <= t).saturating_sub(1);
+        let at = times.get(newest).copied().unwrap_or(t);
+        let next = self.shown.partition_point(|(from, _)| *from <= at);
         self.shown.get(next.saturating_sub(1)).map(|(_, d)| *d)
     }
 
-    /// Whether a posture change is under way at `t`.
+    /// Whether a posture change is under way at `t`, with the screen on.
     pub fn changing(&self, t: u64) -> bool {
-        let next = self.changes.partition_point(|(from, _)| *from <= t);
-        next.checked_sub(1).and_then(|i| self.changes.get(i)).is_some_and(|(_, until)| t < *until)
+        self.on(t) && last_span(&self.changes, t).is_some_and(|(_, until)| t < until)
     }
 
-    /// The frame `display`'s glass shows at `t`, as its place in `times` (the frames' times,
-    /// ascending): its newest at or before `t`, whether it is live or that is its last. None when
-    /// it has shown nothing yet: dark glass.
+    /// Whether the screen is on at `t`.
+    pub fn on(&self, t: u64) -> bool {
+        last_span(&self.off, t).is_none_or(|(_, until)| t >= until)
+    }
+
+    /// The frame `display`'s glass shows at `t`: its newest of the frames at `times` (ascending) at
+    /// or before `t`, whether it is live or that is its last (before the first frame, the first).
+    /// It is dark when it has shown nothing yet, while the screen is off, and, not live, when the
+    /// screen has been off since its last frame.
     ///
-    /// A blank frame of a posture change gives way to the one before it, as in a live view:
-    /// `blank` reads a frame's verdict (not [`sim_core::duo::lit`]) and is asked only within a
-    /// change, newest first. With nothing but blank ones among [`MAX_LOOKS`] it is the newest.
-    pub fn frame(&self, display: K, t: u64, times: &[u64], mut blank: impl FnMut(usize) -> bool) -> Option<usize> {
-        let (mut newest, mut looks) = (None, 0);
+    /// A blank frame of a posture change gives way to the one before it, as in a live view.
+    /// `blank` looks up a frame's verdict (not [`sim_core::duo::lit`]) among those the caller has
+    /// noted as it decoded, and never decodes: none is not known yet. [`Shown::wanted`] then says
+    /// which frame to decode, and meanwhile the glass shows the newest frame of this stretch
+    /// known to be lit, else its newest. With nothing but blank ones among [`MAX_LOOKS`] it is the
+    /// newest.
+    pub fn frame(&self, display: K, t: u64, times: &[u64], blank: impl Fn(usize) -> Option<bool>) -> Shown {
+        let t = times.first().map_or(t, |first| t.max(*first));
+        if !self.on(t) {
+            return Shown::default();
+        }
+        // What is from before the screen last went off is no kept picture.
+        let dark_from = last_span(&self.off, t).map_or(0, |(from, _)| from);
+        let live = self.live(t, times) == Some(display);
+        let (mut newest, mut wanted, mut looks) = (None, None, 0);
         for (i, (from, _)) in self.shown.iter().enumerate().rev().filter(|(_, (_, d))| *d == display) {
             let first = if i == 0 { 0 } else { times.partition_point(|f| f < from) };
             let until = self.shown.get(i + 1).map_or(times.len(), |(next, _)| times.partition_point(|f| f < next));
             let last = until.min(times.partition_point(|f| *f <= t));
-            for k in (first..last).rev() {
+            for (k, at) in times.iter().enumerate().take(last).skip(first).rev() {
+                if *at < dark_from && !(live && newest.is_none()) {
+                    return Shown { frame: newest, wanted };
+                }
                 newest = newest.or(Some(k));
                 if looks == MAX_LOOKS {
-                    return newest;
-                }
-                if !times.get(k).is_some_and(|at| self.changing(*at)) {
-                    return Some(k);
+                    return Shown { frame: newest, wanted };
                 }
                 looks += 1;
-                if !blank(k) {
-                    return Some(k);
+                let verdict = if self.changing(*at) { blank(k) } else { Some(false) };
+                match verdict {
+                    Some(true) => {}
+                    Some(false) if wanted.is_none() => return Shown { frame: Some(k), wanted },
+                    // Shown meanwhile, so one the caller has decoded.
+                    Some(false) => return Shown { frame: blank(k).map(|_| k).or(newest), wanted },
+                    None => wanted = wanted.or(Some(k)),
                 }
             }
+            // An earlier fold's picture is no stand-in while this one's isn't known.
+            if wanted.is_some() {
+                break;
+            }
         }
-        newest
+        Shown { frame: newest, wanted }
     }
 }
 
@@ -281,24 +344,49 @@ mod tests {
 
     const MS: u64 = 1_000_000;
 
+    fn sign(ms: u64, moving: bool, on: bool) -> Sign {
+        Sign { t: ms * MS, moving, on }
+    }
+
+    /// A settled answer.
+    fn is(frame: impl Into<Option<usize>>) -> Shown {
+        Shown { frame: frame.into(), wanted: None }
+    }
+
     /// A fold open and shut as `fold-duo`'s pictures and track have it, with a frame each 100 ms
-    /// for 12 s (a whole millisecond, as in a WebM).
+    /// for 12 s.
     fn folded() -> (Replay<D>, Vec<u64>) {
         let shown = [(33_333_333, D::Outer), (4_966_666_666, D::Inner), (9_066_666_666, D::Outer)];
-        let moving = [(0, false), (4_000 * MS, true), (4_947 * MS, true), (6_000 * MS, false), (8_000 * MS, true), (9_500 * MS, false)];
-        (Replay::new(shown, moving), (0..120).map(|i| 33_333_333 + i * 100 * MS).collect())
+        let moving = [(0, false), (4_000, true), (4_947, true), (6_000, false), (8_000, true), (9_500, false)];
+        (Replay::new(shown, moving.map(|(ms, m)| sign(ms, m, true))), (0..120).map(|i| 33_333_333 + i * 100 * MS).collect())
     }
 
     #[test]
     fn each_glass_shows_its_newest_frame_and_none_before_its_first() {
         let (r, times) = folded();
-        let at = |d, ms: u64| r.frame(d, ms * MS, &times, |_| false);
-        assert_eq!((at(D::Outer, 2_000), at(D::Inner, 2_000)), (Some(19), None), "the inner screen has shown nothing");
-        assert_eq!((at(D::Inner, 7_000), at(D::Outer, 7_000)), (Some(69), Some(49)), "the cover keeps its last");
-        assert_eq!((at(D::Outer, 11_000), at(D::Inner, 11_000)), (Some(109), Some(90)));
-        assert_eq!([0, 2_000, 7_000, 11_000].map(|ms| r.live(ms * MS)), [D::Outer, D::Outer, D::Inner, D::Outer].map(Some));
-        // Before the first frame there is none.
-        assert_eq!(at(D::Outer, 10), None);
+        let at = |d, ms: u64| r.frame(d, ms * MS, &times, |_| Some(false));
+        assert_eq!((at(D::Outer, 2_000), at(D::Inner, 2_000)), (is(19), is(None)), "the inner screen has shown nothing");
+        assert_eq!((at(D::Inner, 7_000), at(D::Outer, 7_000)), (is(69), is(49)), "the cover keeps its last");
+        assert_eq!((at(D::Outer, 11_000), at(D::Inner, 11_000)), (is(109), is(90)));
+        let live = [0, 2_000, 7_000, 11_000].map(|ms| r.live(ms * MS, &times));
+        assert_eq!(live, [D::Outer, D::Outer, D::Inner, D::Outer].map(Some));
+        assert_eq!((at(D::Outer, 10), at(D::Inner, 10)), (is(0), is(None)), "before the first frame, the first");
+    }
+
+    /// The live display always has the video's newest frame, whether the video says when the
+    /// displays swap or the track does, some ms before the new one's first frame.
+    #[test]
+    fn the_live_display_changes_with_its_first_frame() {
+        let times: Vec<u64> = (0..180).map(|i| 33_333_333 + i * 1_000 * MS / 30).collect();
+        for swaps in [[1_966_666_666, 5_066_666_666], [1_947_777_777, 5_050_000_000]] {
+            let r = Replay::new([(0, D::Outer), (swaps[0], D::Inner), (swaps[1], D::Outer)], []);
+            for t in (0..6_000).map(|ms| ms * MS) {
+                let newest = times.partition_point(|f| *f <= t).saturating_sub(1);
+                let live = r.live(t, &times).expect("a display");
+                assert_eq!(r.frame(live, t, &times, |_| Some(false)), is(newest), "{swaps:?} at {t}");
+            }
+            assert_eq!(r.live(1_950 * MS, &times), Some(D::Outer), "no inner frame yet");
+        }
     }
 
     /// A WebM's frame time is up to a millisecond before the picture's own: it is still the new
@@ -307,8 +395,9 @@ mod tests {
     fn a_frame_rounded_to_before_the_swap_is_the_new_displays() {
         let r = Replay::new([(0, D::Outer), (1_966_666_666, D::Inner)], []);
         let times = [1_933_000_000, 1_966_000_000, 2_000_000_000];
-        let t = 1_966_700_000;
-        assert_eq!((r.frame(D::Inner, t, &times, |_| false), r.frame(D::Outer, t, &times, |_| false)), (Some(1), Some(0)));
+        let at = |d, t| r.frame(d, t, &times, |_| Some(false));
+        assert_eq!((at(D::Inner, 1_966_700_000), at(D::Outer, 1_966_700_000)), (is(1), is(0)));
+        assert_eq!((r.live(1_965_900_000, &times), r.live(1_966_000_000, &times)), (Some(D::Outer), Some(D::Inner)));
     }
 
     /// Both screens black through the swap: each glass keeps the frame from before it.
@@ -316,11 +405,37 @@ mod tests {
     fn a_blank_frame_of_a_change_gives_way_to_the_one_before() {
         let (r, times) = folded();
         // Black from 4.4 s to 5.6 s.
-        let blank = |i: usize| (44..=55).contains(&i);
+        let blank = |i: usize| Some((44..=55).contains(&i));
         let at = |d, ms: u64| r.frame(d, ms * MS, &times, blank);
-        assert_eq!((at(D::Outer, 4_800), at(D::Outer, 7_000)), (Some(43), Some(43)), "the cover, live and then not");
-        assert_eq!(at(D::Inner, 5_300), Some(52), "the inner screen has only blank ones: the newest");
-        assert_eq!(at(D::Inner, 5_700), Some(56));
+        assert_eq!((at(D::Outer, 4_800), at(D::Outer, 7_000)), (is(43), is(43)), "the cover, live and then not");
+        assert_eq!(at(D::Inner, 5_300), is(52), "the inner screen has only blank ones: the newest");
+        assert_eq!(at(D::Inner, 5_700), is(56));
+    }
+
+    /// A decoder that answers later: each ask names one frame to decode, there is a picture
+    /// meanwhile, and decoding GOPs (ten frames here) settles it in a few asks on what a caller
+    /// with every verdict gets.
+    #[test]
+    fn verdicts_that_come_later_settle_on_the_same_frame() {
+        let (r, times) = folded();
+        let black = |i: usize| (44..=55).contains(&i);
+        let known = std::cell::RefCell::new(std::collections::BTreeMap::new());
+        let ask = || r.frame(D::Outer, 7_000 * MS, &times, |i| known.borrow().get(&i).copied());
+        assert_eq!(ask(), Shown { frame: Some(49), wanted: Some(49) }, "nothing known: its newest");
+        known.borrow_mut().extend((47..50).map(|i| (i, true)));
+        known.borrow_mut().insert(42, false);
+        assert_eq!(ask(), Shown { frame: Some(42), wanted: Some(46) }, "the newest known to be lit, meanwhile");
+        known.borrow_mut().clear();
+        let mut decodes = 0;
+        while let Some(k) = ask().wanted {
+            let gop = k / 10 * 10;
+            known.borrow_mut().extend((gop..gop + 10).map(|i| (i, black(i))));
+            decodes += 1;
+        }
+        assert_eq!((ask(), decodes), (is(43), 1));
+        // The live glass, blank so far in this stretch: not an earlier fold's picture meanwhile.
+        let early = r.frame(D::Outer, 9_300 * MS, &times, |i| if i == 92 { Some(true) } else { None });
+        assert_eq!(early, Shown { frame: Some(92), wanted: Some(91) });
     }
 
     /// A screen that was dark long before the fold is dark: only a change's blank frames are
@@ -328,30 +443,46 @@ mod tests {
     #[test]
     fn a_screen_dark_before_the_change_stays_dark() {
         let (r, times) = folded();
-        let asked = std::cell::Cell::new(0);
-        let dark = r.frame(D::Outer, 7_000 * MS, &times, |_| {
-            asked.set(asked.get() + 1);
-            true
-        });
         // The swap at 4.97 s reaches 3 s back, to frame 19 at 1.93 s.
-        assert_eq!((dark, asked.get()), (Some(19), 30));
-        let still = Replay::new([(0, D::Outer)], [(0, false)]);
-        assert_eq!(still.frame(D::Outer, 7_000 * MS, &times, |_| panic!("no change, no verdict")), Some(69));
+        assert_eq!(r.frame(D::Outer, 7_000 * MS, &times, |_| Some(true)), is(19));
+        let still = Replay::new([(0, D::Outer)], [sign(0, false, true)]);
+        assert_eq!(still.frame(D::Outer, 7_000 * MS, &times, |_| panic!("no change, no verdict")), is(69));
+    }
+
+    /// Asleep right after a fold, both glasses are dark, and awake again only the live one is lit.
+    #[test]
+    fn a_screen_that_is_off_is_dark() {
+        let times: Vec<u64> = (0..100).map(|i| i * 100 * MS).collect();
+        let signs =
+            [sign(0, false, true), sign(4_000, true, true), sign(6_000, false, false), sign(6_500, false, false), sign(8_000, false, true)];
+        let r = Replay::new([(0, D::Outer), (5_000 * MS, D::Inner)], signs);
+        // What the video has while the screen is off is black.
+        let blank = |i: usize| Some((60..80).contains(&i));
+        let both = |ms: u64| [D::Inner, D::Outer].map(|d| r.frame(d, ms * MS, &times, blank));
+        assert_eq!(both(5_900), [is(59), is(49)]);
+        assert_eq!((both(6_000), both(7_900)), ([is(None); 2], [is(None); 2]));
+        assert_eq!(both(8_100), [is(81), is(None)], "the cover went dark with the device");
+        // A video with no frame since: the live screen came back as it was.
+        let sparse = &times[..60];
+        assert_eq!([D::Inner, D::Outer].map(|d| r.frame(d, 8_100 * MS, sparse, blank)), [is(59), is(None)]);
+        // Black as it wakes: it doesn't go back to before it slept.
+        let slow = |i: usize| Some(i >= 60);
+        assert_eq!(r.frame(D::Inner, 8_100 * MS, &times, slow).frame, Some(79));
     }
 
     #[test]
     fn a_change_that_never_ends_is_bounded_and_so_are_the_looks() {
-        let r = Replay::new([(0, D::Outer)], [(0, true)]);
+        let r = Replay::new([(0, D::Outer)], [sign(0, true, true)]);
         assert!(r.changing(17_900 * MS) && !r.changing(18_100 * MS), "{MAX_RUN} s and {HOLD_AFTER} after");
         let times: Vec<u64> = (0..1000).map(|i| i * 8 * MS).collect();
         let asked = std::cell::Cell::new(0);
         let all_blank = |_| {
             asked.set(asked.get() + 1);
-            true
+            Some(true)
         };
-        assert_eq!((r.frame(D::Outer, 7_992 * MS, &times, all_blank), asked.get()), (Some(999), MAX_LOOKS));
+        assert_eq!((r.frame(D::Outer, 7_992 * MS, &times, all_blank), asked.get()), (is(999), MAX_LOOKS));
         let nothing = Replay::<D>::new([], []);
-        assert_eq!((nothing.live(5), nothing.frame(D::Outer, 5, &times, |_| false)), (None, None));
+        assert_eq!((nothing.live(5, &times), nothing.frame(D::Outer, 5, &times, |_| None)), (None, is(None)));
     }
 
     /// #907: a sign of a change that never goes down holds for [`MAX_RUN`], and no longer.

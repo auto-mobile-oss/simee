@@ -85,6 +85,11 @@ pub struct Track {
     spin: Motion<f32>,
     studio: Motion<Studio>,
     hinge: Option<Motion<f32>>,
+    /// The hinge rests where a recording has it ([`Track::rest_at`]).
+    recorded: bool,
+    /// A `reset` gave the hinge back to the recording: the angle it had then, and how much of the
+    /// recording's own it has since.
+    returning: Option<(f32, Motion<f32>)>,
 }
 
 /// `m` to `to` over `secs` from `now`, or at once for none; nothing when it is going there already.
@@ -140,15 +145,28 @@ impl Track {
             scene,
             device: device.to_owned(),
             rest_hinge,
+            recorded: false,
+            returning: None,
         }
     }
 
-    /// The hinge rests at `angle` from here on (none as in [`Track::new`]). A take of a recording
-    /// says the recorded angle before each edit, so a script's first `hinge` step sets off from
-    /// where the recorded hinge is; until then [`Pose::hinge`] is none and the recording moves it
-    /// ([`super::glasses::Held::hinge`]).
+    /// The recorded hinge is at `angle` (none where the recording doesn't say: the last one said
+    /// stands). A take of a recording says it before each edit and each pose, at that one's time.
+    /// While no script holds the hinge [`Pose::hinge`] is none and the recording moves it
+    /// ([`super::glasses::Held::hinge`]). A `hinge` step sets off from the recorded angle, and a
+    /// `reset` eases back onto the recorded hinge, moving or not, and lets go of it.
     pub fn rest_at(&mut self, angle: Option<f32>) {
-        self.rest_hinge = angle;
+        if let Some(angle) = angle {
+            (self.rest_hinge, self.recorded) = (Some(angle), true);
+        }
+    }
+
+    /// The hinge's angle at `at_s`, none while the placement or the recording has it.
+    fn hinge_at(&self, at_s: f64) -> Option<f32> {
+        match (&self.returning, self.rest_hinge) {
+            (Some((from, share)), Some(rest)) => share.moving(at_s).then(|| f32::lerp(*from, rest, share.at(at_s))),
+            _ => self.hinge.as_ref().map(|m| m.at(at_s)),
+        }
     }
 
     /// The scene as the edits so far leave it.
@@ -168,6 +186,10 @@ impl Track {
         let secs = secs_of(&self.scene);
         let ease = self.scene.ease;
         steer(&mut self.camera, &mut self.flip, &mut self.spin, &mut self.studio, &self.scene, Some(&self.device), at_s);
+        if self.recorded {
+            self.move_recorded_hinge(at_s, secs, ease);
+            return Ok(());
+        }
         let want = self.scene.hinge(&self.device).or(if self.hinge.is_some() { self.rest_hinge } else { None });
         if let Some(to) = want {
             match &mut self.hinge {
@@ -183,12 +205,31 @@ impl Track {
         Ok(())
     }
 
+    /// The scene's hinge after an edit at `at_s`, over a recorded one.
+    fn move_recorded_hinge(&mut self, at_s: f64, secs: f64, ease: Option<Ease>) {
+        let drawn = self.hinge_at(at_s).or(self.rest_hinge);
+        match (self.scene.hinge(&self.device), &mut self.hinge) {
+            (Some(to), Some(m)) if self.returning.is_none() => go(m, to, at_s, secs, ease),
+            (Some(to), _) => {
+                let mut m = Motion::still(drawn.unwrap_or(to));
+                go(&mut m, to, at_s, secs, ease);
+                (self.hinge, self.returning) = (Some(m), None);
+            }
+            (None, Some(_)) if self.returning.is_none() => {
+                let mut share = Motion::still(0.0);
+                go(&mut share, 1.0, at_s, secs, ease);
+                self.returning = drawn.map(|from| (from, share));
+            }
+            (None, _) => {}
+        }
+    }
+
     /// What the frame at `at_s` draws.
     pub fn pose(&self, at_s: f64) -> Pose {
         Pose {
             camera: self.camera.at(at_s),
             turn: Turn { flip: self.flip.at(at_s), spin: self.spin.at(at_s) },
-            hinge: self.hinge.as_ref().map(|m| m.at(at_s)),
+            hinge: self.hinge_at(at_s),
             studio: self.studio.at(at_s),
         }
     }
@@ -289,6 +330,31 @@ mod tests {
         assert_eq!((t.pose(1.0).hinge, t.pose(2.0).hinge), (Some(60.0), Some(120.0)));
         t.rest_at(Some(10.0));
         assert_eq!(t.pose(2.0).hinge, Some(120.0), "moved by the script, it stays the script's");
+    }
+
+    #[test]
+    fn a_reset_gives_the_hinge_back_to_the_recording() {
+        // The recorded hinge opens 20 degrees a second.
+        let recorded = |t: f64| 20.0 * t as f32;
+        let mut t = track();
+        let edit = |t: &mut Track, at: f64, e: Edit| {
+            t.rest_at(Some(recorded(at)));
+            t.apply(&e, at).expect("applied");
+        };
+        let pose = |t: &mut Track, at: f64| {
+            t.rest_at(Some(recorded(at)));
+            t.pose(at).hinge
+        };
+        edit(&mut t, 1.0, Edit { device: dev(), hinge: Some(120.0), duration_ms: Some(0), ..Edit::default() });
+        assert_eq!(pose(&mut t, 1.5), Some(120.0));
+        edit(&mut t, 2.0, Edit { reset: true, duration_ms: Some(1000), ease: Some(Ease::Linear), ..Edit::default() });
+        assert_eq!(pose(&mut t, 2.0), Some(120.0), "no jump");
+        assert_eq!(pose(&mut t, 2.5), Some((120.0 + recorded(2.5)) / 2.0), "half way to where the recording is by then");
+        assert_eq!((pose(&mut t, 3.0), pose(&mut t, 5.0)), (None, None), "the recording moves it again");
+        edit(&mut t, 5.0, Edit { yaw: Some(10.0), ..Edit::default() });
+        assert_eq!(pose(&mut t, 5.0), None, "a camera step leaves it there");
+        edit(&mut t, 6.0, Edit { device: dev(), hinge: Some(0.0), duration_ms: Some(1000), ..Edit::default() });
+        assert_eq!((pose(&mut t, 6.0), pose(&mut t, 7.0)), (Some(recorded(6.0)), Some(0.0)), "and a step takes it from there");
     }
 
     #[test]
