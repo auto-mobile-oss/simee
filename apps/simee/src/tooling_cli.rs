@@ -492,6 +492,13 @@ pub struct ListArgs {
     pub json: bool,
 }
 
+impl ToolingCmd {
+    /// Whether it writes an Xcode, which a Ctrl-C must end cleanly.
+    pub fn installs_xcode(&self) -> bool {
+        matches!(self, ToolingCmd::Xcode(XcodeArgs { action: Some(XcodeAction::Install { .. }), .. }))
+    }
+}
+
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     match command {
         ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
@@ -1412,8 +1419,15 @@ fn print_install(r: &Value, out: &mut dyn Write) -> Result<()> {
         if let Some(why) = r["fallback_reason"].as_str() {
             writeln!(out, "        simee's own reader doesn't read it: {why}")?;
         }
+        if r["release_checked"] == false {
+            let list = "`simee tooling xcode list --refresh`";
+            writeln!(
+                out,
+                "warning: the build isn't in the releases this host knows, so it may be a release candidate: {list} fetches them"
+            )?;
+        }
         if let Some(dir) = r["leftover"].as_str() {
-            writeln!(out, "warning: {dir} couldn't be removed; the next install removes it")?;
+            writeln!(out, "warning: {dir} couldn't be removed: delete it, or the next install tries again")?;
         }
     }
     if let Some(dir) = r["simee_pin"].as_str() {

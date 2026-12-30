@@ -84,11 +84,18 @@ mod unix {
         pub pkgutil: PathBuf,
         pub codesign: PathBuf,
         pub xip: PathBuf,
+        /// Bytes free on a folder's volume.
+        pub free: fn(&Path) -> Option<u64>,
     }
 
     impl Default for Tools {
         fn default() -> Tools {
-            Tools { pkgutil: "/usr/sbin/pkgutil".into(), codesign: "/usr/bin/codesign".into(), xip: "/usr/bin/xip".into() }
+            Tools {
+                pkgutil: "/usr/sbin/pkgutil".into(),
+                codesign: "/usr/bin/codesign".into(),
+                xip: "/usr/bin/xip".into(),
+                free: change::free_bytes,
+            }
         }
     }
 
@@ -125,8 +132,15 @@ mod unix {
             self.run(cmd, "xip").map(drop)
         }
 
+        fn stock_work(&self) -> Option<PathBuf> {
+            // Seen with macOS 27's: it expands there and moves the app at its end, and one that is stopped cleans
+            // nothing up. simee doesn't look into it: macOS asks the user before another program's data is read.
+            let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute())?;
+            Some(home.join("Library/Group Containers/group.com.apple.xip.PKSignedContainer/PKSignedContainer-UnarchiveOperations"))
+        }
+
         fn free(&self, dir: &Path) -> Option<u64> {
-            change::free_bytes(dir)
+            (self.free)(dir)
         }
 
         fn flush(&self, app: &Path) -> Result<(), String> {
@@ -165,10 +179,8 @@ mod unix {
         // The list as it was last fetched, however old: an install fetches nothing.
         let releases = std::fs::read_to_string(xcode_releases::cache_path(state)).ok().and_then(|t| xcode_releases::parse(&t).ok());
         let version = i.request.version;
-        let outcome = run::install(host, &i.request, installed, &releases.unwrap_or_default()).map_err(|e| match e {
-            Fail::Canceled => format!("canceled: Xcode {version} was not installed and what was written is removed"),
-            Fail::Refused(why) => format!("Xcode {version} was not installed: {why}"),
-        })?;
+        let outcome =
+            run::install(host, &i.request, installed, &releases.unwrap_or_default()).map_err(|e| ended(&version.to_string(), e))?;
         let (app, mut out) = match outcome {
             Outcome::Already { app } => (app, json!({"action": "install", "status": "already_installed"})),
             Outcome::Installed(d) => {
@@ -176,7 +188,7 @@ mod unix {
                     "action": "install", "status": "installed", "build": d.build,
                     "xip": d.xip, "xip_bytes": d.xip_bytes, "sha256": d.sha256, "pinned": i.request.sha256.is_some(),
                     "signature": {"status": d.signature.status, "chain": d.signature.chain},
-                    "backend_used": d.backend.as_str(),
+                    "backend_used": d.backend.as_str(), "release_checked": d.listed,
                 });
                 if let Some(why) = d.fallback {
                     out["fallback_reason"] = json!(why);
@@ -204,6 +216,32 @@ mod unix {
             }
         }
         Ok(out)
+    }
+
+    /// What a call without an install answers.
+    fn ended(version: &str, why: Fail) -> String {
+        match why {
+            Fail::Canceled => format!("canceled: Xcode {version} was not installed and what was written is removed"),
+            Fail::Refused(why) => format!("Xcode {version} was not installed: {why}"),
+            Fail::Leftover(why, dir) => format!(
+                "{}; {} couldn't be removed: delete it, or the next install into that folder tries again",
+                but(version, *why),
+                dir.display()
+            ),
+            Fail::ToolLeftover(why, dir) => format!(
+                "{}; Apple's `xip` may have left what it wrote, some GB, in {}: delete what is there when no other `xip` runs",
+                but(version, *why),
+                dir.display()
+            ),
+        }
+    }
+
+    /// [`ended`], followed by what is still there.
+    fn but(version: &str, why: Fail) -> String {
+        match why {
+            Fail::Canceled => format!("canceled: Xcode {version} was not installed"),
+            why => ended(version, why),
+        }
     }
 
     /// What is left before this Xcode builds and runs simulators.

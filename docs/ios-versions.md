@@ -149,13 +149,15 @@ downloads nothing here, and `tooling setup`'s Xcode steps are unchanged.
 5. One rename puts it at `Xcode-27.2.0.app` in `--dir` (default `SIMEE_XCODE_DIR`, else `/Applications`).
 
 A check that fails ends the install. It never replaces an app: one that is in the way is refused, and an
-installed release answers `already_installed`. A failed or canceled install removes its folder; after a crash
-the next install into the same folder does. `--pin` also makes it the Xcode simee uses.
+installed release answers `already_installed`. A failed or canceled install (Ctrl-C) removes its folder; after a
+crash the next install into the same folder does. A folder that can't be removed is named (`leftover`).
+A release candidate calls itself by the final version, so it is refused only when the releases this host knows
+(`xcode list --refresh`) have its build; `release_checked: false` says they don't. `--pin` also makes it the Xcode simee uses.
 
 | `--backend` | Reader |
 | --- | --- |
 | `native` | simee's own, in this process. It checks the archive's checksums and the free space first |
-| `stock` | `/usr/bin/xip --expand` |
+| `stock` | `/usr/bin/xip --expand`. It asks for free space of 3 times the `.xip`, an estimate. `xip` works in `~/Library/Group Containers/group.com.apple.xip.PKSignedContainer`; a canceled one leaves files there, and the answer says so |
 | `auto` (default) | `native`, and `stock` only for a format `native` doesn't read (`fallback_reason`), never after a failed check |
 
 The native reader writes files without file system compression, so the app takes its full size: an

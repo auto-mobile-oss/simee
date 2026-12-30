@@ -133,8 +133,7 @@ const CHAIN: [&str; 3] = ["Software Update", "Apple Software Update Certificatio
 /// status, `STATUS`, and exactly the certificates of `CHAIN` in order. A Developer ID signature also
 /// ends at Apple Root CA, so the chain's end alone says nothing.
 ///
-/// The words are those of macOS 27 for an Apple `.pkg`; those for a `.xip` are to be compared with a real
-/// one. Anything else is refused with what was read, so a difference shows at once and lets nothing in.
+/// The words are those of macOS 27 for the `.xip` of Xcode 27.2. Anything else is refused with what was read, so a difference shows at once and lets nothing in.
 pub fn signature(printed: &str) -> Result<Signature, String> {
     let lines: Vec<&str> = printed.lines().map(str::trim).collect();
     let statuses: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix("Status:")).map(str::trim).collect();
@@ -188,6 +187,9 @@ pub struct Done {
     pub xip_bytes: u64,
     pub sha256: String,
     pub signature: Signature,
+    /// Whether the build is one of the published releases as this host knows them. When it isn't, a release
+    /// candidate, which calls itself by the final version, can't be told from the release.
+    pub listed: bool,
     pub backend: backend::Path,
     /// Why `auto` went on to the stock reader.
     pub fallback: Option<String>,
@@ -200,6 +202,11 @@ pub struct Done {
 pub enum Fail {
     Canceled,
     Refused(String),
+    /// Why it ended, and the staging folder, which couldn't be removed.
+    Leftover(Box<Fail>, PathBuf),
+    /// Why it ended while `xip` ran, and the folder where `xip` may have left what it wrote. It isn't looked
+    /// at or cleaned: it is another program's, and other runs of `xip` use it too.
+    ToolLeftover(Box<Fail>, PathBuf),
 }
 
 impl From<String> for Fail {
@@ -222,6 +229,10 @@ pub trait Host {
     fn verify_app(&self, app: &Path) -> Result<(), Fail>;
     /// `xip --expand` of `xip` into the folder `into`.
     fn stock_expand(&self, xip: &Path, into: &Path) -> Result<(), Fail>;
+    /// Where `xip` writes before it moves the app into place, if that isn't the folder it is given.
+    fn stock_work(&self) -> Option<PathBuf> {
+        None
+    }
     /// Bytes free on the volume of `dir`; `None`: not known.
     fn free(&self, dir: &Path) -> Option<u64>;
     /// Has the disk hold everything written so far.

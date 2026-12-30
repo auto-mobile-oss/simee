@@ -6475,6 +6475,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
+        Cmd::Tooling { command } if command.installs_xcode() => {
+            // As `HostTest`: a Ctrl-C ends the call, which stops `xip` (in a group of its own) and removes
+            // the gigabytes it had written.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            tooling_cli::run(command, &mut |method, params| transport.call_here(method, params), out, &mut ask_a_person)?;
+        }
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
         Cmd::Storage(a) => {
             use std::io::IsTerminal;

@@ -49,6 +49,9 @@ const S_IFREG: u32 = 0o100_000;
 const S_IFDIR: u32 = 0o040_000;
 const S_IFLNK: u32 = 0o120_000;
 
+/// The longest symlink target taken: it is held in memory, and no system resolves a longer one.
+const MAX_LINK: u64 = 4096;
+
 /// Why an xip could not be read or expanded.
 #[derive(Debug)]
 pub enum XipError {
@@ -771,8 +774,8 @@ struct CpioWriter {
     /// Bytes of a header or name split across feeds.
     buf: Vec<u8>,
     stats: ExpandStats,
-    /// Files with several links, by (device, inode): where the first was written.
-    links: HashMap<(u64, u64), PathBuf>,
+    /// Files with several links, by (device, inode): where the first was written, and whether its bytes came.
+    links: HashMap<(u64, u64), (PathBuf, bool)>,
     /// Directories whose mode is applied at the end (a read-only one would block its children).
     dir_modes: Vec<(PathBuf, u32)>,
     /// The last parent directory checked for symlinks.
@@ -823,7 +826,7 @@ impl CpioWriter {
                     data = &data[take..];
                     if self.buf.len() == header.name_len {
                         let raw = std::mem::take(&mut self.buf);
-                        self.begin_entry(header, &raw)?;
+                        self.begin_entry(header, &raw).map_err(|e| at_entry(e, &raw))?;
                     }
                 }
                 Phase::Data { entry, left } => {
@@ -882,31 +885,36 @@ impl CpioWriter {
                 self.dir_modes.push((path.clone(), h.mode));
                 Sink::Skip
             }
+            S_IFLNK if h.size > MAX_LINK => {
+                return Err(XipError::Cpio(format!("{name}: a symlink target of {} bytes", h.size)));
+            }
             S_IFLNK => Sink::Link(Vec::new()),
             S_IFREG => {
                 let key = (h.dev, h.ino);
                 let first = if h.nlink > 1 { self.links.get(&key).cloned() } else { None };
                 match first {
-                    // A later name of a file already written: link it, and take the bytes if this
-                    // entry carries them (newc puts them on the last name).
-                    Some(first) if h.size == 0 => {
+                    // A later name of a file already written: link it. Apple's archives have a file's bytes under
+                    // its first name, and as many of filler (`NULLcanary`, then zeros) under each later one,
+                    // so those are passed over; only a file whose first name came empty takes them here.
+                    Some((first, written)) if written || h.size == 0 => {
                         self.check_link_source(&first, name)?;
                         self.replace(&path)?;
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
                         Sink::Skip
                     }
-                    Some(first) => {
+                    Some((first, _)) => {
                         self.check_link_source(&first, name)?;
                         self.replace(&path)?;
                         fs::hard_link(&first, &path)?;
                         self.stats.files += 1;
+                        self.links.insert(key, (path.clone(), true));
                         Sink::File(open_existing(&path)?, 0)
                     }
                     None => {
                         self.replace(&path)?;
                         if h.nlink > 1 {
-                            self.links.insert(key, path.clone());
+                            self.links.insert(key, (path.clone(), h.size > 0));
                         }
                         self.stats.files += 1;
                         let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
@@ -960,7 +968,7 @@ impl CpioWriter {
         if !remove_if_exists(path)? {
             return Ok(());
         }
-        self.links.retain(|_, p| !p.starts_with(path));
+        self.links.retain(|_, (p, _)| !p.starts_with(path));
         self.dir_modes.retain(|(p, _)| !p.starts_with(path));
         self.checked_parent = None;
         Ok(())
@@ -1013,8 +1021,14 @@ impl CpioWriter {
     }
 }
 
-/// Open a file that exists for writing from the start, never following a symlink.
+/// Open a file this expansion wrote for writing from the start, never following a symlink. It has its own mode
+/// by now, often a read-only one: the caller seals it again.
 fn open_existing(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
     let mut o = fs::OpenOptions::new();
     o.write(true).truncate(true);
     #[cfg(unix)]
@@ -1023,6 +1037,13 @@ fn open_existing(path: &Path) -> io::Result<File> {
         o.custom_flags(libc::O_NOFOLLOW);
     }
     o.open(path)
+}
+
+/// Names the entry an I/O error is about.
+fn at_entry(e: XipError, raw_name: &[u8]) -> XipError {
+    let XipError::Io(e) = e else { return e };
+    let name = String::from_utf8_lossy(raw_name);
+    XipError::Io(io::Error::new(e.kind(), format!("{}: {e}", name.trim_end_matches('\0'))))
 }
 
 /// Removes what is at `path`; whether anything was.
