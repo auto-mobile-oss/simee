@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Result;
-use emu_vmm::hv::x86::{CODE_CACHE_VAR, CPU_VAR, Cpu, Engine, SoftError, code_cache_mb};
+use anyhow::{Context, Result};
+use emu_vmm::hv::x86::{CODE_CACHE_VAR, CPU_VAR, Cpu, Engine, SoftError, code_cache_mb, set_code_cache_mb};
 
 use crate::{args, console, display_server, fold, instance};
 
@@ -357,6 +357,9 @@ pub fn boot(
         anyhow::bail!(why);
     }
     instance::refuse_without_renderer(&avd, opts)?;
+    if let Some(mb) = opts.code_cache_mb {
+        set_code_cache_mb(mb).context("-code-cache-mb")?;
+    }
     start_on(pick_here(opts.accel), |cpu| start(&avd, opts, cpu, signals, launched))
 }
 

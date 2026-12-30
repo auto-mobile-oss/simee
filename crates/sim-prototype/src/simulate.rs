@@ -114,6 +114,32 @@ fn check_push(push: &Value, fields: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// `push` (one [`check_event`] took) as the APNs payload a closed iOS app's prototype `id` is reached by. The app
+/// reads `prototypePushData` when the notification is tapped. `notification` names this one among the app's.
+pub fn apns(id: &str, push: &Value, notification: &str) -> Result<Value, String> {
+    let alert = push
+        .get("notification")
+        .and_then(Value::as_object)
+        .ok_or("the prototype isn't running where this server reaches it, and a push without a `notification` has nothing to show")?;
+    let mut aps =
+        json!({"alert": {"title": alert["title"], "body": alert.get("body").cloned().unwrap_or_else(|| json!(""))}, "sound": "default"});
+    for (from, to) in [("badge", "badge"), ("group", "thread-id")] {
+        if let Some(value) = alert.get(from) {
+            aps[to] = value.clone();
+        }
+    }
+    let data = push.get("data").cloned().unwrap_or_else(|| json!({}));
+    let mut out = json!({"aps": aps, "prototypeId": id, "notificationId": notification, "prototypePushData": data.to_string()});
+    if let Some(channel) = alert.get("channel") {
+        out["channel"] = channel.clone();
+    }
+    let bytes = out.to_string().len();
+    if bytes > MAX_PUSH_BYTES {
+        return Err(format!("the push is {bytes} bytes as APNs takes it, over its {MAX_PUSH_BYTES}-byte limit; send less `data`"));
+    }
+    Ok(out)
+}
+
 /// What the fake store takes from a host; whether the product is held, or the transaction open, is the
 /// device's to say.
 fn entitlement_change(data: &Map<String, Value>) -> bool {
@@ -276,5 +302,18 @@ mod tests {
             let e = check_outcome(call, &outcome).unwrap_err();
             assert!(e.contains(want), "{call} {outcome}: {e}");
         }
+    }
+
+    #[test]
+    fn a_push_for_a_closed_ios_app_keeps_its_data_beside_the_alert() {
+        let push = json!({"type": "message", "data": {"sender": "Ada"}, "notification": {"title": "Ada", "body": "Hi", "channel": "chat", "group": "g", "badge": 2}});
+        let want = json!({"aps": {"alert": {"title": "Ada", "body": "Hi"}, "sound": "default", "badge": 2, "thread-id": "g"},
+            "prototypeId": "home", "notificationId": "push-1", "channel": "chat", "prototypePushData": "{\"sender\":\"Ada\"}"});
+        assert_eq!(apns("home", &push, "push-1").unwrap(), want);
+        let bare = apns("home", &json!({"type": "a", "notification": {"title": "T"}}), "p").unwrap();
+        assert_eq!((&bare["aps"]["alert"]["body"], &bare["prototypePushData"]), (&json!(""), &json!("{}")));
+        assert!(apns("home", &json!({"type": "a"}), "p").unwrap_err().contains("nothing to show"));
+        let long = json!({"type": "a", "data": {"x": "y".repeat(4000)}, "notification": {"title": "T"}});
+        assert!(apns("home", &long, "p").unwrap_err().contains("as APNs takes it"));
     }
 }

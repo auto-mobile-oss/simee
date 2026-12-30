@@ -549,8 +549,22 @@ and `badge`. The whole push is at most 4096 bytes, as with APNs.
 
 The answer has `handled`, whether a handler took it, and `delivery`: `foreground`, or `background` while the app is
 behind another. A notification that can't be posted, for example without the permission, is an error, and the prototype
-gets no event. The prototype has to be shown: a push to an app that isn't running is not supported yet. On iOS this
-needs the viewer or a stamped app, as every notification does.
+gets no event. On iOS this needs the viewer or a stamped app, as every notification does.
+
+An app of the prototype's own (`prototype_stamp`) needn't be running. Name it with `bundle_id`:
+
+```json
+{"action": "simulate", "id": "chat", "bundle_id": "dev.jasonpearson.automobile.app.chat", "event": "notifications.push",
+ "data": {"type": "message", "data": {"id": "m2"}, "notification": {"title": "Grace", "channel": "chat"}}}
+```
+
+- In a running app the push goes to the prototype as above. On iOS that is the app the last `prototype_launch` of the
+  same server started; any other gets the push from the system.
+- Otherwise `delivery` is `notification` and `handled` is false: no handler can run, so the system shows the
+  notification. A tap opens the app and runs `notifications.opened` with the push's `data`. A push without a
+  `notification` is an error, since there is nothing to show.
+- On Android the app's own receiver takes the push; only the shell can call it. On iOS it is a push as `push` sends one,
+  and its `channel` has no effect.
 
 ## Live updates on Android
 

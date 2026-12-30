@@ -425,16 +425,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; \
-         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
-        "Boot and wait. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
-         ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
-         memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse unless admitted, or wait",
+         Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?, lower_memory?(yes|no|ask)",
+        "Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), \
+         ready ui (+SpringBoard readable). Android: lower_memory ask: `question`: not booted. companions: linked too. admission: refuse unless admitted, or wait",
     ),
     (
         "boot_many",
         "devices?, concurrency?, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, park_spare?; iOS: clone_from?, count?, env?, shaped?, \
          settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), \
-         set?; Android: first_port?(5554), balloon?, balloon_mib?",
+         set?; Android: first_port?(5554), balloon?, balloon_mib?, lower_memory?(yes|no|ask)",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
          failed and unsettled counts, the time until all were done, and how many booted at once at most (`concurrency`) and why \
@@ -1599,8 +1598,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, network, boot_image, no_boot_image?, compiled, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
-         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, HTTPS, other apps. \
-         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. The phone is then on Wi-Fi, with this host's sockets and name lookups (127.0.0.1 is this host; HTTPS fails so far), unless `network: false` keeps it in flight mode, as it is in the sandbox, where `network: true` is refused. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
+         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL ES on both, with simee's Android renderer installed, and on Linux not yet in the sandbox); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, other apps. \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. The phone is then on Wi-Fi, with this host's sockets and name lookups (127.0.0.1 is this host; HTTPS trusts the system image's certificates and what the app's own network rules say), unless `network: false` keeps it in flight mode, as it is in the sandbox, where `network: true` is refused. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
          iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It always runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (plain HTTP and sockets, to this Mac's own servers too, and it may listen; HTTPS fails, as nothing here checks certificates); `sandbox: false` is refused. It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. \
          The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
          Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
@@ -2492,7 +2491,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype",
-        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage|define_backend|clear_backend|backend_log|publish|media|serve|stop), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, mock_backends?, reset?, backend_id?, definition?, since?, room?, frame?, op?(list|pull|inject|remove), files?, into?, item?, path?, backend?(auto|native|stock); iOS: set?",
+        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage|define_backend|clear_backend|backend_log|publish|media|serve|stop), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, bundle_id?, assets?, label?, icon?, pin?, mock_backends?, reset?, backend_id?, definition?, since?, room?, frame?, op?(list|pull|inject|remove), files?, into?, item?, path?, backend?(auto|native|stock); iOS: set?",
         "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket \
          (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent \
          in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file \
@@ -2510,7 +2509,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          waits up to timeout_ms (10000; at most 300000) for the prototype's next pushed event (a tap's emit, a change) that matches \
          name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or \
          {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-604800000, a week: the prototype's timers, its fake store's subscriptions and its scheduled notifications come that much closer without waiting; returns fired, the timers' runs), \
-         event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec; notifications.push with {type, data?, notification?: {title, body?, channel?, group?, badge?}} is a push: the spec's handler gets it or its notification is posted; returns handled and delivery) and call with outcome (what the next such platform call \
+         event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec; notifications.push with {type, data?, notification?: {title, body?, channel?, group?, badge?}} is a push: the spec's handler gets it or its notification is posted; returns handled and delivery; bundle_id, an app `prototype_stamp` made of the prototype, sends it there, also when the app isn't running: then delivery is notification, the system shows it, and a tap opens the app and runs notifications.opened with the push's data) and call with outcome (what the next such platform call \
          answers: {result} or {error: {code, message?}}; for mediaLibrary.pick and camera.capture result is {files: [absolute host paths]}, 1 to 64 and exactly one, .png, .jpg, .webp, .mp4 or .webm, and for audioRecorder.stop exactly one .m4a, .mp3 or .ogg; they are put on the device first as media items: returns items). battery, power, audio and connectivity.changed take the values \
          to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, \
          and location.request answers with it. ble.adapter (#4095) describes simulated Bluetooth Low Energy peripherals ({state?: on|off|unauthorized, peripherals?: [{id, name, rssi?, connectable?, services?: \
@@ -5629,7 +5628,8 @@ fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> R
 /// [`call`] past the unpark: admission for the lifecycle calls, steps for a watching caller.
 fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
-        "boot" | "boot_many" | "create" | "clone" => admitted(s, method, p),
+        "boot" | "boot_many" => crate::lower_memory::around(s, method, p, |s, p| admitted(s, method, p)),
+        "create" | "clone" => admitted(s, method, p),
         "admission_check" => {
             let (platform, form_factor, count) = check_params(p)?;
             let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default, vcpus: None }; count];
@@ -6342,7 +6342,7 @@ fn boot_set(
     }
     // A companion boots with the caller's timeout and admission, not the main device's own settings.
     let mut theirs = json!({});
-    for key in ["timeout_s", "admission", "admission_timeout_s"] {
+    for key in ["timeout_s", "admission", "admission_timeout_s", "lower_memory"] {
         if let Some(v) = p.get(key) {
             theirs[key] = v.clone();
         }

@@ -174,6 +174,7 @@ struct Found {
     /// The APK's own native libraries that won't load.
     libraries: Vec<StoodIn>,
     sandbox: Option<Sandbox>,
+    network: bool,
 }
 
 fn check(host: &Host, sandbox: FindSandbox<'_>, req: &Request) -> Result<Found, String> {
@@ -196,7 +197,7 @@ fn check_copy(host: &Host, sandbox: FindSandbox<'_>, req: &Request, build: &'sta
     let sandbox = if req.sandbox { Some(sandbox().map_err(|e| e.to_string())?) } else { None };
     let runtime = host.installed_runtime(build, req.install)?;
     let image = host.image(build.profile, req.system_image.as_deref(), req.install)?;
-    Ok(Found { build, runtime, image, apk, libraries, sandbox })
+    Ok(Found { build, runtime, image, apk, libraries, sandbox, network: req.network })
 }
 
 /// What this method makes once and keeps.
@@ -250,7 +251,12 @@ fn ready(host: &Host, compiler: Compiler<'_>, found: Found) -> Result<Ready, Str
         Ok::<_, String>((framework, resources))
     })?;
     let native = span("start.native", || app::native(&cache(host), compiler, canceled)).map_err(text)?;
+    let certificates = found
+        .network
+        .then(|| emu_hostart::framework::certificates(&found.image, &host.framework_cache(), profile, canceled).map_err(text))
+        .transpose()?;
     let mut ready = Ready {
+        certificates,
         runtime,
         framework,
         resources,
@@ -327,7 +333,7 @@ impl Staying {
             steps: &self.steps,
             grant: &[],
             animations: true,
-            online: false,
+            online: None,
             strict: None,
             live: Some(live),
             code: self.ready.code.as_deref(),
@@ -440,6 +446,8 @@ mod template_code;
 
 /// Everything a run needs, installed and built.
 struct Ready {
+    /// Those the phone trusts, for one that is on Wi-Fi.
+    certificates: Option<PathBuf>,
     runtime: Runtime,
     framework: Framework,
     resources: PathBuf,
@@ -491,7 +499,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         steps: &req.steps,
         grant: &req.grant,
         animations: req.animations,
-        online: req.network,
+        online: with.certificates.as_deref(),
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
         code: with.code.as_deref(),

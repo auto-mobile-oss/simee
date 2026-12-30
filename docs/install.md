@@ -349,7 +349,8 @@ What to know before you rely on it ([all of it](android.md#limits-of-simees-own-
   CPU lower. The numbers are [from shared hosted machines](benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841);
   a quiet host's are [owed](benchmarks-pending.md).
 - **It takes some 440 MiB more memory a device since it keeps 512 MiB of translated code and not 256**, for apps that open sooner. The numbers above are
-  from before that. `EMU_X86_CODE_CACHE_MB=256` in `emu`'s environment has the old size.
+  from before that. `simee boot --lower-memory yes`, or `SIMEE_LOWER_MEMORY=yes` for every start, has the
+  old size. On a terminal `simee boot` asks when another device runs already ([more](api.md#less-memory-per-android-device-without-kvm)).
 - **The console's `clock` changes and `profile start` don't work** without KVM.
 - `EMU_X86_CPU=interpreter` runs the guest without translated code. It is for finding mistakes, not for use: a test kernel took
   about 47 s to its first program's line, against 1.0 s with translated code.

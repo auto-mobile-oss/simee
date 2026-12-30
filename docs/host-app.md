@@ -240,7 +240,10 @@ connections are your computer's; the answer has `network: true`. `--no-network` 
 - The app is told what a phone on Wi-Fi tells it: an active, validated, unmetered network with internet, its link, and Wi-Fi switched on. Its network callbacks are called.
 - TCP, UDP and name lookups are your computer's. `127.0.0.1` is your computer too, so an app can reach a server you run there. An app without
   `android.permission.INTERNET` gets no socket, and plain HTTP is refused where the app's own settings refuse it, as on a phone.
-- **HTTPS fails so far**: the certificates a phone trusts aren't there yet (#6175). A `WebView` still loads nothing.
+- HTTPS works from Java and Kotlin, and certificates are checked as on a phone: the app trusts the system image's own certificates and what its
+  `networkSecurityConfig` says. There are no certificates a user added. An app that brings TLS in a native library doesn't find the
+  system's certificates by their path yet (#6175).
+- A `WebView` still loads nothing.
 - The network never changes, and `PendingIntent`s that wait for one aren't sent.
 
 ## What stood in for the system
