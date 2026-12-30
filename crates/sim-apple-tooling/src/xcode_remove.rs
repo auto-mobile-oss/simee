@@ -25,6 +25,8 @@ pub struct Installed {
 pub struct Facts {
     /// The developer directory simee and its children use now, and why.
     pub in_use: Option<(String, String)>,
+    /// The one used outside this project, when the project's file decides `in_use`, and why.
+    pub in_use_elsewhere: Option<(String, String)>,
     /// The developer directory simee's own pin names (`tooling_xcode`).
     pub simee_pin: Option<String>,
     /// The nearest `.xcode-version`.
@@ -86,6 +88,15 @@ pub fn decide(target: &Installed, facts: &Facts) -> Vec<Refusal> {
         out.push(Refusal {
             why: Why::InUse,
             reason: format!("{app} is the Xcode simee uses now ({why}): select another with `simee tooling xcode <path>` first"),
+        });
+    }
+    if let Some((dir, why)) = &facts.in_use_elsewhere
+        && app_of(dir) == app
+        && out.is_empty()
+    {
+        out.push(Refusal {
+            why: Why::InUse,
+            reason: format!("{app} is the Xcode simee uses outside this project ({why}): select another there first"),
         });
     }
     if let Some(dir) = &facts.simee_pin
@@ -245,6 +256,17 @@ mod tests {
         let r = decide(&target(), &facts);
         assert_eq!(r.len(), 1);
         assert!(r[0].reason.contains("DEVELOPER_DIR is set") && r[0].reason.contains(APP), "{}", r[0].reason);
+    }
+
+    #[test]
+    fn the_xcode_used_outside_the_project_is_refused_too() {
+        let elsewhere = Some((target().dir, "xcode-select names it".into()));
+        let facts = Facts { in_use: Some((other(), "/p/.xcode-version".into())), in_use_elsewhere: elsewhere.clone(), ..Facts::default() };
+        let r = decide(&target(), &facts);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].why == Why::InUse && r[0].reason.contains("outside this project"), "{}", r[0].reason);
+        let same = Facts { in_use: elsewhere.clone(), in_use_elsewhere: elsewhere, ..Facts::default() };
+        assert_eq!(whys(&same), [Why::InUse], "said once");
     }
 
     #[test]

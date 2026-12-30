@@ -31,8 +31,8 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 ///   the others read or stop that process's proxy.
 /// - `audio_capture_start`, `audio_capture_stop`, `audio_mute`, `audio_state`: a capture or a mute
 ///   is a helper process the caller starts and owns; the others read or stop the caller's.
-/// - `storage`, `reclaim`, `tooling_cleanup`, `tooling_check`, `tooling_setup_plan`, `tooling_setup`: the project's `.simee/tooling.toml` pins (#3663) are
-///   found from the working directory, which is the caller's, not an autostarted server's.
+/// - `storage`, `reclaim`, `tooling_cleanup`, `tooling_check`, `tooling_setup_plan`, `tooling_setup`, `tooling_xcode`: the project's `.simee/tooling.toml` pins (#3663) and
+///   `.xcode-version` (#3662) are found from the working directory, which is the caller's, not an autostarted server's.
 /// - `boot_many`: boots like `boot` (its threads and settle waits belong to the caller).
 ///
 /// Everything else either has no host-side effect beyond the call or acts through the device
@@ -64,6 +64,7 @@ pub const IN_CALLER: &[&str] = &[
     "tooling_check",
     "tooling_setup_plan",
     "tooling_setup",
+    "tooling_xcode",
 ];
 
 /// Whether a client may send `method` to a server whose identity matches its own.
@@ -409,7 +410,8 @@ mod tests {
                 "tooling_cleanup",
                 "tooling_check",
                 "tooling_setup_plan",
-                "tooling_setup"
+                "tooling_setup",
+                "tooling_xcode"
             ]
         );
         for m in IN_CALLER {

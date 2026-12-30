@@ -92,6 +92,10 @@ pub(crate) trait Host {
     fn installed(&self) -> Vec<Installed>;
     /// The Xcode in use and why.
     fn in_use(&self) -> Option<(String, String)>;
+    /// The one in use outside the working directory's project, and why.
+    fn in_use_elsewhere(&self) -> Option<(String, String)> {
+        None
+    }
     fn simee_pin(&self) -> Option<String>;
     fn xcode_version_file(&self) -> Option<xcode_version::FoundPin>;
     fn tooling_file(&self) -> Option<project_pins::FoundPins>;
@@ -113,6 +117,10 @@ impl Host for Real<'_> {
 
     fn in_use(&self) -> Option<(String, String)> {
         xcode_host::resolve().chosen.ok().map(|c| (c.dir, c.reason))
+    }
+
+    fn in_use_elsewhere(&self) -> Option<(String, String)> {
+        xcode_host::resolve_outside_projects().chosen.ok().map(|c| (c.dir, c.reason))
     }
 
     fn simee_pin(&self) -> Option<String> {
@@ -182,6 +190,7 @@ impl Host for Real<'_> {
 fn facts(host: &dyn Host) -> Facts {
     Facts {
         in_use: host.in_use(),
+        in_use_elsewhere: host.in_use_elsewhere(),
         simee_pin: host.simee_pin(),
         xcode_version_file: host.xcode_version_file(),
         tooling_file: host.tooling_file(),
