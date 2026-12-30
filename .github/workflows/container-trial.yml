@@ -28,6 +28,7 @@ jobs:
           grep binder /proc/filesystems
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           grep "$USER" /etc/subuid /etc/subgid || true
+          chmod o+x "$HOME"  # the container's root is another user, who must reach the image and the helper
       - uses: ./.github/actions/rust-toolchain
         if: matrix.arm == 'simee'
       - name: Build and probe

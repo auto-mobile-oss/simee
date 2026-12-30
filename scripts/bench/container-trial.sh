@@ -18,13 +18,15 @@ case $arm in
   docker)
     img=redroid/redroid:15.0.0_64only-250627@sha256:b51bde9cef80f7bd7581148192f2b2f4d41f23c6344cfe88eceeb8ddd67490ee
     docker pull -q "$img"
-    docker run -d --name r --privileged -p 127.0.0.1:$port:5555 "$img" androidboot.redroid_width=720 androidboot.redroid_height=1280 \
-      androidboot.redroid_dpi=320 androidboot.redroid_fps=60 androidboot.redroid_gpu_mode=guest androidboot.use_memfd=true ;;
+    docker run -d --name redroid --privileged -p 127.0.0.1:$port:5555 "$img" androidboot.redroid_width=720 androidboot.redroid_height=1280 \
+      androidboot.redroid_dpi=320 androidboot.redroid_fps=60 androidboot.redroid_gpu_mode=guest androidboot.use_memfd=true || exit 1 ;;
   *) echo "ARM is simee or docker"; exit 2 ;;
 esac
 start=$(date +%s.%N)
 adb_at='' boot_at=''
-for _ in $(seq 360); do
+alive() { if [ "$arm" = simee ]; then kill -0 "$pid" 2>/dev/null; else [ -n "$(docker ps -q -f name=redroid)" ]; fi; }
+while awk -v s="$(since)" 'BEGIN{exit !(s < 180)}'; do
+  alive || { note "$arm: the container ended after $(since) s"; break; }
   adb connect "$s" >/dev/null 2>&1
   if [ "$(timeout 5 adb -s "$s" get-state 2>/dev/null)" = device ]; then
     [ -n "$adb_at" ] || adb_at=$(since)
@@ -56,7 +58,7 @@ if [ -n "$boot_at" ]; then
   file "$out"/*.png | tee -a "$out/summary.txt"
   sh_ 'ls /data/tombstones' >"$out/tombstones.txt"
 fi
-[ "$arm" = docker ] && docker logs r >"$out/docker.log" 2>&1
+[ "$arm" = docker ] && docker logs redroid >"$out/docker.log" 2>&1
 [ "$arm" = simee ] && { cat "$RUNNER_TEMP/container/boot.log" >"$out/boot.log" 2>/dev/null; tail -40 "$out/boot.log"; kill "$pid" 2>/dev/null; }
 sudo dmesg | tail -200 >"$out/dmesg.txt"
 [ -n "$boot_at" ]
