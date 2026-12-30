@@ -84,6 +84,11 @@ variable nothing changes. It is for hosts without a hypervisor; on a Mac it is a
 
 One vCPU: a machine that asks for more gets one. No renderer, guest clock commands, profiler or suspend to RAM.
 
+How far Android gets (API 36 `google_apis` with `emu -avd` on an Apple silicon Mac, 2026-12-30, one run, about 18
+million instructions a second): first stage init at 12 s, `zygote` at 20 min, `surfaceflinger` at 22 min. There it
+stops: a graphics blob is still mapped with the host's hypervisor, which has no VM, so Vulkan fails to start and
+`surfaceflinger` aborts over and over, taking `zygote` with it.
+
 `scripts/soft-arm-boot.sh <system-image-dir>` boots an image's kernel and ramdisk; `soft-arm-boot.yml` runs it on
 `ubuntu-24.04-arm`. CPU 0 prints how many instructions it ran when it stops, and every 30 s.
 
