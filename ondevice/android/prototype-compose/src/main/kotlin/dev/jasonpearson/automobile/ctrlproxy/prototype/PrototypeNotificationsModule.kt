@@ -158,6 +158,14 @@ internal constructor(
   private fun delayMs(args: JsonObject): Long =
     (args.getValue("delaySeconds") as JsonPrimitive).double.toLong() * 1000
 
+  /** The host stepped the prototype's clock (#4093). */
+  internal suspend fun advance(ms: Long) = mutex.withLock {
+    val id = prototypeId ?: return@withLock
+    if (channels.isEmpty()) return@withLock
+    withContext(io) { source.advance(id, ms) }
+    settle()
+  }
+
   /** Posts now, or in [delayMs]. */
   private suspend fun post(
     prototypeId: String,
