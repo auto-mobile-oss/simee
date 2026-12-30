@@ -6018,12 +6018,13 @@ type PrototypeResultScreen struct {
 
 // PrototypeRunResult is part of a result.
 type PrototypeRunResult struct {
-	Error  *string                       `json:"error,omitzero"`
-	ID     string                        `json:"id"`
-	Ok     bool                          `json:"ok"`
-	Screen PrototypeRunResultScreen      `json:"screen"`
-	Status PrototypeRunResultStatus      `json:"status"`
-	Steps  []PrototypeRunResultStepsItem `json:"steps"`
+	Browser *string                       `json:"browser,omitzero"`
+	Error   *string                       `json:"error,omitzero"`
+	ID      string                        `json:"id"`
+	Ok      bool                          `json:"ok"`
+	Screen  PrototypeRunResultScreen      `json:"screen"`
+	Status  PrototypeRunResultStatus      `json:"status"`
+	Steps   []PrototypeRunResultStepsItem `json:"steps"`
 }
 
 // PrototypeRunResultScreen is part of a result.
@@ -6048,12 +6049,14 @@ type PrototypeRunResultScreenNodesItem struct {
 
 // PrototypeRunResultStepsItem is part of a result.
 type PrototypeRunResultStepsItem struct {
-	ClockMs float64        `json:"clock_ms"`
-	Error   *string        `json:"error,omitzero"`
-	Event   map[string]any `json:"event,omitzero"`
-	Ok      bool           `json:"ok"`
-	Screen  map[string]any `json:"screen,omitzero"`
-	Step    string         `json:"step"`
+	ClockMs       float64        `json:"clock_ms"`
+	Error         *string        `json:"error,omitzero"`
+	Event         map[string]any `json:"event,omitzero"`
+	ImagesMissing []string       `json:"images_missing,omitzero"`
+	Ok            bool           `json:"ok"`
+	Screen        map[string]any `json:"screen,omitzero"`
+	Screenshot    map[string]any `json:"screenshot,omitzero"`
+	Step          string         `json:"step"`
 }
 
 // PrototypeStampResult is part of a result.

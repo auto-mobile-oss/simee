@@ -8,7 +8,7 @@
 //!   encoder and `simee-rtc`'s WHIP publisher into MediaMTX, the loop `stream_start` runs, with
 //!   its stages timed and a way to stall the network.
 //! - [`mediamtx`]: the MediaMTX harness of `simee-rtc`'s tests (its source file, included).
-//! - [`chrome`], [`cdp`]: Chromium on a temporary profile and a blocking DevTools client.
+//! - [`chrome`]: Chromium on a temporary profile (`simee-api`'s `browser`, with a player's flags).
 //! - [`viewer`]: a WHEP player page (`player.js`) and what it reports.
 //! - [`timeline`]: stage percentiles, freeze detection and color comparison.
 //! - [`mcp_view`]: the MCP App device view's own stream (#1175): the same display and encoder
@@ -25,7 +25,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-pub mod cdp;
 pub mod chrome;
 pub mod mcp_view;
 pub mod publish;
