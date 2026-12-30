@@ -23,7 +23,7 @@ use crate::bus::Bus;
 use crate::clock::GuestClock;
 use crate::devices::goldfish_as::{self, GoldfishAddressSpace};
 use crate::devices::intel_hda::{self, IntelHda};
-use crate::devices::pci::{Bar, BarKind, ConfigSpace, PciBus, PciFunction};
+use crate::devices::pci::{Bar, BarKind, ConfigSpace, PciBus, PciFunction, SUBSYSTEM_QEMU};
 use crate::irq::IrqLine;
 use crate::vcpu::Cpus;
 use crate::virtio::VirtioDevice;
@@ -200,6 +200,21 @@ pub struct Board {
     pub msi: Arc<MsiInject>,
 }
 
+/// The goldfish address space's config space, with the class and subsystem that the stock emulator's has (`other`, not a memory controller).
+fn address_space_config(regs: u64, area: (u64, u64)) -> ConfigSpace {
+    let (vendor, device) = SUBSYSTEM_QEMU;
+    ConfigSpace::new(PciFunction {
+        vendor: goldfish_as::VENDOR,
+        device: goldfish_as::DEVICE,
+        class: 0x00_ff_00,
+        bars: vec![
+            (0, Bar { kind: BarKind::Mem32, addr: regs, size: goldfish_as::REGS_SIZE }),
+            (1, Bar { kind: BarKind::Mem64Prefetch, addr: area.0, size: area.1 }),
+        ],
+    })
+    .with_subsystem(vendor, device)
+}
+
 impl Board {
     /// The board's devices: interrupts go out through `inject` (the hypervisor's local APICs),
     /// timers count `time`, the UART writes the guest console to `console`, and power-off and
@@ -261,15 +276,7 @@ impl Board {
     /// PCI hole, its `area` at (base, size) in the window above RAM, where the caller maps it.
     pub fn add_address_space(&mut self, slot: u8, dev: Arc<GoldfishAddressSpace>, area: (u64, u64)) {
         let (regs, _) = pci_slot_bars(slot);
-        let config = ConfigSpace::new(PciFunction {
-            vendor: goldfish_as::VENDOR,
-            device: goldfish_as::DEVICE,
-            class: 0x05_00_00,
-            bars: vec![
-                (0, Bar { kind: BarKind::Mem32, addr: regs, size: goldfish_as::REGS_SIZE }),
-                (1, Bar { kind: BarKind::Mem64Prefetch, addr: area.0, size: area.1 }),
-            ],
-        });
+        let config = address_space_config(regs, area);
         self.pci.add(slot, 0, Arc::new(Mutex::new(config)));
         self.mmio.insert(regs, goldfish_as::REGS_SIZE, dev);
     }
@@ -671,6 +678,19 @@ mod tests {
     use crate::x86::pio::ManualNanos;
     use crate::x86::probe::{PROBE_LINE, initramfs};
     use emu_hvf::GuestRam;
+
+    /// What a guest on stock reads (emulator 37.3.10, x86 guest compare of 2026-12-30): class 0x00ff00, revision 1, subsystem 1af4:1100.
+    #[test]
+    fn the_goldfish_address_space_has_stocks_class_and_subsystem() {
+        let config = address_space_config(0xfe00_0000, (0x8_0000_0000, 16 << 30));
+        let read = |at| {
+            let mut b = [0u8; 4];
+            config.read(at, &mut b);
+            u32::from_le_bytes(b)
+        };
+        assert_eq!((read(0), read(8), read(0x2c)), (0xf153_607d, 0x00ff_0001, 0x1100_1af4));
+        assert_eq!((config.bar_addr(0), config.bar_addr(1)), (0xfe00_0000, 0x8_0000_0000));
+    }
 
     /// A bzImage of `payload` bytes after a 2.15 setup header: 64-bit, relocatable at 16 MiB.
     fn bzimage(payload: usize) -> Vec<u8> {

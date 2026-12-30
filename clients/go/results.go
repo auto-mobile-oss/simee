@@ -935,6 +935,7 @@ type BootManyResult struct {
 	LowerMemory    *BootManyResultLowerMemory  `json:"lower_memory,omitzero"`
 	Pacing         *Pacing                     `json:"pacing,omitzero"`
 	Parked         *int64                      `json:"parked,omitzero"`
+	ProjectFile    *string                     `json:"project_file,omitzero"`
 	Question       *BootManyResultQuestion     `json:"question,omitzero"`
 	Unsettled      int64                       `json:"unsettled"`
 	Warning        *string                     `json:"warning,omitzero"`
@@ -1002,6 +1003,7 @@ type BootResult struct {
 	Pacing           *Pacing        `json:"pacing,omitzero"`
 	Procs            *int64         `json:"procs,omitzero"`
 	Profile          map[string]any `json:"profile,omitzero"`
+	ProjectFile      *string        `json:"project_file,omitzero"`
 	Question         map[string]any `json:"question,omitzero"`
 	SettleError      *string        `json:"settle_error,omitzero"`
 	SettleS          *float64       `json:"settle_s,omitzero"`
@@ -2056,6 +2058,7 @@ type DoctorResult struct {
 	Hypervisor  map[string]any                `json:"hypervisor"`
 	Macos       DoctorResultMacos             `json:"macos"`
 	OS          DoctorResultOS                `json:"os"`
+	Recommended *DoctorResultRecommended      `json:"recommended,omitzero"`
 	Summary     DoctorResultSummary           `json:"summary"`
 	Volumes     []DoctorResultVolumesItem     `json:"volumes"`
 	Xcode       DoctorResultXcode             `json:"xcode"`
@@ -2124,6 +2127,95 @@ type DoctorResultFindingsItemFix3 struct {
 type DoctorResultMacos struct {
 	Build   *string `json:"build"`
 	Version *string `json:"version"`
+}
+
+// DoctorResultRecommended is part of a result.
+type DoctorResultRecommended struct {
+	Fix             json.RawMessage                       `json:"fix"`
+	HostClass       string                                `json:"host_class"`
+	Instead         *string                               `json:"instead"`
+	Settings        []DoctorResultRecommendedSettingsItem `json:"settings"`
+	StockEquivalent *string                               `json:"stock_equivalent"`
+	Supported       *bool                                 `json:"supported"`
+	Why             *string                               `json:"why"`
+}
+
+// DoctorResultRecommendedFix is part of a result.
+type DoctorResultRecommendedFix struct {
+	Command string                         `json:"command"`
+	Kind    DoctorResultRecommendedFixKind `json:"kind"`
+}
+
+// DoctorResultRecommendedFix2 is part of a result.
+type DoctorResultRecommendedFix2 struct {
+	Kind   DoctorResultRecommendedFix2Kind `json:"kind"`
+	Method string                          `json:"method"`
+	Params map[string]any                  `json:"params"`
+}
+
+// DoctorResultRecommendedFix3 is part of a result.
+type DoctorResultRecommendedFix3 struct {
+	Doc  string                          `json:"doc"`
+	Kind DoctorResultRecommendedFix3Kind `json:"kind"`
+}
+
+// DoctorResultRecommendedSettingsItem is part of a result.
+type DoctorResultRecommendedSettingsItem struct {
+	AfterFix         any                                        `json:"after_fix"`
+	AppliedByDefault bool                                       `json:"applied_by_default"`
+	Evidence         json.RawMessage                            `json:"evidence"`
+	Fix              json.RawMessage                            `json:"fix"`
+	Key              DoctorResultRecommendedSettingsItemKey     `json:"key"`
+	OverriddenBy     *string                                    `json:"overridden_by"`
+	Pinned           *DoctorResultRecommendedSettingsItemPinned `json:"pinned"`
+	Status           DoctorResultRecommendedSettingsItemStatus  `json:"status"`
+	Value            any                                        `json:"value"`
+	Why              string                                     `json:"why"`
+}
+
+// DoctorResultRecommendedSettingsItemEvidence is part of a result.
+type DoctorResultRecommendedSettingsItemEvidence struct {
+	Doc  string                                          `json:"doc"`
+	Kind DoctorResultRecommendedSettingsItemEvidenceKind `json:"kind"`
+}
+
+// DoctorResultRecommendedSettingsItemEvidence2 is part of a result.
+type DoctorResultRecommendedSettingsItemEvidence2 struct {
+	From string                                           `json:"from"`
+	Kind DoctorResultRecommendedSettingsItemEvidence2Kind `json:"kind"`
+}
+
+// DoctorResultRecommendedSettingsItemEvidence3 is part of a result.
+type DoctorResultRecommendedSettingsItemEvidence3 struct {
+	From string                                           `json:"from"`
+	Kind DoctorResultRecommendedSettingsItemEvidence3Kind `json:"kind"`
+}
+
+// DoctorResultRecommendedSettingsItemFix is part of a result.
+type DoctorResultRecommendedSettingsItemFix struct {
+	Command string                                     `json:"command"`
+	Kind    DoctorResultRecommendedSettingsItemFixKind `json:"kind"`
+}
+
+// DoctorResultRecommendedSettingsItemFix2 is part of a result.
+type DoctorResultRecommendedSettingsItemFix2 struct {
+	Kind   DoctorResultRecommendedSettingsItemFix2Kind `json:"kind"`
+	Method string                                      `json:"method"`
+	Params map[string]any                              `json:"params"`
+}
+
+// DoctorResultRecommendedSettingsItemFix3 is part of a result.
+type DoctorResultRecommendedSettingsItemFix3 struct {
+	Doc  string                                      `json:"doc"`
+	Kind DoctorResultRecommendedSettingsItemFix3Kind `json:"kind"`
+}
+
+// DoctorResultRecommendedSettingsItemPinned is part of a result.
+type DoctorResultRecommendedSettingsItemPinned struct {
+	Differs bool    `json:"differs"`
+	File    string  `json:"file"`
+	Value   any     `json:"value"`
+	Why     *string `json:"why"`
 }
 
 // DoctorResultSummary is part of a result.

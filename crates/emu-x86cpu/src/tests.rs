@@ -322,12 +322,12 @@ fn nothing_else_is_offered() {
     assert_eq!(one[EDX], bits(&[0, 2, 3, 4, 5, 6, 8, 9, 11, 13, 15, 16, 19, 23, 24, 25, 26]));
     assert_eq!(m.cpuid(7, 0, 0, 1), [0, bits(&[0, 7, 9, 10, 20]), 0, bits(&[4, 26, 29])]);
     assert_eq!(m.cpuid(0x8000_0001, 0, 0, 1), [0, 0, 1, bits(&[11, 20, 26, 27, 29])]);
-    // On a host that has them, SHA and AES, RDRAND, and RDSEED, and nothing with them: leaf 1's ECX, leaf 7's EBX.
+    // On a host that has them, SHA, AES and PCLMULQDQ, RDRAND, and RDSEED, and nothing with them: leaf 1's ECX, leaf 7's EBX.
     for (more, ecx, ebx) in [
-        (m.clone().with_sha_aes(), 1 << 25, 1 << 29),
+        (m.clone().with_sha_aes(), 1 << 1 | 1 << 25, 1 << 29),
         (m.clone().with_rdrand(), 1 << 30, 0),
         (m.clone().with_rdseed(), 0, 1 << 18),
-        (m.clone().with_rdseed().with_sha_aes().with_rdrand(), 1 << 25 | 1 << 30, 1 << 18 | 1 << 29),
+        (m.clone().with_rdseed().with_sha_aes().with_rdrand(), 1 << 1 | 1 << 25 | 1 << 30, 1 << 18 | 1 << 29),
     ] {
         for (leaf, subleaf) in [(0, 0), (1, 0), (7, 0), (7, 1), (0x8000_0001, 0)] {
             let (mut plain, offered) = (m.cpuid(leaf, subleaf, 0, 1), more.cpuid(leaf, subleaf, 0, 1));

@@ -75,6 +75,7 @@ fn others(insn: &Insn) -> bool {
                     | F::SSE4_2
                     | F::SHA
                     | F::AES
+                    | F::PCLMULQDQ
             )
         });
     system || vector

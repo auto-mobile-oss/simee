@@ -76,7 +76,7 @@ const UNNOTED: &str = "moved-unnoted";
 const NOTED_LATE: &str = "leave-test-late";
 /// Nor does who leaves it by a fault, though the signal handler's return may take the thread back.
 const FAULT: &str = "fault-unnoted";
-/// The cache doesn't take back the exits of a block that is forgotten already, though a call from it may still come back there.
+/// The cache doesn't take back the exits of a block that it forgets, though a call from it may still come back there.
 const DEAD_EXIT: &str = "dead-exit-kept";
 /// The order that an eviction gives leaves the stacks of return addresses as they are.
 const KEEPS: &str = "evict-keeps-returns";
@@ -610,7 +610,7 @@ impl Code for Machine {
         let mut images = self.images.borrow_mut();
         let to = images.get(&p.to).map(|i| Block { of: p.of, id: i.id, entry: p.to });
         match images.range_mut(..=p.at).next_back() {
-            Some((_, image)) if self.planted(DEAD_EXIT) && image.dead && to.is_none() => {}
+            Some((&entry, image)) if self.planted(DEAD_EXIT) && to.is_none() && !self.finds(entry, image) => {}
             Some((entry, image)) if p.at == entry + EXIT && (to.is_some() || p.to == entry + STUB) => image.goes.push((now, to)),
             _ => self.breach(fail("freed", format!("a patch at {:#x} to {:#x}, where there is no exit or no block", p.at, p.to))),
         }
@@ -788,6 +788,11 @@ impl Machine {
 
     fn serialize(&self, cpu: usize) {
         self.cpus.borrow_mut()[cpu].serialized = self.now.get();
+    }
+
+    /// Whether the cache still has this block for its line. It takes a block out of its table before it takes back the block's own exits.
+    fn finds(&self, entry: u32, image: &Image) -> bool {
+        image.of.is_none_or(|(line, _)| self.cache.find(&self.asks, &key(line)).is_some_and(|b| b.entry == entry))
     }
 
     /// Which blocks the cache has forgotten by now.

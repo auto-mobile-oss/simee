@@ -711,8 +711,8 @@ doesn't offer what is asked stops the boot with the reason (#4159): Android woul
 The Vulkan-only renderer (see "Vulkan-only renderer" under the performance notes) applies only to
 guests whose GLES is ANGLE on their own Vulkan. Every other image keeps the GLES encoder over a
 renderer with GL, so it still pays the readback and retiling the Vulkan-only renderer removes. The
-choice is `default_egl` in [`apps/emu/src/instance.rs`](../apps/emu/src/instance.rs); `EMU_GUEST_EGL`
-overrides it. A guest also needs bootconfig for the Vulkan-only renderer (`guest_on_angle`).
+choice is `default_egl` in [`crates/emu-avd/src/pick.rs`](../crates/emu-avd/src/pick.rs); `EMU_GUEST_EGL`
+overrides it, and `simee doctor --recommend` lists it per installed image ([host-settings.md](host-settings.md)). A guest also needs bootconfig for the Vulkan-only renderer (`guest_on_angle`).
 
 | Image | Guest GLES | Renderer | Why |
 |---|---|---|---|
@@ -1751,7 +1751,9 @@ rootcanal, as stock emulators on one host do (#435, #1454).
   devices of other groups and stock emulators never see it. One runs per device, one central connects
   at a time, and it doesn't advertise meanwhile. It has no pairing or encryption. It ends with `stop` or with the
   emu process that runs it, not with the API session that started it, and it keeps the group's netsimd running
-  while it is there. Not yet checked with an app on a booted AVD.
+  while it is there. Checked with an app on a booted AVD (2026-12-30, API 36 `google_apis`, this branch's debug emu,
+  `-bt-netsim`): a stamped prototype app (#4095) scanned it by service and name, connected, discovered, read, wrote,
+  was notified of `ble set`, and was told of the lost link when the peripheral stopped. netsim reports an RSSI of 20.
 
 ### What stock does (evidence, 2026-12-01)
 
@@ -3599,15 +3601,23 @@ and compared in the host's and the guest's pictures (`scripts/android-decode-che
 
 They were at `sys.boot_completed` after 13 to 35 seconds. No process crashed but the decoder below.
 
-Without KVM, on simee's own CPU, API 29 doesn't boot and API 30 is very slow. One first boot each on a GitHub runner, 2026-12-29
-([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
+Without KVM, on simee's own CPU, API 29 doesn't finish booting and API 30 is very slow. One first boot each on a GitHub runner,
+2026-12-29 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
 
 | Image | Boot |
 |---|---|
 | API 36 `ai-glasses` | 62 s |
 | API 33 `google_apis` | 94 s |
 | API 30 `default` | 730 s ([#6113](https://github.com/auto-mobile-oss/simee/issues/6113)) |
-| API 29 `google_apis` | none in 1,500 s: its kernel uses an instruction that CPU doesn't offer ([#6112](https://github.com/auto-mobile-oss/simee/issues/6112)) |
+| API 29 `google_apis` | none in 1,500 s: its kernel used PCLMULQDQ, which that CPU didn't offer yet |
+
+**API 29 is refused without KVM** (#6112). With PCLMULQDQ offered its kernel runs, but Android never finishes: it has a 64-bit
+and a 32-bit zygote, and `system_server` dies when the 32-bit one doesn't answer, which restarts both. simee's own CPU
+translates 64-bit code only and interprets the rest. On 2026-12-30, `default` and `google_apis` restarted this way for 1,500 s
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52794330172)). With the 64-bit zygote held back until the 32-bit
+one listened, that took 145 and 172 s and they still didn't boot
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801024108)). `emu` says this at once instead of booting;
+`EMU_X86_CPU=soft` tries anyway.
 
 - **Video on API 31 to 33** needs the renderer's YUV cache, which their images ask for: without it the image's decoder crashes. `emu`
   keeps that cache from guests on ANGLE before API 36 unless it can fix their allocator (#4723). Guests on the encoder have it.

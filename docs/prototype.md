@@ -188,6 +188,10 @@ It is refused, with nothing written, when:
 - an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
 
+The app draws to the edges of its window: the page is the theme's `background`, there too. `safeAreaPadding` keeps
+content clear of the system bars. On a `topAppBar` (`"edges": ["top"]`) and a `bottomNav` (`["bottom"]`) it leaves the
+bar's own color behind the system bar; on the column around them, the page's color shows there.
+
 What this doesn't do yet:
 
 - No release ships the templates (#2459), so today it takes a checkout that has built them.
@@ -608,9 +612,10 @@ a chip in the status bar and a place at the top of the shade (#4092). Post it ag
 ## Bluetooth Low Energy
 
 A spec with `ble` in `requires.platform` and the `bluetooth` permission can scan, connect, read, write
-and subscribe. No runtime has a radio behind it yet (#4095): on Android and iOS every call answers
-`unavailable` with the message `hardware_unavailable`, and `/platform/ble/state` is `unsupported`, until
-the host describes peripherals:
+and subscribe. An Android app made with `prototype_stamp` uses the device's own radio ("The radio in a
+stamped app" below). Every other runtime has none (#4095): every call answers `unavailable` with the
+message `hardware_unavailable`, and `/platform/ble/state` is `unsupported`. On any of them the host can
+describe peripherals, which then answer in place of the radio:
 
 ```json
 {"action": "simulate", "id": "hr", "event": "ble.adapter", "data": {"peripherals": [
@@ -657,7 +662,31 @@ subscriptions at once; one `simulate` event is at most 4096 bytes, which is reac
 subscriptions and peripherals belong to one prototype and end with it. A simulated link is made at once,
 so `connection` is never `connecting`, and a link the host turns off with the adapter has no
 `ble.connection` event of its own. The CtrlProxy app and the iOS agent advertise
-`prototype_platform_ble_v1`; ProtoViewer and embedded renderers don't.
+`prototype_platform_ble_v1`, as a stamped app does; ProtoViewer and embedded renderers don't.
+
+### The radio in a stamped app
+
+- **Android 12 and later.** Before it, scanning needs permissions a stamped app doesn't declare, so calls
+  answer `hardware_unavailable`.
+- **Permission.** The first `scan`, `connect`, `read`, `write` or `subscribe` asks for "Nearby devices"
+  (`BLUETOOTH_SCAN` and `BLUETOOTH_CONNECT`), as `permissions.request` with `bluetooth` does. A refusal is
+  `bluetooth_unauthorized`. The scan permission is declared `neverForLocation`, so no location permission is
+  asked for, and Android leaves some beacons out of the results.
+- **Scans.** `id` is the device's address. At most 32 devices, strongest first. `services` is matched against
+  what a device advertises, not what it has once connected. Android ignores a sixth scan within 30 seconds:
+  it finds nothing.
+- **Links.** `connect` gives up after 8 seconds, and `read`, `write` and `subscribe` after 7, which ends the
+  link. A call the prototype gives up on sooner leaves the link as it is. `ble.connection` is sent when a link
+  is lost, and `ble.adapter` when Bluetooth is turned on or off.
+- **Writes.** Without a response, a value longer than the link's MTU less 3 is `encode_length`.
+- **More messages** than a simulation gives: `unavailable` `scan_failed`, and `platform_error` `read_failed`,
+  `write_failed` and `subscribe_failed`, which is also what a characteristic that wants pairing answers. The
+  app doesn't pair.
+- **A simulation takes over.** `ble.adapter` from the host ends the radio's links, and `{}` gives the radio
+  back.
+- **Checked** on an API 36 emulator against `ble_peripheral` (2026-12-30): the prompt, a scan, connect,
+  read, write, a notification, unsubscribe, disconnect, a lost link and Bluetooth turned off. Not on a
+  physical device, nor on API 31 to 35.
 
 ## Casting
 

@@ -70,7 +70,7 @@ const FCNTL_DENIED: &[u32] = &[F_SETOWN, F_SETOWN_EX, F_SETLEASE, F_NOTIFY, F_SE
 /// encryption policy, a subvolume) is no check of Landlock's, and a list of those would never be complete.
 ///
 /// What a run of the Playground asks for, as `strace -f -e trace=ioctl` saw it (2026-12-29, Linux 7.0, glibc): `FIONREAD`
-/// six times, `UFFDIO_API` once (userfaultfd, which the filter refuses, so ART takes its other collector) and
+/// six times, `UFFDIO_API` once (userfaultfd, which the filter refuses, so ART compacts with everything stopped) and
 /// `F2FS_IOC_GET_FEATURES` once, which a file system that isn't f2fs answers with `ENOTTY` and ART expects to. `host_test`
 /// isn't confined. The other five are the starting list, which the run didn't ask for: its output is a pipe, so no
 /// `isatty` and no terminal size. They are kept so that those calls and the descriptor flags answer as they would.

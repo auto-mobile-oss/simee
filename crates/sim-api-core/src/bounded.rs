@@ -35,7 +35,12 @@ pub fn passes(mut cmd: Command, limit: Duration) -> Option<bool> {
 }
 
 /// What `cmd` prints on stdout when it exits 0 within `limit`; `None` otherwise (stderr is dropped).
-pub fn stdout(mut cmd: Command, limit: Duration) -> Option<String> {
+pub fn stdout(cmd: Command, limit: Duration) -> Option<String> {
+    output(cmd, limit).filter(|(ok, _)| *ok).map(|(_, text)| text)
+}
+
+/// Whether `cmd` exits 0 and what it prints on stdout, when it ends within `limit` (stderr is dropped).
+pub fn output(mut cmd: Command, limit: Duration) -> Option<(bool, String)> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().ok()?;
     let mut pipe = child.stdout.take()?;
@@ -60,7 +65,7 @@ pub fn stdout(mut cmd: Command, limit: Duration) -> Option<String> {
         }
     };
     let bytes = reader.join().ok()?;
-    status.success().then(|| String::from_utf8_lossy(&bytes).into_owned())
+    Some((status.success(), String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 #[cfg(all(test, unix))]
@@ -80,6 +85,7 @@ mod tests {
         assert_eq!(passes(sh("exit 3"), limit), Some(false));
         assert_eq!(stdout(sh("echo hi"), limit).as_deref(), Some("hi\n"));
         assert_eq!(stdout(sh("echo no; exit 1"), limit), None);
+        assert_eq!(output(sh("echo no; exit 1"), limit), Some((false, "no\n".into())));
         // The hung tools wait out their whole limit, so it is short; the answering cases above keep
         // the long one so a slow fork on a loaded runner still answers.
         let hung = Duration::from_millis(100);

@@ -335,10 +335,18 @@ class PrototypeBleSimulator {
   private fun fail(code: String, reason: String): Nothing =
     throw Refused(Answer.Failure(code, reason))
 
-  private companion object {
-    const val DISCONNECTED = "disconnected"
-    const val UNAVAILABLE = "unavailable"
-    const val UNSUPPORTED = "unsupported"
-    const val INVALID_ARGS = "invalid_args"
+  companion object {
+    /** The most links one prototype holds at once, real or simulated. */
+    val maxConnections: Int
+      get() = PrototypeBleEvents.limit("CONNECTIONS")
+
+    /** The most characteristics one prototype listens to at once. */
+    val maxSubscriptions: Int
+      get() = PrototypeBleEvents.limit("SUBSCRIPTIONS")
+
+    private const val DISCONNECTED = "disconnected"
+    private const val UNAVAILABLE = "unavailable"
+    private const val UNSUPPORTED = "unsupported"
+    private const val INVALID_ARGS = "invalid_args"
   }
 }

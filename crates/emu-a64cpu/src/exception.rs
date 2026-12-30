@@ -6,6 +6,8 @@ use crate::{CpuState, Pstate, sctlr};
 pub mod class {
     pub const UNKNOWN: u32 = 0x00;
     pub const WFX: u32 = 0x01;
+    /// Floating point or Advanced SIMD that `CPACR_EL1.FPEN` traps.
+    pub const FP_ACCESS: u32 = 0x07;
     pub const ILLEGAL_STATE: u32 = 0x0e;
     pub const SVC: u32 = 0x15;
     pub const SYSTEM: u32 = 0x18;
