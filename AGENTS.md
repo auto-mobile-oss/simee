@@ -133,11 +133,14 @@ cargo xtask check            # scripts/check.sh's steps, on any host (the Window
 cd desktop && cargo test     # Rune headless view tests
 ```
 
-After a Rust change, before pushing: `scripts/rust-grotz-test.sh` runs the full unit tests on grotz, simee's x86_64 Linux build
-machine, or here when grotz fails. It says which of the two ran and names the packages it doesn't cover (the emulator's, mostly):
-test those here with `cargo t -p <crate>`. While you work, compile and test here; small builds are faster (docs/bazel.md "Rust tests from a Mac").
+On a Mac with grotz's address (`~/.config/simee/grotz.bazelrc`), clippy and the Rust tests run on grotz, simee's x86_64 Linux build
+machine, not here: the Mac is shared, and grotz can grow (docs/bazel.md "Rust tests from a Mac"). After a change: `cargo c -p <crate>`
+here, then `scripts/rust-grotz-test.sh -p <crate>...` for the crates you changed and those that use them, or without `-p` for all. When grotz fails it
+runs them here, and it says which of the two ran. Use `cargo t -p <crate> <test>` here for one test you are working on, and for what grotz can't run:
+macOS code, devices, benchmarks and the packages the script names.
 
-After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/check.sh` (CI's
+Without grotz, after any change: `cargo c && cargo lint && cargo t`. Before pushing, always: `scripts/check.sh` (on a Mac with grotz it
+sends the tests and the Linux clippy there itself, and tests only the change's macOS code here; CI's
 checks, fastest first: the script and docs linters (`scripts/lint.sh`, docs/development.md
 "Linters"), fmt, sim-core for the website's wasm target, clippy for this host and for the other
 platform's target, the tests,
