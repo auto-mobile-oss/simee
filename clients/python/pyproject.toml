@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "simee"
 # The simee release it installs by default (simee.VERSION); scripts/release.sh changes both.
-version = "0.7.0"
+version = "0.7.1"
 description = "Client for simee's JSON-lines API (iOS simulators and Android emulators)."
 readme = "README.md"
 requires-python = ">=3.9"

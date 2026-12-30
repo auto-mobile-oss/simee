@@ -27,7 +27,7 @@ from typing import IO, Any, Callable, NamedTuple, Optional, Union
 from .errors import ChecksumMismatch, DownloadFailed, InstallError, NotInstalled, OtherVersionInstalled, UnsupportedHost
 
 # The release this client was made for. scripts/release.sh bumps it with the workspace's version.
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 
 RELEASES = "https://github.com/auto-mobile-oss/simee/releases/download"
 
