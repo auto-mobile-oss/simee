@@ -3,10 +3,13 @@ package dev.jasonpearson.automobile.prototype.appshell
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -19,8 +22,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
+import dev.jasonpearson.automobile.ctrlproxy.prototype.LocalPrototypePage
 import dev.jasonpearson.automobile.ctrlproxy.prototype.LocalPrototypeRootBack
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeEventSink
 import dev.jasonpearson.automobile.protocol.PrototypeAssetContract
@@ -49,11 +54,13 @@ class PrototypeAppActivity : ComponentActivity() {
   private lateinit var attachTarget: RuntimeAttachTarget
   private var detachAttachTarget: (() -> Unit)? = null
   private val generation = mutableIntStateOf(0)
+  private var lightPage: Boolean? = null
   private val remountGate = ResumedRemountGate { generation.intValue++ }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     installSplashScreen()
     super.onCreate(savedInstanceState)
+    drawBehindBars(light = true)
     lifecycle.addObserver(remountGate)
     val process = AndroidAppAttachProcess.get(applicationContext)
     attachTarget =
@@ -87,6 +94,19 @@ class PrototypeAppActivity : ComponentActivity() {
         AppContent(loader, prototypeAssets, media)
       }
     }
+  }
+
+  /**
+   * The app draws to the window's edges on every Android version, with no band of Android's own
+   * behind the navigation buttons, and with bar icons that show on a [light] or a dark page.
+   */
+  private fun drawBehindBars(light: Boolean) {
+    if (lightPage == light) return
+    lightPage = light
+    val style =
+      if (light) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+      else SystemBarStyle.dark(Color.TRANSPARENT)
+    enableEdgeToEdge(style, style)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -168,7 +188,10 @@ class PrototypeAppActivity : ComponentActivity() {
       val current = state
       if (current is AppShellState.Ready) {
         // Root Back only backgrounds the task, so the renderer and its unsaved state stay alive.
-        CompositionLocalProvider(LocalPrototypeRootBack provides { moveTaskToBack(true) }) {
+        CompositionLocalProvider(
+          LocalPrototypeRootBack provides { moveTaskToBack(true) },
+          LocalPrototypePage provides { drawBehindBars(light = it.luminance() > 0.5f) },
+        ) {
           key(generation.intValue) {
             ProvideEmbeddedPrototypeHost(embeddedHost) {
               DisposableEffect(generation.intValue) {

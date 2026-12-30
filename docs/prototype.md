@@ -188,6 +188,10 @@ It is refused, with nothing written, when:
 - an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
 
+The app draws to the edges of its window: the page is the theme's `background`, there too. `safeAreaPadding` keeps
+content clear of the system bars. On a `topAppBar` (`"edges": ["top"]`) and a `bottomNav` (`["bottom"]`) it leaves the
+bar's own color behind the system bar; on the column around them, the page's color shows there.
+
 What this doesn't do yet:
 
 - No release ships the templates (#2459), so today it takes a checkout that has built them.

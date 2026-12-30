@@ -87,8 +87,14 @@ def bar(title, back=True, actions=()):
     return node
 
 
+def clear_of(*edges):
+    return {"edges": list(edges), "types": ["systemBars"]}
+
+
 def screen(*children):
-    return column(*children, style={"height": "fill"}, safeAreaPadding={"edges": ["top", "bottom"], "types": ["systemBars"]})
+    # A navigation bar keeps itself clear of the bottom, with its colour behind the system's buttons.
+    edges = ["top"] if any(c["type"] == "bottomNav" for c in children) else ["top", "bottom"]
+    return column(*children, style={"height": "fill"}, safeAreaPadding=clear_of(*edges))
 
 
 def scrolled(*children, spacing=12, pad=16):
@@ -164,7 +170,7 @@ def small():
 
 
 def tabs(names):
-    return {"type": "bottomNav", "pager": "tabs", "items": [{"label": label, "icon": icon} for label, icon in names]}
+    return {"type": "bottomNav", "pager": "tabs", "items": [{"label": label, "icon": icon} for label, icon in names], "safeAreaPadding": clear_of("bottom")}
 
 
 def nav(screens):
