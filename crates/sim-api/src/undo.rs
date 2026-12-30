@@ -3,7 +3,7 @@
 //!
 //! **The rule: from the cancel until its undo is over, a device has one owner, the undo.** Nobody else
 //! boots, shuts down, deletes, leases, pools or opens a session on it, whoever holds its lease: the caller
-//! whose call was canceled neither, so its retry is told to try again in a few seconds.
+//! whose call was canceled neither, so its retry is told to try again in a few seconds (`device_undoing`).
 //!
 //! All of it is here and in the lease table:
 //! - [`hold`] takes the device for the undo, in one step with the look at its lease. One that another owner
@@ -476,7 +476,13 @@ mod tests {
         };
         let refused = |s: &mut crate::methods::Session, method: &str| {
             let e = crate::methods::call(s, method, &p).expect_err(method);
-            assert!(e.starts_with("device_owned_by_other: undo-retry is being shut down after a canceled call"), "{method}: {e}");
+            assert!(e.starts_with("device_undoing: undo-retry is being shut down after a canceled call"), "{method}: {e}");
+            let mut line = Vec::new();
+            crate::respond_warning(&json!(1), &Err(e), None, None, Some("undo-retry"), &mut line);
+            let response: serde_json::Value = serde_json::from_slice(&line).expect("a response line");
+            let detail = json!({"code": "device_undoing", "class": "device", "retryable": true, "retry_after_ms": 2000,
+                "same_device": true, "device": "undo-retry"});
+            assert_eq!(response["error_detail"], detail, "{method}");
         };
         let undo = {
             let _me = acting(None, Some("me"));

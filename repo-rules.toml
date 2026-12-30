@@ -25,6 +25,7 @@ allow = [
   { files = "crates/emu-sparse/src/{macos,windows}.rs", why = "macOS: fcntl(F_PUNCHHOLE), getattrlist for a file's private size, fchflags(UF_COMPRESSED) and libcompression's LZFSE encoder (a public library) for compressed files; Windows: DeviceIoControl and GetFileInformationByHandleEx (FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA, FILE_STANDARD_INFO's allocation size)" },
   { files = "desktop/src/{surface,app_id}.rs", why = "the zero-copy bridge; one Windows shell call, the AppUserModelID" },
   { files = "docs/research/x86-translator/*.rs", why = "an experiment nothing links: the machine code a CPU translator would emit, timed on a hosted runner" },
+  { files = "docs/research/arm64-translator/*.rs", why = "an experiment nothing links: the system calls, signals and loads an arm64 CPU emulator would use, timed on a hosted runner" },
   { files = "crates/emu-hostart/src/sandbox_linux.rs", why = "Linux's confinement of an app's process: Landlock, seccomp and close_range through `libc::syscall`, which neither std nor rustix wraps, and `pre_exec`" },
   { files = "crates/sim-camera/src/{avf,mf,v4l2}.rs", why = "AVFoundation capture; Windows Media Foundation capture, device notifications and the camera privacy keys (COM and registry calls); V4L2 ioctls" },
 ]

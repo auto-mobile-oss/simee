@@ -158,4 +158,11 @@ final class PrototypeNotificationEventsTests: XCTestCase {
         let category = try XCTUnwrap(client.requests.first?.categoryIdentifier)
         XCTAssertEqual(client.categories[category], [])
     }
+
+    func testAPushThroughTheSystemCarriesItsDataToTheTap() {
+        let info: [AnyHashable: Any] = ["prototypeId": "home", "prototypePushData": #"{"sender":"Ada"}"#]
+        XCTAssertEqual(PrototypeHostPush.data(in: info), .object(["sender": .string("Ada")]))
+        XCTAssertEqual(PrototypeHostPush.data(in: ["prototypePushData": "{"]), .object([:]))
+        XCTAssertNil(PrototypeHostPush.data(in: ["recordId": "r"]))
+    }
 }

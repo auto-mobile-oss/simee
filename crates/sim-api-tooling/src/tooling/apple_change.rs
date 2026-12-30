@@ -122,6 +122,10 @@ pub fn stage_options(p: &Value) -> Result<StageOptions, String> {
     if let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| k.contains("endpoint"))) {
         return Err(format!("unknown parameter `{k}`: a compatible store's endpoint is this host's setting, {}", rf::s3::ENDPOINT_ENV));
     }
+    if let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| k.contains("credentials"))) {
+        let setting = rf::aws_credentials::CREDENTIALS_ENV;
+        return Err(format!("unknown parameter `{k}`: where a bucket's credentials come from is this host's setting, {setting}"));
+    }
     let source = str_param(p, "source").map(Source::parse).transpose()?.unwrap_or(Source::Auto);
     let cache = str_param(p, "cache").map(str::to_owned);
     if let Some(c) = &cache {

@@ -872,7 +872,7 @@ mod check_tests {
     #[test]
     fn apples_half_says_it_needs_macos_elsewhere() {
         assert!(super::apple::inventory(None, Sizes::None).expect_err("not macOS").contains("macOS"));
-        assert!(super::apple::check(true).expect_err("not macOS").contains("macOS"));
+        assert!(super::apple::check(true, None).expect_err("not macOS").contains("macOS"));
     }
 }
 

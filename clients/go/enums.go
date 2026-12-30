@@ -312,6 +312,42 @@ func (v AppleCheckItemsItemStatus) IsKnown() bool {
 	return false
 }
 
+// AppleCheckScopedBy is part of a result.
+type AppleCheckScopedBy string
+
+const (
+	AppleCheckScopedByOS             AppleCheckScopedBy = "os"
+	AppleCheckScopedBySIMEEAPPLEOSES AppleCheckScopedBy = "SIMEE_APPLE_OSES"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v AppleCheckScopedBy) IsKnown() bool {
+	switch v {
+	case AppleCheckScopedByOS, AppleCheckScopedBySIMEEAPPLEOSES:
+		return true
+	}
+	return false
+}
+
+// AppleCheckScopedToItem is part of a result.
+type AppleCheckScopedToItem string
+
+const (
+	AppleCheckScopedToItemIOS      AppleCheckScopedToItem = "ios"
+	AppleCheckScopedToItemTvos     AppleCheckScopedToItem = "tvos"
+	AppleCheckScopedToItemWatchos  AppleCheckScopedToItem = "watchos"
+	AppleCheckScopedToItemVisionos AppleCheckScopedToItem = "visionos"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v AppleCheckScopedToItem) IsKnown() bool {
+	switch v {
+	case AppleCheckScopedToItemIOS, AppleCheckScopedToItemTvos, AppleCheckScopedToItemWatchos, AppleCheckScopedToItemVisionos:
+		return true
+	}
+	return false
+}
+
 // AppleInventoryItemsItemKind is part of a result.
 type AppleInventoryItemsItemKind string
 
@@ -326,6 +362,42 @@ const (
 func (v AppleInventoryItemsItemKind) IsKnown() bool {
 	switch v {
 	case AppleInventoryItemsItemKindXcode, AppleInventoryItemsItemKindSimRuntime, AppleInventoryItemsItemKindSimDevice, AppleInventoryItemsItemKindIOSGolden:
+		return true
+	}
+	return false
+}
+
+// AppleInventoryScopedBy is part of a result.
+type AppleInventoryScopedBy string
+
+const (
+	AppleInventoryScopedByOS             AppleInventoryScopedBy = "os"
+	AppleInventoryScopedBySIMEEAPPLEOSES AppleInventoryScopedBy = "SIMEE_APPLE_OSES"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v AppleInventoryScopedBy) IsKnown() bool {
+	switch v {
+	case AppleInventoryScopedByOS, AppleInventoryScopedBySIMEEAPPLEOSES:
+		return true
+	}
+	return false
+}
+
+// AppleInventoryScopedToItem is part of a result.
+type AppleInventoryScopedToItem string
+
+const (
+	AppleInventoryScopedToItemIOS      AppleInventoryScopedToItem = "ios"
+	AppleInventoryScopedToItemTvos     AppleInventoryScopedToItem = "tvos"
+	AppleInventoryScopedToItemWatchos  AppleInventoryScopedToItem = "watchos"
+	AppleInventoryScopedToItemVisionos AppleInventoryScopedToItem = "visionos"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v AppleInventoryScopedToItem) IsKnown() bool {
+	switch v {
+	case AppleInventoryScopedToItemIOS, AppleInventoryScopedToItemTvos, AppleInventoryScopedToItemWatchos, AppleInventoryScopedToItemVisionos:
 		return true
 	}
 	return false
@@ -4449,6 +4521,42 @@ func (v ToolingPolicyResultPolicyDownload) IsKnown() bool {
 	return false
 }
 
+// ToolingSetupPlanResultScopedBy is part of a result.
+type ToolingSetupPlanResultScopedBy string
+
+const (
+	ToolingSetupPlanResultScopedByOS             ToolingSetupPlanResultScopedBy = "os"
+	ToolingSetupPlanResultScopedBySIMEEAPPLEOSES ToolingSetupPlanResultScopedBy = "SIMEE_APPLE_OSES"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingSetupPlanResultScopedBy) IsKnown() bool {
+	switch v {
+	case ToolingSetupPlanResultScopedByOS, ToolingSetupPlanResultScopedBySIMEEAPPLEOSES:
+		return true
+	}
+	return false
+}
+
+// ToolingSetupPlanResultScopedToItem is part of a result.
+type ToolingSetupPlanResultScopedToItem string
+
+const (
+	ToolingSetupPlanResultScopedToItemIOS      ToolingSetupPlanResultScopedToItem = "ios"
+	ToolingSetupPlanResultScopedToItemTvos     ToolingSetupPlanResultScopedToItem = "tvos"
+	ToolingSetupPlanResultScopedToItemWatchos  ToolingSetupPlanResultScopedToItem = "watchos"
+	ToolingSetupPlanResultScopedToItemVisionos ToolingSetupPlanResultScopedToItem = "visionos"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingSetupPlanResultScopedToItem) IsKnown() bool {
+	switch v {
+	case ToolingSetupPlanResultScopedToItemIOS, ToolingSetupPlanResultScopedToItemTvos, ToolingSetupPlanResultScopedToItemWatchos, ToolingSetupPlanResultScopedToItemVisionos:
+		return true
+	}
+	return false
+}
+
 // ToolingSetupPlanResultWhpxState is part of a result.
 type ToolingSetupPlanResultWhpxState string
 
@@ -4547,6 +4655,42 @@ func (v ToolingSetupResultResultsItemStatus) IsKnown() bool {
 	return false
 }
 
+// ToolingSetupResultScopedBy is part of a result.
+type ToolingSetupResultScopedBy string
+
+const (
+	ToolingSetupResultScopedByOS             ToolingSetupResultScopedBy = "os"
+	ToolingSetupResultScopedBySIMEEAPPLEOSES ToolingSetupResultScopedBy = "SIMEE_APPLE_OSES"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingSetupResultScopedBy) IsKnown() bool {
+	switch v {
+	case ToolingSetupResultScopedByOS, ToolingSetupResultScopedBySIMEEAPPLEOSES:
+		return true
+	}
+	return false
+}
+
+// ToolingSetupResultScopedToItem is part of a result.
+type ToolingSetupResultScopedToItem string
+
+const (
+	ToolingSetupResultScopedToItemIOS      ToolingSetupResultScopedToItem = "ios"
+	ToolingSetupResultScopedToItemTvos     ToolingSetupResultScopedToItem = "tvos"
+	ToolingSetupResultScopedToItemWatchos  ToolingSetupResultScopedToItem = "watchos"
+	ToolingSetupResultScopedToItemVisionos ToolingSetupResultScopedToItem = "visionos"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingSetupResultScopedToItem) IsKnown() bool {
+	switch v {
+	case ToolingSetupResultScopedToItemIOS, ToolingSetupResultScopedToItemTvos, ToolingSetupResultScopedToItemWatchos, ToolingSetupResultScopedToItemVisionos:
+		return true
+	}
+	return false
+}
+
 // ToolingSetupResultStatus is part of a result.
 type ToolingSetupResultStatus string
 
@@ -4566,6 +4710,42 @@ const (
 func (v ToolingSetupResultStatus) IsKnown() bool {
 	switch v {
 	case ToolingSetupResultStatusReplanned, ToolingSetupResultStatusComplete, ToolingSetupResultStatusNeedsRestart, ToolingSetupResultStatusNeedsLicense, ToolingSetupResultStatusNeedsAdmin, ToolingSetupResultStatusNeedsDownload, ToolingSetupResultStatusDeclined, ToolingSetupResultStatusFailed, ToolingSetupResultStatusCancelled:
+		return true
+	}
+	return false
+}
+
+// ToolingStageResultScopedBy is part of a result.
+type ToolingStageResultScopedBy string
+
+const (
+	ToolingStageResultScopedByOS             ToolingStageResultScopedBy = "os"
+	ToolingStageResultScopedBySIMEEAPPLEOSES ToolingStageResultScopedBy = "SIMEE_APPLE_OSES"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingStageResultScopedBy) IsKnown() bool {
+	switch v {
+	case ToolingStageResultScopedByOS, ToolingStageResultScopedBySIMEEAPPLEOSES:
+		return true
+	}
+	return false
+}
+
+// ToolingStageResultScopedToItem is part of a result.
+type ToolingStageResultScopedToItem string
+
+const (
+	ToolingStageResultScopedToItemIOS      ToolingStageResultScopedToItem = "ios"
+	ToolingStageResultScopedToItemTvos     ToolingStageResultScopedToItem = "tvos"
+	ToolingStageResultScopedToItemWatchos  ToolingStageResultScopedToItem = "watchos"
+	ToolingStageResultScopedToItemVisionos ToolingStageResultScopedToItem = "visionos"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingStageResultScopedToItem) IsKnown() bool {
+	switch v {
+	case ToolingStageResultScopedToItemIOS, ToolingStageResultScopedToItemTvos, ToolingStageResultScopedToItemWatchos, ToolingStageResultScopedToItemVisionos:
 		return true
 	}
 	return false

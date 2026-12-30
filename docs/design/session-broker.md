@@ -618,8 +618,13 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 As built (#5467, #5516, #5517): ends and names.
 
 - **A close waits for an undo.** While a canceled call is undone on the device (#6042), nobody may reset it:
-  `session_close` is refused with "try again in a few seconds", the session stays open, and one whose time is up ends
+  `session_close` is refused with `device_undoing` ("try again in a few seconds"), the session stays open, and one whose time is up ends
   at the next look after that.
+- **An open that finds only such a device** is refused with `device_undoing` and `retry_after_ms`, not `device_cap`
+  (#6214): that is what a client meets that lost its connection and sends its `request_id` again. As with any held
+  match, another match is taken or another device made first, and with `admission: wait` the open goes on waiting; one whose `timeout_s` ends
+  meanwhile is refused with `device_cap`, as any that waited for held devices, and its reasons say which device is being undone. When the
+  host's verdict stops a boot of another match, the refusal is the host's.
 - **A close can be retried.** `session_close` of a session that ended, whoever ended it, touches nothing and
   answers that end again with `already_closed: true`. The end's fields (`released`, `reset`, `clean`,
   `reset_reason`, ...) are in the session's record, so `sessions {session: <id>}` has them too, until the

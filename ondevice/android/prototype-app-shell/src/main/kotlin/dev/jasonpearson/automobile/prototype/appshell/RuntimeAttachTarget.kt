@@ -65,6 +65,15 @@ internal class RuntimeAttachTarget(
         }
     }
 
+  override suspend fun push(id: String, push: JsonObject): PrototypePushDelivery.Outcome? =
+    host.interactions.withLock {
+      val current = runtime?.takeIf { it.current.active } ?: return@withLock null
+      require(current.current.spec.id == id) {
+        "the app's prototype is ${current.current.spec.id}, not $id"
+      }
+      current.simulatePush(push)
+    }
+
   override suspend fun status(): JsonObject =
     host.interactions.withLock {
       val current = runtime?.takeIf { it.current.active }

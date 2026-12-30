@@ -13,7 +13,7 @@ use sim_core::platform::Platform;
 
 use super::{
     Another, Halt, Listed, Look, Store, Within, another, check, first_of, held, host_busy, look, makes, may_make, no_room, order, place,
-    prepare, refuse, requirement_of,
+    prepare, refuse, requirement_of, undone_soon,
 };
 
 /// `no_set`: the iOS device set the call uses is the namespace's own, and nothing has made it yet.
@@ -23,6 +23,12 @@ pub(super) fn resolve(t: &mut dyn Methods, state: &Path, p: &Value, no_set: bool
     let mut out = json!({"matches": []});
     let refused = if no_set { answer(&mut NoSet(t), state, wire, may, &mut out) } else { answer(t, state, wire, may, &mut out) };
     if let Err(e) = refused {
+        let detail = sim_core::error_detail::classify(&e);
+        if detail.code == "device_undoing" {
+            out["refusal"] =
+                json!({"code": detail.code, "message": e, "retryable": detail.retryable, "retry_after_ms": detail.retry_after_ms});
+            return Ok(out);
+        }
         // Anything but a refusal of `session_open`'s is this call's own failure.
         let code = Code::ALL.into_iter().find(|c| e.starts_with(&format!("{}: ", c.as_str()))).ok_or_else(|| e.clone())?;
         out["refusal"] = json!({"code": code.as_str(), "message": e, "retryable": code.retryable()});
@@ -70,8 +76,14 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, (within, make): (With
         return admitted(t, state, want.platform, what.form_factor(&look), None);
     }
     let Some(first) = free.first() else {
-        // As an open: another is made if the host has room for it.
-        let every = |why: String| refuse(Code::DeviceCap, format!("every matching device is held ({why})"));
+        // As an open: another is made if the host has room for it, and a match being undone is free soon.
+        let undoing = matches
+            .iter()
+            .filter(|d| !look.taken(d))
+            .find_map(|d| crate::undo::refuse(want.platform, &d.id).err())
+            .map(|e| undone_soon(&e));
+        let every =
+            |why: String| undoing.clone().unwrap_or_else(|| refuse(Code::DeviceCap, format!("every matching device is held ({why})")));
         let what = another(t, &look, within, make).map_err(every)?;
         let kind = place::Kind { platform: want.platform, form_factor: what.form_factor(&look) };
         place::look(t, state, kind, None).map_err(|held| every(no_room(held)))?;

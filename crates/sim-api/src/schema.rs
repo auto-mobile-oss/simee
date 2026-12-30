@@ -681,6 +681,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "cold" | "wipe_data" => Bool,
         "gpu" | "lcd" => Str,
         "memory_mb" | "ram_mb" | "heap_mb" | "cores" | "disk_mb" => Int,
+        // boot and boot_many on Android without KVM (#4837): yes, no or ask.
+        "lower_memory" => Str,
         "intensity" => Num,
         // environment (#1378)
         "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,
@@ -731,6 +733,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "channel" => Str,
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
+        // The tooling methods' simulator OSes (#6185)
+        "os" => Strings,
         "when" => Str,
         // tooling_images (#3673): short image names (`36`, `36/play`)
         "images" => Strings,

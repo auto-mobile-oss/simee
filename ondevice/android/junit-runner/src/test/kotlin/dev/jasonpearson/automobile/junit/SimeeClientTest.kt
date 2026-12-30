@@ -73,6 +73,28 @@ class SimeeClientTest {
   }
 
   @Test
+  fun `an error keeps what its detail says about trying again`() {
+    fun failed(detail: String): Pair<Boolean?, Long?> {
+      answer("""{"id":1,"ok":false,"error":"x: y"$detail}""", "\n")
+      val e =
+        assertThrows(SimeeApiException::class.java) {
+          SimeeClient(socket).call("session_open", JsonObject(emptyMap()), 10_000)
+        }
+      assertEquals("x: y", e.message)
+      return e.retryable to e.retryAfterMs
+    }
+    assertEquals(
+      true to 2_000L,
+      failed(""","error_detail":{"code":"x","retryable":true,"retry_after_ms":2000}"""),
+    )
+    assertEquals(
+      false to null,
+      failed(""","error_detail":{"code":"x","retryable":false,"retry_after_ms":null}"""),
+    )
+    assertEquals(null to null, failed(""))
+  }
+
+  @Test
   fun `a server that never answers is a timeout`() {
     val e =
       assertThrows(SimeeTimeoutException::class.java) {

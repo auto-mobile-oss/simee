@@ -7,7 +7,8 @@
 //!   of the first matching device nobody holds: a booted one is a `reuse`; a shut-down one is
 //!   booted (a `create`) when the host's verdict from `farm_status` admits it. A second open of
 //!   one requirement skips the device the first holds. With every match held, or the host on hold
-//!   or backoff, it is refused with a retryable code (`device_cap`, `host_hold`, `host_backoff`).
+//!   or backoff, it is refused with a retryable code (`device_cap`, `host_hold`, `host_backoff`;
+//!   `device_undoing` when a match is only held by the undo of a canceled call, #6214).
 //!   When nothing matches at all, or every match is held and the host has a [`place`] for one more
 //!   (#5918), one is created (`sim_core::broker::requirement::provision`), tagged `created_by:
 //!   broker`; `create: "never"` leaves that out. Any device without a `reset` baseline has one recorded before
@@ -332,6 +333,12 @@ fn refuse(code: Code, message: impl std::fmt::Display) -> String {
         Some(ms) => format!("{}: {message} (retryable, retry_after_ms {ms})", code.as_str()),
         None => format!("{}: {message}", code.as_str()),
     }
+}
+
+/// The refusal of an open that found only a device the undo of a canceled call has, from the undo's own `text`. It
+/// ends as [`refuse`]'s retryable ones do: the JUnit runners released before `device_undoing` wait by that.
+fn undone_soon(text: &str) -> String {
+    format!("{text} (retryable, retry_after_ms {})", sim_core::error_detail::UNDO_RETRY_AFTER_MS)
 }
 
 /// A device as `devices` lists it.
@@ -1003,11 +1010,14 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
     order(&mut candidates, &open.store.state, req.platform);
     let mut verdict = Verdict::Admit;
     let mut reasons: Vec<String> = tried.iter().map(|x| x.why.clone()).collect();
+    // The refusal of a match that the undo of a canceled call has: it is free in seconds.
+    let mut undoing = None;
     for d in candidates {
         if crate::progress::call_canceled() {
             return Err(refuse(Code::NotReady, "canceled").into());
         }
         if held(t, &d.id) {
+            undoing = undoing.or_else(|| crate::undo::refuse(req.platform, &d.id).err());
             continue;
         }
         let mut booting = None;
@@ -1025,6 +1035,7 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
             }
         }
         if lease(t, &d.id, "acquire", owner, open.lease_ttl_s).is_err() {
+            undoing = undoing.or_else(|| crate::undo::refuse(req.platform, &d.id).err());
             continue;
         }
         // Its pool counts the use and unparks it. One a busy pool misses is marked by the pool's next pass.
@@ -1081,6 +1092,15 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
             Err(why) => reasons.push(why),
         }
     }
+    // The canceled call's own retry, maybe (#6214). One that waits just goes on waiting, and says so if its time ends.
+    if !turn.waits()
+        && verdict == Verdict::Admit
+        && tried.is_empty()
+        && let Some(text) = &undoing
+    {
+        return Err(undone_soon(text).into());
+    }
+    reasons.extend(undoing);
     // Those a wait may still get.
     let left: Vec<String> = matches.iter().map(|d| d.id.clone()).filter(|id| !tried.iter().any(|x| x.id == *id)).collect();
     if verdict != Verdict::Admit {
@@ -1281,6 +1301,10 @@ fn open_remote(
     }
     if let Err(e) = lease(t, &reservation.address, "acquire", &owner, opening_ttl_s) {
         let _ = provider.release(&reservation);
+        // A fixed device a canceled call's undo has is free in seconds (#6214).
+        if sim_core::error_detail::classify(&e).code == "device_undoing" {
+            return Err(undone_soon(&e));
+        }
         return Err(refuse(Code::DeviceCap, format!("{}: {e}", reservation.address)));
     }
     let mut ready = Ready::default();
