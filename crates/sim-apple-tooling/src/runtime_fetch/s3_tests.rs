@@ -333,7 +333,7 @@ mod over_http {
     #[test]
     fn the_address_and_headers_go_to_curls_standard_input() {
         let d = dir("args");
-        let curl = Curl { program: d.join("curl") };
+        let curl = Curl { program: d.join("curl"), ..Curl::default() };
         let (args, input) = (d.join("args"), d.join("input"));
         let body = format!("echo \"$@\" > '{}'\ncat > '{}'\nprintf 403\n", args.display(), input.display());
         sim_core::script::write_script(&curl.program, &body);
@@ -385,7 +385,7 @@ mod over_http {
     fn a_store_on_this_host_is_reached_without_a_proxy() {
         let (srv, proxy) = (Server::start(vec![(PATH.into(), body())]), Server::start(Vec::new()));
         let d = dir("proxy");
-        let curl = Curl { program: d.join("curl") };
+        let curl = Curl { program: d.join("curl"), ..Curl::default() };
         let script = format!("export http_proxy='{0}' ALL_PROXY='{0}'\nexec '{1}' \"$@\"\n", proxy.base, Curl::default().program.display());
         sim_core::script::write_script(&curl.program, &script);
         let source = Source { var: &vars(FIXED), program: d.join("no-aws"), limit: Duration::from_secs(20) };

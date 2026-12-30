@@ -1,5 +1,5 @@
 use super::*;
-use crate::fake_http::Server;
+use crate::fake_http::{Server, Slow};
 
 fn never() -> bool {
     false
@@ -191,6 +191,33 @@ fn curl_resumes_a_partial_file() {
 }
 
 #[test]
+fn a_stalled_transfer_is_tried_again_and_resumed() {
+    let body: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    let srv = Server::start(vec![("/r.dmg".into(), body.clone())]);
+    srv.slow("/r.dmg", Slow::StopsAfter(500));
+    let d = dir("stalled");
+    let dest = d.join("r.part");
+    let curl = Curl { stall_secs: 1, longest_wait: Duration::ZERO, ..Curl::default() };
+    curl.get(&srv.url("/r.dmg"), &dest, 100_000, &never, &|_| {}).expect("the second try");
+    assert_eq!(std::fs::read(&dest).expect("read"), body);
+    assert_eq!(srv.seen()[1].header("range"), Some("bytes=500-"));
+}
+
+/// It takes longer than the stall's time, and never stops.
+#[test]
+fn a_slow_transfer_that_moves_is_not_ended() {
+    let body = vec![7u8; 16_000];
+    let srv = Server::start(vec![("/s.dmg".into(), body.clone())]);
+    srv.slow("/s.dmg", Slow::Trickles { piece: 2000, every: Duration::from_millis(300) });
+    let d = dir("trickle");
+    let dest = d.join("s.part");
+    let curl = Curl { stall_secs: 1, longest_wait: Duration::ZERO, ..Curl::default() };
+    curl.get(&srv.url("/s.dmg"), &dest, 16_000, &never, &|_| {}).expect("slow, but whole");
+    assert_eq!(std::fs::read(&dest).expect("read"), body);
+    assert_eq!(srv.requests().len(), 1);
+}
+
+#[test]
 fn a_dropped_connection_is_tried_again_and_resumed() {
     let body: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
     let srv = Server::start(vec![("/r.dmg".into(), body.clone())]);
@@ -211,7 +238,7 @@ fn a_dropped_connection_is_tried_again_and_resumed() {
 fn a_curl_that_only_says_it_is_done_is_an_error() {
     let d = dir("lying");
     let args = d.join("args");
-    let curl = Curl { program: d.join("curl") };
+    let curl = Curl { program: d.join("curl"), ..Curl::default() };
     sim_core::script::write_script(&curl.program, &format!("echo \"$@\" >> '{0}'\ncat >> '{0}'\nexit 0\n", args.display()));
     let err = curl.get("https://x/r.dmg?part=1", &d.join("r.part"), 10, &never, &|_| {}).expect_err("nothing was saved");
     assert!(err.contains("saved nothing") && !err.contains("part=1"), "{err}");

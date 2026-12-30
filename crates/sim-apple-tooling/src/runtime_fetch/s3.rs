@@ -243,7 +243,7 @@ fn curl_failure(code: Option<i32>) -> String {
         Some(7) => "couldn't connect",
         Some(18) => "the transfer was cut short",
         Some(23) => "couldn't write the file",
-        Some(28) => "it took too long",
+        Some(28) => "the store didn't answer, or stopped sending",
         Some(33) => "the store can't resume a download",
         Some(35 | 60) => "the TLS connection failed",
         Some(52 | 56) => "the connection was dropped",
@@ -351,7 +351,7 @@ impl<'a> S3Fetch<'a> {
             };
             retried += 1;
             http1 |= again.http1;
-            pause(again.delay, canceled)?;
+            pause(again.delay.min(self.curl.longest_wait), canceled)?;
         }
     }
 }

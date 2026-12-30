@@ -416,15 +416,28 @@ fn pause(delay: Duration, canceled: &dyn Fn() -> bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Under this many bytes a second for [`STALL_SECS`] a transfer has stalled: curl ends it, and it is
+/// tried again from where it stopped. This is to find a server that sends nothing, not a slow line: at
+/// 1 KB/s a runtime of several GB would take months, and a full minute outlasts a busy server's pause.
+const STALL_BYTES: u32 = 1000;
+
+/// How long a transfer may stay under [`STALL_BYTES`] a second.
+const STALL_SECS: u32 = 60;
+
 /// `curl`: the system's, as `emu-sdk` uses.
 pub struct Curl {
     pub program: PathBuf,
+    /// After how many seconds of (almost) nothing a transfer has stalled: a minute, except in tests.
+    pub stall_secs: u32,
+    /// The longest wait between two tries: no limit, except in tests.
+    pub longest_wait: Duration,
 }
 
 impl Default for Curl {
     fn default() -> Curl {
         let system = Path::new("/usr/bin/curl");
-        Curl { program: if system.exists() { system.to_owned() } else { PathBuf::from("curl") } }
+        let program = if system.exists() { system.to_owned() } else { PathBuf::from("curl") };
+        Curl { program, stall_secs: STALL_SECS, longest_wait: Duration::MAX }
     }
 }
 
@@ -457,6 +470,7 @@ impl Curl {
         curl.args(["--silent", "--show-error"]);
         // `--max-filesize` stops a server that announces too much; the watch in `once` stops one that doesn't.
         curl.args(http1.then_some("--http1.1"))
+            .args(["--speed-limit", &STALL_BYTES.to_string(), "--speed-time", &self.stall_secs.to_string()])
             .args(["--connect-timeout", "30", "--continue-at", "-", "--max-filesize", &max.to_string(), "--config", "-", "--output"])
             .arg(dest);
         for key in names {
@@ -551,7 +565,7 @@ impl Fetch for Curl {
             };
             retried += 1;
             http1 |= again.http1;
-            pause(again.delay, canceled)?;
+            pause(again.delay.min(self.longest_wait), canceled)?;
         }
     }
 

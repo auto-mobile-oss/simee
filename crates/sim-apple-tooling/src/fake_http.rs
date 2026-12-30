@@ -1,6 +1,6 @@
 //! A local HTTP server for tests of the runtime download (feature `testing`): serves fixed
 //! bodies by path on 127.0.0.1, honors `Range`, keeps the requests it saw with their headers, and
-//! answers a path's next requests as a test says: a status, a redirect, a transfer cut short.
+//! answers a path's next requests as a test says: a status, a redirect, a transfer cut short, one that stalls or trickles.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -14,6 +14,20 @@ type Cuts = Arc<Mutex<HashMap<String, usize>>>;
 
 /// The next answers of a path, as written.
 type Answers = Arc<Mutex<HashMap<String, VecDeque<Vec<u8>>>>>;
+
+/// How a file is sent when it isn't sent at once.
+#[derive(Clone, Copy, Debug)]
+pub enum Slow {
+    /// Nothing, not even a status, until the client hangs up.
+    Silent,
+    /// This many bytes, then nothing until the client hangs up.
+    StopsAfter(usize),
+    /// `piece` bytes at a time, with a wait of `every` after each.
+    Trickles { piece: usize, every: std::time::Duration },
+}
+
+/// How a path's next requests are sent.
+type Slows = Arc<Mutex<HashMap<String, VecDeque<Slow>>>>;
 
 /// A request as it came.
 #[derive(Clone, Debug)]
@@ -35,6 +49,7 @@ struct Shared {
     log: Arc<Mutex<Vec<Seen>>>,
     files: Files,
     cuts: Cuts,
+    slows: Slows,
     answers: Answers,
 }
 
@@ -80,6 +95,11 @@ impl Server {
     /// Drops the connection of the next request for `path` after `bytes` of its body.
     pub fn cut(&self, path: &str, bytes: usize) {
         self.shared.cuts.lock().expect("cuts").insert(path.to_owned(), bytes);
+    }
+
+    /// Sends the next request for `path` its file this way; several calls count in turn.
+    pub fn slow(&self, path: &str, how: Slow) {
+        self.shared.slows.lock().expect("slows").entry(path.to_owned()).or_default().push_back(how);
     }
 
     /// Answers a request for `path` with this once, before its file; several answer in turn.
@@ -143,6 +163,14 @@ fn serve(conn: TcpStream, shared: &Shared) {
         let _ = out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     };
+    let slow = shared.slows.lock().expect("slows").get_mut(&path).and_then(VecDeque::pop_front);
+    // The read ends when the client hangs up.
+    let mut until_hung_up = move || {
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    };
+    if matches!(slow, Some(Slow::Silent)) {
+        return until_hung_up();
+    }
     let from = from.min(body.len());
     let (status, extra) = if from > 0 {
         ("206 Partial Content", format!("Content-Range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len()))
@@ -151,6 +179,22 @@ fn serve(conn: TcpStream, shared: &Shared) {
     };
     let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len() - from);
     let _ = out.write_all(head.as_bytes());
+    match slow {
+        Some(Slow::StopsAfter(bytes)) => {
+            let _ = out.write_all(&body[from..(from + bytes).min(body.len())]);
+            return until_hung_up();
+        }
+        Some(Slow::Trickles { piece, every }) => {
+            for part in body[from..].chunks(piece.max(1)) {
+                if out.write_all(part).is_err() {
+                    return;
+                }
+                std::thread::sleep(every);
+            }
+            return;
+        }
+        Some(Slow::Silent) | None => {}
+    }
     let end = shared.cuts.lock().expect("cuts").remove(&path).map_or(body.len(), |n| (from + n).min(body.len()));
     let _ = out.write_all(&body[from..end]);
 }

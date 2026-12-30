@@ -359,6 +359,11 @@ fn a_failed_download_retries_with_arm64_and_reports_xcodebuilds_errors() {
     w.download.set(Download::NoDmg);
     let r = stage(&w.view(), &stage_opts(&["tvos:24K122"], true)).expect("stage");
     assert!(only(&r)["reason"].as_str().is_some_and(|s| s.contains("no .dmg")), "{r}");
+    // Under `auto` it also says why xcodebuild was asked: this host's catalog has no address.
+    let auto = stage_options(&json!({"platform": "ios", "items": ["tvos:24K122"], "confirm": true, "source": "auto"})).expect("options");
+    let r = stage(&w.view(), &auto).expect("stage");
+    assert!(only(&r)["reason"].as_str().is_some_and(|s| s.contains("no .dmg")), "{r}");
+    assert!(only(&r)["native_skipped"][0].as_str().is_some_and(|s| s.starts_with("catalog: ")), "{r}");
 }
 
 #[test]
@@ -668,7 +673,7 @@ fn apply_with_nothing_staged_says_when_apples_tools_are_missing() {
 
 // The catalog and cache sources (#3663), against a local server: no request leaves this machine.
 mod native_sources {
-    use sim_apple_tooling::fake_http::Server;
+    use sim_apple_tooling::fake_http::{Server, Slow};
     use sim_apple_tooling::runtime_fetch::aws_credentials::{Source, Var};
     use sim_apple_tooling::runtime_fetch::s3::S3Fetch;
     use sim_apple_tooling::runtime_fetch::{Cache, Curl, Fetch};
@@ -1029,6 +1034,10 @@ mod native_sources {
 
     /// Stages from `s3://farm/rt` on `store`, with credentials or without.
     fn stage_from_bucket(w: &World, store: &Server, credentials: bool, extra: Value) -> Value {
+        stage_from_bucket_with(Curl::default(), w, store, credentials, extra)
+    }
+
+    fn stage_from_bucket_with(curl: Curl, w: &World, store: &Server, credentials: bool, extra: Value) -> Value {
         let var = |key: &str| match key {
             "SIMEE_RUNTIME_CACHE_ENDPOINT" => Some(store.base.clone().into()),
             "AWS_REGION" => Some("eu-west-1".into()),
@@ -1037,7 +1046,7 @@ mod native_sources {
             "AWS_SESSION_TOKEN" if credentials => Some("t0ken".into()),
             _ => None,
         };
-        let fetch = HostFetch { curl: Curl::default(), var: &var };
+        let fetch = HostFetch { curl, var: &var };
         let mut view = w.view();
         view.native.var = &var;
         view.native.fetch = &fetch;
@@ -1068,6 +1077,24 @@ mod native_sources {
         let applied = apply(&w.view(), &apply_opts(json!({"confirm": true}))).expect("apply");
         assert_eq!(only(&applied)["status"], "applied", "{applied}");
         assert!(apple.requests().is_empty() && w.commands().iter().all(|c| !c.contains("xcodebuild")), "{:?}", w.commands());
+    }
+
+    #[test]
+    fn a_store_that_stops_answering_is_passed_over_and_the_catalog_serves() {
+        let img = image();
+        let (apple, store) = (serve(&img, false), bucket(&img, &img));
+        let object = "/farm/rt/tvos-24K122/shared.dmg";
+        // The first try and its three retries.
+        for _ in 0..4 {
+            store.slow(object, Slow::Silent);
+        }
+        let w = catalog_world("bucket-silent", &apple);
+        let curl = Curl { stall_secs: 1, longest_wait: Duration::ZERO, ..Curl::default() };
+        let out = stage_from_bucket_with(curl, &w, &store, true, json!({}));
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("catalog")), "{out}");
+        assert!(r["native_skipped"][0].as_str().is_some_and(|s| s.starts_with("cache: ") && s.contains("stopped sending")), "{r}");
+        assert_eq!(requests_for(&store, object), 4);
     }
 
     #[test]
