@@ -92,7 +92,7 @@ def clear_of(*edges):
 
 
 def screen(*children):
-    # A navigation bar keeps itself clear of the bottom, with its colour behind the system's buttons.
+    # A navigation bar keeps itself clear of the bottom, with its color behind the system's buttons.
     edges = ["top"] if any(c["type"] == "bottomNav" for c in children) else ["top", "bottom"]
     return column(*children, style={"height": "fill"}, safeAreaPadding=clear_of(*edges))
 
