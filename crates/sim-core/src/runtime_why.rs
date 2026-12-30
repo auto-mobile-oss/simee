@@ -243,6 +243,8 @@ mod tests {
             supported_architectures: vec![],
             mount_path: None,
             parent_mount_path: None,
+            kind: None,
+            path: None,
         }
     }
 

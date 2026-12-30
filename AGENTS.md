@@ -133,11 +133,14 @@ cargo xtask check            # scripts/check.sh's steps, on any host (the Window
 cd desktop && cargo test     # Rune headless view tests
 ```
 
-After a Rust change, before pushing: `scripts/rust-grotz-test.sh` runs the full unit tests on grotz, simee's x86_64 Linux build
-machine, or here when grotz fails. It says which of the two ran and names the packages it doesn't cover (the emulator's, mostly):
-test those here with `cargo t -p <crate>`. While you work, compile and test here; small builds are faster (docs/bazel.md "Rust tests from a Mac").
+On a Mac with grotz's address (`~/.config/simee/grotz.bazelrc`), clippy and the Rust tests run on grotz, simee's x86_64 Linux build
+machine, not here: the Mac is shared, and grotz can grow (docs/bazel.md "Rust tests from a Mac"). After a change: `cargo c -p <crate>`
+here, then `scripts/rust-grotz-test.sh -p <crate>...` for the crates you changed and those that use them, or without `-p` for all. When grotz fails it
+runs them here, and it says which of the two ran. Use `cargo t -p <crate> <test>` here for one test you are working on, and for what grotz can't run:
+macOS code, devices, benchmarks and the packages the script names.
 
-After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/check.sh` (CI's
+Without grotz, after any change: `cargo c && cargo lint && cargo t`. Before pushing, always: `scripts/check.sh` (on a Mac with grotz it
+sends the tests and the Linux clippy there itself, and tests only the change's macOS code here; CI's
 checks, fastest first: the script and docs linters (`scripts/lint.sh`, docs/development.md
 "Linters"), fmt, sim-core for the website's wasm target, clippy for this host and for the other
 platform's target, the tests,
@@ -218,6 +221,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `crates/emu-x86gen`: the translator's code generator: a block of 64-bit guest code to x86-64 host bytes, run nowhere here; integer code and memory (#4836), SSE, MMX and x87 (#4839); modules in [crates/emu-x86gen/MAP.md](crates/emu-x86gen/MAP.md).
 - `crates/emu-x86cache`: which translated blocks exist and what links to what, and when no vCPU still runs one (#4837, #4838), modeled in `tear/src/x86cache.rs`; modules in [crates/emu-x86cache/MAP.md](crates/emu-x86cache/MAP.md).
 - `crates/emu-x86run`: the host side of the translator (the code cache's memory, vCPU areas, entry, exit and faults), x86-64 Linux only and the one crate of it with `unsafe` (#4836); modules in [crates/emu-x86run/MAP.md](crates/emu-x86run/MAP.md).
+- `crates/emu-arm64stub`: native arm64 guest user code without KVM (#6234, a gate, not used by `emu` yet): the stub process, the seccomp filters that hold a hostile guest, and the supervisor's side; runs on arm64 Linux, builds everywhere; modules in [crates/emu-arm64stub/MAP.md](crates/emu-arm64stub/MAP.md).
 - `crates/emu-x86soft`: the machine around the translated CPUs: a vCPU's loop over the interpreter and translated blocks, its memory, local APIC and time (#4830); what runs x86_64 guests on Linux without KVM (#4841); modules in [crates/emu-x86soft/MAP.md](crates/emu-x86soft/MAP.md).
 - `crates/emu-x86diff`: not published; compares the translator's interpreter (`x86-diff`) and its generated code (`tests/generated`) with a real CPU through KVM, on random cases of every instruction form (x86-64 Linux only; the harness builds everywhere; #4834); modules in [crates/emu-x86diff/MAP.md](crates/emu-x86diff/MAP.md).
 - `crates/emu-adbframe`: adb's wire framing (message headers and magic, payload lengths and checksums, `shell,v2` and `sync:` packet lengths), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-proto`'s `adb_wire` calls it; modules in [crates/emu-adbframe/MAP.md](crates/emu-adbframe/MAP.md).
@@ -229,6 +233,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `crates/emu-vsockcredit`: virtio-vsock's guest-controlled credit accounting (the host's send credit and length, the receive check, the forward count), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `virtio::vsock` calls it; modules in [crates/emu-vsockcredit/MAP.md](crates/emu-vsockcredit/MAP.md).
 - `crates/emu-ioapic`: the I/O APIC's inputs (the register an index names, a redirection entry's guest writes, when an input sends, its EOI), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `x86::ioapic` calls it; modules in [crates/emu-ioapic/MAP.md](crates/emu-ioapic/MAP.md).
 - `crates/emu-lapic`: an x86 local APIC for a CPU whose hypervisor has none (xAPIC and x2APIC registers, priorities, EOI, IPIs, the timer over the caller's time), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-x86soft` calls it (#4831); modules in [crates/emu-lapic/MAP.md](crates/emu-lapic/MAP.md).
+- `crates/emu-gicv3`: an Arm GICv3 and generic timer for an arm64 CPU whose hypervisor has none (distributor, redistributors, `ICC_*` registers, SGIs, `CNTV_*`/`CNTP_*` over the caller's count), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); nothing calls it yet (#6232); modules in [crates/emu-gicv3/MAP.md](crates/emu-gicv3/MAP.md).
 - `crates/emu-pciaddr`: what a guest's PCI access names (the function and register of a config address, config space bytes, MSI-X table entries and pending bits, virtio doorbells, a slot's BARs), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `devices::pci`, `virtio::pci` and `x86::layout` call it; modules in [crates/emu-pciaddr/MAP.md](crates/emu-pciaddr/MAP.md).
 - `crates/emu-rammap`: which guest addresses are RAM (the bounds check behind every device access, RAM split around a hole, the x86 e820 map) and where the x86 loader puts a kernel and initrd, no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-hvf`'s `ram` and `emu-vmm`'s `x86::boot` call it; modules in [crates/emu-rammap/MAP.md](crates/emu-rammap/MAP.md).
 - `crates/emu-ticks`: the x86 timers' arithmetic (ticks from time and back, HPET counter, comparators and deadlines, PIT counts, outputs and deadlines, the PM timer), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `x86::hpet`, `x86::pit`, `x86::pm` and `x86::pio` call it; modules in [crates/emu-ticks/MAP.md](crates/emu-ticks/MAP.md).
@@ -241,6 +246,7 @@ map names; its baseline lists those that predate it and only shrinks). A new cra
 - `crates/emu-peermem`: whether a mapping fits the file behind it, no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `virtio::blob_window` calls it; modules in [crates/emu-peermem/MAP.md](crates/emu-peermem/MAP.md).
 - `crates/emu-x86math`: the arithmetic under the x86-64 translator (the software TLB's check, code line masks, branch displacements, point tables, code cache regions), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-x86gen`, `emu-x86cache` and `emu-x86run` call it (#4827); modules in [crates/emu-x86math/MAP.md](crates/emu-x86math/MAP.md).
 - `crates/emu-fdt`: the flattened device tree writer; modules in [crates/emu-fdt/MAP.md](crates/emu-fdt/MAP.md).
+- `crates/emu-a64dec`: A64 decoding for simee's own arm64 CPU emulator (#6227, #6229): an operation and its operands in the form an interpreter and a code generator need, `no_std`, written here, held to LLVM's reading (docs/research/arm64-coverage.md); modules in [crates/emu-a64dec/MAP.md](crates/emu-a64dec/MAP.md).
 - `crates/emu-x86dec`: x86 decoding for simee's own CPU translator (#4827): `iced-x86` against the CPU model the guest is offered, operands and faults in the form an interpreter and a code generator need, compared with a second decoder (docs/research/x86-coverage.md); modules in [crates/emu-x86dec/MAP.md](crates/emu-x86dec/MAP.md).
 - `crates/emu-ext4`: the ext4 formatter, reader and editor, an EROFS editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).
 - `crates/sim-winpipe`: Windows only: the `unsafe` behind the pipe transport and Job Objects; modules in [crates/sim-winpipe/MAP.md](crates/sim-winpipe/MAP.md).

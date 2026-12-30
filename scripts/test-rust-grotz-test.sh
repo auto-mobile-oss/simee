@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # needs: python3
-# Tests for scripts/rust-grotz-test.sh with a fake bazel, cargo and waaagh: where the tests run, when they fall back to cargo, the
+# Tests for scripts/rust-grotz-test.sh with a fake bazel, cargo and waaagh: where clippy and the tests run, when they fall back to cargo, the
 # exit code, and that every end names what wasn't tested. Runs nothing real.
 #
 #   scripts/test-rust-grotz-test.sh
@@ -27,7 +27,8 @@ STUB
 cat >"$work/bin/cargo" <<'STUB'
 #!/bin/sh
 case $1 in
-  metadata) echo '{"packages":[{"name":"simee-core"},{"name":"simee"},{"name":"simee-whep-tests"},{"name":"simee-emu-vmm"},{"name":"xtask"}]}' ;;
+  metadata) echo '{"workspace_root":"/w","packages":[{"name":"simee-core","manifest_path":"/w/crates/sim-core/Cargo.toml"},{"name":"simee","manifest_path":"/w/apps/simee/Cargo.toml"},{"name":"simee-whep-tests","manifest_path":"/w/crates/sim-whep-tests/Cargo.toml"},{"name":"simee-emu-vmm","manifest_path":"/w/crates/emu-vmm/Cargo.toml"},{"name":"xtask","manifest_path":"/w/xtask/Cargo.toml"}]}' ;;
+  clippy) echo "cargo $*" >>"$FAKE_LOG"; exit "${FAKE_CLIPPY_EXIT:-0}" ;;
   nextest) [ "$2" = --version ] || { echo "cargo $*" >>"$FAKE_LOG"; exit "${FAKE_CARGO_EXIT:-0}"; } ;;
 esac
 STUB
@@ -51,7 +52,7 @@ run() { # [VAR=value...] [-- ARG...]
   done
   [ $# -eq 0 ] || shift
   : >"$work/log"
-  env -u SIMEE_GROTZ -u WAAAGH_WAIT PATH="$work/bin:/usr/bin:/bin" HOME="$work/home" FAKE_LOG="$work/log" ${vars[@]+"${vars[@]}"} \
+  env -u SIMEE_GROTZ -u WAAAGH_WAIT -u WAAAGH_BUILD_CORES PATH="$work/bin:/usr/bin:/bin" HOME="$work/home" FAKE_LOG="$work/log" ${vars[@]+"${vars[@]}"} \
     bash "$work/scripts/rust-grotz-test.sh" "$@" >"$work/out" 2>"$work/err"
   code=$?
 }
@@ -60,8 +61,8 @@ names_the_rest() { grep -q '3 of 5 packages' "$work/out" && grep -q '^  simee-em
 echo 'build:rbe --remote_executor=grpcs://nowhere.invalid' >"$rc"
 run
 check "with an address the tests run on grotz, in a turn of one core" "$([ "$code" = 0 ] &&
-  grep -q '^waaagh build run --wait 60m --cores-max 1 ' "$work/log" &&
-  grep -q "^bazel --bazelrc=$rc test --config=rbe-rust .* //crates/... //apps/... -//crates/sim-whep-tests/...$" "$work/log" &&
+  grep -q '^waaagh build run --wait 60m --priority review --cores-max 1 ' "$work/log" &&
+  grep -q "^bazel --bazelrc=$rc test --config=rbe-rust --config=clippy .* //crates/... //apps/... -//crates/sim-whep-tests/...$" "$work/log" &&
   ! grep -q '^cargo' "$work/log" && grep -q 'PASSED on grotz' "$work/out" && echo ok)"
 check "a green run names the packages it left out" "$(names_the_rest && echo ok)"
 
@@ -71,13 +72,36 @@ check "a failed test fails the run and doesn't run again here" "$([ "$code" = 3 
 
 for exit in 32 34 39; do
   run FAKE_BAZEL_EXIT=$exit
-  check "when grotz fails (exit $exit) the same packages run here" "$([ "$code" = 0 ] &&
+  check "when grotz fails (exit $exit) the same packages run here, clippy too" "$([ "$code" = 0 ] &&
+    grep -q '^cargo clippy --locked -p simee-core -p simee --all-targets --quiet -- -D warnings$' "$work/log" &&
     grep -q '^cargo nextest run --locked -p simee-core -p simee --lib --bins --no-fail-fast ' "$work/log" &&
     grep -q "PASSED here with cargo .*exit code $exit" "$work/out" && names_the_rest && echo ok)"
 done
 run FAKE_BAZEL_EXIT=34 FAKE_CARGO_EXIT=100
 check "a test that fails here fails the run" "$([ "$code" = 100 ] && grep -q 'FAILED here with cargo' "$work/out" && echo ok)"
 
+run FAKE_BAZEL_EXIT=34 FAKE_CLIPPY_EXIT=101
+check "a lint that fails here fails the run, and the tests still run" "$([ "$code" = 101 ] && grep -q '^cargo nextest run' "$work/log" &&
+  grep -q 'FAILED here with cargo' "$work/out" && echo ok)"
+for exit in 32 34 39; do
+  run FAKE_BAZEL_EXIT=$exit -- --no-fallback
+  check "--no-fallback: when grotz fails (exit $exit) it says so with 90, and nothing runs here" "$([ "$code" = 90 ] &&
+    ! grep -q '^cargo' "$work/log" && grep -q "NOT RUN on grotz: .*exit code $exit" "$work/out" && echo ok)"
+done
+run FAKE_BAZEL_EXIT=3 -- --no-fallback
+check "--no-fallback: a failed test is still a failure" "$([ "$code" = 3 ] && grep -q 'FAILED on grotz' "$work/out" && echo ok)"
+run WAAAGH_BUILD_CORES=4
+check "inside a turn it asks for no second one" "$([ "$code" = 0 ] && ! grep -q '^waaagh' "$work/log" && grep -q '^bazel' "$work/log" && echo ok)"
+run -- -p simee-core -p simee-emu-vmm
+check "-p: only the chosen package Bazel covers, by its directory; the other is named" "$([ "$code" = 0 ] &&
+  grep -q -- ' -- //crates/sim-core/...$' "$work/log" && grep -q '1 of 2 packages:$' "$work/out" && grep -q '^  simee-emu-vmm$' "$work/out" && echo ok)"
+run -- -p simee-emu-vmm
+check "-p: a package Bazel doesn't cover runs here" "$([ "$code" = 0 ] && ! grep -q '^bazel' "$work/log" &&
+  grep -q '^cargo nextest run --locked -p simee-emu-vmm --lib' "$work/log" && grep -q 'covers none' "$work/out" && echo ok)"
+run -- -p simee-nope
+check "-p: a name that is no package is a usage error" "$([ "$code" = 2 ] && [ ! -s "$work/log" ] && grep -q 'no such package: simee-nope' "$work/err" && echo ok)"
+run -- -p
+check "-p without a name is a usage error" "$([ "$code" = 2 ] && [ ! -s "$work/log" ] && echo ok)"
 run SIMEE_GROTZ=off
 check "SIMEE_GROTZ=off runs here, in a turn" "$([ "$code" = 0 ] && ! grep -q '^bazel' "$work/log" &&
   grep -q '^waaagh .* -- cargo nextest run' "$work/log" && grep -q 'SIMEE_GROTZ=off' "$work/out" && echo ok)"

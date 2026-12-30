@@ -657,6 +657,8 @@ class _AppleInventoryItemsItem(TypedDict):
 class AppleInventoryItemsItem(_AppleInventoryItemsItem, total=False):
     bytes: int
     device_specific: Optional[bool]  # None or absent: no value
+    image_kind: Optional[str]  # None or absent: no value
+    image_path: Optional[str]  # None or absent: no value
     last_used_unix: int
     note: str
     revision: Optional[str]  # None or absent: no value

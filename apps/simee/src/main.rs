@@ -6541,7 +6541,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let (mut signals, mut canceled) = (false, "");
             let calling = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut call = |method: &str, params: Value| {
-                // A server cancels a stage that stores, and undoes its upload, once its client is gone; without one, this process must.
+                // A server cancels a stage that may store, and undoes its copy or upload, once its client is gone; without one, this
+                // process must.
                 let uploads = tooling_cli::fills_a_cache(method, &params) && !transport.connected();
                 if uploads {
                     transport.may_run_here(method)?;

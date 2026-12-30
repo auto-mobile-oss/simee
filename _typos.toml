@@ -14,6 +14,9 @@ extend-exclude = [
   "crates/emu-sdk/testdata/",
   # x86 instruction names (Setp) with their counts.
   "docs/research/x86-coverage/",
+  # A64 instruction names (Shll) with their counts, and emu-a64dec's corpus of words in hex beside LLVM's text.
+  "docs/research/arm64-coverage/",
+  "crates/emu-a64dec/tests/llvm.tsv",
   # AutoMobile's API 37 pen captures (#3793): raw hex values such as abd.
   "crates/sim-core/testdata/getevent-pen/",
   # AutoMobile's Wear OS captures (#3712): view ids are hashes.
@@ -154,6 +157,11 @@ servent = "servent"
 pathc = "pathc"
 # mek (tinkworks/mek), the CI service whose checks mek/pull-request.js describes.
 mek = "mek"
+# Arm's Scalable Matrix Extension (crates/emu-a64dec, docs/research/arm64-coverage.md).
+SME = "SME"
+# A64's SHLL, shift left long.
+shll = "shll"
+Shll = "Shll"
 # AARE, the Android Auto reverse-engineering project (prototux/AARE), cited in docs/research/car-head-unit-arm64.md.
 AARE = "AARE"
 # iOS's Spotlight index daemon, `com.apple.searchd` (the slim profile, crates/sim-trace/src/launchd_profiles.rs).

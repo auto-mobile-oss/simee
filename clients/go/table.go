@@ -17,12 +17,12 @@ var methodHashes = [...]uint64{
 	0xd25a0a8a9f9a6222, // runtimes
 	0x514484e24accdf1d, // devices_partial
 	0xea7d8589f8e5c1b3, // runtimes_partial
-	0xd1d4add4bd19e3d1, // tooling_inventory
+	0x4a09d4a8ee11b9f6, // tooling_inventory
 	0xfed0dacf42b27ad8, // tooling_check
 	0xaccc4b476735ee02, // tooling_sdk
 	0x1797cf1976057430, // tooling_install
 	0x316846b012011f3f, // tooling_images
-	0x4ffd6ac8bc4b1ce2, // tooling_stage
+	0x6092ee735907bb83, // tooling_stage
 	0xd238a4a5d6068539, // tooling_apply
 	0x633a7af8f24fee43, // tooling_rollback
 	0xb3bb8c9c5121ddfe, // tooling_cleanup
