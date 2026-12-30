@@ -1,4 +1,4 @@
-// A screen that decodes three videos of a red picture and a blue one, each twice: into buffers, whose colors it says, and
+// A screen that decodes four videos of a red picture and a blue one, each twice: into buffers, whose colors it says, and
 // onto its surface with callbacks, which leaves the blue one there.
 package simee.fixture.broadcasts
 
@@ -22,6 +22,8 @@ class Showing : Activity() {
     listOf(
       Triple("video/avc", "AAAAAWdCwArcQmwEQAAAAwBAAAADAQPEieAAAAABaM4PyAAAAWWIhDoRigACGPHAAED2OAAIeUnJyddddddddddddeA=",
         "AAAAAWdCwArcQmwEQAAAAwBAAAADAQPEieAAAAABaM4PyAAAAWWIggFaEYoAA6gxwABhyjgACJzJycnXXXXXXXXXXXXg"),
+      Triple("video/x-vnd.on2.vp8", "0AMAnQEqQABAAABHCIWFiIWEiAICAnWqA/gD+gIHGkZGAXDHSEvEAP79bvP/45k3MMT/jm3/8WE8DijI//FRAA==",
+        "kAMAnQEqQABAAABHCIWFiIWEiAICAnWqA/gCBuhBXDHSEwBVWAD+/00S//xYV/FhX8WFf/FhX/z8zu3F/OYA"),
       Triple("video/x-vnd.on2.vp9", "gkmDQgAD8AP2ADgkHBhKAAAwYAAAE7//+HMQAAj////3FNv////+rHWAAA==",
         "gkmDQgAD8AP2ADgkHBhKAAAwYAAAZz///v9O/////9R2H////V8dRMAA"),
       Triple("video/av01", "EgAKCwIAAAVVf/xq+YBAMhYQALoCCCBBAQAACACV0eJ+rE8EraRw",

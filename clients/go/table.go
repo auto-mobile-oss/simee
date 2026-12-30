@@ -22,7 +22,7 @@ var methodHashes = [...]uint64{
 	0xaccc4b476735ee02, // tooling_sdk
 	0x1797cf1976057430, // tooling_install
 	0x316846b012011f3f, // tooling_images
-	0xbcccfdfac3bc46f9, // tooling_stage
+	0x40f4b62abf4ced72, // tooling_stage
 	0xd238a4a5d6068539, // tooling_apply
 	0x633a7af8f24fee43, // tooling_rollback
 	0xb3bb8c9c5121ddfe, // tooling_cleanup
@@ -37,8 +37,8 @@ var methodHashes = [...]uint64{
 	0x9cceb53c564ac5fb, // device_types
 	0x26b7c8e0d4c984ab, // create
 	0xfb741c79728dfd6b, // delete
-	0xf7f6914a47687143, // boot
-	0xf1c15f58feb11944, // boot_many
+	0x9d9fee1830a0dcc2, // boot
+	0x3d2bedfe459c949a, // boot_many
 	0xd224c0ebfc49bef9, // park
 	0x8cb1738aee418897, // unpark
 	0x54afecbee5420797, // admission_check

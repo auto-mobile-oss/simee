@@ -674,9 +674,10 @@ fn apply_with_nothing_staged_says_when_apples_tools_are_missing() {
 // The catalog and cache sources (#3663), against a local server: no request leaves this machine.
 mod native_sources {
     use sim_apple_tooling::fake_http::{Server, Slow};
+    use sim_apple_tooling::fake_s3::{Fault, Store};
     use sim_apple_tooling::runtime_fetch::aws_credentials::{Source, Var};
-    use sim_apple_tooling::runtime_fetch::s3::S3Fetch;
-    use sim_apple_tooling::runtime_fetch::{Cache, Curl, Fetch};
+    use sim_apple_tooling::runtime_fetch::s3::{S3Fetch, Stored};
+    use sim_apple_tooling::runtime_fetch::{Cache, Curl, Fetch, Fill};
 
     use super::*;
 
@@ -1012,6 +1013,14 @@ mod native_sources {
         var: Var<'a>,
     }
 
+    impl HostFetch<'_> {
+        fn s3(&self) -> S3Fetch<'_> {
+            let program = std::env::temp_dir().join("simee-no-such-dir/aws");
+            let source = Source { var: self.var, program, limit: Duration::from_secs(20) };
+            S3Fetch { curl: &self.curl, source, now: &std::time::SystemTime::now }
+        }
+    }
+
     impl Fetch for HostFetch<'_> {
         fn get(&self, url: &str, dest: &Path, max: u64, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<(), String> {
             self.curl.get(url, dest, max, canceled, progress)
@@ -1026,20 +1035,22 @@ mod native_sources {
             canceled: &dyn Fn() -> bool,
             progress: &dyn Fn(u64),
         ) -> Result<(), String> {
-            let program = std::env::temp_dir().join("simee-no-such-dir/aws");
-            let source = Source { var: self.var, program, limit: Duration::from_secs(20) };
-            S3Fetch { curl: &self.curl, source, now: &std::time::SystemTime::now }.get(cache, rel, dest, max, canceled, progress)
+            self.s3().get(cache, rel, dest, max, canceled, progress)
+        }
+
+        fn store(&self, cache: &Cache, fill: &Fill<'_>, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<Stored, String> {
+            self.s3().store(cache, fill, canceled, progress)
         }
     }
 
     /// Stages from `s3://farm/rt` on `store`, with credentials or without.
     fn stage_from_bucket(w: &World, store: &Server, credentials: bool, extra: Value) -> Value {
-        stage_from_bucket_with(Curl::default(), w, store, credentials, extra)
+        stage_from_bucket_with(Curl::default(), w, &store.base, credentials, extra)
     }
 
-    fn stage_from_bucket_with(curl: Curl, w: &World, store: &Server, credentials: bool, extra: Value) -> Value {
+    fn stage_from_bucket_with(curl: Curl, w: &World, store: &str, credentials: bool, extra: Value) -> Value {
         let var = |key: &str| match key {
-            "SIMEE_RUNTIME_CACHE_ENDPOINT" => Some(store.base.clone().into()),
+            "SIMEE_RUNTIME_CACHE_ENDPOINT" => Some(store.into()),
             "AWS_REGION" => Some("eu-west-1".into()),
             "AWS_ACCESS_KEY_ID" if credentials => Some("IDVALUE".into()),
             "AWS_SECRET_ACCESS_KEY" if credentials => Some("s3cret".into()),
@@ -1090,7 +1101,7 @@ mod native_sources {
         }
         let w = catalog_world("bucket-silent", &apple);
         let curl = Curl { stall_secs: 3, longest_wait: Duration::ZERO, ..Curl::default() };
-        let out = stage_from_bucket_with(curl, &w, &store, true, json!({}));
+        let out = stage_from_bucket_with(curl, &w, &store.base, true, json!({}));
         let r = only(&out);
         assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("catalog")), "{out}");
         assert!(r["native_skipped"][0].as_str().is_some_and(|s| s.starts_with("cache: ") && s.contains("stopped sending")), "{r}");
@@ -1134,6 +1145,193 @@ mod native_sources {
         assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("catalog")), "{out}");
         assert!(r["native_skipped"][0].as_str().is_some_and(|s| s.contains("failed verification")), "{r}");
         assert_eq!(fs::read(w.state.join("apple-staged/tvos-24K122/AppleTVSimulatorRuntime_27.2.dmg")).expect("dmg"), img);
+    }
+
+    const MANIFEST: &str = "/farm/rt/tvos-24K122/manifest.json";
+
+    /// Stages with `s3://farm/rt` on `store` as the cache, whose uploads have parts of 40,000 bytes.
+    fn stage_with_store(w: &World, store: &Store, credentials: bool, extra: Value) -> Value {
+        let curl = Curl { longest_wait: Duration::ZERO, part_bytes: 40_000, ..Curl::default() };
+        stage_from_bucket_with(curl, w, &store.base, credentials, extra)
+    }
+
+    #[test]
+    fn a_fetched_runtime_is_stored_in_the_bucket_and_another_host_stages_it_from_there() {
+        let img = image();
+        let (apple, store) = (serve(&img, false), Store::start());
+        let first = catalog_world("write-a", &apple);
+        let out = stage_with_store(&first, &store, true, json!({"cache_write": true}));
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("catalog")), "{out}");
+        assert_eq!((&r["cache_fill"]["stored"], &r["cache_fill"]["was_there"]), (&json!(true), &json!(false)), "{r}");
+        let object = r["cache_fill"]["object"].as_str().expect("object").to_owned();
+        assert!(store.log().iter().any(|l| l.contains("partNumber=4")), "{:?}", store.log());
+        assert_eq!((store.object(object.strip_prefix("s3:/").expect("s3")), store.unfinished()), (Some(img.clone()), 0));
+
+        let before = apple.requests();
+        let second = catalog_world("write-b", &apple);
+        let out = stage_with_store(&second, &store, true, json!({"cache_write": true}));
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), r["source"].as_str()), (Some("staged"), Some("cache")), "{out}");
+        assert_eq!(r["object"], object);
+        assert!(r.get("cache_fill").is_none(), "it came from there: {r}");
+        assert_eq!(r["runtime_version"], "27.2");
+        assert_eq!(apple.requests(), before, "Apple is asked for nothing");
+        let applied = apply(&second.view(), &apply_opts(json!({"confirm": true}))).expect("apply");
+        assert_eq!(only(&applied)["status"], "applied", "{applied}");
+    }
+
+    #[test]
+    fn what_xcodebuild_fetched_is_stored_too() {
+        let (store, w) = (Store::start(), World::new("write-xcodebuild"));
+        let out = stage_with_store(&w, &store, true, json!({"source": "xcodebuild", "cache_write": true}));
+        let r = only(&out);
+        assert_eq!((r["source"].as_str(), &r["cache_fill"]["stored"]), (Some("xcodebuild"), &json!(true)), "{out}");
+        assert!(store.object(MANIFEST).is_some());
+        assert_eq!(r["sha256"].as_str().map(str::len), Some(64));
+    }
+
+    #[test]
+    fn without_the_option_nothing_is_written_to_a_bucket() {
+        let apple = serve(&image(), false);
+        for extra in [json!({}), json!({"cache_write": false}), json!({"source": "xcodebuild"})] {
+            let (store, w) = (Store::start(), catalog_world("write-off", &apple));
+            let out = stage_with_store(&w, &store, true, extra);
+            let r = only(&out);
+            assert_eq!(r["status"], "staged", "{out}");
+            assert!(r.get("cache_fill").is_none(), "{r}");
+            assert!(store.objects().is_empty() && store.log().iter().all(|l| l.starts_with("GET ")), "{:?}", store.log());
+        }
+        // A directory is filled unless the call says no.
+        let shared = sim_core::scratch::Scratch::new("simee-apple-cache-off");
+        let cache = shared.join("runtimes");
+        let w = catalog_world("write-off-dir", &apple);
+        let out = stage(&w.view(), &opts(json!({"cache": cache.display().to_string(), "cache_write": false}))).expect("stage");
+        assert!(only(&out)["status"] == "staged" && only(&out).get("cache_fill").is_none() && !cache.exists(), "{out}");
+    }
+
+    #[test]
+    fn a_host_that_may_not_write_stages_the_runtime_and_says_why_it_isnt_stored() {
+        let apple = serve(&image(), false);
+        for (credentials, says) in [(true, "s3:PutObject"), (false, "no AWS credentials")] {
+            let (store, w) = (Store::start(), catalog_world("write-denied", &apple));
+            store.read_only();
+            let out = stage_with_store(&w, &store, credentials, json!({"cache_write": true}));
+            let r = only(&out);
+            assert_eq!((r["status"].as_str(), &r["cache_fill"]["stored"]), (Some("staged"), &json!(false)), "{out}");
+            assert!(r["cache_fill"]["reason"].as_str().is_some_and(|s| s.contains(says)), "{r}");
+            assert!(store.objects().is_empty());
+            let applied = apply(&w.view(), &apply_opts(json!({"confirm": true}))).expect("apply");
+            assert_eq!(only(&applied)["status"], "applied", "{applied}");
+        }
+    }
+
+    #[test]
+    fn a_store_that_failed_is_done_from_the_stage_by_the_next_call() {
+        let apple = serve(&image(), false);
+        let (store, w) = (Store::start(), catalog_world("write-again", &apple));
+        store.fault("partNumber=2", Fault::Refuse(403, "AccessDenied"));
+        let out = stage_with_store(&w, &store, true, json!({"cache_write": true}));
+        assert_eq!(only(&out)["cache_fill"]["stored"], false, "{out}");
+        assert_eq!((store.objects().len(), store.unfinished()), (0, 0));
+        let before = apple.requests();
+        let plain = stage_with_store(&w, &store, true, json!({}));
+        assert!(only(&plain)["reused"] == true && only(&plain).get("cache_fill").is_none(), "{plain}");
+        let out = stage_with_store(&w, &store, true, json!({"cache_write": true}));
+        let r = only(&out);
+        assert_eq!((&r["reused"], &r["cache_fill"]["stored"]), (&json!(true), &json!(true)), "{out}");
+        assert_eq!(apple.requests(), before);
+        // Once it is installed there is no image any more.
+        add_runtime(&mut w.inventory.borrow_mut(), BUILD);
+        let out = stage_with_store(&w, &store, true, json!({"cache_write": true}));
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), &r["cache_fill"]["stored"]), (Some("skipped"), &json!(false)), "{out}");
+    }
+
+    #[test]
+    fn a_canceled_store_keeps_the_stage_and_leaves_nothing_in_the_bucket() {
+        let apple = serve(&image(), false);
+        let (store, w) = (Rc::new(Store::start()), catalog_world("write-cancel", &apple));
+        let seen = Rc::clone(&store);
+        let hooks = crate::progress::CallHooks {
+            canceled: Box::new(move || seen.log().iter().any(|l| l.contains("partNumber=2"))),
+            progress: Box::new(|_| {}),
+        };
+        let out = crate::progress::with_call_hooks(hooks, || stage_with_store(&w, &store, true, json!({"cache_write": true})));
+        let r = only(&out);
+        assert_eq!((r["status"].as_str(), &r["cache_fill"]["stored"]), (Some("staged"), &json!(false)), "{out}");
+        assert_eq!(r["cache_fill"]["reason"], "canceled");
+        assert_eq!((store.objects().len(), store.unfinished()), (0, 0), "{:?}", store.log());
+        assert!(read_stage(&w.state, &rt::parse_item("tvos:24K122").expect("item")).is_some());
+    }
+
+    #[test]
+    fn a_bad_entry_in_the_bucket_is_reported_and_not_replaced() {
+        let img = image();
+        let apple = serve(&img, false);
+        let mut tampered = img.clone();
+        tampered[10] ^= 0xff;
+        let sha256 = sim_apple_tooling::runtime_fetch::hash_bytes(&img);
+        let entry = sim_apple_tooling::runtime_fetch::Entry { name: "shared.dmg".into(), bytes: img.len() as u64, sha256 };
+        let manifest = sim_apple_tooling::runtime_fetch::entry_manifest("tvos", BUILD, &entry).into_bytes();
+        let (store, w) = (Store::start(), catalog_world("write-bad", &apple));
+        store.set(MANIFEST, manifest.clone());
+        store.set("/farm/rt/tvos-24K122/shared.dmg", tampered.clone());
+        let out = stage_with_store(&w, &store, true, json!({"cache_write": true}));
+        let r = only(&out);
+        assert_eq!((r["source"].as_str(), &r["cache_fill"]["stored"]), (Some("catalog"), &json!(false)), "{out}");
+        assert!(r["cache_fill"]["reason"].as_str().is_some_and(|s| s.contains("remove s3://farm/rt/tvos-24K122/")), "{r}");
+        assert_eq!((store.object(MANIFEST), store.object("/farm/rt/tvos-24K122/shared.dmg")), (Some(manifest), Some(tampered)));
+        assert_eq!(store.objects().len(), 2);
+
+        // The next call has the same answer from the stage, which looks at the image's size only.
+        let again = |w: &World| only(&stage_with_store(w, &store, true, json!({"cache_write": true}))).clone();
+        let r = again(&w);
+        assert_eq!((&r["reused"], &r["cache_fill"]["stored"]), (&json!(true), &json!(false)), "{r}");
+        assert!(r["cache_fill"]["reason"].as_str().is_some_and(|s| s.contains("remove s3://farm/rt/tvos-24K122/")), "{r}");
+        // So has one after a stage that wasn't to store it.
+        let plain = catalog_world("write-bad-later", &apple);
+        assert_eq!(only(&stage_with_store(&plain, &store, true, json!({})))["status"], "staged");
+        assert_eq!(again(&plain)["cache_fill"]["stored"], false);
+        // Once the entry is removed there, the stage's image is stored, and the refusal is forgotten.
+        store.remove(MANIFEST);
+        store.remove("/farm/rt/tvos-24K122/shared.dmg");
+        assert_eq!(again(&w)["cache_fill"]["was_there"], false);
+        let r = again(&w);
+        assert_eq!((&r["cache_fill"]["stored"], &r["cache_fill"]["was_there"]), (&json!(true), &json!(true)), "{r}");
+    }
+
+    #[test]
+    fn a_good_entry_that_couldnt_be_fetched_is_not_named_as_one_to_remove() {
+        let img = image();
+        let apple = serve(&img, false);
+        let sha256 = sim_apple_tooling::runtime_fetch::hash_bytes(&img);
+        let entry = sim_apple_tooling::runtime_fetch::Entry { name: "shared.dmg".into(), bytes: img.len() as u64, sha256 };
+        let store = Store::start();
+        store.set(MANIFEST, sim_apple_tooling::runtime_fetch::entry_manifest("tvos", BUILD, &entry).into_bytes());
+        store.set("/farm/rt/tvos-24K122/shared.dmg", img);
+        // The store drops the download, and says no to the try after it.
+        store.fault("GET /farm/rt/tvos-24K122/shared.dmg", Fault::LoseAnswer);
+        store.fault("GET /farm/rt/tvos-24K122/shared.dmg", Fault::Refuse(404, "NoSuchKey"));
+        let w = catalog_world("write-dropped", &apple);
+        let out = stage_with_store(&w, &store, true, json!({"cache_write": true}));
+        let r = only(&out);
+        assert_eq!(r["source"], "catalog", "{out}");
+        assert!(r["native_skipped"][0].as_str().is_some_and(|s| s.starts_with("cache: ")), "{r}");
+        assert_eq!((&r["cache_fill"]["stored"], &r["cache_fill"]["was_there"]), (&json!(true), &json!(true)), "{r}");
+        assert!(!out.to_string().contains("remove s3://"), "{out}");
+    }
+
+    #[test]
+    fn cache_write_needs_a_cache_that_can_be_written_and_the_question_names_it() {
+        let w = World::new("write-where");
+        let none = stage(&w.view(), &opts(json!({"cache_write": true}))).expect_err("no cache");
+        assert!(none.contains("SIMEE_RUNTIME_CACHE"), "{none}");
+        let mirror = stage(&w.view(), &opts(json!({"cache": "https://m.example/rt?t=s3cret", "cache_write": true}))).expect_err("a mirror");
+        assert!(mirror.contains("https://m.example/rt is a read-only mirror") && !mirror.contains("s3cret"), "{mirror}");
+        let asks = stage(&w.view(), &opts(json!({"cache": "s3://farm/rt", "cache_write": true, "confirm": false}))).expect("asks");
+        assert!(only(&asks)["would"].as_str().is_some_and(|s| s.ends_with(", and store it in s3://farm/rt")), "{asks}");
+        assert!(w.commands().is_empty());
     }
 
     #[test]
