@@ -106,7 +106,9 @@ for _ in $(seq 100); do
 done
 kill -0 "$pid" 2>/dev/null && echo "::error::emu is still there 10 s after kill" && exit 1
 wait "$pid" || { echo "::error::emu ended with an error after kill" && exit 1; }
-left=$(pgrep -u "$(($(sed -n "s/^$USER:\([0-9]*\):.*/\1/p" /etc/subuid | head -1)))" || true)
-[ -z "$left" ] || { echo "::error::processes of the container are left: $left" && exit 1; }
+# The container's ids are the user's subordinate range. emu waits for its processes, so none is left running.
+first=$(sed -n "s/^$USER:\([0-9]*\):.*/\1/p" /etc/subuid | head -1)
+left=$(ps -eo uid=,pid=,ppid=,stat=,args= | awk -v a="$first" '$1 >= a && $1 < a + 65536 && $4 !~ /^Z/')
+[ -z "$left" ] || { echo "$left" && echo "::error::processes of the container are left" && exit 1; }
 pid=''
 echo "ANDROID WORKS IN THE CONTAINER"

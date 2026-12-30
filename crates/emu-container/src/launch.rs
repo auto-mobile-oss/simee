@@ -1133,16 +1133,21 @@ impl Container {
 
     /// Waits for the container to exit.
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.child.wait()
+        let status = self.child.wait()?;
+        self.attached.group.wait_empty(GONE);
+        Ok(status)
     }
 
     /// Stops the container hard: `unshare --kill-child` takes the pid namespace's init and
     /// everything under it down. (Android shuts down gracefully through `adb reboot -p`.)
     pub fn kill(&mut self) -> std::io::Result<()> {
         self.child.kill()?;
-        self.child.wait().map(drop)
+        self.wait().map(drop)
     }
 }
+
+/// How long the last of a container's processes may take to end after its `/init`.
+const GONE: Duration = Duration::from_secs(10);
 
 impl Drop for Container {
     fn drop(&mut self) {
