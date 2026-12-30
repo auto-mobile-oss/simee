@@ -101,6 +101,7 @@ final class PrototypePlatformDriver {
         previousLocationBlock: JSONValue?,
         previousSensorsBlock: JSONValue?,
         previousSpec: PrototypeSpec? = nil,
+        reset: Bool = false,
         previousSessionID: Int,
         sessionID: Int,
         snapshot: () -> [String: JSONValue]
@@ -113,7 +114,8 @@ final class PrototypePlatformDriver {
         registry.audioRecorder?.endShow()
         registry.configure(locationBlock: spec.locationBlock)
         registry.configure(sensorsBlock: spec.sensorsBlock, sessionID: sessionID)
-        registry.configureMedia(for: spec)
+        // A show of the same prototype goes on with its players, as it keeps each pager's page.
+        registry.configureMedia(for: spec, startsOver: reset || previousSpec?.id != spec.id)
         registry.configureAuth(for: spec)
         registry.configureCommerce(for: spec)
         do {

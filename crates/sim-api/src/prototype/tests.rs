@@ -91,6 +91,19 @@ pub(super) fn state_with(client: Client) -> State {
 }
 
 #[test]
+fn reset_goes_with_a_show_only_when_asked_for() {
+    let (client, seen) = fake(vec![], answering());
+    let mut state = state_with(client);
+    call(&mut state, json!({"action": "show", "spec": spec("one")})).unwrap();
+    call(&mut state, json!({"action": "show", "spec": spec("two"), "reset": true})).unwrap();
+    drop(state);
+    let shows: Vec<Value> = seen.join().unwrap().into_iter().filter(|r| r["type"] == "show_prototype").collect();
+    assert_eq!(shows.iter().map(|r| &r["reset"]).collect::<Vec<_>>(), [&Value::Null, &json!(true)]);
+    let refused = parse(&json!({"action": "patch", "id": "home", "patch": [], "reset": true})).err().expect("refused");
+    assert!(refused.contains("`reset` is for `action: show` only"), "{refused}");
+}
+
+#[test]
 fn show_then_patch_then_dismiss_send_the_right_requests_and_count_revisions() {
     let (client, seen) = fake(vec![], answering());
     let mut state = state_with(client);

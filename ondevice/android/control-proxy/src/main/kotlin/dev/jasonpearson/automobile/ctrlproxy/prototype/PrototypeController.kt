@@ -467,7 +467,8 @@ class PrototypeController(
    * false, it replaces that prototype in place: it stays on the display it was shown on
    * ([displayId] is ignored) and each pager keeps its page, matched by pager id and clamped to the
    * new page count. Each stack keeps its path with removed screen names dropped (or its start
-   * screen when none remain). The new spec's state is authoritative; values the user changed are
+   * screen when none remain). Each of its `media.players` with the same source goes on from where
+   * it was. The new spec's state is authoritative; values the user changed are
    * not carried over. Otherwise (another id, nothing shown, or [reset]) it is a fresh show on
    * [displayId], where null means the default display, exactly as before display targeting.
    *
@@ -833,7 +834,11 @@ class PrototypeController(
     val retiring = if (replaceOthers) surfaces.values.filter { it !== reused } else emptyList()
     reused?.runtime?.flushStorage()
     // A same-id show without a reset keeps its requests in flight; a reset or another id cancels.
-    if (preservePages && reused === previous) reused?.runtime?.handOverRequests(runtime)
+    // Its media players go on from where they were, too.
+    if (preservePages && reused === previous) {
+      reused?.runtime?.handOverRequests(runtime)
+      reused?.runtime?.handOverMedia(runtime)
+    }
     reused?.runtime?.cancelPlatformCalls()
     reused?.runtime?.close()
     idle.cancel()

@@ -352,6 +352,62 @@ class PrototypeMediaSessionTest {
     session.close()
   }
 
+  /** The session of another show of the same prototype, after [old]'s. */
+  private fun TestScope.shownAgain(old: PrototypeMediaSession, players: String) =
+    (PrototypeMediaModule(
+        engine,
+        // A show uploads its assets again, each under a new file name.
+        { id -> "file:///$id-again.mp4" },
+        UnconfinedTestDispatcher(testScheduler),
+      )
+      .session(backgroundScope) as PrototypeMediaSession)
+      .also {
+        it.takeOver(old)
+        old.close()
+        it.configure(spec(players))
+      }
+
+  @Test
+  fun `another show goes on with the players whose source stays`() = runTest {
+    val more = ""","other":{"kind":"video","source":{"asset":"%s"}}"""
+    val main = players("main" to """{"asset":"clip"}""")
+    val old = session(main + more.format("a"))
+    engine.players.forEach { it.ready() }
+    old.does("setRate", ""","rate":2""")
+    old.does("play")
+    engine.players[0].advance(700)
+    old.does("seek", ""","player":"other","positionMs":300""")
+    val new = shownAgain(old, main + more.format("b"))
+    assertEquals(listOf(1, 1, 0, 0), engine.players.map { it.releases })
+    assertEquals("at twice the rate", "1400", new.text("positionMs"))
+    assertEquals("true", new.text("playing"))
+    assertEquals(2.0, engine.players[2].rate, 0.0)
+    assertEquals("another file starts at its start", "0", new.text("positionMs", "other"))
+    assertEquals("false", new.text("playing", "other"))
+    new.close()
+  }
+
+  @Test
+  fun `a player that had ended stays at its end without ending again`() = runTest {
+    val main = players("main" to """{"asset":"clip"}""")
+    val old = session(main)
+    engine.players[0].ready()
+    old.does("play")
+    engine.players[0].advance(10_000)
+    val new = shownAgain(old, main)
+    val heard = mutableListOf<PlatformEvent>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+      new.events.collect { heard += it }
+    }
+    assertEquals(10_000L, engine.players[1].positionMs)
+    engine.players[1].ended()
+    assertEquals("ended", new.text("status"))
+    assertTrue(heard.none { it.name == "media.ended" })
+    new.does("play")
+    assertEquals(0L, engine.players[1].positionMs)
+    new.close()
+  }
+
   @Test
   fun `more players than decoders take turns, the longest unused first`() = runTest {
     val session = session(players("main" to """{"asset":"m"}"""))

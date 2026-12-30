@@ -937,6 +937,9 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   shows most. `/platform/media/players/<id>` has the status, position and length, and `media.statusChanged`,
   `media.ended` and `media.error` fire as the contract says. `positionKey` follows the player; a value written to
   it, by a slider for one, seeks once it has rested for 250 ms.
+- **Shown again.** A `show` of the prototype on screen keeps the players in `media.players` whose source stays the same:
+  each keeps its position, rate, volume and captions, and goes on playing if it was. `reset: true` on `show` (`simee prototype <device> show --reset`), or another prototype in
+  between, starts them over. A node with a `source` of its own starts over at every show.
 - **What it plays.** Uploads, picked and captured videos, voice notes, and the media saved with a prototype that
   CtrlProxy opens from its shortcut: a source is `{asset}`, or `{data}` that names one, loaded again when a write
   to `/data` names another. A picture among the picks is `source_not_found`. Media3 is linked without an HTTP client and gets files and packaged assets only.

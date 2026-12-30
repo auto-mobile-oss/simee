@@ -204,7 +204,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     /// every player goes, whatever is still on screen. `fresh` is a show rather than a change of what is
     /// shown, and gives a player whose file was missing another try. Returns whether the state changed.
     @discardableResult
-    func configure(_ spec: PrototypeSpec?, fresh: Bool) -> Bool {
+    func configure(_ spec: PrototypeSpec?, fresh: Bool, startsOver: Bool = false) -> Bool {
         let before = state
         guard let spec else {
             entries.forEach(remove)
@@ -215,7 +215,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         }
         data = spec.data
         let declared = spec.media?.objectFields?["players"]?.objectFields ?? [:]
-        for entry in entries where entry.owner == nil && entry.source != declared[entry.id]?.objectFields?["source"] {
+        for entry in entries where entry.owner == nil
+            && (startsOver || entry.source != declared[entry.id]?.objectFields?["source"])
+        {
             if let slot = entry.slot { waiting.append(slot) }
             remove(entry)
         }
