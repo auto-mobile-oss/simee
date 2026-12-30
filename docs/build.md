@@ -982,7 +982,7 @@ with other features than `--workspace`). Not done; main still runs every test af
 
 Measured on a Hive worker VM (Intel Xeon 2.2 GHz, **4 CPUs**, 3.8 GB, mold, rustc 1.99.1), not a Fly
 runner: the absolute seconds are about twice a Fly runner's, so read the ratios. The command is the
-`linux` job's (`cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1
+`linux` job's (`cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus
 --cargo-profile ci --no-run`) with `CARGO_INCREMENTAL=1`, warm, after a one-line change appended to
 `crates/sim-core/src/lib.rs` or `crates/sim-api/src/lib.rs`. The linker was wrapped to log each link's
 wall time.
@@ -1024,7 +1024,7 @@ wall time.
   differences between the merge commits a runner builds one after another, not stale mtimes, a
   deleted file or an environment difference. Measured on 2026-12-20 on a scratch pull request (#4682,
   closed) whose `linux` job, on Fly runners, ran the job's own build (`cargo test --no-run --locked
-  --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci -v`,
+  --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus --profile ci -v`,
   `CARGO_INCREMENTAL=1`) and printed cargo's `Dirty <crate>: <reason>` lines, with `git reflog`
   naming the checkout before it. Each row is one `linux` job (`gh api .../jobs/<id>/logs`):
 

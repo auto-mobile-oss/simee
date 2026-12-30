@@ -1317,7 +1317,7 @@ shell)
     "getprop") exec "$d/adb-shell-getprop" "$@";;
     "input") exec "$d/adb-shell-input" "$@";;
     "m=/data/local/tmp/simee-messages-off;") exec "$d/adb-shell-messages-off" "$@";;
-    "pm") exec "$d/adb-shell-pm" "$@";;
+    "pm"|"f=/data/system/users/0/package-restrictions.xml;") exec "$d/adb-shell-pm" "$@";;
     "ps") exec "$d/adb-shell-ps" "$@";;
     # A guest that never finishes writing while `sync.hangs` is there.
     "sync") [ ! -e "$d/sync.hangs" ] || exec sleep 30; exit 0;;
@@ -2697,12 +2697,7 @@ case "$2" in
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;
     "pm list packages; echo @disabled; pm list packages -d") installed; echo @disabled; cat "$d/disabled" 2>/dev/null || true;;
     "pm disable-user "*|"pm enable "*)
-      # The guest's flush suffix (profile::FLUSH) has semicolons of its own: it is cut off and
-      # answered at the end, in order: `flush.stuck` beside the script (the file never changes:
-      # @timeout), `noroot` (no su: @blind), else @flushed. The state is kept as the guest has it
-      # when the flush runs, so a stop before it loses nothing here; the sequence is in adb.log.
-      line=${2%%; f=/data/system/users/0/package-restrictions.xml*}
-      echo "$line" | tr ';' '\n' | while read -r c; do
+      echo "$2" | tr ';' '\n' | while read -r c; do
         p=${c##* }
         case "$c" in
           "pm disable-user --user 0 com.google.android.partnersetup")
@@ -2715,13 +2710,15 @@ case "$2" in
             echo "Package $p new state: enabled";;
           "echo @disabled") echo @disabled;;
           "pm list packages -d") cat "$d/disabled" 2>/dev/null || true;;
+          "echo \"@written"*) if [ -e "$d/noroot" ]; then echo "@written "; else echo "@written 2026-12-30 06:28:46.160000010 -0600"; fi;;
         esac
-      done
-      if [ "$line" != "$2" ]; then
-        if [ -e "$d/flush.stuck" ]; then echo @timeout
-        elif [ -e "$d/noroot" ]; then echo @blind
-        else echo @flushed; fi
-      fi;;
+      done;;
+    # The wait for the package state's write (sim_android::profile): `flush.stuck` beside the script (the
+    # file never changes: @timeout), `noroot` (no su: @blind), else @flushed.
+    "f=/data/system/users/0/package-restrictions.xml; "*)
+      if [ -e "$d/flush.stuck" ]; then echo @timeout
+      elif [ -e "$d/noroot" ]; then echo @blind
+      else echo @flushed; fi;;
     "pm list packages -3 -f") printf 'package:/data/app/~~Ab==/com.example.app-Cd==/base.apk=com.example.app\n';;
     "pm list packages") printf 'package:com.android.settings\npackage:com.example.zeta\npackage:android\npackage:com.example.app\n';;
     # `pm list packages <text>` lists every name that holds the text.

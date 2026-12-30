@@ -1,4 +1,4 @@
-//! The process that decodes video for an app (#5702). An app's `MediaCodec` (`app/src/Codecs.kt`) asks for it over two
+//! The process that decodes video and sound for an app (#5702). An app's `MediaCodec` (`app/src/Codecs.kt`) asks for it over two
 //! named pipes in the run's folder; it is started when the first request comes, so an app that plays nothing costs a
 //! thread that sleeps. What it decodes is the app's, so it is confined as the app is, to a folder of its own that stays
 //! empty: it reads and writes nothing but the two pipes, which this process opened for it.
@@ -31,7 +31,7 @@ pub(crate) fn beside<T>(codecs: Option<&Codecs<'_>>, sandbox: Option<&Sandbox>, 
     std::thread::scope(|s| {
         s.spawn(|| {
             if let Err(e) = serve(codecs, sandbox, work, &over, &ended) {
-                eprintln!("simee: the app gets no video: {e}");
+                eprintln!("simee: the app gets no video or sound: {e}");
             }
         });
         let out = app();

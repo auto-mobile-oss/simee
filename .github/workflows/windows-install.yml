@@ -125,6 +125,10 @@ jobs:
           name="simee-v$VERSION-x86_64-pc-windows-msvc"
           mkdir -p "pkg/$name/emulator" dist
           cp LICENSE README.md CHANGELOG.md "pkg/$name/"
+          python3 scripts/release/licenses.py "pkg/$name/THIRD_PARTY_LICENSES.txt" --target x86_64-pc-windows-msvc \
+            --package simee --package simee-emu
+          python3 scripts/release/licenses.py "pkg/$name/THIRD_PARTY_LICENSES-desktop.txt" --target x86_64-pc-windows-msvc \
+            --manifest desktop/Cargo.toml
           cp target/dist/simee.exe target/dist/emu.exe desktop/target/dist/simee-desktop.exe "pkg/$name/"
           cp target/dist/emu.exe "pkg/$name/emulator/emu.exe"
           (cd pkg && 7z a -tzip "../dist/$name.zip" "$name" > /dev/null)

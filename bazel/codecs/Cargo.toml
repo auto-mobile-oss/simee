@@ -18,3 +18,5 @@ openh264-sys2 = { version = "0.9", default-features = false }
 re_rav1d = { version = "0.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 rust_h265 = { version = "0.4", default-features = false }
 rusty_vp9 = { version = "0.3", default-features = false }
+rusty_aac = { version = "2.3", default-features = false }
+opus-pure = { version = "0.2.7", default-features = false }

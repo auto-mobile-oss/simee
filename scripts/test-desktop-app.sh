@@ -44,8 +44,8 @@ while [ \$# -gt 0 ]; do
   [ "\$1" = --target-dir ] && dir=\$2
   shift
 done
-mkdir -p "\$dir/release"
-echo app-exe >"\$dir/release/simee-desktop"
+mkdir -p "\$dir/release" "\$dir/t-1/release"
+echo app-exe | tee "\$dir/t-1/release/simee-desktop" >"\$dir/release/simee-desktop"
 STUB
 # codesign records what it signed and whether the shim was in the bundle by then.
 cat >"$work/bin/codesign" <<STUB
@@ -72,6 +72,15 @@ check "its hooks are beside it" "$(is [ "$(cat "$app/Contents/MacOS/ios-camera/l
 check "no fixture app in the bundle" "$(is [ ! -e "$app/Contents/MacOS/ios-camera/CameraFixture.app" ])"
 check "Info.plist carries the version" "$(is grep -q '<string>1.2.3</string>' "$app/Contents/Info.plist")"
 check "the bundle is signed ad hoc with the shim inside" "$(is grep -qx "shim-in -f -s - $app" "$work/codesign.log" 2>/dev/null)"
+
+# release.yml's bundle, which is what users get, carries the notices before it is signed.
+mkdir -p "$fake/scripts/release"
+echo license >"$fake/LICENSE"
+echo 'import sys; open(sys.argv[1], "w").write("notices of " + " ".join(sys.argv[2:4]))' >"$fake/scripts/release/licenses.py"
+PATH="$work/bin:$PATH" bash "$fake/scripts/desktop-app.sh" --target t-1 >/dev/null 2>"$work/err"
+resources=$fake/desktop/target/app/t-1/release/simee.app/Contents/Resources
+check "a release's bundle carries the notices" "$(is [ "$(cat "$resources/THIRD_PARTY_LICENSES.txt" 2>/dev/null)" = "notices of --target t-1" ])"
+check "and simee's license" "$(is [ -f "$resources/LICENSE" ])"
 
 rm -rf "$fake/desktop/target" "$work/codesign.log"
 out=$(FAKE_SHIM_FAIL=1 PATH="$work/bin:$PATH" bash "$fake/scripts/desktop-app.sh" 2>"$work/err")

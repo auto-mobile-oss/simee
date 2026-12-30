@@ -81,6 +81,9 @@ object Natives {
   /** Has MediaCodec's natives and MediaCodecList's answered by [answers] (Codecs.kt). */
   @JvmStatic external fun codecs(codec: Class<*>, list: Class<*>, answers: Class<*>): Boolean
 
+  /** AudioTrack's and what AudioSystem says of the way out, which [answers] (Sounds) has. */
+  @JvmStatic external fun sounds(track: Class<*>, system: Class<*>, answers: Class<*>): Boolean
+
   /** Has android.os.Trace's sections, and this program's spans, kept from here on. */
   @JvmStatic external fun spans(trace: Class<*>): Boolean
 

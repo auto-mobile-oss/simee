@@ -235,6 +235,10 @@ openh264-sys2 = { version = "0.9", default-features = false }
 rust_h265 = { version = "0.4", default-features = false }
 rusty_vp9 = { version = "0.3", default-features = false }
 re_rav1d = { version = "0.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+# Sound for an app on host ART (sim-camera's `aac` and `opus` features, `host_app`): pure Rust, no C. rusty_aac without its `simd`
+# has next to no `unsafe` and is still hundreds of times faster than the sound plays. opus-pure is a port of libopus (BSD-3-Clause).
+rusty_aac = { version = "2.3", default-features = false }
+opus-pure = { version = "0.2.7", default-features = false }
 # WebRTC for the WHIP publisher (sim-rtc): sans-IO, no async runtime (webrtc-rs needs tokio). No
 # crypto backend here: sim-rtc picks CryptoKit on Apple targets and opts into RustCrypto on Linux
 # (whose certificate generation builds aws-lc's C, which would break cross-target clippy).
@@ -425,6 +429,10 @@ opt-level = 2
 [profile.dev.package.rusty_vp9]
 opt-level = 3
 [profile.dev.package.re_rav1d]
+opt-level = 3
+[profile.dev.package.rusty_aac]
+opt-level = 3
+[profile.dev.package.opus-pure]
 opt-level = 3
 [profile.dev.package.simee-camera]
 opt-level = 3

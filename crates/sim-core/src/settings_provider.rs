@@ -355,14 +355,15 @@ pub fn agent_reply(text: &str) -> Result<serde_json::Value, AgentError> {
 /// `users`, a service dump, `appops get`, `ime list`, `ime current` and `ime editor`), a provider `put` or
 /// `delete` (the row ends with the value either way), and the service commands that set a state
 /// rather than add to one: `appops set`, `cmd notification allow_dnd`, `disallow_dnd`,
-/// `allow_listener` and `disallow_listener`, `cmd package grant` and `revoke`, and its queries. Anything else
+/// `allow_listener` and `disallow_listener`, `cmd package grant` and `revoke`, and its queries, and writing the
+/// package state out (`flush_packages`). Anything else
 /// (an intent, a notification post, a content insert or call, a log read that clears, `quit`) is
 /// never repeated.
 pub fn agent_repeatable(request: &serde_json::Value) -> bool {
     let field = |k: &str| request.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
     let verb = request.get("args").and_then(|a| a.get(0)).and_then(serde_json::Value::as_str).unwrap_or("");
     match field("op") {
-        "get" | "list" | "ping" | "clock" | "users" | "put" | "delete" | "capture" => true,
+        "get" | "list" | "ping" | "clock" | "users" | "put" | "delete" | "capture" | "flush_packages" => true,
         "ime" => matches!(field("action"), "list" | "current" | "editor"),
         "svc" => match (field("call"), field("service")) {
             ("dump", _) => true,

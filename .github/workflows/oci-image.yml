@@ -76,6 +76,8 @@ jobs:
           name="simee-v$version-$TARGET"
           mkdir -p "dist/$name/emulator"
           cp LICENSE README.md CHANGELOG.md target/release/simee target/release/emu "dist/$name/"
+          python3 scripts/release/licenses.py "dist/$name/THIRD_PARTY_LICENSES.txt" --target "$TARGET" \
+            --package simee --package simee-emu --features simee/openh264
           ln "dist/$name/emu" "dist/$name/emulator/emu"
           cd dist
           tar czf "$name.tar.gz" "$name"

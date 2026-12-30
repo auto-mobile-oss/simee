@@ -444,6 +444,7 @@ jobs:
       #   (g++ is on the runner) and `scripts/check.sh` lints the Linux target from macOS with no
       #   C++ cross toolchain. nasm gives it the x86_64 assembly (2.4x faster; the build warns
       #   without it).
+      # - `aac`, `opus`: `simee-camera`'s pure-Rust sound decoders for `host_app`
       # - `hevc`, `vp9`, `av1`: `simee-camera`'s pure-Rust HEVC, VP9 and AV1 `video:` decoders
       #   (#682), forwarded like `openh264`. Off by default (binary size, and HEVC's patents).
       # - `tls`: the MCP server's HTTPS transport (`simee-mcp`, #481). On by default (#714).
@@ -454,8 +455,16 @@ jobs:
       # seconds, but the Azure mirror sometimes serves it at 60 kB/s (14-17 min, #1716): the script
       # bounds each attempt and moves to the next mirror, and the step's own limit fails it clearly
       # before the job's.
-      - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
         if: steps.scope.outputs.run == 'true'
+      # A crate with no license text would stop a release: said here, on the pull request that adds it.
+      - name: Every linked crate has its notice
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            python3 scripts/release/licenses.py "$RUNNER_TEMP/licenses.txt" --target "$target" --package simee --package simee-emu \
+              --features simee/openh264,simee/vp9,simee/av1,simee/aac,simee/opus,simee-emu/openh264
+          done
       # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
@@ -469,7 +478,7 @@ jobs:
           du -sm target | sed 's/^/target before the trim, MB: /'
           cargo clippy --locked --all-targets --profile ci --message-format=json -- -D warnings > "$m.1.json"
           RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci --message-format=json > "$m.2.json"
-          cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci --message-format=json -- -D warnings > "$m.3.json"
+          cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci --message-format=json -- -D warnings > "$m.3.json"
           "$bin" prune --profile-dir target/ci "$m".?.json
           du -sm target | sed 's/^/target after the trim, MB: /'
       # The entry carries no rustdoc output (#3309): the next run deletes it before `cargo doc`, so
@@ -581,6 +590,7 @@ jobs:
       #   (g++ is on the runner) and `scripts/check.sh` lints the Linux target from macOS with no
       #   C++ cross toolchain. nasm gives it the x86_64 assembly (2.4x faster; the build warns
       #   without it).
+      # - `aac`, `opus`: `simee-camera`'s pure-Rust sound decoders for `host_app`
       # - `hevc`, `vp9`, `av1`: `simee-camera`'s pure-Rust HEVC, VP9 and AV1 `video:` decoders
       #   (#682), forwarded like `openh264`. Off by default (binary size, and HEVC's patents).
       # - `tls`: the MCP server's HTTPS transport (`simee-mcp`, #481). On by default (#714).
@@ -636,10 +646,10 @@ jobs:
         # `--tests`: the targets with `test = true` (libraries, binaries, integration tests). Without it
         # cargo also builds and links every example (28 of 96 links), none of which a test runs
         # (docs/build.md "The linux job on Fly: the build"); `linux-lint` still compiles them.
-        run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads "$TEST_THREADS"
+        run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus --cargo-profile ci --hide-progress-bar --test-threads "$TEST_THREADS"
       # The pull request's build (same packages, targets and features), so the entry this job saves
       # holds what pull requests build (docs/build.md "A fresh entry on every push to main").
-      - run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8 -E 'package(=simee-encode) + package(=simee-camera) + package(=simee-netshape) + package(=simee-mcp) + package(=simee-api) + package(=simee-api-record) + package(=simee)'
+      - run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus --cargo-profile ci --hide-progress-bar --test-threads 8 -E 'package(=simee-encode) + package(=simee-camera) + package(=simee-netshape) + package(=simee-mcp) + package(=simee-api) + package(=simee-api-record) + package(=simee)'
         if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
@@ -652,7 +662,7 @@ jobs:
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
       # The tests' own selection and features, already built above: another one compiles simee-core and what needs it again.
-      - run: scripts/check-volumes.sh --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar
+      - run: scripts/check-volumes.sh --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus --cargo-profile ci --hide-progress-bar
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
@@ -672,7 +682,7 @@ jobs:
           m="$RUNNER_TEMP/prune"
           bin=ci-setup
           du -sm target | sed 's/^/target before the trim, MB: /'
-          cargo test --no-run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
+          cargo test --no-run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus --profile ci --message-format=json > "$m.4.json"
           "$bin" prune --profile-dir target/ci "$m".?.json
           du -sm target | sed 's/^/target after the trim, MB: /'
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
@@ -930,9 +940,9 @@ jobs:
       # it as coverage grows, never lower it to get green. Pull requests run the tests only.
       # After a merge only (scripts/ci/job-scope.sh skips it on pull requests and merge groups,
       # whose `linux` runs every test uninstrumented), with `linux`'s off-by-default features
-      # (`openh264`, `hevc`, `vp9`, `av1`). The tests that exist only without `openh264` run in
+      # (`openh264`, `hevc`, `vp9`, `av1`, `aac`, `opus`). The tests that exist only without `openh264` run in
       # `linux-tls-off`.
-      - run: cargo llvm-cov nextest --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
+      - run: cargo llvm-cov nextest --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee/aac,simee/opus --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
