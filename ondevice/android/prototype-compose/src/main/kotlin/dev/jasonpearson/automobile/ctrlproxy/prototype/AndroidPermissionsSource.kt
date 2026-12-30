@@ -208,7 +208,10 @@ internal class FrameworkPermissionsGateway(
   private val activityResultRegistry: ActivityResultRegistry = activity.activityResultRegistry,
   override val permission: PrototypeRuntimePermission? = PrototypeRuntimePermission.NOTIFICATIONS,
   private val slot: PrototypePromptSlot = PrototypePromptSlot(),
-  /** What one dialog asks for; a grant of any of them is a grant. */
+  /**
+   * What one dialog asks for; a grant of any of them is a grant, except Bluetooth, which needs both
+   * to scan and then connect.
+   */
   private val manifestNames: List<String> = permission?.manifests.orEmpty(),
 ) : AndroidPermissionsGateway {
   override val declared by lazy { manifestNames.any { declaresPermission(activity, it) } }
@@ -231,9 +234,13 @@ internal class FrameworkPermissionsGateway(
         !activity.isDestroyed &&
         activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
-  override val granted
-    get() = manifestNames.any {
-      activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+  override val granted: Boolean
+    get() {
+      val one = { name: String ->
+        activity.checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
+      }
+      return if (permission == PrototypeRuntimePermission.BLUETOOTH) manifestNames.all(one)
+      else manifestNames.any(one)
     }
 
   override val notificationsEnabled

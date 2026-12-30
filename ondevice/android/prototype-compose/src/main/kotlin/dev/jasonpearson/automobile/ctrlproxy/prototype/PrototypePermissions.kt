@@ -35,6 +35,11 @@ enum class PrototypeRuntimePermission(val wire: String, val manifests: List<Stri
   CAMERA("camera", listOf("android.permission.CAMERA")),
   MICROPHONE("microphone", listOf("android.permission.RECORD_AUDIO")),
   LOCATION("location", locationPermissions(PrototypeLocationAccuracy.PRECISE)),
+  /** Android 12's "Nearby devices", which only a host with a BLE radio asks for (#4095). */
+  BLUETOOTH(
+    "bluetooth",
+    listOf("android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT"),
+  ),
 }
 
 /** One permission's authorization. One collection owns one permission-result registration. */
