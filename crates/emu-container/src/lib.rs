@@ -6,6 +6,8 @@
 //! - [`select`]: which backend runs a guest, in the owner's order (KVM, container, software mode) with
 //!   `-backend` to override. [`choose`] is the one function `apps/emu` calls.
 //! - [`image`]: the official Redroid image, pinned by SHA-256, downloaded only on request.
+//! - [`apex`]: the image's APEX packages, unpacked with it because a container can't mount them.
+//! - [`cgroup`]: a control group of the container's own, from systemd.
 //! - [`launch`]: the namespaces, mounts and `/init` arguments as data, and the runner.
 //!
 //! Safe Rust throughout: namespaces and mounts go through `unshare(1)` and `mount(8)`.
@@ -14,11 +16,14 @@
 //! empty on Windows.
 #![cfg(unix)]
 
+pub mod apex;
+pub mod cgroup;
 pub mod helper;
 pub mod image;
 pub mod launch;
 pub mod net;
 pub mod probe;
+pub mod reach;
 pub mod select;
 
 pub use select::{Availability, Backend, Facts, Selection, choose};
@@ -99,10 +104,13 @@ fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, 
         launch::remove_tree(req.idmap, helper, &paths.rootfs)?;
         launch::prepare_dir(req.idmap, &paths.rootfs)?;
         // Unpack inside the container's user namespace, so file owners land as the container sees
-        // them (script: wait for the id maps, then tar).
-        let tar = image::unpack_command(&layer, &paths.rootfs).iter().map(|a| launch::quote(a)).collect::<Vec<_>>().join(" ");
-        let child =
-            launch::spawn_isolated(req.idmap, &format!("set -eu\nread -r _go\nexec {tar}\n"), helper, Stdio::null(), Stdio::piped())?;
+        // them (script: wait for the id maps, then tar, then the APEX packages in what it wrote).
+        let words = |argv: Vec<String>| argv.iter().map(|a| launch::quote(a)).collect::<Vec<_>>().join(" ");
+        let tar = words(image::unpack_command(&layer, &paths.rootfs));
+        let apexes = words(req.helper.argv(&["unpack-apexes".into(), paths.rootfs.display().to_string()]));
+        let script = format!("set -eu\nread -r _go\n{tar}\nexec {apexes}\n");
+        let reach = [layer.as_path(), &paths.rootfs, &req.helper.program];
+        let child = launch::spawn_isolated(req.idmap, &script, helper, &reach, Stdio::null(), Stdio::piped())?;
         let out = child.wait_with_output().map_err(|err| Error::Spawn { command: "unshare tar".into(), err })?;
         if !out.status.success() {
             launch::remove_tree(req.idmap, helper, &paths.rootfs)?;
@@ -112,7 +120,8 @@ fn ensure_pinned(img: &image::Pinned, pin: &image::ArchPin, req: &ImageRequest, 
                 detail: format!(": {}", String::from_utf8_lossy(&out.stderr).trim()),
             });
         }
-        std::fs::write(&paths.unpacked, format!("{}\n", pin.layer)).map_err(|e| image::Error::Io(paths.unpacked.clone(), e))?;
+        std::fs::write(&paths.unpacked, format!("{}\n", image::unpacked_marker(pin)))
+            .map_err(|e| image::Error::Io(paths.unpacked.clone(), e))?;
     }
     Ok(paths)
 }
@@ -182,17 +191,17 @@ mod tests {
         let idmap = launch::IdMap::for_host(&probe::FsView, rustix::process::getegid().as_raw()).expect("an id mapping for this user");
         let (img, pin) = (hello_image(), HELLO);
         copy_dir(Path::new(HELLO_LAYOUT), &image::paths(&c, &img, &pin).layout);
-        let req = request(&c, image::Fetch::Denied, &idmap);
         // The helper binary sits next to the test executable's `deps` directory. An unprivileged
         // user's container needs it to become the namespace's root.
         let program =
             std::env::current_exe().expect("test exe").parent().and_then(Path::parent).expect("target dir").join("simee-container-helper");
         assert!(program.is_file(), "{} isn't built: run `cargo test` for the whole package", program.display());
         let helper = launch::Helper { program, prefix: vec![] };
+        let req = ImageRequest { helper: &helper, ..request(&c, image::Fetch::Denied, &idmap) };
         let helper = Some(&helper);
         let paths = ensure_pinned(&img, &pin, &req, helper).expect("unpacked");
         assert!(paths.rootfs.join("hello").is_file(), "the layer's one file");
-        assert_eq!(std::fs::read_to_string(&paths.unpacked).expect("marker").trim(), pin.layer);
+        assert_eq!(std::fs::read_to_string(&paths.unpacked).expect("marker").trim(), image::unpacked_marker(&pin));
         assert_eq!(image::next_step(&paths, &pin, image::Fetch::Denied).expect("step"), image::Step::Ready);
         // Ready means no work: a second call changes nothing.
         let again = ensure_pinned(&img, &pin, &req, helper).expect("ready");
@@ -205,8 +214,10 @@ mod tests {
             "set -eu\nread -r _go\nmkdir -p {0}/x\ntouch {0}/x/f\nchown -R 1:1 {0}/x\n",
             launch::quote(&paths.rootfs.display().to_string())
         );
-        let out =
-            launch::spawn_isolated(&idmap, &mk, helper, Stdio::null(), Stdio::piped()).expect("spawn").wait_with_output().expect("wait");
+        let out = launch::spawn_isolated(&idmap, &mk, helper, &[&paths.rootfs], Stdio::null(), Stdio::piped())
+            .expect("spawn")
+            .wait_with_output()
+            .expect("wait");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         std::fs::remove_file(&paths.unpacked).expect("forget the marker");
         let again = ensure_pinned(&img, &pin, &req, helper).expect("re-unpacked over a tree with foreign owners");

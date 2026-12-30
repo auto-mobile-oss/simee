@@ -3,8 +3,12 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use std::ffi::{CString, c_int};
+use std::io::Write;
+use std::os::fd::{IntoRawFd, OwnedFd};
+
 use crate::jni::{Env, Object};
-use crate::phone_files;
+use crate::{names, phone_files};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -39,4 +43,36 @@ pub extern "C" fn Java_simee_host_Natives_network(e: Env, _class: Object, certif
         phone_files::set_certificates(folder);
     }
     set(if internet != 0 { Network::Online } else { Network::Refused });
+}
+
+/// `Natives.dns(config)`: the run's own names and servers, as the lines `names::parse` reads.
+#[cfg_attr(in_process, unsafe(no_mangle))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_simee_host_Natives_dns(e: Env, _class: Object, config: Object) {
+    if let Some(text) = e.text(config) {
+        names::set(names::parse(&text.to_string_lossy()));
+    }
+}
+
+/// `Natives.dnsAddresses(name)`: the name's addresses by the run's `dns`, with a space between; empty for none, and
+/// null when the host is to be asked.
+#[cfg_attr(in_process, unsafe(no_mangle))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_simee_host_Natives_dnsAddresses(e: Env, _class: Object, name: Object) -> Object {
+    let Some(name) = e.text(name) else { return std::ptr::null_mut() };
+    let Some(found) = names::lookup(&name.to_string_lossy()) else { return std::ptr::null_mut() };
+    let text = found.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
+    CString::new(text).map(|t| e.string(&t)).unwrap_or(std::ptr::null_mut())
+}
+
+/// `Natives.dnsAsk(name, kind)`: a file that will have the DNS message that answers, and then its end; -1 for none.
+#[cfg_attr(in_process, unsafe(no_mangle))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_simee_host_Natives_dnsAsk(e: Env, _class: Object, name: Object, kind: c_int) -> c_int {
+    let (Some(name), Ok(kind), Ok((from, mut to))) = (e.text(name), u16::try_from(kind), std::io::pipe()) else { return -1 };
+    // Looked up beside the caller, which waits for the file.
+    std::thread::spawn(move || {
+        let _ = to.write_all(&names::answer(&name.to_string_lossy(), kind));
+    });
+    OwnedFd::from(from).into_raw_fd()
 }

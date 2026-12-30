@@ -1,6 +1,7 @@
-//! Makes the committed fold recordings (#6295) in `testdata/recordings/v1/`: what a player and a reader's
+//! Makes the committed recordings (#6294, #6295) in `testdata/recordings/v1/`: what a player and a reader's
 //! tests open instead of a device's recording. No device, no person's data, no host path: the picture is
-//! drawn here and every row is made up, from fixed numbers.
+//! drawn here and every row is made up, from fixed numbers. The three of a foldable are made here, the small
+//! ones, each a state or a form of docs/recording-format.md, in `make_corpus/small.rs`.
 //!
 //! ```text
 //! cargo run -p simee-recording --example make_corpus                  # writes testdata/recordings/v1/
@@ -10,7 +11,12 @@
 //!
 //! - `fold-duo`: an iPhone Duo as a player gets it, a VP9 WebM; its hinge rows are as few as SpringBoard logs.
 //! - `fold-duo-segments`: the same take before its transcode, H.264 segments with an init per picture size.
-//! - `fold-pixel`: a Pixel Fold on emu, a WebM; its hinge is read ten times a second.
+//! - `fold-pixel`: a Pixel Fold on emu, a WebM; its hinge is read ten times a second. The angle is a ramp because
+//!   this hinge is moved gradually: `fold` with `folded` sets it at once, and a recording of that has no rows between.
+//!
+//! **The hinge's rows** are what a source can know. The first comes a little after the start. A Duo's first says
+//! what its lit screen says, as SpringBoard logs no pose at rest; on closing, both of its screens stay lit until
+//! the sweep ends, so `outer` starts there. `moving` on a row takes the next reading to know.
 //!
 //! **The picture** has the display's name, the recording's time, the frame's number, the hinge's angle, a red
 //! corner at the top left (yellow, blue and green follow clockwise) and a cross where each touch lands. Along the
@@ -31,11 +37,14 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 use sim_core::fold::{StockPosture, pixel_fold};
 use sim_core::signposts::{Collected, Interval, export::perfetto};
-use simee_recording::fmp4::{Fmp4Muxer, Sample as VideoSample, TIMESCALE};
+use simee_recording::fmp4::{Fmp4Muxer, Sample as VideoSample, TIMESCALE, tick_floor_ns};
 use simee_recording::recording::events::{Event, Flow, LogLine, Sample, encode};
 use simee_recording::recording::track::TrackWriter;
 use simee_recording::recording::{Manifest, SEGMENT_NS};
 use simee_recording::{playback, webm};
+
+#[path = "make_corpus/small.rs"]
+mod small;
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -45,6 +54,8 @@ const FPS: i64 = 30;
 /// 2026-12-01 09:00:00 UTC, and a host clock that had run for 1000 s: made up, so that nothing depends on the host.
 const ORIGIN_UNIX_NS: i64 = 1_796_115_600 * SEC;
 const ORIGIN_MONO_NS: i64 = 1_000 * SEC;
+/// Mach ticks in a nanosecond on Apple silicon, as a fraction: the stamps of the unified log are ticks.
+const MACH_TICKS: (i64, i64) = (3, 125);
 /// The rows of the long recording, all tracks together.
 const LONG_ROWS: usize = 100_000;
 
@@ -68,7 +79,7 @@ fn short(ffmpeg: &Path, dir: &Path) -> Res<()> {
     ] {
         make(ffmpeg, dir, &Spec { name, id, device, body, webm, folds: SHORT, cycles: 1, span_ns: 6_500 * MS, rows: None })?;
     }
-    Ok(())
+    small::make(ffmpeg, dir)
 }
 
 // ----- what is recorded
@@ -178,17 +189,19 @@ struct State {
     angle: f64,
     moving: bool,
     inner: bool,
-    /// The device's own words for the pose, where it has some.
+    /// The device's own words for the pose, where it has said some.
     said: Option<&'static str>,
 }
 
-/// The hinge's rows: the start, then for each sweep its start, the readings in it and its end.
+/// When the first reading of the device comes.
+const FIRST_READING: i64 = 20 * MS;
+
+/// The hinge's rows: the first reading, then for each sweep its start, the readings in it and its end.
 fn states(spec: &Spec) -> Vec<State> {
     let hinge = pixel_fold().hinge;
     let duo = spec.body.duo;
     let folded = |angle: f64| hinge.folded_at(angle as f32);
-    let start = duo.then_some("fullyClosed");
-    let mut out = vec![State { t: 0, angle: 0.0, moving: false, inner: false, said: start }];
+    let mut out = vec![State { t: FIRST_READING, angle: 0.0, moving: false, inner: false, said: None }];
     for cycle in 0..spec.cycles {
         let opens = cycle * spec.folds.period() + spec.folds.closed;
         let closes = opens + spec.folds.opening + spec.folds.open;
@@ -200,15 +213,16 @@ fn states(spec: &Spec) -> Vec<State> {
                 // (crates/sim-api/tests/fixtures/duo/), its 0.4 s sweep slowed down.
                 let at = |angle: f64| t0 + (d as f64 * (angle - from) / (to - from)) as i64;
                 if opening {
-                    row(t0, from, true, false, Some("fullyClosed"));
+                    // A pose has words once the hinge has moved.
+                    row(t0, from, true, false, (cycle > 0).then_some("fullyClosed"));
                     row(at(5.7), 5.7, true, false, Some("closed+toOpen"));
                     row(at(85.3), 85.3, true, true, Some("partiallyOpen+toOpen"));
                     row(t0 + d, to, false, true, Some("openFlat"));
                 } else {
                     row(t0, from, true, true, Some("openFlat"));
                     row(at(166.6), 166.6, true, true, Some("partiallyOpen+toClosed"));
-                    row(at(84.3), 84.3, true, false, Some("closed+toClosed"));
-                    row(at(2.2), 2.2, true, false, Some("fullyClosed"));
+                    row(at(84.3), 84.3, true, true, Some("closed+toClosed"));
+                    row(at(2.2), 2.2, true, true, Some("fullyClosed"));
                     row(t0 + d, to, false, false, Some("fullyClosed"));
                 }
             } else {
@@ -255,7 +269,11 @@ fn state_at(states: &[State], t: i64) -> (&State, f64) {
 
 fn state_line(body: &Body, s: &State) -> Res<Vec<u8>> {
     let angle = (s.angle * 10.0).round() / 10.0;
-    let (source, lit) = if body.duo { ("pose_log", "lit") } else { ("console", "console") };
+    let (source, lit) = match body.duo {
+        true if s.t == FIRST_READING => ("lit", "lit"),
+        true => ("pose_log", "lit"),
+        false => ("console", "console"),
+    };
     let mut rest = json!({
         "angle": angle, "posture": posture(body, s.angle), "display": if s.inner { "inner" } else { "outer" },
         "rotation": 0, "screen": "on", "src": {"angle": source, "display": lit},
@@ -427,7 +445,7 @@ fn flows(spec: &Spec, n: &mut Numbers) -> Vec<Flow> {
                 bytes_in: if matches!(status, None | Some(204 | 304)) { 0 } else { 200 + n.below(90_000) },
                 bytes_out: 180 + n.below(600),
                 ttfb_ms: status.map(|_| ttfb as f64),
-                http_version: Some("h2".into()),
+                http_version: None,
                 headers: BTreeMap::from([("accept".into(), "application/json".into())]),
             }
         })
@@ -435,6 +453,12 @@ fn flows(spec: &Spec, n: &mut Numbers) -> Vec<Flow> {
     // A flow is written when it ends, so starts are a little out of order, as in a real recording.
     out.sort_by_key(|f| f.end);
     out
+}
+
+/// A log line's own stamp at `t`: the unified log's in mach ticks, logcat's in nanoseconds.
+fn log_stamp(t: i64, ticks: bool) -> i64 {
+    let ns = ORIGIN_MONO_NS + t;
+    if ticks { ns * MACH_TICKS.0 / MACH_TICKS.1 } else { ns }
 }
 
 fn logs(spec: &Spec, count: usize, n: &mut Numbers) -> Vec<LogLine> {
@@ -456,7 +480,14 @@ fn logs(spec: &Spec, count: usize, n: &mut Numbers) -> Vec<LogLine> {
             // Errors and warnings are few.
             let pick = if n.below(12) == 0 { 5 + n.below(3) } else { n.below(5) } as usize;
             let (lvl, tag, msg) = said[pick];
-            LogLine { t, src_t: Some(ORIGIN_MONO_NS + t), lvl: lvl.into(), tag: tag.into(), pid: 4242, msg: format!("{msg} (line {i})") }
+            LogLine {
+                t,
+                src_t: Some(log_stamp(t, spec.body.duo)),
+                lvl: lvl.into(),
+                tag: tag.into(),
+                pid: 4242,
+                msg: format!("{msg} (line {i})"),
+            }
         })
         .collect()
 }
@@ -672,21 +703,41 @@ fn runs(spec: &Spec, states: &[State]) -> Vec<Run> {
     out
 }
 
+/// Frames `first..end`, all of one size.
+struct Stretch {
+    size: (usize, usize),
+    first: i64,
+    end: i64,
+}
+
+/// The video's clock: when frame `n` is on it, and where a ring save's origin is on it (none in a take, whose
+/// index has the times as they were).
+struct Times<'a> {
+    pts: &'a dyn Fn(i64) -> i64,
+    base_ns: Option<u64>,
+}
+
+fn write_segments(ffmpeg: &Path, dir: &Path, spec: &Spec, states: &[State], touches: &[Touch], runs: &[Run]) -> Res<u64> {
+    let stretches: Vec<Stretch> = runs.iter().map(|r| Stretch { size: spec.body.glass(r.inner).pic, first: r.first, end: r.end }).collect();
+    segments(ffmpeg, dir, &stretches, &Times { pts: &Spec::frame_ns, base_ns: None }, |n| draw(spec, states, touches, n).1)
+}
+
 /// `video/` as the recorder writes it: a segment is cut at the first IDR past 1.5 s, and where the picture's size
 /// changes, which also starts a new init segment. One muxer makes them all, as there, so a later init's `avc1` box
 /// still says the first picture's size and its SPS the true one.
-fn write_segments(ffmpeg: &Path, dir: &Path, spec: &Spec, states: &[State], touches: &[Touch], runs: &[Run]) -> Res<u64> {
+fn segments(ffmpeg: &Path, dir: &Path, runs: &[Stretch], times: &Times<'_>, picture: impl Fn(i64) -> Picture) -> Res<u64> {
     let video = dir.join("video");
     fs::create_dir_all(&video)?;
-    let (w, h) = spec.body.glass(runs[0].inner).pic;
+    let (w, h) = runs[0].size;
     let mut muxer = Fmp4Muxer::new(w as u16, h as u16, TIMESCALE);
     let (mut seq, mut bytes, mut index) = (0u32, 0, String::new());
+    // A save's are what a reader gets: a sample's `tfdt` read back, less the base.
+    let at = |t: u64| times.base_ns.map_or(t, |base| tick_floor_ns(t, TIMESCALE).saturating_sub(base));
     for run in runs {
         let raw = dir.join("run.h264");
         let args = "-c:v libx264 -preset veryslow -tune animation -profile:v baseline -crf 24 -g 30 -keyint_min 30 -sc_threshold 0 \
                     -x264-params aud=1:scenecut=0 -bsf:v filter_units=remove_types=6 -f h264";
-        let pictures = (run.first..run.end).map(|n| draw(spec, states, touches, n).1);
-        encode_with(ffmpeg, spec.body.glass(run.inner).pic, args, &raw, pictures)?;
+        encode_with(ffmpeg, run.size, args, &raw, (run.first..run.end).map(&picture))?;
         let stream = fs::read(&raw)?;
         fs::remove_file(&raw)?;
         let units = access_units(&stream);
@@ -697,7 +748,7 @@ fn write_segments(ffmpeg: &Path, dir: &Path, spec: &Spec, states: &[State], touc
             .zip(units)
             .map(|(n, annexb)| VideoSample {
                 annexb,
-                pts_ns: Spec::frame_ns(n) as u64,
+                pts_ns: (times.pts)(n) as u64,
                 keyframe: annexb.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 5),
             })
             .collect();
@@ -709,8 +760,8 @@ fn write_segments(ffmpeg: &Path, dir: &Path, spec: &Spec, states: &[State], touc
             let part = &samples[from..to];
             let made = muxer.segment(part, seq + 1)?;
             let mut line = json!({
-                "seq": seq, "t_ns": start, "end_ns": Spec::frame_ns(run.first + to as i64), "bytes": made.media.len(),
-                "idr_t_ns": part.iter().filter(|s| s.keyframe).map(|s| s.pts_ns).collect::<Vec<_>>(), "samples": part.len(),
+                "seq": seq, "t_ns": at(start), "end_ns": at((times.pts)(run.first + to as i64) as u64), "bytes": made.media.len(),
+                "idr_t_ns": part.iter().filter(|s| s.keyframe).map(|s| at(s.pts_ns)).collect::<Vec<_>>(), "samples": part.len(),
             });
             if let Some(init) = made.new_init {
                 let name = if seq == 0 { "init.mp4".to_owned() } else { format!("init-{seq:06}.mp4") };
@@ -731,14 +782,18 @@ fn write_segments(ffmpeg: &Path, dir: &Path, spec: &Spec, states: &[State], touc
     Ok(bytes)
 }
 
-fn write_webm(ffmpeg: &Path, dir: &Path, spec: &Spec, states: &[State], touches: &[Touch]) -> Res<u64> {
-    let (w, h) = spec.body.canvas();
-    // The transcode's own settings, in one pass; the long one is made faster.
-    let speed = if spec.rows.is_some() { 5 } else { 2 };
-    let args = format!(
+/// The transcode's own settings, in one pass.
+fn webm_args(speed: u8) -> String {
+    format!(
         "-an -c:v libvpx-vp9 -b:v 0 -crf 36 -deadline good -cpu-used {speed} -row-mt 0 -tune-content screen -g 60 -auto-alt-ref 0 \
          -enc_time_base:v 1/1000 -f webm"
-    );
+    )
+}
+
+fn write_webm(ffmpeg: &Path, dir: &Path, spec: &Spec, states: &[State], touches: &[Touch]) -> Res<u64> {
+    let (w, h) = spec.body.canvas();
+    // The long one is made faster.
+    let args = webm_args(if spec.rows.is_some() { 5 } else { 2 });
     let pictures = (0..spec.frames()).map(|n| {
         let (inner, p) = draw(spec, states, touches, n);
         let mut canvas = Picture::new(w, h, BLACK);
@@ -765,8 +820,9 @@ fn write_track(path: &Path, lines: impl IntoIterator<Item = Res<(i64, Vec<u8>)>>
     Ok(count)
 }
 
-fn make(ffmpeg: &Path, root: &Path, spec: &Spec) -> Res<()> {
-    let dir = root.join(spec.name);
+/// An empty directory `name` for a recording, in place of one this program made before.
+fn fresh_dir(root: &Path, name: &str) -> Res<PathBuf> {
+    let dir = root.join(name);
     if dir.exists() {
         // Only a recording this program made: a path given by mistake is left alone.
         let made = fs::read(dir.join("manifest.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
@@ -776,11 +832,15 @@ fn make(ffmpeg: &Path, root: &Path, spec: &Spec) -> Res<()> {
         fs::remove_dir_all(&dir)?;
     }
     fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn make(ffmpeg: &Path, root: &Path, spec: &Spec) -> Res<()> {
+    let dir = fresh_dir(root, spec.name)?;
     let states = states(spec);
     let rows = rows(spec, &states);
     let runs = runs(spec, &states);
     let body = spec.body;
-
     let log = if body.duo { "unified-log" } else { "logcat" };
     let log_file = format!("logs/{log}.jsonl");
     write_track(&dir.join("device_state.jsonl"), states.iter().map(|s| Ok((s.t, state_line(body, s)?))))?;
@@ -917,7 +977,13 @@ fn verify(ffmpeg: &Path, dir: &Path, spec: &Spec, states: &[State], m: &Manifest
             (inner, spec.body.place(inner), spec.body.glass(inner).pic)
         });
     }
-    // Each run of segments with its init segment is a file of its own.
+    let stretches: Vec<Stretch> =
+        runs(spec, states).iter().map(|r| Stretch { size: spec.body.glass(r.inner).pic, first: r.first, end: r.end }).collect();
+    check_segments(ffmpeg, dir, &stretches, |n| state_at(states, Spec::frame_ns(n)).0.inner)
+}
+
+/// Decodes `video/`: each run of segments with its init segment is a file of its own. `third` is a frame's third cell.
+fn check_segments(ffmpeg: &Path, dir: &Path, runs: &[Stretch], third: impl Fn(i64) -> bool) -> Res<()> {
     let mut parts: Vec<Vec<u8>> = Vec::new();
     for line in fs::read_to_string(dir.join("video/index.jsonl"))?.lines() {
         let line: Value = serde_json::from_str(line)?;
@@ -928,15 +994,13 @@ fn verify(ffmpeg: &Path, dir: &Path, spec: &Spec, states: &[State], m: &Manifest
         let media = fs::read(dir.join(format!("video/seg-{:06}.m4s", line["seq"].as_u64().ok_or("no seq")?)))?;
         parts.last_mut().ok_or("no init segment")?.extend(media);
     }
-    let runs = runs(spec, states);
     if parts.len() != runs.len() {
         return Err(format!("{} init segments for {} pictures", parts.len(), runs.len()).into());
     }
-    for (part, run) in parts.iter().zip(&runs) {
+    for (part, run) in parts.iter().zip(runs) {
         let file = dir.join("part.mp4");
         fs::write(&file, part)?;
-        let size = spec.body.glass(run.inner).pic;
-        let read = read_cells(ffmpeg, &file, size, run.first..run.end, |_| (run.inner, (0, 0), size));
+        let read = read_cells(ffmpeg, &file, run.size, run.first..run.end, |n| (third(n), (0, 0), run.size));
         fs::remove_file(&file)?;
         read?;
     }

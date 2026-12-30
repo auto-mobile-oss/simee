@@ -30,6 +30,9 @@ typedef void *const **env;
 #define EXPORT __attribute__((visibility("default")))
 #define JNI(e, slot, result, ...) ((result(*)(env, ##__VA_ARGS__))(*(e))[slot])
 #define FIND_CLASS(e) JNI(e, 6, object, const char *)
+#define NEW_GLOBAL(e) JNI(e, 21, object, object)
+#define STATIC_METHOD(e) JNI(e, 113, void *, object, const char *, const char *)
+#define CALL_STATIC(e) JNI(e, 116, object, object, void *, const int64_t *)
 #define THROW_NEW(e) JNI(e, 14, int32_t, object, const char *)
 #define EXCEPTION_CLEAR(e) JNI(e, 17, void)
 #define GET_CHARS(e) JNI(e, 169, const char *, object, uint8_t *)
@@ -151,6 +154,43 @@ static int64_t bound_network;
 static uint8_t bind_process(env e, object c, int64_t network) { __atomic_store_n(&bound_network, network, __ATOMIC_RELAXED); return 1; }
 static int64_t bound_process(env e, object c) { return __atomic_load_n(&bound_network, __ATOMIC_RELAXED); }
 static int32_t bind_socket(env e, object c, object fd, int64_t network) { return 0; }
+
+// DnsResolver's questions, which Kotlin answers (Online.kt's Resolver).
+static object resolver;
+static void *resolver_query, *resolver_send, *resolver_result, *resolver_cancel, *resolver_network;
+static object res_query(env e, object c, int64_t network, object name, int32_t class_, int32_t type, int32_t flags) {
+  int64_t a[] = {(int64_t)name, type};
+  return CALL_STATIC(e)(e, resolver, resolver_query, a);
+}
+static object res_send(env e, object c, int64_t network, object message, int32_t length, int32_t flags) {
+  int64_t a[] = {(int64_t)message, length};
+  return CALL_STATIC(e)(e, resolver, resolver_send, a);
+}
+static object res_result(env e, object c, object fd) {
+  int64_t a[] = {(int64_t)fd};
+  return CALL_STATIC(e)(e, resolver, resolver_result, a);
+}
+static object res_dns_network(env e, object c) { return CALL_STATIC(e)(e, resolver, resolver_network, 0); }
+static void res_cancel(env e, object c, object fd) {
+  int64_t a[] = {(int64_t)fd};
+  CALL_STATIC(e)(e, resolver, resolver_cancel, a);
+}
+
+EXPORT uint8_t Java_simee_host_Natives_resolver(env e, object c, object utils, object ours) {
+  resolver = NEW_GLOBAL(e)(e, ours);
+  resolver_query = STATIC_METHOD(e)(e, ours, "query", "(Ljava/lang/String;I)Ljava/io/FileDescriptor;");
+  resolver_send = STATIC_METHOD(e)(e, ours, "send", "([BI)Ljava/io/FileDescriptor;");
+  resolver_result = STATIC_METHOD(e)(e, ours, "result", "(Ljava/io/FileDescriptor;)Landroid/net/DnsResolver$DnsResponse;");
+  resolver_cancel = STATIC_METHOD(e)(e, ours, "cancel", "(Ljava/io/FileDescriptor;)V");
+  resolver_network = STATIC_METHOD(e)(e, ours, "network", "()Landroid/net/Network;");
+  if (!resolver || !resolver_network || !resolver_query || !resolver_send || !resolver_result || !resolver_cancel) return 0;
+  method m[] = {{"resNetworkQuery", "(JLjava/lang/String;III)Ljava/io/FileDescriptor;", (void *)res_query},
+                {"resNetworkSend", "(J[BII)Ljava/io/FileDescriptor;", (void *)res_send},
+                {"resNetworkResult", "(Ljava/io/FileDescriptor;)Landroid/net/DnsResolver$DnsResponse;", (void *)res_result},
+                {"resNetworkCancel", "(Ljava/io/FileDescriptor;)V", (void *)res_cancel},
+                {"getDnsNetwork", "()Landroid/net/Network;", (void *)res_dns_network}};
+  return answer(e, utils, m, 5);
+}
 
 EXPORT uint8_t Java_simee_host_Natives_oneNetwork(env e, object c, object utils) {
   method m[] = {{"bindProcessToNetworkHandle", "(J)Z", (void *)bind_process}, {"getBoundNetworkHandleForProcess", "()J", (void *)bound_process},

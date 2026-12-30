@@ -3692,6 +3692,7 @@ dependencies = [
  "anyhow",
  "libc",
  "rustix",
+ "serde_json",
  "simee-android",
  "simee-apple-tooling",
  "simee-core",
@@ -3789,11 +3790,15 @@ version = "0.7.1"
 name = "simee-emu-container"
 version = "0.7.1"
 dependencies = [
+ "flate2",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "simee-emu-ext4",
+ "simee-emu-supervisor",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -3961,6 +3966,14 @@ dependencies = [
  "rustix",
  "simee-emu-blockmath",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "simee-emu-supervisor"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]

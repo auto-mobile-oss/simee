@@ -43,6 +43,8 @@ mod profile;
 mod provision;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod quit_after_boot;
+#[cfg(test)]
+mod recording_doc;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod refresh_rate;
 #[cfg(boots)]
