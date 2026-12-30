@@ -339,7 +339,7 @@ Apple silicon (Android 16 runtime) the same day. An empty cell means there is no
 | A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
 | The APK's native libraries | load (arm64-v8a), with simee's own loader | load (x86_64), with simee's own loader; windows, loopers, assets and bitmaps as on a Mac. Tried on 2026-12-29 with `--no-sandbox` (that kernel had no Landlock): the 15 tests of `e2e_host_app` pass | #5573 |
 | OpenGL ES and EGL for an app: its library, Java's classes with `GLSurfaceView` and a `TextureView`, `SurfaceTexture` pictures (`e2e_host_app`, three tests, with simee's renderer) | pass | pass, the same lines as the Mac's (the Android 16 emulator's), tried on 2026-12-29 with `--no-sandbox` on a kernel with no Landlock; in the sandbox in the `host-app` CI job ([OpenGL ES](#opengl-es)) | #5841 |
-| Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |
+| Shaders, glass, video | the Playground's Glass Effects screen (Haze, Compose's blur, an AGSL shader) draws as on an Android 16 emulator to within 8 of 255 a color, text's edges aside (2026-12-29); no video plays | not tried | #5702 |
 | Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |
 
 ## iOS apps
