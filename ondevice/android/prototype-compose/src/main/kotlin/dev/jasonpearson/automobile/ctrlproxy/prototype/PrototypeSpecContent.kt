@@ -1495,6 +1495,9 @@ private fun PrototypeNavigationTab(
   )
 }
 
+/** Material's sheet: 28 dp at the top, unless the node says something else. */
+private val PrototypeSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+
 /**
  * An in-window sheet: no Dialog/extra window, so scrim and gestures stay inside prototype bounds.
  */
@@ -1535,7 +1538,7 @@ private fun RenderPrototypeSheet(
           // The authored background and gradient are already painted by `modifier`; a later opaque
           // fill would cover them, so the surface is only the fallback when neither is authored.
           if (node.style.source.background == null && node.style.source.gradient == null)
-            Modifier.background(MaterialTheme.colorScheme.surface)
+            Modifier.background(MaterialTheme.colorScheme.surface, PrototypeSheetShape)
           else Modifier,
         )
         .then(
@@ -1633,7 +1636,10 @@ private fun prototypeNodeModifier(
   if (anchor == null || !prototypeAnchorCovers(anchor))
     modifier = authoredSizeModifier(modifier, style, weightAxis)
   modifier = modifier.alpha(prototypeAnimatedAlpha(node))
-  val shape = prototypeSurfaceShape(MaterialTheme.shapes, style)
+  val authoredShape = style.cornerRadius != null || style.cornerStyle != null
+  val sheet = node.role == "bottomSheet" && !authoredShape
+  val shape =
+    if (sheet) PrototypeSheetShape else prototypeSurfaceShape(MaterialTheme.shapes, style)
   // Before clip/background/border so the shadow is drawn outside the clipped content.
   style.elevation
     ?.takeIf { style.shadows == null }
@@ -1657,7 +1663,7 @@ private fun prototypeNodeModifier(
       .prototypeEffectOverlay(effects, shape, effectElapsed)
       .prototypeEffectLayer(effects, effectElapsed)
   modifier = modifier.prototypeGlassSource(node.identity)
-  if (style.cornerRadius != null || style.cornerStyle != null || style.surface == "glass")
+  if (authoredShape || sheet || style.surface == "glass")
     modifier = modifier.clip(shape)
   modifier = modifier.prototypeGlassEffect(node.identity, style.glassMaterial())
   prototypeThemedColor(node.style.background, style.background)?.let {
