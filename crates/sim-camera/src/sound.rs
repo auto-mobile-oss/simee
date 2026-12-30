@@ -2,9 +2,13 @@
 //! (with an ADTS header or without) or one Opus packet; what comes out is interleaved 16-bit samples, the channels in the order
 //! Android has them (left, right, center, low, back, side).
 
-use crate::error::{Error, Result};
+#[cfg(any(feature = "aac", feature = "opus"))]
+use crate::error::Error;
+use crate::error::Result;
 
+#[cfg(feature = "aac")]
 pub(crate) const AAC: &str = "audio/mp4a-latm";
+#[cfg(feature = "opus")]
 pub(crate) const OPUS: &str = "audio/opus";
 
 /// Samples of one unit.

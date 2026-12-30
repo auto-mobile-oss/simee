@@ -8,7 +8,7 @@
 //! All numbers are little-endian. Colors are BT.601 (2) or BT.709 (4), in the limited (8) or the full range (16): what a
 //! decoder is opened with holds, then what a VP9 stream says, then what a video of its size has.
 //!
-//! Sound goes the same way ([`crate::sound`]): a "picture" is one unit's samples, its width their rate, its height the number of
+//! Sound goes the same way (`sound.rs`): a "picture" is one unit's samples, its width their rate, its height the number of
 //! channels and its colors 0.
 
 use std::cmp::Reverse;
