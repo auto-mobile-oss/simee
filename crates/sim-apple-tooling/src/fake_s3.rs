@@ -31,6 +31,7 @@ struct State {
     uploads: BTreeMap<String, (String, BTreeMap<u32, Vec<u8>>)>,
     started: u32,
     log: Vec<String>,
+    keys: Vec<String>,
     faults: VecDeque<(String, Fault)>,
     read_only: bool,
     ignores_conditions: bool,
@@ -130,6 +131,11 @@ impl Store {
         self.state().log.clone()
     }
 
+    /// The access key each request was signed with, in the order of [`Store::log`].
+    pub fn keys(&self) -> Vec<String> {
+        self.state().keys.clone()
+    }
+
     /// Refuses every write with a 403 from now on.
     pub fn read_only(&self) {
         self.state().read_only = true;
@@ -190,6 +196,8 @@ fn serve(conn: TcpStream, state: &Mutex<State>) {
     };
     let fault = s.faults.iter().position(|(what, _)| line.contains(what.as_str())).and_then(|at| s.faults.remove(at)).map(|(_, f)| f);
     s.log.push(line);
+    let key = asked.header("authorization").and_then(|a| a.split_once("Credential=")?.1.split('/').next());
+    s.keys.push(key.unwrap_or_default().to_owned());
     let (status, headers, body) = match fault {
         Some(Fault::Refuse(status, code)) => error(status, code),
         Some(Fault::LoseAnswer) => {

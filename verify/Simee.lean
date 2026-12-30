@@ -5,6 +5,7 @@ import Simee.Adbframe.Proofs
 import Simee.Blockmath.Proofs
 import Simee.Diskmath.Proofs
 import Simee.Elfmath.Proofs
+import Simee.Gicv3.Proofs
 import Simee.Gpumath.Proofs
 import Simee.Guestclock.Proofs
 import Simee.Ioapic.Proofs

@@ -46,7 +46,7 @@ touches over the display socket. It never links the VMM.
 Inside `emu`, the machine reaches the hypervisor through one seam, `emu-vmm`'s `hv` module, with
 one backend per host selected at build time: Hypervisor.framework on Apple silicon, KVM on x86_64
 Linux (simee's own x86 board, [design/x86-machine-model.md](design/x86-machine-model.md)) and KVM on
-arm64 Linux (#54, no Android image booted yet). On x86_64 Linux the
+arm64 Linux (#54, Android booted in a nested VM only). On x86_64 Linux the
 same seam has a second backend for hosts without KVM: simee's own x86-64 CPU
 ([design/x86-translator.md](design/x86-translator.md)), picked at each start. A host that can run neither gets an error.
 The seam sits above the vCPU run loop rather than at the raw vCPU calls, because hypervisors

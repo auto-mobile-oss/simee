@@ -27,6 +27,7 @@ ROOTS = [
     "simee-emu-container",
     "simee-emu-diskmath",
     "simee-emu-fdt",
+    "simee-emu-gicv3",
     "simee-emu-gpumath",
     "simee-emu-ioapic",
     "simee-emu-lapic",
@@ -50,6 +51,7 @@ ROOTS = [
 # doesn't have.
 CURL = {
     "simee-apple-tooling": [
+        "runtime_fetch::instance_role::tests::over_http::",
         "runtime_fetch::s3::tests::over_http::",
         "runtime_fetch::s3::write::tests::over_http::",
         "runtime_fetch::tests::a_mirror_and_a_fake_are_read_through_get_from",

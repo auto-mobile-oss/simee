@@ -56,6 +56,19 @@ It finds the server the same way and, with `Options.Start`, starts one when none
 ([below](#find-install-and-start-simee)). A failed call returns a
 `*simee.APIError` with the same fields. The client's README has the rest.
 
+## A device that is being undone
+
+A call that is sent again after a lost connection or a cancel can come while the server still shuts down what the
+first one started. It fails with `device_undoing` ([api.md](api.md), "A client that goes"). That is no lease: Python raises
+`RetryableError`, not `LeaseError`, and in Go `Leased()` is false and `Retryable` true. Wait `retry_after_ms`
+(`RetryAfter` in Go) and send the same call with the same `request_id`, until a deadline of your own.
+
+A v0.7.1 server answers `device_owned_by_other` there, which the clients report as a lease, with no `retry_after_ms`
+(its `session_open` answers `device_cap`, with one). A program that supports both handles `device_undoing` by its
+code. For `device_owned_by_other` it looks for `being shut down after a canceled call` in the message, the only sign
+that server gives, and treats a match the same way, with 2 seconds as the wait. The text after the code is the same in
+both versions.
+
 ## Results
 
 Both clients take a result's types from the method's `output_schema`, so they say what the server sends:

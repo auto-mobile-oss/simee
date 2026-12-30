@@ -9,6 +9,8 @@ pub mod apple_setup;
 pub mod apple_tooling;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake_http;
+#[cfg(test)]
+mod fake_metadata;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake_s3;
 #[cfg(any(test, feature = "testing"))]

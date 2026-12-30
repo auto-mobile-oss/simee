@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use sim_core::curl_retry;
 
-use super::{MAX_REFUSAL_BYTES, Object, Refused, S3Fetch, Signer, curl_failure, encoded, error_code, key_ok, refused_for};
+use super::{MAX_REFUSAL_BYTES, Object, Refused, S3Fetch, Signer, curl_failure, encoded, error_code, key_ok, refused_for, with_reason};
 use crate::runtime_fetch::{
     Cache, ENTRY_MANIFEST, Entry, Fill, MAX_MANIFEST_BYTES, Request, Sending, entry_dir, entry_manifest, hash_bytes, hex, parse_entry,
     pause, read_bounded, safe_name, sigv4, unique_sibling,
@@ -249,25 +249,22 @@ impl Upload<'_> {
         format!("s3://{}/{key}", self.bucket)
     }
 
-    fn object(&self, key: &str) -> Object {
+    fn object(&self, key: &str) -> Result<Object, String> {
         Object::new(self.bucket, self.endpoint, &self.signer.region, key)
     }
 
     /// The entry the bucket has for this runtime.
     fn find(&mut self, fill: &Fill<'_>, manifest: &str, canceled: &dyn Fn() -> bool) -> Result<Found, String> {
-        let (object, shown) = (self.object(manifest), self.shown(manifest));
+        let (object, shown) = (self.object(manifest)?, self.shown(manifest));
         let _ = std::fs::remove_file(&self.files.reply);
         let got = self.s3.answer(&mut self.signer, &object, "", &shown, &self.files.reply, MAX_MANIFEST_BYTES, canceled, &|_| {});
         match got {
-            Ok(()) => {
-                self.signer.refreshed = false;
-                read_bounded(&self.files.reply, MAX_MANIFEST_BYTES)
-                    .and_then(|text| parse_entry(&text, fill.os, fill.build))
-                    .map(Found::Entry)
-                    .map_err(|e| format!("the bucket has something else at {shown}, which simee doesn't replace: {e}"))
-            }
-            Err(Refused::Status(404, None | Some("NoSuchKey"))) => Ok(Found::Nothing),
-            Err(Refused::Status(403, None | Some("AccessDenied"))) => Ok(Found::Unknown),
+            Ok(()) => read_bounded(&self.files.reply, MAX_MANIFEST_BYTES)
+                .and_then(|text| parse_entry(&text, fill.os, fill.build))
+                .map(Found::Entry)
+                .map_err(|e| format!("the bucket has something else at {shown}, which simee doesn't replace: {e}")),
+            Err(Refused::Status(404, None | Some("NoSuchKey"), _)) => Ok(Found::Nothing),
+            Err(Refused::Status(403, None | Some("AccessDenied"), _)) => Ok(Found::Unknown),
             Err(e) => Err(e.said(&shown)),
         }
     }
@@ -370,16 +367,16 @@ impl Upload<'_> {
     fn abort(&mut self, key: &str, id: &str) -> Result<(), String> {
         let began = Instant::now();
         let late = || began.elapsed() >= ABORT_LIMIT;
-        self.signer.refreshed = false;
+        self.signer.taken();
         let ask = Ask { method: "DELETE", key, query: &format!("uploadId={id}"), body: None, headers: &[] };
         match self.send(&ask, &late) {
-            Ok(_) | Err(Refused::Status(404, None | Some("NoSuchUpload"))) => Ok(()),
+            Ok(_) | Err(Refused::Status(404, None | Some("NoSuchUpload"), _)) => Ok(()),
             Err(_) if late() => Err(format!("the store didn't answer in {} s", ABORT_LIMIT.as_secs())),
-            Err(Refused::Status(403, code)) => {
+            Err(Refused::Status(403, code, _)) => {
                 let code = code.map(|c| format!(", {c}")).unwrap_or_default();
                 Err(format!("these credentials may not (s3:AbortMultipartUpload; HTTP 403{code})"))
             }
-            Err(Refused::Status(status, _)) => Err(format!("HTTP {status}")),
+            Err(Refused::Status(status, ..)) => Err(format!("HTTP {status}")),
             Err(Refused::Other(why)) => Err(why),
         }
     }
@@ -396,7 +393,7 @@ impl Upload<'_> {
                 Ok(_) => return Ok(Stored { object: self.shown(&format!("{folder}/{}", entry.name)), was_there: false }),
                 Err(e) => e,
             };
-            let Refused::Status(status @ (409 | 412 | 501), _) = refused else { return Err(said(refused, &shown)) };
+            let Refused::Status(status @ (409 | 412 | 501), ..) = refused else { return Err(said(refused, &shown)) };
             if tried == MANIFEST_TRIES {
                 return Err(said(refused, &shown));
             }
@@ -416,7 +413,7 @@ impl Upload<'_> {
 
     /// Sends one request until the store takes it, or no other try would help.
     fn send(&mut self, ask: &Ask<'_>, canceled: &dyn Fn() -> bool) -> Result<Answer, Refused> {
-        let (s3, object) = (self.s3, self.object(ask.key));
+        let (s3, object) = (self.s3, self.object(ask.key)?);
         let url = if ask.query.is_empty() { object.url() } else { format!("{}?{}", object.url(), ask.query) };
         // A POST without a body still says that its length is 0, by an empty file.
         let (body, digest) = match ask.body {
@@ -429,6 +426,7 @@ impl Upload<'_> {
         let starts = ask.query == STARTS;
         let (mut retried, mut http1) = (0, false);
         loop {
+            s3.renew(&mut self.signer, canceled)?;
             for file in [&self.files.reply, &self.files.headers] {
                 let _ = std::fs::remove_file(file);
             }
@@ -457,7 +455,7 @@ impl Upload<'_> {
             let again = match tried.http {
                 // The end of a multipart upload can be answered with 200 and an error.
                 Some(200..=299) if tried.exit.success() && !reply.contains("<Error>") => {
-                    self.signer.refreshed = false;
+                    self.signer.taken();
                     return Ok(Answer { headers: last_headers(&read(&self.files.headers)).to_owned(), body: reply });
                 }
                 Some(status) if status >= 300 || (status >= 200 && tried.exit.success()) => {
@@ -469,7 +467,7 @@ impl Upload<'_> {
                     (status != 501)
                         .then(|| curl_retry::retry(Some(22), Some(as_failed), retried))
                         .flatten()
-                        .ok_or(Refused::Status(status, error_code(&reply)))?
+                        .ok_or_else(|| self.signer.refused(status, error_code(&reply)))?
                 }
                 // A Ctrl-C at a terminal reaches curl too.
                 _ if canceled() => return Err("canceled".to_owned().into()),
@@ -492,7 +490,7 @@ impl Upload<'_> {
 
 fn said(refused: Refused, shown: &str) -> String {
     match refused {
-        Refused::Status(status, code) => refusal(shown, status, code),
+        Refused::Status(status, code, none_new) => with_reason(refusal(shown, status, code), none_new),
         Refused::Other(why) => why,
     }
 }

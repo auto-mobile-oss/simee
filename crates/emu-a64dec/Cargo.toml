@@ -1,0 +1,29 @@
+[package]
+name = "simee-emu-a64dec"
+description = "A64 instruction decoding in the form an interpreter and a code generator need."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["arm64", "aarch64", "decoder", "emulator"]
+categories = ["emulators", "hardware-support", "no-std"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[dependencies]
+
+[dev-dependencies]
+emu-ext4.workspace = true
+flate2.workspace = true
+lz4_flex.workspace = true
+yaxpeax-arch.workspace = true
+yaxpeax-arm.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true
