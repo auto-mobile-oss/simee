@@ -456,6 +456,14 @@ jobs:
       # before the job's.
       - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
         if: steps.scope.outputs.run == 'true'
+      # A crate with no license text would stop a release: said here, on the pull request that adds it.
+      - name: Every linked crate has its notice
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            python3 scripts/release/licenses.py "$RUNNER_TEMP/licenses.txt" --target "$target" --package simee --package simee-emu \
+              --features simee/openh264,simee/vp9,simee/av1,simee-emu/openh264
+          done
       # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no

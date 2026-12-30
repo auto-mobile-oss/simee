@@ -4,7 +4,7 @@
 
     wix build packaging/windows/simee.wxs -arch x64 -d Version=0.2.0 -d SourceDir=<dir> -o simee.msi
 
-  SourceDir holds simee.exe, emu.exe and simee-desktop.exe. The install goes to
+  SourceDir holds simee.exe, emu.exe, simee-desktop.exe and their license files. The install goes to
   %LOCALAPPDATA%\Programs\simee with no elevation: simee.exe, emu.exe, emulator\emu.exe (simee
   starts emu by that path, #984) and simee-desktop.exe. The Start menu gets "simee", which opens
   the desktop, and the user's PATH gains the install directory, so a new terminal has `simee`
@@ -16,7 +16,7 @@
 
   Every component lives in the user's profile, so each takes an HKCU value as its key path and
   the folders it creates are removed on uninstall (ICE38, ICE64). A component with a file and a
-  registry key path gets no generated GUID (WIX0230), so the four file components carry fixed
+  registry key path gets no generated GUID (WIX0230), so the five file components carry fixed
   ones: like UpgradeCode, never change them, or an upgrade leaves the old component behind.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -68,6 +68,12 @@
       <Component Id="DesktopExe" Guid="398BFEFE-18CE-4F4F-9D29-20F8C9482256">
         <File Id="DesktopExe" Source="$(var.SourceDir)\simee-desktop.exe" KeyPath="no" />
         <RegistryValue Root="HKCU" Key="Software\simee\Installed" Name="simee-desktop.exe" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Licenses" Guid="5E0B6C0F-3D0B-4C58-9C55-0C3C3C9E6A41">
+        <File Id="License" Source="$(var.SourceDir)\LICENSE" KeyPath="no" />
+        <File Id="ThirdPartyLicenses" Source="$(var.SourceDir)\THIRD_PARTY_LICENSES.txt" KeyPath="no" />
+        <File Id="ThirdPartyLicensesDesktop" Source="$(var.SourceDir)\THIRD_PARTY_LICENSES-desktop.txt" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\simee\Installed" Name="licenses" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <Component Id="EmulatorEmuExe" Guid="B1827076-1A72-44D0-A203-21670CE92F87" Directory="EmulatorFolder">
         <File Id="EmulatorEmuExe" Name="emu.exe" Source="$(var.SourceDir)\emu.exe" KeyPath="no" />
