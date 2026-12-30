@@ -1,13 +1,14 @@
 name: Container launcher
 
 # The container backend's launcher against a real kernel with binder (crates/emu-container/tests/real_host.rs),
-# as an unprivileged user and as root. Every other job skips those tests: they need user namespaces and binder (#210).
+# as an unprivileged user and as root, and its supervisor's answers (crates/emu-supervisor/tests/real_kernel.rs). Every other job skips those tests: they need user namespaces and binder (#210).
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/container-launch.yml
       - crates/emu-container/**
+      - crates/emu-supervisor/**
 
 concurrency:
   group: container-launch-${{ github.ref }}
@@ -45,6 +46,8 @@ jobs:
           cargo test --locked -p simee-emu-container --test real_host --no-run --message-format=json |
             jq -r 'select(.reason == "compiler-artifact" and .target.name == "real_host") | .executable' >"$RUNNER_TEMP/test"
           test -x "$(cat "$RUNNER_TEMP/test")"
+      - name: The supervisor's answers
+        run: SIMEE_E2E_CONTAINER=1 cargo test --locked -p simee-emu-supervisor --test real_kernel -- --nocapture
       - name: As an unprivileged user
         working-directory: crates/emu-container
         run: SIMEE_E2E_CONTAINER=1 "$(cat "$RUNNER_TEMP/test")" --nocapture --test-threads=1
