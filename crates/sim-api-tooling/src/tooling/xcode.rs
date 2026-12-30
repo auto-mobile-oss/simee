@@ -104,6 +104,11 @@ pub(super) fn project_here() -> Option<project_xcode::Wanted> {
     project_xcode::read_up(&std::env::current_dir().ok()?)
 }
 
+/// The digest the working directory's project has for the `.xip` of `version`.
+pub(super) fn project_digest(version: sim_core::support::Version) -> project_xcode::Digest {
+    std::env::current_dir().map_or(Ok(None), |dir| project_xcode::read_digest_up(&dir, version))
+}
+
 /// What the actions ask of the host, so a test answers them with fakes.
 pub(crate) trait Host {
     fn installed(&self) -> Vec<Installed>;
@@ -210,10 +215,11 @@ impl Host for Real<'_> {
     }
 
     fn install(&self, i: &Install) -> Result<Value, String> {
-        let i = &xcode_install::pinned(i, project_here().as_ref())?;
+        let installed = self.installed();
+        let i = &xcode_install::pinned(i, &installed, project_digest(i.request.version))?;
         match &i.fetch {
-            Some(fetch) => xcode_get::here(self.state_dir, self.installed(), i, fetch),
-            None => xcode_install::here(self.state_dir, &self.installed(), i),
+            Some(fetch) => xcode_get::here(self.state_dir, installed, i, fetch),
+            None => xcode_install::here(self.state_dir, &installed, i),
         }
     }
 }

@@ -587,7 +587,7 @@ impl Fetch for Curl {
     fn get(&self, url: &str, dest: &Path, max: u64, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<(), String> {
         url_allowed(url)?;
         let request = Request { url: url.to_owned(), shown: address_shown(url), headers: Vec::new(), direct: false };
-        let (mut retried, mut http1) = (0, false);
+        let (mut retried, mut http1, mut restarted) = (0, false, false);
         let length = || std::fs::metadata(dest).map_or(0, |m| m.len());
         loop {
             let had = length();
@@ -595,6 +595,12 @@ impl Fetch for Curl {
             // The caller checks what is in the file: curl's exit code is no proof that it is whole (#5645).
             if tried.exit.success() {
                 return if dest.is_file() { Ok(()) } else { Err(format!("fetching {}: curl saved nothing", request.shown)) };
+            }
+            // The server answered a range with the whole file: curl's 33.
+            if tried.exit.code() == Some(33) && had > 0 && !restarted {
+                restarted = true;
+                std::fs::remove_file(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+                continue;
             }
             retried = self.counted(retried, had, length());
             let Some(again) = curl_retry::retry(tried.exit.code(), curl_retry::http_status(&tried.said), retried) else {

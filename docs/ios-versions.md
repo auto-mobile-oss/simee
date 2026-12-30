@@ -148,8 +148,15 @@ xcode_xip_sha256 = "<64 hex digits>" # optional: the SHA-256 of that release's .
 ```
 
 When simee installs that release from the project's directory ([below](#list-install-and-remove-xcodes)), the `.xip`
-must have this digest, wherever it comes from. `--xip-sha256` may repeat it; one that differs is refused, and
-so is an install without `--xip-sha256` when the `.simee/tooling.toml` of the project can't be read.
+must have this digest, wherever it comes from. `--xip-sha256` may repeat it; one that differs is refused.
+
+- The digest belongs to the `xcode` in the same file, or without one to the `.xcode-version` beside it. A digest of
+  another release isn't used.
+- It counts even when the project uses another release. simee looks from the working directory up to the repository's
+  root or the home folder and takes the nearest digest of the release it installs.
+- A `.simee/tooling.toml` on the way that can't be read may have the digest, so the install is refused, whichever release
+  it is of. Mend the file or give `--xip-sha256`. One above the file that has the digest doesn't matter, nor does any of
+  this for a release that is installed already.
 
 simee takes the first of these that works: `DEVELOPER_DIR`, the project's file, simee's own pin
 (`simee tooling xcode <path>`), the `xcode-select` selection, the newest installed Xcode. `simee tooling xcode`
@@ -255,8 +262,9 @@ simee tooling xcode install 27.2 --from s3://bucket/xcode/     # the one named f
   without it simee asks for `Xcode_27.2.xip`, Apple's name for that release.
 - **Before the download** simee asks for room for the `.xip` and the app: 6 times the `.xip` when a bucket's list gave its
   size, an estimate, and otherwise about 11 GB, by what Xcode 27.2 takes. During it, it stops when the volume has less than
-  1.1 GB left. A download that breaks off goes on where it stopped; a server that sends nothing for a minute is tried
-  again, up to three times.
+  1.1 GB left. A download that breaks off goes on where it stopped, or starts again, once, when the server can only
+  send the whole file. A server that sends nothing for a minute is tried again, up to three times.
+- **After it**, a file that isn't a `.xip`, such as a sign-in page, is refused as that, before its digest is compared.
 - Everything after that is as for a file: the same checks, and nothing left behind when one fails or you press Ctrl-C.
 
 `--from` and `--xip` exclude each other, and `--backend` only picks the reader. `simee tooling setup` doesn't use `--from`:

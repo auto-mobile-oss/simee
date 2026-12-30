@@ -9,7 +9,8 @@
 //! ```
 //!
 //! `xcode` also selects the Xcode simee uses in the project ([`crate::project_xcode`]), and
-//! `xcode_xip_sha256` is the digest the pinned release's `.xip` must have when simee installs it there.
+//! `xcode_xip_sha256` is the digest the pinned release's `.xip` must have when simee installs it there,
+//! whichever release the project uses ([`crate::project_xcode::find_digest`]).
 //!
 //! Pure parsing plus a walk over a caller-supplied reader; `read_up` is the one file read. A
 //! runtime a pin names is never offered to `tooling_cleanup` or `reclaim` ([`ProjectPins::keeps`]).
@@ -56,8 +57,8 @@ pub struct AndroidPin {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectPins {
     pub xcode: Option<XcodePin>,
-    /// The SHA-256 of the pinned Xcode's `.xip`, 64 lower-case hex digits: of `xcode`, or of the
-    /// `.xcode-version` beside the file.
+    /// The SHA-256 of the pinned Xcode's `.xip`, 64 lower-case hex digits: of `xcode`, or without
+    /// that of the `.xcode-version` beside the file.
     pub xcode_xip_sha256: Option<String>,
     pub runtimes: Vec<RuntimePin>,
     pub android: Vec<AndroidPin>,

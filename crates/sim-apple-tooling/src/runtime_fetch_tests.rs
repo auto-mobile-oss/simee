@@ -250,6 +250,28 @@ fn a_dropped_connection_is_tried_again_and_resumed() {
     assert_eq!(srv.requests().len(), 3);
 }
 
+#[test]
+fn a_server_that_ignores_ranges_is_read_from_the_start_once() {
+    let body: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    let d = dir("no-ranges");
+    // Broken off once, and again after the new start.
+    for (cuts, whole) in [(&[40_000][..], true), (&[40_000, 100_000, 50_000][..], false)] {
+        let srv = Server::start(vec![("/r.dmg".into(), body.clone())]);
+        srv.no_ranges();
+        for cut in cuts {
+            srv.cut("/r.dmg", *cut);
+        }
+        let dest = d.join(format!("{whole}.part"));
+        let curl = Curl { longest_wait: Duration::ZERO, ..Curl::default() };
+        let got = curl.get(&srv.url("/r.dmg"), &dest, 100_000, &never, &|_| {});
+        assert_eq!(got.is_ok(), whole, "{got:?}");
+        assert_eq!(std::fs::read(&dest).expect("read"), if whole { &body[..] } else { &body[..50_000] });
+        let ranges: Vec<_> = srv.seen().iter().map(|s| s.header("range").map(str::to_owned)).collect();
+        let want = [None, Some("bytes=40000-".to_owned()), None, Some("bytes=50000-".to_owned())];
+        assert_eq!(ranges, want[..if whole { 3 } else { 4 }]);
+    }
+}
+
 /// The curl of macOS 27.3.1 with `--retry` exits 0 after a failed download (#5645).
 #[cfg(unix)]
 #[test]

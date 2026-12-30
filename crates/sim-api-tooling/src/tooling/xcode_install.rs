@@ -7,8 +7,9 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use sim_apple_tooling::apple_setup;
-use sim_apple_tooling::project_xcode::Wanted;
+use sim_apple_tooling::project_xcode::Digest;
 use sim_apple_tooling::xcode_install::{Request, Source, parse_sha256};
+use sim_apple_tooling::xcode_remove::Installed;
 use sim_core::backend::Requested;
 use sim_core::support::Version;
 
@@ -32,19 +33,14 @@ pub struct Install {
 
 /// The digest the `.xip` of `version` must have, and the project's file when only that says so: `given`, the
 /// call's, else the one the working directory's `project` has for the release. Two that differ are refused.
-pub(crate) fn digest(
-    version: Version,
-    given: Option<String>,
-    project: Option<&Wanted>,
-) -> Result<(Option<String>, Option<PathBuf>), String> {
-    let Some(project) = project else { return Ok((given, None)) };
-    match (given, project.digest_of(version)) {
-        (Some(given), Ok(Some((file, sha)))) if *sha != given => Err(format!(
+pub(crate) fn digest(version: Version, given: Option<String>, project: Digest) -> Result<(Option<String>, Option<PathBuf>), String> {
+    match (given, project) {
+        (Some(given), Ok(Some((file, sha)))) if sha != given => Err(format!(
             "`xip_sha256` is {given}, and {} has {sha} for Xcode {version}: nothing was downloaded or installed. One of them is wrong",
             file.display()
         )),
         (Some(given), _) => Ok((Some(given), None)),
-        (None, Ok(Some((file, sha)))) => Ok((Some(sha.clone()), Some(file.clone()))),
+        (None, Ok(Some((file, sha)))) => Ok((Some(sha), Some(file))),
         (None, Ok(None)) => Ok((None, None)),
         (None, Err(why)) => Err(format!(
             "the project may have a digest for the .xip of Xcode {version}, and it can't be read: {why}. Mend the file, or name the digest with `xip_sha256`"
@@ -52,10 +48,15 @@ pub(crate) fn digest(
     }
 }
 
-/// `i` with the digest [`digest`] gives.
-pub(crate) fn pinned(i: &Install, project: Option<&Wanted>) -> Result<Install, String> {
+/// `i` with the digest [`digest`] gives. A release that is `installed` needs no `.xip`, so nothing about its digest
+/// stops the answer that it is.
+pub(crate) fn pinned(i: &Install, installed: &[Installed], project: Digest) -> Result<Install, String> {
     let mut i = i.clone();
-    (i.request.sha256, i.digest_file) = digest(i.request.version, i.request.sha256.take(), project)?;
+    match digest(i.request.version, i.request.sha256.clone(), project) {
+        Ok((sha256, file)) => (i.request.sha256, i.digest_file) = (sha256, file),
+        Err(_) if is_here(&i.request, installed) => {}
+        Err(why) => return Err(why),
+    }
     Ok(i)
 }
 
@@ -104,9 +105,20 @@ pub(crate) fn options(p: &Value) -> Result<Install, String> {
 #[cfg(unix)]
 pub(crate) use unix::{FirstRun, Tools, ended, here, with};
 
+/// Whether the install would answer `already_installed`.
+#[cfg(unix)]
+fn is_here(req: &Request, installed: &[Installed]) -> bool {
+    matches!(sim_apple_tooling::xcode_install::run::present(req, installed), Ok(Some(_)))
+}
+
+#[cfg(not(unix))]
+fn is_here(_: &Request, _: &[Installed]) -> bool {
+    false
+}
+
 /// Installs on this host.
 #[cfg(not(unix))]
-pub(crate) fn here(_: &std::path::Path, _: &[sim_apple_tooling::xcode_remove::Installed], _: &Install) -> Result<Value, String> {
+pub(crate) fn here(_: &std::path::Path, _: &[Installed], _: &Install) -> Result<Value, String> {
     Err(NOT_HERE.into())
 }
 

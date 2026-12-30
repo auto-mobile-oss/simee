@@ -252,6 +252,13 @@ fn download(host: &dyn Host, remote: &Remote, version: Version, to: &Path) -> Re
     let read = |e: io::Error| format!("{}: {e}", to.display());
     fs::set_permissions(to, fs::Permissions::from_mode(0o600)).map_err(read)?;
     let bytes = fs::metadata(to).map_err(read)?.len();
+    let mut start = Vec::new();
+    File::open(to).and_then(|f| f.take(4).read_to_end(&mut start)).map_err(read)?;
+    if start != b"xar!" {
+        // Nothing may take it for the start of the .xip.
+        fs::remove_file(to).map_err(read)?;
+        return Err(format!("what came from {from} isn't a .xip: a server may answer with a sign-in or an error page instead").into());
+    }
     if let Some(want) = size.filter(|want| *want != bytes) {
         return Err(format!("{from} came as {bytes} bytes, not the {want} the bucket's list says").into());
     }

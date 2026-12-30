@@ -10,6 +10,8 @@
 //! too. A file that can't be read or doesn't parse ends the walk and selects nothing, with a warning:
 //! a parent's file would select the wrong Xcode quietly.
 //!
+//! The digest a project has for a release's `.xip` is looked up apart from that ([`find_digest`]).
+//!
 //! [`pick`] follows AutoMobile's rule for a release that isn't installed: the newest installed Xcode
 //! of the same major that is newer than the release, never an older one and never another major. A beta
 //! stands in only when no final one can.
@@ -33,42 +35,63 @@ pub struct Wanted {
     pub pin: Result<XcodePin, String>,
     /// The `.simee/tooling.toml` beside a `.xcode-version`, when it names another release.
     pub other: Option<(PathBuf, String)>,
-    /// The digest `.simee/tooling.toml` has for that release's `.xip`, and the file; or why it can't be told.
-    pub xip_sha256: Result<Option<(PathBuf, String)>, String>,
 }
 
-impl Wanted {
-    /// The digest the project has for the `.xip` of the final release `version`, and its file. `None`: it has
-    /// none, or asks for another release. `Err`: the release is the project's, or may be, and its digest can't be read.
-    pub fn digest_of(&self, version: Version) -> Result<Option<&(PathBuf, String)>, String> {
-        match &self.pin {
-            Ok(pin) if pin.prerelease.is_some() || pin.version != version => Ok(None),
-            _ => self.xip_sha256.as_ref().map(Option::as_ref).map_err(Clone::clone),
-        }
-    }
-}
-
-/// What the `pins` in `file` say of the digest of `pin`'s `.xip`. One that belongs to another release says nothing.
-fn digest(
-    file: &Path,
-    pins: Option<&Result<ProjectPins, String>>,
-    pin: &Result<XcodePin, String>,
-) -> Result<Option<(PathBuf, String)>, String> {
-    let pins = match pins {
-        None => return Ok(None),
-        Some(Err(e)) => return Err(format!("{}: {e}", file.display())),
-        Some(Ok(pins)) => pins,
-    };
-    let Some(sha) = &pins.xcode_xip_sha256 else { return Ok(None) };
-    match (pin, &pins.xcode) {
-        (Ok(pin), Some(own)) if !same(own, pin) => Ok(None),
-        (Ok(_), _) => Ok(Some((file.to_owned(), sha.clone()))),
-        (Err(e), _) => Err(format!("{} has a digest, and which release the project asks for can't be told: {e}", file.display())),
-    }
-}
+/// The digest a project has for a `.xip`, and the `.simee/tooling.toml` that has it. `None`: it has none.
+/// `Err`: a file that may have it can't be read.
+pub type Digest = Result<Option<(PathBuf, String)>, String>;
 
 fn same(a: &XcodePin, b: &XcodePin) -> bool {
     (a.version, &a.prerelease) == (b.version, &b.prerelease)
+}
+
+/// What `read` gives for `file`; `None`: there is none.
+fn text(read: &impl Fn(&Path) -> IoResult<String>, file: &Path) -> Option<Result<String, String>> {
+    match read(file) {
+        Err(e) if xcode_version::is_absent(&e) => None,
+        other => Some(other.map_err(|e| format!("it couldn't be read: {e}"))),
+    }
+}
+
+/// The digest for the `.xip` of the final release `version`: of the nearest `.simee/tooling.toml` with one whose
+/// `xcode` names that release, or which has no `xcode` and lies beside a `.xcode-version` that does. It looks where
+/// [`find`] may, but goes on past the file that decides the project's release: that may be another, or have no
+/// digest. A `.simee/tooling.toml` that can't be read ends the walk, whatever release is asked for: it may name it.
+pub fn find_digest(
+    version: Version,
+    start: &Path,
+    home: Option<&Path>,
+    read: impl Fn(&Path) -> IoResult<String>,
+    is_repo: impl Fn(&Path) -> bool,
+) -> Digest {
+    let names = |pin: &XcodePin| pin.version == version && pin.prerelease.is_none();
+    for dir in start.ancestors() {
+        let file = dir.join(project_pins::DIR_NAME).join(project_pins::FILE_NAME);
+        let pins = match text(&read, &file) {
+            Some(t) => t.and_then(|t| project_pins::parse(&t).map_err(|e| e.0)).map_err(|e| format!("{}: {e}", file.display()))?,
+            None => ProjectPins::default(),
+        };
+        if let Some(sha) = pins.xcode_xip_sha256 {
+            let beside = dir.join(xcode_version::FILE_NAME);
+            let named = match (&pins.xcode, text(&read, &beside)) {
+                (Some(own), _) => names(own),
+                (None, None) => false,
+                (None, Some(t)) => {
+                    let pin = t.and_then(|t| xcode_version::parse(&t).map_err(|e| e.to_string()));
+                    names(&pin.map_err(|e| {
+                        format!("{} has a digest, and which release it is of can't be told: {}: {e}", file.display(), beside.display())
+                    })?)
+                }
+            };
+            if named {
+                return Ok(Some((file, sha)));
+            }
+        }
+        if home == Some(dir) || is_repo(dir) {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 /// The nearest file that asks for an Xcode, from `start` up to `home` or the first directory `is_repo`
@@ -79,33 +102,27 @@ pub fn find(
     read: impl Fn(&Path) -> IoResult<String>,
     is_repo: impl Fn(&Path) -> bool,
 ) -> Option<Wanted> {
-    let text = |file: &Path| match read(file) {
-        Err(e) if xcode_version::is_absent(&e) => None,
-        other => Some(other.map_err(|e| format!("it couldn't be read: {e}"))),
-    };
     for dir in start.ancestors() {
         let toml_file = dir.join(project_pins::DIR_NAME).join(project_pins::FILE_NAME);
-        let toml = text(&toml_file).map(|t| t.and_then(|t| project_pins::parse(&t).map_err(|e| e.0)));
+        let toml = text(&read, &toml_file).map(|t| t.and_then(|t| project_pins::parse(&t).map_err(|e| e.0)));
         let file = dir.join(xcode_version::FILE_NAME);
-        if let Some(t) = text(&file) {
+        if let Some(t) = text(&read, &file) {
             let pin = t.and_then(|t| xcode_version::parse(&t).map_err(|e| e.to_string()));
-            let xip_sha256 = digest(&toml_file, toml.as_ref(), &pin);
             let named = toml.and_then(Result::ok).and_then(|p| p.xcode);
             let other = match (&pin, named) {
                 (Ok(pin), Some(o)) if !same(&o, pin) => Some((toml_file, o.raw)),
                 _ => None,
             };
-            return Some(Wanted { file, pin, other, xip_sha256 });
+            return Some(Wanted { file, pin, other });
         }
         // One that says nothing about Xcode doesn't end the walk.
-        let own = match &toml {
-            Some(Ok(pins)) => pins.xcode.clone().map(Ok),
-            Some(Err(e)) => Some(Err(e.clone())),
+        let own = match toml {
+            Some(Ok(pins)) => pins.xcode.map(Ok),
+            Some(Err(e)) => Some(Err(e)),
             None => None,
         };
         if let Some(pin) = own {
-            let xip_sha256 = digest(&toml_file, toml.as_ref(), &pin);
-            return Some(Wanted { file: toml_file, pin, other: None, xip_sha256 });
+            return Some(Wanted { file: toml_file, pin, other: None });
         }
         if home == Some(dir) || is_repo(dir) {
             return None;
@@ -117,10 +134,22 @@ pub fn find(
 /// [`find`] over the real filesystem, a few `stat`s per directory. `start` has its links resolved, as
 /// the working directory does.
 pub fn read_up(start: &Path) -> Option<Wanted> {
+    find(start, home().as_deref(), xcode_version::read_small, is_repo)
+}
+
+/// [`find_digest`] over the real filesystem, from a `start` as [`read_up`]'s.
+pub fn read_digest_up(start: &Path, version: Version) -> Digest {
+    find_digest(version, start, home().as_deref(), xcode_version::read_small, is_repo)
+}
+
+fn home() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
-    let home = home.map(|h| h.canonicalize().unwrap_or(h));
-    // `.git` is a directory in a clone and a file in a worktree or a submodule.
-    find(start, home.as_deref(), xcode_version::read_small, |dir| dir.join(".git").symlink_metadata().is_ok())
+    home.map(|h| h.canonicalize().unwrap_or(h))
+}
+
+/// `.git` is a directory in a clone and a file in a worktree or a submodule.
+fn is_repo(dir: &Path) -> bool {
+    dir.join(".git").symlink_metadata().is_ok()
 }
 
 /// What a project's file selects.

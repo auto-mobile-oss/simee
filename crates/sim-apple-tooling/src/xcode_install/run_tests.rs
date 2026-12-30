@@ -450,8 +450,7 @@ impl Fetch for Signed<'_> {
 }
 
 /// An environment with a store at `base` and credentials for it.
-fn environment(base: &str) -> impl Fn(&str) -> Option<OsString> + use<> {
-    let base = base.to_owned();
+fn environment(base: String) -> impl Fn(&str) -> Option<OsString> {
     move |key| match key {
         crate::runtime_fetch::s3::ENDPOINT_ENV => Some(base.clone().into()),
         "AWS_REGION" => Some("eu-west-1".into()),
@@ -525,6 +524,31 @@ impl Request {
 }
 
 #[test]
+fn a_page_in_place_of_the_xip_is_named_before_any_digest_or_signature() {
+    let p = Place::new(b"");
+    let srv = Server::start(vec![("/x/Xcode_27.2.xip".into(), xcode_xip())]);
+    let digest = Some("0".repeat(64));
+    for (page, sha256) in [("<html>Sign in as pat</html>", None), ("<html>Sign in as pat</html>", digest), ("xa", None), ("", None)] {
+        srv.answer(SIGNED_PATH, 200, &[("Content-Type", "text/html")], page);
+        let host = Fake::new();
+        let why = refusal(install(&host, &Request { sha256, ..on_server(&p, &srv) }, &[], &[]));
+        assert!(why.contains(&srv.url("/x/Xcode_27.2.xip")) && !why.contains("s3cret") && !why.contains("pat"), "{why}");
+        // curl may save no file for an empty answer.
+        assert!(why.contains("isn't a .xip") || page.is_empty(), "{why}");
+        assert!(host.log.borrow().is_empty());
+        p.untouched();
+    }
+    // The file itself goes, not only its folder.
+    let Source::Remote(remote) = on_server(&p, &srv).source else { unreachable!("an address") };
+    let to = p.apps.join("copy.xip");
+    srv.answer(SIGNED_PATH, 200, &[], "<html></html>");
+    assert!(download(&Fake::new(), &remote, V, &to).is_err() && !to.exists());
+    // The next try is of the whole file.
+    done(install(&Fake::new(), &on_server(&p, &srv), &[], &[]));
+    assert!(srv.seen().iter().all(|s| s.header("range").is_none()));
+}
+
+#[test]
 fn a_redirect_to_plain_http_is_not_followed() {
     let p = Place::new(b"");
     let srv = Server::start(vec![("/other.xip".into(), xcode_xip())]);
@@ -539,7 +563,7 @@ fn a_redirect_to_plain_http_is_not_followed() {
 fn a_buckets_folder_gives_the_xip_named_for_the_release() {
     let p = Place::new(b"");
     let srv = Server::start(vec![(OBJECT.into(), xcode_xip())]);
-    let var = environment(&srv.base);
+    let var = environment(srv.base.clone());
     let host = || Fake { fetch: Box::new(Signed(curl(), &var)), ..Fake::new() };
     let req = in_bucket(&p, &var);
     let size = xcode_xip().len();
@@ -564,7 +588,7 @@ fn a_buckets_folder_gives_the_xip_named_for_the_release() {
 fn a_bucket_that_may_not_be_listed_is_asked_for_apples_name() {
     let p = Place::new(b"");
     let srv = Server::start(vec![(OBJECT.into(), xcode_xip())]);
-    let var = environment(&srv.base);
+    let var = environment(srv.base.clone());
     let host = || Fake { fetch: Box::new(Signed(curl(), &var)), ..Fake::new() };
     srv.answer(LIST, 403, &[], DENIED);
     srv.answer(OBJECT, 403, &[], DENIED);
@@ -585,7 +609,7 @@ fn a_download_needs_room_before_it_starts_and_while_it_runs() {
     let why = refusal(install(&Fake { free: Some(need - 1), ..Fake::new() }, &on_server(&p, &srv), &[], &[]));
     assert!(why.contains("not enough space") && srv.requests().is_empty(), "{why}");
     // A list does.
-    let var = environment(&srv.base);
+    let var = environment(srv.base.clone());
     let size = xcode_xip().len();
     srv.answer(LIST, 200, &[], &listing(&[("Xcode_27.2.xip", size)]));
     let need = MARGIN + size as u64 * (1 + APP_FACTOR);

@@ -27,11 +27,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_apple_tooling::apple_setup::{self as setup, Plan, Probe, Request, Step};
-use sim_apple_tooling::project_xcode::Wanted;
+use sim_apple_tooling::project_xcode::Digest;
 use sim_apple_tooling::xcode_releases::Release;
 use sim_apple_tooling::xcode_remove::Installed;
 use sim_apple_tooling::{xcode_download, xcode_install, xcode_prepare};
 use sim_core::backend::Requested;
+use sim_core::support::Version;
 
 use crate::params::str_param;
 use crate::progress::{call_canceled, call_step};
@@ -83,9 +84,13 @@ pub fn options(p: &Value) -> Result<Options, String> {
 
 /// Gives `req` the digest the working directory's `project` has for the Xcode it names, by the rules of
 /// `tooling_xcode {action: install}`. One that is `installed` needs no `.xip`, so nothing about its digest stops a plan.
-pub(crate) fn pin_to_project(req: &mut Request, project: Option<&Wanted>, installed: &dyn Fn() -> Vec<Installed>) -> Result<(), String> {
+pub(crate) fn pin_to_project(
+    req: &mut Request,
+    project: &dyn Fn(Version) -> Digest,
+    installed: &dyn Fn() -> Vec<Installed>,
+) -> Result<(), String> {
     let Some(version) = req.xcode else { return Ok(()) };
-    match super::xcode_install::digest(version, req.sha256.clone(), project) {
+    match super::xcode_install::digest(version, req.sha256.clone(), project(version)) {
         Ok((sha256, Some(_))) => req.project_sha256 = sha256,
         Ok((_, None)) => {}
         Err(_) if installed().iter().any(|i| i.version == Some(version)) => {}

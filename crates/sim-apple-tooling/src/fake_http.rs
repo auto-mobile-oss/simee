@@ -1,5 +1,5 @@
 //! A local HTTP server for tests of the runtime download (feature `testing`): serves fixed
-//! bodies by path on 127.0.0.1, honors `Range`, keeps the requests it saw with their headers, and
+//! bodies by path on 127.0.0.1, honors `Range` unless told not to, keeps the requests it saw with their headers, and
 //! answers a path's next requests as a test says: a status, a redirect, a transfer cut short, one that stalls or trickles.
 
 use std::collections::{HashMap, VecDeque};
@@ -51,6 +51,7 @@ struct Shared {
     cuts: Cuts,
     slows: Slows,
     answers: Answers,
+    no_ranges: Arc<AtomicBool>,
 }
 
 /// A running server; it stops when dropped.
@@ -95,6 +96,11 @@ impl Server {
     /// Drops the connection of the next request for `path` after `bytes` of its body; several calls count in turn.
     pub fn cut(&self, path: &str, bytes: usize) {
         self.shared.cuts.lock().expect("cuts").entry(path.to_owned()).or_default().push_back(bytes);
+    }
+
+    /// Answers a `Range` with the whole file from now on.
+    pub fn no_ranges(&self) {
+        self.shared.no_ranges.store(true, Ordering::Relaxed);
     }
 
     /// Sends the next request for `path` its file this way; several calls count in turn.
@@ -171,7 +177,7 @@ fn serve(conn: TcpStream, shared: &Shared) {
     if matches!(slow, Some(Slow::Silent)) {
         return until_hung_up();
     }
-    let from = from.min(body.len());
+    let from = if shared.no_ranges.load(Ordering::Relaxed) { 0 } else { from.min(body.len()) };
     let (status, extra) = if from > 0 {
         ("206 Partial Content", format!("Content-Range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len()))
     } else {

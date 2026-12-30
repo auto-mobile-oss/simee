@@ -199,7 +199,7 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             let mut o = setup::options(p)?;
             let state = state_dir()?;
             let host = xcode::Real { state_dir: &state };
-            setup::pin_to_project(&mut o.request, xcode::project_here().as_ref(), &|| xcode::Host::installed(&host))?;
+            setup::pin_to_project(&mut o.request, &xcode::project_digest, &|| xcode::Host::installed(&host))?;
             let v = setup::SetupView {
                 state: &state,
                 probe: &apple::setup_probe,
