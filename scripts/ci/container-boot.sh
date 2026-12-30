@@ -62,7 +62,8 @@ shot() {
 # Settings' own stand-in shows "Phone is starting" until the launcher takes over.
 home=''
 for _ in $(seq 60); do
-  home=$(ash dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity' || true)
+  ash dumpsys activity activities >"$out/activities.txt" || true
+  home=$(grep -m1 ResumedActivity "$out/activities.txt" || true)
   [[ -n $home && $home != *FallbackHome* ]] && break
   sleep 1
 done
