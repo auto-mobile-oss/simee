@@ -54,7 +54,7 @@ const SEND_BUFFER: usize = 128 * 1024;
 
 /// Gives the server's end of a connection a larger send buffer on macOS, whose default for a Unix socket is 8 KB: a
 /// larger reply then went over in 8 KB steps, with a switch between the two processes at each, and `help`'s 514 KB took
-/// 0.27 ms where it takes about 0.05 (#202). Linux's default is 208 KB, and a Windows pipe has none to set. A
+/// 0.40 ms where it takes 0.10 (#202). Linux's default is 208 KB, and a Windows pipe has none to set. A
 /// connection whose buffer can't be changed works as before.
 pub fn widen_sends(stream: &Stream) {
     #[cfg(target_os = "macos")]
