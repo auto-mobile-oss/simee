@@ -464,7 +464,8 @@ impl StockTake {
         }
         self.drain_logs();
         let tracks = {
-            let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+            // The files are closed: a tick still under way writes no more.
+            let mut taps = std::mem::take(&mut *self.logs.lock().unwrap_or_else(|p| p.into_inner()));
             taps.iter_mut()
                 .map(|(tap, sink)| {
                     sink.flush();

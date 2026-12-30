@@ -796,3 +796,28 @@ fn a_tracks_length_is_read_under_the_manifests_lock() {
     });
     assert!(cut.load(Ordering::SeqCst));
 }
+
+/// A delete lets go of the lock with the manifest gone and the directory still there. Whoever waited for the
+/// lock leaves nothing in it: a new file would keep the directory, and `recover` make a recording of it.
+#[test]
+fn a_seal_that_waited_for_a_delete_leaves_nothing_behind() {
+    let root = Scratch::new("files-deleted");
+    let mut take = Take::new(root.path());
+    take.step();
+    drop(take.finish());
+    let seen = Journal::read(&take.dir).unwrap();
+    let sealed = vec![seal_file(&take.dir, "events.jsonl").unwrap()];
+    for entry in fs::read_dir(&take.dir).unwrap().map(Result::unwrap).filter(|e| e.file_name() != "manifest.lock") {
+        if entry.file_type().unwrap().is_dir() {
+            fs::remove_dir_all(entry.path()).unwrap();
+        } else {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let gone = |r: io::Result<()>| assert_eq!(r.unwrap_err().kind(), io::ErrorKind::NotFound);
+    gone(take.store.seal(DEV, &take.id, sealed.clone()));
+    gone(note_read(&take.dir, &seen, sealed).map(drop));
+    gone(take.store.settle(DEV, &take.id).map(drop));
+    let left: Vec<_> = fs::read_dir(&take.dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["manifest.lock"]);
+}

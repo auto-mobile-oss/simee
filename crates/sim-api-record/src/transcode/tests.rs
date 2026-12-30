@@ -4,8 +4,6 @@ use sim_core::platform::Platform;
 use sim_recording::recording::{Clock, Device, Origin, OriginKind, State, Transcode, Video};
 use std::sync::atomic::AtomicBool;
 
-use sim_recording::recording::queue::MAX_AUDIO_RETRIES;
-
 use super::*;
 
 struct Temp(sim_core::scratch::Scratch);
@@ -1316,14 +1314,21 @@ fn a_worker_seals_the_video_in_its_final_form() {
     let gone: Vec<_> = listing.superseded.iter().map(|s| (s.path.as_str(), s.by.as_deref())).collect();
     assert_eq!(gone, [("audio/", Some(WEBM))]);
 
-    // Kept sound may still change the WebM: it isn't offered before that is over.
+    // Sound that couldn't be read holds nothing back, whether or not a worker ever tries again: the video is
+    // sealed as it is and the manifest says why. A retry that gets the sound in makes another file.
     let rig = Rig::new();
     let (id, _, repair) = kept_take(&rig);
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 0);
     rig.store.settle("dev", &id).unwrap();
-    assert!(!listed(&rig, &id).1.contains(&WEBM.to_owned()));
+    let version = |l: &sim_recording::recording::files::Listing| l.files.iter().find(|f| f.path == WEBM).unwrap().version;
+    let (without, paths) = listed(&rig, &id);
+    assert!(without.complete && paths.contains(&WEBM.to_owned()), "{without:#?}");
+    assert!(rig.manifest("dev", &id).warnings.iter().any(|w| w.starts_with("audio_kept:")));
     repair();
     assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
-    assert_eq!(listed(&rig, &id).1, [WEBM, "manifest.json"]);
+    let (with, paths) = listed(&rig, &id);
+    assert_eq!(paths, [WEBM, "manifest.json"]);
+    assert!(with.complete && version(&with) > version(&without), "{with:#?}");
 
     for no_ffmpeg in [false, true] {
         let rig = Rig::new();

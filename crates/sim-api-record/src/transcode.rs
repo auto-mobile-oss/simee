@@ -38,7 +38,8 @@ use std::time::{Duration, Instant};
 use sim_core::ffmpeg::{self, Report};
 use sim_recording::fmp4_read;
 use sim_recording::recording::audio as pcm;
-use sim_recording::recording::queue::{self, AUDIO_KEPT, AUDIO_RETRY_FAILED, TranscodeLock, is_audio_pending};
+use sim_recording::recording::files::withdraw;
+use sim_recording::recording::queue::{self, TranscodeLock};
 use sim_recording::recording::{Audio, Manifest, RecordingStore, Transcode, VideoState, host_text};
 use sim_recording::webm;
 
@@ -58,6 +59,12 @@ const PGID_FILE: &str = "ffmpeg.pgid";
 const MAX_INTERRUPTS: usize = 5;
 /// The warning an interrupted transcode leaves; its count is the retry count.
 const INTERRUPTED: &str = "transcode_interrupted:";
+/// The warning of audio kept after an I/O failure; the audio retry's marker.
+const AUDIO_KEPT: &str = "audio_kept:";
+/// The warning of one failed audio retry (`audio_retry_failed:<reason>`); their count is the attempts made.
+const AUDIO_RETRY_FAILED: &str = "audio_retry_failed:";
+/// How many times a worker re-muxes a kept take's audio before it leaves it, with the reasons recorded.
+const MAX_AUDIO_RETRIES: usize = 3;
 /// How often the watcher looks for a shutdown while ffmpeg runs.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
@@ -370,6 +377,16 @@ pub(crate) fn is_pending(m: &Manifest) -> bool {
     queue::is_pending(m)
 }
 
+/// Whether the recording's audio waits for a retry: its WebM is committed, `audio/` was kept after
+/// an I/O failure (`audio_kept:`), and fewer than [`MAX_AUDIO_RETRIES`] retries have failed.
+pub(crate) fn is_audio_pending(m: &Manifest) -> bool {
+    !m.state.is_live()
+        && m.video.as_ref().is_some_and(|v| v.state == VideoState::Webm)
+        && m.audio.as_ref().is_some_and(|a| a.state == VideoState::Segments)
+        && m.warnings.iter().any(|w| w.starts_with(AUDIO_KEPT))
+        && m.warnings.iter().filter(|w| w.starts_with(AUDIO_RETRY_FAILED)).count() < MAX_AUDIO_RETRIES
+}
+
 /// Whether the host has any recording to transcode or any kept audio to retry.
 pub(crate) fn has_work(store: &RecordingStore) -> io::Result<bool> {
     Ok(store.list(None)?.iter().any(|m| is_pending(m) || is_audio_pending(m)))
@@ -447,7 +464,7 @@ fn retake_lock(root: &Path, stop: fn() -> bool) -> Result<Option<TranscodeLock>,
 fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<usize, String> {
     drain_jobs(store, env, settled, &|device, id, audio| {
         let done = if audio { retry_audio(store, env, device, id).map(drop) } else { run_job(store, env, device, id).map(drop) };
-        // The video is final now, or as it was: a failure here is made up for by the next listing.
+        // A failure here is made up for by the next listing.
         let _ = store.settle(device, id);
         done
     })
@@ -778,7 +795,7 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
 /// (no re-encode). The WebM is replaced only by a checked, fsynced result; `audio/` goes only after
 /// the manifest says the audio is in it, and the `audio_kept:` warning with it. A failure leaves
 /// the WebM and `audio/` as they were and adds `audio_retry_failed:<reason>` (the attempt count,
-/// bounded by [`queue::MAX_AUDIO_RETRIES`]). `Err` is a host problem; nothing is recorded then.
+/// bounded by [`MAX_AUDIO_RETRIES`]). `Err` is a host problem; nothing is recorded then.
 pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &str) -> Result<Outcome, String> {
     let recording = store.open(device, id).map_err(|e| e.to_string())?;
     let m = recording.manifest;
@@ -789,7 +806,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
     while (env.busy)() {
         std::thread::sleep(env.busy_poll);
     }
-    let result = remux_audio(env, &dir, &m, id);
+    let result = remux_audio(store, env, &dir, &m, id);
     progress_map().remove(id);
     let _ = fs::remove_file(dir.join(PART));
     let _ = fs::remove_dir_all(dir.join(WORK));
@@ -830,7 +847,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
 
 /// Muxes `audio/` into a copy of the WebM and swaps the copy in: the new size (0 when nothing was
 /// muxed) and what became of the audio.
-fn remux_audio(env: &Env, dir: &Path, m: &Manifest, id: &str) -> Result<(u64, AudioFate), Stop> {
+fn remux_audio(store: &RecordingStore, env: &Env, dir: &Path, m: &Manifest, id: &str) -> Result<(u64, AudioFate), Stop> {
     reap_stale(dir);
     let _ = fs::remove_file(dir.join(PART));
     let _ = fs::remove_dir_all(dir.join(WORK));
@@ -870,7 +887,9 @@ fn remux_audio(env: &Env, dir: &Path, m: &Manifest, id: &str) -> Result<(u64, Au
     (env.verify)(&out, m.span.t1_ns, offset_ns, 1_000_000_000 / u64::from(fps))?;
     let bytes = fs::metadata(&out).map_err(|e| format!("{PART}: {e}"))?.len();
     (env.sync)(&out).map_err(|e| format!("fsync {PART}: {e}"))?;
-    fs::rename(&out, &webm_path).map_err(|e| format!("rename: {e}"))?;
+    // The one without the sound was sealed (`files.jsonl`): this is another file.
+    let replace = |_: &mut Manifest| withdraw(dir, WEBM).and_then(|()| fs::rename(&out, &webm_path));
+    store.update(&m.device.id, id, replace).and_then(|r| r).map_err(|e| format!("rename: {e}"))?;
     (env.sync)(dir).map_err(|e| format!("fsync {}: {e}", dir.display()))?;
     Ok((bytes, fate))
 }

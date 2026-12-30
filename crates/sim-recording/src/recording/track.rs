@@ -394,6 +394,12 @@ impl TrackWriter {
         Ok(())
     }
 
+    /// Forgets what is buffered: nothing more is written, not by the drop either.
+    fn discard(&mut self) {
+        self.buf.clear();
+        self.idx_buf.clear();
+    }
+
     /// Lines in the track, buffered ones included.
     pub fn lines(&self) -> u64 {
         self.lines_total
@@ -416,7 +422,8 @@ impl Drop for TrackWriter {
 }
 
 /// A [`TrackSink`] on disk. The sink trait has no errors to return, so the first write error is
-/// kept ([`DiskSink::error`]) and later lines are dropped.
+/// kept ([`DiskSink::error`]) and later lines are dropped, with those still buffered: the file stays as
+/// the error left it, whenever the sink goes.
 #[derive(Debug)]
 pub struct DiskSink {
     writer: TrackWriter,
@@ -442,6 +449,7 @@ impl DiskSink {
             && self.error.is_none()
         {
             self.error = Some(e);
+            self.writer.discard();
         }
     }
 }
@@ -1344,6 +1352,26 @@ mod tests {
         drop(TrackWriter::open(&tmp.track()).unwrap());
         assert_eq!(std::fs::read(&idx).unwrap(), clean, "the surplus tail is cut");
         assert!(clean.len() as u64 <= index_cap(data_len));
+    }
+
+    /// A full disk that has room again when the sink is dropped: the file may be sealed by then.
+    #[test]
+    fn a_sink_that_failed_writes_nothing_more() {
+        let tmp = Tmp::new("failed");
+        let mut sink = DiskSink::open(&tmp.track()).unwrap();
+        sink.append(0, &line(0, 0));
+        sink.flush();
+        let whole = std::fs::read(tmp.track()).unwrap();
+        // A file that takes no writes, until the drop.
+        let good = std::mem::replace(&mut sink.writer.data, File::open(tmp.track()).unwrap());
+        sink.append(1, &line(1, 1));
+        sink.flush();
+        assert!(sink.error().is_some());
+        sink.writer.data = good;
+        sink.append(2, &line(2, 2));
+        sink.flush();
+        drop(sink);
+        assert_eq!(std::fs::read(tmp.track()).unwrap(), whole);
     }
 
     #[test]

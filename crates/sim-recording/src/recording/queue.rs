@@ -100,23 +100,6 @@ pub fn is_pending(m: &Manifest) -> bool {
         && m.video.as_ref().is_some_and(|v| matches!(v.state, VideoState::Segments | VideoState::Transcoding))
 }
 
-/// The warning of audio kept after an I/O failure; the audio retry's marker.
-pub const AUDIO_KEPT: &str = "audio_kept:";
-/// The warning of one failed audio retry (`audio_retry_failed:<reason>`); their count is the attempts made.
-pub const AUDIO_RETRY_FAILED: &str = "audio_retry_failed:";
-/// How many times a worker re-muxes a kept take's audio before it leaves it, with the reasons recorded.
-pub const MAX_AUDIO_RETRIES: usize = 3;
-
-/// Whether the recording's audio waits for a retry: its WebM is committed, `audio/` was kept after
-/// an I/O failure (`audio_kept:`), and fewer than [`MAX_AUDIO_RETRIES`] retries have failed.
-pub fn is_audio_pending(m: &Manifest) -> bool {
-    !m.state.is_live()
-        && m.video.as_ref().is_some_and(|v| v.state == VideoState::Webm)
-        && m.audio.as_ref().is_some_and(|a| a.state == VideoState::Segments)
-        && m.warnings.iter().any(|w| w.starts_with(AUDIO_KEPT))
-        && m.warnings.iter().filter(|w| w.starts_with(AUDIO_RETRY_FAILED)).count() < MAX_AUDIO_RETRIES
-}
-
 fn usage_pending(u: &Usage) -> bool {
     !u.transcode_off && u.state.is_some_and(|s| !s.is_live()) && matches!(u.video, Some(VideoState::Segments | VideoState::Transcoding))
 }

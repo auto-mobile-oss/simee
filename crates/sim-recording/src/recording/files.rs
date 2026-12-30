@@ -17,7 +17,9 @@
 //!   until the end, and `perf/samples.jsonl`, whose gaps are filled from the perf store at the stop.
 //!
 //! The video is listed once, in its final form: `video.webm`, or the segments where none will come
-//! (`transcode: "off"`, no ffmpeg on the host, a failed transcode). Until then nothing of it is.
+//! (`transcode: "off"`, no ffmpeg on the host, a failed transcode). Until then nothing of it is. A WebM
+//! whose sound couldn't be read (`audio_kept:`) is final as it is; a retry that gets the sound in puts
+//! another version in its place.
 //!
 //! The manifest seals last. An edit after that (a label, an attachment) seals it again with a new
 //! `seq`; a later line for a path replaces the earlier one.
@@ -41,7 +43,6 @@ use sim_core::hostfs::{FileExt, MetadataExt, Unlocking};
 use sim_core::perf::{private_file, replace_file};
 
 use super::manifest::{Manifest, State, VideoState, valid_relative_path};
-use super::queue::is_audio_pending;
 use super::store::{MANIFEST, RecordingStore, open_lock, read_manifest};
 use super::track::whole_lines_len;
 
@@ -187,8 +188,7 @@ fn classify(path: &str) -> Option<Kind> {
 fn video_is_final(m: &Manifest) -> bool {
     !m.state.is_live()
         && m.video.as_ref().is_none_or(|v| match v.state {
-            VideoState::Webm => !is_audio_pending(m),
-            VideoState::Failed => true,
+            VideoState::Webm | VideoState::Failed => true,
             VideoState::Segments | VideoState::Transcoding => m.transcode_off,
         })
 }
@@ -428,6 +428,14 @@ impl Journal {
     }
 }
 
+/// The lock every line is written under. A recording being deleted loses its manifest before its
+/// directory: it is `NotFound`, and gets no new file that would keep it.
+fn lock_present(dir: &Path) -> io::Result<File> {
+    let lock = open_lock(dir, false)?;
+    fs::metadata(dir.join(MANIFEST))?;
+    Ok(lock)
+}
+
 /// Starts the journal over. Its first `seq` is past any the old one can have had (each line had more
 /// than one byte), so a client that goes on from an old cursor is told of every file again.
 fn reset(dir: &Path) -> io::Result<()> {
@@ -530,7 +538,7 @@ impl RecordingStore {
     /// Adds files that are written and won't change to the recording's journal.
     pub fn seal(&self, device: &str, id: &str, sealed: Vec<Sealed>) -> io::Result<()> {
         let dir = self.dir(device, id)?;
-        let _lock = open_lock(&dir, false)?;
+        let _lock = lock_present(&dir)?;
         append(&dir, &sealed.into_iter().map(Note::Sealed).collect::<Vec<_>>())
     }
 
@@ -637,7 +645,7 @@ fn open_part(dir: &Path, path: &str, kind: Kind) -> io::Result<Option<(u64, Prom
 /// Adds the lines of files that were read without the lock, but not of one taken back ([`withdraw`])
 /// since `seen` was read: whether there was none such.
 fn note_read(dir: &Path, seen: &Journal, mut sealed: Vec<Sealed>) -> io::Result<bool> {
-    let _lock = open_lock(dir, false)?;
+    let _lock = lock_present(dir)?;
     let now = Journal::read(dir)?;
     let read = sealed.len();
     sealed.retain(|s| now.version(&s.path) == seen.version(&s.path));
@@ -650,7 +658,7 @@ fn note_read(dir: &Path, seen: &Journal, mut sealed: Vec<Sealed>) -> io::Result<
 /// `None` when a file was replaced meanwhile and it is to be done again.
 fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     let note = |notes: &[Note]| -> io::Result<()> {
-        let _lock = open_lock(dir, false)?;
+        let _lock = lock_present(dir)?;
         append(dir, notes)
     };
     let seen = fs::read(dir.join(MANIFEST))?;
@@ -660,7 +668,7 @@ fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     }
     let mut journal = Journal::read(dir)?;
     if journal.damaged {
-        let _lock = open_lock(dir, false)?;
+        let _lock = lock_present(dir)?;
         reset(dir)?;
         journal = Journal::read(dir)?;
     }
@@ -708,7 +716,7 @@ fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
         }
     }
     if video_is_final(&m) {
-        let _lock = open_lock(dir, false)?;
+        let _lock = lock_present(dir)?;
         let changed = !gone.is_empty() || !left.is_empty();
         let now = Sealed::of_bytes(MANIFEST, &seen);
         // Changed since: the caller comes again.

@@ -3018,17 +3018,38 @@ mod sealed {
         assert!(is_sealed(&files(&rig, &id), "attachments/second"));
     }
 
+    /// An encoder that ends by itself leaves nobody to stop the take for as long as its caller likes: its
+    /// files seal then, and nothing is added to them after.
+    #[test]
+    fn a_take_that_ended_by_itself_is_sealed_before_its_stop() {
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({"video": {"transcode": "off"}})));
+        rig.call("record_mark", json!({"id": id, "label": "while it runs"})).unwrap();
+        rig.rec.take(&id).unwrap().fail_tick.store(true, Ordering::SeqCst);
+        wait_until("the take to seal", || files(&rig, &id).complete);
+        let events = rig.dir("pixel", &id).join("events.jsonl");
+        let sealed = std::fs::read(&events).unwrap();
+        let late = rig.call("record_mark", json!({"id": id, "label": "after"})).unwrap_err();
+        assert!(late.contains("has ended"), "{late}");
+        assert_eq!(std::fs::read(&events).unwrap(), sealed);
+        assert!(files(&rig, &id).complete);
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        wait_until("it to be whole after the stop", || files(&rig, &id).complete);
+    }
+
     #[test]
     fn a_ring_save_is_sealed_too() {
         let rig = Rig::new();
         rig.call("record_ring", json!({"seconds": 60})).unwrap();
-        let mut saved = Err(String::new());
-        wait_until("the ring to hold video", || {
-            saved = rig.call("record_save", json!({}));
-            saved.is_ok()
+        let mut saved = json!({});
+        // A save ends with the last whole segment: one with a marker in it has an events track.
+        wait_until("a save with a marker", || {
+            let _ = rig.call("record_mark", json!({"device": "pixel", "label": "here"}));
+            saved = rig.call("record_save", json!({})).unwrap_or_default();
+            saved["markers"].as_u64() > Some(0)
         });
-        let id = id_of(&saved.unwrap());
-        wait_until("its files to be sealed", || rig.dir("pixel", &id).join("seal.lock").exists());
+        let id = id_of(&saved);
+        wait_until("its events to be sealed", || is_sealed(&files(&rig, &id), "events.jsonl"));
         // Its video waits for the transcode.
         let listing = files(&rig, &id);
         assert!(!listing.complete && !listing.files.iter().any(|f| f.path.starts_with("video")), "{listing:#?}");

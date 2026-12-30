@@ -200,7 +200,8 @@ recordings/<device>/<id>/
 - **Copying a recording** (#6298, `sim_recording::recording::files`): `files.jsonl` gets a line for each
   file that is written and won't change: a sound segment as it closes, an attachment, the tracks and logs
   after the stop, the video once in its final form (`video.webm`, or the segments where no transcode will
-  come), and the manifest last. While it records, the tracks and logs are listed with the length that won't
+  come), and the manifest last. A WebM whose sound couldn't be read is final as it is, and gets a new
+  version if a later try gets the sound in. While it records, the tracks and logs are listed with the length that won't
   change, so a copy only ever adds to them. `perf/samples.jsonl` can be copied too, but the stop may replace
   it to fill its gaps: copy it again when it is sealed. So can the manifest, and a copy cut short that has
   it opens as `partial` with its device and clock. A file that is replaced (a client's track imported again)

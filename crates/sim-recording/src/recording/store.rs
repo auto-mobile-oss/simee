@@ -226,8 +226,8 @@ impl RecordingStore {
     }
 
     /// [`Self::update`] by a change that also puts files in place: their seals go in the journal
-    /// ([`super::files`]) under the same lock, before the manifest that names them. `None` says a
-    /// file couldn't be read to seal it.
+    /// ([`super::files`]) under the same lock, right after the manifest that names them. A crash in
+    /// between leaves them to the next [`Self::settle`], as does `None`: a file that couldn't be read to seal it.
     pub fn update_sealing<R>(
         &self,
         device: &str,

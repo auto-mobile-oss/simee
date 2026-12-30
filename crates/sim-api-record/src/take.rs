@@ -119,7 +119,7 @@ pub(super) struct Take {
     /// by the kernel if the process dies, which is how another one tells a crash from a live owner.
     live: Mutex<Option<std::fs::File>>,
     /// Held from before the manifest says the take has ended until [`Take::settle_files`], after the
-    /// last write to it (`stop_guest`): nobody calls the recording's files final in between.
+    /// last write to it (`stop_guest`), or until the take ended by itself: nobody calls the recording's files final in between.
     seals: Mutex<Option<Unlocking>>,
     progress: Mutex<Progress>,
     events: Mutex<DiskSink>,
@@ -314,6 +314,9 @@ impl Take {
         };
         let count = {
             let mut sink = self.events();
+            if self.finished.load(Ordering::SeqCst) {
+                return Err(format!("recording `{}` has ended: a marker goes in while it records", self.id));
+            }
             append_row(&mut *sink, &event).map_err(|e| e.to_string())?;
             sink.mark(event.t);
             sink.flush();
@@ -604,6 +607,11 @@ impl Take {
         // The lock goes before `ended` says so: whoever sees the take over finds no holder.
         *self.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.progress().ended = true;
+        // An encoder or a file that ended by itself: the stop may be long in coming, and has a clock pair to
+        // add at most, which seals the manifest again.
+        if !self.stop.load(Ordering::SeqCst) {
+            self.settle_files();
+        }
         // After the live lock: the worker skips a recording someone is still writing.
         // A short-lived process (the foreground CLI) can't finish a job: it hands it to a detached worker.
         if self.transcode_worker && self.preset != Preset::Off && self.host.holds_across_calls() {
