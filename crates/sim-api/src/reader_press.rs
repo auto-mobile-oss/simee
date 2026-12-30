@@ -15,6 +15,8 @@
 //! TalkBack's focus and double tap (`screen_reader_nav::press_android`). iOS: `act click`, VoiceOver's double tap for an
 //! app that refuses the action included (`ios::act_node`). A tap held for [`LONG_PRESS_MS`] or more is a long press:
 //! `long_click`, or iOS's `press_and_hold`.
+//!
+//! An explicit `backend: stock` is refused while TalkBack is on ([`refuse_stock`]).
 
 use std::cell::{Cell, RefCell};
 
@@ -117,6 +119,35 @@ pub(crate) fn take_aim() -> Option<Aim> {
 /// Whether a tap's `answer` is a reader's press, which is never sent twice.
 pub(crate) fn pressed_by(answer: &Value) -> bool {
     answer.get("screen_reader").is_some()
+}
+
+/// Refuses a `tap` or `type` for an element with an explicit `backend: stock` while TalkBack is on, before anything is read:
+/// the stock read, `uiautomator dump`, restarts TalkBack, whose prompt may then cover the page, and the tap lands on that.
+pub(crate) fn refuse_stock(s: &mut Session, platform: Platform, udid: &str, method: &str, p: &Value) -> Result<(), String> {
+    stock_refusal(platform, method, p, || {
+        let android = s.android.backend().clone();
+        crate::talkback_stock::explores(&android.device(udid)?.adb(&android)?)
+    })
+}
+
+/// [`refuse_stock`], with `on` asked only for a call that it is about.
+fn stock_refusal(platform: Platform, method: &str, p: &Value, on: impl FnOnce() -> Result<bool, String>) -> Result<(), String> {
+    if platform != Platform::Android || !matches!(method, "tap" | "type") || str_param(p, "backend") != Some("stock") {
+        return Ok(());
+    }
+    match on() {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(coded(
+            code::UNSUPPORTED,
+            format!(
+                "`{method}` can't find its element by the stock path while TalkBack is on: `uiautomator dump` restarts TalkBack, which may \
+                 put a prompt over the page. Nothing was sent: use backend auto or native"
+            ),
+        )),
+        Err(e) => {
+            Err(format!("{}: whether TalkBack is on, where backend stock can't be used, couldn't be read: {e}", sim_android::ui::NOT_SENT))
+        }
+    }
 }
 
 type Plain = fn(&mut Session, &str, &Value) -> Result<Value, String>;

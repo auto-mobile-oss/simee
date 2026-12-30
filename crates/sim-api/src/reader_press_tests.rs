@@ -133,3 +133,25 @@ fn a_node_that_refuses_the_click_gets_talkbacks_double_tap_once() {
     let e = done(Platform::Android, &refused, || Err("the two taps started 400 ms apart".into())).unwrap_err();
     assert!(e.starts_with("ambiguous: ") && e.contains("400 ms apart"), "a press that may have landed: {e}");
 }
+
+#[test]
+fn an_explicit_stock_tap_for_an_element_is_refused_while_talkback_is_on() {
+    let stock = json!({"text": "Save", "backend": "stock"});
+    for method in ["tap", "type"] {
+        let e = stock_refusal(Platform::Android, method, &stock, || Ok(true)).unwrap_err();
+        assert!(e.starts_with("unsupported: ") && e.contains("Nothing was sent: use backend auto or native"), "{e}");
+        let e = stock_refusal(Platform::Android, method, &stock, || Err("adb: device offline".into())).unwrap_err();
+        assert!(e.starts_with(sim_android::ui::NOT_SENT) && e.contains("device offline"), "{e}");
+        stock_refusal(Platform::Android, method, &stock, || Ok(false)).unwrap();
+    }
+    // Every other call goes on without the read.
+    for (platform, method, p) in [
+        (Platform::Android, "tap", json!({"text": "Save"})),
+        (Platform::Android, "tap", json!({"text": "Save", "backend": "auto"})),
+        (Platform::Android, "type", json!({"text": "Save", "backend": "native"})),
+        (Platform::Android, "swipe", stock.clone()),
+        (Platform::Ios, "tap", stock),
+    ] {
+        stock_refusal(platform, method, &p, || panic!("asked for nothing")).unwrap();
+    }
+}

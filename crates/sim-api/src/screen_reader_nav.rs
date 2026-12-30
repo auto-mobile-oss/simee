@@ -744,6 +744,16 @@ fn off(reader: sr::Reader) -> String {
     )
 }
 
+/// The gesture `req` makes; `None` for an accessibility action.
+fn gesture_of(req: &Request) -> Option<Gesture> {
+    sr::gesture(req.reader, req.nav).filter(|_| req.via == Via::Gesture)
+}
+
+/// Whether the native path needs emu's display socket: an accessibility action makes no touch.
+fn needs_display_input(platform: Platform, gesture: Option<Gesture>) -> bool {
+    platform == Platform::Android && gesture.is_some()
+}
+
 /// Runs `screen_reader_nav` on the `platform` device `udid` (resolved by the dispatcher).
 pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &Value) -> Result<Value, String> {
     early(platform, p)?;
@@ -774,7 +784,7 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &V
     if !runs {
         return Err(off(req.reader));
     }
-    let gesture = sr::gesture(req.reader, req.nav).filter(|_| req.via == Via::Gesture);
+    let gesture = gesture_of(&req);
     crate::backend::run(
         "screen_reader_nav",
         platform,
@@ -783,8 +793,7 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &V
         |_| None,
         (
             |s: &mut crate::Session| {
-                // An accessibility action needs no touch input.
-                let android = (platform == Platform::Android && gesture.is_some()).then(|| s.android.backend().clone());
+                let android = needs_display_input(platform, gesture).then(|| s.android.backend().clone());
                 android.map_or(Ok(()), |a| a.device(udid)?.check_display_input())
             },
             |s: &mut crate::Session, ()| {

@@ -619,3 +619,16 @@ fn a_stock_path_is_refused_on_ios_with_the_reason_and_taken_on_android() {
     early(Platform::Ios, &json!({"action": "next", "backend": "auto"})).unwrap();
     early(Platform::Android, &p).unwrap();
 }
+
+#[test]
+fn an_accessibility_action_needs_no_display_socket() {
+    for (p, needs) in [
+        (json!({"action": "next"}), true),
+        (json!({"action": "activate"}), true),
+        (json!({"action": "activate", "via": "action"}), false),
+        (json!({"action": "first"}), false),
+    ] {
+        let gesture = gesture_of(&request(Platform::Android, &p).unwrap());
+        assert_eq!(needs_display_input(Platform::Android, gesture), needs, "{p}");
+    }
+}

@@ -45,7 +45,9 @@ type Swipe = (u32, Toward);
 pub(crate) fn check(gesture: Option<Gesture>, action: &str) -> Result<Swipe, String> {
     let why = match gesture {
         Some(Gesture::Swipe { fingers, toward }) => return Ok((fingers, toward)),
-        Some(_) => "is a double tap, which TalkBack doesn't take from the device's `uinput` command (tried on Android 16): use via action",
+        Some(_) => {
+            "is a double tap, which TalkBack doesn't take from the device's `uinput` command (tried on Android 16): use backend native with via action"
+        }
         None => "is an accessibility action here, which no stock command performs: use backend native",
     };
     Err(coded(code::UNSUPPORTED, format!("`{action}` {why}")))
@@ -155,7 +157,7 @@ pub(crate) fn run(adb: &Adb, swipe: Swipe, action: &str, count: u64) -> Result<V
     let limit = Duration::from_secs(guest_s) + adb.deadlines.query;
     let unsure = |why: &str| coded(code::AMBIGUOUS, format!("TalkBack's gesture may or may not have been made: `uinput` failed: {why}"));
     let (ok, text) = adb.shell_output(&script(swipe, count, turn, guest_s), limit).map_err(|e| unsure(&e))?;
-    sent(ok, &text, unsure)?;
+    sent(ok, &text, guest_s, unsure)?;
     let mut out = json!({
         "reader": Reader::TalkBack.as_str(), "action": action, "via": "gesture", "gesture": gesture.name(), "count": count, "sent": count,
         "moves": null, "moved": null, "focused": null, "focus_error": UNCONFIRMED,
@@ -166,25 +168,43 @@ pub(crate) fn run(adb: &Adb, swipe: Swipe, action: &str, count: u64) -> Result<V
     Ok(out)
 }
 
-/// Whether a reader takes the touches, from `dumpsys accessibility`.
-fn takes_touches(dumpsys: &str) -> Result<(), String> {
-    if dumpsys.contains("touchExplorationEnabled=true") {
-        return Ok(());
-    }
-    Err(if dumpsys.contains("touchExplorationEnabled=") {
-        "TalkBack is off, so nothing was sent: its gestures would be plain touches in the app. Turn it on with `accessibility {talkback: true}`".to_owned()
-    } else {
-        "`dumpsys accessibility` doesn't say whether TalkBack takes touches, so nothing was sent".to_owned()
-    })
+/// Whether a reader takes the touches of the device `adb` reaches.
+pub(crate) fn explores(adb: &Adb) -> Result<bool, String> {
+    let (_, state) = adb.shell_output("dumpsys accessibility", adb.deadlines.query)?;
+    touch_exploration(&state).ok_or_else(|| UNREAD.to_owned())
 }
 
-/// `uinput` prints nothing when all went well.
-fn sent(ok: bool, text: &str, unsure: impl Fn(&str) -> String) -> Result<(), String> {
+const UNREAD: &str = "`dumpsys accessibility` doesn't say whether TalkBack takes touches";
+
+/// The same from `dumpsys accessibility`; `None` when it doesn't say.
+fn touch_exploration(dumpsys: &str) -> Option<bool> {
+    let on = dumpsys.contains("touchExplorationEnabled=true");
+    (on || dumpsys.contains("touchExplorationEnabled=false")).then_some(on)
+}
+
+/// Refuses a gesture that no reader would take, by `dumpsys accessibility`.
+fn takes_touches(dumpsys: &str) -> Result<(), String> {
+    match touch_exploration(dumpsys) {
+        Some(true) => Ok(()),
+        Some(false) => Err(
+            "TalkBack is off, so nothing was sent: its gestures would be plain touches in the app. Turn it on with `accessibility {talkback: true}`"
+                .to_owned(),
+        ),
+        None => Err(format!("{UNREAD}, so nothing was sent")),
+    }
+}
+
+/// `uinput` prints nothing when all went well, and nothing when the guest's `timeout` stops it after `limit_s`.
+fn sent(ok: bool, text: &str, limit_s: u64, unsure: impl Fn(&str) -> String) -> Result<(), String> {
     let text = text.trim();
     if text.contains(MISSING) {
         return Err(coded(code::UNSUPPORTED, "this device has no `uinput` command, the only stock one whose touches reach TalkBack"));
     }
-    if ok && text.is_empty() { Ok(()) } else { Err(unsure(text.lines().next().unwrap_or("it printed nothing"))) }
+    match text.lines().next() {
+        None if ok => Ok(()),
+        None => Err(unsure(&format!("it printed nothing, as when it is stopped at its time limit of {limit_s} s"))),
+        Some(line) => Err(unsure(line)),
+    }
 }
 
 #[cfg(test)]
@@ -251,7 +271,9 @@ mod tests {
     #[test]
     fn only_swipes_have_a_stock_path() {
         assert_eq!(check(Some(Gesture::Swipe { fingers: 2, toward: Toward::Up }), "scroll_forward"), Ok((2, Toward::Up)));
-        for (gesture, action, says) in [(None, "first", "accessibility action"), (Some(Gesture::DoubleTap), "activate", "use via action")] {
+        for (gesture, action, says) in
+            [(None, "first", "accessibility action"), (Some(Gesture::DoubleTap), "activate", "use backend native with via action")]
+        {
             let e = check(gesture, action).expect_err("no stock path");
             assert!(e.starts_with("unsupported: ") && e.contains(&format!("`{action}`")) && e.contains(says), "{e}");
         }
@@ -267,8 +289,9 @@ mod tests {
     #[test]
     fn what_uinput_prints_is_read_as_what_was_sent() {
         let unsure = |why: &str| format!("unsure: {why}");
-        assert_eq!(sent(true, "\n", unsure), Ok(()));
-        assert!(sent(false, "simee-no-uinput", unsure).is_err_and(|e| e.starts_with("unsupported: ")));
-        assert_eq!(sent(false, "Error: bad event\nat x", unsure), Err("unsure: Error: bad event".into()));
+        assert_eq!(sent(true, "\n", 9, unsure), Ok(()));
+        assert!(sent(false, "simee-no-uinput", 9, unsure).is_err_and(|e| e.starts_with("unsupported: ")));
+        assert_eq!(sent(false, "Error: bad event\nat x", 9, unsure), Err("unsure: Error: bad event".into()));
+        assert!(sent(false, "", 9, unsure).is_err_and(|e| e.starts_with("unsure: ") && e.contains("time limit of 9 s")));
     }
 }

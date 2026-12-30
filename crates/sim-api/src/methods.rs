@@ -8223,7 +8223,8 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.
     if crate::by_selector::wanted(method, p) {
-        let (platform, _) = resolve(s, p)?;
+        let (platform, udid) = resolve(s, p)?;
+        crate::reader_press::refuse_stock(s, platform, &udid, method, p)?;
         let mut live = crate::by_selector::Live {
             session: s,
             platform,

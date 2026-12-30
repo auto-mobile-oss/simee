@@ -1233,10 +1233,12 @@ afterwards.
   where there is no touch input of simee's) makes the swipes with the device's own `uinput` command, a virtual touch screen for the time of the call.
   No stock command says which element has the focus (`dumpsys accessibility` names its window only), so `moves`, `moved` and
   `focused` are null, `focus_error` says why, and a `count` is sent whole. `first` and `activate` are `unsupported` there: the one is
-  an accessibility action, and TalkBack didn't take the other's double tap from `uinput` on Android 16. adb's `input` is no path: on Android 16 its events go past TalkBack to the app (a swipe moved no focus, a tap
-  pressed). A `tap {selector, backend: stock}` with TalkBack on can still miss: its `uiautomator dump` restarts TalkBack, and while
-  Android's notifications prompt for it is unanswered, that comes over the page before the tap. The answer doesn't say so: use native
-  or auto, which read without the dump. iOS has no stock path: `simctl` has no touch
+  an accessibility action, and TalkBack didn't take the other's double tap from `uinput` on Android 16 (use `backend: native`, with
+  `via: action` where simee has no touch input). adb's `input` is no path: on Android 16 its events go past TalkBack to the app (a swipe moved no focus, a tap
+  pressed). A `tap` or `type` with `selector` and an explicit `backend: stock` is `unsupported` while TalkBack is on, and `not sent` when
+  whether it is on can't be read: its `uiautomator dump` restarts TalkBack, and while Android's notifications prompt for it is
+  unanswered, that comes over the page before the tap. Use native or auto, which read without the dump. Where simee's reader
+  can't run, `auto` falls back to the dump, and its tap can miss that way without saying so. iOS has no stock path: `simctl` has no touch
   input and no accessibility readback.
 
 The order a reader walks the screen in needs no reader: every node of `observe` and `a11y_tree` has `order`, its place in its
