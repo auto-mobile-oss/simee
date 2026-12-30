@@ -51,6 +51,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
         "panel" | "target" | "find" if method == "devtools" => Str,
         "touches" if method == "record_calls" => Bool,
+        // plan_run and record_calls (#5476): the folder of a recording's screens, and whether to check or write it.
+        "screens" if matches!(method, "plan_run" | "record_calls") => Str,
+        "screens_mode" if method == "plan_run" => Str,
         "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
@@ -361,6 +364,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "filter" | "system_image" | "project" | "module" | "task" | "cwd" if method == "host_test" => Str,
         "timeout_s" | "jobs" | "api" if method == "host_test" => Int,
         "framework" | "install" if method == "host_test" => Bool,
+        // android_test (#5475): the two APKs, the filter, and how long a test may say nothing.
+        "app_apk" | "test_apk" | "filter" if method == "android_test" => Str,
+        "test_timeout_s" if method == "android_test" => Int,
         // demo_list (#3605): the clips' directory and the benchmarks file their captions are checked against.
         "dir" | "benchmarks" if method == "demo_list" => Str,
         // demo_render: the clip file, the video file, `draft` or `final`, and the benchmarks file.
@@ -1597,6 +1603,7 @@ mod tests {
                 p["app"] = json!("/x.app");
                 p
             })),
+            (Platform::Android, "android_test") => text(crate::android_test::test_timeout(p)),
             (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))

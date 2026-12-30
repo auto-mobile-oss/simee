@@ -7,6 +7,8 @@ pub const READ: c_int = 1;
 pub const WRITE: c_int = 2;
 pub const EXECUTE: c_int = 4;
 pub const F_DUPFD_CLOEXEC: c_int = 67;
+/// `dlopen`'s mode for a library of the host's own that the process keeps to itself: `RTLD_NOW` and `RTLD_LOCAL`.
+pub const NOW_LOCAL: c_int = 0x2 | 0x4;
 const PRIVATE_ANONYMOUS: c_int = 0x1002;
 
 pub type Key = c_ulong;
@@ -585,6 +587,7 @@ unsafe extern "C" {
     pub fn strlcat(to: *mut c_char, from: S, size: usize) -> usize;
     pub fn dlopen(path: S, mode: c_int) -> P;
     pub fn dlsym(library: P, name: S) -> P;
+    pub fn dlerror() -> S;
     pub fn kqueue() -> c_int;
     pub fn _NSGetEnviron() -> *mut *mut *mut c_char;
     pub fn pthread_getname_np(thread: P, to: *mut c_char, size: usize) -> c_int;

@@ -3,17 +3,16 @@
 //! `app/confine.sb` with this run's paths added. Linux x86-64 has the kernel's own: Landlock for files and a seccomp
 //! filter for system calls, applied in the process between `fork` and `exec` (`sandbox_plan`, `sandbox_filter`,
 //! `sandbox_linux`). No other host is supported yet, and a run that can't be confined isn't started: the caller has
-//! to say that it wants none.
+//! to say that it wants none. On a Mac the process may start while the sandbox is still being tested ([`Test`]), and gets
+//! no further than Android's own setup: nothing of the app's is opened before the test has passed.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(any(all(test, unix), all(target_os = "linux", target_arch = "x86_64")))]
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use sim_core::child_wait::Pace;
 use sim_core::host_test::Ending;
 
 use crate::launch::{self, Leftovers};
@@ -90,82 +89,85 @@ impl Sandbox {
     /// and it gets the environment `inner` sets and none of this process's. Tried first: an error unless the profile
     /// loads, and stops something it has to stop.
     pub fn confine(&self, inner: &Command, run: &Path, reads: &[PathBuf], canceled: &(dyn Fn() -> bool + Sync)) -> Result<Command> {
+        let (command, test) = self.confine_untried(inner, run, reads, canceled)?;
+        if let Some(test) = test {
+            test.passes(canceled)?;
+        }
+        Ok(command)
+    }
+
+    /// [`Sandbox::confine`] with the test left to the caller, who may start the command before it has passed, but nothing
+    /// of an app's in it. No test on Linux: there it has passed already.
+    pub fn confine_untried(
+        &self,
+        inner: &Command,
+        run: &Path,
+        reads: &[PathBuf],
+        canceled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(Command, Option<Test>)> {
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let _ = canceled;
         let program = real(Path::new(inner.get_program()))?;
         let run = real(run)?;
         match &self.how {
-            How::Exec(exec) => self.with_exec(exec, inner, program, run, reads, canceled),
+            How::Exec(exec) => with_exec(exec, inner, &program, run, reads).map(|(command, test)| (command, Some(test))),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            How::Kernel { abi } => kernel(*abi, inner, &program, &run, reads, canceled),
+            How::Kernel { abi } => Ok((kernel(*abi, inner, &program, &run, reads, canceled)?, None)),
         }
-    }
-
-    fn with_exec(
-        &self,
-        exec: &Path,
-        inner: &Command,
-        program: PathBuf,
-        run: PathBuf,
-        reads: &[PathBuf],
-        canceled: &(dyn Fn() -> bool + Sync),
-    ) -> Result<Command> {
-        let profile = profile(&program, &run, reads)?;
-        let mut env: Vec<OsString> = vec![pair("HOME", run.as_os_str()), pair("TMPDIR", run.join("tmp").as_os_str())];
-        env.push("PATH=/usr/bin:/bin".into());
-        env.extend(inner.get_envs().filter_map(|(k, v)| Some(pair(k, v?))));
-        // `env` sets it, not this process: with System Integrity Protection on, macOS takes DYLD_LIBRARY_PATH from
-        // whatever starts one of its own programs.
-        let under = |program: &Path| {
-            let mut c = Command::new(exec);
-            c.arg("-p").arg(&profile).args([ENV, "-i"]).args(&env).arg(program).env_clear().current_dir(&run);
-            c
-        };
-        let tmp = run.join("tmp");
-        std::fs::create_dir_all(&tmp).map_err(Error::io(&tmp))?;
-        let look = |program: &str, canceled: &(dyn Fn() -> bool + Sync)| {
-            launch::supervise(&mut under(Path::new(program)), Leftovers::Kill, LOOK, 4 << 10, &|_| {}, canceled)
-        };
-        let (allowed, forbidden) = at_once(|c| look(ENV, c), |c| look(FORBIDDEN, c), canceled);
-        let (allowed, forbidden) = (allowed?, forbidden?);
-        if allowed.ending != Ending::Completed {
-            let said = String::from_utf8_lossy(&allowed.output);
-            return Err(refused(format!("{} failed: {}", exec.display(), said.trim())));
-        }
-        if forbidden.ending == Ending::Completed {
-            return Err(refused(format!("{} ran a program it was told not to", exec.display())));
-        }
-        let mut c = under(&program);
-        c.args(inner.get_args());
-        if let Some(cwd) = inner.get_current_dir() {
-            c.current_dir(cwd);
-        }
-        Ok(c)
     }
 }
 
-/// Both answers, the second made on another thread. `canceled` is only asked on this one, as a call's cancel is known only
-/// on its own thread; each is told what it said.
-fn at_once<A, B: Send>(
-    here: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> A,
-    there: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> B + Send,
-    canceled: &(dyn Fn() -> bool + Sync),
-) -> (A, B) {
-    let told = AtomicBool::new(false);
-    let ask = || {
-        if canceled() {
-            told.store(true, Ordering::Relaxed);
+/// The look at whether `sandbox-exec` holds, with the profile and the environment of the command it is for.
+#[derive(Debug)]
+pub struct Test {
+    exec: PathBuf,
+    profile: String,
+    env: Vec<OsString>,
+    run: PathBuf,
+}
+
+impl Test {
+    /// `program` confined.
+    fn under(&self, program: &Path) -> Command {
+        let mut c = Command::new(&self.exec);
+        c.arg("-p").arg(&self.profile).args([ENV, "-i"]).args(&self.env).arg(program).env_clear().current_dir(&self.run);
+        c
+    }
+
+    /// An error unless the profile loads, and stops something it has to stop.
+    pub fn passes(&self, canceled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+        let look = |program: &str, canceled: &(dyn Fn() -> bool + Sync)| {
+            launch::supervise(&mut self.under(Path::new(program)), Leftovers::Kill, LOOK, 4 << 10, &|_| {}, canceled)
+        };
+        let (allowed, forbidden) = launch::at_once(|c| look(ENV, c), |c| look(FORBIDDEN, c), canceled);
+        let (allowed, forbidden) = (allowed?, forbidden?);
+        if allowed.ending != Ending::Completed {
+            let said = String::from_utf8_lossy(&allowed.output);
+            return Err(refused(format!("{} failed: {}", self.exec.display(), said.trim())));
         }
-        told.load(Ordering::Relaxed)
-    };
-    std::thread::scope(|s| {
-        let there = s.spawn(|| there(&|| told.load(Ordering::Relaxed)));
-        let here = here(&ask);
-        let pace = Pace::new(Duration::from_millis(5));
-        while !there.is_finished() {
-            ask();
-            pace.rest();
+        if forbidden.ending == Ending::Completed {
+            return Err(refused(format!("{} ran a program it was told not to", self.exec.display())));
         }
-        (here, there.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-    })
+        Ok(())
+    }
+}
+
+fn with_exec(exec: &Path, inner: &Command, program: &Path, run: PathBuf, reads: &[PathBuf]) -> Result<(Command, Test)> {
+    let profile = profile(program, &run, reads)?;
+    // `env` sets it, not this process: with System Integrity Protection on, macOS takes DYLD_LIBRARY_PATH from
+    // whatever starts one of its own programs.
+    let mut env: Vec<OsString> = vec![pair("HOME", run.as_os_str()), pair("TMPDIR", run.join("tmp").as_os_str())];
+    env.push("PATH=/usr/bin:/bin".into());
+    env.extend(inner.get_envs().filter_map(|(k, v)| Some(pair(k, v?))));
+    let tmp = run.join("tmp");
+    std::fs::create_dir_all(&tmp).map_err(Error::io(&tmp))?;
+    let test = Test { exec: exec.to_owned(), profile, env, run };
+    let mut c = test.under(program);
+    c.args(inner.get_args());
+    if let Some(cwd) = inner.get_current_dir() {
+        c.current_dir(cwd);
+    }
+    Ok((c, test))
 }
 
 /// `inner` for the kernel's sandbox: the same program and arguments, the environment `inner` sets with a `HOME` and a

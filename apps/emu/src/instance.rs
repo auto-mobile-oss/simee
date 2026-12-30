@@ -690,7 +690,7 @@ impl Instance {
             vulkan_maps: emu_vmm::VulkanMaps::of_api(self.avd.api_level()),
             metal_present: opts.metal_present,
             vsync_hz: self.avd.vsync_hz(),
-            pages: guest_pages(&self.avd),
+            pages: blob_pages(&self.avd),
         })
     }
 
@@ -1294,6 +1294,18 @@ fn guest_pages(avd: &Avd) -> emu_gfxstream::capset::GuestPages {
         return Default::default();
     }
     emu_gfxstream::capset::GuestPages::of_x86_64(&avd.image_cmdline(), avd.api_level())
+}
+
+/// [`guest_pages`], in 2 MiB pages where that keeps a headset's SystemUI from crashing: it fills 500 MB of new buffers as its launcher
+/// opens, and on some KVM hosts it stops at each 4 KiB of them (#5900). They cost memory and time to make, so nothing else gets them.
+#[cfg(boots)]
+fn blob_pages(avd: &Avd) -> emu_gfxstream::capset::GuestPages {
+    let pages = guest_pages(avd);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if is_xr(avd) && emu_kvm::large_pages_help() {
+        return pages.in_large_pages();
+    }
+    pages
 }
 
 /// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,

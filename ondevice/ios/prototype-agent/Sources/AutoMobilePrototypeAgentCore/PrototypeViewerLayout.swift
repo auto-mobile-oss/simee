@@ -31,6 +31,8 @@ struct PrototypeViewerLayoutLoader {
     let reader: any PrototypeViewerLayoutReading
     let fallback: any PrototypeViewerContentLoading
     let registrar: any PrototypeAssetRegistering
+    /// Takes the saved videos and sounds, in an app that has a player.
+    var library: PrototypeMediaLibrary?
 
     @MainActor
     func load(directory: URL) -> PrototypeViewerLaunch {
@@ -67,8 +69,11 @@ struct PrototypeViewerLayoutLoader {
         var fonts: [String: String] = [:]
         var problems = saved.problems
         for id in saved.assets.keys.sorted() {
-            // No renderer here plays a saved video or sound yet, so media has nothing to register with.
-            guard let asset = saved.assets[id], !asset.isMedia else { continue }
+            guard let asset = saved.assets[id] else { continue }
+            if asset.isMedia {
+                if let url = asset.url { library?.keep(id, PrototypeMediaFile(url: url, mimeType: asset.mediaType)) }
+                continue
+            }
             let registered: Bool
             if asset.isFont {
                 let face = registrar.registerFont(id: asset.id, data: asset.data)

@@ -980,6 +980,11 @@ both when the role can't list the bucket. The message says both.
 simee downloads with the system's `curl`. For a bucket it ignores a `.curlrc`: set a proxy with `HTTPS_PROXY`. A mirror
 and Apple's catalog are read with the `.curlrc` as before. Addresses go to curl on its standard input, and messages show them without the query.
 
+A server that stops sending doesn't hold a stage up: under 1 KB/s for a minute, a download ends and is tried again from where it
+stopped, up to three times, counted anew after each try that brought 64 MB or more. After that the stage goes on to the next source.
+This holds for every source simee downloads from itself. A server that needs more than a minute before the first byte of a file,
+such as an archive that restores it first, is passed over the same way, after about four minutes.
+
 **What a stage answers.** `cache` is the cache's address and each item's `source` says what served it. From a bucket the
 item also has `object`, `s3://bucket/key`. When the bucket has no entry, refuses the credentials, or holds an image that
 fails the check, `native_skipped` says why (the CLI prints it as `not used:`) and `source: auto` goes on to Apple's catalog and then `xcodebuild`;
@@ -1329,7 +1334,7 @@ A namespace's iOS device set is named `.noindex` so that Spotlight skips it (#60
 and one that is there stays in use under that name: simee never renames it, since the simulator service may have it open.
 With both there, simee uses the one that has devices, and `ios-set.noindex` when neither or both do. Both do only when
 an older simee and a newer one created devices in turn; each command then names the other set on stderr, `doctor` lists
-it as `another set`, and `--set <state dir>/ios-set` reaches its devices. `SIMEE_IOS_DEVICE_SET` overrides all of this. To
+it as `another set`, and `--set <state dir>/ios-set` reaches its devices. Sessions and pools look after their devices in whichever set they are in. `SIMEE_IOS_DEVICE_SET` overrides all of this. To
 move an old set out of the index, delete its devices, then remove the `ios-set` directory (an empty one stays in use):
 the next `create` makes `ios-set.noindex`.
 

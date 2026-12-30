@@ -35,11 +35,12 @@ class PrototypeMediaSessionTest {
   private fun TestScope.session(
     spec: String? = null,
     pictureInPicture: PrototypePictureInPicture? = null,
+    remote: PrototypeRemoteMedia? = null,
   ): PrototypeMediaSession {
     val main = UnconfinedTestDispatcher(testScheduler)
     val files = PrototypeMediaUris { id -> if (id == "gone") null else "file:///$id.mp4" }
     val session =
-      PrototypeMediaModule(engine, files, main, pictureInPicture).session(backgroundScope)
+      PrototypeMediaModule(engine, files, main, pictureInPicture, remote).session(backgroundScope)
         as PrototypeMediaSession
     backgroundScope.launch(main) {
       // A player left playing would tick on, and `runTest` waits until nothing is scheduled.
@@ -191,7 +192,7 @@ class PrototypeMediaSessionTest {
     )
     assertEquals(3, events.count { it.name == "media.error" })
     assertEquals(
-      "blocked_egress: media from a URL isn't played yet, only uploads",
+      "blocked_egress: this app plays no media from a URL",
       session.does("play").message(),
     )
   }
@@ -225,7 +226,55 @@ class PrototypeMediaSessionTest {
   }
 
   @Test
-  fun `a data source names an upload, and never a URL`() = runTest {
+  fun `a URL downloads first, and its player then does what was asked meanwhile`() = runTest {
+    val file = kotlinx.coroutines.CompletableDeferred<File>()
+    val urls = mutableListOf<String>()
+    val source = """{"url":"https://example.com/a.mp4"}"""
+    val session =
+      session(players("main" to source)) {
+        urls += it
+        file.await()
+      }
+    assertEquals(listOf("https://example.com/a.mp4"), urls)
+    assertTrue(engine.players.isEmpty())
+    session.does("play")
+    session.does("setRate", ""","rate":2""")
+    assertEquals(listOf("loading", "true"), listOf("status", "playing").map { session.text(it) })
+    file.complete(File("/cache/a"))
+    val player = engine.players.single()
+    assertEquals("file:/cache/a", player.uri)
+    player.ready()
+    assertTrue(player.playing)
+    assertEquals("ready", session.text("status"))
+    session.does("pause")
+    assertFalse(player.playing)
+    session.close()
+    assertEquals(1, player.releases)
+  }
+
+  @Test
+  fun `a download that fails is the player's error, and one nobody waits for is given up`() =
+    runTest {
+      val file = kotlinx.coroutines.CompletableDeferred<File>()
+      val url = """{"data":"/data/u"}"""
+      val session =
+        session(players("main" to url)) {
+          if (it.endsWith("bad")) throw PrototypeRemoteMediaException("network", "gone away")
+          file.await()
+        }
+      fun data(name: String) = Json.parseToJsonElement("""{"u":"https://example.com/$name"}""")
+      session.useData(data("bad"))
+      assertEquals(listOf("error", "network"), listOf("status", "error").map { session.text(it) })
+      assertEquals("network: gone away", session.does("play").message())
+      session.useData(data("slow"))
+      assertEquals("loading", session.text("status"))
+      session.configure(spec(players("other" to """{"asset":"clip"}""")))
+      file.complete(File("/cache/slow"))
+      assertEquals("file:///clip.mp4", engine.players.single().uri)
+    }
+
+  @Test
+  fun `without a transport a data source names an upload, and never a URL`() = runTest {
     val session = session()
     val sources = players("main" to """{"data":"/data/a"}""", "far" to """{"data":"/data/b"}""")
     session.configure(spec(sources, data = """{"a":"clip","b":"https://example.com/a.mp4"}"""))
@@ -301,6 +350,62 @@ class PrototypeMediaSessionTest {
     assertEquals(listOf("file:///clip", "file:///inline"), engine.live.map { it.uri })
     assertEquals(0.0, engine.players.first().volume, 0.0)
     session.close()
+  }
+
+  /** The session of another show of the same prototype, after [old]'s. */
+  private fun TestScope.shownAgain(old: PrototypeMediaSession, players: String) =
+    (PrototypeMediaModule(
+        engine,
+        // A show uploads its assets again, each under a new file name.
+        { id -> "file:///$id-again.mp4" },
+        UnconfinedTestDispatcher(testScheduler),
+      )
+      .session(backgroundScope) as PrototypeMediaSession)
+      .also {
+        it.takeOver(old)
+        old.close()
+        it.configure(spec(players))
+      }
+
+  @Test
+  fun `another show goes on with the players whose source stays`() = runTest {
+    val more = ""","other":{"kind":"video","source":{"asset":"%s"}}"""
+    val main = players("main" to """{"asset":"clip"}""")
+    val old = session(main + more.format("a"))
+    engine.players.forEach { it.ready() }
+    old.does("setRate", ""","rate":2""")
+    old.does("play")
+    engine.players[0].advance(700)
+    old.does("seek", ""","player":"other","positionMs":300""")
+    val new = shownAgain(old, main + more.format("b"))
+    assertEquals(listOf(1, 1, 0, 0), engine.players.map { it.releases })
+    assertEquals("at twice the rate", "1400", new.text("positionMs"))
+    assertEquals("true", new.text("playing"))
+    assertEquals(2.0, engine.players[2].rate, 0.0)
+    assertEquals("another file starts at its start", "0", new.text("positionMs", "other"))
+    assertEquals("false", new.text("playing", "other"))
+    new.close()
+  }
+
+  @Test
+  fun `a player that had ended stays at its end without ending again`() = runTest {
+    val main = players("main" to """{"asset":"clip"}""")
+    val old = session(main)
+    engine.players[0].ready()
+    old.does("play")
+    engine.players[0].advance(10_000)
+    val new = shownAgain(old, main)
+    val heard = mutableListOf<PlatformEvent>()
+    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+      new.events.collect { heard += it }
+    }
+    assertEquals(10_000L, engine.players[1].positionMs)
+    engine.players[1].ended()
+    assertEquals("ended", new.text("status"))
+    assertTrue(heard.none { it.name == "media.ended" })
+    new.does("play")
+    assertEquals(0L, engine.players[1].positionMs)
+    new.close()
   }
 
   @Test

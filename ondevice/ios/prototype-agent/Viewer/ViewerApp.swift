@@ -10,9 +10,25 @@ struct PrototypeViewerApp: App {
     private let content: PrototypeViewerContent
     private static let terminationObserver = ViewerTerminationObserver()
 
+    /// The prototype this app was stamped with, or nil in the viewer itself.
+    private static var own: URL? {
+        Bundle.main.url(forResource: PrototypeViewerLayoutLoader.documentsDirectoryName, withExtension: nil)
+    }
+
+    /// The stamper adds this mode for a prototype with picture-in-picture.
+    private static var playsInBackground: Bool {
+        (Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("audio") == true
+    }
+
     init() {
         let notifications = UNUserNotificationCenterClient()
-        let registry = PrototypePlatformRegistry.makeSystemRegistry(notifications: notifications)
+        let registry = PrototypePlatformRegistry.makeSystemRegistry(
+            notifications: notifications,
+            // simee's (#4052): only an app made from a prototype has the player, for the files it carries.
+            media: Self.own == nil ? nil : PrototypeMediaModule(
+                engine: AVPlayerPrototypeVideoEngine(offersPictureInPicture: Self.playsInBackground), library: .shared
+            )
+        )
         notifications.installDelegate()
         self.init(registry: registry)
     }
@@ -33,12 +49,12 @@ struct PrototypeViewerApp: App {
         let launch: PrototypeViewerLaunch
         let saved = layoutDirectory.appendingPathComponent(PrototypeSavedLayout.manifestName).path
         if documents != nil, !FileManager.default.fileExists(atPath: saved),
-           let own = Bundle.main.url(forResource: PrototypeViewerLayoutLoader.documentsDirectoryName, withExtension: nil)
+           let own = Self.own
         {
             // simee's (#4052): the prototype this app was stamped with, which nothing overwrites.
             launch = PrototypeViewerLayoutLoader(
                 reader: PrototypeViewerLayoutReader(), fallback: fallback,
-                registrar: PrototypeAssetRegistrar(model: model)
+                registrar: PrototypeAssetRegistrar(model: model), library: .shared
             ).load(directory: own)
         } else if documents != nil {
             launch = PrototypeViewerLayoutLoader(

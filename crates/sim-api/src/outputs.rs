@@ -30,6 +30,8 @@ use crate::METHODS;
 
 /// Shared types, by name.
 const DEFS: &[(&str, &str)] = &[
+    // An element of a recording's screen (`sim_plan::screens::Element`).
+    ("screen_element", "{role: string, id?: string, text?: string, value?: string, checked?: boolean, disabled?: boolean}"),
     // A box in the pixels `tap` takes (`sim_a11y::Bounds`).
     ("bounds", "{x: integer, y: integer, width: integer, height: integer}"),
     // What a session asked for (`sim_core::broker::requirement::Requirement`): `hardware` and `os` have one of their keys.
@@ -825,7 +827,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "a11y_audit",
         r#"{source: string, passed: boolean, level: "aa"|"aaa", region?: {x: number, y: number, width: number, height: number}, fail_on: "error"|"warning"|"never", findings: [@audit_finding], summary: {*: integer}, truncated?: {total: integer, omitted: integer, omitted_by_rule: {*: integer}}, not_evaluated: [{rule: string, reason: string}], scale?: number, baseline?: {name: string, mode: "record"|"compare"}, baseline_diff?: {new: [object], fixed: [object], unchanged: integer}, backend_used?: string, fallback_reason?: string}"#,
     ),
-    ("tap", r#"null|{backend_used?: string, fallback_reason?: string, target?: object, checked?: boolean, skipped?: "already-checked", after_launch?: object}"#),
+    ("tap", r#"null|{backend_used?: string, fallback_reason?: string, screen_reader?: object, target?: object, checked?: boolean, skipped?: "already-checked", after_launch?: object}"#),
     ("swipe", r#"null|{backend_used?: string, fallback_reason?: string, target?: object, found?: boolean, swipes?: integer, moved_swipes?: integer, reached_end?: boolean, elapsed_ms?: integer, element?: object}"#),
     ("scroll", "{strokes?: integer, via?: string, target?: object, found?: boolean, swipes?: integer, moved_swipes?: integer, reached_end?: boolean, elapsed_ms?: integer, element?: object}"),
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number, system_alerts?: object}"),
@@ -1340,7 +1342,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string, screenshot?: {png?: string, width: number, height: number, captured_ns: integer, seq: integer, skew_ms: integer|null, backend_used?: string, fallback_reason?: string}}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
-    ("act", "{accepted: boolean, offered: boolean|null, window: integer, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: integer, at?: {x: number, y: number}, no_tap?: string, gesture?: string, note?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: integer, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: integer, at?: {x: number, y: number}, no_tap?: string, may_have_run?: boolean, gesture?: string, note?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
     ("global_action", "{accepted: boolean, action: string, via?: string, showing?: boolean, warning?: string}"),
     (
         "keyboard",
@@ -1357,8 +1359,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "screen_reader_nav",
         r#"{reader: "talkback"|"voiceover", action: string, via: "gesture"|"action", gesture: string|null, count: integer, sent: integer,
-            moves: integer, moved: boolean|null, changed?: boolean, focused: object|null, visited?: [object], note?: string,
-            focus_error?: string}"#,
+            moves: integer|null, moved: boolean|null, changed?: boolean|null, focused: object|null, visited?: [object], note?: string,
+            focus_error?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "ime_action",
@@ -1619,10 +1621,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "plan_run",
         r#"{run: string, device: string, plan: string, status: "passed"|"failed"|"canceled"|"interrupted"|"skipped", error?: string, started_ms: integer,
-            ended_ms: integer, duration_ms: integer, pid: integer, steps: [{index: integer, tool: string, label?: string,
+            ended_ms: integer, duration_ms: integer, pid: integer, diverged_step?: integer,
+            screens?: {dir: string, compared?: integer, written?: integer, warnings?: [string]}, steps: [{index: integer, tool: string, label?: string,
             status: "passed"|"skipped"|"failed"|"interrupted", attempts: integer, start_ms: integer, end_ms: integer, duration_ms: integer,
             calls: [{method: string, args: object}], error?: string, expected_failure?: boolean,
             expectations?: [{label: string, passed: boolean, error?: string}], capture_file?: string, capture_error?: string,
+            divergence?: {windows_missing?: [string], windows_unexpected?: [string], missing: [@screen_element], unexpected: [@screen_element],
+                changed: [{expected: @screen_element, found: @screen_element}], expected_screenshot?: string, found_screenshot?: string,
+                screenshot_error?: string},
             device?: string, skip_reason?: string, source?: string, ignored?: [string], section?: {lock: string, device_count: integer,
             wait_ms: integer, hold_ms: integer, steps: [{index: integer, tool: string, status: string, attempts: integer, error?: string,
             skip_reason?: string, ignored?: [string]}]}}]}"#,
@@ -1656,7 +1662,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "record_calls",
         r#"{device: string, recording: boolean, name?: string|null, started_ms?: integer, duration_ms?: integer, calls?: integer, steps?: integer,
-            warnings?: [string], touches?: boolean, already_active?: boolean, plan?: string}"#,
+            warnings?: [string], touches?: boolean, screens?: {dir: string, written: integer}|null, already_active?: boolean, plan?: string}"#,
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
@@ -1696,6 +1702,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean, network?: boolean,
             refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: integer, height: integer, dpi?: integer, scale?: number},
             runtime: {release: string, api?: integer, build?: string}, pid: integer, duration_ms: integer, timeout_s: integer, output: string, output_truncated: boolean, backend_used: "native"}"#,
+    ),
+    (
+        "android_test",
+        r#"{status: "passed"|"failed"|"no_tests", passed: boolean, summary: string, tests: integer, ok: integer, failures: integer,
+            errors: integer, ignored: integer, assumption_failures: integer, duration_ms: integer, list_ms: integer, install_ms: integer, instrumentation: string,
+            ending: {kind: "completed"},
+            results: [{class: string, test: string, status: "ok"|"failure"|"error"|"ignored"|"assumption_failure", code: integer, current: integer,
+            duration_ms: integer, stack?: string}], devices: [{device: string, tests: integer, runs: integer, lost?: string}], notes?: [string],
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "host_test",

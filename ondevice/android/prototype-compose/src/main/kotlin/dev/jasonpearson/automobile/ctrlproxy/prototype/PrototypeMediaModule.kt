@@ -58,6 +58,8 @@ class PrototypeMediaModule(
   private val files: PrototypeMediaUris = PrototypeMediaUris.None,
   private val main: CoroutineDispatcher? = null,
   private val pictureInPicture: PrototypePictureInPicture? = null,
+  /** What downloads media from a URL; without it a player refuses one. */
+  private val remote: PrototypeRemoteMedia? = null,
 ) : PrototypePlatformModule, PrototypePerRuntimeModule {
   override val name = NAME
   override val capability = CAPABILITY
@@ -71,7 +73,7 @@ class PrototypeMediaModule(
     mediaFailure(PlatformErrorCode.UNAVAILABLE, "media calls run on a prototype runtime's session")
 
   override fun session(scope: CoroutineScope): PrototypePlatformModule =
-    PrototypeMediaSession(engine, files, main ?: Dispatchers.Main.immediate, pictureInPicture)
+    PrototypeMediaSession(engine, files, main ?: Dispatchers.Main.immediate, pictureInPicture, remote)
 
   override fun close() = Unit
 
@@ -158,6 +160,7 @@ internal constructor(
   private val files: PrototypeMediaUris,
   private val main: CoroutineDispatcher,
   private val pictureInPicture: PrototypePictureInPicture? = null,
+  private val remote: PrototypeRemoteMedia? = null,
 ) :
   PrototypePlatformModule,
   PrototypePerRuntimeModule,
@@ -243,6 +246,8 @@ internal constructor(
     var cues = emptyList<PrototypeCaptions.Cue>()
     /** Playing when the prototype left the foreground, so it goes on when it is back. */
     var interrupted = false
+    /** It had ended before this show, so loading it at its end isn't another `media.ended`. */
+    var finished = false
     /** The status and `playing` last reported. */
     var reported = IDLE to false
   }
@@ -287,6 +292,76 @@ internal constructor(
     }
   }
 
+  /** What a declared player had when another show of the same prototype replaced its session. */
+  private class Carried(
+    val source: JsonObject?,
+    val found: PrototypePlayableMedia?,
+    val positionMs: Long,
+    val durationMs: Long,
+    val ended: Boolean,
+    val plays: Boolean,
+    val rate: Double,
+    val volume: Double,
+    val muted: Boolean,
+    val loop: Boolean,
+    val declaredLoop: Boolean?,
+    val captions: List<JsonObject>,
+    val captionTrack: String,
+  )
+
+  private var carried = emptyMap<String, Carried>()
+
+  /**
+   * [previous] showed the same prototype and closes next: the players both declare go on from where
+   * they were, as pagers keep their page. Call before [previous] closes and this one is configured.
+   */
+  internal fun takeOver(previous: PrototypeMediaSession) = onMain {
+    if (closed || configured || previous.closed) return@onMain
+    carried =
+      previous.entries
+        .filter { it.owner == null && it.status != ERROR }
+        .associate { entry ->
+          entry.read()
+          entry.id to
+            Carried(
+              source = entry.source,
+              found = entry.found,
+              positionMs = entry.positionMs,
+              durationMs = entry.durationMs,
+              ended = entry.status == ENDED,
+              plays = entry.playing || entry.interrupted,
+              rate = entry.rate,
+              volume = entry.volume,
+              muted = entry.muted,
+              loop = entry.loop,
+              declaredLoop = entry.declaredLoop,
+              captions = entry.captions,
+              captionTrack = entry.captionTrack,
+            )
+        }
+  }
+
+  /**
+   * An asset keeps its id when a show uploads it again, though its file has another name; what
+   * `/data` names has to be the same file.
+   */
+  private fun Carried.sameAs(entry: Entry) =
+    source == entry.source &&
+      (source?.containsKey("data") != true || found == null || found == resolve(entry))
+
+  private fun Entry.restore(from: Carried) {
+    positionMs = from.positionMs
+    durationMs = from.durationMs
+    finished = from.ended
+    rate = from.rate
+    volume = from.volume
+    muted = from.muted
+    loop = from.loop
+    declaredLoop = from.declaredLoop
+    captions = from.captions
+    captionTrack = from.captionTrack
+  }
+
   /** Loads the spec's players that are new and releases the ones it no longer declares. */
   override fun configure(spec: PrototypeSpec) = onMain {
     if (closed) return@onMain
@@ -304,6 +379,8 @@ internal constructor(
       val declaration = value as? JsonObject ?: continue
       val known = entries.firstOrNull { it.owner == null && it.id == id }
       val entry = known ?: Entry(id, declaration.source(), owner = null).also(entries::add)
+      val kept = carried[id]?.takeIf { known == null && it.sameAs(entry) }
+      kept?.let { entry.restore(it) }
       val loop = (declaration["loop"] as? JsonPrimitive)?.booleanOrNull == true
       if (loop != entry.declaredLoop) {
         entry.declaredLoop = loop
@@ -312,7 +389,9 @@ internal constructor(
       // A shown spec is a fresh try for a player whose file was missing.
       if (entry.status == ERROR) entry.reset()
       if (entry.player == null && held() < DECODERS) hold(entry)
+      if (kept?.plays == true) play(entry)
     }
+    carried = emptyMap()
     entries.forEach(::followCaptions)
     configured = true
     val nodes = waiting.toList()
@@ -472,20 +551,25 @@ internal constructor(
       drop(other, keepPosition = true)
     }
     val generation = ++entry.generation
-    val player = engine.create(Listener(entry, generation))
+    val listener = Listener(entry, generation)
+    val source = found as PrototypePlayableMedia.Playable
+    val player =
+      if (source.remote && remote != null)
+        PrototypeRemoteVideoPlayer(engine, remote, owner, listener)
+      else engine.create(listener)
     entry.player = player
     player.setVolume(entry.loudness())
     player.setRate(entry.rate)
     player.setLoop(entry.loop)
     player.show(entry.slot?.drawn)
     entry.status = LOADING
-    player.load((found as PrototypePlayableMedia.Playable).uri, entry.positionMs)
+    player.load(source.uri, entry.positionMs)
     entry.read()
     return entry.player
   }
 
   private fun resolve(entry: Entry) =
-    PrototypePlayableMedia.resolve(entry.source, data) { id ->
+    PrototypePlayableMedia.resolve(entry.source, data, urls = remote != null) { id ->
       files.find(id) ?: assets?.file(id)?.toURI()?.toString()
     }
 
@@ -502,7 +586,7 @@ internal constructor(
     override fun onEnded() = current {
       entry.read()
       report(entry)
-      emit("media.ended", entry)
+      if (!entry.finished) emit("media.ended", entry)
     }
 
     override fun onError(code: String, note: String) = current { fail(entry, code, note) }
@@ -558,7 +642,8 @@ internal constructor(
   }
 
   private fun play(entry: Entry) {
-    if (entry.status == ENDED) {
+    if (entry.status == ENDED || entry.finished) {
+      entry.finished = false
       entry.positionMs = 0
       entry.status = READY
       entry.player?.seek(0)
@@ -577,6 +662,7 @@ internal constructor(
 
   private fun seek(entry: Entry, positionMs: Long) {
     if (entry.status == ERROR) return
+    entry.finished = false
     val end = if (entry.durationMs >= 0) entry.durationMs else Long.MAX_VALUE
     val target = positionMs.coerceIn(0, end)
     entry.positionMs = target

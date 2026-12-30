@@ -2358,6 +2358,46 @@ public final class SimeeUi {
         return m;
     }
 
+    /** `AccessibilityServiceInfo.FEEDBACK_ALL_MASK`: a service of any feedback. */
+    static final int ANY_FEEDBACK = -1;
+    /** `UserHandle.USER_CURRENT`. */
+    static final int USER_CURRENT = -2;
+
+    /** The accessibility manager's proxy, once asked for. */
+    static volatile Object accessibility;
+
+    /**
+     * Whether a service that explores by touch (TalkBack) takes the touches now, for an `observe`'s answer alone (a
+     * watch's frames don't say it): `"touch_exploration":true`, nothing when none does, and `null` when it can't be
+     * read. The host takes it out of the frame. One call to system_server, no further round trip to the host (#6066).
+     */
+    static String touchExploration() {
+        try {
+            Object manager = accessibility;
+            if (manager == null) {
+                Method get = Class.forName("android.os.ServiceManager").getMethod("getService", String.class);
+                IBinder binder = (IBinder) get.invoke(null, "accessibility");
+                manager = Class.forName("android.view.accessibility.IAccessibilityManager$Stub")
+                        .getMethod("asInterface", IBinder.class).invoke(null, binder);
+                accessibility = manager;
+            }
+            Object enabled = Class.forName("android.view.accessibility.IAccessibilityManager")
+                    .getMethod("getEnabledAccessibilityServiceList", int.class, int.class).invoke(manager, ANY_FEEDBACK, USER_CURRENT);
+            if (!(enabled instanceof List)) {
+                // A `ParceledListSlice`, where the platform answers one.
+                enabled = enabled.getClass().getMethod("getList").invoke(enabled);
+            }
+            for (Object service : (List<?>) enabled) {
+                if ((((AccessibilityServiceInfo) service).flags & AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE) != 0) {
+                    return ",\"touch_exploration\":true";
+                }
+            }
+            return "";
+        } catch (Throwable t) {
+            return ",\"touch_exploration\":null";
+        }
+    }
+
     /** `dumpsys window displays` as this process reads it: the `window` service's `dump` into a pipe. */
     static String windowDump() throws Exception {
         Method get = Class.forName("android.os.ServiceManager").getMethod("getService", String.class);
@@ -2716,7 +2756,12 @@ public final class SimeeUi {
 
     /** An observe frame. */
     static String full(Obs s) {
-        StringBuilder out = new StringBuilder("{").append(head("observe", s)).append(",\"displays\":").append(s.displays)
+        return full(s, "");
+    }
+
+    /** An observe frame with the envelope members `more` (each led by a comma). */
+    static String full(Obs s, String more) {
+        StringBuilder out = new StringBuilder("{").append(head("observe", s)).append(more).append(",\"displays\":").append(s.displays)
                 .append(",\"focus\":").append(s.focus);
         if (s.windowState != null) {
             out.append(",\"window_state\":").append(s.windowState);
@@ -3804,7 +3849,7 @@ public final class SimeeUi {
                     break;
                 case "observe":
                     try {
-                        send(full(extract()));
+                        send(full(extract(), touchExploration()));
                     } catch (RuntimeException e) {
                         send(readError(e));
                     }

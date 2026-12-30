@@ -3986,6 +3986,9 @@ impl sim_core::accessibility::Exec for AccessibilityExec<'_> {
 
     fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
         let (program, args) = argv.split_first().ok_or("an empty command")?;
+        if let Some(out) = sim_core::accessibility::host_side(argv).and_then(|h| self.on_host(h)) {
+            return Ok(out);
+        }
         let (out, stderr) = if program == "defaults" {
             run_defaults(self.0, self.1, args, Some(Duration::from_secs(10)))?
         } else {
@@ -3993,6 +3996,29 @@ impl sim_core::accessibility::Exec for AccessibilityExec<'_> {
             (o.stdout, o.stderr)
         };
         Ok(format!("{out}{stderr}"))
+    }
+}
+
+impl AccessibilityExec<'_> {
+    /// Does `what` from the host (#5160) and answers what the device's program would print; `None`
+    /// where the program has to do it: the service can't, or there is a process to stop.
+    fn on_host(&self, what: sim_core::accessibility::HostSide<'_>) -> Option<String> {
+        use sim_core::accessibility::{HostSide, service_line};
+        match what {
+            HostSide::Post(name) => self.1.post_notification(name).ok().map(|()| String::new()),
+            HostSide::Runs(label) => Some(service_line(self.service(label).ok()?)),
+            HostSide::Stop(label) => self.service(label).ok()?.is_none().then(String::new),
+        }
+    }
+
+    /// The process of the device's launchd service `label`.
+    fn service(&self, label: &str) -> Result<Option<i32>, String> {
+        let is = |pid: &i32| {
+            sim_coresim::procs::procargs(*pid)
+                .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
+                .is_some_and(|a| a.var("XPC_SERVICE_NAME") == Some(label))
+        };
+        Ok(device_tree(&self.1.udid())?.into_iter().find(is))
     }
 }
 
@@ -7030,7 +7056,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             clipboard(s, method, p, &|board| clipboard_set(board, text))
         }
         // Language, locale, an app's language, time zone and right-to-left (#164).
-        "locale" => locale(s.set()?.as_deref(), &s.device(p)?, p),
+        "locale" => {
+            crate::backend::refuse_on_bypass("locale", p, "on iOS")?;
+            locale(s.set()?.as_deref(), &s.device(p)?, p)
+        }
         // Photos and videos into the Photos library (#163).
         "add_media" => add_media(&s.device(p)?, p),
         // Documents into the Files app's "On My iPhone" (#3047): a copy into the local File

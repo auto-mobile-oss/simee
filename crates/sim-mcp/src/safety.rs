@@ -980,7 +980,7 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
     if tool == "tooling_cleanup" {
         return sim_api::cleanup_devices(args);
     }
-    if matches!(tool, "boot_many" | "link") {
+    if matches!(tool, "boot_many" | "android_test" | "link") {
         return args.get("devices").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     }
     // The scene's device list is judged beside its `device` (the one a turn or a position is for):

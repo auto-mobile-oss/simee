@@ -17,6 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Badge
+import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -39,6 +41,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -481,7 +484,11 @@ internal fun RenderPrototypeSnackbar(
       action =
         source.action?.let { action ->
           {
-            PrototypeDialogTextButton(action, prototypePartTag(node.testTag, "action")) {
+            PrototypeDialogTextButton(
+              action,
+              prototypePartTag(node.testTag, "action"),
+              ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
+            ) {
               interact(PrototypeInteraction.CloseModal(source.openWhen, action.onTap.orEmpty()))
             }
           }
@@ -511,12 +518,14 @@ internal suspend fun awaitSnackbarTimeout(
 private fun PrototypeDialogTextButton(
   button: PrototypeDialogButton,
   tag: String?,
+  colors: ButtonColors = ButtonDefaults.textButtonColors(),
   onClick: () -> Unit,
 ) {
   TextButton(
     onClick,
     Modifier.semantics { tag?.let { testTag = it } },
     enabled = LocalPrototypeModalInputEnabled.current,
+    colors = colors,
   ) {
     Text(button.label)
   }

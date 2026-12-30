@@ -54,6 +54,7 @@ use crate::act_around::Found;
 use crate::by_selector::{self, Goal, SWIPE_TRAVEL, pick};
 use crate::methods::Session;
 use crate::params::str_param;
+use crate::reader_press::{self, Aim, Takes, with_aim};
 
 pub(crate) const METHODS: &[&str] = &["plan_run", "plan_status", "plan_cancel"];
 
@@ -283,6 +284,8 @@ pub(crate) struct Request {
     /// `exact`: every selector is looked up as before AutoMobile's resolver became the default
     /// (#4459): the first node whose own text or id equals the selector's, no ranking, no promotion.
     exact: bool,
+    /// The folder of screens the run checks or writes (`plan_screens.rs`).
+    screens: Option<screens::Ask>,
     /// What each step that acts is asked to do around its gesture (`act_around.rs`), by
     /// [`around_of`]. Added to a step's call only when the step names none of its own.
     around: Map<String, Value>,
@@ -365,7 +368,7 @@ pub(crate) fn parse_request(p: &Value) -> Result<Request, String> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("`exact` is true or false".into()),
     };
-    Ok(Request { plan, run, params, screenshots, exact, around: around_of(p)? })
+    Ok(Request { plan, run, params, screenshots, exact, screens: screens::parse(p)?, around: around_of(p)? })
 }
 
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
@@ -566,6 +569,13 @@ pub(crate) fn execute_on(
     let steps = steps_for(dispatch, device, &req, &cancel, cancel_path(state, &req.run)).inspect_err(|_| {
         table().live.remove(&req.run);
     })?;
+    let run_dir = plans_dir(state).join(&req.run);
+    // A plan with secrets keeps no picture: one can't be redacted.
+    let pictures = req.screenshots && req.plan.secret_parameters.is_empty();
+    let on = dispatch.platform().map_or("unknown", PlanPlatform::as_str);
+    let kept = req.screens.as_ref().map(|ask| screens::Run::open(ask, on, &steps, run_dir, pictures)).transpose().inspect_err(|_| {
+        table().live.remove(&req.run);
+    })?;
     let started = wall_ms();
     let head = json!({"run": req.run, "device": device_id, "plan": req.plan.name, "status": "running", "started_ms": started, "pid": std::process::id()});
     // A failed first write is no reason to refuse the run: the record is written again at its end.
@@ -595,7 +605,9 @@ pub(crate) fn execute_on(
         pair: None,
         first_tap_end: None,
         target: None,
+        aim: None,
         screen: None,
+        screens: kept,
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -606,7 +618,17 @@ pub(crate) fn execute_on(
         record.error = None;
     }
 
-    let (doc, captures) = render(&req, device_id, started, &record);
+    let mut kept = port.screens.take();
+    if let Some(kept) = &mut kept
+        && let Err(e) = kept.finish(record.outcome == Outcome::Passed)
+    {
+        record.outcome = Outcome::Failed;
+        record.error = Some(e);
+    }
+    let (mut doc, captures) = render(&req, device_id, started, &record);
+    if let Some(kept) = kept {
+        kept.describe(&mut doc);
+    }
     let dir = plans_dir(state).join(&req.run);
     for (name, v) in &captures {
         let _ = write_atomic(&dir.join(name), v.to_string().as_bytes());
@@ -757,6 +779,10 @@ struct Port<'a> {
     /// The screen the element about to be tapped was found in (#4649), until the tap takes it: the one
     /// `retry_if_no_change` judges against, as AutoMobile does, instead of a read just before the tap.
     target: Option<Found>,
+    /// The element of the next tap, when a screen reader takes the touches (`reader_press`).
+    aim: Option<Aim>,
+    /// The recording's screens, when the run checks or writes them (#5476).
+    screens: Option<screens::Run>,
     /// The screen's width, height and pixels per point, once this step read them for a `tapAt` or
     /// `swipeAt` (#4783).
     screen: Option<(i64, i64, f64)>,
@@ -796,6 +822,9 @@ impl Port<'_> {
         gesture_args(method, &mut args);
         // Taken by any call that sends, so a screen found for one call is never another's.
         let found = if is_read(method) { None } else { self.target.take() };
+        // A double tap's two taps stay taps, as in AutoMobile: pressed one by one they would press twice.
+        let in_pair = self.neighbors.0.as_deref() == Some("tap") || self.neighbors.1.as_deref() == Some("tap");
+        let aim = if is_read(method) { None } else { self.aim.take().filter(|_| !in_pair) };
         let mut judged_against = None;
         let gated = matches!(self.dispatch.platform(), Some(PlanPlatform::Android | PlanPlatform::Ios));
         if crate::act_around::METHODS.contains(&method) && gated {
@@ -833,7 +862,7 @@ impl Port<'_> {
         if let Some(o) = &self.owner {
             args.entry("owner").or_insert_with(|| json!(o));
         }
-        crate::act_around::with_found(judged_against, || self.dispatch.call(method, &Value::Object(args)))
+        crate::act_around::with_found(judged_against, || with_aim(aim, || self.dispatch.call(method, &Value::Object(args))))
     }
 
     /// [`Port::send`] for a gesture or node action. Its own reads (the alert check before and the
@@ -885,6 +914,7 @@ impl Port<'_> {
     fn look(&mut self, query: &Query, goal: Goal, search_ms: u64) -> Result<(Value, PressPoint), PortError> {
         let start = self.clock.now_ms();
         loop {
+            reader_press::note(Takes::No);
             let frame = self.observe_within(None, "looking for the element")?;
             let typed = frame_of(&frame)?;
             let settled = match pick(&typed, query, goal) {
@@ -1033,10 +1063,15 @@ impl StepPort for Port<'_> {
         self.send_bounded(method, json!({}), None).map_err(PortError::Failed)
     }
 
+    fn step_passed(&mut self, step: &MappedStep, redact: &dyn Fn(&str) -> String) -> Result<(), PortError> {
+        self.screen_after(step, redact)
+    }
+
     fn step_started(&mut self) {
         self.pair = None;
         self.first_tap_end = None;
         self.target = None;
+        self.aim = None;
         self.screen = None;
         self.sent = Sent::default();
     }
@@ -1068,7 +1103,7 @@ impl StepPort for Port<'_> {
                     // only an unchanged screen (nodes and bounds as they were) is tapped again, at the same point.
                     args.insert("retry_if_no_change".into(), json!(true));
                 }
-                self.target = None;
+                (self.target, self.aim) = (None, None);
                 let goal = if *field { Goal::Field } else { Goal::Tap };
                 let (frame, point) = self.look(&query, goal, *search_ms)?;
                 if stable {
@@ -1079,6 +1114,7 @@ impl StepPort for Port<'_> {
                     .ok_or_else(|| not_found(selector))?;
                 args.insert("x".into(), json!(x));
                 args.insert("y".into(), json!(y));
+                self.aim = aim_at(&frame, &query, goal);
                 // The tap is aimed at this frame's hierarchy.
                 if android {
                     self.target = Found::of(&frame);
@@ -1230,6 +1266,7 @@ impl Port<'_> {
                 args.insert("y".into(), json!(stable.point.1));
                 // The loop ends on the read its point came from: the hierarchy the tap is aimed at.
                 self.target = last.as_ref().and_then(Found::of);
+                self.aim = last.as_ref().and_then(|frame| aim_at(frame, query, Goal::Tap));
                 Ok(())
             }
             Err(stable_tap::Failure::Canceled) => {
@@ -1449,6 +1486,17 @@ fn tap_point(frame: &Value, query: &Query, goal: Goal) -> PressPoint {
     }
 }
 
+/// The element of [`tap_point`] for a screen reader's press: `frame` is the read this thread just made. `None`, with nothing
+/// looked up, when no reader takes the touches.
+fn aim_at(frame: &Value, query: &Query, goal: Goal) -> Option<Aim> {
+    if reader_press::last() == Takes::No {
+        return None;
+    }
+    let frame = ObserveFrame::from_value(frame).ok()?;
+    let found = pick(&frame, query, goal).ok()?;
+    Aim::of(&frame, found.window, &found.node.key)
+}
+
 fn screen_of(frame: &Value) -> Option<Rect> {
     let d = frame.get("displays")?.as_array()?.first()?;
     Some((0, 0, d.get("width")?.as_i64()?, d.get("height")?.as_i64()?))
@@ -1475,6 +1523,9 @@ fn gesture_args(method: &str, args: &mut Map<String, Value>) {
 
 #[path = "plan_run_pair.rs"]
 mod pair;
+
+#[path = "plan_screens.rs"]
+pub(crate) mod screens;
 
 #[cfg(test)]
 #[path = "plan_run_tests.rs"]

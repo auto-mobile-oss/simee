@@ -271,6 +271,9 @@ pub struct ScreenReaderArgs {
     /// if the app refuses it.
     #[arg(long, value_parser = ["gesture", "action"])]
     pub via: Option<String>,
+    /// The moves on Android: `auto`, `native`, or `stock` (the device's `uinput` command, which can't say where the focus went).
+    #[arg(long, value_parser = ["auto", "native", "stock"])]
+    pub backend: Option<String>,
 }
 
 /// `simee system-alert`'s arguments.
@@ -555,8 +558,8 @@ pub fn focus_navigate(a: FocusNavigateArgs, call: Call<'_>, out: &mut dyn Write)
 pub fn screen_reader(a: ScreenReaderArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let action = match a.action.as_str() {
         on @ ("on" | "off") => {
-            if a.count.is_some() || a.via.is_some() {
-                bail!("--count and --via go with the reader's moves, not with {on}");
+            if a.count.is_some() || a.via.is_some() || a.backend.is_some() {
+                bail!("--count, --via and --backend go with the reader's moves, not with {on}");
             }
             let fields = call("accessibility", json!({"device": a.device}))?;
             let has = |name: &&str| fields["fields"][*name]["supported"].as_bool() == Some(true);
@@ -579,9 +582,13 @@ pub fn screen_reader(a: ScreenReaderArgs, call: Call<'_>, out: &mut dyn Write) -
     if let Some(via) = a.via {
         params["via"] = via.into();
     }
+    if let Some(backend) = a.backend {
+        params["backend"] = backend.into();
+    }
     let answer = call("screen_reader_nav", params)?;
     writeln!(out, "{}", serde_json::to_string(&answer)?)?;
-    if let Some(why) = answer["focus_error"].as_str() {
+    // The stock path never reads the focus: what it sent is the answer.
+    if let Some(why) = answer["focus_error"].as_str().filter(|_| answer["backend_used"] != "stock") {
         bail!("the reader's focus can't be read: {why}");
     }
     if matches!(action.as_str(), "next" | "previous") && answer["moved"] == false {

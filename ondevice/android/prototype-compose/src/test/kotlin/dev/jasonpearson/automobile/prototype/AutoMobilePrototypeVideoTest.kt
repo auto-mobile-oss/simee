@@ -212,7 +212,7 @@ class AutoMobilePrototypeVideoTest {
     compose.onNodeWithTag("clip/error").assertIsDisplayed()
     compose
       .onNodeWithTag("clip/error")
-      .assertTextEquals("Video unavailable: media from a URL isn't played yet, only uploads")
+      .assertTextEquals("Video unavailable: this app plays no media from a URL")
     assertTrue(engine.players.isEmpty())
   }
 

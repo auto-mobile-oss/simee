@@ -38,6 +38,11 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `screen_awake` (#2463). Native: simee's guest agent writes the settings, from API 30. Stock:
     // adb's `svc power stayon` and `settings`. iOS has one path (nothing changes) and refuses `backend`.
     ("screen_awake", Platform::Android, Support::Since(30), Support::All),
+    // `locale` (#5160). Native: simee's guest agent hands the framework the languages, or its own again for
+    // right-to-left (`updatePersistentConfiguration`, what Settings calls), and open apps keep running. Stock: adb's
+    // `settings` and `am restart`, which stops every app. The other settings are adb's commands, by stock only.
+    // iOS has one path and refuses `backend`.
+    ("locale", Platform::Android, Support::Since(30), Support::All),
     // `content` (#2476, #2775). Native: simee's guest agent (the settings agent, an app_process
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.
@@ -134,6 +139,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // runtime and a JUnit runner over the dex files given). Stock: the module's `:tests` target in the project's Bazel build,
     // on a JVM with Robolectric, or the project's Gradle unit test task and its JUnit XML reports.
     ("host_test", Platform::Android, Support::All, Support::All),
+    // `android_test` (#5475): the same `am instrument` lines on each device, native over simee's own adb
+    // client (devices simee's emu runs), stock through the `adb` binary.
+    ("android_test", Platform::Android, Support::All, Support::All),
     // `car_prepare` (#3354) installs the splits it picked through `install`'s two paths.
     ("car_prepare", Platform::Android, Support::All, Support::All),
     // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
@@ -189,6 +197,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `uiautomator dump` and `input keyevent`; Apple TV has none (simctl neither reads the screen nor sends input).
     ("focus_navigate", Platform::Android, Support::All, Support::All),
     ("focus_navigate", Platform::Ios, Support::All, Support::Missing),
+    // `screen_reader_nav` (#5993). Native: simee's touches and the observe reader. Stock, Android: the guest's `uinput`
+    // command, with no readback of the focus; iOS: simctl has no touch input.
+    ("screen_reader_nav", Platform::Android, Support::All, Support::All),
+    ("screen_reader_nav", Platform::Ios, Support::All, Support::Missing),
     // `system_alert` (#3433), Android only. Native: the observe frame's alert window through the UI reader, pressed with
     // `act click`. Stock: `uiautomator dump`'s frame, pressed with `input tap` at the node's bounds.
     ("system_alert", Platform::Android, Support::All, Support::All),
@@ -519,6 +531,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // How long each took and each one's own bookkeeping: its processes and runtime, Gradle's command line and
         // reports, what it printed, notes (stock's says an assumption failure reads as ignored), and a failure's stack frames
         // (each runtime's own: the e2e test compares their first lines, the throwable and its message).
+        // How long each took, which device had which class, and a stack's own times.
+        "android_test" => &["duration_ms", "list_ms", "install_ms", "devices", "stack"],
         "host_test" => &[
             "duration_ms",
             "prepare_ms",
@@ -555,6 +569,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "ime_action" => &["via"],
         // A dump names windows and nodes its own way, and its text fields carry no description of their own.
         "focus_navigate" => &["path", "focused_element"],
+        // No stock command says where TalkBack's focus is.
+        "screen_reader_nav" => &["moves", "moved", "changed", "focused", "visited", "note", "focus_error"],
         // Each path's window is timed on the host around its own stream, and kept as its own
         // performance record (#741).
         "ui_updates" => &["duration_ms", "record"],
@@ -645,6 +661,7 @@ mod tests {
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs"),
                         include_str!("focus_navigate.rs"),
+                        include_str!("screen_reader_nav.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("system_alert_ios.rs"),
                         include_str!("ios/resources.rs"),
@@ -657,10 +674,12 @@ mod tests {
                     concat!(
                         include_str!("observe.rs"),
                         include_str!("focus_navigate.rs"),
+                        include_str!("screen_reader_nav.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("android.rs"),
                         include_str!("android_connectivity.rs"),
                         include_str!("android_display_profile.rs"),
+                        include_str!("android_locale.rs"),
                         include_str!("android_app_ops.rs"),
                         include_str!("android_background.rs"),
                         include_str!("android_media_session.rs"),
@@ -681,6 +700,7 @@ mod tests {
                         include_str!("android_widgets.rs"),
                         include_str!("host_app.rs"),
                         include_str!("host_test.rs"),
+                        include_str!("android_test.rs"),
                         include_str!("android_car_prepare.rs"),
                         include_str!("system_alert.rs")
                     )

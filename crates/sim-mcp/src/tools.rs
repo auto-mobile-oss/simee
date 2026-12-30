@@ -34,6 +34,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
     "host_app",
     "host_test",
+    // A device test suite, class by class (#5475).
+    "android_test",
     // Runs a project's own build, up to `timeout_s` (1200 by default) (#4784).
     "build_app",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).

@@ -146,6 +146,7 @@ class ActResult(_ActResult, total=False):
     custom_actions: List[str]
     gesture: str
     link: Optional[str]  # None or absent: no value
+    may_have_run: bool
     no_tap: str
     note: str
     secure: bool
@@ -266,6 +267,59 @@ class AlarmsResultAlarmsItem(_AlarmsResultAlarmsItem, total=False):
     tag: str
     trigger_in_ms: int
     window_ms: int
+
+
+class _AndroidTestResult(TypedDict):
+    assumption_failures: int
+    backend_used: Literal["native", "stock"]
+    devices: List[AndroidTestResultDevicesItem]
+    duration_ms: int
+    ending: AndroidTestResultEnding
+    errors: int
+    failures: int
+    ignored: int
+    install_ms: int
+    instrumentation: str
+    list_ms: int
+    ok: int
+    passed: bool
+    results: List[AndroidTestResultResultsItem]
+    status: Literal["passed", "failed", "no_tests"]
+    summary: str
+    tests: int
+
+
+class AndroidTestResult(_AndroidTestResult, total=False):
+    fallback_reason: str
+    notes: List[str]
+
+
+class _AndroidTestResultDevicesItem(TypedDict):
+    device: str
+    runs: int
+    tests: int
+
+
+class AndroidTestResultDevicesItem(_AndroidTestResultDevicesItem, total=False):
+    lost: str
+
+
+class AndroidTestResultEnding(TypedDict):
+    kind: Literal["completed"]
+
+
+_AndroidTestResultResultsItem = TypedDict("_AndroidTestResultResultsItem", {
+    "class": "str",
+    "code": "int",
+    "current": "int",
+    "duration_ms": "int",
+    "status": "Literal[\"ok\", \"failure\", \"error\", \"ignored\", \"assumption_failure\"]",
+    "test": "str",
+})
+
+
+class AndroidTestResultResultsItem(_AndroidTestResultResultsItem, total=False):
+    stack: str
 
 
 class ApkCheckResult(TypedDict):
@@ -5343,7 +5397,19 @@ class _PlanRunResult(TypedDict):
 
 
 class PlanRunResult(_PlanRunResult, total=False):
+    diverged_step: int
     error: str
+    screens: PlanRunResultScreens
+
+
+class _PlanRunResultScreens(TypedDict):
+    dir: str
+
+
+class PlanRunResultScreens(_PlanRunResultScreens, total=False):
+    compared: int
+    warnings: List[str]
+    written: int
 
 
 class _PlanRunResultStepsItem(TypedDict):
@@ -5361,6 +5427,7 @@ class PlanRunResultStepsItem(_PlanRunResultStepsItem, total=False):
     capture_error: str
     capture_file: str
     device: str
+    divergence: PlanRunResultStepsItemDivergence
     error: str
     expectations: List[PlanRunResultStepsItemExpectationsItem]
     expected_failure: bool
@@ -5374,6 +5441,25 @@ class PlanRunResultStepsItem(_PlanRunResultStepsItem, total=False):
 class PlanRunResultStepsItemCallsItem(TypedDict):
     args: Dict[str, Any]
     method: str
+
+
+class _PlanRunResultStepsItemDivergence(TypedDict):
+    changed: List[PlanRunResultStepsItemDivergenceChangedItem]
+    missing: List[ScreenElement]
+    unexpected: List[ScreenElement]
+
+
+class PlanRunResultStepsItemDivergence(_PlanRunResultStepsItemDivergence, total=False):
+    expected_screenshot: str
+    found_screenshot: str
+    screenshot_error: str
+    windows_missing: List[str]
+    windows_unexpected: List[str]
+
+
+class PlanRunResultStepsItemDivergenceChangedItem(TypedDict):
+    expected: ScreenElement
+    found: ScreenElement
 
 
 class _PlanRunResultStepsItemExpectationsItem(TypedDict):
@@ -6311,10 +6397,16 @@ class RecordCallsResult(_RecordCallsResult, total=False):
     duration_ms: int
     name: Optional[str]  # None or absent: no value
     plan: str
+    screens: Optional[RecordCallsResultScreens]  # None or absent: no value
     started_ms: int
     steps: int
     touches: bool
     warnings: List[str]
+
+
+class RecordCallsResultScreens(TypedDict):
+    dir: str
+    written: int
 
 
 class _RecordMarkResult(TypedDict):
@@ -7169,6 +7261,18 @@ class ScreenCompareResult(TypedDict):
     threshold: float
 
 
+class _ScreenElement(TypedDict):
+    role: str
+
+
+class ScreenElement(_ScreenElement, total=False):
+    checked: bool
+    disabled: bool
+    id: str
+    text: str
+    value: str
+
+
 class _ScreenLockResult(TypedDict):
     backend_used: Literal["native", "stock"]
     commands: List[str]
@@ -7181,18 +7285,20 @@ class ScreenLockResult(_ScreenLockResult, total=False):
 
 class _ScreenReaderNavResult(TypedDict):
     action: str
+    backend_used: Literal["native", "stock"]
     count: int
     focused: Optional[Dict[str, Any]]
     gesture: Optional[str]
     moved: Optional[bool]
-    moves: int
+    moves: Optional[int]
     reader: Literal["talkback", "voiceover"]
     sent: int
     via: Literal["gesture", "action"]
 
 
 class ScreenReaderNavResult(_ScreenReaderNavResult, total=False):
-    changed: bool
+    changed: Optional[bool]  # None or absent: no value
+    fallback_reason: str
     focus_error: str
     note: str
     visited: List[Dict[str, Any]]
@@ -8326,6 +8432,7 @@ class TapResult(TypedDict, total=False):
     backend_used: str
     checked: bool
     fallback_reason: str
+    screen_reader: Dict[str, Any]
     skipped: Literal["already-checked"]
     target: Dict[str, Any]
 

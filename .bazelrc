@@ -85,6 +85,12 @@ build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x8
 build:rbe --jobs=16
 build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --remote_download_minimal
+# A restart of grotz (a deploy) ends every call to it. Bazel's default of 5 tries is over in about 3 s; these flags got
+# a build through restarts of 7 to 66 s (tinkworks/grotz#82, one build each, not on the hosted grotz). The price: with
+# grotz really down a build says so after about 105 s, and a call that stalls every time at the 10 minutes above takes
+# about 2 hours, not 1. Not in build:cache, which can do without grotz.
+build:rbe --remote_retries=12
+build:rbe --remote_retry_max_delay=20s
 
 # simee's Rust crates on grotz. Programs are linked without symbol names: a full build then stores 2.25 GB in grotz's
 # cache instead of 3.10 GB. A panic still names its file and line, a backtrace no functions (docs/bazel.md "Backtraces
@@ -118,8 +124,11 @@ common:rbe-android --config=grotz-keys
 # Every action on grotz: the strategies above, and --persistent_multiplex_android_tools, name workers on this
 # machine for Kotlin, Java, desugaring and dexing. This one comes before a strategy by mnemonic.
 build:rbe-android --strategy_regexp=.*=remote,local
-# scripts/ondevice-build.sh copies the APKs out.
-build:rbe-android --remote_download_outputs=toplevel
+# Of what grotz built, only the signed APKs, which scripts/ondevice-build.sh copies out, and the test reports, which
+# scripts/ondevice-test-failures.py reads. Every output of the targets (`toplevel`) is 1.9 GB, most of it deploy jars that
+# nothing here reads, and took a build with every result cached 4 minutes instead of 1 (docs/bazel.md "On-device Android").
+build:rbe-android --remote_download_outputs=minimal
+build:rbe-android --remote_download_regex=.*/(?!zipaligned_)[^/]*(?<!_unsigned)[.]apk|.*/test[.]xml
 # Both executors: a full build took 703 s, and 1,043 s with 32, which one executor keeps up with (2026-12-28, once each).
 build:rbe-android --jobs=64
 

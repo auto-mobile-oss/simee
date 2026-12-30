@@ -64,6 +64,10 @@ the time an action runs. Bazel fails a build whose first call, for the server's 
 When grotz itself fails a build (Bazel's exit codes 32, 34 and 39: a restart, a lost file, a broken connection), the `bazel`
 check runs Bazel once more, which builds only what the first run didn't finish. A failed test or compile isn't repeated.
 
+Builds that run steps on grotz (`--config=rbe`) wait out a restart of about a minute: `.bazelrc` gives them 12 retries, up to
+20 s apart. When grotz is down for longer, such a build fails after about 105 s, and `scripts/ondevice-build.sh` then builds on
+this machine. `SIMEE_GROTZ=off` skips the wait.
+
 ### Rust tests from a Mac
 
 ```bash
@@ -271,6 +275,9 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   release key's signing always runs here. By hand: `bazel --bazelrc=$HOME/.config/simee/grotz.bazelrc build --config=android --config=rbe-android //ondevice/android:apks`.
   Every APK and all tests, on 2026-12-28, each once: nothing cached 703 s from a Mac (`--jobs=64`), and 1,043 s from a GitHub runner
   with `--jobs=32`; nothing changed 55 s; control-proxy changed 341 s (both from that runner).
+  Of the outputs, only the signed APKs and the tests' `test.xml` come to this machine (`--remote_download_regex` in `.bazelrc`); the rest stays
+  on grotz. To read another one, such as a deploy jar or a ProGuard map, add `--remote_download_outputs=toplevel`. That was the setting before: every
+  output of the targets is 1.9 GB, and a build with every result cached took 248 to 271 s from a Mac, against 37 and 46 s now (2026-12-29).
 - **Maven versions.** `ondevice/android/maven.MODULE.bazel` is where they are: every artifact the
   BUILD files name and every one those need, each at one version for the whole build.
   `maven_install.json` is its lock. To bump one, or every one a BOM names, run

@@ -1,13 +1,15 @@
 //! `locale` on Android devices (#164): the system locales, one app's language, the time zone,
-//! forced right-to-left and the 12 or 24-hour clock, each set, read back and reset over adb's shell. The device's locales take
-//! a framework restart to apply (every app stops): it runs only when the configuration in force
-//! isn't already what was asked for, and the result says what it cost. The commands and the
+//! forced right-to-left and the 12 or 24-hour clock, each set, read back and reset over adb's shell. The device's locales are
+//! put in force by simee's guest agent, as Settings does; without it by a framework restart (every
+//! app stops), whose cost the result says. Neither runs when the configuration in force is already
+//! what was asked for. The commands and the
 //! reading of their output are `sim_core::locale`'s.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
+use sim_core::backend::Requested;
 use sim_core::fault::refusal;
 use sim_core::locale::{self as locale, Argv, Change, Request, Setting, Wanted, android as cmd};
 use sim_core::platform::Platform;
@@ -23,6 +25,8 @@ const RESTART_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the restarted framework gets to open apps again; a device with a PIN waits for it.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 const NOT_READY: &str = "the new locales are in force, but the device can't open apps yet: unlock it if it has a PIN (wake_and_unlock), else wait until `launch` works";
+/// What the agent's change means for apps.
+const IN_FORCE: &str = "in force now: open apps keep running and show their screens again, as after a change in Settings";
 /// How often the configuration is asked for while the framework restarts.
 const RESTART_POLL: Duration = Duration::from_millis(500);
 
@@ -66,9 +70,37 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
     // locales, so that server isn't stopped in turn. A server that already ended itself, or can't
     // be asked, is as good: the read that finds it gone starts one.
     let sh = OnDevice { adb: &adb, android };
-    apply_invalidating(&sh, api, &req, &HostClock, &|| {
+    let invalidate = || {
         let _ = adb.ui_stop_for_restart();
-    })
+    };
+    by_backend(p, &req, |backend| apply_invalidating(&sh, api, &req, backend, &HostClock, &invalidate))
+}
+
+/// Runs `locale` by its `backend`: native is the guest agent's change of the configuration, stock
+/// adb's commands, a framework restart among them. `auto` picks inside the change
+/// ([`system_locales`], [`apply_direction`]): only a change the agent couldn't make is made by the
+/// restart, and the answer says which it was.
+fn by_backend(p: &Value, req: &Request, apply: impl Fn(Requested) -> Result<Value, String>) -> Result<Value, String> {
+    if Requested::parse(str_param(p, "backend"))? == Requested::Auto {
+        return apply(Requested::Auto);
+    }
+    crate::backend::run(
+        "locale",
+        Platform::Android,
+        p,
+        &mut (),
+        |_| None,
+        (|_: &mut ()| native_check(req), |_: &mut (), ()| apply(Requested::Native)),
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| apply(Requested::Stock)),
+    )
+}
+
+/// Whether the agent has a part in `req`.
+fn native_check(req: &Request) -> Result<(), String> {
+    match req.setting {
+        Setting::Language | Setting::Locale | Setting::Rtl => Ok(()),
+        other => Err(format!("`{}` has only the stock path (adb's commands, which apply it at once): leave out `backend`", other.name())),
+    }
 }
 
 /// The device: its adb, and simee's guest agent where this host can supply it.
@@ -94,7 +126,14 @@ impl Shell for OnDevice<'_> {
 /// accepted, before the wait for the new locales, so a call that then fails (a restart that came
 /// back with the wrong locales ended the framework too) has invalidated as much as one that
 /// succeeds. A restart that is refused invalidates nothing.
-fn apply_invalidating(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock, invalidate: &dyn Fn()) -> Result<Value, String> {
+fn apply_invalidating(
+    sh: &impl Shell,
+    api: Option<u32>,
+    req: &Request,
+    backend: Requested,
+    clock: &dyn Clock,
+    invalidate: &dyn Fn(),
+) -> Result<Value, String> {
     struct Watching<'a, S> {
         sh: &'a S,
         invalidate: &'a dyn Fn(),
@@ -116,7 +155,7 @@ fn apply_invalidating(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &
             self.sh.agent(request)
         }
     }
-    apply(&Watching { sh, invalidate, done: std::cell::Cell::new(false) }, api, req, clock)
+    apply(&Watching { sh, invalidate, done: std::cell::Cell::new(false) }, api, req, backend, clock)
 }
 
 /// Runs one command that changes something; output that exited non-zero or reads as a refusal is
@@ -180,15 +219,16 @@ fn as_root(root: Root, argv: Argv) -> Option<Argv> {
 
 /// Carries out `req` and reads back what it set: {setting, value, bundle_id?, commands,
 /// restarted, restart_ms?, note}. `clock` times the framework restart and waits between its reads.
-fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock) -> Result<Value, String> {
+fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, backend: Requested, clock: &dyn Clock) -> Result<Value, String> {
     // Reading needs no particular level; a change needs the command for it.
     if req.change != Change::Read && matches!(req.setting, Setting::AppLanguage | Setting::TimeZone) {
         locale::android_gate(req.setting, api_level(sh, api)?)?;
     }
     let mut ran = Vec::new();
-    let mut out = json!({"setting": req.setting.name(), "restarted": false, "note": locale::android_note(req.setting)});
+    let mut out =
+        json!({"setting": req.setting.name(), "restarted": false, "backend_used": "stock", "note": locale::android_note(req.setting)});
     let value = match req.setting {
-        Setting::Language | Setting::Locale => system_locales(sh, req, &mut ran, &mut out, clock)?,
+        Setting::Language | Setting::Locale => system_locales(sh, req, backend, &mut ran, &mut out, clock)?,
         Setting::AppLanguage => {
             let package = req.bundle_id.as_deref().ok_or("`app_language` needs `bundle_id`")?;
             let wanted = match &req.change {
@@ -243,7 +283,7 @@ fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock) ->
                 Change::Set(other) => return Err(format!("rtl isn't {other:?}")),
             };
             if let Some(want) = wanted {
-                apply_direction(sh, want == Some(true), &mut ran, &mut out, clock)?;
+                apply_direction(sh, want == Some(true), backend, &mut ran, &mut out, clock)?;
             }
             let now = locale::parse_rtl(&read(sh, &cmd::rtl_get())?);
             if let Some(want) = wanted
@@ -296,9 +336,37 @@ fn boot_zone(sh: &impl Shell) -> Result<String, String> {
     Err("the emulator gave this device no time zone at boot (qemu.timezone), so there is none to put back: set one with `value`".into())
 }
 
-/// `language` and `locale`: the stored system locales, then a framework restart when the
-/// configuration in force isn't what was asked for. Returns the locales in force.
-fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &mut Value, clock: &dyn Clock) -> Result<Value, String> {
+/// How long the configuration gets to read back what the agent put in force.
+const AGENT_SETTLE: Duration = Duration::from_secs(2);
+
+/// Has simee's guest agent put `want` in force, and waits until the configuration reads it: that
+/// configuration, or why a restart is needed.
+fn by_agent(sh: &impl Shell, want: &[String], store: bool, clock: &dyn Clock) -> Result<locale::Config, String> {
+    sh.agent(&cmd::locales_request(want, store))?;
+    let deadline = clock.now() + AGENT_SETTLE;
+    loop {
+        match locale::parse_config(&read(sh, &cmd::get_config())?) {
+            Some(config) if locale::config_has(Some(&config), want) => return Ok(config),
+            now if clock.now() >= deadline => {
+                let now = now.map_or_else(|| "nothing".to_owned(), |c| c.locales.join(","));
+                return Err(format!("the agent set them, but the locales in force read {now}"));
+            }
+            _ => clock.sleep(WRITTEN_POLL),
+        }
+    }
+}
+
+/// `language` and `locale`: the stored system locales, then, when the configuration in force isn't
+/// what was asked for, the guest agent's change of it, or a framework restart where the agent
+/// can't. Returns the locales in force.
+fn system_locales(
+    sh: &impl Shell,
+    req: &Request,
+    backend: Requested,
+    ran: &mut Vec<String>,
+    out: &mut Value,
+    clock: &dyn Clock,
+) -> Result<Value, String> {
     // A change takes the settings file's write time first: the framework restart below must wait
     // until the provider has written the change, or the restarted framework reads the old list.
     let mut written = None;
@@ -330,6 +398,30 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
         Change::Set(other) => return Err(format!("the system locales aren't {other:?}")),
     };
     let mut config = locale::parse_config(&read(sh, &cmd::get_config())?);
+    if let Some(want) = &wanted
+        && !want.is_empty()
+        && !locale::config_has(config.as_ref(), want)
+        && backend != Requested::Stock
+    {
+        match by_agent(sh, want, req.change != Change::Reset, clock) {
+            Ok(now) => {
+                config = Some(now);
+                out["backend_used"] = json!("native");
+                // The framework writes the setting with every such change: a reset leaves none.
+                if req.change == Change::Reset {
+                    run(sh, &cmd::system_locales_delete(), ran)?;
+                }
+                out["note"] = json!(format!("{}; {}", locale::android_note(req.setting), IN_FORCE));
+            }
+            Err(why) if backend == Requested::Native => {
+                return Err(format!("{why}; the languages are stored, and in force after the device restarts or with `backend: stock`"));
+            }
+            Err(why) => {
+                out["fallback_reason"] = json!(format!("native failed: {why}"));
+                config = None;
+            }
+        }
+    }
     if let Some(want) = &wanted
         && !want.is_empty()
         && !locale::config_has(config.as_ref(), want)
@@ -398,16 +490,33 @@ fn wait_restarted(
 /// simee's guest agent hands it its own again, as Developer options does; without the agent the
 /// framework is restarted, which reads the setting as it starts. Where neither can be done, the
 /// result warns that the setting isn't in force.
-fn apply_direction(sh: &impl Shell, force: bool, ran: &mut Vec<String>, out: &mut Value, clock: &dyn Clock) -> Result<(), String> {
+fn apply_direction(
+    sh: &impl Shell,
+    force: bool,
+    backend: Requested,
+    ran: &mut Vec<String>,
+    out: &mut Value,
+    clock: &dyn Clock,
+) -> Result<(), String> {
     let config = || read(sh, &cmd::get_config()).map(|c| locale::parse_config(&c));
     let right = |c: Option<&locale::Config>| c.is_some_and(|c| c.rtl == (force || c.locales.first().is_some_and(|t| locale::is_rtl(t))));
-    let no_agent = match sh.agent(&cmd::direction_request()) {
-        Ok(_) if right(config()?.as_ref()) => return Ok(()),
+    let asked = if backend == Requested::Stock { Err("`backend: stock`".to_owned()) } else { sh.agent(&cmd::direction_request()) };
+    let no_agent = match asked {
+        Ok(_) if right(config()?.as_ref()) => {
+            out["backend_used"] = json!("native");
+            return Ok(());
+        }
         Ok(reply) => format!("the direction in force didn't follow (the agent answered {reply})"),
         Err(e) => e,
     };
     if right(config()?.as_ref()) {
         return Ok(());
+    }
+    if backend == Requested::Native {
+        return Err(format!("stored, but not in force: {no_agent}"));
+    }
+    if backend == Requested::Auto {
+        out["fallback_reason"] = json!(format!("native failed: {no_agent}"));
     }
     // The provider's longest delay before it writes the setting, or the restart loses it (#4183).
     wait_written(sh, &Written { root: Root::None, stamp: None, at: clock.now() }, clock)?;
@@ -509,6 +618,8 @@ mod tests {
         /// Whether simee's guest agent answers, and whether right-to-left is forced in the configuration in
         /// force: `debug.force_rtl` gets there through the agent or a restart, never by itself (#164).
         agent: bool,
+        /// Whether the agent can put locales in force, so that nothing restarts.
+        sets_locales: bool,
         forced: Cell<bool>,
         /// The settings provider's file: the `system_locales` it holds, how many times it was
         /// written, and how many reads of its write time a change waits in memory before it is
@@ -531,6 +642,7 @@ mod tests {
                 root: false,
                 refuse_restart: false,
                 agent: true,
+                sets_locales: false,
                 forced: Cell::new(false),
                 disk: RefCell::default(),
                 writes: Cell::new(0),
@@ -575,16 +687,20 @@ mod tests {
             self.set("system:system_locales", disk.as_deref());
             self.set("system_locales", disk.as_deref());
             let tags = self.get("system_locales").or_else(|| self.get("persist.sys.locale")).or_else(|| self.get("ro.product.locale"));
-            let quals: Vec<String> = locale::split_tags(&tags.unwrap_or_default())
+            *self.running.borrow_mut() = Self::qualifiers(&tags.unwrap_or_default());
+            self.down.set(3);
+            self.starting.set(3);
+        }
+        /// `tags` as `am get-config` prints them.
+        fn qualifiers(tags: &str) -> String {
+            let quals: Vec<String> = locale::split_tags(tags)
                 .iter()
                 .map(|t| match t.split_once('-') {
                     Some((l, r)) => format!("{l}-r{r}"),
                     None => t.clone(),
                 })
                 .collect();
-            *self.running.borrow_mut() = quals.join(",");
-            self.down.set(3);
-            self.starting.set(3);
+            quals.join(",")
         }
     }
 
@@ -689,6 +805,14 @@ mod tests {
                 return Err("no d8".into());
             }
             assert_eq!(request["op"], "direction");
+            if let Some(tags) = request["locales"].as_str() {
+                if !self.sets_locales {
+                    return Err("direction: java.lang.SecurityException".into());
+                }
+                *self.running.borrow_mut() = Self::qualifiers(tags);
+                self.set("system:system_locales", Some(tags));
+                return Ok(json!({"ok": true, "rtl": false}));
+            }
             self.configured();
             Ok(json!({"ok": true, "rtl": self.forced.get()}))
         }
@@ -719,7 +843,7 @@ mod tests {
     }
 
     fn go(g: &Guest, api: u32, p: Value) -> Result<Value, String> {
-        apply(g, Some(api), &parse(&p)?, &Fake::default())
+        apply(g, Some(api), &parse(&p)?, Requested::Auto, &Fake::default())
     }
 
     #[test]
@@ -754,6 +878,51 @@ mod tests {
         let reset = go(&g, 34, json!({"setting": "locale", "reset": true})).expect("reset");
         assert_eq!(reset["value"], "en-US", "the image's own locale");
         assert_eq!(reset["commands"], json!(["settings delete system system_locales", "am restart"]));
+    }
+
+    /// #5160: as Settings does it. Nothing restarts, so no app stops and nothing is invalidated.
+    #[test]
+    fn the_agent_puts_the_language_in_force_without_a_restart() {
+        let g = Guest { sets_locales: true, ..Guest::default() };
+        let run = |p: Value| {
+            let gone = || panic!("the UI server lives on");
+            apply_invalidating(&g, Some(34), &parse(&p).expect("req"), Requested::Auto, &Fake::default(), &gone).expect("applied")
+        };
+        let set = run(json!({"setting": "language", "value": "fr-FR,en-US"}));
+        assert_eq!((set["value"].clone(), set["restarted"].clone()), (json!(["fr-FR", "en-US"]), json!(false)));
+        assert_eq!(set["commands"], json!(["settings put system system_locales fr-FR,en-US"]));
+        assert!(set["note"].as_str().is_some_and(|n| n.contains("keep running")), "{set}");
+        let reset = run(json!({"setting": "language", "reset": true}));
+        assert_eq!((reset["value"].clone(), reset["restarted"].clone()), (json!(["en-US"]), json!(false)));
+        assert_eq!(g.get("system:system_locales"), None, "the framework's own write of it is gone too");
+        // An agent that can't: the restart, and why.
+        let set = go(&Guest::default(), 34, json!({"setting": "language", "value": "fr-FR"})).expect("set");
+        assert_eq!(set["restarted"], true);
+        assert!(set["fallback_reason"].as_str().is_some_and(|w| w.contains("SecurityException")), "{set}");
+    }
+
+    /// Stock restarts the framework though the agent could do it, and comes to the same locales;
+    /// native never restarts, and says so where it has no part.
+    #[test]
+    fn each_backend_changes_the_language_its_own_way() {
+        let by = |g: &Guest, p: Value| {
+            let req = parse(&p).expect("req");
+            by_backend(&p, &req, |b| apply(g, Some(34), &req, b, &Fake::default()))
+        };
+        let to = |backend: &str| json!({"setting": "language", "value": "fr-FR,en-US", "backend": backend});
+        let able = || Guest { sets_locales: true, ..Guest::default() };
+        let got = |backend: &str| {
+            let out = by(&able(), to(backend)).expect(backend);
+            (out["value"].clone(), out["restarted"] == true, out["backend_used"].clone())
+        };
+        let want = json!(["fr-FR", "en-US"]);
+        assert_eq!(got("native"), (want.clone(), false, json!("native")));
+        assert_eq!(got("auto"), (want.clone(), false, json!("native")));
+        assert_eq!(got("stock"), (want, true, json!("stock")));
+        let unable = Guest::default();
+        assert!(by(&unable, to("native")).expect_err("no restart").contains("backend: stock"));
+        assert!(!unable.log.borrow().iter().any(|l| l == "am restart"));
+        assert!(by(&able(), json!({"setting": "time_zone", "backend": "native"})).expect_err("adb only").contains("only the stock path"));
     }
 
     #[test]
@@ -807,12 +976,12 @@ mod tests {
         let g = Guest { root: true, lazy: 3, ..Guest::default() };
         let clock = Fake::default();
         let req = |p: Value| parse(&p).expect("req");
-        let fr = apply(&g, Some(36), &req(json!({"setting": "language", "value": "fr-FR,en-US"})), &clock).expect("fr");
+        let fr = apply(&g, Some(36), &req(json!({"setting": "language", "value": "fr-FR,en-US"})), Requested::Auto, &clock).expect("fr");
         assert_eq!(fr["value"], json!(["fr-FR", "en-US"]));
         assert_eq!(g.disk.borrow().as_deref(), Some("fr-FR,en-US"), "written before the restart");
 
         let start = clock.now();
-        let de = apply(&g, Some(36), &req(json!({"setting": "language", "value": "de-DE,en-US"})), &clock).expect("de");
+        let de = apply(&g, Some(36), &req(json!({"setting": "language", "value": "de-DE,en-US"})), Requested::Auto, &clock).expect("de");
         assert_eq!(de["value"], json!(["de-DE", "en-US"]));
         assert_eq!(*g.running.borrow(), "de-rDE,en-rUS");
         assert!(
@@ -821,7 +990,7 @@ mod tests {
         );
         assert!(g.log.borrow().iter().any(|l| l == "su 0 stat -c %y /data/system/users/0/settings_system.xml"));
 
-        let reset = apply(&g, Some(36), &req(json!({"setting": "language", "reset": true})), &clock).expect("reset");
+        let reset = apply(&g, Some(36), &req(json!({"setting": "language", "reset": true})), Requested::Auto, &clock).expect("reset");
         assert_eq!(reset["value"], json!(["en-US"]));
         assert_eq!(*g.running.borrow(), "en-rUS", "the device left German too, not only the report");
         assert_eq!(*g.disk.borrow(), None);
@@ -834,7 +1003,8 @@ mod tests {
         let g = Guest { root: true, lazy: u32::MAX, ..Guest::default() };
         let clock = Fake::default();
         let start = clock.now();
-        let set = apply(&g, Some(36), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &clock).expect("set");
+        let set = apply(&g, Some(36), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), Requested::Auto, &clock)
+            .expect("set");
         assert_eq!(set["value"], json!(["ja-JP"]), "persist.sys.locale carries one tag through the restart");
         assert!(clock.now() - start >= cmd::SETTINGS_WRITE_MAX);
         assert!(set["restart_ms"].as_u64().expect("restart_ms") < 2500, "the wait before the restart command isn't the restart's: {set}");
@@ -848,7 +1018,7 @@ mod tests {
         let req = parse(&json!({"setting": "language", "value": "fr-FR"})).expect("req");
         let ms = |stop: Duration| {
             let clock = Fake::default();
-            let out = apply_invalidating(&Guest::default(), Some(34), &req, &clock, &|| clock.advance(stop)).expect("set");
+            let out = apply_invalidating(&Guest::default(), Some(34), &req, Requested::Auto, &clock, &|| clock.advance(stop)).expect("set");
             out["restart_ms"].as_u64().expect("restart_ms")
         };
         let alone = ms(Duration::ZERO);
@@ -870,7 +1040,8 @@ mod tests {
             }
         }
         let g = Stuck(Guest::default());
-        let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &Fake::default());
+        let e =
+            apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), Requested::Auto, &Fake::default());
         assert_eq!(e, Err("the framework restarted but its locales read nothing (the framework isn't back) after 90s, not ja-JP".into()));
     }
 
@@ -889,12 +1060,12 @@ mod tests {
         }
         let req = parse(&json!({"setting": "language", "value": "fr-FR"})).expect("req");
         let g = Guest::default();
-        let set = apply(&g, Some(34), &req, &Fake::default()).expect("set");
+        let set = apply(&g, Some(34), &req, Requested::Auto, &Fake::default()).expect("set");
         assert_eq!(set.get("warning"), None);
         assert_eq!(g.starting.get(), 0, "asked until the launcher answered");
         let clock = Fake::default();
         let start = clock.now();
-        let set = apply(&Locked(Guest::default()), Some(34), &req, &clock).expect("set");
+        let set = apply(&Locked(Guest::default()), Some(34), &req, Requested::Auto, &clock).expect("set");
         assert!(set["warning"].as_str().is_some_and(|w| w.contains("PIN")), "{set}");
         assert_eq!(set["value"], json!(["fr-FR"]));
         assert!(clock.now() - start < LAUNCH_TIMEOUT + cmd::SETTINGS_WRITE_MAX + Duration::from_secs(5));
@@ -926,7 +1097,7 @@ mod tests {
         let clock = Fake::default();
         let start = clock.now();
         let g = Slow { guest: Guest::default(), clock: &clock, reads: Cell::new(0) };
-        let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &clock);
+        let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), Requested::Auto, &clock);
         assert!(e.expect_err("stuck").contains("after 90s"));
         let took = clock.now() - start;
         // Before the restart, the settings provider's longest write delay: this shell can't be
@@ -955,7 +1126,9 @@ mod tests {
         let invalidated = Cell::new(0);
         let go_with = |g: &dyn Shell, p: Value, clock: &Fake| {
             invalidated.set(0);
-            let out = apply_invalidating(&Dyn(g), Some(34), &parse(&p).expect("req"), clock, &|| invalidated.set(invalidated.get() + 1));
+            let out = apply_invalidating(&Dyn(g), Some(34), &parse(&p).expect("req"), Requested::Auto, clock, &|| {
+                invalidated.set(invalidated.get() + 1)
+            });
             (out, invalidated.get())
         };
         let go = |g: &Guest, p: Value, clock: &Fake| go_with(g, p, clock);
@@ -1002,6 +1175,7 @@ mod tests {
                 &Dyn(&guest),
                 Some(34),
                 &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"),
+                Requested::Auto,
                 &Fake::default(),
                 &|| {
                     seen.borrow_mut().push(guest.log.borrow().last().cloned().expect("a command"));
@@ -1085,7 +1259,7 @@ mod tests {
                 device.send(Step::Fail("extract: the UI server closed the connection (is it running? `ui_start` starts it)".into()));
             };
             let req = parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req");
-            assert!(apply_invalidating(&shell, Some(34), &req, &Fake::default(), &invalidate).is_ok());
+            assert!(apply_invalidating(&shell, Some(34), &req, Requested::Auto, &Fake::default(), &invalidate).is_ok());
             let mut stream = stream.into_inner().expect("lock");
             let polled = polled.into_inner().expect("lock");
             let resets = polled.iter().filter(|p| matches!(p, Ok(Some(Change::Reset)))).count();
@@ -1207,7 +1381,7 @@ mod tests {
         let clock = Fake::default();
         let sh = Timed(Guest::default(), &clock, Cell::new(None), Cell::new(None));
         let req = parse(&json!({"setting": "rtl", "value": true})).expect("req");
-        assert_eq!(apply(&sh, Some(36), &req, &clock).expect("on")["restarted"], true);
+        assert_eq!(apply(&sh, Some(36), &req, Requested::Auto, &clock).expect("on")["restarted"], true);
         let (put, restarted) = (sh.2.get().expect("put"), sh.3.get().expect("restarted"));
         assert!(restarted - put >= cmd::SETTINGS_WRITE_MAX, "a restart {:?} after the change can lose it", restarted - put);
     }
@@ -1225,7 +1399,7 @@ mod tests {
         let g = Guest::default();
         g.set("ro.build.version.sdk", Some("32"));
         let req = parse(&json!({"setting": "app_language", "value": "ar", "bundle_id": "com.example.app"})).expect("req");
-        assert!(apply(&g, None, &req, &Fake::default()).expect_err("32").contains("this device is API 32"));
+        assert!(apply(&g, None, &req, Requested::Auto, &Fake::default()).expect_err("32").contains("this device is API 32"));
     }
 
     /// The real adb path: `Adb::exec` against a fake adb whose guest `settings` keeps debug.force_rtl.
@@ -1264,7 +1438,7 @@ esac"#,
             native: None,
         };
         let req = parse(&json!({"setting": "rtl", "value": true})).expect("req");
-        let r = apply(&adb, Some(34), &req, &Fake::default()).expect("rtl");
+        let r = apply(&adb, Some(34), &req, Requested::Auto, &Fake::default()).expect("rtl");
         assert_eq!(r["value"], true);
         assert_eq!(std::fs::read_to_string(root.join("rtl")).expect("rtl").trim(), "1");
         assert_eq!(std::fs::read_to_string(root.join("prop")).expect("prop").trim(), "1");

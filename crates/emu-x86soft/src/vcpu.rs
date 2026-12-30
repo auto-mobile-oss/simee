@@ -32,6 +32,8 @@ struct Known {
     len: usize,
     /// The mode for which no block begins with it. For another one may: CR0.TS is in it, for one.
     refused: Option<CodeMode>,
+    /// How often [`Decoded::early`] was asked, since it last said no.
+    asked: u8,
     /// Its bytes, the first in the low bits, and which bits those are.
     bytes: u128,
     mask: u128,
@@ -44,6 +46,9 @@ pub(crate) struct Plain(usize);
 
 /// How many instructions are kept decoded.
 const KNOWN: usize = 1 << 14;
+/// How often the interpreter gets to an instruction behind an access of its own before a block is made from there on. An ordinary block takes
+/// about twice as long to make as its instructions take to interpret, and one of 64 device accesses 7 µs for nothing: each of them ends it.
+const ASKED: u8 = 4;
 
 impl Decoded {
     fn new() -> Decoded {
@@ -92,7 +97,7 @@ impl Decoded {
             _ => {
                 let insn = decode(bus.decodes, size, &bytes.to_le_bytes()[..have], s.rip).ok()?;
                 let mask = u128::MAX >> (128 - 8 * insn.len());
-                slot.insert(Known { pc: s.rip, mode, len: insn.len(), refused: None, bytes, mask, insn })
+                slot.insert(Known { pc: s.rip, mode, len: insn.len(), refused: None, asked: 0, bytes, mask, insn })
             }
         };
         let fits = mode == CodeSize::Bits64 || s.rip + known.len as u64 - 1 <= u64::from(s.seg[seg::CS].limit);
@@ -111,6 +116,15 @@ impl Decoded {
     /// The instruction at RIP, if no block begins with it.
     pub fn refused(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
         self.next(s, bus).filter(|&Plain(n)| self.at[n].as_ref().and_then(|known| known.refused).is_some_and(|mode| mode == s.code_mode()))
+    }
+
+    /// The instruction at RIP, if it is too early to make a block from there on. Every [`ASKED`]th time it isn't: a block that was made may have
+    /// gone away since.
+    pub fn early(&mut self, s: &CpuState, bus: &mut Bus<'_>) -> Option<Plain> {
+        let plain = self.next(s, bus)?;
+        let known = self.at[plain.0].as_mut()?;
+        known.asked = (known.asked + 1) % ASKED;
+        (known.asked != 0).then_some(plain)
     }
 }
 
@@ -549,6 +563,27 @@ mod tests {
             slots.insert(cpu.decoded.next(cpu.regs.get(), &mut cpu.bus).expect("a mov").0);
         }
         assert_eq!(slots.len(), 64);
+    }
+
+    /// Each place by itself, and anew after a block was worth it and after the instruction changed.
+    #[test]
+    fn every_fourth_time_behind_an_access_is_worth_a_block() {
+        let r = Rig::new(1);
+        let mut cpu = has_run(&r, kernel());
+        const NOP: u64 = 0x8_2000;
+        assert!(r.inner.memory.write(NOP, &[0x90]));
+        let early = |cpu: &mut Vcpu<'_>, at| {
+            cpu.regs.get_mut().rip = at;
+            cpu.decoded.early(cpu.regs.get(), &mut cpu.bus).is_some()
+        };
+        assert!(early(&mut cpu, NOP));
+        for _ in 0..2 {
+            assert!((1..ASKED).all(|_| early(&mut cpu, AT)) && !early(&mut cpu, AT));
+        }
+        assert!((2..ASKED).all(|_| early(&mut cpu, NOP)) && !early(&mut cpu, NOP));
+        assert!((0..2).all(|_| early(&mut cpu, AT)));
+        assert!(r.inner.memory.write(AT + 1, &[7]));
+        assert_eq!((1..=ASKED).filter(|_| early(&mut cpu, AT)).count(), usize::from(ASKED) - 1);
     }
 
     #[test]
