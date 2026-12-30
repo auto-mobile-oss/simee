@@ -106,12 +106,13 @@ impl Place {
         let number = |r: Reg| r.is_gpr().then(|| r.number() as u8);
         let base = m.base.map(number);
         let index = m.index.map(number);
+        let disp = if narrow && !m.rip_relative { m.disp & 0xffff_ffff } else { m.disp };
         if base == Some(None) || index == Some(None) || m.addr_size == 2 {
             return None;
         }
         let (base, index) = (base.flatten(), index.flatten());
         match (base, index, segment) {
-            (None, None, None) => return Some(Place::Fixed { va: m.disp, relative: m.rip_relative }),
+            (None, None, None) => return Some(Place::Fixed { va: disp, relative: m.rip_relative }),
             (Some(RSP), None, None) if !narrow => return Some(Place::Stack(m.disp as i32)),
             // Relative to RIP and to a segment: the sum doesn't fit a displacement. Compilers don't write it.
             (None, None, Some(_)) if i32::try_from(m.disp as i64).is_err() => return None,
@@ -119,6 +120,14 @@ impl Place {
         }
         let index = index.map(|r| (r, m.scale.trailing_zeros() as u8));
         Some(Place::Other(Sum { base, index, disp: m.disp as i32, segment, narrow }))
+    }
+
+    /// The same place for 32-bit code, whose stack is addressed with 32-bit registers: the entry kept for the stack is for it too.
+    pub fn compat(self) -> Place {
+        match self {
+            Place::Other(Sum { base: Some(RSP), index: None, segment: None, disp, .. }) => Place::Stack(disp),
+            other => other,
+        }
     }
 
     /// Whether an access can be checked at all: one at a fixed place that crosses a page can't pass, nor a
@@ -160,6 +169,7 @@ impl Place {
     /// Puts the address in [`SCRATCH`]. Leaves the flags but for [`Place::Bit`], and changes [`SCRATCH2`].
     pub fn address(self, asm: &mut Asm) {
         match self {
+            Place::Stack(disp) if asm.compat => asm.lea(SCRATCH, Address { base: Some(STACK), index: None, disp }, 4),
             Place::Stack(disp) => add_constant(asm, STACK, disp),
             Place::Fixed { va, relative: true } => asm.own_address(SCRATCH, va),
             Place::Fixed { va, .. } => asm.constant(SCRATCH, va),
@@ -167,6 +177,10 @@ impl Place {
             Place::Bit(s, number, size) => {
                 s.address(asm);
                 bit_word(asm, number, size);
+                if asm.compat {
+                    // mov r10d, r10d
+                    asm.load(SCRATCH, Rm::Reg(SCRATCH), 4);
+                }
             }
         }
     }
@@ -175,7 +189,10 @@ impl Place {
     /// flags, and changes both scratch registers.
     pub fn offset(self, asm: &mut Asm, to: u8, size: u8) {
         match self {
-            Place::Stack(disp) => asm.lea(to, Address { base: Some(STACK), index: None, disp }, size),
+            Place::Stack(disp) => {
+                let size = if asm.compat { size.min(4) } else { size };
+                asm.lea(to, Address { base: Some(STACK), index: None, disp }, size);
+            }
             Place::Fixed { va, relative } if size == 4 => {
                 asm.constant(to, va & 0xffff_ffff);
                 if relative {
@@ -236,6 +253,15 @@ impl Sum {
 
     fn address(self, asm: &mut Asm) {
         let sum = self.registers(asm);
+        // In 32-bit code the linear address has 32 bits, segment's base and all (SDM 3A 3.3).
+        if asm.compat {
+            asm.lea(SCRATCH, sum, 4);
+            if let Some(s) = self.segment {
+                asm.load(SCRATCH2, Rm::area(s), 8);
+                asm.lea(SCRATCH, Address { base: Some(SCRATCH), index: Some((SCRATCH2, 0)), disp: 0 }, 4);
+            }
+            return;
+        }
         match self.segment {
             // The segment's base is the one register more that `lea` takes.
             Some(s) if sum.index.is_none() && !self.narrow => {

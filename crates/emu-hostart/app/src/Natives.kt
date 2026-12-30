@@ -379,6 +379,9 @@ object Natives {
   /** Where the phone's /system/fonts and /system/etc/fonts.xml are on this host, for a library that reads them itself. */
   @JvmStatic external fun systemFonts(dir: String)
 
+  /** The run has a network: the libraries' connections and names are the host's, when [internet] says the app may, and the phone's certificates are in [certificates]. */
+  @JvmStatic external fun network(certificates: String, internet: Boolean)
+
   private val unchecked = Class::class.java.getDeclaredMethod("getDeclaredMethodsUnchecked", java.lang.Boolean.TYPE).apply { isAccessible = true }
 
   private fun signature(m: Method) =

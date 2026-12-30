@@ -155,3 +155,132 @@ fn an_explicit_stock_tap_for_an_element_is_refused_while_talkback_is_on() {
         stock_refusal(platform, method, &p, || panic!("asked for nothing")).unwrap();
     }
 }
+
+fn framed(platform: &str, root: Value) -> ObserveFrame {
+    let b = json!({"x": 0, "y": 0, "width": 100, "height": 100});
+    let frame = json!({"wire": 1, "frame": "observe", "platform": platform, "epoch": "e", "seq": 1, "device_uptime_ms": 0, "source": "test",
+        "read_ms": 0, "displays": [{"id": 0, "width": 100, "height": 100, "scale": 1.0, "rotation": 0}],
+        "windows": [{"id": 7, "kind": "app", "bounds": b, "display": 0, "layer": 0, "active": true, "focused": true, "pip": false, "hash": "h", "root": root}]});
+    ObserveFrame::from_value(&frame).unwrap()
+}
+
+#[test]
+fn a_found_element_is_named_to_the_reader_or_its_tap_is_refused() {
+    let b = json!({"x": 0, "y": 0, "width": 100, "height": 100});
+    let text = json!({"key": "text", "role": "text", "label": "Blue", "bounds": b, "actions": [], "children": []});
+    let row = json!({"key": "row", "role": "group", "label": null, "bounds": b, "actions": ["click"], "children": [text]});
+    let key = |p: Press| p.run(take_aim).map(|a| a.key);
+    let android = framed("android", row.clone());
+    note(Takes::No);
+    assert_eq!(Press::of(&android, 7, "text"), Press::Touch);
+    note(Takes::Yes);
+    assert_eq!(key(Press::of(&android, 7, "text")).as_deref(), Some("row"), "the view a tap on the text goes to");
+    assert_eq!(key(Press::of(&framed("ios", row), 7, "text")).as_deref(), Some("text"), "`act` finds iOS's");
+    let gone = Press::of(&android, 7, "gone");
+    assert_eq!(gone, Press::Unnamed);
+    let e = gone.run(|| sent_for(Platform::Android, "tap")).unwrap_err();
+    assert!(was_taken(&e) && e.contains("TalkBack is on"), "{e}");
+}
+
+#[test]
+fn ios_presses_the_element_that_voiceover_has_for_the_one_found() {
+    // iOS 27.2's SwiftUI form: the switch drawn inside a row's switch, and a picker's row, whose button lies over its title.
+    let n = |key: &str, role: &str, label: Option<&str>, [x, y, width, height]: [i32; 4], children: Vec<Value>| {
+        let actions: &[&str] = if role == "text" { &[] } else { &["click"] };
+        json!({"key": key, "role": role, "label": label, "bounds": {"x": x, "y": y, "width": width, "height": height}, "actions": actions, "children": children})
+    };
+    let knob = n("knob", "switch", None, [80, 10, 10, 10], vec![]);
+    let switch =
+        n("switch", "switch", Some("Alerts"), [0, 0, 100, 30], vec![n("alerts", "text", Some("Alerts"), [5, 5, 20, 20], vec![]), knob]);
+    let title = n("title", "text", Some("Theme"), [5, 50, 20, 10], vec![]);
+    let button = |key: &str, at| n(key, "button", Some("Theme, System"), at, vec![]);
+    let key = |label, mut inside: Vec<Value>, key: &str| {
+        inside.push(title.clone());
+        let row = n("row", "list_item", label, [0, 40, 100, 30], inside);
+        let form = framed("ios", n("form", "group", None, [0, 0, 100, 100], vec![switch.clone(), row]));
+        note(Takes::Yes);
+        Aim::of(&form, 7, key).expect("aimed").key
+    };
+    let wide = [5, 45, 90, 20];
+    for (found, pressed) in [("knob", "switch"), ("switch", "switch"), ("alerts", "alerts"), ("row", "button"), ("button", "button")] {
+        assert_eq!(key(None, vec![button("button", wide)], found), pressed, "{found}");
+    }
+    // A row with its own name, one with a small button at its end, and one with two are pressed themselves.
+    assert_eq!(key(Some("Theme"), vec![button("button", wide)], "row"), "row");
+    assert_eq!(key(None, vec![button("info", [85, 45, 10, 20])], "row"), "row");
+    assert_eq!(key(None, vec![button("button", wide), button("more", [85, 45, 10, 20])], "row"), "row");
+    // Nor is a button that is about something else than the row, or one that shows only where the row is off the screen.
+    let cancel = n("cancel", "button", Some("Cancel order"), wide, vec![]);
+    assert_eq!(key(None, vec![cancel.clone(), n("order", "text", Some("Order 12"), [5, 41, 20, 4], vec![])], "row"), "row");
+    assert_eq!(key(None, vec![button("button", wide), n("order", "text", Some("Order 12"), [5, 41, 20, 4], vec![])], "row"), "row");
+    let tall = n("row", "list_item", None, [0, 40, 100, 160], vec![title.clone(), button("button", [5, 110, 90, 20])]);
+    let form = framed("ios", n("form", "group", None, [0, 0, 100, 100], vec![tall]));
+    note(Takes::Yes);
+    assert_eq!(Aim::of(&form, 7, "row").expect("aimed").key, "row", "its middle is off the screen, and so is the button");
+    let android = framed("android", switch.clone());
+    note(Takes::Yes);
+    assert_eq!(Aim::of(&android, 7, "knob").expect("aimed").key, "knob");
+}
+
+#[test]
+fn a_touch_for_no_element_is_marked_while_it_is_sent() {
+    let mut s = Session::default();
+    let p = json!({"device": "d", "x1": 1, "y1": 1, "x2": 1, "y2": 9});
+    note(Takes::No);
+    by_touch("by hand", || send(&mut s, "swipe", &p, plain)).unwrap();
+    assert_eq!(SENT.take(), [("swipe".to_owned(), p)], "no reader: as given, nothing asked");
+    note(Takes::Yes);
+    let e = by_touch("by hand", || sent_for(Platform::Ios, "swipe")).unwrap_err();
+    assert_eq!(e, "unsupported: VoiceOver is on and takes a swipe for its own, so it wasn't sent: by hand");
+    assert_eq!(by_touch("by hand", || sent_for(Platform::Ios, "observe")), Ok(None));
+    assert_eq!(sent_for(Platform::Ios, "swipe"), Ok(None), "gone with its call");
+}
+
+#[test]
+fn a_stock_read_that_stood_in_says_nothing_of_a_reader() {
+    struct Reads(Value);
+    impl Io for Reads {
+        fn observe(&mut self) -> Result<Value, String> {
+            Ok(self.0.clone())
+        }
+        fn send(&mut self, method: &str, _: Value) -> Result<Value, String> {
+            Err(format!("{method} sent"))
+        }
+        fn now_ms(&mut self) -> u64 {
+            0
+        }
+        fn sleep_ms(&mut self, _: u64) {}
+        fn canceled(&mut self) -> bool {
+            false
+        }
+    }
+    for (frame, takes) in [
+        (json!({"backend_used": "stock", "fallback_reason": "no reader"}), Takes::Unknown),
+        (json!({"backend_used": "stock"}), Takes::No),
+        (json!({"backend_used": "native"}), Takes::No),
+    ] {
+        note(Takes::Yes);
+        read(&mut Reads(frame.clone())).unwrap();
+        assert_eq!(last(), takes, "{frame}");
+    }
+}
+
+#[test]
+fn the_other_methods_that_press_are_refused_by_the_stock_path_too() {
+    let ask = |method, action: Value| {
+        let p = json!({"action": action, "backend": "stock"});
+        stock_refusal(Platform::Android, method, &p, || Ok(true))
+    };
+    for (method, action) in [
+        ("set_ui_state", Value::Null),
+        ("share_sheet", json!("select")),
+        ("share_sheet", json!("dismiss")),
+        ("notification", json!("tap")),
+        ("notification", json!("reply")),
+    ] {
+        assert!(ask(method, action).unwrap_err().starts_with("unsupported: "), "{method}");
+    }
+    for (method, action) in [("share_sheet", "list"), ("notification", "find"), ("notification", "wait")] {
+        ask(method, json!(action)).unwrap();
+    }
+}

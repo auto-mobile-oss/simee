@@ -94,18 +94,25 @@ pub struct Reader<'a> {
     /// What is left, and where that is.
     bytes: &'a [u8],
     pc: u64,
+    bits: u32,
 }
 
 impl<'a> Reader<'a> {
     /// `bytes` is at `pc` and goes to the end of its page, or as far as anybody will read.
     pub fn new(model: &'a Model, bytes: &'a [u8], pc: u64) -> Self {
-        Reader { model, decoder: Decoder::with_ip(64, bytes, pc, model.options()), bytes, pc }
+        Reader::of(model, Mode::Bits64, bytes, pc)
+    }
+
+    /// [`Reader::new`] for code of `mode`.
+    pub fn of(model: &'a Model, mode: Mode, bytes: &'a [u8], pc: u64) -> Self {
+        let bits = mode.bits();
+        Reader { model, decoder: Decoder::with_ip(bits, bytes, pc, model.options()), bytes, pc, bits }
     }
 
     /// What an instruction that the model lacks is to a CPU without it, if that is a NOP: see [`decode`].
     #[cold]
     fn older(&mut self, newer: &Instruction) -> Option<Instruction> {
-        let mut decoder = Decoder::with_ip(64, self.bytes, self.pc, self.model.options() | DecoderOptions::FORCE_RESERVED_NOP);
+        let mut decoder = Decoder::with_ip(self.bits, self.bytes, self.pc, self.model.options() | DecoderOptions::FORCE_RESERVED_NOP);
         let nop = decoder.decode();
         let known = decoder.last_error() == DecoderError::None && nop.code() != newer.code() && self.model.missing(nop.code()).is_none();
         if !known {

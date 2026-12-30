@@ -26,6 +26,9 @@
 //! x86 machine (`crate::x86::machine`) is its consumer. It goes through `x86::Hypervisor`, an enum of the
 //! backends the host has: which one runs a guest is chosen when its machine is built (#4830).
 //!
+//! The arm64 machine goes through `arm::Hypervisor`, an enum of the host's backend and simee's own CPU
+//! (`soft_arm`, `EMU_ARM_CPU`, #6233), which answers the same calls.
+//!
 //! The seam sits above the vCPU run loop, not at the raw vCPU calls: hypervisors differ in what
 //! they handle in the kernel (Hypervisor.framework leaves WFI wakeups and PSCI to the VMM and
 //! reports MMIO as a raw syndrome), so each backend owns its loop and shares the device
@@ -33,15 +36,28 @@
 #[cfg(hv_hvf)]
 mod hvf;
 #[cfg(hv_hvf)]
-pub use hvf::*;
+use hvf as native;
+#[cfg(hv_hvf)]
+pub use hvf::{Error, HostRange, map_raw, unmap_raw};
 #[cfg(hv_kvm)]
 mod kvm;
 #[cfg(hv_kvm)]
-pub use kvm::*;
+use kvm as native;
+#[cfg(hv_kvm)]
+pub use kvm::{Error, HostRange};
+/// The arm64 board's CPU, chosen when its machine is built.
+#[cfg(hv)]
+pub mod arm;
+#[cfg(hv)]
+pub use arm::Hypervisor;
 #[cfg(any(hv_kvm, hv_kvm_x86))]
 mod kvm_notify;
 #[cfg(any(hv_kvm, hv_kvm_x86))]
 mod kvm_raw;
+#[cfg(any(hv, test))]
+mod psci;
+#[cfg(any(hv, test))]
+pub(crate) mod soft_arm;
 // On x86-64 these are KVM's alone: `map_memory`, `map_pages` and `unmap_memory` ask the CPU that runs the guest.
 #[cfg(hv_kvm_x86)]
 pub use kvm_raw::set_halt_poll;

@@ -4,7 +4,7 @@
 use emu_x86cpu::{CodeMode, offset};
 use emu_x86dec::{Insn, Op, Operand};
 
-use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
+use crate::alu::{Decoded, READ, Raw, SPILL, WRITE};
 use crate::emit::{A, Alu, Bytes, E, NE, Opcode, Rm};
 use crate::flags::{Flags, needed};
 use crate::link::Go;
@@ -58,7 +58,8 @@ impl Flow {
             // `call rsp` goes where rsp was before the push.
             (0, 0xff, 2) if raw.modrm != 0xc0 | 2 << 3 | RSP || raw.rex & 1 != 0 => (Flow::Indirect { call: true }, bit(RSP)),
             (0, 0xff, 4) => (Flow::Indirect { call: false }, 0),
-            (1, 0x05, _) => (Flow::Syscall, bit(RCX) | bit(11)),
+            // 32-bit code's system calls are the interpreter's.
+            (1, 0x05, _) if !raw.compat => (Flow::Syscall, bit(RCX) | bit(11)),
             (1, 0x07, _) if raw.opcode.w => (Flow::Sysret, 0),
             _ => return None,
         })
@@ -271,14 +272,14 @@ impl Gen<'_> {
             Flow::Return(drop) => {
                 self.tally(Tally::Return, 1);
                 self.poll(true);
-                let from = self.check(Place::Stack(0), READ);
+                let from = self.check(Place::Stack(0), self.sized(READ));
                 self.free_flags();
                 self.touch();
-                self.asm.load(SCRATCH2, from, 8);
+                self.asm.load(SCRATCH2, from, self.word());
                 self.canonical();
                 self.let_go();
                 self.flags.bring_back_with(SCRATCH, &mut self.asm, self.counts);
-                self.move_stack(8 + i32::from(drop));
+                self.move_stack(i32::from(self.word()) + i32::from(drop));
                 self.constant_mode();
                 needed(&self.asm);
                 self.asm.bytes(&[0xc3]);
@@ -290,7 +291,7 @@ impl Gen<'_> {
                     let from = self.check(place, access);
                     self.free_flags();
                     self.touch();
-                    self.asm.load(SCRATCH2, from, 8);
+                    self.asm.load(SCRATCH2, from, self.word());
                 } else {
                     self.flags.clobber(false, &mut self.asm, self.counts);
                     self.register_target(d);
@@ -351,6 +352,8 @@ impl Gen<'_> {
     /// The register an indirect branch names, to [`SCRATCH2`].
     fn register_target(&mut self, d: &Decoded) {
         match home(d.shape.rm) {
+            // The upper half of a 32-bit register holds nothing.
+            Home::Host(r) if self.asm.compat => self.asm.load(SCRATCH2, Rm::Reg(r), 4),
             Home::Host(r) => self.asm.mov(SCRATCH2, r),
             Home::Area(m) => self.asm.load(SCRATCH2, m, 8),
         }
@@ -372,17 +375,18 @@ impl Gen<'_> {
 
     /// A call's push, with the flags in the host's after it.
     fn push_return(&mut self, next: u64) {
-        let to = self.check(TOP, WRITE);
+        let to = self.check(self.top(), self.sized(WRITE));
         self.bring_back();
-        if let Ok(short) = i32::try_from(next as i64) {
+        let short = if self.asm.compat { Ok(next as u32 as i32) } else { i32::try_from(next as i64) };
+        if let Ok(short) = short {
             self.touch();
-            self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &short.to_le_bytes());
+            self.asm.modrm(Opcode::sized(0xc7, self.word()), 0, to, Bytes::None, &short.to_le_bytes());
         } else {
             self.asm.own_address(SCRATCH2, next);
             self.touch();
             self.asm.store(to, SCRATCH2);
         }
-        self.move_stack(-8);
+        self.move_stack(-i32::from(self.word()));
     }
 
     /// Goes on at `next`, where nothing branched. That is ahead of the block's start, so without a poll it can only
