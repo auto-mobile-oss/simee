@@ -1608,8 +1608,9 @@ without Google Play services, and not the AVD's system image; the AVD gives the 
 device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is `emulator-<console port>` to adb, which
 needs the host's key, is among the running instances, and has a console that answers `avd`, `ping`, `help` and
 `kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
-of its own. **Not yet:** `-memory` and
-`-cores`, app firewall and data usage rules, `-dry-run`, and choosing it without being asked.
+of its own. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
+`cpu.max`); without them it has no limit, whatever the AVD says, and Android sees the host's memory and processors either way.
+**Not yet:** app firewall and data usage rules, `-dry-run`, and choosing it without being asked.
 
 **The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A
 program of simee's in the container (`crates/emu-container/native/SimeeScreen.java`) mirrors the main display and copies

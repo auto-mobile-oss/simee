@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
+use emu_container::cgroup::Limits;
 use emu_container::launch::{self, AdbAuth, Display, GpuMode, Helper, IdMap, Spec};
 use emu_container::{ImageRequest, image, probe::FsView, select};
 
@@ -192,6 +193,7 @@ pub fn boot(
         adb_auth: AdbAuth::host_keys(&keys)?,
         screen: Some(screen.file().to_owned()),
         vulkan,
+        limits: Limits { memory: opts.memory_mb.map(|mb| mb.saturating_mul(1 << 20)), cpus: opts.cores },
     };
     if opts.wipe_data {
         launch::remove_tree(&idmap, Some(&helper), &spec.dir)?;
