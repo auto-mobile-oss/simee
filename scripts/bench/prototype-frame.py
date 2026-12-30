@@ -7,11 +7,13 @@
     python3 -I scripts/bench/prototype-frame.py --read RESULT.spans.jsonl      # the table of a run again
 
 Each round, for every spec (`crates/sim-prototype/testdata/bench`, `prototype_specs.py`) and every template, in an
-order that turns with the round: `prototype_stamp` makes the spec an app and `host_app` starts it, through one
-`simee serve` of this run's own. The cases, never mixed:
+order that turns with the round: `prototype_stamp` makes the spec an app and `host_app` starts it, through a
+`simee serve` of this run's own for each template, which is the one that server stamps from. The cases, never mixed:
 
-  cold    nothing kept: simee's compiled native half, the framework read out of the image, the app's copy
-  new     what an agent's next spec meets: the caches are there, the spec and its app are new
+  cold    nothing kept: simee's compiled native half, the framework read out of the image, the app's copy. In a server
+          that ends with the start, since one that stays then makes a boot image, beside the next start
+  new     what an agent's next spec meets: the caches are there, the boot image and the template's compiled code among
+          them (made before the first round; a start without them ends the run), and the spec and its app are new
   again   the same app once more, in a new process
 
   patch   (with --patch) a text on the first screen changed in the running app: `prototype` on `host-art`, which needs a
@@ -328,7 +330,9 @@ def report(records):
 class Server:
     """A `simee serve` of this run's own, and a connection to it."""
 
-    def __init__(self, simee, work, env):
+    def __init__(self, simee, work, env, name):
+        work = os.path.join(work, 'serve-' + name)
+        os.makedirs(work, exist_ok=True)
         self.spans = os.path.join(work, 'spans.jsonl')
         # Short: a Unix socket's path has room for about 100 bytes.
         self.socket_dir = tempfile.mkdtemp(prefix='pf-', dir='/tmp')
@@ -398,16 +402,35 @@ def forget(sdk):
         shutil.rmtree(os.path.join(sdk, 'simee/host-art', name), ignore_errors=True)
 
 
+def filled(answer, what):
+    """Ends the run at a start that had to go without what simee makes once: it is another case, and takes twice as long."""
+    without = [name for name in ('boot_image', 'compiled') if not answer.get(name)]
+    if without:
+        raise SystemExit(f'{what}: started without {" and ".join(without)} ({answer.get("no_boot_image", "no reason given")})')
+
+
+def fill(server, template, spec, images, path, work):
+    """Fills the caches with starts nobody counts. `install` makes the boot image and the template's code before its run."""
+    apk = os.path.join(work, 'fill.apk')
+    server.call('prototype_stamp', {'spec': dict(spec, id=f'{spec["id"]}-fill'), 'path': apk, 'overwrite': True, 'template': path, 'assets': images})
+    for install in (True, False):
+        answer, _ = server.call('host_app', {'apk': apk, 'steps': [], 'timeout_s': 300, 'install': install})
+    filled(answer, f'{template}, after its caches were filled')
+
+
 def measure(args, templates, specs, work, keep):
     module = load('prototype_specs')
     sdk = private_sdk(args.sdk, work)
     env = dict(os.environ, ANDROID_HOME=sdk, ANDROID_SDK_ROOT=sdk, SIMEE_CALL_SPANS_TEXT='\n'.join(module.MARKERS[s] for s in specs))
     images = {s: module.write_images(s, pathlib.Path(work, 'images', s)) for s in specs}
     texts = {s: json.load(open(os.path.join(SPECS, s + '.json'))) for s in specs}
-    server = Server(os.path.abspath(args.simee), work, env)
     records = []
 
-    def run(round_, spec, template, cases, number):
+    def serve(template):
+        # simee compiles the code of the template it stamps from, and of no other.
+        return Server(os.path.abspath(args.simee), work, dict(env, SIMEE_PROTOTYPE_TEMPLATE=templates[template]), template)
+
+    def run(server, round_, spec, template, cases, number):
         # Its own id: an agent's next spec is another app, and none of its copies is there.
         own = dict(texts[spec], id=f'{texts[spec]["id"]}-{number}')
         apk = os.path.join(work, 'app.apk')
@@ -416,6 +439,8 @@ def measure(args, templates, specs, work, keep):
             answer, start = server.call('host_app', {'apk': apk, 'steps': [], 'timeout_s': 300})
             if not answer['ok']:
                 raise SystemExit(f'{spec} {template}: {json.dumps(answer)[:3000]}')
+            if case != 'cold':
+                filled(answer, f'{spec} {template} {case}')
             record = {'round': round_, 'arm': f'{spec} {template} {case}', 'stamp': stamp if case != 'again' else None, 'start': start,
                       'load1': round(os.getloadavg()[0], 2)}
             records.append(record)
@@ -424,28 +449,34 @@ def measure(args, templates, specs, work, keep):
             took = MISSED if missed(start) else f'{ms(analyze(record["stamp"], start)["first_frame"]):.0f} ms'
             print(f'{record["arm"]}: {took}', file=sys.stderr)
 
+    pairs = [(s, t) for s in specs for t in templates]
+    number = 0
+    for round_ in range(1, args.cold_rounds + 1):
+        for spec, template in pairs:
+            forget(sdk)
+            number += 1
+            server = serve(template)
+            try:
+                run(server, round_, spec, template, ['cold'], number)
+            finally:
+                server.stop()
+    servers = {}
     try:
-        pairs = [(s, t) for s in specs for t in templates]
-        number = 0
-        for round_ in range(1, args.cold_rounds + 1):
-            for spec, template in pairs:
-                forget(sdk)
-                number += 1
-                run(round_, spec, template, ['cold'], number)
-        if not args.cold_rounds:
-            run(0, *pairs[0], [], 0)  # The caches, filled by a run nobody counts.
-            server.call('host_app', {'apk': os.path.join(work, 'app.apk'), 'steps': []})
+        for template in templates:
+            servers[template] = serve(template)
+            fill(servers[template], template, texts[specs[0]], images[specs[0]], templates[template], work)
         for round_ in range(1, args.rounds + 1):
             turn = (round_ - 1) % len(pairs)
             for spec, template in pairs[turn:] + pairs[:turn]:
                 number += 1
-                run(round_, spec, template, ['new', 'again'], number)
+                run(servers[template], round_, spec, template, ['new', 'again'], number)
     finally:
-        server.stop()
+        for server in servers.values():
+            server.stop()
     if args.patch:
-        for template, path in templates.items():
+        for template in templates:
             # `prototype` takes the template its server was started with.
-            server = Server(os.path.abspath(args.simee), work, dict(env, SIMEE_PROTOTYPE_TEMPLATE=path))
+            server = serve(template)
             try:
                 for round_ in range(1, args.rounds + 1):
                     turn = (round_ - 1) % len(specs)
