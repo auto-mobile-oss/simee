@@ -47,6 +47,10 @@ sim-trace.workspace = true
 sim-hostclock.workspace = true
 sim-seqlock.workspace = true
 
+# Android in a container (Linux); its console and checks build and test on a Mac too.
+[target.'cfg(unix)'.dependencies]
+emu-container.workspace = true
+
 # Linux KVM: runs the guest where the host's /dev/kvm is usable.
 [target.'cfg(target_os = "linux")'.dependencies]
 emu-kvm.workspace = true
