@@ -161,6 +161,7 @@ recordings/<device>/<id>/
   perf/samples.jsonl       {"t","m":"cpu.pct","v":12.5}: the perf store's window, copied in
   perf/samples.idx
   attachments/<file>       a Perfetto trace, an xctrace bundle, an hprof; one entry each in the manifest
+  files.jsonl              which files are sealed, with sizes and checksums; not part of a copy
 ```
 
 - **Why one directory, plain files.** The owner asked for it, a crash leaves every file readable
@@ -180,6 +181,15 @@ recordings/<device>/<id>/
   "src": "api|desktop|display|guest|mcp", "args": {...}, "ok"?: bool}`. `d` is the call's span,
   so a `swipe` is a range. `guest` is a change the device made itself: Android's `EMUO` rotation
   records, read by a display connection the owner holds while it records the device (#1344). `args` are raw locally and redacted on export ([section 8](#8-redaction)).
+- **Copying a recording** (#6298, `sim_recording::recording::files`): `files.jsonl` gets a line for each
+  file that is written and won't change: a sound segment as it closes, an attachment, the tracks and logs
+  after the stop, the video once in its final form (`video.webm`, or the segments where no transcode will
+  come), and the manifest last. While it records, the tracks and logs are listed with the length that won't
+  change, so a copy only ever adds to them. `perf/samples.jsonl` can be copied too, but the stop may replace
+  it to fill its gaps: copy it again when it is sealed. So can the manifest, and a copy cut short that has
+  it opens as `partial` with its device and clock. A file that is replaced (a client's track imported again)
+  gets a new `version`: what was copied of the old one is dropped, not added to. The files are raw: they hold typed text, URLs and
+  headers that only an export redacts.
 - **Log line**: `{"t": ns, "src_t"?: ns, "lvl": "E", "tag": "...", "pid": 1, "msg": "..."}`.
   `src_t` is the source's own stamp, kept so a mapping can be redone.
 - **Flow line**: `{"t": ns, "end": ns, "method", "url", "status", "bytes_in", "bytes_out",

@@ -179,7 +179,7 @@ fn line_t(line: &[u8]) -> Option<i64> {
 }
 
 /// Offset just past the last newline in `file[..len]`: the length of the whole lines.
-fn whole_lines_len(file: &File, len: u64) -> io::Result<u64> {
+pub(super) fn whole_lines_len(file: &File, len: u64) -> io::Result<u64> {
     let mut end = len;
     let mut buf = vec![0; READ_CHUNK];
     while end > 0 {

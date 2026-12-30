@@ -17,6 +17,7 @@
 - `export_tests.rs` (`recording_export` on fixture recordings: the `har` format's file, its redaction, its range and the refusals (an unknown format, `redact: false`, a recording without flows))
 - `export_webm.rs` (`recording_export` format `webm` (#1067, design: docs/design/record-playback.md, section 6): the recording's video (and audio) as the WebM the transcode kept (#1048), trimmed to `range`)
 - `feed.rs` (`record_feed`'s sending queue)
+- `files.rs` (seals a stopped recording's files on a thread of its own, #6298)
 - `frame.rs` (`recording_frame` (the segments' GOP decode or the WebM through ffmpeg, the 8-frame cache))
 - `host.rs` (`Host`, what the recordings ask of the process they run in: a session, the build, the wire, the catalog; `simee-api` fills it in, #4336)
 - `lib.rs` (the process's take registry, leases and the methods, #1040, and the routing of the owner's methods)

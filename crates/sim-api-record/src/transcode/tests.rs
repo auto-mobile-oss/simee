@@ -4,6 +4,8 @@ use sim_core::platform::Platform;
 use sim_recording::recording::{Clock, Device, Origin, OriginKind, State, Transcode, Video};
 use std::sync::atomic::AtomicBool;
 
+use sim_recording::recording::queue::MAX_AUDIO_RETRIES;
+
 use super::*;
 
 struct Temp(sim_core::scratch::Scratch);
@@ -1288,4 +1290,53 @@ fn drain_jobs_runs_the_given_job_once_per_pending_recording_and_skips_a_live_own
     };
     assert_eq!(drain_jobs(&rig.store, &rig.env, &|| {}, &job).unwrap(), 1);
     assert_eq!(*ran.lock().unwrap(), vec![("dev".to_owned(), first, false)]);
+}
+
+/// #6298: a recording's video is offered once, as what it stays: the WebM a job commits, or the segments
+/// when there will be none. The sound the WebM took in is said to be there now.
+#[test]
+fn a_worker_seals_the_video_in_its_final_form() {
+    use sim_recording::recording::files::Promise;
+    let listed = |rig: &Rig, id: &str| {
+        let listing = rig.store.files("dev", id).unwrap();
+        let sealed = |f: &&sim_recording::recording::files::Listed| matches!(f.promise, Promise::Sealed { .. });
+        let paths: Vec<String> = listing.files.iter().filter(sealed).map(|f| f.path.clone()).collect();
+        (listing, paths)
+    };
+    let segments = ["video/index.jsonl", "video/init.mp4", "video/seg-000000.m4s", "video/seg-000001.m4s", "video/seg-000002.m4s"];
+
+    let rig = Rig::new();
+    let (id, _) = with_audio(&rig, 48_000, 1);
+    rig.store.settle("dev", &id).unwrap();
+    assert_eq!(listed(&rig, &id).1, ["audio/index.jsonl", "audio/seg-000000.pcm"]);
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    let (listing, paths) = listed(&rig, &id);
+    assert!(listing.complete);
+    assert_eq!(paths, [WEBM, "manifest.json"]);
+    let gone: Vec<_> = listing.superseded.iter().map(|s| (s.path.as_str(), s.by.as_deref())).collect();
+    assert_eq!(gone, [("audio/", Some(WEBM))]);
+
+    // Kept sound may still change the WebM: it isn't offered before that is over.
+    let rig = Rig::new();
+    let (id, _, repair) = kept_take(&rig);
+    rig.store.settle("dev", &id).unwrap();
+    assert!(!listed(&rig, &id).1.contains(&WEBM.to_owned()));
+    repair();
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    assert_eq!(listed(&rig, &id).1, [WEBM, "manifest.json"]);
+
+    for no_ffmpeg in [false, true] {
+        let rig = Rig::new();
+        let id = rig.recording("dev", VideoState::Segments);
+        if no_ffmpeg {
+            assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 1);
+        } else {
+            rig.flag("fail");
+            assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+        }
+        let (listing, mut paths) = listed(&rig, &id);
+        assert!(listing.complete, "{listing:#?}");
+        assert_eq!(paths.pop().as_deref(), Some("manifest.json"));
+        assert_eq!(paths, segments);
+    }
 }

@@ -17,12 +17,13 @@ use sim_core::entropy;
 use sim_core::perf::record::valid_path;
 use sim_core::perf::{private_dir, private_file, replace_file, valid_device};
 
+use super::files::{self, Sealed};
 use super::manifest::{
     Attachment, Audio, ClientTrack, Clock, Device, DeviceStateTrack, EventsTrack, LogTrack, Manifest, NetworkTrack, Origin, OriginKind,
     PerfTrack, State, Video, VideoState, is_torn, valid_relative_path,
 };
 
-const MANIFEST: &str = "manifest.json";
+pub(super) const MANIFEST: &str = "manifest.json";
 const LOCK: &str = "manifest.lock";
 /// The device's recorder owner holds this for as long as it records (design: Ownership).
 const OWNER_LOCK: &str = "owner.lock";
@@ -221,12 +222,25 @@ impl RecordingStore {
     /// manifest that exists; a recording that was deleted is `NotFound`. A panic in `change`
     /// writes nothing and releases the lock.
     pub fn update<R>(&self, device: &str, id: &str, change: impl FnOnce(&mut Manifest) -> R) -> io::Result<R> {
+        self.update_sealing(device, id, |m| (change(m), Some(Vec::new())))
+    }
+
+    /// [`Self::update`] by a change that also puts files in place: their seals go in the journal
+    /// ([`super::files`]) under the same lock, before the manifest that names them. `None` says a
+    /// file couldn't be read to seal it.
+    pub fn update_sealing<R>(
+        &self,
+        device: &str,
+        id: &str,
+        change: impl FnOnce(&mut Manifest) -> (R, Option<Vec<Sealed>>),
+    ) -> io::Result<R> {
         let dir = self.dir(device, id)?;
         let _lock = open_lock(&dir, false)?;
         let mut manifest = read_manifest(&dir)?;
-        let out = change(&mut manifest);
+        let (out, sealed) = change(&mut manifest);
         manifest.schema_version = super::manifest::SCHEMA_VERSION;
         write_manifest(&dir, &manifest)?;
+        files::after_update(&dir, &manifest, sealed);
         Ok(out)
     }
 
@@ -442,7 +456,7 @@ impl Drop for OwnerLock {
     }
 }
 
-fn open_lock(dir: &Path, create: bool) -> io::Result<File> {
+pub(super) fn open_lock(dir: &Path, create: bool) -> io::Result<File> {
     let f = private_file().read(true).write(true).create(create).truncate(false).open(dir.join(LOCK))?;
     f.lock()?;
     Ok(f)
@@ -460,7 +474,7 @@ fn is_empty_husk(dir: &Path) -> bool {
     rd.filter_map(|e| e.ok()).all(|e| e.file_name() == LOCK || e.file_name() == tmp.as_str()) && !dir.join(MANIFEST).exists()
 }
 
-fn read_manifest(dir: &Path) -> io::Result<Manifest> {
+pub(super) fn read_manifest(dir: &Path) -> io::Result<Manifest> {
     Manifest::parse(&fs::read(dir.join(MANIFEST))?)
 }
 

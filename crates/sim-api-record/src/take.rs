@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sim_core::clock::{CLOCK_SKEW_GUEST, ClockMap, GuestClock, MonotonicPair, SNAPSHOT_EVERY_NS, Snapshot};
+use sim_core::hostfs::Unlocking;
 use sim_core::platform::Platform;
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
@@ -117,6 +118,9 @@ pub(super) struct Take {
     /// The lock that says a process is writing this recording: held while the take runs, and released
     /// by the kernel if the process dies, which is how another one tells a crash from a live owner.
     live: Mutex<Option<std::fs::File>>,
+    /// Held from before the manifest says the take has ended until [`Take::settle_files`], after the
+    /// last write to it (`stop_guest`): nobody calls the recording's files final in between.
+    seals: Mutex<Option<Unlocking>>,
     progress: Mutex<Progress>,
     events: Mutex<DiskSink>,
     /// `network/flows.jsonl`, opened by the first flow fed.
@@ -198,6 +202,7 @@ impl Take {
             #[cfg(test)]
             fail_seal: AtomicBool::new(false),
             live: Mutex::new(setup.live),
+            seals: Mutex::default(),
             progress: Mutex::default(),
             events: Mutex::new(setup.events),
             network: Mutex::default(),
@@ -523,6 +528,12 @@ impl Take {
         }
     }
 
+    /// The take has written all it will: its files are sealed, on another thread.
+    pub fn settle_files(&self) {
+        *self.seals.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        crate::files::settle_soon(&self.store, &self.device, &self.id);
+    }
+
     /// Starts reading the device's audio into `audio/`. The manifest names the track (PCM at the
     /// tap's rate) when the first buffer has made the directory, and the take's end closes it.
     pub fn start_audio(&self, source: AudioSource) {
@@ -530,7 +541,9 @@ impl Take {
         let first = move |rate: u32| {
             let _ = store.update(&device, &id, |m| m.audio = Some(pcm_track(rate, m.device.platform)));
         };
-        match AudioTap::start(source, self.dir.clone(), self.origin_mono_ns, first) {
+        let (store, device, id) = (self.store.clone(), self.device.clone(), self.id.clone());
+        let seal = move |closed| store.seal(&device, &id, closed);
+        match AudioTap::start(source, self.dir.clone(), self.origin_mono_ns, first, seal) {
             Ok(tap) => *self.audio.lock().unwrap_or_else(|p| p.into_inner()) = Some(tap),
             Err(e) => self.warn(format!("error: audio: {e}")),
         }
@@ -754,6 +767,7 @@ impl Take {
     /// Seals the open segment, closes the events and completes the manifest.
     fn finish(&self, segmenter: Option<Segmenter>) -> Result<(), String> {
         let _ = self.update(|m| m.state = State::Finalizing);
+        *self.seals.lock().unwrap_or_else(|p| p.into_inner()) = self.store.hold_seals(&self.device, &self.id).ok().flatten();
         let mut result = Ok(());
         let mut tail = None;
         if let Some(mut seg) = segmenter {
