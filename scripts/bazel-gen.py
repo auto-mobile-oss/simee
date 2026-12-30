@@ -143,6 +143,7 @@ INTEGRATION = {
     "simee-emu-gfxstream",
     "simee-emu-hvf",
     "simee-emu-proto",
+    "simee-emu-supervisor",
     "simee-emu-vmm",
     "simee-emu-x86dec",
     "simee-emu-x86diff",
