@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- macOS on Apple silicon to run devices (versions per feature: [Support matrix](#support-matrix)): Xcode (`DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app` in `/Applications` or `~/Applications`) with at
+- macOS on Apple silicon to run devices (versions per feature: [Support matrix](#support-matrix)): Xcode (`DEVELOPER_DIR`, else [the one the project's file names](ios-versions.md#a-projects-xcode), else simee's pin, else the `xcode-select` one when it works, else the newest `Xcode*.app` in `/Applications` or `~/Applications`) with at
   least one simulator runtime for iOS; for Android, an SDK system image (`emu -provision` fetches
   one, no Java needed).
   Xcode 26 and 27 both work, and several can be installed side by side: `DEVELOPER_DIR` picks one
@@ -874,6 +874,7 @@ the merge base; CI still checks them all. Never reformat the tree to a newer shf
 | [typos](https://github.com/crate-ci/typos) | misspellings in code, docs and file names (`typos -w` fixes them) | `_typos.toml` |
 | [actionlint](https://github.com/rhysd/actionlint) | the workflows, with shellcheck over their `run:` blocks | none |
 | [yamllint](https://yamllint.readthedocs.io) | every YAML file | `.yamllint.yml` |
+| cmd-enum (rustfmt) | the formatting of simee's `Cmd` enum (`apps/simee/src/main.rs`), which `cargo fmt` skips because it is in a macro call; fix a finding by hand | `rustfmt.toml` |
 | [repo-rules](https://github.com/tinkworks/repo-rules) (`scripts/repo-rules.sh`) | `repo-rules.toml`: `unsafe` only in the places its `unsafe` rule lists, no crate with its own lint table outside `own-lints`, the toolchain, Rune `rev`s, and shellcheck, shfmt, actionlint, typos, cargo-nextest and cargo-llvm-cov versions equal in `ci.yml`, the other workflows and `scripts/cloud-env-setup.sh`, every `tool:` CI installs with a `@version`; about a second, nothing compiled | `repo-rules.toml` |
 | provenance (`scripts/check-fixture-provenance.py`) | every directory under a `testdata/` or `fixtures/` has a `provenance.jsonc` (device, OS, command, date) here or above it, except those in `scripts/check-fixture-provenance-baseline.txt`, which only shrinks; `scripts/capture-fixture.py --device <serial> --dest <dir> -- '<adb shell command>'` captures a new fixture with its record, scrubbing serials, emails, account names and host user names | the baseline |
 
@@ -1966,9 +1967,8 @@ The jobs, for the `MEK_JOBS` switch:
 - `ondevice-android`: `bazel`, the targets of `scripts/ondevice-build.sh --test`, reading grotz's cache and writing nothing to it. Before the switch
   it gave GitHub's verdict on all 73 pull request commits where both finished (28 and 29 December 2026). `host_app`'s tests stay on GitHub in a job of their own, `host-app`, which `ci-ok` needs.
 - `wasm`: `check` for `wasm32-unknown-unknown`.
-- Not `windows-cross-lint`, since 2026-12-29: mek lints `x86_64-pc-windows-msvc` only through cargo-xwin, which downloads
-  Microsoft's headers and libraries, and the job no longer needs them. It runs on GitHub; keep it out of `MEK_JOBS` until
-  mek can lint that target with plain cargo and `mek/pull-request.js` reports it again.
+- `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc` with `xwin: false`, plain `cargo clippy` as in `ci.yml` (since 2026-12-30;
+  before, mek linted that target only through cargo-xwin, with Microsoft's headers and libraries).
 
 Cut, and in `mek/pull-request.js`'s history: `features`, `kvm-arm64-smoke`, and
 `windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`

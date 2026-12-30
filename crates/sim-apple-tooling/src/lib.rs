@@ -14,6 +14,7 @@ pub mod fake_xip;
 pub mod ios_golden;
 pub mod prebuilt;
 pub mod project_pins;
+pub mod project_xcode;
 pub mod runtime_catalog;
 pub mod runtime_fetch;
 pub mod tooling_apply;

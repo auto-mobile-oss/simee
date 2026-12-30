@@ -52,8 +52,7 @@ def _common(test_skip):
         "@platforms//os:linux": {"CARGO_MANIFEST_DIR": "/proc/self/cwd/" + pkg},
         "//conditions:default": {"CARGO_MANIFEST_DIR": pkg},
     })
-    # `RUST_MIN_STACK` is .cargo/config.toml's: a debug build's clap parser for every `simee` command
-    # overflows a test thread's default 2 MiB.
+    # `RUST_MIN_STACK` is .cargo/config.toml's, which says why.
     test_env = {"CARGO_MANIFEST_DIR": pkg, "RUST_MIN_STACK": "8388608", "SIMEE_REPO_ROOT": "."}
     args = []
     for t in test_skip:

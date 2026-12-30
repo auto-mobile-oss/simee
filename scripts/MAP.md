@@ -175,7 +175,7 @@
 - `x86-coherence-mistakes.sh` (plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the coherence test that has to find it; `--check` only says which patches don't apply; `x86-coherence-nightly.yml` runs it; `test-x86-coherence-mistakes.sh` tests it with a stub cargo)
 - `worktree-init.sh`: seeds a new git worktree's target dirs by APFS clone from a donor checkout (#1771)
 - `test-issue-gate.sh`: `issues.py` and its hook on planted hostile issues (`pytests/test_issue_gate.py`)
-- `test-lint.sh`: `lint.sh` against a fixture repository, each installed linter passing a clean tree and failing one seeded defect
+- `test-lint.sh`: `lint.sh` against a fixture repository, each installed linter passing a clean tree and failing one seeded defect, and `cmd-enum` failing when the enum is gone
 - `xcode-env.sh` (sourced: sets `DEVELOPER_DIR` when the selected Xcode can't build for the simulator and an installed one can, in the order `sim_core::xcode` uses)
 - `test-repo-rules.sh`: `repo-rules.sh` on a copy of the rule-read files: the rules pass, a planted `unsafe`, a drifted nextest version and an unpinned CI tool each fail (#4004)
 - `verify.sh`: the Aeneas proofs (docs/verification.md): translates each verified crate (its `crates` list) to Lean with the pinned Charon and Aeneas release (SHA-256 per platform, downloaded once into `target/tools/`), fails when `verify/`'s committed model is stale (`--regen` rewrites it), then `lake build`s the proofs; `.github/workflows/verify.yml` runs it

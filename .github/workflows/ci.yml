@@ -1115,14 +1115,20 @@ jobs:
           export BAZEL_FLAGS="--config=ci --repository_cache=$HOME/.cache/bazel-repo --show_progress --show_progress_rate_limit=60 --jobs=64"
           scripts/ondevice-build.sh --out "$RUNNER_TEMP/ondevice" android
         if: steps.scope.outputs.run == 'true'
-      # The sandbox's own tests, then the Playground just built, confined, on host ART, end to end (#4487). It is the last
-      # step, only ever starts the APK this job built, has no secret in its environment, and starts nothing before
-      # Bazel and each file with grotz's key are gone.
-      - name: host_app's sandbox and end-to-end tests
-        timeout-minutes: 3
+      # A step of its own: with every APK in grotz's cache, a change to a crate like sim-core is still compiling here for minutes,
+      # which isn't the tests' time. The script itself gives up after 10 minutes.
+      - name: End Bazel, delete grotz's key and wait for the compile
+        timeout-minutes: 12
         run: |
           scripts/ci/host-app.sh forget-key
           scripts/ci/host-app.sh wait
+        if: steps.scope.outputs.run == 'true'
+      # The sandbox's own tests, then the Playground just built, confined, on host ART, end to end (#4487). It is the last
+      # step, only ever starts the APK this job built, has no secret in its environment, and starts nothing before
+      # Bazel and each file with grotz's key are gone (`run` checks).
+      - name: host_app's sandbox and end-to-end tests
+        timeout-minutes: 3
+        run: |
           scripts/ci/host-app.sh run "$RUNNER_TEMP/ondevice/android/playground-app-debug.apk"
         if: steps.scope.outputs.run == 'true'
 
