@@ -32,7 +32,9 @@ is the likely case, not a recorded one; a rerun with `-gpu host` is due
 n/m: not measured. Bold marks the better of a
 pair; a pair within 5% has none. A boot ends at `sys.boot_completed` on Android and when the boot
 command returns on iOS. Android's peak is the largest sum of resident sizes (RSS) over the process tree while
-the device boots. RSS counts a shared page in every process that maps it, so it is not memory per
+the device boots. simee's 2.09 GB is likely too low: memory was read about once a second, which can miss the end of a warm
+boot, where it grows fastest. A rerun is due ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
+RSS counts a shared page in every process that maps it, so it is not memory per
 device. iOS's figures are `footprint` summed over the device's process tree, which counts each
 page once, so the two columns are not comparable; the per-device figure is the farm benchmark's
 ([#2718](https://github.com/auto-mobile-oss/simee/issues/2718)).
@@ -66,6 +68,9 @@ The SDK emulator's renderer wasn't recorded; by default 37.2.13.0 draws on the C
 | Warm boot, until `adb` sees the device | **1.6 s** | 8.5 s |
 | Peak memory of the process tree, warm (Android: RSS; iOS: `footprint`) | **2.09 GB** | 3.78 GB |
 | Java needed to provision an image | no | yes (`sdkmanager`) |
+
+emu's 2.09 GB is likely too low, because the script could miss the end of a warm boot; a rerun is due
+([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
 
 The SDK emulator restores a snapshot in 2.8 s; emu has no snapshots yet, and its warm boot is
 within a second of that restore.

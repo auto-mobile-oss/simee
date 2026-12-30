@@ -55,7 +55,7 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 
 | Benchmark | simee | Baseline (stock tool, unless it says simee) | Host, date | Reproduce |
 | --- | --- | --- | --- | --- |
-| [Android boot, API 36](#android-emu-against-the-sdk-emulator) | 9.5 s cold, 3.5 s warm, 2.09 GB | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), 22.9 s, 17.1 s, 3.78 GB | M3 Max, 2026-11-24 | `scripts/bench/android-boot.sh --snapshot` |
+| [Android boot, API 36](#android-emu-against-the-sdk-emulator) | 9.5 s cold, 3.5 s warm, 2.09 GB ([likely too low](#android-emu-against-the-sdk-emulator)) | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), 22.9 s, 17.1 s, 3.78 GB | M3 Max, 2026-11-24 | `scripts/bench/android-boot.sh --snapshot` |
 | [Android boot, API 29](#api-29-gles-over-the-goldfish-pipe) | 4.8 s warm | SDK emulator, [graphics not recorded](#which-graphics-the-sdk-emulator-used), 6.4 s | M3 Max, 2026-11-26 | `scripts/bench/android-boot.sh --image …android-29/default…` |
 | [First boots and idle CPU, API 29/30](#api-29-and-30-first-boots-and-idle-host-cpu) | 2.9% / 2.1% of a core idle | SDK emulator, [graphics not recorded](#which-graphics-the-sdk-emulator-used), 5.4% / 3.7% | M3 Max, 2026-11-26 | `scripts/bench/android-idle.sh` |
 | [Idle host CPU, the NAT](#idle-host-cpu) | 5.9% of a core | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode idle` |
@@ -130,6 +130,10 @@ scripts/android-bench.sh <label> <avd> emu|stock [-no-snapshot-load]   # one boo
 | `adb shell echo`, warm | 0.02 s | 0.03 s | equal |
 | Guest CPU, 100k shell loop, warm | 0.22 s | 0.36 s | |
 | Guest CPU, 4× md5, warm | 0.43 s | 0.59 s | |
+
+emu's 2090 MB on a warm boot is likely too low, and a rerun is due (#5426). The script read memory about once a second and not at
+the end of the boot, and emu's grows fastest just before the end. Since simee#6193 it reads it once more when the boot ends. The
+SDK emulator was read the same way; how much its figures miss wasn't checked.
 
 Peak RSS is the largest sum of resident sizes over the process tree during the boot. RSS counts a
 shared page in every process that maps it, so these rows are not memory per device; a figure that
