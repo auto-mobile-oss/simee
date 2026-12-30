@@ -497,6 +497,7 @@ mod tests {
         assert_eq!(resolve_with(None, None, base).tried.len(), 1);
     }
 
+    #[cfg(unix)]
     fn asks(release: &str) -> Option<Wanted> {
         let pin = crate::xcode_version::parse(release).map_err(|e| e.to_string());
         Some(Wanted { file: "/p/.xcode-version".into(), pin, other: None })
