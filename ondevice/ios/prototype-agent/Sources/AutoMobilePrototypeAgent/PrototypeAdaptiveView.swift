@@ -75,7 +75,7 @@
                     }
                 case .sheet:
                     ZStack(alignment: .bottom) {
-                        pane(node.main).allowsHitTesting(!open).accessibilityHidden(open)
+                        pane(node.main).allowsHitTesting(!open).prototypeAccessibilityHidden(open)
                         if open {
                             Color.black.opacity(platform ? 0.2 : 0.4).ignoresSafeArea()
                                 .onTapGesture { close() }

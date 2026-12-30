@@ -85,7 +85,7 @@
             .opacity(entry.ancestorsShown ? 1 : 0)
             .animation(fade.map { .easeInOut(duration: $0) }, value: entry.ancestorsShown)
             .allowsHitTesting(entry.ancestorsShown)
-            .accessibilityHidden(!entry.ancestorsShown)
+            .prototypeAccessibilityHidden(!entry.ancestorsShown)
         }
     }
 
