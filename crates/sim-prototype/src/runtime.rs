@@ -1,5 +1,6 @@
 //! A virtual device in the host: `Runtime` runs a prototype spec with no emulator or simulator,
-//! for `show`, `patch`, `inspect`, `tap` (by node), `type_text` and `await_event`.
+//! for `show`, `patch`, `inspect`, `tap` (by node), `type_text` and `await_event`, and `drawing` and
+//! `tap_drawn` for a renderer that draws it (`runtime/drawing.rs`).
 //!
 //! Time is a fake clock that only `advance` and `await_event` move, so timers are deterministic.
 //! What the host cannot run is refused by name with `RunError::Refused` (`request`, `platform`,
@@ -22,6 +23,9 @@ use crate::pointer::{array_index, pointer_tokens};
 use crate::validate::{ValidationError, ValidationOptions, validate_value};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+
+mod drawing;
+pub use drawing::Drawing;
 
 /// The event kinds the host produces: `emit`, a pager's `page_changed`, a stack's `screen_changed`
 /// and `dismissed`.

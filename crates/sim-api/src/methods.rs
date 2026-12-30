@@ -1545,14 +1545,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype_run",
-        "spec, steps?",
+        "spec, steps?, frame?",
         "Runs a prototype spec (an object, JSON text or a file path) in the host, with no emulator or simulator (#4061), and checks it by its nodes: it is shown, steps run in order, \
          and its last screen comes back. Each step is an object with one key: {tap: node}, {type: {node, text}} (a text field's new text), {patch: ops} (as `prototype` takes), \
-         {advance_ms: ms}, {await_event: {name?, kind?, within_ms?(5000)}} (kind is emit, page_changed, screen_changed or dismissed) or {inspect: true}; node is an id or testTag. Time is the prototype's own clock, which only advance_ms and \
+         {advance_ms: ms}, {await_event: {name?, kind?, within_ms?(5000)}} (kind is emit, page_changed, screen_changed or dismissed), {inspect: true}, {screenshot: true or an absolute PNG path} or {tap: {x, y}}; node is an id or testTag. Time is the prototype's own clock, which only advance_ms and \
          await_event move, so timers run at once and the same each time. The first step that can't be done, or an event that doesn't come, ends the run: \
          {id, status: done|step_failed, ok, steps: [{step, ok, clock_ms, event?, screen?, error?}], screen: {shown, clock_ms, state, data, stacks, pages, nodes: [{type, id?, testTag?, text?, conditional?}]}, error?}. \
          What needs a device is refused by name when a step reaches it: requests, platform calls, scrolling, values read from a platform, an event or the clock. A node under visibleWhen or openWhen is listed as conditional and can't be tapped; a repeat is listed once, and \
-         a switch or slider doesn't change by itself (docs/prototype.md). Nothing is drawn, so there is no screenshot and no tap by coordinates; nothing is kept after the call. At most 1000 steps",
+         a switch or slider doesn't change by itself (docs/prototype.md). screenshot and {tap: {x, y}} draw the web page of `prototype_export` in an installed Chromium or Chrome (CHROME_BIN, else found on PATH or where it installs; nothing is downloaded, and without one the call says how to install it), headless, with no network, for this call only: the screenshot is the screen of the device frame `frame` (default pixel-9), one pixel a point, x and y are its pixels, and `browser` says what drew it. Images are drawn as empty boxes (images_missing). Nothing is kept after the call. At most 1000 steps",
     ),
     (
         "prototype_stamp",

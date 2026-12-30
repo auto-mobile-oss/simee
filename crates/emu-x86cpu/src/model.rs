@@ -3,8 +3,9 @@
 //! What the table offers, some piece of the translator has to do. What it leaves out is as deliberate:
 //! the test `nothing_else_is_offered` has every feature bit. Left out besides the design's list are
 //! MTRRs and machine checks (memory types mean nothing here, no machine check is ever raised, and each
-//! needs a family of MSRs), virtual-8086 extensions, and PCLMULQDQ and the other instructions no
-//! guest was seen to gain from.
+//! needs a family of MSRs), virtual-8086 extensions, and the instructions no guest was seen to need
+//! or gain from. PCLMULQDQ comes with AES, because a kernel that is told of AES may use it unasked: see
+//! [`CpuModel::with_sha_aes`].
 //!
 //! The vendor is Intel's because the local APIC that goes with this CPU is: TSC-deadline mode is
 //! Intel's alone. The family is 6 and the model 255, the highest there is, so that no guest takes it
@@ -26,7 +27,7 @@ pub struct CpuModel {
     /// TSC for a constant clock from the family and model (SDM 3B, "Time-Stamp Counter"), so on such a host
     /// `rdtsc` has to answer from a clock that is.
     pub tsc_hz: Option<u64>,
-    /// The SHA and AES instructions are offered: see [`CpuModel::with_sha_aes`].
+    /// The SHA and AES instructions, and PCLMULQDQ with them, are offered: see [`CpuModel::with_sha_aes`].
     pub sha_aes: bool,
     /// The RDRAND instruction is offered: see [`CpuModel::with_rdrand`].
     pub rdrand: bool,
@@ -63,6 +64,7 @@ const EDX: usize = 3;
 
 // Leaf 1, ECX.
 const SSE3: u32 = 1 << 0;
+const PCLMULQDQ: u32 = 1 << 1;
 const SSSE3: u32 = 1 << 9;
 const CMPXCHG16B: u32 = 1 << 13;
 const PCID: u32 = 1 << 17;
@@ -207,7 +209,8 @@ impl CpuModel {
         CpuModel { leaves: ANDROID, physical_bits: physical_bits.clamp(36, 52), tsc_hz, sha_aes: false, rdrand: false, rdseed: false }
     }
 
-    /// Offers the SHA and AES instructions too. For a host that has both: Android hashes and decrypts so much
+    /// Offers the SHA, AES and PCLMULQDQ instructions too. PCLMULQDQ is AES-GCM's other half: Linux 4.14, API 29's
+    /// kernel, uses it whenever there is AES and dies of #UD without it (#6112). For a host that has all three: Android hashes and decrypts so much
     /// when it boots that without them it runs twice the instructions (docs/research/x86-coverage.md), and
     /// emulating them would cost more than the guest's own code for a CPU without them. The decoder's model is then
     /// `Model::ANDROID_SHA_AES`.
@@ -310,8 +313,12 @@ impl CpuModel {
     fn fixed(&self, leaf: u32, subleaf: u32) -> [u32; 4] {
         let found = self.leaves.iter().find(|l| l.leaf == leaf && l.subleaf.is_none_or(|s| s == subleaf));
         let mut out = found.map_or([0; 4], |l| l.out);
-        let offered =
-            [(self.sha_aes, 1, ECX, AES), (self.sha_aes, 7, EBX, SHA), (self.rdrand, 1, ECX, RDRAND), (self.rdseed, 7, EBX, RDSEED)];
+        let offered = [
+            (self.sha_aes, 1, ECX, AES | PCLMULQDQ),
+            (self.sha_aes, 7, EBX, SHA),
+            (self.rdrand, 1, ECX, RDRAND),
+            (self.rdseed, 7, EBX, RDSEED),
+        ];
         for (_, _, reg, bit) in offered.into_iter().filter(|&(has, of, ..)| has && of == leaf && (of != 7 || subleaf == 0)) {
             out[reg] |= bit;
         }
