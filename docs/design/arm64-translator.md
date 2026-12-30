@@ -54,16 +54,20 @@ The last row matters most: a guest that reaches the host's kernel has escaped th
 
 `emu-a64cpu` holds a vCPU and `emu-a64interp` runs it, at EL0 and EL1. Nothing in `emu` calls them yet.
 
-It runs the general instructions of Armv8.0, CRC32, LSE, LRCPC and LRCPC2, SB and PAN, takes exceptions and translates
-with `emu-a64walk`. The ID registers offer exactly that, with floating point and Advanced SIMD absent. Of the words
-[research/arm64-coverage.md](../research/arm64-coverage.md) decoded in the API 36 image, those general forms are
-181,902,493 of 194,235,005 (93.65%; the kernel's 99.83%). Another 6.3% are floating point and Advanced SIMD, which end
-in `Step::Unimplemented`. The rest are HLT, LDRAA, LDRAB, LDLAR and STLLR, undefined on the CPU offered. These count
-forms, not which system registers the MRS and MSR words name: that needs a boot.
+It runs the general instructions of Armv8.0, CRC32, LSE, LRCPC and LRCPC2, SB and PAN, floating point and Advanced
+SIMD with FP16, AES, PMULL, SHA-1, SHA-2, SHA-3, SM3, SM4, RDM, DotProd, FHM, FCMA, JSCVT, FRINTTS, I8MM and BF16,
+takes exceptions, `CPACR_EL1.FPEN`'s trap among them, and translates with `emu-a64walk`. The ID registers offer exactly
+that. Of the words [research/arm64-coverage.md](../research/arm64-coverage.md) decoded in the API 36 image, what is
+undefined on the CPU offered is HLT, LDRAA, LDRAB, LDLAR and STLLR. This counts forms, not which system registers the
+MRS and MSR words name: that needs a boot.
+
+Floating point is computed in integers (`float.rs`), after the Arm ARM's pseudocode, so it doesn't depend on the host.
+`emu-a64diff` compares every vector operation, shape and size the decoder knows with an Apple CPU, from the same V
+registers, `FPCR`, `FPSR`, flags and memory, and they match bit for bit. SM3 and SM4, which that CPU lacks, are tested
+with their standards' examples. `FEAT_AFP`, `FEAT_EBF16` and trapped floating point exceptions aren't there.
 
 Not built:
 
-- floating point and Advanced SIMD, and `CPACR_EL1`'s trap of them;
 - breakpoints, watchpoints and software single step: the registers hold what is written and never fire, though Armv8
   requires them;
 - asynchronous SError, and `ISR_EL1`, which `Env` has to answer;

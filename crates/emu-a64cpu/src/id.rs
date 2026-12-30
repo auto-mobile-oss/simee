@@ -19,19 +19,22 @@ pub const DCZID: u64 = 4;
 /// The bytes `DC ZVA` zeroes.
 pub const ZVA_BYTES: u64 = 64;
 
-/// EL0 and EL1 in AArch64 only, the GIC's system registers, and no floating point or Advanced SIMD
-/// (0xf), which a later change adds.
-pub const PFR0: u64 = 0x1 | (0x1 << 4) | (0xf << 16) | (0xf << 20) | (1 << 24);
+/// EL0 and EL1 in AArch64 only, the GIC's system registers, and floating point and Advanced SIMD
+/// with half precision (both fields 1).
+pub const PFR0: u64 = 0x1 | (0x1 << 4) | (0x1 << 16) | (0x1 << 20) | (1 << 24);
 
 /// Armv8 debug with two breakpoints and two watchpoints, the least there is; no PMU. The registers
 /// hold what is written and never fire.
 pub const DFR0: u64 = 0x6 | (1 << 12) | (1 << 20);
 
-/// `Atomic` (LSE) and `CRC32`.
-pub const ISAR0: u64 = (1 << 16) | (2 << 20);
+/// `AES` with `PMULL` (2), `SHA1`, `SHA2` with SHA-512 (2), `CRC32`, `Atomic` (LSE, 2), `RDM`,
+/// `SHA3`, `SM3`, `SM4`, `DP` and `FHM`.
+pub const ISAR0: u64 =
+    (2 << 4) | (1 << 8) | (2 << 12) | (1 << 16) | (2 << 20) | (1 << 28) | (1 << 32) | (1 << 36) | (1 << 40) | (1 << 44) | (1 << 48);
 
-/// `LRCPC` 2 (LDAPR, LDAPUR, STLUR) and `SB`. No pointer authentication.
-pub const ISAR1: u64 = (2 << 20) | (1 << 36);
+/// `JSCVT`, `FCMA`, `LRCPC` 2 (LDAPR, LDAPUR, STLUR), `FRINTTS`, `SB`, `BF16` and `I8MM`. No
+/// pointer authentication.
+pub const ISAR1: u64 = (1 << 12) | (1 << 16) | (2 << 20) | (1 << 32) | (1 << 36) | (1 << 44) | (1 << 52);
 
 /// 40-bit physical addresses, 16-bit ASIDs, 4 KiB and 16 KiB pages, no 64 KiB ones.
 pub const MMFR0: u64 = 0x2 | (0x2 << 4) | (0x1 << 20) | (0xf << 24);
