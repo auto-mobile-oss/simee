@@ -110,6 +110,8 @@ pub(crate) struct Asm<'a> {
     pub code: &'a mut Vec<u8>,
     /// Where the bytes that depend on the block's address are listed, if somebody asked.
     pub moves: Option<&'a mut Moves>,
+    /// The block is of 32-bit code: the guest's addresses have 32 bits.
+    pub compat: bool,
 }
 
 impl Asm<'_> {

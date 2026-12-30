@@ -472,8 +472,8 @@ Host requirements:
   and `emu -provision-renderer` install it with simee's lavapipe ("The fork's renderer release"
   below). Rendering is software Vulkan on lavapipe for every `-gpu` mode; `-gpu swiftshader` runs
   SwiftShader only where the renderer's `lib64/vulkan` has it, and there is no host GPU backend.
-  The overlay has no Vulkan loader, so the host needs `libvulkan1`, and lavapipe needs the X11
-  and xcb libraries listed there. Without a renderer `emu` refuses the boot and names
+  The overlay has no Vulkan loader, so the host needs `libvulkan1`; lavapipe needs
+  nothing beyond glibc and the C++ runtime. Without a renderer `emu` refuses the boot and names
   `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
   ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
 - **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`
@@ -675,9 +675,9 @@ drawing runs on its lavapipe:
 | `software`, `guest`, `off`, `none` | simee's lavapipe | stock's in-guest notice (the flag; `off` and `none` in `config.ini` are ignored) |
 | `swiftshader`, `swiftshader_indirect` | SwiftShader (x86_64; the arm64 renderer has none and runs lavapipe) | on arm64 |
 
-lavapipe links the host's X11 and xcb libraries and `libxshmfence`. On x86_64, when `ldd` can't find one,
-`emu` names it and runs SwiftShader, which is slower. On Debian and Ubuntu:
-`apt-get install -y libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1`.
+lavapipe needs no X11 packages: it links glibc and the C++ runtime, and loads the X11 client libraries only for
+a program that draws into an X11 window, which `emu` doesn't. On x86_64, when `ldd` can't resolve something it
+links (a glibc older than 2.35), `emu` names it and runs SwiftShader, which is slower.
 
 lavapipe trades memory for speed. Four API 35 or 36 phones at once on a 4-CPU GitHub runner (one run
 each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 GB on SwiftShader.
@@ -1204,9 +1204,9 @@ A renderer named by `-renderer`, `SIMEE_RENDERER` or `SIMEE_RENDERER_SOURCE` is 
 Google's lavapipe crashes or draws a black screen, and arm64 Linux has no software driver at all,
 so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 22.1.8 linked
 statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
-which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
-`libxshmfence`), released from
-simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-12`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+which gfxstream's native swapchain needs, but the host's `libX11`, `libxcb*` and `libxshmfence` are
+loaded at the first X11 call, not linked), released from
+simee's Mesa fork ([auto-mobile-oss/mesa](https://github.com/auto-mobile-oss/mesa)) as `lavapipe-26.2.8-13`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -3601,23 +3601,26 @@ and compared in the host's and the guest's pictures (`scripts/android-decode-che
 
 They were at `sys.boot_completed` after 13 to 35 seconds. No process crashed but the decoder below.
 
-Without KVM, on simee's own CPU, API 29 doesn't finish booting and API 30 is very slow. One first boot each on a GitHub runner,
+Without KVM, on simee's own CPU, API 29 didn't finish booting and API 30 was very slow. One first boot each on a GitHub runner,
 2026-12-29 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
 
 | Image | Boot |
 |---|---|
 | API 36 `ai-glasses` | 62 s |
 | API 33 `google_apis` | 94 s |
-| API 30 `default` | 730 s ([#6113](https://github.com/auto-mobile-oss/simee/issues/6113)) |
+| API 30 `default` | 730 s, and about 50 s since [#6113](https://github.com/auto-mobile-oss/simee/issues/6113) (below) |
 | API 29 `google_apis` | none in 1,500 s: its kernel used PCLMULQDQ, which that CPU didn't offer yet |
 
-**API 29 is refused without KVM** (#6112). With PCLMULQDQ offered its kernel runs, but Android never finishes: it has a 64-bit
-and a 32-bit zygote, and `system_server` dies when the 32-bit one doesn't answer, which restarts both. simee's own CPU
-translates 64-bit code only and interprets the rest. On 2026-12-30, `default` and `google_apis` restarted this way for 1,500 s
-([run](https://github.com/auto-mobile-oss/simee/actions/runs/52794330172)). With the 64-bit zygote held back until the 32-bit
-one listened, that took 145 and 172 s and they still didn't boot
-([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801024108)). `emu` says this at once instead of booting;
-`EMU_X86_CPU=soft` tries anyway.
+API 29 has a 64-bit and a 32-bit zygote, and `system_server` dies when the 32-bit one doesn't answer, which restarts both. While
+this CPU interpreted 32-bit code, `default` and `google_apis` restarted this way for 1,500 s even with PCLMULQDQ offered (#6112,
+[run](https://github.com/auto-mobile-oss/simee/actions/runs/52794330172)), and `emu` refused to boot them without KVM. Since
+#6113 they boot: in 33 s (`default`) and 44 s (`google_apis`), one first boot each on 2026-12-30, without a crash
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52818430184)).
+
+API 30's time went to 32-bit code (its `dex2oat32` and second zygote), which this CPU interpreted: 1,827 of the 2,074 vCPU seconds
+a first boot didn't halt. It translates a program's 32-bit code since #6113. Three first boots each, in turns on one hosted runner
+on 2026-12-30 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801802469)): API 30 `default` took 645 to 670 s
+before and 49 to 54 s after; API 36 `default` 50 to 56 s before and 52 to 55 s after. No boot had a crash.
 
 - **Video on API 31 to 33** needs the renderer's YUV cache, which their images ask for: without it the image's decoder crashes. `emu`
   keeps that cache from guests on ANGLE before API 36 unless it can fix their allocator (#4723). Guests on the encoder have it.

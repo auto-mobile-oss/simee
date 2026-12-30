@@ -8,9 +8,12 @@ simee_library(
     crate_name = "emu_vmm",
     cfgs = ["hv_x86", "hv_kvm_x86", "boots"],
     deps = [
+        "//crates/emu-a64cpu:simee-emu-a64cpu",
+        "//crates/emu-a64interp:simee-emu-a64interp",
         "//crates/emu-diskmath:simee-emu-diskmath",
         "//crates/emu-fdt:simee-emu-fdt",
         "//crates/emu-gfxstream:simee-emu-gfxstream",
+        "//crates/emu-gicv3:simee-emu-gicv3",
         "//crates/emu-gpumath:simee-emu-gpumath",
         "//crates/emu-hvf:simee-emu-hvf",
         "//crates/emu-ioapic:simee-emu-ioapic",
