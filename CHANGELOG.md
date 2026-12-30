@@ -130,6 +130,7 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
   as when a phone installs it, and not again at each start. A copy that changed since is checked again.
 - Apps on host ART on a Mac start sooner (#5729): the table of the system's fonts is made once, with the boot image, and each start reads it. As on a phone, `SystemFonts.getAvailableFonts()` now lists the fonts, and a font asked for as `arial` or `georgia` keeps that family name.
 - Apps on host ART start about 17 ms sooner on a Mac: the two tests of the sandbox before each start run at the same time instead of in turn (#5729).
+- Apps on host ART start sooner on a Mac: the process starts while its sandbox is still being tested, and opens nothing of the app's until the test has passed (#5702).
 - Prototypes on host ART start faster on a Mac: simee compiles the prototype template's own code once and every prototype starts from it. `simee serve` makes it after the first prototype, or `simee host-app APP --install` before a run; the answer's `compiled` says whether a run had it (#5729).
 - A stamped prototype checks its spec faster at its start on Android: for each node only the fields it has and the ones it must have are looked at, not every field its type may have (#5729).
 - Release and CI builds use one pinned nasm on Linux and Windows and one WiX package, each checked against its SHA-256 before it runs (#5776).
