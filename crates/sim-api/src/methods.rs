@@ -1567,7 +1567,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (absolute), by default the smallest that can show the spec, `map` (#4684) for one with a map and `base` for any other, beside simee or in the \
          checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
          simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
-         template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. \
+         template can't do (named), and background work. A spec whose auth block has provider oauth signs in for real (OAuth 2.0 with PKCE, #4094) in the Android app alone, which then makes request actions to tokenAudience origins only; register `<link scheme>://oauth/callback` as the redirect URI. A file at path with other contents is kept unless overwrite: true. \
          platform: ios (#4052, on a Mac) makes a simulator .app at path instead, from the viewer `scripts/ondevice-build.sh ios:prototype-viewer` builds \
          (template, else SIMEE_PROTOTYPE_VIEWER, else beside simee or in the checkout's ondevice/out/ios), signed ad hoc: bundle_id comes from the spec's id, \
          permissions are the Info.plist usage descriptions with the spec's own purposes, and assets are images and fonts. `prototype_launch` starts it and \

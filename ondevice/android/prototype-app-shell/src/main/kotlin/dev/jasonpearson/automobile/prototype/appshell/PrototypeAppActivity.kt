@@ -1,5 +1,6 @@
 package dev.jasonpearson.automobile.prototype.appshell
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -24,9 +25,11 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototy
 import dev.jasonpearson.automobile.ctrlproxy.prototype.LocalPrototypeRootBack
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeEventSink
 import dev.jasonpearson.automobile.protocol.PrototypeAssetContract
+import dev.jasonpearson.automobile.protocol.PrototypeOAuth
 import dev.jasonpearson.automobile.prototype.AutoMobilePrototype
 import dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost
 import dev.jasonpearson.automobile.prototype.PrototypeAssets
+import dev.jasonpearson.automobile.prototype.PrototypeNetwork
 import dev.jasonpearson.automobile.prototype.PrototypeStorage
 import dev.jasonpearson.automobile.prototype.ProvideEmbeddedPrototypeHost
 import java.io.IOException
@@ -40,6 +43,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 
 @OptIn(InternalAutoMobilePrototypeApi::class)
 class PrototypeAppActivity : ComponentActivity() {
@@ -50,11 +55,25 @@ class PrototypeAppActivity : ComponentActivity() {
   private var detachAttachTarget: (() -> Unit)? = null
   private val generation = mutableIntStateOf(0)
   private val remountGate = ResumedRemountGate { generation.intValue++ }
+  private lateinit var oauth: AppShellOAuth
+  /** Whether the stamped spec signs in for real, which makes its redirect this app's own. */
+  private val signsInForReal by lazy {
+    ApkPrototypeSource(assets).readSpec()?.let(::appShellOAuthConfig) != null
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     installSplashScreen()
     super.onCreate(savedInstanceState)
     lifecycle.addObserver(remountGate)
+    val metadata =
+      packageManager.getActivityInfo(componentName, PackageManager.GET_META_DATA).metaData
+    val linkSchemes = metadata?.getString("automobile.prototype.linkSchemes")?.split(',').orEmpty()
+    oauth =
+      AppShellOAuth(
+        PrototypeOAuth.redirectUri(linkSchemes.firstOrNull().orEmpty()),
+        browser = { openCustomTab(this, it) },
+      )
+    takeOAuthRedirect(intent)
     val process = AndroidAppAttachProcess.get(applicationContext)
     attachTarget =
       RuntimeAttachTarget(embeddedHost, process) {
@@ -64,10 +83,7 @@ class PrototypeAppActivity : ComponentActivity() {
     detachAttachTarget = process.bind(attachTarget)
     embeddedHost.onRuntime = { attachTarget.runtime = it }
     embeddedHost.initializeRuntime = { runtime ->
-      val metadata =
-        packageManager.getActivityInfo(componentName, PackageManager.GET_META_DATA).metaData
-      runtime.registeredLinkSchemes =
-        metadata?.getString("automobile.prototype.linkSchemes")?.split(',').orEmpty()
+      runtime.registeredLinkSchemes = linkSchemes
       links.attach(runtime::openLink)
     }
     // Main.immediate queues the launch URL under the interaction lock before composition starts.
@@ -79,7 +95,9 @@ class PrototypeAppActivity : ComponentActivity() {
     val media = AppShellMedia.of(this)
     val prototypeAssets =
       PrototypeAssets(
-        image = { if (PrototypeAssetContract.isMediaId(it)) media.image(it) else source.readAsset(it) },
+        image = {
+          if (PrototypeAssetContract.isMediaId(it)) media.image(it) else source.readAsset(it)
+        },
         font = source::readAsset,
       )
     setContent {
@@ -91,8 +109,23 @@ class PrototypeAppActivity : ComponentActivity() {
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
+    takeOAuthRedirect(intent)
     setIntent(intent)
     deliverLink(intent, null)
+  }
+
+  /** The provider's redirect carries a code: it goes to the sign-in and leaves the Intent. */
+  private fun takeOAuthRedirect(intent: Intent?) {
+    val url = intent?.dataString ?: return
+    if (!PrototypeOAuth.isRedirect(url, oauth.redirectUri) || !signsInForReal) return
+    // A redirect replayed from the task's history answers no sign-in.
+    if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) oauth.redirect(url)
+    intent.data = null
+  }
+
+  override fun onResume() {
+    super.onResume()
+    oauth.returned()
   }
 
   /** Whether the version before followed the link that opened this task; else remembers it. */
@@ -128,6 +161,7 @@ class PrototypeAppActivity : ComponentActivity() {
   }
 
   override fun onStop() {
+    oauth.covered()
     flushRuntime()
     super.onStop()
   }
@@ -160,7 +194,7 @@ class PrototypeAppActivity : ComponentActivity() {
             }
           }
       }
-    val platform = remember(this) { appShellPlatform(this, media) }
+    val platform = remember(this) { appShellPlatform(this, media, oauth) }
     DisposableEffect(platform) {
       onDispose { platform.registry.modules.forEach { it.close() } }
     }
@@ -169,6 +203,7 @@ class PrototypeAppActivity : ComponentActivity() {
       if (current is AppShellState.Ready) {
         // Root Back only backgrounds the task, so the renderer and its unsaved state stay alive.
         CompositionLocalProvider(LocalPrototypeRootBack provides { moveTaskToBack(true) }) {
+          val network = remember(current.spec) { appShellNetwork(this, current.spec) }
           key(generation.intValue) {
             ProvideEmbeddedPrototypeHost(embeddedHost) {
               DisposableEffect(generation.intValue) {
@@ -180,6 +215,7 @@ class PrototypeAppActivity : ComponentActivity() {
               }
               AutoMobilePrototype(
                 platform = platform,
+                network = network,
                 spec = current.spec,
                 assets = prototypeAssets,
                 storage = loader.storage,
@@ -201,6 +237,21 @@ class PrototypeAppActivity : ComponentActivity() {
       } else AppShellStatus(current) { moveTaskToBack(true) }
     }
   }
+}
+
+/**
+ * The stamped spec's real provider, or null: the spec was validated when it was loaded or stamped.
+ */
+internal fun appShellOAuthConfig(spec: String): PrototypeOAuth.Config? =
+  (runCatching { Json.parseToJsonElement(spec) }.getOrNull() as? JsonObject)
+    ?.get("auth")
+    ?.let { it as? JsonObject }
+    ?.let(PrototypeOAuth.Config::of)
+
+/** No transport, unless the spec signs in for real: then one, to its `tokenAudience` alone. */
+private fun appShellNetwork(context: Context, spec: String): PrototypeNetwork {
+  val config = appShellOAuthConfig(spec) ?: return PrototypeNetwork()
+  return PrototypeNetwork(AppShellOAuthHttpClient(config, appShellBearer(context, config)))
 }
 
 /** Consume the Intent itself so a later recreation or history launch cannot replay it. */
