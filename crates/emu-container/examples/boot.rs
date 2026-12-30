@@ -23,7 +23,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let exe = std::env::current_exe()?;
     let program = exe.ancestors().nth(2).ok_or("the example has no target directory")?.join("simee-container-helper");
-    let helper = Helper { program, prefix: vec![] };
+    // Trial only: a program that stands in for the helper and is given the real one.
+    let helper = match std::env::var("BOOT_SUPERVISOR") {
+        Ok(p) => Helper { program: p.into(), prefix: vec![program.display().to_string()] },
+        Err(_) => Helper { program, prefix: vec![] },
+    };
     let idmap = IdMap::for_host(&FsView, rustix::process::getegid().as_raw())?;
     std::fs::create_dir_all(&dir)?;
     let arch = std::env::consts::ARCH;
