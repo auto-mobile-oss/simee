@@ -43,19 +43,24 @@ on the list is refused before a process starts, unless `force`.
 ## The sandbox
 
 Always on, and nothing lifts it: `sandbox: false` is refused, and `force` is about the iOS version alone. A run is three confined
-programs, each with a profile of its own (`sim_core::host_app_ios::profiles`):
+programs, four with the network, each with a profile of its own (`sim_core::host_app_ios::profiles`):
 
 | Program | What it may do |
 | --- | --- |
 | The app | as with Android's `host_app`: read and write its run's folder, read the runtime, its own `.app` and the system's files. No network unless asked for, no starting a program, no signals |
 | The shader compiler, the runtime's `MTLCompilerService` | the same, with a folder of its own for temporary files and no network |
+| With the network only: the runtime's `trustd` | read the runtime, the app, the device type and a home of its own; ask which process a question comes from; the network, for revocation checks |
 | The launcher, which serves the GPU to the app through macOS's `MTLSimImplementation`, as CoreSimulator does | the GPU, its own shader cache, one file saying how the run ended, and signals to its own children |
+
+The simulator's Security asks for a certificate check by the name `com.apple.securityd`, and also `com.apple.trustd`: the library put into
+the app gives it `trustd`'s port for both, and the launcher has no other keychain to offer. What `trustd` trusts and how it checks are the
+runtime's alone; `revoked.badssl.com` is accepted here and by a booted iOS 27.2 simulator alike (checked 2026-12-30).
 
 The launcher runs each program through itself: that process confines itself, tries to read and write a file outside, 127.0.0.1, starting a
 program and signaling its parent, and becomes the program only if all five were stopped. The app starts suspended, and runs only once the
 launcher has confined itself too. If any of it fails, nothing of the app runs.
 
-None of the three can leave the run's process group, which is how a run is ended; the app is also ended by its own PID and start time. The launcher
+None of them can leave the run's process group, which is how a run is ended; the app is also ended by its own PID and start time. The launcher
 watches the process that started it and ends the run when that is gone. simee keeps a record of each run, so the next one removes the folder a killed
 simee left.
 
