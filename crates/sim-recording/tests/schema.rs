@@ -1,7 +1,8 @@
 //! The recording format as data (#6294): `testdata/format-v<N>.json` holds every field of `manifest.json` and of the
 //! tracks' lines, with its type, for the schema version `N`. It is not written by hand: each fact is found by giving
-//! the real types a value with one thing changed and seeing whether they read it. `cargo xtask docs` writes it, and
-//! from it the tables of docs/recording-format.md.
+//! the real types a value with one thing changed and seeing whether they read it. What other crates write beside these
+//! types is listed in [`about::ELSEWHERE`] and held to it where it is written (`sim-api-record`'s `format_tests.rs`).
+//! `cargo xtask docs` writes the snapshot, and from it the tables of docs/recording-format.md.
 //!
 //! A change that an older reader couldn't read ([`breaks`]) is refused here, also when blessing: it needs a new
 //! `SCHEMA_VERSION`, whose snapshot is a new file beside the old one.
@@ -17,6 +18,7 @@ use serde_json::{Map, Value, json};
 use sim_core::clock::{GuestClock, GuestKind, MonotonicPair, Snapshot, Timebase, Vtimer};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::{AndroidOs, AppleOs, Platform, SubPlatform};
+use simee_recording::recording::attach::PERF_METRICS;
 use simee_recording::recording::events::{Event, Flow, LogLine, Sample};
 use simee_recording::recording::{
     Attachment, Audio, ClientTrack, Clock, Device, DeviceDisplay, DeviceStateTrack, EventsTrack, Extra, LogTrack, Manifest, NetworkTrack,
@@ -56,6 +58,16 @@ struct Format {
     manifest: Vec<Field>,
     /// By file.
     lines: BTreeMap<String, Vec<Field>>,
+    /// The metrics of `perf/samples.jsonl`.
+    #[serde(default)]
+    metrics: Vec<Metric>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Metric {
+    name: String,
+    unit: String,
+    about: String,
 }
 
 // ----- one value of everything
@@ -344,7 +356,14 @@ fn format() -> Format {
     };
     let sample = Sample { t: 1, m: "m".into(), v: 1.0 };
     let sound = audio::IndexLine { seq: 1, t_ns: 1, samples: 1, rate: 1 };
-    Format {
+    let metrics = PERF_METRICS.map(|name| {
+        let (_, about) =
+            about::METRICS.iter().find(|(m, _)| *m == name).unwrap_or_else(|| panic!("say in schema/about.rs what `{name}` is"));
+        let unit = sim_core::perf::unit(name).unwrap_or_else(|| panic!("`{name}` has no unit"));
+        Metric { name: name.into(), unit: unit.into(), about: (*about).into() }
+    });
+    assert_eq!(about::METRICS.len(), metrics.len(), "schema/about.rs names a metric that no recording has");
+    let mut format = Format {
         schema_version: SCHEMA_VERSION,
         manifest: probe(serde_json::from_slice(&manifest().to_bytes().unwrap()).unwrap(), &read_manifest, about::MANIFEST),
         lines: BTreeMap::from([
@@ -354,7 +373,27 @@ fn format() -> Format {
             ("perf/samples.jsonl".into(), probe(line(json!(sample)), &read_line::<Sample>, about::SAMPLE)),
             ("audio/index.jsonl".into(), probe(line(json!(sound)), &read_line::<audio::IndexLine>, about::SOUND)),
         ]),
+        metrics: metrics.into(),
+    };
+    for e in about::ELSEWHERE {
+        let fields = match e.file {
+            "manifest.json" => &mut format.manifest,
+            file => format.lines.entry(file.into()).or_default(),
+        };
+        assert!(fields.iter().all(|f| f.path != e.path), "{}: a type has `{}` now: take it out of ELSEWHERE", e.file, e.path);
+        fields.push(Field {
+            path: e.path.into(),
+            kind: e.kind.into(),
+            required: e.required,
+            nullable: e.nullable,
+            values: Vec::new(),
+            drops_unknown: e.kind == "object",
+            reserved: e.about.starts_with(about::RESERVED),
+            about: e.about.trim_start_matches(about::RESERVED).into(),
+        });
+        fields.sort_by(|a, b| a.path.cmp(&b.path));
     }
+    format
 }
 
 // ----- holding it
@@ -384,6 +423,13 @@ fn breaks(old: &Format, new: &Format) -> Vec<String> {
     compare("manifest.json", &old.manifest, &new.manifest);
     for (file, fields) in &old.lines {
         compare(file, fields, new.lines.get(file).map_or(&[], Vec::as_slice));
+    }
+    for m in &old.metrics {
+        match new.metrics.iter().find(|n| n.name == m.name) {
+            None => out.push(format!("the metric `{}` is gone", m.name)),
+            Some(n) if n.unit != m.unit => out.push(format!("the metric `{}` was in {} and is in {}", m.name, m.unit, n.unit)),
+            Some(_) => {}
+        }
     }
     out
 }
@@ -468,4 +514,7 @@ fn a_change_an_older_reader_cannot_take_is_named() {
     let mut fewer = now.clone();
     fewer.lines.remove("events.jsonl");
     assert!(breaks(&now, &fewer)[0].starts_with("events.jsonl: `"), "a track's lines are held too");
+    let mut other = now.clone();
+    other.metrics[0].unit = "ms".into();
+    assert!(breaks(&now, &other)[0].contains("and is in ms"), "a metric's unit too");
 }

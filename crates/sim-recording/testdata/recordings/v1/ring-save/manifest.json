@@ -60,7 +60,7 @@
       "bodies": false,
       "count": 4,
       "file": "network/flows.jsonl",
-      "kind": "inspect"
+      "kind": "proxy"
     },
     "perf": {
       "file": "perf/samples.jsonl",
@@ -76,7 +76,7 @@
     "height": 192,
     "keyframe_interval_ms": 1000,
     "max_size": 192,
-    "max_size_requested": 192,
+    "max_size_requested": 1280,
     "offset_ns": 0,
     "shared_encoder": true,
     "state": "segments",

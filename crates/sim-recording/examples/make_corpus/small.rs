@@ -145,7 +145,9 @@ fn one(ffmpeg: &Path, root: &Path, name: &'static str, id: &str) -> Res<()> {
         "ring-save" => {
             m["origin"] = json!({"kind": "ring_save", "reason": "the list jumped"});
             m["keep"] = false.into();
-            // A save knows less of its device, and doesn't name its samples.
+            m["video"]["max_size_requested"] = 1280.into();
+            // A save knows less of its device, and doesn't name its samples nor say what was decrypted.
+            m["tracks"]["network"]["kind"] = "proxy".into();
             m["device"] = json!({
                 "id": m["device"]["id"], "name": m["device"]["name"], "platform": "android", "form_factor": null, "sub_platform": null,
             });
@@ -250,7 +252,7 @@ fn manifest(dir: &Path, name: &str, id: &str, ios: bool, span_ns: i64) -> Res<Va
             let (lvl, msg) = if i == 7 { ("E", "PUT /v1/settings answered 500") } else { ("I", "timer fired") };
             LogLine {
                 t,
-                src_t: Some(ORIGIN_MONO_NS + t),
+                src_t: Some(log_stamp(t, ios)),
                 lvl: lvl.into(),
                 tag: "Fixture".into(),
                 pid: 4242,
@@ -262,7 +264,7 @@ fn manifest(dir: &Path, name: &str, id: &str, ios: bool, span_ns: i64) -> Res<Va
     let flow = |seq: u64, t: i64, end: i64, url: &str, status: u16, bytes_in: u64| {
         json!({
             "t": t * MS, "end": end * MS, "method": "GET", "url": url, "status": status, "bytes_in": bytes_in, "bytes_out": 240, "ttfb_ms": 20.0,
-            "http_version": "http/1.1", "headers": {"accept": "*/*"}, "seq": seq,
+            "headers": {"accept": "*/*"}, "seq": seq,
         })
     };
     let socket = "wss://api.example.com/v1/feed";

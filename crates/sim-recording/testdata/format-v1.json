@@ -33,6 +33,12 @@
       "about": "Its entry in simee's performance store"
     },
     {
+      "path": "attachments[].source",
+      "type": "string",
+      "required": false,
+      "about": "`signposts` when the capture holds the app's signposts; absent otherwise"
+    },
+    {
       "path": "attachments[].t0_ns",
       "type": "u64",
       "required": true,
@@ -502,7 +508,7 @@
         "complete",
         "partial"
       ],
-      "about": "`recording` and `finalizing` while it is made, `complete`, or `partial` when its recorder died"
+      "about": "`recording` and `finalizing` while it is made, `complete`, or `partial` when it was cut off or a write failed"
     },
     {
       "path": "tracks",
@@ -619,7 +625,7 @@
       "path": "tracks.logs[].clock",
       "type": "string",
       "required": false,
-      "about": "The clock `src_t` is on"
+      "about": "The clock `src_t` is on, and with it its unit: `guest-monotonic`, `host-wall` or `host-ticks` (see \"A log line's own stamp\")"
     },
     {
       "path": "tracks.logs[].count",
@@ -676,7 +682,7 @@
       "type": "string",
       "required": false,
       "nullable": true,
-      "about": "`inspect`: requests, decrypted. `proxy`: connections by host"
+      "about": "`inspect`: some requests were decrypted. `proxy`: none were, or it is a ring save, which doesn't say"
     },
     {
       "path": "tracks.perf",
@@ -709,6 +715,12 @@
       "required": false,
       "nullable": true,
       "about": "The video; absent until its first keyframe"
+    },
+    {
+      "path": "video.backend",
+      "type": "string",
+      "required": false,
+      "about": "`stock` when the platform's own tool made the video; absent otherwise"
     },
     {
       "path": "video.bitrate_min_bps",
@@ -747,7 +759,7 @@
       "path": "video.height",
       "type": "u32",
       "required": false,
-      "about": "The first picture's size, pixels"
+      "about": "As `width`"
     },
     {
       "path": "video.keyframe_interval_ms",
@@ -898,7 +910,7 @@
       "path": "video.width",
       "type": "u32",
       "required": false,
-      "about": "The first picture's size, pixels"
+      "about": "The first picture's size, pixels; in a ring save, the picture's when the ring began. 0 when it isn't known"
     },
     {
       "path": "warnings",
@@ -932,6 +944,101 @@
         "type": "u64",
         "required": true,
         "about": "Its first sample's time"
+      }
+    ],
+    "device_state.jsonl": [
+      {
+        "path": "angle",
+        "type": "f64",
+        "required": false,
+        "nullable": true,
+        "reserved": true,
+        "about": "The hinge's angle in degrees: 0 closed, 180 flat"
+      },
+      {
+        "path": "display",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "reserved": true,
+        "about": "The screen that shows: `outer`, `inner` or `both`"
+      },
+      {
+        "path": "moving",
+        "type": "bool",
+        "required": false,
+        "reserved": true,
+        "about": "`true`: the hinge moves from here to the next row"
+      },
+      {
+        "path": "posture",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "reserved": true,
+        "about": "`closed`, `half_open`, `open`, `flipped`, `tent` or `unknown`"
+      },
+      {
+        "path": "rotation",
+        "type": "u16",
+        "required": false,
+        "nullable": true,
+        "reserved": true,
+        "about": "Degrees clockwise from the natural orientation: 0, 90, 180 or 270"
+      },
+      {
+        "path": "screen",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "reserved": true,
+        "about": "`on`, `off`, or `locked`: on, at the lock screen"
+      },
+      {
+        "path": "src",
+        "type": "object",
+        "required": false,
+        "drops_unknown": true,
+        "reserved": true,
+        "about": "Where the reading came from"
+      },
+      {
+        "path": "src.angle",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "reserved": true,
+        "about": "`console`, `pose_log`, `call`, or `lit`: inferred from the screen that is lit, so closed or open only"
+      },
+      {
+        "path": "src.display",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "reserved": true,
+        "about": "`console` or `lit`"
+      },
+      {
+        "path": "state",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "reserved": true,
+        "about": "The device's own name for its posture"
+      },
+      {
+        "path": "t",
+        "type": "i64",
+        "required": true,
+        "reserved": true,
+        "about": "From when, until the next row"
+      },
+      {
+        "path": "unknown",
+        "type": "bool",
+        "required": false,
+        "reserved": true,
+        "about": "`true`: the device couldn't be read from here to the next row; nothing else is set"
       }
     ],
     "events.jsonl": [
@@ -1004,7 +1111,7 @@
         "type": "i64",
         "required": false,
         "nullable": true,
-        "about": "The source's own stamp, on the manifest's `clock` for it"
+        "about": "The source's own stamp. Its unit is its clock's, which `tracks.logs[].clock` names"
       },
       {
         "path": "t",
@@ -1033,6 +1140,18 @@
         "about": "Bytes it sent"
       },
       {
+        "path": "clipped",
+        "type": "bool",
+        "required": false,
+        "about": "`true` when it began before the recording; `t` is 0 then"
+      },
+      {
+        "path": "closed",
+        "type": "bool",
+        "required": false,
+        "about": "`true` in the second line of a WebSocket, written when it closed"
+      },
+      {
         "path": "end",
         "type": "i64",
         "required": false,
@@ -1049,6 +1168,7 @@
         "type": "string",
         "required": false,
         "nullable": true,
+        "reserved": true,
         "about": "The HTTP version"
       },
       {
@@ -1056,6 +1176,12 @@
         "type": "string",
         "required": true,
         "about": "The HTTP method"
+      },
+      {
+        "path": "seq",
+        "type": "u64",
+        "required": false,
+        "about": "The flow's number; a WebSocket's two lines have the same"
       },
       {
         "path": "status",
@@ -1101,8 +1227,74 @@
         "path": "v",
         "type": "f64",
         "required": true,
-        "about": "Its value"
+        "about": "Its value, in the metric's unit"
+      }
+    ],
+    "video/index.jsonl": [
+      {
+        "path": "bytes",
+        "type": "u64",
+        "required": true,
+        "about": "The file's size"
+      },
+      {
+        "path": "end_ns",
+        "type": "u64",
+        "required": true,
+        "about": "Where the next would start"
+      },
+      {
+        "path": "idr_t_ns",
+        "type": "list of u64",
+        "required": true,
+        "about": "Its keyframes' times"
+      },
+      {
+        "path": "init",
+        "type": "string",
+        "required": false,
+        "about": "The init segment from here on; `init.mp4` before the first line that has one"
+      },
+      {
+        "path": "samples",
+        "type": "u32",
+        "required": true,
+        "about": "Its frames"
+      },
+      {
+        "path": "seq",
+        "type": "u32",
+        "required": true,
+        "about": "The segment `video/seg-<seq, six digits>.m4s`"
+      },
+      {
+        "path": "t_ns",
+        "type": "u64",
+        "required": true,
+        "about": "Its first frame's time"
       }
     ]
-  }
+  },
+  "metrics": [
+    {
+      "name": "frames.fps",
+      "unit": "frames/s",
+      "about": "Frames the device showed in the last second"
+    },
+    {
+      "name": "frames.long",
+      "unit": "frames",
+      "about": "Frames of that second that took over 1.5 screen refreshes while something moved"
+    },
+    {
+      "name": "cpu.pct",
+      "unit": "% of a core",
+      "about": "Host CPU of the simulator or emulator since the sample before; over 100 with several cores busy"
+    },
+    {
+      "name": "mem.footprint",
+      "unit": "bytes",
+      "about": "Host memory of the simulator or emulator"
+    }
+  ]
 }

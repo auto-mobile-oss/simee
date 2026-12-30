@@ -54,6 +54,8 @@ const FPS: i64 = 30;
 /// 2026-12-01 09:00:00 UTC, and a host clock that had run for 1000 s: made up, so that nothing depends on the host.
 const ORIGIN_UNIX_NS: i64 = 1_796_115_600 * SEC;
 const ORIGIN_MONO_NS: i64 = 1_000 * SEC;
+/// Mach ticks in a nanosecond on Apple silicon, as a fraction: the stamps of the unified log are ticks.
+const MACH_TICKS: (i64, i64) = (3, 125);
 /// The rows of the long recording, all tracks together.
 const LONG_ROWS: usize = 100_000;
 
@@ -443,7 +445,7 @@ fn flows(spec: &Spec, n: &mut Numbers) -> Vec<Flow> {
                 bytes_in: if matches!(status, None | Some(204 | 304)) { 0 } else { 200 + n.below(90_000) },
                 bytes_out: 180 + n.below(600),
                 ttfb_ms: status.map(|_| ttfb as f64),
-                http_version: Some("h2".into()),
+                http_version: None,
                 headers: BTreeMap::from([("accept".into(), "application/json".into())]),
             }
         })
@@ -451,6 +453,12 @@ fn flows(spec: &Spec, n: &mut Numbers) -> Vec<Flow> {
     // A flow is written when it ends, so starts are a little out of order, as in a real recording.
     out.sort_by_key(|f| f.end);
     out
+}
+
+/// A log line's own stamp at `t`: the unified log's in mach ticks, logcat's in nanoseconds.
+fn log_stamp(t: i64, ticks: bool) -> i64 {
+    let ns = ORIGIN_MONO_NS + t;
+    if ticks { ns * MACH_TICKS.0 / MACH_TICKS.1 } else { ns }
 }
 
 fn logs(spec: &Spec, count: usize, n: &mut Numbers) -> Vec<LogLine> {
@@ -472,7 +480,14 @@ fn logs(spec: &Spec, count: usize, n: &mut Numbers) -> Vec<LogLine> {
             // Errors and warnings are few.
             let pick = if n.below(12) == 0 { 5 + n.below(3) } else { n.below(5) } as usize;
             let (lvl, tag, msg) = said[pick];
-            LogLine { t, src_t: Some(ORIGIN_MONO_NS + t), lvl: lvl.into(), tag: tag.into(), pid: 4242, msg: format!("{msg} (line {i})") }
+            LogLine {
+                t,
+                src_t: Some(log_stamp(t, spec.body.duo)),
+                lvl: lvl.into(),
+                tag: tag.into(),
+                pid: 4242,
+                msg: format!("{msg} (line {i})"),
+            }
         })
         .collect()
 }

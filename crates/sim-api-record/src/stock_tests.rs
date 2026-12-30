@@ -241,6 +241,9 @@ fn record_stock_stop_sends_sigint_then_pulls_and_reads_back() {
     assert_eq!(tail, [format!("interrupt {}", remote(&id, 1)), format!("pull {}", remote(&id, 1)), format!("rm {}", remote(&id, 1))]);
     let m: Manifest = serde_json::from_value(stopped).unwrap();
     assert_eq!(m.state, sim_recording::recording::State::Complete);
+    let dir = rig.rec.store.dir(&m.device.id, &m.id).unwrap();
+    crate::format_tests::check(&dir);
+    assert!(crate::format_tests::check_file(&dir, crate::format_tests::MANIFEST).contains("video.backend"));
     let video = m.video.unwrap();
     assert_eq!((video.width, video.height, video.codec.as_str()), (64, 48, "h264"));
     // Two clips on one timeline.

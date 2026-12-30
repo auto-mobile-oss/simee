@@ -46,6 +46,8 @@ mod export_plan_tests;
 mod export_tests;
 mod export_webm;
 mod feed;
+#[cfg(test)]
+mod format_tests;
 mod frame;
 mod host;
 mod live;

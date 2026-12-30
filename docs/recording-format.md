@@ -12,9 +12,10 @@ How simee makes recordings and the methods that read them are in [api.md](api.md
 A recording is yours to keep: copy its directory, or export it, to where you want it and for as long as you want it.
 simee's own store may delete a recording whose `keep` is `false` when recordings use too much disk.
 
-Recordings made up for tests, one for each case named here, are in
-[`crates/sim-recording/testdata/recordings/v1/`](../crates/sim-recording/testdata/recordings/v1/). A reader that reads
-all of them reads what simee writes.
+Recordings made up for tests are in
+[`crates/sim-recording/testdata/recordings/v1/`](../crates/sim-recording/testdata/recordings/v1/): the forms of the video,
+sound, a take cut off, a save from the ring, a size change, a fold and unknown fields. They don't have every case of this
+page: there is no rebuilt manifest among them, for one.
 
 ## The directory
 
@@ -51,7 +52,8 @@ which is about 104 days, so these are safe in JavaScript. Unix times (`clock.ori
 `clock.snapshots[].unix_ns`) are not: read those as big integers.
 
 To show a wall time for `t`: add `clock.origin_mono_ns`, take the last entry of `clock.snapshots` whose `mono_ns` isn't
-later, and add what is left to its `unix_ns`. The wall clock may be set during a recording; `t` doesn't jump then.
+later, and add what is left to its `unix_ns`. The wall clock may be set during a recording; `t` doesn't jump then. When
+`clock.snapshots` is empty and `clock.origin_unix_ns` is 0, the wall time isn't known: show `t` alone, not a date in 1970.
 
 ## The manifest
 
@@ -78,7 +80,7 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 | `schema_version` | u32 | yes | The version of this format |
 | `simee_version` | string | yes | The simee that made the recording |
 | `span` | object |  | The recording's start and end |
-| `state` | `recording`, `finalizing`, `complete`, `partial` | yes | `recording` and `finalizing` while it is made, `complete`, or `partial` when its recorder died |
+| `state` | `recording`, `finalizing`, `complete`, `partial` | yes | `recording` and `finalizing` while it is made, `complete`, or `partial` when it was cut off or a write failed |
 | `tracks` | object |  | The tracks there are |
 | `transcode_off` | bool |  | The video stays segments |
 | `video` | object, or `null` |  | The video; absent until its first keyframe |
@@ -92,6 +94,7 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 | `name` | string | yes | Its name |
 | `path` | string | yes | `attachments/<name>`, a file or a directory |
 | `record_id` | string, or `null` |  | Its entry in simee's performance store |
+| `source` | string |  | `signposts` when the capture holds the app's signposts; absent otherwise |
 | `t0_ns` | u64 | yes | Where it starts |
 | `t1_ns` | u64 | yes | Where it ends |
 
@@ -196,7 +199,7 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 | `events.count` | u64 |  | Its lines |
 | `events.file` | string | yes | Its file |
 | `logs` | list of objects |  | The device's logs, one entry a source |
-| `logs[].clock` | string |  | The clock `src_t` is on |
+| `logs[].clock` | string |  | The clock `src_t` is on, and with it its unit: `guest-monotonic`, `host-wall` or `host-ticks` (see "A log line's own stamp") |
 | `logs[].count` | u64 |  | Its lines |
 | `logs[].file` | string | yes | Its file |
 | `logs[].source` | string | yes | `logcat` or `unified-log` |
@@ -205,7 +208,7 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 | `network.count` | u64 |  | Its lines |
 | `network.dropped` | u64 |  | Flows that never reached the recording |
 | `network.file` | string | yes | Its file |
-| `network.kind` | string, or `null` |  | `inspect`: requests, decrypted. `proxy`: connections by host |
+| `network.kind` | string, or `null` |  | `inspect`: some requests were decrypted. `proxy`: none were, or it is a ring save, which doesn't say |
 | `perf` | object, or `null` |  | Performance samples |
 | `perf.file` | string | yes | Its file |
 | `perf.metrics` | list of strings |  | The metrics in it; empty when they aren't known |
@@ -214,12 +217,13 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `backend` | string |  | `stock` when the platform's own tool made the video; absent otherwise |
 | `bitrate_min_bps` | u64, or `null` |  | *Reserved.* Always `null` |
 | `bytes` | u64 |  | The video's size |
 | `codec` | string | yes | `h264` in segments, `vp9` in a WebM |
 | `file` | string, or `null` |  | The WebM, once there is one |
 | `fps_max` | u32 |  | The most frames a second |
-| `height` | u32 |  | The first picture's size, pixels |
+| `height` | u32 |  | As `width` |
 | `keyframe_interval_ms` | u32 |  | How often the live H.264 encoder was asked for a keyframe. It says nothing of the WebM |
 | `max_size` | u32 |  | Its longest side |
 | `max_size_requested` | u32 |  | The longest side that was asked for |
@@ -241,21 +245,33 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 | `transcode.preset` | string |  | `size`, `fast` or `off` |
 | `transcode.seconds` | f64 |  | How long it took |
 | `transcode.tool` | string |  | The program, once it ran |
-| `width` | u32 |  | The first picture's size, pixels |
+| `width` | u32 |  | The first picture's size, pixels; in a ring save, the picture's when the ring began. 0 when it isn't known |
 <!-- /generated -->
-
-simee also writes these, which its types don't name: `video.backend` (`stock` when the platform's own tool made the video)
-and `attachments[].source` (`signposts` when the capture holds the app's signposts).
 
 ### `state`
 
 A recording whose `state` is `recording` or `finalizing` is still being made, or was when its recorder died. One that is
-`partial` was cut off, and simee has said so. Read a `partial` one as far as it goes:
+`partial` was cut off, or a file couldn't be written to its end; `warnings` says which. Read a `partial` one as far as it
+goes:
 
 - The last line of any `.jsonl` file may be cut short. Skip a last line that isn't JSON.
 - The counts in the manifest may be 0. Count the lines.
 - A segment without a line in `index.jsonl` may be cut short. Leave it out.
 - An `.idx` may be missing, short or have a cut last entry.
+
+### A rebuilt manifest
+
+When a recording's manifest was lost or cut short, simee makes a new one from the files. `warnings` then has
+`manifest_rebuilt` and `clock_unknown`, `state` is `partial`, and what the files don't say is empty or 0:
+
+- **There is no wall time.** `clock.source` is `unknown`, `clock.origin_mono_ns` and `clock.origin_unix_ns` are 0, and
+  `clock.snapshots` is empty.
+- **The video's times may be off against the tracks'.** `video.offset_ns` and `video.tfdt_base_ns` are 0, whatever they
+  were. For segments, take the base from the files: the first segment's `tfdt` as nanoseconds, less its `t_ns` in
+  `video/index.jsonl`. In a WebM the first frame's `t` is lost: its frames show early by that much.
+- **The device is only an id.** Its platform is `null`, and `video.width` and `video.height` are 0.
+- **An attachment's `kind` is `unknown`**, and its `t0_ns` and `t1_ns` are 0, which isn't when it was made.
+- `logs[].clock` is empty, so the unit of `src_t` isn't known.
 
 ## The video
 
@@ -267,32 +283,26 @@ A recording whose `state` is `recording` or `finalizing` is still being made, or
 |---|---|---|
 | `segments` | `video/` | Not transcoded yet, or never will be (`transcode_off`) |
 | `transcoding` | `video/` | A transcode runs, or was cut off. A `video.webm.part` isn't a video |
-| `webm` | `video.file` | `video/` and `audio/` may still be there for a moment, or after a crash. They have the same frames |
+| `webm` | `video.file` | `video/` may still be there for a moment, or after a crash, with the same frames. `audio/` may stay: see [The sound](#the-sound) |
 | `failed` | `video/` | `warnings` has `transcode_failed:<why>` |
 
-When the file the state names isn't there, try the other form. Without `video` in the manifest there is no video: nothing
-was on the screen before the recording ended.
+When the file the state names isn't there, try the other form. Without `video` in the manifest there is no video to play.
+Either nothing was on the screen before the recording ended, or the video couldn't be fetched or cut: then `state` is
+`partial` and `warnings` has the `error:`.
 
 ### Segments
 
 Fragmented MP4 with H.264, a `moof` and an `mdat` in each segment. Each starts with a keyframe and is about 2 s long.
-`video/index.jsonl` has a line for each, in order:
-
-| Field | Type | What it is |
-|---|---|---|
-| `seq` | u64 | The segment `seg-<seq, six digits>.m4s` |
-| `t_ns`, `end_ns` | u64 | Its start, and where the next would start |
-| `bytes` | u64 | The file's size |
-| `idr_t_ns` | list of u64 | Its keyframes' times |
-| `samples` | u64 | Its frames |
-| `init` | string, may be absent | The init segment from here on. `init.mp4` before the first that has it |
+[`video/index.jsonl`](#videoindexjsonl) has a line for each, in order.
 
 - **A frame's time** is its time in the file (`tfdt`, and the durations before it in `trun`) less `video.tfdt_base_ns`.
   In a recording that was started, that base is 0. In one saved from the ring (`origin.kind` `ring_save`) the segments
-  keep the ring's times, so it is large.
+  keep the ring's times, so it is large. A [rebuilt manifest](#a-rebuilt-manifest) has 0 for both.
 - **Times are cut down to ticks** of the file's timescale, 90 kHz: up to 12 µs before the frame's true time.
-- **When `init` changes, the decoder has to be set up again.** Get the picture's size from the SPS. The width and height
-  boxes (`avc1`, `tkhd`) of a later init segment still say the first picture's size.
+- **When `init` changes, the decoder has to be set up again.**
+- **Always take the picture's size from the SPS**, for `init.mp4` too. The width and height boxes (`avc1`, `tkhd`) keep the
+  size of the first picture that was encoded. In a save from the ring that is the picture when the ring began, which may be
+  long before the save: after a turn or a fold, `init.mp4`'s boxes, `video.width` and `video.height` are all that old size.
 
 ### WebM
 
@@ -310,8 +320,9 @@ VP9, and Opus when there is sound. The picture's size is the file's.
 
 ## The sound
 
-`audio.state` says where it is: `webm` in the WebM's Opus track, `segments` in `audio/`. In a recording that still has
-both forms of the video, the same rule holds.
+`audio.state` says where it is: `webm` in the WebM's Opus track, `segments` in `audio/`. Go by it and not by
+`video.state`: a WebM without sound can have its sound in `audio/`, for good. `warnings` then has `audio_kept:<why>`, for
+instance when ffmpeg has no Opus encoder.
 
 A PCM segment's line says when it starts and at what rate. Time without a segment is a gap: play silence. A device's
 rate can change, so take each line's own.
@@ -334,6 +345,23 @@ A track is a text file in UTF-8 with a JSON object on each line and `t` as its f
 | `seq` | u64 | yes | The segment `audio/seg-<seq, six digits>.pcm` |
 | `t_ns` | u64 | yes | Its first sample's time |
 
+### `device_state.jsonl`
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `angle` | f64, or `null` |  | *Reserved.* The hinge's angle in degrees: 0 closed, 180 flat |
+| `display` | string, or `null` |  | *Reserved.* The screen that shows: `outer`, `inner` or `both` |
+| `moving` | bool |  | *Reserved.* `true`: the hinge moves from here to the next row |
+| `posture` | string, or `null` |  | *Reserved.* `closed`, `half_open`, `open`, `flipped`, `tent` or `unknown` |
+| `rotation` | u16, or `null` |  | *Reserved.* Degrees clockwise from the natural orientation: 0, 90, 180 or 270 |
+| `screen` | string, or `null` |  | *Reserved.* `on`, `off`, or `locked`: on, at the lock screen |
+| `src` | object |  | *Reserved.* Where the reading came from |
+| `src.angle` | string, or `null` |  | *Reserved.* `console`, `pose_log`, `call`, or `lit`: inferred from the screen that is lit, so closed or open only |
+| `src.display` | string, or `null` |  | *Reserved.* `console` or `lit` |
+| `state` | string, or `null` |  | *Reserved.* The device's own name for its posture |
+| `t` | i64 | yes | *Reserved.* From when, until the next row |
+| `unknown` | bool |  | *Reserved.* `true`: the device couldn't be read from here to the next row; nothing else is set |
+
 ### `events.jsonl`
 
 | Field | Type | Required | What it is |
@@ -353,7 +381,7 @@ A track is a text file in UTF-8 with a JSON object on each line and `t` as its f
 | `lvl` | string | yes | `V`, `D`, `I`, `W`, `E` or `F` |
 | `msg` | string | yes | The message, which may have line breaks |
 | `pid` | i64 | yes | The process |
-| `src_t` | i64, or `null` |  | The source's own stamp, on the manifest's `clock` for it |
+| `src_t` | i64, or `null` |  | The source's own stamp. Its unit is its clock's, which `tracks.logs[].clock` names |
 | `t` | i64 | yes | When it was logged |
 | `tag` | string | yes | The tag, or the subsystem and category |
 
@@ -363,10 +391,13 @@ A track is a text file in UTF-8 with a JSON object on each line and `t` as its f
 |---|---|---|---|
 | `bytes_in` | u64 |  | Bytes the device received |
 | `bytes_out` | u64 |  | Bytes it sent |
+| `clipped` | bool |  | `true` when it began before the recording; `t` is 0 then |
+| `closed` | bool |  | `true` in the second line of a WebSocket, written when it closed |
 | `end` | i64 |  | When it ended |
 | `headers` | map of strings |  | The request's headers |
-| `http_version` | string, or `null` |  | The HTTP version |
+| `http_version` | string, or `null` |  | *Reserved.* The HTTP version |
 | `method` | string | yes | The HTTP method |
+| `seq` | u64 |  | The flow's number; a WebSocket's two lines have the same |
 | `status` | u16, or `null` |  | The status; absent without an answer |
 | `t` | i64 | yes | When it began |
 | `ttfb_ms` | f64, or `null` |  | Milliseconds to the first byte of the answer |
@@ -378,14 +409,60 @@ A track is a text file in UTF-8 with a JSON object on each line and `t` as its f
 |---|---|---|---|
 | `m` | string | yes | The metric |
 | `t` | i64 | yes | When |
-| `v` | f64 | yes | Its value |
+| `v` | f64 | yes | Its value, in the metric's unit |
+
+### `video/index.jsonl`
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `bytes` | u64 | yes | The file's size |
+| `end_ns` | u64 | yes | Where the next would start |
+| `idr_t_ns` | list of u64 | yes | Its keyframes' times |
+| `init` | string |  | The init segment from here on; `init.mp4` before the first line that has one |
+| `samples` | u32 | yes | Its frames |
+| `seq` | u32 | yes | The segment `video/seg-<seq, six digits>.m4s` |
+| `t_ns` | u64 | yes | Its first frame's time |
 <!-- /generated -->
 
-A line of `network/flows.jsonl` may also have:
+### A log line's own stamp
 
-- `seq`: the flow's number. A WebSocket has two lines with the same `seq` and `t`: one when it opens, one when it closes,
-  which has `closed: true` and the whole socket's bytes. Keep the closed one.
-- `clipped: true`: it began before the recording, and `t` is 0.
+`src_t` is the source's stamp as it gave it, kept so that `t` can be worked out again. To show or sort lines, use `t`. The
+unit of `src_t` depends on the log's `clock` in the manifest:
+
+| `clock` | `src_t` |
+|---|---|
+| `guest-monotonic` | Nanoseconds of the Android device's monotonic clock |
+| `host-wall` | Nanoseconds since 1970 |
+| `host-ticks` | **Ticks, not nanoseconds**, of the Mac's continuous clock (`mach_continuous_time`), as the unified log stamps its lines. One is 125/3 ns on Apple silicon and 1 ns on Intel; the recording doesn't say which. This clock runs on while the Mac sleeps, `clock.base` doesn't |
+
+### A WebSocket's two lines
+
+A WebSocket has two lines in `network/flows.jsonl` with the same `seq` and `t`: one when it opens, and one when it closes,
+with `closed` and the whole socket's bytes and `end`. Keep the closed one.
+
+### The metrics
+
+<!-- generated:recording-metrics -->
+| Metric | Unit | What it is |
+|---|---|---|
+| `frames.fps` | frames/s | Frames the device showed in the last second |
+| `frames.long` | frames | Frames of that second that took over 1.5 screen refreshes while something moved |
+| `cpu.pct` | % of a core | Host CPU of the simulator or emulator since the sample before; over 100 with several cores busy |
+| `mem.footprint` | bytes | Host memory of the simulator or emulator |
+<!-- /generated -->
+
+`frames.fps` and `frames.long` come about once a second. `cpu.pct` and `mem.footprint` are there only when simee's
+performance sampler ran beside the recording.
+
+### Tracks that nothing writes yet
+
+`device_state.jsonl` is how a device is held: its hinge, posture, rotation and screens. Its table above is how
+[#6317](https://github.com/auto-mobile-oss/simee/pull/6317) writes it. Each row is the whole state until the next row. A
+field that isn't there isn't known; `moving` and `unknown` are then `false`. While `moving` is `true`, draw the angle as a
+straight line to the next row. A row with `unknown` is a gap: don't carry the state before it over it.
+
+`client/<name>.jsonl`, what the program that drove the device wrote, has no table yet: its lines come with
+[#6296](https://github.com/auto-mobile-oss/simee/issues/6296).
 
 ### The index files
 
@@ -398,7 +475,7 @@ size isn't a multiple of 16, or when an offset lies past the end of the track.
 
 ## What a reader must do with what it doesn't know
 
-A newer simee may add to version 1. A reader of version 1 keeps working if it does this:
+Version 1 still grows: a newer simee may write what this page doesn't have. A reader copes with that if it does this:
 
 | What | Do |
 |---|---|
@@ -411,11 +488,11 @@ A newer simee may add to version 1. A reader of version 1 keeps working if it do
 | A metric you don't know | Show it without a unit |
 | An entry of a reserved list that you can't read | Skip that entry, not the recording |
 
-A word of an enum (the fields whose type is a list of words) is only added with a new `schema_version`, and so is any
-change that would make a version 1 reader fail or misread: a field taken away, given another type or meaning, or a new
-required one. A test holds simee to that with `format-v1.json`.
+How simee handles its versions today, which is no promise for later ones:
 
-simee itself reads a recording of its own version or an older one, and leaves a newer one untouched.
+- A new word of an enum (the fields whose type is a list of words) gets a new `schema_version`. So does a field that is
+  taken away, gets another type, or is new and required. A test compares the types with `format-v1.json` for that.
+- simee reads a recording of its own version or an older one, and leaves a newer one untouched.
 
 ## The bundle
 
@@ -425,10 +502,11 @@ described here, with these differences:
 - In `events.jsonl`, `logs/` and `network/flows.jsonl`, typed text, tokens, passwords, cookies and secret URL parameters
   are replaced, and `redaction` says so: `state` `redacted`, the version of the `rules`, the `tracks`, and in `omitted`
   what was left out. With `reveal: true` nothing is replaced and `state` stays `raw`.
-- Home folders are `~`.
+- Home folders are `~`, unless `reveal: true`.
 - Attachments are left out, unless `reveal: true`.
 - There are no `.idx` files.
-- `audio/` is left out, though `audio` in the manifest still says `segments`. A WebM has its sound in it.
+- `audio/` is left out, also with `reveal: true`, though `audio` in the manifest still says `segments`. So a bundle has
+  sound only when `audio.state` is `webm`: a recording with `audio_kept:` in its `warnings` loses its sound here.
 - When the recording has both forms of the video, only the WebM is in it.
 - Only the four tracks above are in it. A track in a reserved field is named in `redaction.omitted`; one that simee
   doesn't know is still in the manifest, without its file.
