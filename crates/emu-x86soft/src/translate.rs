@@ -459,6 +459,18 @@ impl Vcpu<'_> {
         }
     }
 
+    /// An experiment's (#4837): what it counted, once a second.
+    fn say_now(&mut self) {
+        thread_local!(static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
+        let c = &self.bus.counters;
+        if c.lookups % 64 != 0 || LAST.get().is_some_and(|t| t.elapsed().as_millis() < 1000) {
+            return;
+        }
+        LAST.set(Some(std::time::Instant::now()));
+        let why = if self.bus.cpu == 0 { emu_x86cache::why_made() } else { String::new() };
+        eprintln!("NOW {} entries={};lookups={};blocks={};copied={};evictions={};misses={};interpreted={};invalidated={}{why}", self.bus.cpu, c.entries, c.lookups, c.blocks, c.copied, c.evictions, c.tlb_misses, c.interpreted, c.invalidated);
+    }
+
     /// The next block is the one for RIP in which each access has its own check. No jump finds that one, so it is found by the exit or here.
     fn without_groups(&mut self) -> Result<(), Stop> {
         self.ahead.alone = Some(self.regs.get().rip);
@@ -636,6 +648,7 @@ impl Vcpu<'_> {
     /// known; `ask` is whether to look that up.
     fn find(&mut self, code: Code<'_>, place: &Place, ask: bool) -> Result<Block, Option<Plain>> {
         self.bus.counters.lookups += 1;
+        self.say_now();
         let cache = &code.translator.cache;
         self.ahead.removals = cache.removals();
         if let Some(block) = self.bus.inside.as_ref().and_then(|i| cache.find(i, &place.key)) {

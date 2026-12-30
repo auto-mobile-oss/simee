@@ -8,6 +8,7 @@
 //! A block that is removed stays in its region, dead, until the region is emptied: some vCPU may be in it, its
 //! exits may still be linked, and those links are taken away like any other when their targets go.
 
+use std::sync::Mutex;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
@@ -271,6 +272,33 @@ impl Packed {
     }
 }
 
+thread_local! {
+    static CLEARING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static COPYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An experiment's (#4837), never for main: why blocks are made. By key, what took the last one away: 1 its bytes changed, 2 its region was the
+/// oldest. The counts are by that (0: never there before), by copied or translated, and by the kernel's or a program's.
+static GONE: std::sync::LazyLock<Mutex<HashMap<(u64, u64, u64), u8>>> = std::sync::LazyLock::new(Mutex::default);
+static WHY: [[[std::sync::atomic::AtomicU64; 2]; 2]; 3] = [const { [const { [const { std::sync::atomic::AtomicU64::new(0) }; 2] }; 2] }; 3];
+
+/// The counts, as text.
+pub fn why_made() -> String {
+    let mut text = String::new();
+    for (w, a) in ["new", "bytes changed", "evicted"].iter().zip(&WHY) {
+        for (c, a) in ["translated", "copied"].iter().zip(a) {
+            for (u, n) in ["program", "kernel"].iter().zip(a) {
+                text += &format!(";{w} {c} {u}={}", n.load(std::sync::atomic::Ordering::Relaxed));
+            }
+        }
+    }
+    text
+}
+
+fn whole(p: Packed) -> (u64, u64, u64) {
+    (p.pc, p.frame(), p.mode())
+}
+
 impl Books {
     pub fn new(id: CacheId, regions: Regions) -> Books {
         Books {
@@ -374,6 +402,9 @@ impl Books {
         let r = self.regions.region_of(entry) as usize;
         self.current = r;
         let at = At::new(r, self.region[r].blocks.len());
+        let why = GONE.lock().unwrap_or_else(|e| e.into_inner()).get(&whole(key)).copied().unwrap_or(0);
+        let copied = usize::from(spots.is_some() && beyond.is_none() && COPYING.get());
+        WHY[usize::from(why)][copied][(key.pc >> 63) as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.index.add(&index::New { id, key, entry, len, page: outer.and(page), points });
         let next = std::mem::replace(&mut self.frame(key.frame()).first, at);
         let region = &mut self.region[r];
@@ -531,6 +562,7 @@ impl Books {
             (b.packed(), b.id(), b.entry()..b.entry() + b.len())
         };
         table.remove(&mut self.writer, key, id);
+        GONE.lock().unwrap_or_else(|e| e.into_inner()).insert(whole(key), if CLEARING.get() { 2 } else { 1 });
         let mut e = r.incoming;
         while let Some(at) = e.get() {
             let of = self.id;
@@ -643,6 +675,7 @@ impl Books {
     /// code isn't patched: nobody runs it again.
     pub fn clear_out(&mut self, table: &Table, most: usize, stopped: bool, host: &dyn Host) -> usize {
         let r = self.regions.oldest() as usize;
+        CLEARING.set(true);
         let going = stopped.then_some(r);
         let from = self.cleared;
         let to = self.region[r].blocks.len().min(from.saturating_add(most));
@@ -662,6 +695,7 @@ impl Books {
             // One that made the host panic comes again.
             self.cleared = i + 1;
         }
+        CLEARING.set(false);
         self.untold += self.cleared - from;
         self.cleared - from
     }

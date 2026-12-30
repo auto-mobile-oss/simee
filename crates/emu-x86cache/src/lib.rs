@@ -56,3 +56,5 @@ pub use waited::{Timed, Took, Wait, waited};
 mod speed;
 #[cfg(test)]
 mod tests;
+
+pub use books::why_made;
