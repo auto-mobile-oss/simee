@@ -31,6 +31,11 @@ protocol PrototypeVideoPlayer: AnyObject {
     func setLoop(_ loop: Bool)
     /// Draws into `surface`, a view of the engine's own kind, or nowhere.
     func show(_ surface: AnyObject?)
+    /// Asks for the system's small window; false when it can't have one now. The listener hears when it opens.
+    func startPictureInPicture() -> Bool
+    func stopPictureInPicture()
+    /// Whether leaving the app now puts the picture in the small window.
+    func followPictureInPicture(_ onLeave: Bool)
     /// Frees the decoder and gives up the surface. Idempotent; the player is unusable afterwards.
     func close()
 }
@@ -46,11 +51,17 @@ protocol PrototypeVideoPlayerListener: AnyObject {
     /// Playback reached the end of a source that doesn't loop.
     func playerEnded()
     func playerFailed(_ code: PrototypeMediaError, _ note: String)
+    /// The small window opened, or closed: `restoring` when the person went back to the app from it.
+    func playerPictureInPicture(_ active: Bool, restoring: Bool)
 }
 
 /// A media library behind the `media` module; the one that ships is AVFoundation's `AVPlayer`.
 @MainActor
 protocol PrototypeVideoEngine {
+    /// Whether the host may open the system's small window: an app of its own whose `Info.plist` asks for it.
+    var offersPictureInPicture: Bool { get }
+    /// Whether this device has such windows too; the iPhone simulator doesn't.
+    var hasPictureInPicture: Bool { get }
     /// The player holds `listener` for as long as it lives, until `close`.
     func makePlayer(_ listener: any PrototypeVideoPlayerListener) -> any PrototypeVideoPlayer
 }
