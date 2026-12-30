@@ -1,8 +1,8 @@
 name: arm64 boot without KVM
 
 # Android on simee's own arm64 CPU, on a hosted arm64 runner, which has no /dev/kvm (#6233): an
-# image's kernel (scripts/soft-arm-boot.sh), and a whole boot (scripts/soft-arm-android.sh). Never
-# required checks.
+# image's kernel (scripts/soft-arm-boot.sh), and, run by hand, a whole boot (scripts/soft-arm-android.sh),
+# which takes hours. Never required checks.
 on:
   workflow_dispatch:
   pull_request:
@@ -55,8 +55,9 @@ jobs:
           if-no-files-found: ignore
 
   android:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    timeout-minutes: 355
     env:
       ANDROID_AVD_HOME: ${{ github.workspace }}/target/avd
     steps:
@@ -79,7 +80,7 @@ jobs:
       - name: Boot Android
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
-          scripts/soft-arm-android.sh target/dist/emu soft 9000
+          scripts/soft-arm-android.sh target/dist/emu soft 20000
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

@@ -261,7 +261,8 @@ fn arm_cpu_is_emulated() -> anyhow::Result<bool> {
 /// How many times a boot would stretch Android's timeouts, and when, for `-dry-run`; a value the boot refuses is an error.
 pub fn dry_run_timeouts(opts: &Opts) -> anyhow::Result<(u32, &'static str)> {
     if arm_cpu_is_emulated()? {
-        return timeouts_of(timeouts_var().as_deref(), true, Some(false));
+        let times = emu_avd::slow_guest::interpreted(timeouts_var().as_deref()).map_err(anyhow::Error::msg)?;
+        return Ok((times, ""));
     }
     timeouts_of(timeouts_var().as_deref(), cfg!(soft), opts.accel)
 }
@@ -712,7 +713,7 @@ impl Instance {
     /// `launched`: when the process started, for `-verbose` launch timings.
     #[cfg(hv)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
-        self.config_on(arm_cpu_is_emulated()?, opts, launched)
+        self.config_on(false, opts, launched)
     }
 
     /// The same for simee's own x86 board, on `cpu`.
@@ -740,7 +741,13 @@ impl Instance {
     fn config_on(&self, emulated: bool, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
         self.new_disks.watch();
         let mut plan = self.plan(opts);
-        plan.stretch_timeouts(emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?, "");
+        let var = timeouts_var();
+        let times = if arm_cpu_is_emulated()? {
+            emu_avd::slow_guest::interpreted(var.as_deref())
+        } else {
+            emu_avd::slow_guest::multiplier(var.as_deref(), emulated)
+        };
+        plan.stretch_timeouts(times.map_err(anyhow::Error::msg)?, "");
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }

@@ -24,6 +24,15 @@ pub const MULTIPLIER_ENV: &str = "EMU_TIMEOUT_MULTIPLIER";
 /// How many times longer an emulated CPU gets: a 5 s input timeout becomes 50 s.
 pub const TIMEOUT_MULTIPLIER: u32 = 10;
 
+/// The same for a CPU that runs one instruction at a time (arm64's `EMU_ARM_CPU=interpreter`): at 10, the system
+/// server's watchdog (60 s, so 10 minutes) killed it in the middle of its first boot (#6233).
+pub const INTERPRETER_TIMEOUT_MULTIPLIER: u32 = 50;
+
+/// [`multiplier`] for a guest whose CPU is interpreted.
+pub fn interpreted(var: Option<&str>) -> Result<u32, String> {
+    if var.is_none() { Ok(INTERPRETER_TIMEOUT_MULTIPLIER) } else { multiplier(var, true) }
+}
+
 const PROPERTY: &str = "ro.hw_timeout_multiplier";
 
 /// The files init reads properties from after the ramdisk's, as paths in their partitions.
@@ -189,6 +198,9 @@ mod tests {
     fn the_variable_overrides_the_multiplier_within_bounds() {
         assert_eq!(multiplier(None, true), Ok(TIMEOUT_MULTIPLIER));
         assert_eq!(multiplier(None, false), Ok(1));
+        assert_eq!(interpreted(None), Ok(INTERPRETER_TIMEOUT_MULTIPLIER));
+        assert_eq!(interpreted(Some("3")), Ok(3));
+        assert!(interpreted(Some("0")).is_err());
         for emulated in [true, false] {
             assert_eq!(multiplier(Some("1"), emulated), Ok(1));
             assert_eq!(multiplier(Some("3"), emulated), Ok(3), "asked for, it holds on every CPU");
