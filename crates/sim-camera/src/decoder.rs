@@ -1,4 +1,4 @@
-//! What the video decoders have in common: [`crate::movie`] feeds them a file's samples and [`crate::codec`] an app's.
+//! What the video decoders have in common: `movie` (Linux only, so no link) feeds them a file's samples and [`crate::codec`] an app's.
 
 use crate::error::{Error, Result};
 
