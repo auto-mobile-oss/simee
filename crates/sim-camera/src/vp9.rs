@@ -4,8 +4,8 @@
 
 use rusty_vp9::{DecodedFrame, Error as Vp9Error, Vp9Decoder};
 
+use crate::decoder::{Planes, Samples, VideoDecoder, Yuv, guarded};
 use crate::error::{Error, Result};
-use crate::movie::{Planes, Samples, VideoDecoder, Yuv, guarded};
 
 /// `rusty_vp9` as a [`VideoDecoder`].
 pub(crate) struct Vp9 {

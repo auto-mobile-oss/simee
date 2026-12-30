@@ -31,6 +31,8 @@ android_lib_module(
         "@maven//:androidx_core_core_ktx",
         "@maven//:com_google_android_material_material",
         "@maven//:com_squareup_okhttp3_okhttp",
+        "@maven//:dev_chrisbanes_haze_haze",
+        "@maven//:dev_chrisbanes_haze_haze_blur",
         "@maven//:io_coil_kt_coil3_coil_compose",
         "@maven//:io_coil_kt_coil3_coil_network_okhttp",
     ],

@@ -30,6 +30,8 @@ pub mod app;
 pub mod app_code;
 #[cfg(unix)]
 pub mod boot_profile;
+#[cfg(unix)]
+mod codecs;
 pub mod framework;
 #[cfg(unix)]
 pub mod image;

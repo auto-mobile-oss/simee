@@ -418,6 +418,14 @@ opt-level = 3
 # own Rust (the frame conversion and the rate loops around the encoder) is most of that time.
 [profile.dev.package.simee-encode]
 opt-level = 2
+# The VP9 and AV1 decoders, and what turns their pictures into pixels: unoptimized they are slower than the video plays.
+[profile.dev.package.rusty_vp9]
+opt-level = 3
+[profile.dev.package.re_rav1d]
+opt-level = 3
+[profile.dev.package.simee-camera]
+opt-level = 3
+
 # OpenH264's C++: `openh264-sys2` compiles it with `cc`, which takes the package's opt-level.
 [profile.dev.package.openh264-sys2]
 opt-level = 3

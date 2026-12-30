@@ -3798,6 +3798,11 @@ fn main() -> Result<()> {
 
 /// The command: `main` wraps it so a closed stdout ends quietly (#4423).
 fn real_main() -> Result<()> {
+    // Before anything that reads this user's files: that process is confined, and has none.
+    if std::env::args_os().nth(1).is_some_and(|a| a == sim_api::host_codecs::COMMAND) {
+        return Ok(sim_api::host_codecs::serve()?);
+    }
+    sim_api::host_codecs::offer();
     let args = help_for_method(help_for_exec(std::env::args_os()));
     let argv: Vec<_> = args.clone().into_iter().collect();
     let namespace = namespace::requested(&argv, std::env::var_os(sim_core::namespace::ENV));

@@ -238,6 +238,7 @@ class Asking : Activity() {
       listOf("text/plain", "image/jpeg", "audio/mpeg").map(all::getExtensionFromMimeType) + listOf("webp", "apk").map(all::getMimeTypeFromExtension)
     }
     of("web agent") { System.getProperty("http.agent")!!.matches(Regex("Dalvik/\\S+ \\(Linux; U; Android .+\\)")) }
+    of("countries") { getSystemService(android.telephony.TelephonyManager::class.java).let { listOf(it.networkCountryIso, it.simCountryIso) } }
     of("services") { listOf("wifi", "wifip2p", "servicediscovery", "media_router", "tv_input", "consumer_ir").map { getSystemService(it) != null } }
   }
 
