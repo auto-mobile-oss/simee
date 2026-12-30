@@ -39,7 +39,7 @@ fn an_install_names_a_release_and_a_xip_and_refuses_what_it_does_not_take() {
     }
     // Without a .xip the browser gets it, and the wait has a bound.
     let get = |extra: Value| {
-        let mut p = json!({"action": "install", "version": "26.4"});
+        let mut p = json!({"action": "install", "version": "26.4", "dir": place});
         p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         options(&p)
     };
