@@ -1,5 +1,5 @@
 //! What runs the arm64 board's instructions, chosen when the machine is built: the host's
-//! hypervisor (Hypervisor.framework or KVM), or simee's own CPU ([`super::soft_arm`]), which needs
+//! hypervisor (Hypervisor.framework or KVM), or simee's own CPU (`soft_arm`), which needs
 //! neither.
 use std::sync::Arc;
 use std::thread::JoinHandle;

@@ -2593,6 +2593,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-a64cpu"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64walk",
+]
+
+[[package]]
+name = "simee-emu-a64dec"
+version = "0.7.1"
+
+[[package]]
+name = "simee-emu-a64interp"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64cpu",
+ "simee-emu-a64dec",
+ "simee-emu-a64walk",
+]
+
+[[package]]
+name = "simee-emu-a64walk"
+version = "0.7.1"
+
+[[package]]
 name = "simee-emu-adbframe"
 version = "0.7.1"
 
@@ -2662,6 +2686,10 @@ dependencies = [
  "thiserror 2.0.21",
  "windows-sys",
 ]
+
+[[package]]
+name = "simee-emu-gicv3"
+version = "0.7.1"
 
 [[package]]
 name = "simee-emu-gpumath"
@@ -2801,9 +2829,12 @@ dependencies = [
  "rustix",
  "simee-camera",
  "simee-core",
+ "simee-emu-a64cpu",
+ "simee-emu-a64interp",
  "simee-emu-diskmath",
  "simee-emu-fdt",
  "simee-emu-gfxstream",
+ "simee-emu-gicv3",
  "simee-emu-gpumath",
  "simee-emu-hvf",
  "simee-emu-ioapic",
