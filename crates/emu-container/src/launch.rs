@@ -421,6 +421,12 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         steps.push(Step::Write { path: file, content: keys.iter().map(|k| format!("{k}\n")).collect(), mode: 0o644 });
     }
 
+    // The image's own vendor file first, if it has one: the last value read is the one that counts.
+    let ueventd = at(UEVENTD_RC);
+    let own = view.read(&spec.rootfs.join(UEVENTD_RC).display().to_string()).unwrap_or_default();
+    steps.push(Step::Mkdir(ueventd.parent().expect("the file has a directory").to_path_buf()));
+    steps.push(Step::Write { path: ueventd, content: format!("{own}\nuevent_socket_rcvbuf_size 64K\n"), mode: 0o644 });
+
     // The container's own network namespace is empty (loopback only, and down) until the parent
     // attaches the uplink; this brings the guest's end up.
     steps.extend(net.guest_commands().into_iter().map(Step::Run));
@@ -555,6 +561,11 @@ const PROC_MASKED_FILES: [&str; 6] = ["kcore", "keys", "latency_stats", "timer_l
 const PROC_MASKED_DIRS: [&str; 2] = ["acpi", "scsi"];
 /// Paths under `/proc` that stay visible but can't be written.
 const PROC_READ_ONLY: [&str; 5] = ["bus", "fs", "irq", "sys", "sysrq-trigger"];
+
+/// Where the guest's `ueventd` reads the vendor's settings. Android asks for a 16 MB socket buffer
+/// there, more than `net.core.rmem_max` lets anyone but the host's root have, and `ueventd` aborts
+/// without it (four times, and `/init` reboots). A container gets few device events: 64 KB will do.
+const UEVENTD_RC: &str = "vendor/etc/ueventd.rc";
 
 /// Kernel settings Android's `/init` writes, reads back, and reboots without (its
 /// `SetKptrRestrictAction` and `SetMmapRndBitsAction`), with the values it asks for. They are the
@@ -1417,6 +1428,25 @@ mod tests {
         let mut s = spec();
         s.adb_port = 0;
         assert!(plan(&s, &host(), root_map(), helper()).expect_err("port 0").to_string().contains("not 0"));
+    }
+
+    #[test]
+    fn ueventd_asks_for_a_buffer_it_may_have_and_keeps_the_images_settings() {
+        let content = |v: &FakeView| {
+            let p = plan_of(&spec(), v);
+            let want = p.root.join(UEVENTD_RC);
+            p.steps
+                .iter()
+                .find_map(|s| match s {
+                    Step::Write { path, content, .. } if *path == want => Some(content.clone()),
+                    _ => None,
+                })
+                .expect("the settings file")
+        };
+        assert_eq!(content(&host()), "\nuevent_socket_rcvbuf_size 64K\n");
+        let theirs = spec().rootfs.join(UEVENTD_RC).display().to_string();
+        let v = host().file(&theirs, "/dev/gpu 0666 root root");
+        assert_eq!(content(&v), "/dev/gpu 0666 root root\nuevent_socket_rcvbuf_size 64K\n");
     }
 
     #[test]
