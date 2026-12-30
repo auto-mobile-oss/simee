@@ -197,11 +197,11 @@ fn copy(host: &dyn Host, from: &Path, to: &Path) -> Result<u64, Fail> {
     if !meta.is_file() {
         return Err(not_a_file());
     }
-    let written = |e: io::Error| format!("copying {} to {}: {e}", from.display(), to.display());
     host.step("copying", 0, meta.len(), "copying the .xip");
     // A clone keeps the source's flags, and a locked copy couldn't be removed again.
     #[cfg(target_os = "macos")]
     if !locked(&meta) && rustix::fs::fclonefileat(&source, rustix::fs::CWD, to, rustix::fs::CloneFlags::NOOWNERCOPY).is_ok() {
+        let written = |e: io::Error| format!("copying {} to {}: {e}", from.display(), to.display());
         fs::set_permissions(to, fs::Permissions::from_mode(0o600)).map_err(written)?;
         return Ok(fs::metadata(to).map_err(written)?.len());
     }
