@@ -3,7 +3,7 @@
 //! from the data abort's syndrome.
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use anyhow::Context;
 use emu_hvf::{Exit, Reg, SysReg, Vcpu, VcpuHandle, Vm};
 
 use super::GicInfo;
+use super::psci::{self, CpuSlot, Power};
 use crate::clock::{ClockBackend, Gate, GuestClock, Seen, TimerWait};
 use crate::irq::IrqLine;
 use crate::profile::hub::{Bound, Hub};
@@ -36,34 +37,6 @@ const CPSR_EL1H_DAIF: u64 = 0x3c5;
 const VTIMER_PPI: u32 = 27;
 /// The board's shared peripheral interrupts, with room for more.
 const SPIS: std::ops::Range<u32> = 32..256;
-
-mod psci {
-    pub const VERSION: u32 = 0x8400_0000;
-    pub const CPU_SUSPEND_32: u32 = 0x8400_0001;
-    pub const CPU_SUSPEND_64: u32 = 0xc400_0001;
-    pub const CPU_OFF: u32 = 0x8400_0002;
-    pub const CPU_ON_32: u32 = 0x8400_0003;
-    pub const CPU_ON_64: u32 = 0xc400_0003;
-    pub const AFFINITY_INFO_32: u32 = 0x8400_0004;
-    pub const AFFINITY_INFO_64: u32 = 0xc400_0004;
-    pub const MIGRATE_INFO_TYPE: u32 = 0x8400_0006;
-    pub const SYSTEM_OFF: u32 = 0x8400_0008;
-    pub const SYSTEM_RESET: u32 = 0x8400_0009;
-    /// From PSCI 1.0 on, as [`SYSTEM_SUSPEND_32`].
-    pub const FEATURES: u32 = 0x8400_000a;
-    pub const SYSTEM_SUSPEND_32: u32 = 0x8400_000e;
-    pub const SYSTEM_SUSPEND_64: u32 = 0xc400_000e;
-
-    pub const V0_2: i64 = 0x2;
-    pub const V1_0: i64 = 0x1_0000;
-
-    pub const SUCCESS: i64 = 0;
-    pub const NOT_SUPPORTED: i64 = -1;
-    pub const INVALID_PARAMS: i64 = -2;
-    pub const DENIED: i64 = -3;
-    pub const ALREADY_ON: i64 = -4;
-    pub const ON_PENDING: i64 = -5;
-}
 
 /// Whether an exit could have found the vCPU idle, for the profiler's sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,18 +79,6 @@ impl VcpuControl for HvVcpus {
     fn spi_router(&self, intid: u32) -> Option<u64> {
         Vm::spi_router(intid).ok()
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Power {
-    Off,
-    Pending { entry: u64, ctx: u64 },
-    On,
-}
-
-struct CpuSlot {
-    power: Mutex<Power>,
-    cv: Condvar,
 }
 
 /// The VM, its vCPUs' wake state and their PSCI power states. One per process.
@@ -173,7 +134,7 @@ impl Hypervisor {
         Ok(Hypervisor {
             vm,
             wakers: Arc::new(Wakers::new(n, control, wake::Mode::from_env())),
-            slots: (0..n).map(|_| CpuSlot { power: Mutex::new(Power::Off), cv: Condvar::new() }).collect(),
+            slots: (0..n).map(|_| CpuSlot::off()).collect(),
             clock: OnceLock::new(),
             profiler: OnceLock::new(),
             api_level: OnceLock::new(),
@@ -652,83 +613,23 @@ impl VcpuThread<'_> {
     }
 
     fn psci(&self, vcpu: &Vcpu) -> Result<Option<Flow>, Error> {
-        let func = vcpu.reg(Reg::x(0))? as u32;
-        let arg = |n| vcpu.reg(Reg::x(n));
-        let slots = &self.hv.slots;
-        let ret: i64 = match func {
-            // PSCI 0.2, matching the device tree. Linux looks for the calls of 1.0, suspend among them, only when it reads 1.0.
-            psci::VERSION if !self.may_sleep() => psci::V0_2,
-            psci::VERSION => psci::V1_0,
-            psci::FEATURES if self.may_sleep() => match arg(1)? as u32 {
-                psci::CPU_SUSPEND_32
-                | psci::CPU_SUSPEND_64
-                | psci::CPU_OFF
-                | psci::CPU_ON_32
-                | psci::CPU_ON_64
-                | psci::AFFINITY_INFO_32
-                | psci::AFFINITY_INFO_64
-                | psci::MIGRATE_INFO_TYPE
-                | psci::SYSTEM_OFF
-                | psci::SYSTEM_RESET
-                | psci::FEATURES
-                | psci::SYSTEM_SUSPEND_32
-                | psci::SYSTEM_SUSPEND_64 => psci::SUCCESS,
-                _ => psci::NOT_SUPPORTED,
-            },
-            psci::SYSTEM_SUSPEND_32 | psci::SYSTEM_SUSPEND_64 if self.may_sleep() => {
-                let off = |s: &CpuSlot| *s.power.lock().unwrap_or_else(|e| e.into_inner()) == Power::Off;
-                if slots.iter().enumerate().all(|(i, s)| i == self.idx || off(s)) {
-                    return Ok(Some(Flow::Suspend { entry: arg(1)?, ctx: arg(2)? }));
-                }
-                psci::DENIED
-            }
-            psci::CPU_SUSPEND_32 | psci::CPU_SUSPEND_64 => {
+        let x = [vcpu.reg(Reg::x(0))?, vcpu.reg(Reg::x(1))?, vcpu.reg(Reg::x(2))?, vcpu.reg(Reg::x(3))?];
+        let ret = match psci::call(x, self.idx, &self.hv.slots, self.may_sleep(), |target| self.hv.wakers.online(target)) {
+            psci::Answer::Return(ret) => ret,
+            psci::Answer::Wait => {
                 self.wfi(vcpu)?;
-                psci::SUCCESS
+                0
             }
-            psci::CPU_OFF => return Ok(Some(Flow::CpuOff)),
-            psci::CPU_ON_32 | psci::CPU_ON_64 => {
-                let target = (arg(1)? & 0xff) as usize;
-                let (entry, ctx) = (arg(2)?, arg(3)?);
-                match slots.get(target) {
-                    None => psci::INVALID_PARAMS,
-                    Some(slot) => {
-                        let mut p = slot.power.lock().unwrap_or_else(|e| e.into_inner());
-                        match *p {
-                            Power::On => psci::ALREADY_ON,
-                            Power::Pending { .. } => psci::ON_PENDING,
-                            Power::Off => {
-                                // Online before it runs: from now on it can send SGIs.
-                                self.hv.wakers.online(target);
-                                *p = Power::Pending { entry, ctx };
-                                slot.cv.notify_all();
-                                psci::SUCCESS
-                            }
-                        }
-                    }
-                }
-            }
-            psci::AFFINITY_INFO_32 | psci::AFFINITY_INFO_64 => {
-                let target = (arg(1)? & 0xff) as usize;
-                match slots.get(target) {
-                    None => psci::INVALID_PARAMS,
-                    Some(slot) => match *slot.power.lock().unwrap_or_else(|e| e.into_inner()) {
-                        Power::On => 0,
-                        Power::Off => 1,
-                        Power::Pending { .. } => 2,
-                    },
-                }
-            }
-            psci::MIGRATE_INFO_TYPE => 2, // no trusted OS
-            psci::SYSTEM_OFF => {
+            psci::Answer::CpuOff => return Ok(Some(Flow::CpuOff)),
+            psci::Answer::Suspend { entry, ctx } => return Ok(Some(Flow::Suspend { entry, ctx })),
+            psci::Answer::PowerOff => {
                 self.cpus.request_stop(crate::vcpu::StopReason::PowerOff);
                 return Ok(Some(Flow::Stop));
             }
-            psci::SYSTEM_RESET => {
+            psci::Answer::Reset => {
                 self.cpus.request_stop(crate::vcpu::StopReason::Reset);
                 return Ok(Some(Flow::Stop));
             }
-            _ => psci::NOT_SUPPORTED,
         };
         vcpu.set_reg(Reg::x(0), ret as u64)?;
         Ok(None)

@@ -830,6 +830,44 @@ impl GuestRam {
 }
 
 impl GuestRam {
+    /// Stores `new` if the `size` bytes (1, 2, 4, 8 or 16) at `addr`, aligned to their size, hold
+    /// `current`, and says whether it did: the atomics of a CPU that emu runs itself. 16 bytes are
+    /// one step only against other calls of this, not against a plain write. `None` outside the RAM,
+    /// misaligned or of another size.
+    pub fn compare_exchange(&self, addr: u64, size: u8, current: u128, new: u128) -> Option<bool> {
+        use std::sync::atomic::AtomicU8;
+        const O: Ordering = Ordering::SeqCst;
+        static WIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        macro_rules! exchange {
+            ($atomic:ty, $int:ty) => {{
+                let p = self.aligned::<$atomic>(addr).ok()??;
+                // SAFETY: as in `read_u16`.
+                unsafe { &*p }.compare_exchange((current as $int).to_le(), (new as $int).to_le(), O, O).is_ok()
+            }};
+        }
+        let stored = match size {
+            1 => exchange!(AtomicU8, u8),
+            2 => exchange!(AtomicU16, u16),
+            4 => exchange!(AtomicU32, u32),
+            8 => exchange!(AtomicU64, u64),
+            16 if addr % 16 == 0 => {
+                let _held = WIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut now = [0; 16];
+                self.read(addr, &mut now).ok()?;
+                let same = u128::from_le_bytes(now) == current;
+                if same {
+                    self.write(addr, &new.to_le_bytes()).ok()?;
+                }
+                same
+            }
+            _ => return None,
+        };
+        if stored {
+            self.wrote(addr, u64::from(size));
+        }
+        Some(stored)
+    }
+
     /// How many bytes of the host pages behind guest `[addr, addr + len)` are resident
     /// (`mincore`), counting whole host pages; `None` when the range is outside the RAM or the
     /// call fails. Tells whether freed memory really went back to the host. Always `None` on
@@ -1099,6 +1137,23 @@ mod tests {
     const LOW: u64 = 0x8000;
     const HIGH_BASE: u64 = 0x1_0000_0000;
     const HIGH: u64 = 0x1_0000;
+
+    #[test]
+    fn a_compare_exchange_stores_only_over_what_was_expected() {
+        let ram = GuestRam::new(0x4000_0000, 0x4000).expect("ram");
+        for size in [1u8, 2, 4, 8, 16] {
+            let addr = 0x4000_0000 + 32 * u64::from(size);
+            assert_eq!(ram.compare_exchange(addr, size, 1, 2), Some(false), "{size}");
+            assert_eq!(ram.compare_exchange(addr, size, 0, 7), Some(true), "{size}");
+            assert_eq!(ram.compare_exchange(addr, size, 7, 9), Some(true), "{size}");
+            let mut b = [0; 16];
+            ram.read(addr, &mut b[..usize::from(size)]).expect("in RAM");
+            assert_eq!(u128::from_le_bytes(b), 9, "{size}");
+        }
+        assert_eq!(ram.compare_exchange(0x4000_0001, 2, 0, 1), None, "misaligned");
+        assert_eq!(ram.compare_exchange(0x4000_0000, 3, 0, 1), None);
+        assert_eq!(ram.compare_exchange(0x1000, 4, 0, 1), None, "outside");
+    }
 
     #[test]
     fn split_ram_is_one_memory_around_a_hole_nothing_reaches() {

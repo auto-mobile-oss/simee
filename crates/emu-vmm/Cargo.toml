@@ -29,6 +29,9 @@ av1 = ["sim-camera/av1"]
 
 [dependencies]
 anyhow.workspace = true
+emu-a64cpu.workspace = true
+emu-a64interp.workspace = true
+emu-gicv3.workspace = true
 emu-diskmath.workspace = true
 emu-fdt.workspace = true
 emu-gfxstream.workspace = true

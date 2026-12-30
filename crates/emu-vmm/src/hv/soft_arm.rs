@@ -1,0 +1,406 @@
+//! simee's own arm64 CPU (`emu-a64interp`) under the arm64 board, for a host without a hypervisor
+//! (#6233, docs/design/arm64-translator.md). What Hypervisor.framework and KVM provide is here: the
+//! GICv3 and the generic timer (`emu-gicv3`), PSCI and `wfi`. One vCPU, interpreted. Nothing in it is
+//! the host's, so it builds and tests on every host.
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use emu_a64cpu::{CpuState, Vector, class, reg};
+use emu_a64interp::{Env, Mmu, Step, step};
+use emu_gicv3::{Cpu, DIST_SIZE, Distributor, GenericTimers, IccEffect, IccReg, REDIST_STRIDE, SPI_COUNT, TimerReg};
+use emu_hvf::GuestRam;
+
+use super::GicInfo;
+use super::psci::{self, CpuSlot};
+use crate::irq::IrqLine;
+use crate::vcpu::{Cpus, ForceExit, StopReason};
+
+/// `CNTFRQ_EL0`: 62.5 MHz, so a tick is [`TICK_NS`].
+const FREQUENCY: u32 = 62_500_000;
+const TICK_NS: u64 = 16;
+/// How many instructions pass between looks at the clock and at a stop.
+const LOOK_EVERY: u64 = 0x100;
+/// How often a running vCPU says what it has done.
+const REPORT_EVERY: u64 = 30_000_000_000 / TICK_NS;
+
+/// The GIC: what device threads reach too.
+struct Gic {
+    dist: Distributor,
+    cpu: Cpu,
+}
+
+struct Shared {
+    gic: Mutex<Gic>,
+    /// What a waiting vCPU waits on, with `gic`.
+    wake: Condvar,
+    /// The vCPU has to ask the GIC again.
+    changed: AtomicBool,
+}
+
+impl Shared {
+    fn gic(&self) -> MutexGuard<'_, Gic> {
+        self.gic.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn poke(&self, guard: MutexGuard<'_, Gic>) {
+        self.changed.store(true, Ordering::Release);
+        drop(guard);
+        self.wake.notify_all();
+    }
+}
+
+/// The CPU, its interrupt controller and the RAM it runs in. One per machine.
+pub struct Hypervisor {
+    shared: Arc<Shared>,
+    ram: Mutex<Vec<Arc<GuestRam>>>,
+    /// The distributor's and the redistributor's addresses.
+    gic_at: OnceLock<(u64, u64)>,
+}
+
+impl Default for Hypervisor {
+    fn default() -> Hypervisor {
+        Hypervisor::new()
+    }
+}
+
+impl Hypervisor {
+    pub fn new() -> Hypervisor {
+        let gic = Gic { dist: Distributor::new(), cpu: Cpu::new(0, 0, true) };
+        Hypervisor {
+            shared: Arc::new(Shared { gic: Mutex::new(gic), wake: Condvar::new(), changed: AtomicBool::new(true) }),
+            ram: Mutex::new(Vec::new()),
+            gic_at: OnceLock::new(),
+        }
+    }
+
+    pub fn map_ram(&self, ram: &Arc<GuestRam>) {
+        self.ram.lock().unwrap_or_else(PoisonError::into_inner).push(ram.clone());
+    }
+
+    pub fn create_gic(&self, dist_base: u64, redist_base: u64) -> GicInfo {
+        let _ = self.gic_at.set((dist_base, redist_base));
+        GicInfo {
+            dist_base,
+            dist_size: u64::from(DIST_SIZE),
+            redist_base,
+            v2_cpu_iface: None,
+            redist_region_size: u64::from(REDIST_STRIDE),
+            spi_base: 32,
+            spi_count: SPI_COUNT,
+        }
+    }
+
+    pub fn spi(&self, intid: u32) -> Arc<dyn IrqLine> {
+        Arc::new(SoftSpi { shared: self.shared.clone(), intid })
+    }
+
+    /// Runs the boot CPU, on a thread of its own, from `entry` with x0 = `dtb`.
+    pub fn start_vcpus(self: &Arc<Self>, cpus: &Arc<Cpus>, entry: u64, dtb: u64) -> anyhow::Result<Vec<JoinHandle<()>>> {
+        anyhow::ensure!(cpus.count() == 1, "simee's own arm64 CPU runs one vCPU, not {}", cpus.count());
+        crate::vcpu::spawn_vcpus(cpus, |idx| {
+            let (hv, cpus) = (self.clone(), cpus.clone());
+            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || hv.run(&cpus, entry, dtb))
+        })
+    }
+
+    fn board<'a>(&'a self, cpus: &'a Cpus) -> Board<'a> {
+        Board {
+            ram: self.ram.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            cpus,
+            shared: &self.shared,
+            gic_at: self.gic_at.get().copied(),
+            timers: GenericTimers::new(0),
+            since: sim_hostclock::mono_ns(),
+            touched: true,
+        }
+    }
+
+    fn run(&self, cpus: &Cpus, entry: u64, dtb: u64) {
+        let mut board = self.board(cpus);
+        let slots = [CpuSlot::off()];
+        let mut cpu = CpuState::new(0);
+        cpu.pc = entry;
+        cpu.x[0] = dtb;
+        let mut mmu = Box::new(Mmu::new());
+        let mut pending = None;
+        let mut due = 0;
+        let mut done = Done::default();
+        let mut report = REPORT_EVERY;
+        while !cpus.is_stopping() {
+            if board.touched || self.shared.changed.load(Ordering::Relaxed) {
+                board.touched = false;
+                self.shared.changed.store(false, Ordering::Release);
+                (pending, due) = board.sample();
+            }
+            if let Some(vector) = pending
+                && cpu.interrupt(vector)
+            {
+                done.interrupts += 1;
+            }
+            done.instructions += 1;
+            if done.instructions % LOOK_EVERY == 0 {
+                let now = board.count();
+                board.touched |= now >= due;
+                if now >= report {
+                    report = now + REPORT_EVERY;
+                    eprintln!("emu: {}, at pc {:#x} (EL{})", done.line(now), cpu.pc, cpu.pstate.el);
+                }
+            }
+            match step(&mut cpu, &mut mmu, &mut board) {
+                Step::Next => {}
+                Step::WaitForEvent => std::hint::spin_loop(),
+                Step::Exception(e) => {
+                    // Undefined at EL1 is a guest bug or, more likely, something this CPU lacks.
+                    if e.syndrome >> 26 == class::UNKNOWN && cpu.sys.spsr & 0xc != 0 {
+                        done.undefined += 1;
+                        if done.undefined <= 16 {
+                            eprintln!("emu: software CPU: undefined instruction at EL1, pc {:#x}", cpu.sys.elr);
+                        }
+                    }
+                }
+                Step::WaitForInterrupt => done.idle += board.wait(),
+                Step::Hypercall(_) | Step::SecureCall(_) => {
+                    let x = [cpu.x[0], cpu.x[1], cpu.x[2], cpu.x[3]];
+                    match psci::call(x, 0, &slots, false, |_| {}) {
+                        psci::Answer::Return(value) => cpu.x[0] = value as u64,
+                        psci::Answer::Wait => {
+                            done.idle += board.wait();
+                            cpu.x[0] = 0;
+                        }
+                        psci::Answer::PowerOff => cpus.request_stop(StopReason::PowerOff),
+                        psci::Answer::Reset => cpus.request_stop(StopReason::Reset),
+                        psci::Answer::CpuOff | psci::Answer::Suspend { .. } => {
+                            cpus.request_stop(StopReason::Fault("vcpu0: the guest turned its only CPU off".into()));
+                        }
+                    }
+                }
+                Step::Unimplemented(word) => cpus.request_stop(StopReason::Fault(format!(
+                    "vcpu0: simee's own arm64 CPU has no floating point or Advanced SIMD yet: {word:#010x} at pc {:#x} (EL{}, lr {:#x})",
+                    cpu.pc, cpu.pstate.el, cpu.x[30]
+                ))),
+            }
+        }
+        eprintln!("emu: {}, stopped at pc {:#x} (EL{})", done.line(board.count()), cpu.pc, cpu.pstate.el);
+    }
+}
+
+/// What a run has come to.
+#[derive(Default)]
+struct Done {
+    instructions: u64,
+    interrupts: u64,
+    undefined: u64,
+    /// Ticks spent waiting.
+    idle: u64,
+}
+
+impl Done {
+    fn line(&self, ticks: u64) -> String {
+        let seconds = |t: u64| (t * TICK_NS) as f64 / 1e9;
+        let busy = seconds(ticks.saturating_sub(self.idle)).max(1e-9);
+        format!(
+            "software CPU: {} instructions in {:.1} s ({:.1} s idle), {:.1} million a second, {} interrupts",
+            self.instructions,
+            seconds(ticks),
+            seconds(self.idle),
+            self.instructions as f64 / busy / 1e6,
+            self.interrupts,
+        )
+    }
+}
+
+/// What the vCPU reaches outside its registers ([`Env`]), on its thread.
+struct Board<'a> {
+    ram: Vec<Arc<GuestRam>>,
+    cpus: &'a Cpus,
+    shared: &'a Shared,
+    gic_at: Option<(u64, u64)>,
+    timers: GenericTimers,
+    /// When the counter was 0.
+    since: u64,
+    /// An access of this vCPU's may have changed what is signaled.
+    touched: bool,
+}
+
+/// Which of the GIC's frames `address` is in, and where.
+enum Frame {
+    Distributor(u32),
+    Redistributor(u32),
+}
+
+impl Board<'_> {
+    fn count(&self) -> u64 {
+        (sim_hostclock::mono_ns() - self.since) / TICK_NS
+    }
+
+    fn frame(&self, address: u64) -> Option<Frame> {
+        let (dist, redist) = self.gic_at?;
+        let within = |base: u64, size: u32| address.checked_sub(base).filter(|&at| at < u64::from(size)).map(|at| at as u32);
+        within(dist, DIST_SIZE).map(Frame::Distributor).or_else(|| within(redist, REDIST_STRIDE).map(Frame::Redistributor))
+    }
+
+    /// The interrupt to signal now, and the count at which a timer's line rises.
+    fn sample(&mut self) -> (Option<Vector>, u64) {
+        let count = self.count();
+        let mut guard = self.shared.gic();
+        let gic = &mut *guard;
+        gic.cpu.update_timers(&self.timers, count);
+        let vector = gic.cpu.signal(&gic.dist).map(|c| if c.group1 { Vector::Irq } else { Vector::Fiq });
+        (vector, self.timers.ticks_until_interrupt(count).map_or(u64::MAX, |t| count.saturating_add(t)))
+    }
+
+    /// `wfi`: until there is an interrupt to signal, masked or not, or the machine stops. Returns
+    /// the ticks it took.
+    fn wait(&mut self) -> u64 {
+        /// A wake is a notification; this only bounds what a lost one costs.
+        const LOOK: Duration = Duration::from_secs(1);
+        let from = self.count();
+        let mut guard = self.shared.gic();
+        loop {
+            let count = self.count();
+            let gic = &mut *guard;
+            gic.cpu.update_timers(&self.timers, count);
+            if gic.cpu.signal(&gic.dist).is_some() || self.cpus.is_stopping() {
+                break;
+            }
+            let timer = self.timers.ticks_until_interrupt(count).map(|t| Duration::from_nanos(t.saturating_mul(TICK_NS)));
+            let timeout = timer.map_or(LOOK, |t| t.min(LOOK));
+            guard = self.shared.wake.wait_timeout(guard, timeout).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        drop(guard);
+        self.touched = true;
+        self.count() - from
+    }
+}
+
+impl Env for Board<'_> {
+    fn read(&mut self, address: u64, into: &mut [u8]) -> bool {
+        for ram in &self.ram {
+            // Aligned accesses of an integer's size are single copies.
+            let got = match into.len() {
+                4 => ram.read_u32(address).map(|v| into.copy_from_slice(&v.to_le_bytes())),
+                8 => ram.read_u64(address).map(|v| into.copy_from_slice(&v.to_le_bytes())),
+                2 => ram.read_u16(address).map(|v| into.copy_from_slice(&v.to_le_bytes())),
+                _ => ram.read(address, into),
+            };
+            if got.is_ok() {
+                return true;
+            }
+        }
+        let size = into.len().min(8) as u8;
+        let value = match self.frame(address) {
+            Some(Frame::Distributor(at)) => self.shared.gic().dist.read(at, size),
+            Some(Frame::Redistributor(at)) => self.shared.gic().cpu.gicr_read(at, size),
+            None => {
+                self.cpus.mmio_read(0, address, &mut into[..usize::from(size)]);
+                return true;
+            }
+        };
+        into[..usize::from(size)].copy_from_slice(&value.to_le_bytes()[..usize::from(size)]);
+        true
+    }
+
+    fn write(&mut self, address: u64, from: &[u8]) -> bool {
+        for ram in &self.ram {
+            let put = match *from {
+                [a, b, c, d] => ram.write_u32(address, u32::from_le_bytes([a, b, c, d])),
+                [a, b, c, d, e, f, g, h] => ram.write_u64(address, u64::from_le_bytes([a, b, c, d, e, f, g, h])),
+                [a, b] => ram.write_u16(address, u16::from_le_bytes([a, b])),
+                _ => ram.write(address, from),
+            };
+            if put.is_ok() {
+                return true;
+            }
+        }
+        let size = from.len().min(8);
+        let mut bytes = [0; 8];
+        bytes[..size].copy_from_slice(&from[..size]);
+        let value = u64::from_le_bytes(bytes);
+        match self.frame(address) {
+            Some(Frame::Distributor(at)) => self.shared.gic().dist.write(at, size as u8, value),
+            Some(Frame::Redistributor(at)) => self.shared.gic().cpu.gicr_write(at, size as u8, value),
+            None => {
+                self.cpus.mmio_write(0, address, &from[..size]);
+                return true;
+            }
+        }
+        self.touched = true;
+        true
+    }
+
+    fn compare_exchange(&mut self, address: u64, size: u8, current: u128, new: u128) -> Option<bool> {
+        self.ram.iter().find_map(|ram| ram.compare_exchange(address, size, current, new))
+    }
+
+    fn read_register(&mut self, number: u16) -> Option<u64> {
+        let (op0, op1, crn, crm, op2) = reg::fields(number);
+        if let Some(timer) = TimerReg::decode(op0, op1, crn, crm, op2) {
+            return Some(self.timers.read(timer, self.count(), FREQUENCY));
+        }
+        if let Some(icc) = IccReg::decode(op0, op1, crn, crm, op2) {
+            let mut guard = self.shared.gic();
+            let gic = &mut *guard;
+            let value = gic.cpu.icc_read(&mut gic.dist, icc);
+            // Reading an IAR takes the interrupt.
+            self.touched = true;
+            return value;
+        }
+        if number == reg::ISR_EL1 {
+            let mut guard = self.shared.gic();
+            let gic = &mut *guard;
+            return Some(gic.cpu.signal(&gic.dist).map_or(0, |c| if c.group1 { 1 << 7 } else { 1 << 6 }));
+        }
+        eprintln!("emu: software CPU: no register S{op0}_{op1}_C{crn}_C{crm}_{op2} to read");
+        None
+    }
+
+    fn write_register(&mut self, number: u16, value: u64) -> bool {
+        let (op0, op1, crn, crm, op2) = reg::fields(number);
+        if let Some(timer) = TimerReg::decode(op0, op1, crn, crm, op2) {
+            let count = self.count();
+            self.touched = true;
+            return self.timers.write(timer, count, value);
+        }
+        if let Some(icc) = IccReg::decode(op0, op1, crn, crm, op2) {
+            let mut guard = self.shared.gic();
+            let gic = &mut *guard;
+            let Some(effect) = gic.cpu.icc_write(&mut gic.dist, icc, value) else { return false };
+            if let IccEffect::Send(sgi) = effect
+                && sgi.targets(gic.cpu.affinity, true)
+            {
+                gic.cpu.receive_sgi(sgi);
+            }
+            self.touched = true;
+            return true;
+        }
+        eprintln!("emu: software CPU: no register S{op0}_{op1}_C{crn}_C{crm}_{op2} to write {value:#x} to");
+        false
+    }
+}
+
+impl ForceExit for Hypervisor {
+    fn force_exit_all(&self) {
+        // Taking the lock first: a vCPU between its look and its wait hears the notification.
+        let guard = self.shared.gic();
+        self.shared.poke(guard);
+    }
+}
+
+/// An SPI of the distributor's.
+struct SoftSpi {
+    shared: Arc<Shared>,
+    intid: u32,
+}
+
+impl IrqLine for SoftSpi {
+    fn set(&self, level: bool) {
+        let mut guard = self.shared.gic();
+        guard.dist.set_line(self.intid, level);
+        self.shared.poke(guard);
+    }
+}
+
+#[cfg(test)]
+mod tests;
