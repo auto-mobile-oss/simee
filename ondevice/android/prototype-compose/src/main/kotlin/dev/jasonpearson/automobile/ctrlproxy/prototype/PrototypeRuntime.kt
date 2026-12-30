@@ -378,6 +378,7 @@ class PrototypeRuntime(
 
   /** Host-only injection, deliberately absent from the spec action vocabulary. */
   suspend fun simulatePlatformEvent(name: String, data: JsonObject): Boolean {
+    require(name != PrototypePushDelivery.EVENT) { "Deliver a push with simulatePush" }
     check(current.active) { "Prototype is inactive" }
     val owner = PrototypePlatformCalls.eventOwner(name)
     require(owner != null) { "Unknown platform event: $name; use a known module event" }
@@ -400,6 +401,43 @@ class PrototypeRuntime(
     )
   }
 
+  /**
+   * Delivers a push the host has checked (#4093): the spec's handler gets it, or else its alert is
+   * posted as the system would.
+   */
+  suspend fun simulatePush(push: JsonObject): PrototypePushDelivery.Outcome {
+    check(current.active) { "Prototype is inactive" }
+    val module =
+      platformRegistry.modules.filterIsInstance<PrototypeNotificationsModule>().firstOrNull()
+    require(module != null) { "unsupported: no notifications module takes a push here" }
+    require(module.name in current.spec.requires?.platform.orEmpty()) {
+      "Declare ${module.name} in requires.platform before simulation"
+    }
+    require((push["type"] as? JsonPrimitive)?.isString == true) { "invalid_args: a push has a type" }
+    require(
+      push.toString().toByteArray(Charsets.UTF_8).size <=
+        PrototypeSpecValidator.MAX_PROTOTYPE_EMIT_PAYLOAD_BYTES,
+    ) {
+      "the push exceeds 4096 bytes; reduce data"
+    }
+    val outcome =
+      PrototypePushDelivery.deliver(
+        handled =
+          current.spec.platform?.on?.get(PrototypePushDelivery.EVENT).orEmpty().isNotEmpty(),
+        payload = push,
+        appState = if (platformForeground) "active" else "background",
+        route = PrototypePushRoute.CONNECTION,
+      )
+    outcome.alert?.let { module.postPushed(it, push["data"]) }
+    deliverPlatformEvent(
+      PrototypePushDelivery.EVENT,
+      push,
+      simulated = true,
+      reported = outcome.event.getValue("data").jsonObject,
+    )
+    return outcome
+  }
+
   private val platformState =
     PrototypePlatformState(CoroutinePrototypeScheduler(requestScope), exclusively) { name, data ->
         deliverPlatformEvent(name, data)
@@ -412,6 +450,7 @@ class PrototypeRuntime(
     name: String,
     data: JsonObject,
     simulated: Boolean = false,
+    reported: JsonObject = data,
   ) {
     // A permission dialog only pauses the Activity, so no foreground event restarts the updates.
     if (name == "permissions.changed") locationModules().forEach { it.resubscribeOnGrantChange() }
@@ -435,7 +474,7 @@ class PrototypeRuntime(
     if (!current.active) return
     var payload = buildJsonObject {
       put("event", name)
-      put("data", data)
+      put("data", reported)
       if (simulated) put("simulated", true)
     }
     if (

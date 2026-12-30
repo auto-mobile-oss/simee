@@ -43,7 +43,7 @@ internal fun prototypeRuntimePlatform(
         PrototypeLocationModule(
           AndroidLocationSource(context, activity?.let { AndroidLocationPrompt(it, prompts) }),
         ) +
-        PrototypeNotificationsModule(AndroidNotificationSource(context)) +
+        PrototypeNotificationsModule(AndroidNotificationSource(context), takesPushes = true) +
         PrototypeSensorsModule(AndroidSensorSource(context)) +
         PrototypeBleModule() +
         PrototypeConnectivityModule(AndroidConnectivitySource(context)) +

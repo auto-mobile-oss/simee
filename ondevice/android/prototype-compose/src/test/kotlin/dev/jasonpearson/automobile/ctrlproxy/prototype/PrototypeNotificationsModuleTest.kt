@@ -1,6 +1,8 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import dev.jasonpearson.automobile.protocol.PrototypeEvent
 import dev.jasonpearson.automobile.protocol.PrototypeNotificationLimits
+import dev.jasonpearson.automobile.protocol.PrototypeScalar
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidation
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
@@ -8,6 +10,7 @@ import dev.jasonpearson.automobile.prototype.PlatformCall
 import dev.jasonpearson.automobile.prototype.PlatformCallResult
 import dev.jasonpearson.automobile.prototype.PlatformErrorCode
 import dev.jasonpearson.automobile.prototype.PlatformEvent
+import dev.jasonpearson.automobile.prototype.PrototypePlatform
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +26,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -447,6 +451,101 @@ class PrototypeNotificationsModuleTest {
     module.close()
     assertTrue(source.closed)
   }
+
+  private fun traces() =
+    generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+      .map { File(it, "test/fixtures/prototype-spec/push/traces.json") }
+      .first { it.isFile }
+      .let { Json.parseToJsonElement(it.readText()).jsonArray.map { trace -> trace.jsonObject } }
+
+  private fun TestScope.shown(spec: PrototypeSpec, events: MutableList<PrototypeEvent>): PrototypeRuntime {
+    var sequence = 0L
+    val module =
+      PrototypeNotificationsModule(
+        source,
+        null,
+        { testScheduler.currentTime },
+        StandardTestDispatcher(testScheduler),
+      )
+    return PrototypeRuntime(
+        spec,
+        sink = { events += it },
+        clock = { testScheduler.currentTime },
+        nextSequence = { ++sequence },
+        requestScope = backgroundScope,
+        platform = PrototypePlatform(listOf(module)),
+        warn = { error(it) },
+      )
+      .also { it.startPlatformModules() }
+  }
+
+  @Test
+  fun `a push runs the handler or posts its alert, as the shared traces say`() = runTest {
+    traces().forEach { trace ->
+      val name = trace.getValue("name").toString()
+      val spec =
+        (PrototypeSpecValidator.validate(trace.getValue("spec").toString())
+            as PrototypeSpecValidation.Success)
+          .spec
+      val events = mutableListOf<PrototypeEvent>()
+      source.requests.clear()
+      val runtime = shown(spec, events)
+      runCurrent()
+      trace.getValue("steps").jsonArray.forEach { raw ->
+        val step = raw.jsonObject
+        val push = step.getValue("push").jsonObject
+        val expect = step.getValue("expect").jsonObject
+        events.clear()
+        val outcome = runtime.simulatePush(push)
+        runCurrent()
+        assertEquals(name, expect["data"], runtime.current.spec.data)
+        assertEquals(
+          name,
+          expect.getValue("state").jsonObject.mapValues { it.value.jsonPrimitive.content },
+          runtime.current.state.mapValues { (it.value as PrototypeScalar.Text).value },
+        )
+        assertEquals(
+          name,
+          expect.getValue("events").jsonArray.map { it.jsonObject["payload"] },
+          events.filter { it.name == "prototype_platform_event" }.map { it.payload },
+        )
+        val alert = push["notification"]?.jsonObject.takeIf { outcome.alert != null }
+        assertEquals(name, listOfNotNull(alert?.text("title")), source.requests.map { it.title })
+        alert?.let {
+          val posted = source.requests.single()
+          assertEquals(name, it.text("body"), posted.body)
+          assertEquals(name, it.text("channel"), posted.channel.id)
+          assertEquals(name, push["data"], posted.data)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `a push's alert without a channel takes the first one and says why it can't be posted`() =
+    runTest {
+      val events = mutableListOf<PrototypeEvent>()
+      val runtime = shown(spec("notify-channels-block"), events)
+      runCurrent()
+      runtime.simulatePush(args("""{"type":"m","notification":{"title":"One"}}"""))
+      runtime.simulatePush(args("""{"type":"m","notification":{"title":"Two"}}"""))
+      assertEquals(listOf("messages", "messages"), source.requests.map { it.channel.id })
+      assertEquals("each is one of its own", 2, source.posted.size)
+
+      runtime.pauseTimers()
+      val behind = runtime.simulatePush(args("""{"type":"m"}"""))
+      assertEquals("background", behind.event.getValue("data").jsonObject.text("delivery"))
+
+      events.clear()
+      source.permission = PrototypePermissionState.DENIED
+      val refused =
+        runCatching { runtime.simulatePush(args("""{"type":"m","notification":{"title":"No"}}""")) }
+      assertTrue(refused.exceptionOrNull()!!.message!!.contains("permission is required"))
+      val nameless = runCatching { runtime.simulatePush(args("""{"data":{}}""")) }
+      assertTrue(nameless.exceptionOrNull()!!.message!!.contains("has a type"))
+      assertTrue(events.isEmpty())
+      assertEquals(2, source.requests.size)
+    }
 
   @Test
   fun `truncating never splits a character`() {
