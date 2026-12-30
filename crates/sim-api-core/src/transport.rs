@@ -48,6 +48,21 @@ pub fn set_timeouts(stream: &Stream, timeout: Option<std::time::Duration>) -> st
     }
 }
 
+/// How much of a reply the server's end of a connection takes before a write waits for the client, on macOS.
+#[cfg(target_os = "macos")]
+const SEND_BUFFER: usize = 128 * 1024;
+
+/// Gives the server's end of a connection a larger send buffer on macOS, whose default for a Unix socket is 8 KB: a
+/// larger reply then went over in 8 KB steps, with a switch between the two processes at each, and `help`'s 514 KB took
+/// 0.40 ms where it takes 0.10 (#202). Linux's default is 208 KB, and a Windows pipe has none to set. A
+/// connection whose buffer can't be changed works as before.
+pub fn widen_sends(stream: &Stream) {
+    #[cfg(target_os = "macos")]
+    let _ = rustix::net::sockopt::set_socket_send_buffer_size(stream, SEND_BUFFER);
+    #[cfg(not(target_os = "macos"))]
+    let _ = stream;
+}
+
 /// Whether the reader of what is written to `fd` (a socket, a pipe) has gone: closed, not only done
 /// sending. A client that shut down its sending side still reads its reply, so it isn't gone. Asks
 /// for writability alone, which a half-closed peer still has (asking to read would report its end
@@ -167,6 +182,19 @@ mod unix_tests {
         assert!(!hung_up(&null), "nobody reads it, and nobody left");
         drop(reader);
         assert!(hung_up(&writer), "a pipe nobody reads");
+    }
+
+    #[test]
+    fn a_reply_of_100_kb_fits_the_send_buffer() {
+        let (_ours, mut theirs) = pair();
+        widen_sends(&theirs);
+        theirs.set_nonblocking(true).expect("nonblocking");
+        // Nobody reads: what goes in is what the buffer holds.
+        let mut sent = 0;
+        while let Ok(n) = theirs.write(&[0; 4096]) {
+            sent += n;
+        }
+        assert!(sent >= 100 * 1024, "{sent} bytes");
     }
 }
 
