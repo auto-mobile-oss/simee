@@ -9,6 +9,35 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
 
 ## [0.7.1] - 2026-12-29
 
+### Highlights
+
+- **Older Google images on x86_64 Linux.** `emu` boots Google's API 29 to 33 images, phones and cars, and the API 34 to 36 images it refused there before. Run `emu -provision-renderer` once (#6013).
+- **adb keeps its connection** during large copies and long logs on x86_64 Linux, and Android XR's system interface no longer crashes as it starts there: two known limits of 0.7.0 (#5894, #5900).
+- **iOS taps land.** A touch right after `rotate` or `launch` is no longer lost, and taps by selector on an iPad and in an open Notification Center are no longer refused (#5923, #5926, #5927, #5850).
+- **iOS recordings and streams are upright** when the device is in landscape (#3055).
+- **`android_test`** runs an app's androidTest suite on several devices at once and answers one report.
+- **TalkBack and VoiceOver** can be driven with their own gestures: `simee screen-reader` and `screen_reader_nav`.
+- **No JDK needed** on the host to observe and control Android devices (#6012).
+- **`host_app` for iOS, experimental:** on an Apple silicon Mac, `simee host-app MyApp.app` runs your own simulator build with no simulator booted (#5855).
+
+### Before you update
+
+- **Wear OS:** `rotary` with a positive number now turns the crown forward, down a list. Swap the sign in scripts that turn a Wear OS crown (#5972).
+- **Go client:** code that reads results may need a change to compile: whole numbers are `int64`, and strings from a closed set have types of their own (#5971).
+- **Closing an API connection cancels the boot it started.** Keep the connection open until the reply arrives.
+- **Streams of an iOS device in landscape:** a viewer that turned the picture itself must stop doing so (#3055).
+- **Android `reset`** also removes files that came to `/sdcard`'s media and document folders since the capture; `reset` with action `status` lists them first (#5585).
+- **`boot --profile slim`** turns off more of iOS's own services. Boot without it to sign in to an Apple Account, or to test Ask to Buy, iCloud Keychain or Screen Time's restrictions (#2735).
+
+### Known limits
+
+- `host_app` is experimental, and on a Mac it has only been run with System Integrity Protection off (#4487).
+- Android XR on x86_64 Linux: a screenshot can have black areas (#5445).
+- x86_64 Linux without KVM: Android API 29 doesn't boot, and API 30 takes 12 minutes (#6013).
+- `adb pull` is slower than before on Android guests with an older Linux kernel, such as API 35 and 36, in exchange for keeping the connection (#5894).
+- Android disks: power cuts were tested on Linux, not on a Mac (#3273).
+- x86_64 Linux without KVM: a few interrupts in millions still wait 1 to 3 ms (#4837).
+
 ### Added
 
 - TalkBack and VoiceOver can be driven as their users drive them: `screen_reader_nav` and `simee screen-reader on|off|next|prev|activate <device>` send the reader's own gestures (activate on iOS is an accessibility action, with the double tap where an app refuses it), wait for its focus to move, and answer the element it is on and what the reader says of it; the desktop's Accessibility pane has the same controls (#673).
@@ -43,8 +72,7 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
 - `host_app` (experimental) on x86-64 Linux gives an app OpenGL ES 3.1 and EGL, as on an Apple silicon Mac, when simee's Android
   renderer is installed (`emu -provision-renderer`): an app's own library, Java's `GLES10` to `GLES32`, `EGL14` and `GLSurfaceView`, and a
   `SurfaceTexture`'s pictures in the app's own OpenGL. ANGLE draws on the CPU with SwiftShader through its headless display, with no
-  `DISPLAY` and no GPU. Without the renderer nothing changes: the phone says it has no OpenGL. In the sandbox it doesn't work yet, because
-  ANGLE links the system's X11 libraries, which the sandbox doesn't let the app read; the sandbox is unchanged (#5841).
+  `DISPLAY` and no GPU. Without the renderer nothing changes: the phone says it has no OpenGL (#5841).
 - `host_app` on Linux x86-64 gives an app OpenGL ES and EGL in the sandbox too, once simee's Android renderer is installed: the app's process may read, as files and read-only, the system libraries ANGLE links (`libX11`, `libXext`, `libxcb` and what they need). Nothing else opens (#5841).
 - `host_app` on a Mac: an app can use what is drawn into a `SurfaceTexture` as a texture in its own OpenGL (`updateTexImage`,
   `attachToGLContext`, `detachFromGLContext`, `getTransformMatrix`, `getTimestamp`), with the answers an Android 16 emulator gives (#5841).
@@ -129,7 +157,7 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
 - `info` on an Android device, and `boot_many` of several, no longer open the simulator service to read the devices' links, unless one is linked with a simulator (#256).
 - A pool pass that is killed while its devices boot no longer leaves them behind: the pool records each device as soon as it is made, so `pool_drain` and `pool_delete` find and delete it (#2466).
 - `screenshot`, `screen` and `safe_area` called while an iPhone Duo folds or unfolds wait for the screens to swap, instead of answering sideways for up to a second. After another tool turned the device, the first answer comes about 0.6 s later (#3054).
-- A recording or stream of an iPhone Duo follows the screen in use when the Duo is folded or unfolded, instead of going black (#3055). The picture is the screen's as stored, like every iOS recording, so the inner screen's lies on its side.
+- A recording or stream of an iPhone Duo follows the screen in use when the Duo is folded or unfolded, instead of going black (#3055).
 - The iPhone Duo: `global_action` opens Notification Center, Control Center and the app switcher, which it refused as if the Duo were a watch (#3055). On the unfolded Duo, `hit_test` finds the rows of a sidebar such as Settings', and Notification Center left open on the outer screen no longer covers the app there.
 - A recording in which the device was turned (or an iPhone Duo folded) shows each picture in its own shape once it is a WebM or an exported MP4, on black where it doesn't fill the video. The later pictures were stretched to the first one's shape (#3055).
 - A device's boot, and an image's golden being built, no longer miss that Android has started when the renderer's own output lands in the middle of `emu`'s log line (#3273). A golden's build could wait for its whole time limit then and fail.
