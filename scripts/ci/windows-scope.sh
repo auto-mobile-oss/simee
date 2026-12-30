@@ -4,7 +4,7 @@
 # Pushes to main, the nightly run and manual runs always run them. A pull request (and a merge
 # queue group) runs them only when it needs Windows to tell: the `ci:windows` label
 # (WINDOWS_LABEL=true), or a change to a Windows-only file: `host_windows.rs`, `sim-winpipe`,
-# `emu-whpx`, or any path with `windows` in it (the Windows workflows, scripts and modules); or Rust code that
+# `emu-whpx`, a `win.rs`, or any path with `windows` in it (the Windows workflows, scripts and modules); or Rust code that
 # adds a line about files or paths (`paths` below). That is where Windows differs in ways a lint can't see:
 # separators, absolute paths, renames onto open files, holes. Of the 17 changes since 2026-12-17 whose own test then
 # failed on Windows, 16 added such a line; so did 36% of all changes (owner decision, 2026-12-28).
@@ -41,7 +41,7 @@ rest=$(grep -vE '^(docs|website|desktop)/|\.md$' "$1" || true)
 paths='std::fs::|(^|[^[:alnum:]_])fs::(write|rename|copy|read|create|remove|set_perm|open)|File::(open|create|options)|OpenOptions|\.canonicalize\('
 paths+='|is_absolute\(|(^|[^[:alnum:]_])(PathBuf([^[:alnum:]_]|$)|Path::new\()|strip_prefix\(|temp_dir\(|\.display\(\)'
 added=$(grep -E '^\+' "$2" | grep -vE '^\+\+\+ ' | cut -c2- || true)
-if grep -qiE '^(crates/sim-winpipe|crates/emu-whpx)/|^crates/sim-rtc/src/publisher\.rs$|windows' <<<"$rest" || grep -qE "$paths" <<<"$added"; then
+if grep -qiE '^(crates/sim-winpipe|crates/emu-whpx)/|^crates/sim-rtc/src/publisher\.rs$|/win\.rs$|windows' <<<"$rest" || grep -qE "$paths" <<<"$added"; then
   echo "windows=true"
 else
   echo "windows=false"
