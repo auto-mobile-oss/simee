@@ -78,6 +78,8 @@ pub mod tcc;
 mod v4l2;
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 mod video;
+#[cfg(all(unix, feature = "vp8"))]
+mod vp8;
 #[cfg(all(unix, feature = "vp9"))]
 mod vp9;
 pub mod yuv;
