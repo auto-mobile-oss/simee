@@ -68,8 +68,7 @@ pub struct Monitor {
     pub value: u128,
 }
 
-/// The floating point and Advanced SIMD registers. Nothing reads or writes them yet: a later change
-/// of the interpreter does.
+/// The floating point and Advanced SIMD registers: V0 to V31, `FPCR` and `FPSR`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fp {
     pub v: [u128; 32],
