@@ -259,13 +259,10 @@ impl Upload<'_> {
         let _ = std::fs::remove_file(&self.files.reply);
         let got = self.s3.answer(&mut self.signer, &object, "", &shown, &self.files.reply, MAX_MANIFEST_BYTES, canceled, &|_| {});
         match got {
-            Ok(()) => {
-                self.signer.refreshed = false;
-                read_bounded(&self.files.reply, MAX_MANIFEST_BYTES)
-                    .and_then(|text| parse_entry(&text, fill.os, fill.build))
-                    .map(Found::Entry)
-                    .map_err(|e| format!("the bucket has something else at {shown}, which simee doesn't replace: {e}"))
-            }
+            Ok(()) => read_bounded(&self.files.reply, MAX_MANIFEST_BYTES)
+                .and_then(|text| parse_entry(&text, fill.os, fill.build))
+                .map(Found::Entry)
+                .map_err(|e| format!("the bucket has something else at {shown}, which simee doesn't replace: {e}")),
             Err(Refused::Status(404, None | Some("NoSuchKey"))) => Ok(Found::Nothing),
             Err(Refused::Status(403, None | Some("AccessDenied"))) => Ok(Found::Unknown),
             Err(e) => Err(e.said(&shown)),
@@ -429,6 +426,7 @@ impl Upload<'_> {
         let starts = ask.query == STARTS;
         let (mut retried, mut http1) = (0, false);
         loop {
+            s3.renew(&mut self.signer, canceled)?;
             for file in [&self.files.reply, &self.files.headers] {
                 let _ = std::fs::remove_file(file);
             }

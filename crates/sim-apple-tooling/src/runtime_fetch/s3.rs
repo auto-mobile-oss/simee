@@ -4,7 +4,8 @@
 //!
 //! The endpoint of a store other than AWS is this host's setting
 //! ([`ENDPOINT_ENV`]), never a call's. A redirect isn't followed, each try has its own signature,
-//! a 400 or 403 has the credentials asked for once more, and a store that ignores a range has the download start over once.
+//! a 400 or 403 has the credentials asked for once more, as they are before a try when they are about to end, and a store
+//! that ignores a range has the download start over once.
 
 mod write;
 
@@ -16,7 +17,7 @@ use sim_core::curl_retry;
 use sim_core::dirs::address_shown;
 
 use super::aws_credentials::{self, Credentials, Source, Var};
-use super::{Cache, Curl, Request, pause, read_bounded, sigv4, url_allowed};
+use super::{Cache, Curl, Request, instance_role, pause, read_bounded, sigv4, url_allowed};
 
 pub(super) use write::PART_BYTES;
 pub use write::{Stored, UNDO_LIMIT};
@@ -44,6 +45,8 @@ pub(super) fn parse(text: &str, var: Var<'_>) -> Result<Cache, String> {
     {
         return bad(why);
     }
+    // A setting simee doesn't know is an error of the call, not a cache that is passed over.
+    aws_credentials::from_instance(var)?;
     let endpoint = match var(ENDPOINT_ENV).filter(|v| !v.is_empty()) {
         None => None,
         Some(v) => Some(endpoint(&v.into_string().map_err(|_| format!("{ENDPOINT_ENV} isn't text"))?)?),
@@ -336,8 +339,10 @@ fn length(file: &Path) -> u64 {
 /// What the requests of one call are signed with.
 struct Signer {
     credentials: Credentials,
+    /// When the credentials end, if that is known.
+    expires: Option<SystemTime>,
     region: String,
-    /// A store refused the first ones, and new ones were asked for.
+    /// A store refused the first ones, and new ones were asked for; none of its answers has been good since.
     refreshed: bool,
 }
 
@@ -434,12 +439,28 @@ impl<'a> S3Fetch<'a> {
     }
 
     fn signer(&self, region: Option<&str>, canceled: &dyn Fn() -> bool) -> Result<Signer, String> {
-        let credentials = self.source.credentials(canceled)?;
+        let (credentials, expires) = self.source.credentials(&self.curl.program, self.now, None, canceled)?;
         let region = match region {
             Some(r) => r.to_owned(),
-            None => self.source.configured_region(canceled)?,
+            None => self.source.configured_region(&self.curl.program, canceled)?,
         };
-        Ok(Signer { credentials, region, refreshed: false })
+        Ok(Signer { credentials, expires, region, refreshed: false })
+    }
+
+    /// Has `signer` get new credentials when its own end soon.
+    fn renew(&self, signer: &mut Signer, canceled: &dyn Fn() -> bool) -> Result<(), String> {
+        let Some(expires) = signer.expires else { return Ok(()) };
+        let now = (self.now)();
+        if !instance_role::ends_soon(expires, now) {
+            return Ok(());
+        }
+        match self.source.credentials(&self.curl.program, self.now, None, canceled) {
+            Ok((credentials, expires)) => (signer.credentials, signer.expires) = (credentials, expires),
+            Err(why) if canceled() || expires <= now => return Err(why),
+            // The ones it has are good for some minutes more.
+            Err(_) => {}
+        }
+        Ok(())
     }
 
     /// Whether a refusal with `status` is worth another try with new credentials, which `signer` then has.
@@ -448,10 +469,10 @@ impl<'a> S3Fetch<'a> {
             return Ok(false);
         }
         signer.refreshed = true;
-        match self.source.credentials(canceled) {
+        match self.source.credentials(&self.curl.program, self.now, Some(&signer.credentials), canceled) {
             // The same ones again would be refused again.
-            Ok(fresh) if fresh != signer.credentials => {
-                signer.credentials = fresh;
+            Ok((fresh, expires)) if fresh != signer.credentials => {
+                (signer.credentials, signer.expires) = (fresh, expires);
                 Ok(true)
             }
             _ if canceled() => Err("canceled".to_owned().into()),
@@ -476,6 +497,7 @@ impl<'a> S3Fetch<'a> {
         let url = if query.is_empty() { object.url() } else { format!("{}?{query}", object.url()) };
         let (mut retried, mut http1, mut restarted) = (0, false, false);
         loop {
+            self.renew(signer, canceled)?;
             let have = length();
             let request = Request {
                 url: url.clone(),
@@ -510,6 +532,7 @@ impl<'a> S3Fetch<'a> {
                         let _ = std::fs::remove_file(dest);
                         return Err(format!("{shown} sent more than the {max} bytes allowed").into());
                     }
+                    signer.refreshed = false;
                     return if dest.is_file() { Ok(()) } else { Err(format!("fetching {shown}: curl saved nothing").into()) };
                 }
                 // The store answered a range with the whole object: curl's 33.
@@ -519,6 +542,8 @@ impl<'a> S3Fetch<'a> {
                     continue;
                 }
                 _ => {
+                    // It took the credentials: a refusal after this is a new one.
+                    signer.refreshed &= length() <= have;
                     retried = self.curl.counted(retried, have, length());
                     curl_retry::retry(tried.exit.code(), None, retried)
                         .ok_or_else(|| format!("fetching {shown}: {}", curl_failure(tried.exit.code())))?

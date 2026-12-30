@@ -163,8 +163,11 @@ mod over_http {
     use super::super::*;
     use super::{listing, vars};
     use crate::fake_http::{Seen, Server};
-    use crate::runtime_fetch::aws_credentials::Credentials;
-    use std::cell::Cell;
+    use crate::fake_metadata::{HIDDEN, Metadata, ROLES, TOKEN, key};
+    use crate::runtime_fetch::aws_credentials::{CREDENTIALS_ENV, Credentials};
+    use crate::runtime_fetch::instance_role::InstanceRole;
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -179,6 +182,10 @@ mod over_http {
 
     fn dir(tag: &str) -> sim_core::scratch::Scratch {
         sim_core::scratch::Scratch::new(&format!("simee-s3-{tag}"))
+    }
+
+    fn no_aws() -> std::path::PathBuf {
+        std::env::temp_dir().join("simee-no-such-dir/aws")
     }
 
     fn body() -> Vec<u8> {
@@ -197,7 +204,7 @@ mod over_http {
     fn fetch_with(curl: &Curl, srv: &Server, dest: &Path, max: u64, var: Var<'_>) -> Result<(), String> {
         let ticks = Cell::new(START);
         let now = || UNIX_EPOCH + Duration::from_secs(ticks.replace(ticks.get() + 1));
-        let source = Source { var, program: std::env::temp_dir().join("simee-no-such-dir/aws"), limit: Duration::from_secs(20) };
+        let source = Source::new(var, no_aws(), Duration::from_secs(20));
         S3Fetch { curl, source, now: &now }.get(&cache(srv), REL, dest, max, &never, &|_| {})
     }
 
@@ -233,8 +240,8 @@ mod over_http {
     fn list(srv: &Server, scratch: &Path) -> Result<Option<Vec<Listed>>, String> {
         let ticks = Cell::new(START);
         let now = || UNIX_EPOCH + Duration::from_secs(ticks.replace(ticks.get() + 1));
-        let source =
-            Source { var: &vars(FIXED), program: std::env::temp_dir().join("simee-no-such-dir/aws"), limit: Duration::from_secs(20) };
+        let var = vars(FIXED);
+        let source = Source::new(&var, no_aws(), Duration::from_secs(20));
         S3Fetch { curl: &Curl::default(), source, now: &now }.list(&cache(srv), scratch, &never)
     }
 
@@ -429,6 +436,144 @@ mod over_http {
         assert_eq!((srv.requests().len(), asked.get()), (4, 4));
     }
 
+    /// An instance with a role; its credentials end after 6 hours, and the next ones 6 hours later.
+    fn instance() -> (Metadata, InstanceRole) {
+        let ends = |hours: u64| UNIX_EPOCH + Duration::from_secs(START + hours * 3600);
+        let service = Metadata::start(&[(1, ends(6)), (2, ends(12)), (3, ends(18))]);
+        let role = InstanceRole::at(&service.base, Duration::from_secs(20));
+        (service, role)
+    }
+
+    const BY_ROLE: &[(&str, &str)] = &[(CREDENTIALS_ENV, "instance")];
+
+    /// Fetches [`REL`] on that instance, with a clock that says `now`.
+    fn fetch_by(role: &InstanceRole, var: Var<'_>, cache: &Cache, dest: &Path, now: &dyn Fn() -> SystemTime) -> Result<(), String> {
+        let source = Source::new(var, no_aws(), Duration::from_secs(20)).with_role(role);
+        let curl = Curl { longest_wait: Duration::ZERO, ..Curl::default() };
+        let got = S3Fetch { curl: &curl, source, now }.get(cache, REL, dest, 100_000, &never, &|_| {});
+        if let Err(e) = &got {
+            assert!(!HIDDEN.iter().any(|h| e.contains(h)), "{e}");
+        }
+        got
+    }
+
+    fn start() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(START)
+    }
+
+    /// The access keys the requests were signed with.
+    fn keys(srv: &Server) -> Vec<String> {
+        let key = |s: &Seen| Some(s.header("authorization")?.split_once("Credential=")?.1.split_once('/')?.0.to_owned());
+        srv.seen().iter().map(|s| key(s).expect("signed")).collect()
+    }
+
+    #[test]
+    fn without_the_setting_the_metadata_service_is_never_asked() {
+        let srv = Server::start(vec![(PATH.into(), body())]);
+        srv.answer(&asks(None), 200, &[], &listing(&[], None));
+        srv.answer(PATH, 403, &[], &denied("ExpiredToken"));
+        let ((service, role), d) = (instance(), dir("off"));
+        let mut nowhere = cache(&srv);
+        if let Cache::S3 { region, .. } = &mut nowhere {
+            *region = None;
+        }
+        // Without credentials, with ones that are refused, and with none of the region either.
+        for (n, set) in [&[][..], &[(CREDENTIALS_ENV, "")], FIXED, FIXED].into_iter().enumerate() {
+            let var = vars(set);
+            let _ = fetch_by(&role, &var, &nowhere, &d.join(format!("{n}")), &start);
+            let source = Source::new(&var, no_aws(), Duration::from_secs(20)).with_role(&role);
+            let _ = S3Fetch { curl: &Curl::default(), source, now: &start }.list(&nowhere, &d.join("page"), &never);
+        }
+        assert!(srv.requests().len() >= 3, "the store was asked");
+        assert_eq!(service.log(), [""; 0]);
+    }
+
+    #[test]
+    fn with_the_setting_the_role_signs_and_the_environments_keys_still_come_first() {
+        let srv = Server::start(vec![(PATH.into(), body())]);
+        let ((service, role), d) = (instance(), dir("role"));
+        let mut nowhere = cache(&srv);
+        if let Cache::S3 { region, .. } = &mut nowhere {
+            *region = None;
+        }
+        let asked = RefCell::new(BTreeSet::new());
+        let var = |k: &str| {
+            asked.borrow_mut().insert(k.to_owned());
+            vars(BY_ROLE)(k)
+        };
+        fetch_by(&role, &var, &nowhere, &d.join("a"), &start).expect("by the role");
+        assert_eq!(std::fs::read(d.join("a")).expect("read"), body());
+        assert_eq!(keys(&srv), [key(1)]);
+        let seen = srv.seen();
+        assert_eq!(seen[0].header("x-amz-security-token"), Some("r0letoken1"));
+        assert!(seen[0].header("authorization").is_some_and(|a| a.contains("/ap-south-1/s3/")), "the instance's region");
+        // No variable says where the service is.
+        assert_eq!(asked.into_inner().into_iter().collect::<Vec<_>>(), ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", CREDENTIALS_ENV]);
+        // The next call has them already.
+        let before = service.log().len();
+        fetch_by(&role, &vars(BY_ROLE), &nowhere, &d.join("b"), &start).expect("again");
+        let both: Vec<_> = FIXED.iter().chain(BY_ROLE).copied().collect();
+        fetch_by(&role, &|k| both.iter().find(|(n, _)| *n == k).map(|(_, v)| v.into()), &cache(&srv), &d.join("c"), &start)
+            .expect("by keys");
+        assert_eq!((keys(&srv)[1..].to_vec(), service.log().len()), (vec![key(1), "ID".to_owned()], before));
+    }
+
+    #[test]
+    fn a_role_that_is_missing_is_the_reason_and_the_store_is_not_asked() {
+        let srv = Server::start(vec![(PATH.into(), body())]);
+        let ((service, role), d) = (instance(), dir("no-role"));
+        for (path, says) in [(ROLES, "no role is attached"), (TOKEN, "no token")] {
+            service.say(path, 404, &[], "");
+            let err = fetch_by(&role, &vars(BY_ROLE), &cache(&srv), &d.join("a"), &start).expect_err("none");
+            assert!(err.contains(says) && err.contains("SIMEE_RUNTIME_CACHE_CREDENTIALS=instance"), "{err}");
+        }
+        assert!(srv.requests().is_empty());
+    }
+
+    #[test]
+    fn a_setting_simee_doesnt_know_is_refused_with_the_address() {
+        let err = parse("s3://farm/rt", &vars(&[(CREDENTIALS_ENV, "s3cret")])).expect_err("unknown");
+        assert!(err.contains("SIMEE_RUNTIME_CACHE_CREDENTIALS") && !err.contains("s3cret"), "{err}");
+        parse("s3://farm/rt", &vars(BY_ROLE)).expect("known");
+    }
+
+    #[test]
+    fn a_download_goes_on_where_it_stopped_when_the_roles_credentials_end() {
+        let d = dir("role-ends");
+        // They end soon by the clock, once the first try broke off.
+        let srv = Server::start(vec![(PATH.into(), body())]);
+        srv.cut(PATH, 40_000);
+        let (service, role) = instance();
+        let now = || start() + if srv.requests().is_empty() { Duration::ZERO } else { Duration::from_secs(6 * 3600 - 60) };
+        fetch_by(&role, &vars(BY_ROLE), &cache(&srv), &d.join("a"), &now).expect("the second try");
+        assert_eq!(std::fs::read(d.join("a")).expect("read"), body());
+        assert_eq!(srv.seen()[1].header("range"), Some("bytes=40000-"));
+        assert_eq!((keys(&srv), service.asked()), (vec![key(1), key(2)], 2));
+
+        // The store refuses them, twice, with a part of the file in between.
+        let srv = Server::start(vec![(PATH.into(), body())]);
+        // The server sends a set answer before it cuts a file, so the refusals are set while the download runs.
+        srv.cut(PATH, 40_000);
+        srv.cut(PATH, 30_000);
+        let (service, role) = instance();
+        let refused = Cell::new(0);
+        let now = || {
+            // Asked before each try, more than once: the 2nd and the 4th are refused.
+            let tries = srv.requests().len();
+            if matches!(tries, 1 | 3) && refused.replace(tries) != tries {
+                srv.answer(PATH, 403, &[], &denied("ExpiredToken"));
+            }
+            start()
+        };
+        let got = fetch_by(&role, &vars(BY_ROLE), &cache(&srv), &d.join("b"), &now);
+        got.expect("the fifth try");
+        assert_eq!(std::fs::read(d.join("b")).expect("read"), body());
+        let ranges: Vec<_> = srv.seen().iter().map(|s| s.header("range").map(str::to_owned)).collect();
+        let from = |n: u32| Some(format!("bytes={n}-"));
+        assert_eq!(ranges, [None, from(40_000), from(40_000), from(70_000), from(70_000)]);
+        assert_eq!((keys(&srv), service.asked()), (vec![key(1), key(1), key(2), key(2), key(3)], 3));
+    }
+
     /// The arguments are the same for every object; what differs is on curl's standard input.
     #[cfg(unix)]
     #[test]
@@ -438,7 +583,8 @@ mod over_http {
         let (args, input) = (d.join("args"), d.join("input"));
         let body = format!("echo \"$@\" > '{}'\ncat > '{}'\nprintf 403\n", args.display(), input.display());
         sim_core::script::write_script(&curl.program, &body);
-        let source = Source { var: &vars(FIXED), program: d.join("no-aws"), limit: Duration::from_secs(20) };
+        let var = vars(FIXED);
+        let source = Source::new(&var, d.join("no-aws"), Duration::from_secs(20));
         let cache = Cache::S3 { bucket: "farm".into(), prefix: String::new(), endpoint: None, region: Some("eu-west-1".into()) };
         let fetch = S3Fetch { curl: &curl, source, now: &|| UNIX_EPOCH + Duration::from_secs(START) };
         let err = fetch.get(&cache, "ios-1/m.json", &d.join("a"), 10, &never, &|_| {}).expect_err("403");
@@ -489,7 +635,8 @@ mod over_http {
         let curl = Curl { program: d.join("curl"), ..Curl::default() };
         let script = format!("export http_proxy='{0}' ALL_PROXY='{0}'\nexec '{1}' \"$@\"\n", proxy.base, Curl::default().program.display());
         sim_core::script::write_script(&curl.program, &script);
-        let source = Source { var: &vars(FIXED), program: d.join("no-aws"), limit: Duration::from_secs(20) };
+        let var = vars(FIXED);
+        let source = Source::new(&var, d.join("no-aws"), Duration::from_secs(20));
         let fetch = S3Fetch { curl: &curl, source, now: &|| UNIX_EPOCH + Duration::from_secs(START) };
         fetch.get(&cache(&srv), REL, &d.join("a"), 100_000, &never, &|_| {}).expect("get");
         assert_eq!(srv.requests(), [PATH]);
