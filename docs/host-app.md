@@ -281,8 +281,14 @@ on the network and a native library that doesn't load here always make a run ine
   that a phone goes by. Back goes to its `OnBackInvokedCallback`s when it is built for Android 16 and runs on it, or when its manifest says so
   (`android:enableOnBackInvokedCallback`), and to `onBackPressed` otherwise.
 - The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader.
-  A native library's AAudio streams play at a speaker's pace, so an app that keeps time by its sound goes on, but nothing is
-  heard; one that records doesn't open. OpenSL ES is not there yet.
+  A native library's AAudio streams and OpenSL ES players play at a speaker's pace, so an app that keeps time by its sound goes on,
+  but nothing is heard; one that records doesn't open (AAudio) or isn't made (OpenSL ES: `SL_RESULT_CONTENT_UNSUPPORTED`). OpenSL ES
+  has the engine, an output mix and an audio player with an Android simple buffer queue and PCM data (8 and 16 bits, and 24, 32 and
+  float through `SLAndroidDataFormat_PCM_EX`; one or two channels), its play, volume, effect send and Android configuration
+  interfaces, and its callbacks on a thread of the player's own, in the order things happened. Not there: a recorder, a URI, file or
+  generic buffer queue source, MIDI, 3D, metadata, and every effect (an effect that is asked for and not required is left out, one
+  that is required fails with `SL_RESULT_FEATURE_UNSUPPORTED`). `SetPlayState(STOPPED)` keeps the queued buffers and starts the first
+  again, `SL_PLAYEVENT_HEADATEND` is never sent, and the engine lists only the interfaces it has. At most 32 players are alive at once.
 - Video plays in H.264, VP9 and AV1, 8 bits a color, through `MediaCodec` and what is built on it, as ExoPlayer is: onto a surface or into the
   app's buffers. simee decodes it on the CPU in a process of its own, which starts with the first video, is in a sandbox like the app's and
   sees nothing but that video. A `simee` you build yourself needs `--features openh264,vp9,av1`; the released ones have them. There is no

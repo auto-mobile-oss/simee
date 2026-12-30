@@ -2,7 +2,9 @@
 //! input, a window, the activity, the app's assets, its bitmaps, sound and no camera. Each is a function of this crate,
 //! written for Android's arguments and results. A name that isn't here is not answered: the host's C library has none of them.
 
-use crate::{activity as aa, assets as a, audio as u, camera as n, configuration as ac, input as ai, looper as l, window as aw};
+use crate::{
+    activity as aa, assets as a, audio as u, camera as n, configuration as ac, input as ai, looper as l, opensl as sl, window as aw,
+};
 
 /// The function of an NDK library for a name, or `None`.
 #[rustfmt::skip]
@@ -123,6 +125,9 @@ pub fn find(name: &[u8]) -> Option<u64> {
         b"ACameraManager_unregisterAvailabilityCallback" => n::listen,
         b"ACameraManager_unregisterExtendedAvailabilityCallback" => n::listen,
         // The app's assets.
+        // OpenSL ES: the engine's entry points; everything else is reached through the objects it makes.
+        b"slCreateEngine" => sl::create_engine, b"slQueryNumSupportedEngineInterfaces" => sl::query_engine_count,
+        b"slQuerySupportedEngineInterfaces" => sl::query_engine,
         b"AAssetManager_fromJava" => a::from_java, b"AAssetManager_open" => a::open, b"AAsset_close" => a::close,
         b"AAsset_getBuffer" => a::buffer, b"AAsset_getLength" => a::length, b"AAsset_getLength64" => a::length,
         b"AAsset_getRemainingLength" => a::remaining, b"AAsset_getRemainingLength64" => a::remaining,

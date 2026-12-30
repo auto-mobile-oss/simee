@@ -194,6 +194,16 @@ mod ndk;
     any(in_process, test),
     any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
 ))]
+mod opensl;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+mod opensl_ids;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
 mod said;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod thread;

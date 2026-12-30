@@ -829,7 +829,7 @@ wmemcpy	same	yes	-	read
 wmemmove	same	yes	-	read	
 wmemset	same	yes	-	read	
 AMEDIAFORMAT_KEY_*	ours	no	-	read	data.rs: names of NDK media keys, strings only
-SL_IID_*	ours	no	-	read	data.rs: OpenSL ES interface ids, data only
+SL_IID_*	ours	no	-	read	opensl_ids.rs: OpenSL ES interface ids, data only
 zlib:*	missing	no	-	read	libz.so: the Mac links its own zlib; on Linux the host may have none, and nothing here is bundled
 gl:*	missing	no	-	read	libEGL.so, libGLESv2.so: ANGLE from simee's renderer (src/gl.rs), whose Linux package has the same files
 ctime	same	yes	-	read	
@@ -1004,3 +1004,6 @@ ACameraManager_registerAvailabilityCallback	ours	no	-	read	camera.rs
 ACameraManager_registerExtendedAvailabilityCallback	ours	no	-	read	camera.rs
 ACameraManager_unregisterAvailabilityCallback	ours	no	-	read	camera.rs
 ACameraManager_unregisterExtendedAvailabilityCallback	ours	no	-	read	camera.rs
+slCreateEngine	ours	no	-	read	opensl.rs
+slQueryNumSupportedEngineInterfaces	ours	no	-	read	opensl.rs
+slQuerySupportedEngineInterfaces	ours	no	-	read	opensl.rs

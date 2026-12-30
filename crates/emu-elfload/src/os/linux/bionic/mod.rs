@@ -93,6 +93,10 @@ pub fn find(name: &CStr) -> Option<u64> {
     if let Some(at) = crate::gl::find(name) {
         return Some(at);
     }
+    // OpenSL ES's interface identifiers: data, which no table row names one by one.
+    if let Some(at) = name.to_bytes().strip_prefix(b"SL_IID_").and_then(crate::opensl_ids::symbol) {
+        return Some(at);
+    }
     match class(text)? {
         Class::Same => sys::symbol(name).map(|at| at as u64),
         Class::Missing => None,
