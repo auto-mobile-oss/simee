@@ -214,7 +214,8 @@ server's HID client outlives the command). The output is byte for byte the same.
   `SIMEE_VERBOSE=1`) prints where each command ran and why the server wasn't used
   (`simee: `tap` runs in this process: no simee server at <path> (from SIMEE_SOCKET): …`, or `the
   server on … can't be used: the server is another build or environment: …`), and `SIMEE_REQUIRE_SERVER=1` makes such a command fail with that reason
-  instead of running here (methods that never forward still run here). `simee call`, which always
+  instead of running here (methods that never forward still run here). Such a command gives the server 10 s to answer the
+  handshake rather than 1 s: a busy machine is no reason to fail. `simee call`, which always
   needs a server, answers a missing or dead socket with the path tried, whether it came from
   `--socket`, `SIMEE_SOCKET` or the default, and the `simee serve` command for that same path.
 - **Private server** (#5463). `simee serve --pid-file PATH` writes `{"pid", "version", "build", "socket", "state_dir"}`

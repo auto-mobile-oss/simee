@@ -9,5 +9,6 @@ pub use sim_core::gym;
 pub mod history;
 pub mod plan;
 pub mod recorder;
+pub mod screens;
 pub mod suite;
 pub mod touches;

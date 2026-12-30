@@ -283,6 +283,8 @@ pub(crate) struct Request {
     /// `exact`: every selector is looked up as before AutoMobile's resolver became the default
     /// (#4459): the first node whose own text or id equals the selector's, no ranking, no promotion.
     exact: bool,
+    /// The folder of screens the run checks or writes (`plan_screens.rs`).
+    screens: Option<screens::Ask>,
     /// What each step that acts is asked to do around its gesture (`act_around.rs`), by
     /// [`around_of`]. Added to a step's call only when the step names none of its own.
     around: Map<String, Value>,
@@ -365,7 +367,7 @@ pub(crate) fn parse_request(p: &Value) -> Result<Request, String> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("`exact` is true or false".into()),
     };
-    Ok(Request { plan, run, params, screenshots, exact, around: around_of(p)? })
+    Ok(Request { plan, run, params, screenshots, exact, screens: screens::parse(p)?, around: around_of(p)? })
 }
 
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
@@ -566,6 +568,13 @@ pub(crate) fn execute_on(
     let steps = steps_for(dispatch, device, &req, &cancel, cancel_path(state, &req.run)).inspect_err(|_| {
         table().live.remove(&req.run);
     })?;
+    let run_dir = plans_dir(state).join(&req.run);
+    // A plan with secrets keeps no picture: one can't be redacted.
+    let pictures = req.screenshots && req.plan.secret_parameters.is_empty();
+    let on = dispatch.platform().map_or("unknown", PlanPlatform::as_str);
+    let kept = req.screens.as_ref().map(|ask| screens::Run::open(ask, on, &steps, run_dir, pictures)).transpose().inspect_err(|_| {
+        table().live.remove(&req.run);
+    })?;
     let started = wall_ms();
     let head = json!({"run": req.run, "device": device_id, "plan": req.plan.name, "status": "running", "started_ms": started, "pid": std::process::id()});
     // A failed first write is no reason to refuse the run: the record is written again at its end.
@@ -596,6 +605,7 @@ pub(crate) fn execute_on(
         first_tap_end: None,
         target: None,
         screen: None,
+        screens: kept,
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -606,7 +616,17 @@ pub(crate) fn execute_on(
         record.error = None;
     }
 
-    let (doc, captures) = render(&req, device_id, started, &record);
+    let mut kept = port.screens.take();
+    if let Some(kept) = &mut kept
+        && let Err(e) = kept.finish(record.outcome == Outcome::Passed)
+    {
+        record.outcome = Outcome::Failed;
+        record.error = Some(e);
+    }
+    let (mut doc, captures) = render(&req, device_id, started, &record);
+    if let Some(kept) = kept {
+        kept.describe(&mut doc);
+    }
     let dir = plans_dir(state).join(&req.run);
     for (name, v) in &captures {
         let _ = write_atomic(&dir.join(name), v.to_string().as_bytes());
@@ -757,6 +777,8 @@ struct Port<'a> {
     /// The screen the element about to be tapped was found in (#4649), until the tap takes it: the one
     /// `retry_if_no_change` judges against, as AutoMobile does, instead of a read just before the tap.
     target: Option<Found>,
+    /// The recording's screens, when the run checks or writes them (#5476).
+    screens: Option<screens::Run>,
     /// The screen's width, height and pixels per point, once this step read them for a `tapAt` or
     /// `swipeAt` (#4783).
     screen: Option<(i64, i64, f64)>,
@@ -1031,6 +1053,10 @@ impl StepPort for Port<'_> {
     fn capture(&mut self, method: &str) -> Result<Value, PortError> {
         // A cancel here ends the capture, never the failure it follows.
         self.send_bounded(method, json!({}), None).map_err(PortError::Failed)
+    }
+
+    fn step_passed(&mut self, step: &MappedStep, redact: &dyn Fn(&str) -> String) -> Result<(), PortError> {
+        self.screen_after(step, redact)
     }
 
     fn step_started(&mut self) {
@@ -1475,6 +1501,9 @@ fn gesture_args(method: &str, args: &mut Map<String, Value>) {
 
 #[path = "plan_run_pair.rs"]
 mod pair;
+
+#[path = "plan_screens.rs"]
+pub(crate) mod screens;
 
 #[cfg(test)]
 #[path = "plan_run_tests.rs"]
