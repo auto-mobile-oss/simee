@@ -763,6 +763,8 @@ mod tests {
         }
     }
 
+    // The runtime is Linux's, so are its paths: joined on Windows they have a backslash.
+    #[cfg(unix)]
     #[test]
     fn a_framework_adds_the_images_jars_after_libcore_and_the_runners_loading_flags() {
         let f = sample_framework();
