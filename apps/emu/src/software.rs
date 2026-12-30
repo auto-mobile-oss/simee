@@ -177,23 +177,9 @@ fn pick_here(accel: Option<bool>) -> std::result::Result<Pick, String> {
     pick_cpu(native_named(env(BOARD_VAR).as_deref())?, cpu, accel, kvm_device, emu_vmm::hv::x86::soft_usable)
 }
 
-/// `pick` for an image of API `api`, or why such a boot isn't worth starting.
-///
-/// API 29 has a 64-bit and a 32-bit zygote, and its `system_server` dies when the 32-bit one doesn't answer within about a
-/// minute. simee's own CPU interprets 32-bit code, so that one takes minutes and Android restarts for as long as it is left to
-/// (#6112, docs/android.md). Naming the CPU in [`CPU_VAR`] tries anyway.
-fn for_image(api: Option<u32>, pick: Pick) -> std::result::Result<Pick, String> {
-    match &pick {
-        Pick::Soft(_, why) if api == Some(29) && *why != WhySoft::Named => Err(format!(
-            "API 29 images don't finish booting without KVM: their 32-bit zygote starts too slowly on simee's own x86-64 CPU, which interprets 32-bit code, and Android restarts over and over. KVM: {why}. Use KVM, or a newer image (API 33 and 36 boot without it). {CPU_VAR}=soft tries anyway"
-        )),
-        _ => Ok(pick),
-    }
-}
-
-/// What a boot of an API `api` image with `-accel` would put the guest on, for `-dry-run`. The error is the boot's own.
-pub fn x86_board(accel: Option<bool>, api: Option<u32>) -> std::result::Result<instance::X86Board, String> {
-    Ok(match pick_here(accel).and_then(|pick| for_image(api, pick))? {
+/// What a boot with `-accel` would put the guest on, for `-dry-run`. The error is the boot's own.
+pub fn x86_board(accel: Option<bool>) -> std::result::Result<instance::X86Board, String> {
+    Ok(match pick_here(accel)? {
         Pick::Kvm => instance::X86Board::Native,
         Pick::Soft(..) => instance::X86Board::Soft,
     })
@@ -382,8 +368,7 @@ pub fn boot(
     if let Some(mb) = opts.code_cache_mb {
         set_code_cache_mb(mb).context("-code-cache-mb")?;
     }
-    let pick = pick_here(opts.accel).and_then(|pick| for_image(avd.api_level(), pick));
-    start_on(pick, |cpu| start(&avd, opts, cpu, signals, launched))
+    start_on(pick_here(opts.accel), |cpu| start(&avd, opts, cpu, signals, launched))
 }
 
 /// Everything of a boot that starts or creates something, once it is known that `cpu` can run the guest.
@@ -581,21 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn api_29_is_refused_on_simees_own_cpu_unless_that_is_named() {
-        let soft = |why| Pick::Soft(Engine::Translate, why);
-        for why in [no_kvm(), WhySoft::AccelOff] {
-            let said = for_image(Some(29), soft(why.clone())).expect_err("it never boots");
-            assert!(said.starts_with("API 29 ") && said.contains("EMU_X86_CPU=soft") && said.contains(&why.to_string()), "{said}");
-            for api in [Some(30), Some(33), Some(36), None] {
-                assert_eq!(for_image(api, soft(why.clone())), Ok(soft(why.clone())), "{api:?}");
-            }
-        }
-        for pick in [Pick::Kvm, soft(WhySoft::Named), Pick::Soft(Engine::Interpret, WhySoft::Named)] {
-            assert_eq!(for_image(Some(29), pick.clone()), Ok(pick));
-        }
-    }
-
-    #[test]
     fn a_host_that_can_run_neither_gets_an_error_and_never_the_interpreter() {
         assert_eq!(pick(false, None, false, false), Err(cannot_run(&no_kvm(), &lacking())));
         assert_eq!(pick(false, Some(false), true, false), Err(cannot_run(&WhySoft::AccelOff, &lacking())), "KVM is turned off");
@@ -697,7 +667,7 @@ mod tests {
         assert_eq!(emu_vmm::hv::x86::soft_usable().map_err(|e| e.to_string()), Ok(()));
         // (Unless the environment names another board or CPU.)
         if [BOARD_VAR, CPU_VAR, QEMU_VAR].iter().all(|var| std::env::var_os(var).is_none()) {
-            assert_eq!(x86_board(Some(false), None), Ok(instance::X86Board::Soft));
+            assert_eq!(x86_board(Some(false)), Ok(instance::X86Board::Soft));
         }
     }
 
