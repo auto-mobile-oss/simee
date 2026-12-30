@@ -840,6 +840,7 @@ const PHONE: &[&str] = &[
     "drawn: true 0",
     "kinds of file: [txt, jpg, mp3, image/webp, application/vnd.android.package-archive]",
     "web agent: true",
+    "countries: [, ]",
     "services: [true, true, true, true, false, false]",
 ];
 
