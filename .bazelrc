@@ -116,6 +116,9 @@ common:grotz-keys --repo_env=SIMEE_ANDROID_SDK_TOOLS=linux
 build:grotz-keys --cpu=k8
 build:grotz-keys --host_cpu=k8
 build:grotz-keys --shell_executable=/bin/bash
+# Nothing reads the APKs or deploy jars on mek's machines, so those stay on grotz; Bazel still fetches what a step it runs there needs.
+# rbe-android below names what its own readers want.
+build:grotz-keys --remote_download_outputs=minimal
 
 # The on-device Android build with its compiles and tests on grotz, from Linux or a Mac (#4431, #4433). grotz is
 # Linux x86_64, so every tool is Linux's too: the platform tools run on, the Android build tools, the JDK.
