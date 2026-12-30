@@ -36,9 +36,27 @@ pub const CODE_CACHE_VAR: &str = "EMU_X86_CODE_CACHE_MB";
 #[cfg(any(hv_kvm_x86, test))]
 const CODE_CACHE_MB: std::ops::RangeInclusive<u32> = 64..=1024;
 
-/// The MiB of translated code that `EMU_X86_CODE_CACHE_MB` asks for, or the default.
+/// The size [`set_code_cache_mb`] was given, 0 before.
+#[cfg(hv_kvm_x86)]
+static CODE_CACHE_SET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Has this process's guests keep `mb` MiB of translated code, whatever [`CODE_CACHE_VAR`] says. For `emu`'s flag, before a guest.
+#[cfg(hv_kvm_x86)]
+pub fn set_code_cache_mb(mb: u32) -> anyhow::Result<()> {
+    if !CODE_CACHE_MB.contains(&mb) {
+        anyhow::bail!("{mb} MiB of translated code: use {} to {}", CODE_CACHE_MB.start(), CODE_CACHE_MB.end());
+    }
+    CODE_CACHE_SET.store(mb, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// The MiB of translated code that [`set_code_cache_mb`] or `EMU_X86_CODE_CACHE_MB` asks for, or the default.
 #[cfg(hv_kvm_x86)]
 pub fn code_cache_mb() -> anyhow::Result<u32> {
+    let set = CODE_CACHE_SET.load(std::sync::atomic::Ordering::Relaxed);
+    if set != 0 {
+        return Ok(set);
+    }
     code_cache_size(std::env::var_os(CODE_CACHE_VAR).as_deref()).map_err(anyhow::Error::msg)
 }
 

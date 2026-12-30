@@ -80,6 +80,15 @@ fn errors_name_the_key() {
 }
 
 #[test]
+fn lower_memory_is_one_of_three_words_and_its_variable_wins() {
+    let c = parse("lower_memory = \"yes\"").unwrap();
+    assert_eq!(c.env(|_| false), [("SIMEE_LOWER_MEMORY", "yes".into())]);
+    assert!(c.env(|k| k == "SIMEE_LOWER_MEMORY").is_empty());
+    assert!(parse("lower_memory = \"some\"").unwrap_err().contains("`lower_memory` is \"some\"; use yes, no or ask"));
+    assert!(parse("lower_memory = true").unwrap_err().contains("lower_memory"));
+}
+
+#[test]
 fn flags_and_environment_win_over_the_file() {
     let c = parse(FULL).unwrap();
     let all: Vec<_> = c.env(|_| false).into_iter().map(|(k, _)| k).collect();

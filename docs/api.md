@@ -870,6 +870,24 @@ before it starts `emu` (#2366): x86_64 images on Apple silicon, arm64 images on 
 older. The error says why and gives the `emu -provision <api> -tag <tag> -abi <abi>` that fetches one
 that runs here. `SIMEE_ANY_GUEST=1` in simee's environment turns both refusals off.
 
+## Less memory per Android device without KVM
+
+On an x86_64 Linux host without KVM, simee's own CPU runs the guest and keeps up to 512 MiB of translated code a device. `boot` and
+`boot_many` take `lower_memory` (#4837): `yes` keeps 256, which is some 440 MiB less memory in all and app starts about 20% slower, and
+`no` keeps 512, the default. `ask` is for a caller that can put a question to a person: when another device runs already, or the call
+starts several, nothing is started and the result is the question, with `booted: false`. Call again with one of its answers:
+
+```json
+{"booted": false, "question": {"parameter": "lower_memory", "text": "pixel runs already. Start tablet with less memory? ...",
+  "running": ["pixel"], "answers": [{"lower_memory": "yes", "text": "..."}, {"lower_memory": "no", "text": "..."}]}}
+```
+
+No other call is held up. A call without `lower_memory` takes the host's setting, `SIMEE_LOWER_MEMORY=yes|no|ask` or `lower_memory` in
+`host.toml`, or else the default; with the setting at `yes` or `no`, `ask` doesn't ask either. The result's `lower_memory` has what the
+device took (`on`) and `why`. `simee boot` and `boot-many` ask on a terminal, and never without one or with `CI` set (`--lower-memory`
+says it for one start). `EMU_X86_CODE_CACHE_MB`, where it is set, has the exact size and wins. With KVM and on other hosts nothing
+is kept, so nothing is asked.
+
 ## Android console ports
 
 Android boots pick their console/adb pair from 5554-5682 by default, or from `SIMEE_EMU_PORTS=<first>-<last>`

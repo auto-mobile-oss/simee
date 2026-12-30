@@ -1164,7 +1164,8 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
             d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
         })
         .collect();
-    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, balloon.flags(), &Outcomes(hook, blocked, udids))?;
+    let flags = [balloon.flags(), crate::lower_memory::flags(p)?].concat();
+    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, &flags, &Outcomes(hook, blocked, udids))?;
     let mut devices: Vec<Value> = outcomes.iter().map(outcome_json).collect();
     if let Some(mib) = balloon.target_mib {
         // Each booted device settles and takes its target on a thread of its own.
@@ -1928,6 +1929,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             }
             let mut flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).collect();
             flags.extend(hw.flags());
+            flags.extend(crate::lower_memory::flags(p)?.iter().map(|f| (*f).to_owned()));
             let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
             if d.running.is_none() && hw.wipe_data {
                 // A wiped userdata has no lock: forget the credential this serve session remembered.
