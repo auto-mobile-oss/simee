@@ -106,6 +106,7 @@ fn every_native_the_program_declares_is_in_the_c_file() {
                     "proc",
                     "threadId",
                     "systemFonts",
+                    "network",
                     "activities",
                     "openGl",
                     "openGlClasses",
