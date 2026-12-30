@@ -22,7 +22,7 @@ pub struct HostAppArgs {
     /// iOS: run on a version nobody walked, where screens may be wrong or missing. Lifts nothing else.
     #[arg(long)]
     pub force: bool,
-    /// Let the app use the network. An iOS app stays in the sandbox otherwise; an Android one needs `--no-sandbox`, where this is the default.
+    /// Let the app use the network. An iOS app stays in the sandbox otherwise; an Android one needs `--no-sandbox`. With `--no-sandbox` this is the default.
     #[arg(long)]
     pub network: bool,
     /// Android: the activity's class (default: the launcher's).
@@ -43,10 +43,10 @@ pub struct HostAppArgs {
     /// Android: end the run at the first stand-in that isn't on the reviewed list.
     #[arg(long)]
     pub strict: bool,
-    /// Android: run the app's code as you, with your files and network: only for an app of your own.
+    /// Run the app's code as you, with your files and network: only for an app of your own.
     #[arg(long)]
     pub no_sandbox: bool,
-    /// Android: keep the phone in flight mode, though `--no-sandbox` would put it on Wi-Fi.
+    /// Keep the app off the network, though `--no-sandbox` would give it one.
     #[arg(long, conflicts_with = "network")]
     pub no_network: bool,
     /// How long the run may take (default 120).

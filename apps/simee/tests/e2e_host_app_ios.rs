@@ -445,6 +445,33 @@ fn an_app_reaches_nothing_outside_its_folder() {
     assert!(!root.join("outside").exists());
 }
 
+/// `--no-sandbox` over the same app, against this test's own two servers only: it reaches what the sandbox keeps from it, and
+/// certificates are still checked.
+#[test]
+#[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
+fn without_the_sandbox_an_app_is_you_and_certificates_are_still_checked() {
+    let untrusted = self_signed();
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-open");
+    let root = std::fs::canonicalize(&dir).expect("a real path");
+    let app = tries(&root, &[server(), untrusted.url.clone()]);
+    for (version, _) in WALKED {
+        for network in [true, false] {
+            let steps = ["observe", "swipe 600,2000 600,1900 1500", "observe"].map(str::to_owned);
+            let flags: &[&str] = if network { &["--no-sandbox"] } else { &["--no-sandbox", "--no-network"] };
+            let (ok, v) = host_app(&app, version, &steps, flags);
+            assert!(ok, "{v:#}");
+            assert_eq!((v["sandboxed"].as_bool(), v["network"].as_bool()), (Some(false), Some(network)), "{v:#}");
+            let said = v["steps"][2]["texts"][0].as_str().unwrap_or_default();
+            for what in ["read", "write", "start"] {
+                assert!(said.contains(&format!("{what}: yes")), "iOS {version}: {said}");
+            }
+            assert_eq!(said.contains("http answered 204"), network, "iOS {version}: {said}");
+            assert_eq!(said.contains("https failed -1202"), network, "iOS {version}: {said}");
+            let _ = std::fs::remove_file(root.join("outside"));
+        }
+    }
+}
+
 /// A simee that is killed in the middle of a run: its processes end by themselves, and the next run removes its folder.
 #[test]
 #[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
