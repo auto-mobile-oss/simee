@@ -56,9 +56,7 @@ dpkg-deb -x "$dir/$kernel_deb" "$dir/kernel"
 # The guest host's userland: the libraries the renderer and lavapipe need (docs/android.md).
 docker build -q -t simee-kvm-android - <<'DOCKER'
 FROM ubuntu:24.04
-RUN apt-get update -q && apt-get install -yq --no-install-recommends adb iproute2 libvulkan1 libx11-6 \
-  libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 \
-  libxcb-xfixes0 libxshmfence1
+RUN apt-get update -q && apt-get install -yq --no-install-recommends adb iproute2 libvulkan1
 DOCKER
 id=$(docker create simee-kvm-android)
 docker export "$id" | sudo tar -x -C "$dir/rootfs"
