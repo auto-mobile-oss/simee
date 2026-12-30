@@ -84,12 +84,12 @@ fn last_load(settler: &Settler, rule: Rule) -> String {
 }
 
 /// How many processes an unsettled result lists.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test, feature = "testing"))]
 const BUSIEST: usize = 5;
 
 /// What a wait that ran out of time adds to its result: why, and the processes that were busy
 /// over the last window, busiest first (by the CPU the rule judges).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test, feature = "testing"))]
 pub fn put_unsettled(result: &mut Value, settler: &Settler, rule: Rule, timeout: Duration) {
     result["settled"] = json!(false);
     result["settle_error"] = json!(not_settled(settler, rule, timeout));
@@ -269,10 +269,10 @@ impl Drop for Beside {
 }
 
 /// How often a call waiting for its settle wait looks whether it was canceled.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test, feature = "testing"))]
 const CANCEL_LOOK: Duration = Duration::from_millis(20);
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test, feature = "testing"))]
 fn lock(gate: &std::sync::Mutex<Gate>) -> std::sync::MutexGuard<'_, Gate> {
     gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
