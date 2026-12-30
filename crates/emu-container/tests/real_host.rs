@@ -309,7 +309,9 @@ fn real_host_a_user_starts_a_container_from_a_private_directory() {
     for turn in ["first", "again, over the state it left"] {
         let (ok, stdout, stderr) = run(&p, &argv, net);
         assert!(ok && stdout.contains("started"), "{turn}: {stdout}\n{stderr}");
-        assert!(!stdout.contains(&home.display().to_string()), "{turn}: no mount of the user's is left: {stdout}");
+        // The root's options still name the directories it was made from; nothing is mounted at them.
+        let under = |l: &str| l.split_whitespace().nth(5).is_some_and(|at| Path::new(at).starts_with(&home));
+        assert!(!stdout.lines().any(under), "{turn}: a mount of the user's is left: {stdout}");
     }
     let mode = std::fs::metadata(&home).expect("home").permissions().mode() & 0o777;
     assert_eq!(mode, 0o700, "the user's directory is as it was");
