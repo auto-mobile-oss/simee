@@ -112,8 +112,12 @@ fn a_nested_repeat_reports_the_outer_alias_too() {
 
 #[test]
 fn findings_are_capped_with_the_total() {
-    let children: Vec<Value> = (0..60).map(|i| json!({"type": "textField", "stateKey": "q", "placeholder": format!("{{item.name}} {i}")})).collect();
-    let spec = spec(json!({"type": "column", "repeat": {"as": "item", "items": [{"name": "a"}]}, "children": children}), json!({"state": {"q": ""}}));
+    let children: Vec<Value> =
+        (0..60).map(|i| json!({"type": "textField", "stateKey": "q", "placeholder": format!("{{item.name}} {i}")})).collect();
+    let spec = spec(
+        json!({"type": "column", "repeat": {"as": "item", "items": [{"name": "a"}]}, "children": children}),
+        json!({"state": {"q": ""}}),
+    );
     let result = lint(&spec);
     assert_eq!((result.findings.len(), result.total), (MAX_FINDINGS, 60));
 }
