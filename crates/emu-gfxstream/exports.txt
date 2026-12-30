@@ -1,6 +1,6 @@
 # Checked-in copy of simee/exports.txt from the gfxstream fork, for tests/exports.rs (#3098).
 # Source: https://github.com/auto-mobile-oss/gfxstream, branch `simee`, path simee/exports.txt,
-# at commit 11935d771315186b433979df11e984a4cefb15b6 (the commit release simee-2026.12.31 builds).
+# at commit 6f02292946115e0a24de17cccfde85966ad6dee2 (the commit release simee-2026.12.31.1 builds).
 # Refresh it with the renderer pin (crates/emu-sdk/renderer-pin.txt):
 #   gh api repos/auto-mobile-oss/gfxstream/contents/simee/exports.txt?ref=<tag> --jq .content | base64 -d
 # Below, the fork's own file, unchanged:

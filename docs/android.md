@@ -160,7 +160,8 @@ The driver's own sleeps are 1 µs and then 2, and setting timers that short took
 (#5582): the first length, at five or six places in each library. Those sleeps are still shorter than the time KVM itself looks for work before it lets a halted
 CPU's thread sleep (200 µs on GitHub's runners), so emu also turns that off for its own VM once Android has booted. Only this VM changes, and
 no root is needed; a kernel without the setting (before 5.11) keeps its own. Other images have other builds of the driver, and emu leaves them alone.
-To turn all of it off, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, the sleeps of 1 and 2 µs cut all CPU by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
+With the sleeps the driver's two threads meet more often, so a race of the driver's own that refuses `vkBindImageMemory` shows more often
+([Limits of simee's own CPU](#limits-of-simees-own-cpu), #6134). To turn all of it off, set `EMU_GUEST_WAITS=stock`. Measured on GitHub's runners, the sleeps of 1 and 2 µs cut all CPU by 13% in a Settings scroll and by 14% in launcher swipes on API 36, by 8 to 11%
 on API 35 and 34, and boots take no longer than before ([benchmarks](benchmarks.md#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)).
 The longer sleeps take another 3 to 9% off launcher swipes, and 6 to 7% off a Settings scroll on three of the five images measured, with no clear change on `default` of API 35 and 34
 ([benchmarks](benchmarks.md#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582)).
@@ -678,6 +679,9 @@ drawing runs on its lavapipe:
 lavapipe needs no X11 packages: it links glibc and the C++ runtime, and loads the X11 client libraries only for
 a program that draws into an X11 window, which `emu` doesn't. On x86_64, when `ldd` can't resolve something it
 links (a glibc older than 2.35), `emu` names it and runs SwiftShader, which is slower.
+
+A renderer installed before `lavapipe-26.2.8-13` does link them. `emu -provision-renderer` installs the current one, or on Debian and Ubuntu:
+`apt-get install -y libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1`.
 
 lavapipe trades memory for speed. Four API 35 or 36 phones at once on a 4-CPU GitHub runner (one run
 each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 GB on SwiftShader.
@@ -1315,11 +1319,21 @@ way on this CPU, API 36 `default` and Google TV, had none either. The fault that
 | Google Maps | two threads that start Vulkan at once can be told a list with extensions missing | [6.7% of processes](https://github.com/auto-mobile-oss/simee/actions/runs/51989359154) of a test that does that, 5.3% on this CPU |
 
 That those faults are what happened in the three crashes themselves can't be shown any more. The collector's race comes more often here because the
-guest is slower: KVM made [about as slow](https://github.com/auto-mobile-oss/simee/actions/runs/52090432832) has it about as often. The graphics driver's refusals are not explained that way: on
-two hosted machines they came [11.7 times as often per try](https://github.com/auto-mobile-oss/simee/actions/runs/52605680056) as on KVM (95% interval 5.6 to 22.9), and 7.2 times
-as often as on KVM held to the same speed. [A small program](https://github.com/auto-mobile-oss/simee/actions/runs/52634028818) with the same kind of race showed no fault of this CPU, but
-one isn't ruled out ([#6134](https://github.com/auto-mobile-oss/simee/issues/6134)). If an
-app crashes here and not elsewhere, run it on a host with KVM, and open an issue with what you saw.
+guest is slower: KVM made [about as slow](https://github.com/auto-mobile-oss/simee/actions/runs/52090432832) has it about as often. The graphics driver's refusals depend on how the
+driver waits for the renderer ([#6134](https://github.com/auto-mobile-oss/simee/issues/6134)). On KVM, emu makes it sleep while it waits
+("The graphics driver's waits, for less CPU", #5470); on this CPU it spins, as shipped. A driver that spins on KVM rarely has its two threads meet: they take turns at the renderer. On
+[six hosted machines](https://github.com/auto-mobile-oss/simee/actions/runs/52814119354), with a test that binds images on one thread and makes them on another:
+
+| Against KVM with the driver spinning, on the same machine | Refused binds per try |
+| --- | --- |
+| this CPU (driver spinning) | 4.5 to 28 times as many |
+| KVM with the driver sleeping, as emu boots it | 7.4 to 24 times as many |
+
+So this CPU refuses about as often as KVM does as emu boots it: 0.46 to 1.27 times as often here, and 0.49 to 0.96 times on
+[six more machines](https://github.com/auto-mobile-oss/simee/actions/runs/52802031884). The same runs noted inside the driver when one thread looked an
+object up and when the other changed the table: over 99% of the refusals fell where the two met, and a meeting refused about as often on this CPU as on spinning KVM
+(0.66 to 1.83 times). No fault of this CPU showed. `EMU_GUEST_WAITS=stock` boots KVM's guest with the spinning driver, at the cost in CPU time that the sleeps save.
+If an app crashes here and not elsewhere, run it on a host with KVM, and open an issue with what you saw.
 
 **API 35 with 16 KB pages (`google_apis_ps16k`) crashes now and then, on KVM too.** Of 18 first boots on GitHub's hosted runners,
 5 had a crash in Android's own code on this CPU and 7 on KVM; `system_server` was among them in 1 and in 3, and Android restarted
@@ -1654,6 +1668,27 @@ so far, and what it doesn't:
   host's `adbkey.pub` lines to `/data/misc/adb/adb_keys` before the container starts;
   `AdbAuth::Disabled` keeps the image's setting, which leaves the loopback port open to every
   local user. The caller chooses; there is no default.
+- **What Android's init needs from a host it doesn't own (`launch.rs`).** Found by booting the pinned
+  image rootless on hosted x86-64 and arm64 runners (#210). `/dev/kmsg` is a named pipe that ends in
+  the boot log, because init and what it starts before `logd` write their errors only there.
+  `kptr_restrict`, `mmap_rnd_bits` and `mmap_rnd_compat_bits` are files of the container's own, because
+  init writes them, reads them back and reboots when they differ, and they belong to the whole host.
+  `/proc/sys/net` is writable: it is the container's network namespace's, and Android's network stack
+  sets `eth0` up through it. `ueventd` is asked for a 64 KB socket buffer in place of 16 MB, which only
+  the host's root may have. pasta runs with `--no-netns-quit`: without it, Ubuntu 24.04's stops at
+  once, refused the namespace's directory. Root's pasta runs as the container's own user (`--runas`),
+  because the `nobody` it would become may not open the container's namespaces.
+- **The calls Android's init makes that a container may not.** Mounting `/proc`, `/sys` and `bpf`, loop
+  devices for the APEXes, loading BPF programs, and raising limits and priorities take host root. A
+  supervisor process answers them through seccomp user notification (`crates/emu-supervisor`, Linux
+  5.11): it is root of the container's user namespace and outside its pid namespace, and `become-root`
+  starts it, for a user's container and for root's. An APEX's loop device mounts as the directory its
+  image was unpacked to under `/simee/apex`, which nothing in simee does yet, so a container still
+  doesn't finish booting. BPF maps and programs live in the supervisor and no program ever runs:
+  Android's per-app firewall rules and data usage do nothing in a container. Raised limits and socket
+  buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Every
+  other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
+  container's root can't, and the user namespace is what holds.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
   the overlay, `/dev`, devpts, `/proc` and its masks, `/sys` read-only throughout, and the pivot:
