@@ -18,6 +18,8 @@ doctest = false
 [dependencies]
 emu-ext4.workspace = true
 emu-supervisor.workspace = true
+# Not named in the code: the zlib backend that `zip` leaves to its user.
+flate2.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
