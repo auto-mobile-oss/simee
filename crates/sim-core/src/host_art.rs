@@ -763,8 +763,6 @@ mod tests {
         }
     }
 
-    // The runtime is Linux's, so are its paths: joined on Windows they have a backslash.
-    #[cfg(unix)]
     #[test]
     fn a_framework_adds_the_images_jars_after_libcore_and_the_runners_loading_flags() {
         let f = sample_framework();
@@ -788,6 +786,9 @@ mod tests {
         assert_eq!(arg(&l, "-Dgraphics_native_classes=").as_deref(), Some("-Dgraphics_native_classes=android.graphics.Graphics"));
         assert_eq!(arg(&l, "-Dicu.data.path=").as_deref(), Some("-Dicu.data.path=/ll/data/icu/icudt75l.dat"));
         let after: Vec<&str> = l.args.iter().filter_map(|a| a.to_str()).skip_while(|a| *a != "SimeeRunner").collect();
+        // The runtime's own path, which has a backslash where it is joined on Windows.
+        let natives = Path::new("/rt").join("lib/libsimee_natives.so").display().to_string();
+        let natives = natives.as_str();
         assert_eq!(
             after[..9],
             [
@@ -795,7 +796,7 @@ mod tests {
                 "--native-lib",
                 "/ll/data/linux/lib64/libandroid_runtime.so",
                 "--native-lib",
-                "/rt/lib/libsimee_natives.so",
+                natives,
                 "--props",
                 "/fw/system/build.prop",
                 "--fonts",
