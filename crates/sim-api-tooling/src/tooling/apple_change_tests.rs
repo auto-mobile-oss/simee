@@ -1016,7 +1016,7 @@ mod native_sources {
     impl HostFetch<'_> {
         fn s3(&self) -> S3Fetch<'_> {
             let program = std::env::temp_dir().join("simee-no-such-dir/aws");
-            let source = Source { var: self.var, program, limit: Duration::from_secs(20) };
+            let source = Source::new(self.var, program, Duration::from_secs(20));
             S3Fetch { curl: &self.curl, source, now: &std::time::SystemTime::now }
         }
     }
@@ -1341,6 +1341,16 @@ mod native_sources {
             p[key] = json!("https://store.example");
             let err = stage_options(&p).expect_err("refused");
             assert!(err.contains(&format!("unknown parameter `{key}`")) && err.contains("SIMEE_RUNTIME_CACHE_ENDPOINT"), "{err}");
+        }
+    }
+
+    #[test]
+    fn where_credentials_come_from_is_no_parameter_of_a_call() {
+        for key in ["credentials", "cache_credentials"] {
+            let mut p = json!({"platform": "ios", "cache": "s3://farm/rt"});
+            p[key] = json!("instance");
+            let err = stage_options(&p).expect_err("refused");
+            assert!(err.contains(&format!("unknown parameter `{key}`")) && err.contains("SIMEE_RUNTIME_CACHE_CREDENTIALS"), "{err}");
         }
     }
 
