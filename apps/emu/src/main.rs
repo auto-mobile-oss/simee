@@ -37,6 +37,7 @@ mod locale;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod netsim;
 mod on_signal;
+mod pins;
 #[cfg_attr(not(soft), allow(dead_code))]
 mod profile;
 mod provision;
@@ -547,7 +548,7 @@ fn real_main() -> Result<ExitCode> {
             return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(vkprobe::PROBE_FAILED) });
         }
     }
-    let opts = args::parse(std::env::args().skip(1))?;
+    let mut opts = args::parse(std::env::args().skip(1))?;
     // Recorded now, validated where a boot picks a renderer: `-help` and `-provision-renderer`
     // must work with a bad one.
     if let Some(dir) = &opts.renderer {
@@ -622,12 +623,29 @@ fn real_main() -> Result<ExitCode> {
         return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     let name = opts.avd.clone().context("no AVD given (use -avd NAME, or -list-avds)")?;
+    pin(&env, &name, &mut opts)?;
     // An override that can't work is an error, never a quiet other renderer.
     emu_sdk::renderer::check_env_override().map_err(anyhow::Error::msg)?;
     if opts.dry_run {
         return dry_run(&env, &name, &opts);
     }
     boot(&env, &name, &opts, signals, launched)
+}
+
+/// The settings the project pins for this kind of host, put on a boot's options ([`pins`]) and said.
+fn pin(env: &emu_avd::Env, name: &str, opts: &mut args::Opts) -> Result<()> {
+    let from = pins::look_from(std::env::var(sim_core::android_pins::LOOKUP_VAR).ok().as_deref());
+    let Some(pinned) = pins::find(opts, from.as_deref()).map_err(anyhow::Error::msg)? else { return Ok(()) };
+    let form_factor = opts.load(env, name)?.profile().kind.form_factor;
+    let used = pins::apply(opts, &pinned, form_factor, |var| std::env::var(var).ok());
+    if let Some(source) = opts.renderer_source {
+        emu_sdk::fork::set_pinned(source);
+    }
+    if !used.is_empty() {
+        eprintln!("emu: {} from {}", used.join(", "), pinned.file.display());
+        opts.pinned_in = Some(std::path::absolute(&pinned.file).unwrap_or(pinned.file));
+    }
+    Ok(())
 }
 
 /// `-accel-check`: whether this host can boot a guest, and what runs it or what's missing (stock
@@ -681,8 +699,8 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     let avd = opts.load(env, name)?;
     instance::unmodified_image(&avd, opts)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
-    #[cfg_attr(not(soft), allow(unused_mut))]
     let mut plan = instance::BootPlan::new(&avd, opts, renderer);
+    plan.vulkan = plan.renderer.as_deref().map(|lib64| instance::vulkan_line(&avd, opts, lib64));
     // Which board the boot would run on; where it would refuse (`-accel on` without KVM), so does this.
     #[cfg_attr(not(soft), allow(unused_mut))]
     let mut no_board = None::<String>;
@@ -974,9 +992,9 @@ fn boot(
         report_console::report(spec, inst.console_port).map_err(anyhow::Error::msg)?;
     }
     let _advert_guard = AdvertGuard(&held);
-    let grpc_lines = start_grpc(&inst, opts);
+    let extra = start_grpc(&inst, opts) + &pins::advertised(opts);
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
-        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &grpc_lines);
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &extra);
     // Live display + input for the desktop app (<avd>/simee/display.sock).
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.

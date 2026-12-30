@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
+use emu_avd::pick::{self, Accel, NoAccel, WhyOwn};
 use emu_vmm::hv::x86::{CODE_CACHE_VAR, CPU_VAR, Cpu, Engine, SoftError, code_cache_mb, set_code_cache_mb};
 
 use crate::{args, console, display_server, fold, instance};
@@ -108,6 +109,15 @@ fn no_own_cpu(own: &SoftError) -> String {
     )
 }
 
+impl From<WhyOwn> for WhySoft {
+    fn from(why: WhyOwn) -> WhySoft {
+        match why {
+            WhyOwn::AccelOff => WhySoft::AccelOff,
+            WhyOwn::NoKvm(why) => WhySoft::NoKvm(why),
+        }
+    }
+}
+
 /// The error on a host where nothing can run the guest: why KVM doesn't, why simee's own CPU can't, and what to do about each.
 fn cannot_run(kvm: &WhySoft, own: &SoftError) -> String {
     let kvm = match kvm {
@@ -117,8 +127,8 @@ fn cannot_run(kvm: &WhySoft, own: &SoftError) -> String {
     format!("nothing here can run an x86_64 guest. KVM: {kvm}. And {}", no_own_cpu(own))
 }
 
-/// The CPU for `-accel` (`accel`: None is auto), a board named `native`, and the CPU that [`CPU_VAR`] asks for: KVM wherever that is
-/// usable (`kvm`) and otherwise simee's own CPU, if that can run here (`own`). One asked for by name never turns into another,
+/// The CPU for `-accel` (`accel`: None is auto), a board named `native`, and the CPU that [`CPU_VAR`] asks for: [`pick::accel`]'s where
+/// neither is named. One asked for by name never turns into another,
 /// `-accel on` is KVM or nothing, and the interpreter, which is many times slower, runs only when it is named.
 fn pick_cpu(
     native: bool,
@@ -144,21 +154,19 @@ fn pick_cpu(
             _ => kvm().map(|()| Pick::Kvm).map_err(|why| format!("{CPU_VAR}=kvm: {why}")),
         };
     }
-    let without_kvm = |why: WhySoft| match own() {
-        Ok(()) => Ok(Pick::Soft(Engine::Translate, why)),
-        Err(own) => Err(cannot_run(&why, &own)),
-    };
-    match (native, accel) {
-        (true, Some(false)) => {
-            Err(format!("{BOARD_VAR}=native runs on KVM alone; drop -accel off, or unset {BOARD_VAR} to use simee's own CPU"))
-        }
-        (true, _) => kvm().map(|()| Pick::Kvm).map_err(|why| format!("{BOARD_VAR}=native: {why}")),
-        (false, Some(false)) => without_kvm(WhySoft::AccelOff),
-        (false, Some(true)) => kvm().map(|()| Pick::Kvm).map_err(|why| format!("-accel on: {why}")),
-        (false, None) => match kvm() {
-            Ok(()) => Ok(Pick::Kvm),
-            Err(why) => without_kvm(WhySoft::NoKvm(why)),
-        },
+    if native {
+        return match accel {
+            Some(false) => {
+                Err(format!("{BOARD_VAR}=native runs on KVM alone; drop -accel off, or unset {BOARD_VAR} to use simee's own CPU"))
+            }
+            _ => kvm().map(|()| Pick::Kvm).map_err(|why| format!("{BOARD_VAR}=native: {why}")),
+        };
+    }
+    match pick::accel(accel, kvm, own) {
+        Ok(Accel::Kvm) => Ok(Pick::Kvm),
+        Ok(Accel::Own(why)) => Ok(Pick::Soft(Engine::Translate, why.into())),
+        Err(NoAccel::KvmAsked(why)) => Err(format!("-accel on: {why}")),
+        Err(NoAccel::Neither(why, own)) => Err(cannot_run(&why.into(), &own)),
     }
 }
 
@@ -493,9 +501,9 @@ fn start(
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);
-    let grpc_lines = crate::start_grpc(&inst, opts);
+    let extra = crate::start_grpc(&inst, opts) + &crate::pins::advertised(opts);
     *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
-        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &grpc_lines);
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, inst.adb_port, inst.instance_id.as_deref(), &extra);
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);
@@ -503,41 +511,9 @@ fn start(
     crate::exit_after_stop(code, &mut crate::Shutdown { inst: &inst, held: &held, avd_dir: &avd.dir, display, verbose: opts.verbose })
 }
 
-/// The libraries (or library versions) `library` links that this host doesn't have, as glibc's
-/// `ldd` names them. Empty when it all resolves, and when `ldd` can't say: the driver is tried then.
-pub fn missing_libraries(library: &std::path::Path) -> Vec<String> {
-    let out = std::process::Command::new("ldd").arg(library).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output();
-    out.map(|o| unresolved(&format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))).unwrap_or_default()
-}
-
-/// What `ldd` prints as not found: `libX.so.1 => not found`, or ``version `GLIBC_2.38' not found``.
-fn unresolved(ldd: &str) -> Vec<String> {
-    let mut missing: Vec<String> = Vec::new();
-    for line in ldd.lines().filter(|l| l.contains("not found")) {
-        let name = match line.split_once("version `").and_then(|(_, rest)| rest.split_once('\'')) {
-            Some((version, _)) => version,
-            None => line.split_whitespace().next().unwrap_or_default(),
-        };
-        if !name.is_empty() && !missing.iter().any(|m| m == name) {
-            missing.push(name.to_owned());
-        }
-    }
-    missing
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ldd_names_the_missing_libraries_and_versions_once() {
-        let ldd = "\tlinux-vdso.so.1 (0x00007ffd)\n\tlibxshmfence.so.1 => not found\n\tlibc.so.6 => /lib/libc.so.6 (0x00007f)\n\
-                   /l/libvulkan_lvp.so: /lib/libc.so.6: version `GLIBC_2.38' not found (required by /l/libvulkan_lvp.so)\n\
-                   \tlibxshmfence.so.1 => not found\n";
-        assert_eq!(unresolved(ldd), ["libxshmfence.so.1", "GLIBC_2.38"]);
-        assert!(unresolved("\tstatically linked\n").is_empty());
-        assert!(missing_libraries(&std::env::current_exe().expect("exe")).is_empty(), "this test runs, so its libraries are here");
-    }
 
     #[test]
     fn a_setting_that_asked_for_qemu_ends_the_start() {

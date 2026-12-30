@@ -711,8 +711,8 @@ doesn't offer what is asked stops the boot with the reason (#4159): Android woul
 The Vulkan-only renderer (see "Vulkan-only renderer" under the performance notes) applies only to
 guests whose GLES is ANGLE on their own Vulkan. Every other image keeps the GLES encoder over a
 renderer with GL, so it still pays the readback and retiling the Vulkan-only renderer removes. The
-choice is `default_egl` in [`apps/emu/src/instance.rs`](../apps/emu/src/instance.rs); `EMU_GUEST_EGL`
-overrides it. A guest also needs bootconfig for the Vulkan-only renderer (`guest_on_angle`).
+choice is `default_egl` in [`crates/emu-avd/src/pick.rs`](../crates/emu-avd/src/pick.rs); `EMU_GUEST_EGL`
+overrides it, and `simee doctor --recommend` lists it per installed image ([host-settings.md](host-settings.md)). A guest also needs bootconfig for the Vulkan-only renderer (`guest_on_angle`).
 
 | Image | Guest GLES | Renderer | Why |
 |---|---|---|---|
