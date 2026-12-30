@@ -58,6 +58,12 @@ cat >"$agent/contract-swift.sh" <<'STUB'
 #!/bin/sh
 : >"$1"
 STUB
+# ProtoViewer's build copies its own files and signs the app.
+cp -R "$here/../ondevice/ios/prototype-agent/ProtoViewer" "$agent/"
+mkdir -p "$agent/Viewer"
+cp "$here/../ondevice/ios/prototype-agent/Viewer/icons.py" "$agent/Viewer/"
+printf '#!/bin/sh\n' >"$work/bin/codesign"
+chmod +x "$work/bin/codesign"
 cat >"$work/bin/xcrun" <<'STUB'
 #!/bin/sh
 echo "xcrun $*" >>"$FAKE_BAZEL_LOG"
@@ -202,6 +208,10 @@ check "the whole iOS build with Bazel copies the fixture apps too" \
   "$(grep -q '^test .*//ondevice/ios/\.\.\.' "$work/log" && grep -q '^ios-fixture .*/Playground.app$' "$work/stdout" && echo ok)"
 check "and --test compiles both halves of the prototype agent for the simulator" \
   "$(grep -q '^xcrun --sdk iphonesimulator swiftc .*ios17.0-simulator.*/Sheet.swift.*/Core.swift.*/PrototypeContractData.swift' "$work/log" && echo ok)"
+
+check "and links ProtoViewer without the agent's loader or server" \
+  "$(grep -q '^xcrun .* -module-name AutoMobileProtoViewer .*/ProtoViewerApp.swift' "$work/log" &&
+    ! grep -q '^xcrun .*AutoMobileProtoViewer .*\(Loader\.c\|/PrototypeAgent\.swift\|/PrototypeServer\.swift\|/PrototypeViewerHost\.swift\)' "$work/log" && echo ok)"
 
 chmod -R u+w "$work"
 exit $((fails > 0))
