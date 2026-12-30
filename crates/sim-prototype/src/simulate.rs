@@ -202,7 +202,9 @@ mod tests {
     fn an_event_is_one_the_contract_has_with_an_object_that_fits() {
         check_event("location.updated", &json!({"latitude": 1})).unwrap();
         let alert = json!({"title": "Ada", "body": "Hi", "channel": "chat", "group": "g", "badge": 1});
-        for push in [json!({"type": "m"}), json!({"type": "m", "data": {"x": "y".repeat(4060)}}), json!({"type": "m", "notification": alert})] {
+        for push in
+            [json!({"type": "m"}), json!({"type": "m", "data": {"x": "y".repeat(4060)}}), json!({"type": "m", "notification": alert})]
+        {
             check_event("notifications.push", &push).unwrap();
         }
         for data in [json!({"productId": "pro", "change": "renew"}), json!({"transactionId": "t1", "resolution": "declined"})] {

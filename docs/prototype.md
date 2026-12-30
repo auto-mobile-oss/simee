@@ -544,6 +544,8 @@ and `badge`. The whole push is at most 4096 bytes, as with APNs.
   handler reads `{"event": "/type"}` and `{"event": "/data/sender"}`.
 - Without a handler the `notification` is posted by the system, on its `channel` or else the first declared one. A tap
   on it runs `notifications.opened` with the push's `data`, so it can open a screen. Each push posts one of its own.
+  CtrlProxy draws a full-screen prototype above Android's notification shade: dismiss it to reach the notification, and
+  the handler runs when the prototype is next shown.
 
 The answer has `handled`, whether a handler took it, and `delivery`: `foreground`, or `background` while the app is
 behind another. A notification that can't be posted, for example without the permission, is an error, and the prototype
