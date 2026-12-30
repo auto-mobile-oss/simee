@@ -11,7 +11,7 @@ mod write;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use sim_core::curl_retry;
 use sim_core::dirs::address_shown;
@@ -24,6 +24,9 @@ pub use write::{Stored, UNDO_LIMIT};
 
 /// Names the endpoint of an S3-compatible store (`https://store.example`); unset, it is AWS.
 pub const ENDPOINT_ENV: &str = "SIMEE_RUNTIME_CACHE_ENDPOINT";
+
+/// How many times more credentials that have ended are asked for again when that fails.
+const RENEWALS: u32 = 2;
 
 /// The most of an error's body that is read.
 const MAX_REFUSAL_BYTES: u64 = 64 * 1024;
@@ -175,21 +178,34 @@ struct Object {
     path: String,
 }
 
+/// The domain of AWS's own endpoints in `region`. AWS documents `amazonaws.com` for these areas (GovCloud's `us-gov-` too),
+/// `amazonaws.com.cn` for China and `amazonaws.eu` for the European Sovereign Cloud. Its isolated regions (`us-iso-`, `eu-isoe-`)
+/// have others, and a guess would send a signed request to a host that isn't theirs.
+fn domain(region: &str) -> Result<&'static str, String> {
+    let (area, rest) = region.split_once('-').unwrap_or((region, ""));
+    match area {
+        "cn" => Ok("amazonaws.com.cn"),
+        "eusc" => Ok("amazonaws.eu"),
+        "af" | "ap" | "ca" | "eu" | "il" | "me" | "mx" | "sa" | "us" if !rest.is_empty() && !rest.starts_with("iso") => Ok("amazonaws.com"),
+        _ => Err(format!("simee doesn't know where S3 is in the region '{region}': set {ENDPOINT_ENV} on this host, or check AWS_REGION")),
+    }
+}
+
 impl Object {
     /// Virtual-hosted on AWS; the bucket in the path for another store, and for a bucket with a
     /// dot, whose name AWS's certificate doesn't cover.
-    fn new(bucket: &str, endpoint: Option<&str>, region: &str, key: &str) -> Object {
+    fn new(bucket: &str, endpoint: Option<&str>, region: &str, key: &str) -> Result<Object, String> {
         let key = encoded(key);
         if let Some((scheme, host)) = endpoint.and_then(|e| e.split_once("://")) {
-            return Object { scheme: scheme.into(), host: host.into(), path: format!("/{bucket}/{key}") };
+            return Ok(Object { scheme: scheme.into(), host: host.into(), path: format!("/{bucket}/{key}") });
         }
-        let domain = if region.starts_with("cn-") { "amazonaws.com.cn" } else { "amazonaws.com" };
+        let domain = domain(region)?;
         let (host, path) = if bucket.contains('.') {
             (format!("s3.{region}.{domain}"), format!("/{bucket}/{key}"))
         } else {
             (format!("{bucket}.s3.{region}.{domain}"), format!("/{key}"))
         };
-        Object { scheme: "https".into(), host, path }
+        Ok(Object { scheme: "https".into(), host, path })
     }
 
     fn url(&self) -> String {
@@ -256,6 +272,14 @@ fn refusal(shown: &str, status: u16, code: Option<&'static str>) -> String {
     });
     let code = code.map(|c| format!(", {c}")).unwrap_or_default();
     format!("fetching {shown}: {why} (HTTP {status}{code})")
+}
+
+/// `refusal`, with why the credentials weren't replaced.
+fn with_reason(refusal: String, none_new: Option<String>) -> String {
+    match none_new {
+        Some(why) => format!("{refusal}; asking for new credentials failed: {why}"),
+        None => refusal,
+    }
 }
 
 /// Why curl ended without an answer, from its exit code: its own text isn't repeated.
@@ -344,12 +368,26 @@ struct Signer {
     region: String,
     /// A store refused the first ones, and new ones were asked for; none of its answers has been good since.
     refreshed: bool,
+    /// Why there were no new ones to ask with.
+    none_new: Option<String>,
+}
+
+impl Signer {
+    /// The store's refusal, with why the credentials it may be about weren't replaced.
+    fn refused(&self, status: u16, code: Option<&'static str>) -> Refused {
+        Refused::Status(status, code, self.none_new.clone().filter(|_| matches!(status, 400 | 403)))
+    }
+
+    /// The store took the credentials: a refusal after this is a new one.
+    fn taken(&mut self) {
+        (self.refreshed, self.none_new) = (false, None);
+    }
 }
 
 /// Why there is no answer.
 enum Refused {
-    /// The store's own, and the code it gave when it is one of [`CODES`].
-    Status(u16, Option<&'static str>),
+    /// The store's own, the code it gave when it is one of [`CODES`], and why there were no new credentials to try with.
+    Status(u16, Option<&'static str>, Option<String>),
     Other(String),
 }
 
@@ -362,7 +400,7 @@ impl From<String> for Refused {
 impl Refused {
     fn said(self, shown: &str) -> String {
         match self {
-            Refused::Status(status, code) => refusal(shown, status, code),
+            Refused::Status(status, code, none_new) => with_reason(refusal(shown, status, code), none_new),
             Refused::Other(why) => why,
         }
     }
@@ -403,7 +441,7 @@ impl<'a> S3Fetch<'a> {
             return Ok(());
         }
         let mut signer = self.signer(region.as_deref(), canceled)?;
-        let object = Object::new(bucket, endpoint.as_deref(), &signer.region, &key);
+        let object = Object::new(bucket, endpoint.as_deref(), &signer.region, &key)?;
         self.answer(&mut signer, &object, "", &shown, dest, max, canceled, progress).map_err(|e| e.said(&shown))
     }
 
@@ -416,7 +454,7 @@ impl<'a> S3Fetch<'a> {
         let under = if prefix.is_empty() { String::new() } else { format!("{prefix}/") };
         let shown = format!("s3://{bucket}/{under}");
         let mut signer = self.signer(region.as_deref(), canceled)?;
-        let root = Object::new(bucket, endpoint.as_deref(), &signer.region, "");
+        let root = Object::new(bucket, endpoint.as_deref(), &signer.region, "")?;
         let (mut found, mut from) = (Vec::new(), None);
         for _ in 0..MAX_PAGES {
             let _ = std::fs::remove_file(scratch);
@@ -424,7 +462,7 @@ impl<'a> S3Fetch<'a> {
             let got = self.answer(&mut signer, &root, &query, &shown, scratch, MAX_PAGE_BYTES, canceled, &|_| {});
             let text = match got {
                 Ok(()) => read_bounded(scratch, MAX_PAGE_BYTES),
-                Err(Refused::Status(403, None | Some("AccessDenied"))) => return Ok(None),
+                Err(Refused::Status(403, None | Some("AccessDenied"), _)) => return Ok(None),
                 Err(e) => return Err(e.said(&shown)),
             };
             let _ = std::fs::remove_file(scratch);
@@ -444,23 +482,32 @@ impl<'a> S3Fetch<'a> {
             Some(r) => r.to_owned(),
             None => self.source.configured_region(&self.curl.program, canceled)?,
         };
-        Ok(Signer { credentials, expires, region, refreshed: false })
+        Ok(Signer { credentials, expires, region, refreshed: false, none_new: None })
     }
 
-    /// Has `signer` get new credentials when its own end soon.
+    /// Has `signer` get new credentials when its own end soon. Once they have ended, a service that doesn't answer is asked again
+    /// twice: a long transfer shouldn't end with one lost answer.
     fn renew(&self, signer: &mut Signer, canceled: &dyn Fn() -> bool) -> Result<(), String> {
         let Some(expires) = signer.expires else { return Ok(()) };
         let now = (self.now)();
         if !instance_role::ends_soon(expires, now) {
             return Ok(());
         }
-        match self.source.credentials(&self.curl.program, self.now, None, canceled) {
-            Ok((credentials, expires)) => (signer.credentials, signer.expires) = (credentials, expires),
-            Err(why) if canceled() || expires <= now => return Err(why),
-            // The ones it has are good for some minutes more.
-            Err(_) => {}
+        let mut tries = 0;
+        loop {
+            match self.source.credentials(&self.curl.program, self.now, None, canceled) {
+                Ok((credentials, expires)) => {
+                    (signer.credentials, signer.expires) = (credentials, expires);
+                    return Ok(());
+                }
+                Err(_) if canceled() => return Err("canceled".into()),
+                // The ones it has are good for some minutes more.
+                Err(_) if expires > now => return Ok(()),
+                Err(why) if tries == RENEWALS => return Err(why),
+                Err(_) => pause(Duration::from_secs(2).min(self.curl.longest_wait), canceled)?,
+            }
+            tries += 1;
         }
-        Ok(())
     }
 
     /// Whether a refusal with `status` is worth another try with new credentials, which `signer` then has.
@@ -476,7 +523,11 @@ impl<'a> S3Fetch<'a> {
                 Ok(true)
             }
             _ if canceled() => Err("canceled".to_owned().into()),
-            _ => Ok(false),
+            Err(why) => {
+                signer.none_new = Some(why);
+                Ok(false)
+            }
+            Ok(_) => Ok(false),
         }
     }
 
@@ -525,14 +576,14 @@ impl<'a> S3Fetch<'a> {
                     if self.refreshed(signer, status, canceled)? {
                         continue;
                     }
-                    curl_retry::retry(Some(22), Some(status), retried).ok_or(Refused::Status(status, code))?
+                    curl_retry::retry(Some(22), Some(status), retried).ok_or_else(|| signer.refused(status, code))?
                 }
                 Some(_) if tried.exit.success() => {
                     if length() > max {
                         let _ = std::fs::remove_file(dest);
                         return Err(format!("{shown} sent more than the {max} bytes allowed").into());
                     }
-                    signer.refreshed = false;
+                    signer.taken();
                     return if dest.is_file() { Ok(()) } else { Err(format!("fetching {shown}: curl saved nothing").into()) };
                 }
                 // The store answered a range with the whole object: curl's 33.
@@ -542,8 +593,9 @@ impl<'a> S3Fetch<'a> {
                     continue;
                 }
                 _ => {
-                    // It took the credentials: a refusal after this is a new one.
-                    signer.refreshed &= length() <= have;
+                    if length() > have {
+                        signer.taken();
+                    }
                     retried = self.curl.counted(retried, have, length());
                     curl_retry::retry(tried.exit.code(), None, retried)
                         .ok_or_else(|| format!("fetching {shown}: {}", curl_failure(tried.exit.code())))?

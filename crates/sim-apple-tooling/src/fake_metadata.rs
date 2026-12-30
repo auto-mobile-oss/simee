@@ -92,6 +92,11 @@ impl Metadata {
         self.state().says.insert(path.to_owned(), Said { status, headers, body: body.to_owned() });
     }
 
+    /// Answers `path` as an instance does again.
+    pub(crate) fn unsay(&self, path: &str) {
+        self.state().says.remove(path);
+    }
+
     /// Answers `path` this much later from now on.
     pub(crate) fn wait(&self, path: &str, late: Duration) {
         self.state().waits.insert(path.to_owned(), late);

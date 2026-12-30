@@ -1002,12 +1002,13 @@ instance's profile, which it asks the instance metadata service for. This holds 
 - It is a host's setting and not a call's parameter: without it simee sends the metadata service nothing, whatever a call says. Every
   process that may use simee on that host can then read, and with `cache_write` write, what the role can, so keep the role small.
   A value simee doesn't know is an error that names the setting.
-- Only version 2 of the service (IMDSv2) is used, at its fixed address `169.254.169.254`, without a proxy. When
+- Only version 2 of the service (IMDSv2) is used, at its fixed address `169.254.169.254`, so over IPv4 only, without a proxy. When
   simee runs in a container or a VM on the instance, the instance's metadata hop limit has to allow for it.
 - Credentials are kept in memory and replaced 4 minutes before they end, or when the store answers 400 or 403. A long download goes on where
   it stopped, and an upload with its next part.
 - What fails is named: no metadata service (the host isn't an EC2 instance, or the service is off), no token (it has version 1 only),
-  no role attached, or the role refused. The requests together take about 5 s at most; on a host that isn't on EC2 the first one ends after 1 or 2 s. The stage then goes on to its next source, as it does without credentials.
+  no role attached, or the role refused. A lookup takes about 5 s at most, the credentials and the region each; on a host that isn't on EC2 it ends after 1 or 2 s. When the store refuses the
+  credentials and there are no new ones, the message has both reasons. During a transfer, credentials that have ended are asked for up to three times. The stage then goes on to its next source, as it does without credentials.
 - The credentials endpoints of ECS and EKS aren't read.
 
 **Region.** `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `aws configure get region`, then `us-east-1`
@@ -1015,6 +1016,8 @@ when the CLI is missing or names none; a CLI that doesn't answer in time is an e
 `SIMEE_RUNTIME_CACHE_CREDENTIALS=instance` the instance's own region takes the place of `us-east-1`; when the service doesn't tell it,
 that is an error, so set `AWS_REGION` for a store that isn't AWS on a host that isn't an instance.
 simee doesn't follow a store's redirect to another region: it says to check the region.
+simee knows AWS's addresses in its public regions, GovCloud, China and the European Sovereign Cloud. For another region, such as an isolated one, it asks for
+`SIMEE_RUNTIME_CACHE_ENDPOINT` (next).
 
 **A compatible store.** Set `SIMEE_RUNTIME_CACHE_ENDPOINT=https://store.example:9000` on the host. It
 is a host's setting and not a call's parameter, so a caller can't choose where signed requests go. It is a scheme, a

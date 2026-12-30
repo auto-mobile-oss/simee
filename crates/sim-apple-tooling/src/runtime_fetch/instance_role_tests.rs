@@ -160,7 +160,12 @@ mod over_http {
         let first = role.credentials(&curl(), at(START), None, &never).expect("credentials").credentials;
         srv.say(TOKEN, 503, &[], "");
         assert_eq!(key_of(role.credentials(&curl(), at(END - 60), None, &never)), key(1));
-        // Not when a store refused them, or when they have ended.
+        // Not for the call whose store refused them; the others go on with them until they end.
+        for refused in [Some(&first), None, Some(&first), None] {
+            let got = role.credentials(&curl(), at(START + 60), refused, &never);
+            assert_eq!(got.is_ok(), refused.is_none(), "{got:?}");
+        }
+        // Neither near their end, nor when they have ended.
         for (now, refused) in [(END - 60, Some(&first)), (END, None)] {
             let err = role.credentials(&curl(), at(now), refused, &never).expect_err("none");
             assert!(err.contains("no token (HTTP 503)"), "{err}");
@@ -282,6 +287,28 @@ mod over_http {
         }
         let left: Vec<_> = std::fs::read_dir(&*d).expect("dir").flatten().map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 2, "no file has an answer: {left:?}");
+    }
+
+    #[test]
+    fn a_call_that_waits_for_a_refused_one_keeps_what_is_good() {
+        let srv = Metadata::start(&[(1, at(END))]);
+        let role = role(&srv);
+        let first = role.credentials(&curl(), at(START), None, &never).expect("credentials").credentials;
+        srv.say(TOKEN, 503, &[], "");
+        srv.wait(TOKEN, Duration::from_secs(2));
+        let before = srv.log().len();
+        std::thread::scope(|s| {
+            let asks = s.spawn(|| role.credentials(&curl(), at(START), Some(&first), &never).expect_err("no token"));
+            while srv.log().len() == before {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let refused_too = s.spawn(|| role.credentials(&curl(), at(START), Some(&first), &never).expect_err("no token"));
+            // One near the end of the credentials waits, fails with the first and still has them.
+            assert_eq!(key_of(role.credentials(&curl(), at(END - 60), None, &never)), key(1));
+            assert_eq!(key_of(role.credentials(&curl(), at(START), None, &never)), key(1));
+            assert_eq!(refused_too.join().expect("call"), asks.join().expect("call"));
+        });
+        assert_eq!(srv.log().len(), before + 1);
     }
 
     #[test]

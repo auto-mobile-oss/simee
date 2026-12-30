@@ -1,6 +1,6 @@
 //! The credentials of the role an EC2 instance has, and its region, from the instance metadata service
 //! (#6184): version 2 of it only (IMDSv2), and only on a host that asks for it with
-//! [`CREDENTIALS_ENV`](super::aws_credentials::CREDENTIALS_ENV).
+//! [`CREDENTIALS_ENV`].
 //!
 //! - **The address** is [`ADDRESS`], a constant. No variable, setting or call changes it; only this crate's own
 //!   tests can make an [`InstanceRole`] with another.
@@ -53,8 +53,10 @@ pub(super) fn ends_soon(expires: SystemTime, now: SystemTime) -> bool {
 
 /// What this process knows from the service.
 struct Known {
-    /// How the last request for credentials ended, and when.
-    last: Option<(Instant, Result<Temporary, String>)>,
+    /// The last credentials, and when they came.
+    kept: Option<(Instant, Temporary)>,
+    /// Why the last request that failed did, and when.
+    failed: Option<(Instant, String)>,
     region: Option<String>,
 }
 
@@ -131,7 +133,7 @@ fn failure(e: &NoAnswer) -> String {
 
 impl InstanceRole {
     const fn new(address: Cow<'static, str>, request: Duration, whole: Duration) -> InstanceRole {
-        InstanceRole { address, request, whole, known: Mutex::new(Known { last: None, region: None }) }
+        InstanceRole { address, request, whole, known: Mutex::new(Known { kept: None, failed: None, region: None }) }
     }
 
     /// A stand-in's, for this crate's tests.
@@ -162,27 +164,35 @@ impl InstanceRole {
     ) -> Result<Temporary, String> {
         let came = Instant::now();
         let mut known = self.known(canceled)?;
-        let kept = match &known.last {
-            // Another call asked while this one waited: its answer is this one's too.
-            Some((at, got)) if *at >= came => return got.clone(),
-            Some((_, Ok(t))) if Some(&t.credentials) != refused => Some(t.clone()),
-            _ => None,
-        };
-        if let Some(t) = kept.as_ref().filter(|t| !ends_soon(t.expires, now)) {
+        // Another call fetched them while this one waited.
+        if let Some((at, t)) = &known.kept
+            && *at >= came
+        {
             return Ok(t.clone());
         }
-        let asking = Asking { curl, until: Instant::now() + self.whole, canceled };
-        let got = match self.fetch(&asking) {
-            Err(_) if canceled() => return Err("canceled".into()),
-            // The ones kept are good for some minutes more.
-            Err(why) => match kept.filter(|t| t.expires > now) {
-                Some(t) => Ok(t),
-                None => Err(format!("no AWS credentials from this instance's role ({CREDENTIALS_ENV}={INSTANCE}): {why}")),
-            },
-            Ok(t) => Ok(t),
+        let good = known.kept.as_ref().map(|(_, t)| t).filter(|t| Some(&t.credentials) != refused && t.expires > now).cloned();
+        if let Some(t) = good.as_ref().filter(|t| !ends_soon(t.expires, now)) {
+            return Ok(t.clone());
+        }
+        // Another call failed while this one waited: that is this one's answer too.
+        let why = match known.failed.as_ref().filter(|(at, _)| *at >= came) {
+            Some((_, why)) => why.clone(),
+            None => {
+                let asking = Asking { curl, until: Instant::now() + self.whole, canceled };
+                let why = match self.fetch(&asking) {
+                    Ok(t) => {
+                        known.kept = Some((Instant::now(), t.clone()));
+                        return Ok(t);
+                    }
+                    Err(_) if canceled() => return Err("canceled".into()),
+                    Err(why) => format!("no AWS credentials from this instance's role ({CREDENTIALS_ENV}={INSTANCE}): {why}"),
+                };
+                known.failed = Some((Instant::now(), why.clone()));
+                why
+            }
         };
-        known.last = Some((Instant::now(), got.clone()));
-        got
+        // The ones kept stay: one call's refusal can be about its object only, and near their end they are good for some minutes more.
+        good.ok_or(why)
     }
 
     /// The region this instance is in.

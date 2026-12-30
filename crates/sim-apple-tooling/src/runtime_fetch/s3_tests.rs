@@ -104,11 +104,26 @@ fn an_endpoint_is_https_or_this_host() {
 
 #[test]
 fn an_objects_address() {
-    let url = |bucket, endpoint, region| Object::new(bucket, endpoint, region, "rt/ios-1/a+b=c.dmg").url();
+    let url = |bucket, endpoint, region| Object::new(bucket, endpoint, region, "rt/ios-1/a+b=c.dmg").expect("an address").url();
     assert_eq!(url("farm", None, "eu-west-1"), "https://farm.s3.eu-west-1.amazonaws.com/rt/ios-1/a%2Bb%3Dc.dmg");
     assert_eq!(url("fa.rm", None, "eu-west-1"), "https://s3.eu-west-1.amazonaws.com/fa.rm/rt/ios-1/a%2Bb%3Dc.dmg");
     assert_eq!(url("farm", None, "cn-north-1"), "https://farm.s3.cn-north-1.amazonaws.com.cn/rt/ios-1/a%2Bb%3Dc.dmg");
     assert_eq!(url("farm", Some("http://127.0.0.1:9"), "x"), "http://127.0.0.1:9/farm/rt/ios-1/a%2Bb%3Dc.dmg");
+}
+
+#[test]
+fn a_regions_domain_is_known_or_refused() {
+    for region in ["us-east-1", "us-gov-west-1", "eu-central-2", "ap-southeast-7", "af-south-1", "ca-west-1", "il-central-1", "me-south-1"]
+    {
+        assert_eq!(domain(region), Ok("amazonaws.com"), "{region}");
+    }
+    assert_eq!((domain("mx-central-1"), domain("sa-west-1")), (Ok("amazonaws.com"), Ok("amazonaws.com")));
+    assert_eq!((domain("cn-northwest-1"), domain("eusc-de-east-1")), (Ok("amazonaws.com.cn"), Ok("amazonaws.eu")));
+    for region in ["us-iso-east-1", "us-isob-east-1", "us-isof-south-1", "eu-isoe-west-1", "xx-new-1", "us", "auto"] {
+        let err = Object::new("farm", None, region, "a").expect_err(region);
+        assert!(err.contains("SIMEE_RUNTIME_CACHE_ENDPOINT") && err.contains(region), "{err}");
+        Object::new("farm", Some("https://store.example"), region, "a").expect("the endpoint says where");
+    }
 }
 
 #[test]
@@ -572,6 +587,68 @@ mod over_http {
         let from = |n: u32| Some(format!("bytes={n}-"));
         assert_eq!(ranges, [None, from(40_000), from(40_000), from(70_000), from(70_000)]);
         assert_eq!((keys(&srv), service.asked()), (vec![key(1), key(1), key(2), key(2), key(3)], 3));
+    }
+
+    #[test]
+    fn a_refusal_says_why_there_were_no_new_credentials() {
+        let (srv, d) = (Server::start(vec![(PATH.into(), body())]), dir("none-new"));
+        let (service, role) = instance();
+        fetch_by(&role, &vars(BY_ROLE), &cache(&srv), &d.join("a"), &start).expect("the first ones");
+        service.say(TOKEN, 503, &[], "");
+        for (status, code, says) in [(403, "AccessDenied", "the object isn't there, or"), (400, "ExpiredToken", "check the region")] {
+            srv.answer(PATH, status, &[], &denied(code));
+            let err = fetch_by(&role, &vars(BY_ROLE), &cache(&srv), &d.join("b"), &start).expect_err("refused");
+            assert!(err.contains(says) && err.contains(&format!("(HTTP {status}, {code}); asking for new credentials failed: ")), "{err}");
+            assert!(err.ends_with("no token (HTTP 503), and simee uses IMDSv2 only"), "{err}");
+        }
+        // Another status isn't about them, and the next call still has the ones kept.
+        srv.answer(PATH, 404, &[], &denied("NoSuchKey"));
+        let err = fetch_by(&role, &vars(BY_ROLE), &cache(&srv), &d.join("b"), &start).expect_err("not there");
+        assert!(err.ends_with("(HTTP 404, NoSuchKey)"), "{err}");
+        fetch_by(&role, &vars(BY_ROLE), &cache(&srv), &d.join("b"), &start).expect("still good");
+    }
+
+    #[test]
+    fn credentials_that_ended_are_asked_for_again_when_that_fails() {
+        // Fails once, fails always, and is canceled while it waits.
+        for (fails, cancels) in [(1, false), (u32::MAX, false), (u32::MAX, true)] {
+            let (srv, d) = (Server::start(vec![(PATH.into(), body())]), dir("renew"));
+            srv.cut(PATH, 40_000);
+            let (service, role) = instance();
+            let ended = || !srv.requests().is_empty();
+            let now = || {
+                if ended() && service.log().len() == 3 {
+                    service.say(TOKEN, 503, &[], "");
+                }
+                start() + if ended() { Duration::from_secs(6 * 3600 + 60) } else { Duration::ZERO }
+            };
+            let canceled = || {
+                let tokens = service.log().iter().filter(|l| l.ends_with(TOKEN)).count();
+                if fails == 1 && tokens == 2 {
+                    service.unsay(TOKEN);
+                }
+                cancels && tokens == 2
+            };
+            let var = vars(BY_ROLE);
+            let source = Source::new(&var, no_aws(), Duration::from_secs(20)).with_role(&role);
+            let curl = Curl { longest_wait: Duration::from_millis(300), ..Curl::default() };
+            let got = S3Fetch { curl: &curl, source, now: &now }.get(&cache(&srv), REL, &d.join("a"), 100_000, &canceled, &|_| {});
+            let tokens = service.log().iter().filter(|l| l.ends_with(TOKEN)).count();
+            match (fails, cancels) {
+                (1, _) => {
+                    got.expect("the second time");
+                    assert_eq!(std::fs::read(d.join("a")).expect("read"), body());
+                    assert_eq!((keys(&srv), tokens), (vec![key(1), key(2)], 3));
+                }
+                (_, false) => {
+                    let err = got.expect_err("never");
+                    assert!(err.contains("no token (HTTP 503)"), "{err}");
+                    assert_eq!((srv.requests().len(), tokens), (1, 4), "the first ones, then three tries");
+                    assert_eq!(std::fs::read(d.join("a")).expect("the part stays"), &body()[..40_000]);
+                }
+                (_, true) => assert_eq!((got, tokens), (Err("canceled".into()), 2)),
+            }
+        }
     }
 
     /// The arguments are the same for every object; what differs is on curl's standard input.
