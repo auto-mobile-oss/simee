@@ -121,18 +121,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "tooling_inventory",
         "platform?(android|ios), kind?(system_image|renderer|ffmpeg|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
-         sim_runtime|sim_device|ios_golden), sizes?(true)",
+         sim_runtime|sim_device|ios_golden), sizes?(true), os?",
         "What the host's tools take, changing nothing. Android: system images, simee's renderer revisions, the SDK's own emulator \
          package (never managed), platform-tools, .downloads, the host's ffmpeg (found or missing, its path, version and the encoders the recording transcode needs; simee never installs it), and in every known AVD home its AVDs, orphan .avd directories and \
          goldens. iOS (macOS; `apple` unless platform is ios): Xcodes, simulator runtimes with their devices, every known device \
          set (goldens `golden_ensure` recorded listed as `ios_golden`, in use while booted or cloned), and `mismatches`, SDKs paired with a \
          runtime build that isn't installed. Each item has its revision, allocated \
          bytes, last use, what references it, whether a running device uses it (null when not detected); sizes false skips the \
-         size walk",
+         size walk. `os` (#6185; Apple only: ios, tvos, watchos, visionos), else the host's `SIMEE_APPLE_OSES` (`ios,tvos`), leaves the other \
+         OSes' pairings out of `mismatches` and each Xcode's `sdks`; what is installed stays listed. `scoped_to` and `scoped_by` say so",
     ),
     (
         "tooling_check",
-        "platform?(android|ios), channel?(stable|beta|dev|canary), refresh?, offline?",
+        "platform?(android|ios), channel?(stable|beta|dev|canary), refresh?, offline?, os?",
         "Which installed tools have a newer release, changing nothing but caches. Android: system images, platform-tools and \
          simee's renderer against Google's SDK manifests, each in the channel it was installed from (`channel`, default stable, \
          when unrecorded), never a downgrade (`ahead`); the SDK's own `emulator` is sdkmanager's. Reads the day's manifest cache, \
@@ -140,7 +141,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          says the manifests are old. iOS (macOS; `apple` unless platform is ios): each Xcode and each OS's newest runtime against \
          what `xcodes` lists (when installed and not offline), and every SDK's runtime pairing (`missing` when its build isn't \
          installed and no runtime of its major.minor serves it; a download `fix` only for a build Apple's catalog lists, which is asked \
-         unless offline). `xcodes` says of each installed Xcode whether its license is accepted, its first launch done and `needs_root`",
+         unless offline). `xcodes` says of each installed Xcode whether its license is accepted, its first launch done and `needs_root`. \
+         `os`, else `SIMEE_APPLE_OSES`, as in `tooling_inventory`, leaves the other OSes' pairings and runtimes out of `matches`, `items` and the counts",
     ),
     (
         "tooling_sdk",
@@ -193,7 +195,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?, cache_write?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?, cache_write?, os?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -206,6 +208,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
          fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names \
          simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download, `skipped` when Apple's catalog doesn't list the build), \
+         limited to `os`, else to the host's `SIMEE_APPLE_OSES`, as in `tooling_inventory` (an entry of `items` outside it is refused), \
          each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once \
          the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
          through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
@@ -311,7 +314,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_setup_plan",
-        "platform?(ios|android), xcode?, runtimes?, select?, backend?(auto|native|stock), xip_sha256?, try_sudo?, api?, tag?",
+        "platform?(ios|android), xcode?, runtimes?, select?, backend?(auto|native|stock), xip_sha256?, try_sudo?, api?, tag?, os?",
         "Plan a guided setup. `platform: android` (#3671; every host): the SDK packages the host lacks (platform-tools, the system \
          image `api` (default 36) and `tag` (default google_apis) for this host's ABI, and simee's renderer off Windows), each as a \
          `tooling_install` step; on Windows the Windows Hypervisor Platform's state from `doctor`'s probe (`whpx`: `enabled`, \
@@ -330,7 +333,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `tooling_xcode`'s checks (`xip_sha256` pins it). `backend: stock` takes `xcodes` instead, only where it is installed; simee installs \
          neither it nor Homebrew. When this user can't use sudo the plan is `blocked` before any download, with what an administrator does. Then `sudo xcodebuild -license accept` and `-runFirstLaunch` where needed, `sudo xcode-select -s` with `select: true`, \
          and `xcodebuild -downloadPlatform` for each of `runtimes` (iOS, watchOS, tvOS, visionOS; default iOS) not paired with an \
-         installed runtime. Nothing is bundled: every command is the user's own tool",
+         installed runtime. `os`, else `SIMEE_APPLE_OSES`, as in `tooling_inventory`, refuses `runtimes` outside it (the default iOS too) and adds none. Nothing is bundled: every command is the user's own tool",
     ),
     (
         "tooling_xcode",
@@ -339,14 +342,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_setup",
-        "platform?(ios|android), xcode?, runtimes?, select?, backend?(auto|native|stock), xip_sha256?, try_sudo?, api?, tag?, accept_android_sdk_license?, plan_token",
+        "platform?(ios|android), xcode?, runtimes?, select?, backend?(auto|native|stock), xip_sha256?, try_sudo?, api?, tag?, os?, accept_android_sdk_license?, plan_token",
         "Run a reviewed guided-setup plan. `platform: android` (#3671): the steps in order, the downloads through `tooling_install` \
          with the token as their confirmation; the elevated step shows one UAC prompt (simee never elevates silently; a declined \
          prompt stops with `declined`), and on Windows the run ends with `status: needs_restart` (simee never restarts the machine): \
          after the restart, repeat the call with the same token and what is left runs, the rest `already_done`. `status` is \
          `complete`, `needs_restart`, `needs_license` (a download's license isn't accepted: repeat with `accept_android_sdk_license: true` \
          and the same token; setup never accepts it for you), `declined`, `failed` or `cancelled`; every step is logged to the setup log. Apple's (#1357; \
-         macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is \
+         macOS only): the same options as `tooling_setup_plan` (`os`, else `SIMEE_APPLE_OSES`, refuses `runtimes` outside it, as there) and its `plan_token`, which is \
          the one consent for everything the plan lists, the page it opens and the licenses it accepts included. A token that isn't \
          the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the \
          reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order; one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with \
