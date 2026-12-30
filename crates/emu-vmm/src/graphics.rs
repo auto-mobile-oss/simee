@@ -496,11 +496,13 @@ pub(crate) fn attach_gpu(
     slots: &mut [Option<Box<dyn virtio::VirtioDevice>>],
 ) -> Result<Renderers> {
     let Some(spec) = spec else { return Ok(Renderers::default()) };
+    let bell = Arc::new(virtio::Doorbell::default());
     let make: GpuMaker = {
+        let bell = bell.clone();
         let (width, height, display, verbose, pages) = (spec.width, spec.height, spec.display.clone(), spec.verbose, spec.pages);
         Box::new(move |renderer| {
             let window = blob_window(place, pages.are_large(), &renderer);
-            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, pages, display, verbose })
+            virtio::gpu::Gpu::new(virtio::gpu::GpuConfig { width, height, renderer, shm: place.shm, window, pages, display, verbose, bell })
         })
     };
     if !spec.pipe_gles && RENDERER.get().is_none() {
@@ -511,7 +513,7 @@ pub(crate) fn attach_gpu(
                 waiting: Some(Box::new(|| crate::launch::mark("guest probed the GPU"))),
                 ready: Some(Box::new(|| crate::launch::mark("GPU ready for the guest"))),
             };
-            slots[slots::GPU as usize] = Some(Box::new(virtio::gpu::deferred(place.shm, rx, hooks)));
+            slots[slots::GPU as usize] = Some(Box::new(virtio::gpu::deferred(place.shm, bell, rx, hooks)));
             let late = LateGpu { init: Some(init), tx, make: Some(make), mem: mem.clone(), as_area: as_area.cloned() };
             return Ok(Renderers { late: Some(late), ..Renderers::default() });
         }
@@ -1142,7 +1144,7 @@ mod tests {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
         let make: GpuMaker = Box::new(|_| panic!("no renderer to build a GPU on"));
         let late = LateGpu { init: Some(init), tx, make: Some(make), mem, as_area: None };
-        (late, virtio::gpu::deferred((RAM_BASE, 0x10_0000), rx, virtio::deferred::Hooks::default()), init_tx)
+        (late, virtio::gpu::deferred((RAM_BASE, 0x10_0000), Arc::default(), rx, virtio::deferred::Hooks::default()), init_tx)
     }
 
     /// A boot that fails between attaching its late GPU and starting its vCPUs leaves the renderer

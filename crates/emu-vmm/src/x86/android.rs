@@ -187,8 +187,8 @@ fn attach(cfg: &MachineConfig, release: Option<Release>, board: &mut Board, host
     Ok(Drawn { area, renderers })
 }
 
-/// The doorbells of `f`'s that the kernel can ring itself, waking the device's own thread (disks and
-/// networks). The rest exit: handing them to a thread that then tells the device costs the host more
+/// The doorbells of `f`'s that the kernel can ring itself, waking the device's own thread (disks, networks
+/// and the GPU). The rest exit: handing them to a thread that then tells the device costs the host more
 /// than the exit, and a boot about 2% (#4806). It holds the function weakly: devices still go first at
 /// teardown.
 fn queue_doorbells(f: &Arc<VirtioPci>) -> Vec<QueueNotify> {

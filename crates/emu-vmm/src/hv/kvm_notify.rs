@@ -1,6 +1,6 @@
 //! Virtio doorbells KVM completes in the kernel (ioeventfd), for both KVM backends: the vCPU goes
 //! straight back into the guest. A device whose worker sleeps on a [`Doorbell`] is woken by the
-//! kernel itself (disks and networks, which take most of them); one dispatcher thread tells the
+//! kernel itself (disks, networks and the GPU, which take most of them); one dispatcher thread tells the
 //! others.
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};

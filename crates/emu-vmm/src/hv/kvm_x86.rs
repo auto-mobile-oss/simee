@@ -7,7 +7,7 @@
 //!   target. The end of a level-triggered interrupt comes back as an exit for the IOAPIC, for the
 //!   vectors [`Inject::route`] announced.
 //! - **Port I/O and MMIO** arrive decoded, a string instruction as several accesses at once.
-//! - **Doorbells:** a disk's or network's is an ioeventfd ([`Hypervisor::serve_notifies`]) that wakes
+//! - **Doorbells:** a disk's, a network's or the GPU's is an ioeventfd ([`Hypervisor::serve_notifies`]) that wakes
 //!   its thread straight from the kernel. The other devices' exit.
 //! - **CPUID** is set per vCPU up front and MSRs stay in the kernel, so neither exits.
 use std::sync::atomic::{AtomicU64, Ordering};

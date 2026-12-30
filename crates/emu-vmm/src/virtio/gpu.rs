@@ -22,7 +22,7 @@ use emu_hvf::GuestRam;
 use super::legacy_asg::{self, LegacyAsg};
 use super::mmio::{F_RING_EVENT_IDX, F_RING_INDIRECT_DESC};
 use super::queue::{Chain, Queue};
-use super::{Activation, Interrupt, VirtioDevice, queue_bit};
+use super::{Activation, Doorbell, Interrupt, VirtioDevice, queue_bit};
 use crate::display::DisplaySink;
 
 pub const ID_GPU: u32 = 16;
@@ -119,35 +119,40 @@ pub struct GpuConfig {
     /// Timing of each activation on stderr (`-verbose`): the last boot's release, the first
     /// command and the first fence.
     pub verbose: bool,
+    /// What the device's worker sleeps on. The machine may hand it to the hypervisor before the
+    /// renderer, and so the device, is ready ([`deferred`]).
+    pub bell: Arc<Doorbell>,
 }
 
-enum Event {
-    Kick,
-    Fence(Fence),
-    Stop,
+/// The way to a device's worker for the renderer's signaled fences: the fence, then a ring.
+struct FenceRoute {
+    generation: u64,
+    fences: Sender<Fence>,
+    bell: Arc<Doorbell>,
 }
 
 /// Where the renderer's fence callback posts: the active device's worker, tagged with that
 /// device's generation. Set when the device activates and cleared when its worker stops, so a
 /// fence the renderer signals for a torn-down device reaches no one.
-static FENCE_SINK: Mutex<Option<(u64, Sender<Event>)>> = Mutex::new(None);
+static FENCE_SINK: Mutex<Option<FenceRoute>> = Mutex::new(None);
 
 /// Generations of [`Gpu`] devices (one per machine run), for [`FENCE_SINK`].
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
-fn fence_sink() -> MutexGuard<'static, Option<(u64, Sender<Event>)>> {
+fn fence_sink() -> MutexGuard<'static, Option<FenceRoute>> {
     FENCE_SINK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Sends the renderer's fences to `tx`, the worker of device generation `generation`.
-fn route_fences(generation: u64, tx: Sender<Event>) {
-    *fence_sink() = Some((generation, tx));
+/// Sends the renderer's fences to `fences`, whose reader, the worker of device generation
+/// `generation`, sleeps on `bell`.
+fn route_fences(generation: u64, fences: Sender<Fence>, bell: Arc<Doorbell>) {
+    *fence_sink() = Some(FenceRoute { generation, fences, bell });
 }
 
 /// Stops sending fences to generation `generation`; a newer device's route stays.
 fn unroute_fences(generation: u64) {
     let mut sink = fence_sink();
-    if sink.as_ref().is_some_and(|(g, _)| *g == generation) {
+    if sink.as_ref().is_some_and(|r| r.generation == generation) {
         *sink = None;
     }
 }
@@ -159,8 +164,10 @@ pub fn fence_handler() -> Arc<dyn Fn(Fence) + Send + Sync> {
         // first time it calls us, since a late fence is a late frame. The gpu worker's own class
         // stands if the renderer signals on it.
         emu_hvf::host::set_qos_once(emu_hvf::host::Qos::UserInteractive);
-        if let Some((_, tx)) = fence_sink().as_ref() {
-            let _ = tx.send(Event::Fence(f));
+        if let Some(to) = fence_sink().as_ref()
+            && to.fences.send(f).is_ok()
+        {
+            to.bell.ring();
         }
     })
 }
@@ -222,41 +229,44 @@ const QUEUES: usize = 2;
 const QUEUE_MAX: u16 = 1024;
 
 /// The GPU as the guest finds it before its renderer is ready, with its host-visible memory at
-/// `shm` (base, size): the [`Gpu`] `rx` delivers once it is (`super::deferred`).
+/// `shm` (base, size) and `bell` its [`GpuConfig::bell`]: the [`Gpu`] `rx` delivers once it is
+/// (`super::deferred`).
 pub fn deferred(
     shm: (u64, u64),
+    bell: Arc<Doorbell>,
     rx: std::sync::mpsc::Receiver<super::deferred::Built>,
     hooks: super::deferred::Hooks,
 ) -> super::deferred::Deferred {
-    super::deferred::Deferred::new(ID_GPU, FEATURES, QUEUES, QUEUE_MAX, rx, hooks).with_shm(SHM_HOST_VISIBLE, shm)
+    super::deferred::Deferred::new(ID_GPU, FEATURES, QUEUES, QUEUE_MAX, rx, hooks).with_shm(SHM_HOST_VISIBLE, shm).with_bell(bell)
 }
 
 pub struct Gpu {
     cfg: Arc<GpuConfig>,
     num_capsets: u32,
     generation: u64,
-    events: Sender<Event>,
-    rx: Option<Receiver<Event>>,
-    worker: Option<JoinHandle<Receiver<Event>>>,
+    fences: Sender<Fence>,
+    rx: Option<Receiver<Fence>>,
+    worker: Option<JoinHandle<Receiver<Fence>>>,
 }
 
 impl Gpu {
     pub fn new(cfg: GpuConfig) -> Gpu {
         let num_capsets = emu_gfxstream::capset::ALL.iter().filter(|&&c| cfg.renderer.capset_info(c).is_some()).count() as u32;
-        let (events, rx) = channel();
+        let (fences, rx) = channel();
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-        Gpu { cfg: Arc::new(cfg), num_capsets, generation, events, rx: Some(rx), worker: None }
+        Gpu { cfg: Arc::new(cfg), num_capsets, generation, fences, rx: Some(rx), worker: None }
     }
 
     /// Stops the worker once it has given the guest's renderer state back, then stops routing
     /// fences to it.
     fn stop_worker(&mut self) {
         if let Some(h) = self.worker.take() {
-            let _ = self.events.send(Event::Stop);
+            self.cfg.bell.stop();
             if let Ok(rx) = h.join() {
                 while rx.try_recv().is_ok() {}
                 self.rx = Some(rx);
             }
+            self.cfg.bell.restart();
         }
         unroute_fences(self.generation);
     }
@@ -297,7 +307,7 @@ impl VirtioDevice for Gpu {
         let cursor = act.queues.get(1).copied().flatten();
         self.stop_worker();
         let rx = self.rx.take().ok_or("gpu worker receiver missing")?;
-        route_fences(self.generation, self.events.clone());
+        route_fences(self.generation, self.fences.clone(), self.cfg.bell.clone());
         let capsets: Vec<u32> =
             emu_gfxstream::capset::ALL.iter().copied().filter(|&c| self.cfg.renderer.capset_info(c).is_some()).collect();
         let event_idx = act.features & F_RING_EVENT_IDX != 0;
@@ -334,7 +344,12 @@ impl VirtioDevice for Gpu {
         Ok(())
     }
     fn notify(&mut self, _queue: u16) {
-        let _ = self.events.send(Event::Kick);
+        if self.worker.is_some() {
+            self.cfg.bell.ring();
+        }
+    }
+    fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
+        Some(self.cfg.bell.clone())
     }
     fn reset(&mut self) {
         self.stop_worker();
@@ -766,23 +781,27 @@ impl Timing {
 }
 
 impl Worker {
-    fn run(&mut self, rx: &Receiver<Event>) {
-        while let Ok(ev) = rx.recv() {
-            let mut ev = Some(ev);
-            let (mut ctrl, mut cursor) = (false, false);
-            while let Some(e) = ev.take() {
-                match e {
-                    Event::Stop => return,
-                    Event::Kick => {
-                        let (c, k) = self.process();
-                        (ctrl, cursor) = (ctrl | c, cursor | k);
-                    }
-                    Event::Fence(f) => ctrl |= self.complete_fences(f),
-                }
-                ev = rx.try_recv().ok();
-            }
+    /// Serves the guest until the bell stops. A ring doesn't say what it is for, so each looks at
+    /// the fences and at both queues, and the guest gets one interrupt for all it found.
+    fn run(&mut self, fences: &Receiver<Fence>) {
+        let bell = self.cfg.bell.clone();
+        while bell.wait() {
+            let mut ctrl = self.take_fences(fences);
+            let (used, cursor) = self.process();
+            ctrl |= used;
+            // Those that signaled meanwhile: a fence made just now often has.
+            ctrl |= self.take_fences(fences);
             self.irq.raise_queues(wanted_interrupts(&self.mem, &mut [(ctrl, Some(&mut self.ctrl)), (cursor, self.cursor.as_mut())]));
         }
+    }
+
+    /// Completes every fence that has signaled; returns whether the control queue got used entries.
+    fn take_fences(&mut self, fences: &Receiver<Fence>) -> bool {
+        let mut used = false;
+        while let Ok(f) = fences.try_recv() {
+            used |= self.complete_fences(f);
+        }
+        used
     }
 
     /// Empties the device once the fences the guest still waits on have signaled or
@@ -790,14 +809,13 @@ impl Worker {
     /// every resource (the machine may free it next) and leaves its rings, resources and contexts for
     /// the next activation ([`Release`]). Writes nothing to guest memory: after a reset the
     /// virtqueues are no longer the device's.
-    fn teardown(&mut self, rx: &Receiver<Event>) {
+    fn teardown(&mut self, rx: &Receiver<Fence>) {
         let t = Instant::now();
         let waited = self.pending.len();
         let deadline = t + FENCE_SETTLE;
         while !self.pending.is_empty() {
             match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Event::Fence(f)) => drop(complete(&mut self.pending, &self.fence_ids, &f)),
-                Ok(_) => {}
+                Ok(f) => drop(complete(&mut self.pending, &self.fence_ids, &f)),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -1633,18 +1651,22 @@ mod tests {
         let (old_tx, old_rx) = channel();
         let (new_tx, new_rx) = channel();
         let (old, new) = (GENERATION.fetch_add(1, Ordering::Relaxed), GENERATION.fetch_add(1, Ordering::Relaxed));
-        route_fences(old, old_tx);
+        let (old_bell, new_bell) = (Arc::new(Doorbell::default()), Arc::new(Doorbell::default()));
+        route_fences(old, old_tx, old_bell.clone());
         handler(fence(None, 1));
-        assert!(matches!(old_rx.try_recv(), Ok(Event::Fence(f)) if f.fence_id == 1));
+        assert!(matches!(old_rx.try_recv(), Ok(f) if f.fence_id == 1));
+        assert_eq!(old_bell.wait_timeout(Duration::ZERO), Some(true), "its worker is woken for it");
         // The device reset: its worker stopped, and a fence signaled late reaches no one.
         unroute_fences(old);
         handler(fence(None, 2));
         assert!(old_rx.try_recv().is_err());
         // The next boot's device; the old one going away late doesn't take its route.
-        route_fences(new, new_tx);
+        route_fences(new, new_tx, new_bell.clone());
         unroute_fences(old);
         handler(fence(None, 3));
-        assert!(matches!(new_rx.try_recv(), Ok(Event::Fence(f)) if f.fence_id == 3));
+        assert!(matches!(new_rx.try_recv(), Ok(f) if f.fence_id == 3));
+        assert_eq!(new_bell.wait_timeout(Duration::ZERO), Some(true));
+        assert_eq!(old_bell.wait_timeout(Duration::ZERO), Some(false), "nothing for a worker that stopped");
         assert!(old_rx.try_recv().is_err());
         unroute_fences(new);
         assert!(fence_sink().is_none());
@@ -1668,6 +1690,7 @@ mod tests {
             pages: Default::default(),
             display: Arc::new(crate::display::FrameStore::default()),
             verbose: false,
+            bell: Arc::default(),
         };
         Worker {
             mem: Arc::new(ram()),

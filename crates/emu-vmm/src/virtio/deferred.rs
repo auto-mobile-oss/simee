@@ -7,9 +7,9 @@
 //! first reads the GPU's config about 0.25 s after its vCPUs start, so the vCPUs start without
 //! waiting for the renderer (docs/android.md "Launch and warm-boot breakdown").
 use std::sync::mpsc::Receiver;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{Activation, VirtioDevice};
+use super::{Activation, Doorbell, VirtioDevice};
 
 /// What a [`Deferred`] waits for: the device, or why it couldn't be built.
 pub type Built = Result<Box<dyn VirtioDevice>, String>;
@@ -34,6 +34,8 @@ pub struct Deferred {
     queue_max: u16,
     /// Its shared memory regions: (ID, base, size). A PCI function's BARs need them before the guest runs.
     shm: Vec<(u8, u64, u64)>,
+    /// What its worker sleeps on. A hypervisor that rings it needs it before the guest runs.
+    bell: Option<Arc<Doorbell>>,
     state: Mutex<Option<State>>,
 }
 
@@ -42,13 +44,29 @@ impl Deferred {
     /// entries, built when `rx` delivers it. A device that comes with another identity is
     /// refused: the guest has already been told this one.
     pub fn new(id: u32, features: u64, queues: usize, queue_max: u16, rx: Receiver<Built>, hooks: Hooks) -> Deferred {
-        Deferred { id, features, queues, queue_max, shm: Vec::new(), state: Mutex::new(Some(State::Waiting(rx, hooks))) }
+        Deferred { id, features, queues, queue_max, shm: Vec::new(), bell: None, state: Mutex::new(Some(State::Waiting(rx, hooks))) }
     }
 
     /// The same device with shared memory region `id` at (base, size), part of its identity.
     pub fn with_shm(mut self, id: u8, (base, size): (u64, u64)) -> Deferred {
         self.shm.push((id, base, size));
         self
+    }
+
+    /// The same device with `bell` the doorbell of every queue ([`VirtioDevice::doorbell`]), part of
+    /// its identity. What rings it before the device comes is still there when its worker starts.
+    pub fn with_bell(mut self, bell: Arc<Doorbell>) -> Deferred {
+        self.bell = Some(bell);
+        self
+    }
+
+    /// Whether `dev`'s queues ring the bell the machine was told of.
+    fn same_bell(&self, dev: &dyn VirtioDevice) -> bool {
+        (0..self.queues as u16).all(|q| match (dev.doorbell(q), &self.bell) {
+            (Some(theirs), Some(ours)) => Arc::ptr_eq(&theirs, ours),
+            (_, None) => true,
+            (None, Some(_)) => false,
+        })
     }
 
     fn shm(&self, id: u8) -> Option<(u64, u64)> {
@@ -72,10 +90,16 @@ impl Deferred {
             }
             let built = rx.recv().unwrap_or_else(|_| Err("its builder stopped without building it".into())).and_then(|dev| {
                 let same_shm = (0..=u8::MAX).all(|id| dev.shm_region(id) == self.shm(id));
-                if same_shm && (dev.device_id(), dev.features(), dev.num_queues()) == (self.id, self.features, self.queues) {
+                if same_shm
+                    && self.same_bell(dev.as_ref())
+                    && (dev.device_id(), dev.features(), dev.num_queues()) == (self.id, self.features, self.queues)
+                {
                     Ok(dev)
                 } else {
-                    Err(format!("built as device {} with other features, queues or shared memory than the guest was told", dev.device_id()))
+                    Err(format!(
+                        "built as device {} with other features, queues, doorbell or shared memory than the guest was told",
+                        dev.device_id()
+                    ))
                 }
             });
             if let Some(r) = hooks.ready {
@@ -118,6 +142,9 @@ impl VirtioDevice for Deferred {
     }
     fn notify(&mut self, queue: u16) {
         let _ = self.with(|d| d.notify(queue));
+    }
+    fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
+        self.bell.clone()
     }
     fn reset(&mut self) {
         // The transport's probe resets every device early in the guest's boot. One not built yet
@@ -268,6 +295,12 @@ mod tests {
         tx.send(Ok(fake(1).0)).expect("send");
         let d = Deferred::new(16, 0b111, 2, 1024, rx, Hooks::default()).with_shm(1, SHM);
         assert!(d.with(|_| ()).expect_err("other identity").contains("other features"));
+
+        // One that rings another bell, or none, would sleep through the guest's stores.
+        let (tx, rx) = sync_channel::<Built>(1);
+        tx.send(Ok(fake(1).0)).expect("send");
+        let d = Deferred::new(16, 0b101, 2, 1024, rx, Hooks::default()).with_shm(1, SHM).with_bell(Arc::default());
+        assert!(d.with(|_| ()).expect_err("no bell").contains("doorbell"));
 
         let (tx, rx) = sync_channel::<Built>(1);
         tx.send(Ok(fake(1).0)).expect("send");
