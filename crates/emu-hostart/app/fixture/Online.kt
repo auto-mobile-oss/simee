@@ -151,6 +151,8 @@ class Online : Activity() {
       "of the network " + said { on!!.getAllByName("localhost").any { it.isLoopbackAddress } },
       "http " + said { hello("http://127.0.0.1:$port") },
       "https " + said { hello("https://localhost:$port") },
+      "https of an old certificate " + said { hello("https://expired.simee.invalid:$port") },
+      "https of another name " + said { hello("https://wrong.simee.invalid:$port") },
       "https of nobody trusted " + said { hello("https://127.0.0.1:$port") },
       // Names only the run's own `dns` knows: a phone has none of them.
       "named " + said { InetAddress.getAllByName("api.simee.invalid").joinToString { "${it.hostName} ${it.hostAddress}" } },
@@ -164,7 +166,7 @@ class Online : Activity() {
         val one = all.getCertificate(all.aliases().nextElement()) as java.security.cert.X509Certificate
         val trust = javax.net.ssl.TrustManagerFactory.getInstance("PKIX").apply { init(null as java.security.KeyStore?) }.trustManagers[0] as javax.net.ssl.X509TrustManager
         // Android has a check without a name refused where some names have rules of their own.
-        android.net.http.X509TrustManagerExtensions(trust).checkServerTrusted(arrayOf(one), "RSA", "simee.invalid")
+        android.net.http.X509TrustManagerExtensions(trust).checkServerTrusted(arrayOf(one), "RSA", "simee.example")
         "many ${all.size() > 100}, all of them the system's ${all.aliases().toList().all { it.startsWith("system:") }}, the same ${trust.acceptedIssuers.size == all.size()}"
       },
     )
@@ -180,6 +182,27 @@ class Online : Activity() {
   }
 
   private fun hello(at: String): String = (java.net.URL("$at/hello").openConnection() as java.net.HttpURLConnection).run { "$responseCode ${inputStream.bufferedReader().readText().trim()}" }
+
+  private fun signIn(port: Int, text: TextView) =
+    Button(this).apply {
+      isAllCaps = false
+      setText("Sign in")
+      setOnClickListener(
+        object : View.OnClickListener {
+          override fun onClick(v: View?) {
+            Thread {
+              val said = runCatching {
+                Socket("127.0.0.1", port).use {
+                  it.getOutputStream().write("sign in\n".toByteArray())
+                  it.getInputStream().bufferedReader().readLine()
+                }
+              }
+              runOnUiThread { text.text = "Signed in: ${said.getOrElse { it.toString() }}" }
+            }.start()
+          }
+        }
+      )
+    }
 
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
@@ -206,6 +229,8 @@ class Online : Activity() {
       addView(port)
       addView(go)
       addView(text)
+      // A sign-in that needs no typing, to the server whose port the APK names.
+      runCatching { assets.open("port").bufferedReader().readText().trim().toInt() }.getOrNull()?.let { at -> addView(signIn(at, text)) }
     })
     intent.getStringExtra("port")?.let { port.setText(it); go.post { go.performClick() } }
   }

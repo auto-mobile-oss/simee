@@ -386,6 +386,9 @@ const HELLO: &str = "
 import socket, ssl, sys
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(sys.argv[1], sys.argv[2])
+old = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+old.load_cert_chain(sys.argv[3], sys.argv[2])
+tls.sni_callback = lambda c, name, _: setattr(c, 'context', old) if str(name).startswith('expired.') else None
 server = socket.create_server(('127.0.0.1', 0))
 print(server.getsockname()[1], flush=True)
 while True:
@@ -407,12 +410,17 @@ impl Tls {
             let out = Command::new("openssl").current_dir(dir).args(args.split(' ')).output().expect("openssl runs");
             assert!(out.status.success(), "openssl {args}: {}", String::from_utf8_lossy(&out.stderr));
         };
-        std::fs::write(dir.join("names"), "subjectAltName=DNS:localhost,IP:127.0.0.1\n").expect("written");
+        std::fs::write(dir.join("names"), "subjectAltName=DNS:localhost,DNS:expired.simee.invalid,IP:127.0.0.1\n").expect("written");
         openssl("req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj /CN=simee-fixture");
         openssl("req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj /CN=localhost");
         openssl("x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile names -out server.pem");
+        // The same, two days of 2020: `ca` is what every openssl takes dates from.
+        let ca = "[ca]\ndefault_ca=a\n[a]\ndatabase=index\nnew_certs_dir=.\nrand_serial=yes\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\ncommonName=supplied\n";
+        std::fs::write(dir.join("ca.cnf"), ca).expect("written");
+        std::fs::write(dir.join("index"), "").expect("written");
+        openssl("ca -config ca.cnf -batch -notext -cert ca.pem -keyfile ca.key -startdate 200101000000Z -enddate 200103000000Z -extfile names -in server.csr -out old.pem");
         let mut python = Command::new("python3");
-        python.args(["-I", "-c", HELLO]).arg(dir.join("server.pem")).arg(dir.join("server.key"));
+        python.args(["-I", "-c", HELLO]).arg(dir.join("server.pem")).arg(dir.join("server.key")).arg(dir.join("old.pem"));
         let mut server = python.stdout(std::process::Stdio::piped()).spawn().expect("python3 runs");
         let mut line = String::new();
         let said = BufReader::new(server.stdout.take().expect("piped")).read_line(&mut line);
@@ -519,6 +527,8 @@ const ONLINE: &[&str] = &[
     "of the network true",
     "http IOException: Cleartext HTTP traffic to 127.0.0.1 not permitted",
     "https 200 hello",
+    "https of an old certificate UnknownHostException",
+    "https of another name UnknownHostException",
     "https of nobody trusted SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.",
     "named UnknownHostException: Unable to resolve host \"api.simee.invalid\"",
     "tcp by name UnknownHostException",
@@ -546,19 +556,22 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
     std::fs::create_dir_all(res.join("raw")).expect("a folder");
     std::fs::create_dir_all(res.join("xml")).expect("a folder");
     std::fs::copy(&tls.authority, res.join("raw/authority.pem")).expect("copied");
-    let rules = r#"<network-security-config><domain-config><domain>localhost</domain><trust-anchors><certificates src="@raw/authority" /></trust-anchors></domain-config></network-security-config>"#;
+    let rules = r#"<network-security-config><domain-config><domain>localhost</domain><domain includeSubdomains="true">simee.invalid</domain><trust-anchors><certificates src="@raw/authority" /></trust-anchors></domain-config></network-security-config>"#;
     std::fs::write(res.join("xml/network.xml"), rules).expect("written");
     let manifest = std::fs::read_to_string(fixture().join("AndroidManifest.xml")).expect("the manifest");
     let ruled = manifest.replace("<application ", "<application android:networkSecurityConfig=\"@xml/network\" ");
     assert_ne!(ruled, manifest);
     std::fs::write(dir.join("AndroidManifest.xml"), ruled).expect("written");
+    let at = echo(tls.port);
+    std::fs::write(dir.join("port"), at.to_string()).expect("written");
     let files = [
         ("classes.dex", fixture().join("Broadcasts.dex")),
+        ("assets/port", dir.join("port")),
         ("lib/arm64-v8a/libnetwork.so", fixture().join("libnetwork.so")),
         ("lib/x86_64/libnetwork.so", fixture().join("libnetwork.x86_64.so")),
     ];
     pack_with(&dir.join("AndroidManifest.xml"), Some(&res), &files, &apk).expect("an APK");
-    let port = format!("text {}", echo(tls.port));
+    let port = format!("text {at}");
     let run = |network: &[&str], waits: usize| {
         let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
         simee.arg("host-app").arg(&apk).args(["--activity", "simee.fixture.broadcasts.Online", "--json", "--no-sandbox"]).args(network);
@@ -593,7 +606,7 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
     let outside = v.to_string();
     assert!(!outside.contains("the network: "), "using it is nothing that stands in: {v:#}");
     // The run's own names: one listed, and one that only its own server knows.
-    let dns = json!({"hosts": {"api.simee.invalid": "127.0.0.1"}, "servers": [name_server("other.simee.invalid")]}).to_string();
+    let dns = json!({"hosts": {"api.simee.invalid": "127.0.0.1", "expired.simee.invalid": "127.0.0.1", "wrong.simee.invalid": "127.0.0.1"}, "servers": [name_server("other.simee.invalid")]}).to_string();
     let (v, said) = run(&["--dns", &dns], 3);
     for line in [
         "named api.simee.invalid 127.0.0.1",
@@ -602,9 +615,22 @@ fn without_the_sandbox_the_phone_is_on_wifi() {
         "asked 10.1.2.3",
         "resolver asked rcode 0 10.1.2.3",
         "named 0; no such name 7",
+        "https of an old certificate SSLHandshakeException: Chain validation failed",
+        "https of another name SSLPeerUnverifiedException",
     ] {
         assert!(said.contains(line), "{line}: {said}\n{v:#}");
     }
+    // Using the network is nothing that stands in: a sign-in to a server of this host is an exact run, strictly.
+    let out = Command::new(env!("CARGO_BIN_EXE_simee"))
+        .arg("host-app")
+        .arg(&apk)
+        .args(["--activity", "simee.fixture.broadcasts.Online", "--json", "--no-sandbox", "--strict", "--step", "tap Sign in", "--step", "observe"])
+        .output()
+        .expect("simee runs");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    assert!(out.status.success(), "{v:#}");
+    assert_eq!(v["exact"], true, "{v:#}");
+    assert!(v.to_string().contains("Signed in: got sign in"), "{v:#}");
     let (v, said) = run(&["--no-network"], 3);
     assert_eq!(v["network"], false);
     assert!(said.contains("active false") && said.contains("metered true") && !said.contains("got tcp"), "flight mode: {said}");
