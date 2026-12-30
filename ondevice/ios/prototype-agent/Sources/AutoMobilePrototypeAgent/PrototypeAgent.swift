@@ -706,6 +706,13 @@ final class PrototypeAgent: NSObject {
                       let event = message["event"] as? String,
                       let raw = message["data"], let data = PrototypeRequestWire.json(raw)
                 else { return result(false, "simulate_prototype_platform needs id, event and JSON object data") }
+                if event == PrototypePushDelivery.event {
+                    Task { @MainActor in
+                        let pushed = await self.model.simulatePush(id: id, push: data)
+                        result(pushed.error == nil, pushed.error, extra: pushed.extra)
+                    }
+                    return
+                }
                 let error = model.simulatePlatformEvent(id: id, event: event, data: data)
                 result(error == nil, error)
             case PrototypeAgentProtocol.advanceClockRequest:

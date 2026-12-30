@@ -73,6 +73,8 @@ internal fun prototypeResultFrame(
   degradedEffects: List<PrototypeDegradedEffect> = emptyList(),
   screenRound: Boolean? = null,
   platformRuntime: PrototypePlatformReport? = null,
+  pushHandled: Boolean? = null,
+  pushDelivery: String? = null,
 ): String =
   resultFrameJson.encodeToString<WebSocketResponse>(
     PrototypeResult(
@@ -92,6 +94,8 @@ internal fun prototypeResultFrame(
       degradedEffects = degradedEffects.ifEmpty { null },
       screenRound = screenRound,
       platformRuntime = platformRuntime,
+      pushHandled = pushHandled,
+      pushDelivery = pushDelivery,
     ),
   )
 

@@ -13,6 +13,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeNode
 import dev.jasonpearson.automobile.protocol.PrototypePatchConflict
 import dev.jasonpearson.automobile.protocol.PrototypePlatformCalls
 import dev.jasonpearson.automobile.protocol.PrototypePlatformReport
+import dev.jasonpearson.automobile.protocol.PrototypePushDelivery
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidation
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
@@ -34,6 +35,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.boolean
 
 /** Bounded window/resource budget for concurrently shown prototypes. */
 const val MAX_CONCURRENT_PROTOTYPES = 4
@@ -164,6 +168,10 @@ fun interface PrototypeResultSink : PrototypeReplySink {
   suspend fun sendCleared(requestId: String?, cleared: Int) = send(requestId, true, null)
 
   suspend fun sendAdvanced(requestId: String?, fired: Int) = send(requestId, true, null)
+
+  /** The reply to a simulated push: whether the spec's handler took it, and where it found the app. */
+  suspend fun sendPushed(requestId: String?, handled: Boolean, delivery: String) =
+    send(requestId, true, null)
 
   suspend fun sendAdvanceFailed(requestId: String?, fired: Int, error: String) =
     send(requestId, false, error)
@@ -1314,6 +1322,16 @@ class PrototypeController(
     try {
       check(!destroyed) { "Prototype host destroyed" }
       val runtime = surfaces[id]?.runtime ?: error("Unknown prototype: $id")
+      if (event == PrototypePushDelivery.EVENT) {
+        val pushed = runtime.simulatePush(data).event.getValue("data").jsonObject
+        syncAfterChange(runtime)
+        sink.sendPushed(
+          requestId,
+          pushed.getValue("handled").jsonPrimitive.boolean,
+          pushed.getValue("delivery").jsonPrimitive.content,
+        )
+        return@withLock
+      }
       val supported = runtime.simulatePlatformEvent(event, data)
       if (supported) syncAfterChange(runtime)
       sink.send(

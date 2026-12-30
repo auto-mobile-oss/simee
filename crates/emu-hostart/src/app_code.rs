@@ -111,6 +111,7 @@ fn record(host: &Host<'_>, stubs: &Path, apk: &Path, work: &Path) -> Result<Path
         steps: &steps,
         grant: &[],
         animations: true,
+        online: None,
         live: None,
         strict: None,
         code: None,

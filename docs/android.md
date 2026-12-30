@@ -1284,6 +1284,10 @@ emu -avd phone -accel off   # simee's own CPU even where KVM is usable (-accel o
   kernel took about 47 s to its first program's line, against 1.0 s with translated code
   ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52342235497), a hosted runner). `-accel on`
   contradicts either, and ends the start. `kvm` is KVM or an error, like `-accel on`.
+- **`EMU_X86_CODE_CACHE_MB`** is how many MiB of translated code simee's own CPU keeps, from 64 to 1024 (512 without it). It is taken as it
+  fills. Against 256, apps open sooner with 512, three in turn in 0.82 and 0.85 of the time, and `emu` takes some 440 MiB more
+  ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52695589319), two hosted runners): set 256 where several
+  devices share a host. `emu -code-cache-mb N` sets it for one start and wins; `simee boot --lower-memory yes` is 256. A value out of range ends the start. On KVM nothing reads it.
 - **A host that can run neither** gets an error with both reasons, before anything starts. simee's own CPU needs a host CPU with
   SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT and CMPXCHG16B, and a system that lets a process run code from a memory file.
   [install.md](install.md#hosts-that-cant-run-android) has the fix for each.

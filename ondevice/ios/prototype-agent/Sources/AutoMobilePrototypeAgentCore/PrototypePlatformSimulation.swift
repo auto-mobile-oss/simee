@@ -69,6 +69,42 @@ enum PrototypePlatformSimulation {
         return nil
     }
 
+    /// Delivers a push the host has checked (#4093): the spec's handler gets it, or else its alert is posted as the
+    /// system would.
+    static func push(
+        id: String, push: JSONValue, appState: String, session: PrototypeSession, registry: PrototypePlatformRegistry,
+        deliver: (PlatformEvent) -> Void
+    )
+        async -> Result<PrototypePushDelivery.Outcome, PrototypeSimulationRefusal>
+    {
+        guard session.isShown, let spec = session.spec, spec.id == id else {
+            return .failure(.init(message: "Unknown or inactive prototype id: \(id)"))
+        }
+        guard spec.declaredPlatform.contains("notifications") else {
+            return .failure(.init(message: "Declare notifications in requires.platform before simulation"))
+        }
+        guard let module = registry.modules["notifications"] as? PrototypeNotificationsModule else {
+            return .failure(.init(message: "unsupported: no notifications module takes a push here"))
+        }
+        guard let fields = push.objectFields, fields["type"]?.stringValue != nil,
+              let bytes = PrototypeEmitContext.jsonByteCount(push)
+        else { return .failure(.init(message: "invalid_args: a push is JSON with a type")) }
+        guard bytes <= PrototypeLimits.maxEmitPayloadBytes else {
+            return .failure(.init(message: "the push exceeds 4096 bytes; reduce data"))
+        }
+        let outcome = PrototypePushDelivery.deliver(
+            handled: spec.platformHandlers[PrototypePushDelivery.event] != nil, payload: fields, appState: appState,
+            route: .connection
+        )
+        if let alert = outcome.alert?.objectFields,
+           let refusal = await module.postPushed(alert: alert, data: fields["data"])
+        { return .failure(.init(message: refusal)) }
+        deliver(PlatformEvent(
+            simulating: PrototypePushDelivery.event, data: push, reported: outcome.event.objectFields?["data"]
+        ))
+        return .success(outcome)
+    }
+
     static func message(_ error: Error) -> String {
         if let refusal = error as? PrototypeSimulationRefusal { return refusal.message }
         if case let .invalidSpec(path, message)? = error as? PrototypeLoadError { return "\(path): \(message)" }

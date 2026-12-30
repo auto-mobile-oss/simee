@@ -1,6 +1,7 @@
-//! AWS Signature Version 4 for a `GET`, as request headers: pure, with the time passed in.
+//! AWS Signature Version 4 as request headers: pure, with the time passed in.
 //!
-//! What is signed is the host, the path, the time, the empty body's digest and a session token.
+//! What is signed is the method, the host, the path, the query, the time, the body's digest, a session token and
+//! the headers the caller adds.
 //! `Range` isn't: curl adds it when it resumes, and a store accepts an unsigned one.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,14 +43,26 @@ fn signing_key(secret: &str, scope: &Scope<'_>) -> Vec<u8> {
     mac(&mac(&mac(&day, scope.region), scope.service), "aws4_request")
 }
 
-/// The `Authorization` header's value for a `GET` with an empty body. `path` and `query` are
-/// encoded already; `headers` have lower-case names and are all signed.
-fn authorization(credentials: &Credentials, scope: &Scope<'_>, path: &str, query: &str, headers: &[(&str, &str)]) -> String {
+/// A request to sign. `path` and `query` are encoded already, and the query's parameters are in the order of
+/// their names.
+pub(super) struct Ask<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub query: &'a str,
+    /// The body's SHA-256, lower-case hex.
+    pub body: &'a str,
+    /// With lower-case names; all are signed.
+    pub headers: &'a [(&'a str, &'a str)],
+}
+
+/// The `Authorization` header's value.
+fn authorization(credentials: &Credentials, scope: &Scope<'_>, ask: &Ask<'_>) -> String {
+    let Ask { method, path, query, body, headers } = ask;
     let mut headers = headers.to_vec();
     headers.sort_unstable();
     let names = headers.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(";");
     let lines: String = headers.iter().map(|(n, v)| format!("{n}:{v}\n")).collect();
-    let request = format!("GET\n{path}\n{query}\n{lines}\n{names}\n{}", hash_bytes(b""));
+    let request = format!("{method}\n{path}\n{query}\n{lines}\n{names}\n{body}");
     let to_sign = format!("{ALGORITHM}\n{}\n{}\n{}", scope.time, scope.text(), hash_bytes(request.as_bytes()));
     let signature = hex(&mac(&signing_key(credentials.secret_key.expose(), scope), &to_sign));
     format!("{ALGORITHM} Credential={}/{}, SignedHeaders={names}, Signature={signature}", credentials.access_key, scope.text())
@@ -63,17 +76,22 @@ fn time_text(at: SystemTime) -> String {
     format!("{}Z", seconds.replace(['-', ':'], ""))
 }
 
-/// The headers (`name: value`) that sign a `GET` of `path` and `query` on the S3 store `host`, which
-/// has its port when that isn't the scheme's own. `path` and `query` are encoded already, and the
-/// query's parameters are in the order of their names.
+/// The headers (`name: value`) that sign a `GET` of `path` and `query` on the S3 store `host`, as [`s3`] does.
 pub(super) fn s3_get(credentials: &Credentials, host: &str, path: &str, query: &str, region: &str, at: SystemTime) -> Vec<String> {
-    let (time, body) = (time_text(at), hash_bytes(b""));
-    let mut signed = vec![("host", host), ("x-amz-content-sha256", body.as_str()), ("x-amz-date", time.as_str())];
+    s3(credentials, host, &Ask { method: "GET", path, query, body: &hash_bytes(b""), headers: &[] }, region, at)
+}
+
+/// The headers (`name: value`) that sign `ask` on the S3 store `host`, which has its port when that isn't the
+/// scheme's own; the ones `ask` names are among them.
+pub(super) fn s3(credentials: &Credentials, host: &str, ask: &Ask<'_>, region: &str, at: SystemTime) -> Vec<String> {
+    let time = time_text(at);
+    let mut signed = vec![("host", host), ("x-amz-content-sha256", ask.body), ("x-amz-date", time.as_str())];
+    signed.extend_from_slice(ask.headers);
     if let Some(token) = &credentials.token {
         signed.push(("x-amz-security-token", token.expose()));
     }
     let scope = Scope { time: &time, region, service: "s3" };
-    let authorization = authorization(credentials, &scope, path, query, &signed);
+    let authorization = authorization(credentials, &scope, &Ask { headers: &signed, ..*ask });
     // curl sends `Host` itself.
     let mut out: Vec<String> = signed.iter().skip(1).map(|(n, v)| format!("{n}: {v}")).collect();
     out.push(format!("authorization: {authorization}"));
@@ -103,6 +121,10 @@ mod tests {
         UNIX_EPOCH + Duration::from_secs(1_369_353_600)
     }
 
+    fn get<'a>(path: &'a str, query: &'a str, headers: &'a [(&'a str, &'a str)]) -> Ask<'a> {
+        Ask { method: "GET", path, query, body: EMPTY, headers }
+    }
+
     #[test]
     fn the_time_is_utc_without_separators() {
         assert_eq!(time_text(at()), TIME);
@@ -119,8 +141,11 @@ mod tests {
     #[test]
     fn the_published_get_vanilla() {
         let scope = Scope { time: "20150830T123600Z", region: "us-east-1", service: "service" };
-        let got =
-            authorization(&suite_example(), &scope, "/", "", &[("x-amz-date", "20150830T123600Z"), ("host", "example.amazonaws.com")]);
+        let got = authorization(
+            &suite_example(),
+            &scope,
+            &get("/", "", &[("x-amz-date", "20150830T123600Z"), ("host", "example.amazonaws.com")]),
+        );
         assert_eq!(
             got,
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, \
@@ -139,9 +164,40 @@ mod tests {
             ("/", "lifecycle=", &base, "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"),
             ("/", "max-keys=2&prefix=J", &base, "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"),
         ] {
-            let got = authorization(&s3_example(), &scope, path, query, headers);
+            let got = authorization(&s3_example(), &scope, &get(path, query, headers));
             assert!(got.ends_with(&format!("Signature={signature}")), "{path}?{query}: {got}");
         }
+    }
+
+    #[test]
+    fn the_published_s3_put() {
+        let body = hash_bytes(b"Welcome to Amazon S3.");
+        let headers = [
+            ("date", "Fri, 24 May 2013 00:00:00 GMT"),
+            ("host", "examplebucket.s3.amazonaws.com"),
+            ("x-amz-content-sha256", body.as_str()),
+            ("x-amz-date", TIME),
+            ("x-amz-storage-class", "REDUCED_REDUNDANCY"),
+        ];
+        let scope = Scope { time: TIME, region: "us-east-1", service: "s3" };
+        let ask = Ask { method: "PUT", path: "/test%24file.text", query: "", body: &body, headers: &headers };
+        let got = authorization(&s3_example(), &scope, &ask);
+        assert!(got.ends_with("Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"), "{got}");
+    }
+
+    /// Not a published one: the expected value is from Python's `hmac` alone.
+    #[test]
+    fn a_condition_is_signed_and_sent() {
+        let body = hash_bytes(b"Welcome to Amazon S3.");
+        let ask =
+            Ask { method: "PUT", path: "/farm/m.json", query: "partNumber=1&uploadId=u", body: &body, headers: &[("if-none-match", "*")] };
+        let got = s3(&s3_example(), "127.0.0.1:9000", &ask, "eu-west-1", at());
+        assert!(got.contains(&"if-none-match: *".to_owned()), "{got:?}");
+        assert!(
+            got.last().is_some_and(|a| a.contains("SignedHeaders=host;if-none-match;x-amz-content-sha256;x-amz-date,")
+                && a.ends_with("Signature=cb2105c117af318d959b1c30c378b79a732d4bf4f37c7a1a273175a43e1a4b0f")),
+            "{got:?}"
+        );
     }
 
     /// Not a published one: the expected value is from Python's `hmac` alone.
