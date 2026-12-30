@@ -104,8 +104,8 @@ pub fn step<E: Env>(cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> Step {
         Ok(word) => word,
         Err(e) => return take(cx.cpu, e),
     };
-    let ran = match emu_a64dec::decode(word) {
-        Some(insn) => execute(&mut cx, &insn),
+    let ran = match cx.mmu.decode(word) {
+        Some((insn, feature)) => execute(&mut cx, &insn, feature),
         None => Err(Exception::undefined()),
     };
     match ran {
@@ -127,8 +127,8 @@ fn take(cpu: &mut CpuState, e: Exception) -> Step {
     Step::Exception(e)
 }
 
-fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn) -> Ran {
-    match insn.feature() {
+fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn, feature: Feature) -> Ran {
+    match feature {
         Feature::Base | Feature::Crc32 | Feature::Lse | Feature::Lrcpc | Feature::Lrcpc2 | Feature::Sb => {}
         // Extensions of the general instructions that the ID registers don't offer.
         Feature::PAuth | Feature::Lor | Feature::FlagM | Feature::FlagM2 => return Err(Exception::undefined()),

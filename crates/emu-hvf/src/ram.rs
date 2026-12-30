@@ -80,6 +80,111 @@ unsafe impl HostMemory for RamRange {
     }
 }
 
+/// [`HostMemory`] as a guest reaches it: copies in and out by offset, for a CPU that emu runs
+/// itself. Like [`GuestRam`], it hands out no references, and an access of 2, 4 or 8 bytes at an
+/// aligned address is one atomic access.
+pub struct HostView {
+    range: HostRange,
+    _owner: std::sync::Arc<dyn HostMemory>,
+}
+
+impl HostView {
+    pub fn new(owner: std::sync::Arc<dyn HostMemory>) -> HostView {
+        HostView { range: owner.range(), _owner: owner }
+    }
+
+    pub fn len(&self) -> usize {
+        self.range.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.range.len == 0
+    }
+
+    /// The `len` bytes at `offset`, or `None` when they aren't all of it.
+    fn at(&self, offset: u64, len: usize) -> Option<*mut u8> {
+        let end = offset.checked_add(len as u64)?;
+        // SAFETY: `offset + len` is within the owner's range (checked), which stays mapped while
+        // `_owner` is held.
+        (end <= self.range.len as u64).then(|| unsafe { self.range.ptr.add(offset as usize) })
+    }
+
+    pub fn read(&self, offset: u64, into: &mut [u8]) -> bool {
+        let Some(p) = self.at(offset, into.len()) else { return false };
+        macro_rules! load {
+            ($atomic:ty) => {{
+                // SAFETY: in the range and aligned (checked); the other accesses are the
+                // renderer's, the GPU's or these.
+                let value = unsafe { &*p.cast::<$atomic>() }.load(Ordering::Relaxed);
+                into.copy_from_slice(&value.to_ne_bytes());
+            }};
+        }
+        match into.len() {
+            2 if p.cast::<AtomicU16>().is_aligned() => load!(AtomicU16),
+            4 if p.cast::<AtomicU32>().is_aligned() => load!(AtomicU32),
+            8 if p.cast::<AtomicU64>().is_aligned() => load!(AtomicU64),
+            // SAFETY: in the range (checked), and `into` is a host allocation of its own.
+            n => unsafe { std::ptr::copy_nonoverlapping(p, into.as_mut_ptr(), n) },
+        }
+        true
+    }
+
+    pub fn write(&self, offset: u64, from: &[u8]) -> bool {
+        let Some(p) = self.at(offset, from.len()) else { return false };
+        macro_rules! store {
+            ($atomic:ty, $int:ty, $bytes:expr) => {{
+                // SAFETY: as in `read`.
+                unsafe { &*p.cast::<$atomic>() }.store(<$int>::from_ne_bytes($bytes), Ordering::Relaxed)
+            }};
+        }
+        match *from {
+            [a, b] if p.cast::<AtomicU16>().is_aligned() => store!(AtomicU16, u16, [a, b]),
+            [a, b, c, d] if p.cast::<AtomicU32>().is_aligned() => store!(AtomicU32, u32, [a, b, c, d]),
+            [a, b, c, d, e, f, g, h] if p.cast::<AtomicU64>().is_aligned() => store!(AtomicU64, u64, [a, b, c, d, e, f, g, h]),
+            // SAFETY: as in `read`, with the direction reversed.
+            _ => unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), p, from.len()) },
+        }
+        true
+    }
+
+    /// [`GuestRam::compare_exchange`] by offset.
+    pub fn compare_exchange(&self, offset: u64, size: u8, current: u128, new: u128) -> Option<bool> {
+        use std::sync::atomic::AtomicU8;
+        const O: Ordering = Ordering::SeqCst;
+        let p = self.at(offset, usize::from(size))?;
+        macro_rules! exchange {
+            ($atomic:ty, $int:ty) => {{
+                let p = p.cast::<$atomic>();
+                if !p.is_aligned() {
+                    return None;
+                }
+                // SAFETY: as in `read`.
+                unsafe { &*p }.compare_exchange((current as $int).to_le(), (new as $int).to_le(), O, O).is_ok()
+            }};
+        }
+        Some(match size {
+            1 => exchange!(AtomicU8, u8),
+            2 => exchange!(AtomicU16, u16),
+            4 => exchange!(AtomicU32, u32),
+            8 => exchange!(AtomicU64, u64),
+            16 if offset.is_multiple_of(16) => {
+                let _held = WIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut now = [0; 16];
+                self.read(offset, &mut now);
+                let same = u128::from_le_bytes(now) == current;
+                if same {
+                    self.write(offset, &new.to_le_bytes());
+                }
+                same
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// What makes 16-byte compare-and-exchanges one step against each other.
+static WIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A contiguous block of guest RAM.
 ///
 /// The guest reads and writes this memory while device threads do the same through the
@@ -847,7 +952,6 @@ impl GuestRam {
     pub fn compare_exchange(&self, addr: u64, size: u8, current: u128, new: u128) -> Option<bool> {
         use std::sync::atomic::AtomicU8;
         const O: Ordering = Ordering::SeqCst;
-        static WIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         macro_rules! exchange {
             ($atomic:ty, $int:ty) => {{
                 let p = self.aligned::<$atomic>(addr).ok()??;

@@ -50,9 +50,15 @@ impl Hypervisor {
     /// The backend for `cpu`, with `cpus` vCPUs. It fails when that can't run here: neither stands
     /// in for the other.
     pub fn on(cpu: Cpu, cpus: u32) -> Result<Hypervisor> {
+        // What an earlier machine of this process mapped went with it.
+        soft_arm::forget();
         Ok(match cpu {
             Cpu::Native => Hypervisor::Native(Arc::new(native::Hypervisor::new(cpus)?)),
-            Cpu::Interpreter => Hypervisor::Soft(Arc::new(soft_arm::Hypervisor::new())),
+            Cpu::Interpreter => {
+                let hv = Arc::new(soft_arm::Hypervisor::new());
+                hv.host_memory_goes_here();
+                Hypervisor::Soft(hv)
+            }
         })
     }
 
