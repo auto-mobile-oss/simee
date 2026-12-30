@@ -19,7 +19,7 @@ doctest = false
 # The seams the Tear models (`tear/`) drive: the signpost stream's idle limit and watchdog tick, the
 # transcode queue with its job replaced by a function, and `tear_seams` (the Android park functions
 # at a records directory, the lease table's actions). Nothing else turns it on.
-tear = ["sim-api-record/tear"]
+tear = ["sim-api-record/tear", "sim-api-base/tear"]
 # The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
 # C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
 # Off by default; macOS has VideoToolbox and AVFoundation without it.
@@ -55,6 +55,8 @@ sim-core.workspace = true
 # Below this crate: argument parsing, call progress, the transport and the signal shutdown, and the
 # seam a method reaches the table through (`simee-api-core`, #3380).
 sim-api-core.workspace = true
+# The modules that need neither the table, a session nor a platform backend (#2633).
+sim-api-base.workspace = true
 # `prefs_*` and the link methods: app preferences and device links, below the table (#3424).
 sim-prefs-links.workspace = true
 # `camera_sources`, `camera_link`, `camera_unlink` and `camera_links` (`simee-api-camera`, #3423).
@@ -82,8 +84,6 @@ emu-hostart.workspace = true
 emu-sparse.workspace = true
 # `import` reads a bundle's manifest to route it to its platform; iOS export and import.
 sim-bundle.workspace = true
-# `type {mode: "ime"}` compares what a field took with what was sent, in one spelling of its accents.
-unicode-normalization.workspace = true
 # `device:` camera sources are read here (`src/camera_device.rs`), not in sim-camera, which emu
 # links: emu reads them from this crate's server as a `feed:`.
 sim-camera.workspace = true
@@ -117,6 +117,7 @@ sim-winpipe = { workspace = true, features = ["testing"] }
 # `dex_classes::FIXTURE`, the dex `host_test`'s tests read.
 sim-core = { workspace = true, features = ["testing"] }
 sim-api-core = { workspace = true, features = ["testing"] }
+sim-api-base = { workspace = true, features = ["testing"] }
 sim-prefs-links = { workspace = true, features = ["testing"] }
 sim-api-camera = { workspace = true, features = ["testing"] }
 sim-api-tooling = { workspace = true, features = ["testing"] }
