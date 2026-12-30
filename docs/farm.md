@@ -962,11 +962,13 @@ other hosts then take it from there. Without the option nothing is written to a 
   The image's name there has the start of its SHA-256, and the manifest is written only where there is none
   (`If-None-Match`), so two hosts that store one build at once leave one good entry. On a store that ignores that condition, the later manifest stays;
   the image it names is whole there too.
-- simee never replaces an entry. When the bucket has another image for the build, or one that fails the check, `cache_fill` says so and names what
-  to remove. Remove the entry's folder there and stage again.
+- simee never replaces an entry. When the bucket has another image for the build, or one whose size or SHA-256 failed the check when this host
+  staged the runtime, `cache_fill` says so and names what to remove. Remove the entry's folder there and stage again. `was_there: true` means that
+  the bucket's manifest names this image and the image there has its size; simee doesn't download it to check more.
 - When the store refuses the upload, the host has no credentials, or the call is canceled during the upload, the runtime is staged all the same.
   `cache_fill` is then `stored: false` with the `reason` (the CLI prints `not stored in the cache:`). simee removes the unfinished upload
-  and its parts. The same command once more, before `tooling apply`, stores the image that is already staged.
+  and its parts, for up to 8 s; what it can't remove, or may have left because the store didn't answer, the `reason` names. A Ctrl-C of the command cancels
+  the call on a server (`simee serve`) too. The same command once more, before `tooling apply`, stores the image that is already staged.
 - A host that loses its power or its network in the middle can't remove an unfinished upload. Give the bucket a lifecycle rule that ends incomplete multipart
   uploads after a day.
 - The role needs `s3:GetObject`, `s3:PutObject` and `s3:AbortMultipartUpload` on the prefix.

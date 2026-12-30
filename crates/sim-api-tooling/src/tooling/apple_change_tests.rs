@@ -1283,6 +1283,43 @@ mod native_sources {
         assert!(r["cache_fill"]["reason"].as_str().is_some_and(|s| s.contains("remove s3://farm/rt/tvos-24K122/")), "{r}");
         assert_eq!((store.object(MANIFEST), store.object("/farm/rt/tvos-24K122/shared.dmg")), (Some(manifest), Some(tampered)));
         assert_eq!(store.objects().len(), 2);
+
+        // The next call has the same answer from the stage, which looks at the image's size only.
+        let again = |w: &World| only(&stage_with_store(w, &store, true, json!({"cache_write": true}))).clone();
+        let r = again(&w);
+        assert_eq!((&r["reused"], &r["cache_fill"]["stored"]), (&json!(true), &json!(false)), "{r}");
+        assert!(r["cache_fill"]["reason"].as_str().is_some_and(|s| s.contains("remove s3://farm/rt/tvos-24K122/")), "{r}");
+        // So has one after a stage that wasn't to store it.
+        let plain = catalog_world("write-bad-later", &apple);
+        assert_eq!(only(&stage_with_store(&plain, &store, true, json!({})))["status"], "staged");
+        assert_eq!(again(&plain)["cache_fill"]["stored"], false);
+        // Once the entry is removed there, the stage's image is stored, and the refusal is forgotten.
+        store.remove(MANIFEST);
+        store.remove("/farm/rt/tvos-24K122/shared.dmg");
+        assert_eq!(again(&w)["cache_fill"]["was_there"], false);
+        let r = again(&w);
+        assert_eq!((&r["cache_fill"]["stored"], &r["cache_fill"]["was_there"]), (&json!(true), &json!(true)), "{r}");
+    }
+
+    #[test]
+    fn a_good_entry_that_couldnt_be_fetched_is_not_named_as_one_to_remove() {
+        let img = image();
+        let apple = serve(&img, false);
+        let sha256 = sim_apple_tooling::runtime_fetch::hash_bytes(&img);
+        let entry = sim_apple_tooling::runtime_fetch::Entry { name: "shared.dmg".into(), bytes: img.len() as u64, sha256 };
+        let store = Store::start();
+        store.set(MANIFEST, sim_apple_tooling::runtime_fetch::entry_manifest("tvos", BUILD, &entry).into_bytes());
+        store.set("/farm/rt/tvos-24K122/shared.dmg", img);
+        // The store drops the download, and says no to the try after it.
+        store.fault("GET /farm/rt/tvos-24K122/shared.dmg", Fault::LoseAnswer);
+        store.fault("GET /farm/rt/tvos-24K122/shared.dmg", Fault::Refuse(404, "NoSuchKey"));
+        let w = catalog_world("write-dropped", &apple);
+        let out = stage_with_store(&w, &store, true, json!({"cache_write": true}));
+        let r = only(&out);
+        assert_eq!(r["source"], "catalog", "{out}");
+        assert!(r["native_skipped"][0].as_str().is_some_and(|s| s.starts_with("cache: ")), "{r}");
+        assert_eq!((&r["cache_fill"]["stored"], &r["cache_fill"]["was_there"]), (&json!(true), &json!(true)), "{r}");
+        assert!(!out.to_string().contains("remove s3://"), "{out}");
     }
 
     #[test]

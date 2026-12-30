@@ -18,6 +18,8 @@ pub enum Fault {
     Refuse(u16, &'static str),
     /// It is done, and the connection closes without an answer.
     LoseAnswer,
+    /// It is done, and answered only after this time.
+    AnswerAfter(Duration),
     /// Just before it, another host stores this object.
     After(String, Vec<u8>),
 }
@@ -109,6 +111,10 @@ impl Store {
         self.state().objects.get(path).cloned()
     }
 
+    pub fn remove(&self, path: &str) {
+        self.state().objects.remove(path);
+    }
+
     /// The paths of the objects, sorted.
     pub fn objects(&self) -> Vec<String> {
         self.state().objects.keys().cloned().collect()
@@ -189,6 +195,13 @@ fn serve(conn: TcpStream, state: &Mutex<State>) {
         Some(Fault::LoseAnswer) => {
             answer(&mut s, &asked);
             return;
+        }
+        Some(Fault::AnswerAfter(late)) => {
+            let done = answer(&mut s, &asked);
+            drop(s);
+            std::thread::sleep(late);
+            s = state.lock().expect("state");
+            done
         }
         Some(Fault::After(path, body)) => {
             s.objects.insert(path, body);

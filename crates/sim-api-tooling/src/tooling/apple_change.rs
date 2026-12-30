@@ -181,6 +181,8 @@ struct Stage {
     bytes: u64,
     /// The image's SHA-256, when the stage's manifest has it.
     sha256: Option<String>,
+    /// The cache whose own image for this build failed its check when this one was staged.
+    cache_refused: Option<String>,
 }
 
 fn stages_dir(state: &Path) -> PathBuf {
@@ -259,12 +261,31 @@ fn reused_and_stored(v: &AppleChangeView, s: &Stage, ctx: &StageCtx) -> Value {
     if let Some(cache) = ctx.asked_to_fill() {
         call_step("storing", 0, s.bytes, format!("{}: checking the staged image", s.item.id()));
         let name = s.dmg.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let refused = s.cache_refused.as_ref().is_some_and(|at| *at == cache.describe());
         out["cache_fill"] = match rf::verify(&s.dmg, s.bytes, s.sha256.as_deref(), &call_canceled) {
-            Ok(sha256) => native::fill_cache(v, cache, &s.item, &s.dmg, &rf::Entry { name, bytes: s.bytes, sha256 }, false),
+            Ok(sha256) => native::fill_cache(v, cache, &s.item, &s.dmg, &rf::Entry { name, bytes: s.bytes, sha256 }, refused),
             Err(e) => json!({"stored": false, "reason": e}),
         };
+        if refused && now_stored(&out["cache_fill"]) {
+            forget_refusal(&s.dir);
+        }
     }
     out
+}
+
+/// Whether this call wrote the cache's entry, so it is no longer the one that was refused.
+fn now_stored(fill: &Value) -> bool {
+    fill["stored"] == true && fill["was_there"] == false
+}
+
+/// Takes the refused entry out of the manifest of the stage in `dir`. When that fails, a later call says once more to look at the entry.
+fn forget_refusal(dir: &Path) {
+    let at = dir.join(rt::MANIFEST);
+    let read = std::fs::read_to_string(&at).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    if let Some(mut m) = read {
+        m["cache_refused"] = Value::Null;
+        let _ = sim_core::perf::replace_file(&at, m.to_string().as_bytes());
+    }
 }
 
 /// The stage of `item`, when its download finished and its image is still there.
@@ -275,7 +296,15 @@ fn read_stage(state: &Path, item: &Item) -> Option<Stage> {
     let dmg = dir.join(name);
     let bytes = std::fs::metadata(&dmg).ok().filter(std::fs::Metadata::is_file)?.len();
     let text = |key: &str| m[key].as_str().map(str::to_owned);
-    Some(Stage { dir, item: item.clone(), version: text("version"), dmg, bytes, sha256: text("sha256") })
+    Some(Stage {
+        dir,
+        item: item.clone(),
+        version: text("version"),
+        dmg,
+        bytes,
+        sha256: text("sha256"),
+        cache_refused: text("cache_refused"),
+    })
 }
 
 /// Every stage directory's item, by name.
@@ -533,7 +562,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
             }
             Err(Miss::Canceled) => return canceled_stage(&dir, item),
             Err(miss) => {
-                bad_entry = matches!(miss, Miss::Failed(_));
+                bad_entry = matches!(miss, Miss::Damaged(_));
                 skipped.push(format!("{label}: {}", miss.reason()));
                 clear_dir(&dir);
             }
@@ -659,6 +688,8 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         "url": url,
         "staged_at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         "commands": ran,
+        // A later call that stores this image then knows it too.
+        "cache_refused": ctx.cache.as_ref().filter(|_| bad_entry).map(Cache::describe),
     });
     if let Err(e) = std::fs::write(dir.join(rt::MANIFEST), manifest.to_string()) {
         return result(&id, "failed", json!({"reason": format!("writing the stage's manifest: {e}"), "revision": item.build}));
@@ -669,6 +700,9 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         Ok(None) => json!({"stored": false, "reason": "the image has no SHA-256"}),
         Err(e) => json!({"stored": false, "reason": e}),
     });
+    if bad_entry && filled.as_ref().is_some_and(now_stored) {
+        forget_refusal(&dir);
+    }
     let mut out = json!({"revision": item.build, "runtime_version": version, "dir": dir, "dmg": dir.join(&name), "bytes": bytes,
                          "commands": ran, "source": source, "sha256": manifest["sha256"],
                          "next": format!("`tooling_apply` with platform ios and items [\"{id}\"] adds it")});

@@ -4,11 +4,13 @@
 //! - **One good entry**: the image's name has the start of its digest, so two hosts that store at once never
 //!   write different bytes to one name. The manifest is written only where there is none (`If-None-Match`),
 //!   and an entry with another image is left alone and reported.
-//! - **Parts**: an image larger than one part ([`Curl::part_bytes`]) is a multipart upload, whose parts are sent one
+//! - **Parts**: an image larger than one part (`Curl::part_bytes`) is a multipart upload, whose parts are sent one
 //!   after the other and tried again each on its own. One that is canceled or fails is aborted, which removes its parts.
+//!   The request that starts it is let finish for `START_GRACE`: only its answer has the id to abort with.
 //! - **What stays**: when the image is there and the manifest isn't, the image stays. Another host that stores
 //!   the same one may be about to name it, and the next call finds it and sends only the manifest.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -28,7 +30,19 @@ use crate::runtime_fetch::{
 pub(in crate::runtime_fetch) const PART_BYTES: u64 = 64 * 1024 * 1024;
 
 /// How long the unfinished upload of a call that failed or was canceled may take to be removed.
-const ABORT_LIMIT: Duration = Duration::from_secs(30);
+const ABORT_LIMIT: Duration = Duration::from_secs(4);
+
+/// How long after a cancel the store may still answer the request that starts an upload.
+const START_GRACE: Duration = Duration::from_secs(4);
+
+/// The longest a canceled store takes to undo its upload. A process that was told to end must wait longer than this.
+pub const UNDO_LIMIT: Duration = START_GRACE.saturating_add(ABORT_LIMIT);
+
+/// The query of the request that starts a multipart upload.
+const STARTS: &str = "uploads=";
+
+/// What removes an upload that simee couldn't.
+const REMOVES: &str = "`aws s3api abort-multipart-upload` or a lifecycle rule for incomplete uploads removes it";
 
 /// How many times the manifest is written before a store that keeps answering "at the same time as another" is given up.
 const MANIFEST_TRIES: u32 = 4;
@@ -104,6 +118,23 @@ fn object_name(entry: &Entry) -> Result<String, String> {
     };
     safe_name(&name)?;
     Ok(name)
+}
+
+/// Says yes once `canceled` has for `grace`.
+fn after<'a>(canceled: &'a dyn Fn() -> bool, grace: Duration) -> impl Fn() -> bool + 'a {
+    let since = Cell::new(None::<Instant>);
+    move || {
+        canceled() && {
+            let first = since.get().unwrap_or_else(Instant::now);
+            since.set(Some(first));
+            first.elapsed() >= grace
+        }
+    }
+}
+
+/// `why`, when the store may have started an upload whose id it didn't tell.
+fn maybe_started(why: &str, shown: &str) -> String {
+    format!("{why}; the store may have started an upload of {shown} that has no parts and that simee has no id for: {REMOVES}")
 }
 
 /// The id in the answer that starts a multipart upload.
@@ -278,17 +309,18 @@ impl Upload<'_> {
             let ask = Ask { method: "PUT", key, query: "", body: Some((image, &entry.sha256)), headers: &[] };
             return self.send(&ask, canceled).map(|_| ()).map_err(|e| said(e, &shown));
         }
-        let start = Ask { method: "POST", key, query: "uploads=", body: None, headers: &[] };
-        let answer = self.send(&start, canceled).map_err(|e| said(e, &shown))?;
-        let id = upload_id(&answer.body).ok_or_else(|| format!("storing {shown}: the store didn't answer with an upload's id"))?;
+        if canceled() {
+            return Err("canceled".into());
+        }
+        let start = Ask { method: "POST", key, query: STARTS, body: None, headers: &[] };
+        let answer = self.send(&start, &after(canceled, START_GRACE)).map_err(|e| said(e, &shown))?;
+        let id = upload_id(&answer.body)
+            .ok_or_else(|| maybe_started(&format!("storing {shown}: the store didn't answer with an upload's id"), &shown))?;
         let id = encoded(&id).replace('/', "%2F");
         let sent = self.parts(image, entry, key, &id, canceled, progress);
         sent.map_err(|why| match self.abort(key, &id) {
             Ok(()) => why,
-            Err(left) => format!(
-                "{why}; the unfinished upload of {shown} couldn't be removed ({left}): `aws s3api abort-multipart-upload` or a lifecycle \
-                 rule for incomplete uploads removes it"
-            ),
+            Err(left) => format!("{why}; the unfinished upload of {shown} couldn't be removed ({left}): {REMOVES}"),
         })
     }
 
@@ -394,6 +426,7 @@ impl Upload<'_> {
         };
         // To put the parts of a large image together a store may need minutes before it answers.
         let stall_secs = if ask.method == "POST" { s3.curl.stall_secs.saturating_mul(10) } else { s3.curl.stall_secs };
+        let starts = ask.query == STARTS;
         let (mut retried, mut http1) = (0, false);
         loop {
             for file in [&self.files.reply, &self.files.headers] {
@@ -405,11 +438,20 @@ impl Upload<'_> {
                 shown: self.shown(ask.key),
                 headers: sigv4::s3(&self.signer.credentials, &object.host, &signed, &self.signer.region, (s3.now)()),
                 direct: true,
-                send: Some(Sending { method: ask.method, body: body.clone(), headers_to: self.files.headers.clone(), stall_secs }),
+                send: Some(Sending {
+                    method: ask.method,
+                    body: body.clone(),
+                    headers_to: self.files.headers.clone(),
+                    stall_secs,
+                    own_group: starts,
+                }),
             };
             // curl also holds the size a HEAD answers against the limit.
             let limit = if ask.method == "HEAD" { i64::MAX as u64 } else { MAX_REFUSAL_BYTES };
-            let tried = s3.curl.once(&request, &self.files.reply, limit, http1, canceled, &|_| {})?;
+            let tried = s3
+                .curl
+                .once(&request, &self.files.reply, limit, http1, canceled, &|_| {})
+                .map_err(|why| if starts && canceled() { maybe_started(&why, &request.shown) } else { why })?;
             let read = |file: &Path| read_bounded(file, MAX_REFUSAL_BYTES).unwrap_or_default();
             let reply = if ask.method == "HEAD" { String::new() } else { read(&self.files.reply) };
             let again = match tried.http {
@@ -434,6 +476,10 @@ impl Upload<'_> {
                 _ => {
                     // 55 is a connection that broke while curl was sending, which 56 is for receiving.
                     let code = tried.exit.code().map(|c| if c == 55 { 56 } else { c });
+                    // Sent again it could start a second upload. These four say that there was no connection to send it on.
+                    if starts && !matches!(code, Some(5 | 6 | 7 | 35)) {
+                        return Err(maybe_started(&format!("storing {}: {}", request.shown, curl_failure(code)), &request.shown).into());
+                    }
                     curl_retry::retry(code, None, retried).ok_or_else(|| format!("storing {}: {}", request.shown, curl_failure(code)))?
                 }
             };

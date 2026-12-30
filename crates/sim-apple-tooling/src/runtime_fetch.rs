@@ -308,16 +308,40 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Why an image didn't pass its check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unverified {
+    /// It has another size or SHA-256.
+    Differs(String),
+    /// It couldn't be read to its end, or the call was canceled: this says nothing about the image.
+    Unread(String),
+}
+
+impl Unverified {
+    pub fn reason(self) -> String {
+        match self {
+            Unverified::Differs(why) | Unverified::Unread(why) => why,
+        }
+    }
+}
+
 /// Checks the image at `path` has `size` bytes and, when known, SHA-256 `sha`. Returns the digest
 /// it has. The size is checked first, so a wrong-sized file isn't hashed.
 pub fn verify(path: &Path, size: u64, sha: Option<&str>, canceled: &dyn Fn() -> bool) -> Result<String, String> {
-    let have = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+    check(path, size, sha, canceled).map_err(Unverified::reason)
+}
+
+/// [`verify`], telling an image that differs from one that wasn't read.
+pub fn check(path: &Path, size: u64, sha: Option<&str>, canceled: &dyn Fn() -> bool) -> Result<String, Unverified> {
+    let have = std::fs::metadata(path).map_err(|e| Unverified::Unread(format!("{}: {e}", path.display())))?.len();
     if have != size {
-        return Err(format!("the image is {have} bytes, not the {size} expected"));
+        return Err(Unverified::Differs(format!("the image is {have} bytes, not the {size} expected")));
     }
-    let (_, digest) = hash_file(path, canceled)?;
+    let (_, digest) = hash_file(path, canceled).map_err(Unverified::Unread)?;
     match sha {
-        Some(want) if !want.eq_ignore_ascii_case(&digest) => Err(format!("the image's SHA-256 is {digest}, not the {want} expected")),
+        Some(want) if !want.eq_ignore_ascii_case(&digest) => {
+            Err(Unverified::Differs(format!("the image's SHA-256 is {digest}, not the {want} expected")))
+        }
         _ => Ok(digest),
     }
 }
@@ -424,6 +448,8 @@ struct Sending {
     headers_to: PathBuf,
     /// [`Curl::stall_secs`] for this one.
     stall_secs: u32,
+    /// A Ctrl-C at a terminal doesn't reach its curl, only this process.
+    own_group: bool,
 }
 
 impl Request {
@@ -547,6 +573,13 @@ impl Curl {
                     curl.arg("--upload-file").arg(body);
                 }
                 curl.arg("--dump-header").arg(&s.headers_to);
+                if s.own_group {
+                    #[cfg(unix)]
+                    std::os::unix::process::CommandExt::process_group(&mut curl, 0);
+                    // CREATE_NEW_PROCESS_GROUP.
+                    #[cfg(windows)]
+                    std::os::windows::process::CommandExt::creation_flags(&mut curl, 0x200);
+                }
                 s.stall_secs
             }
         };

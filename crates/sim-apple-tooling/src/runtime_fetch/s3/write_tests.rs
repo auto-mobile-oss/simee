@@ -43,6 +43,20 @@ fn what_the_store_says_is_checked_before_it_is_used() {
     assert_eq!(said, "storing s3://farm/a: these credentials may not write there (s3:PutObject) (HTTP 403, AccessDenied)");
 }
 
+#[test]
+fn the_grace_starts_with_the_cancel() {
+    let canceled = Cell::new(false);
+    let ask = || canceled.get();
+    let (at_once, later) = (after(&ask, Duration::ZERO), after(&ask, Duration::from_secs(3600)));
+    assert!(!at_once() && !later());
+    canceled.set(true);
+    assert!(at_once() && !later());
+    let short = after(&ask, Duration::from_millis(20));
+    assert!(!short());
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(short());
+}
+
 /// Against the local store, with the system's curl.
 mod over_http {
     use super::super::*;
@@ -178,12 +192,35 @@ mod over_http {
         let host = Host::new(&image());
         for at in ["uploads=", "partNumber=1", "partNumber=2", "partNumber=3"] {
             let store = Store::start();
+            // Its answer comes well after the cancel is seen, which must not lose the id in it.
+            store.fault("uploads=", Fault::AnswerAfter(Duration::from_millis(300)));
             let canceled = || store.log().iter().any(|l| l.contains(at));
             let err = host.store_with(&store, &fixed, &canceled, &|_| {}).expect_err("canceled");
             assert_eq!(err, "canceled", "{at}");
             no_manifest_and_nothing_unfinished(&store);
             assert!(store.objects().is_empty());
+            assert!(store.log().last().is_some_and(|l| l.starts_with("DELETE ")), "{:?}", store.log());
         }
+    }
+
+    #[test]
+    fn an_upload_that_may_have_started_is_reported_and_not_started_twice() {
+        let host = Host::new(&image());
+        for cancels in [false, true] {
+            let store = Store::start();
+            store.fault("uploads=", Fault::LoseAnswer);
+            let canceled = || cancels && store.log().iter().any(|l| l.contains("uploads="));
+            let err = host.store_with(&store, &fixed, &canceled, &|_| {}).expect_err("no id");
+            assert!(err.contains("the connection was dropped"), "{err}");
+            assert!(err.contains("may have started an upload of s3://farm/rt/tvos-24K122/tv-") && err.contains("lifecycle"), "{err}");
+            assert_eq!(store.log().iter().filter(|l| l.contains("uploads=")).count(), 1);
+            assert_eq!((store.object(MANIFEST), store.unfinished()), (None, 1));
+        }
+        // A refusal started nothing.
+        let store = Store::start();
+        store.fault("uploads=", Fault::Refuse(503, "SlowDown"));
+        host.store(&store).expect("the second try");
+        whole(&store, &host);
     }
 
     #[test]

@@ -19,7 +19,7 @@ use super::aws_credentials::{self, Credentials, Source, Var};
 use super::{Cache, Curl, Request, pause, read_bounded, sigv4, url_allowed};
 
 pub(super) use write::PART_BYTES;
-pub use write::Stored;
+pub use write::{Stored, UNDO_LIMIT};
 
 /// Names the endpoint of an S3-compatible store (`https://store.example`); unset, it is AWS.
 pub const ENDPOINT_ENV: &str = "SIMEE_RUNTIME_CACHE_ENDPOINT";

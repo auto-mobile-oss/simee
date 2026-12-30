@@ -4318,19 +4318,26 @@ impl Transport {
         self.route(method, params, true)
     }
 
+    /// Refuses `method`, which could go to a server but has none, where the person asked for one.
+    fn may_run_here(&self, method: &str) -> Result<()> {
+        let why = self.unused.as_deref().unwrap_or("no server");
+        if self.start_failed {
+            anyhow::bail!("{} is set and no server could be started for `{method}`: {why}", sim_core::autostart::ENV);
+        }
+        if self.require {
+            anyhow::bail!("SIMEE_REQUIRE_SERVER is set and `{method}` would run in this process: {why}");
+        }
+        Ok(())
+    }
+
     fn route(&mut self, method: &str, params: Value, binary: bool) -> Result<(Value, Option<Vec<u8>>)> {
         let params = with_owner(with_set(params, self.set.as_deref()), self.owner.as_deref());
         let forwards = sim_api::forwards(method);
         let forward = forwards && self.connected();
         if forwards && !forward {
-            let why = self.unused.as_deref().unwrap_or("no server");
-            if self.start_failed {
-                anyhow::bail!("{} is set and no server could be started for `{method}`: {why}", sim_core::autostart::ENV);
-            }
-            if self.require {
-                anyhow::bail!("SIMEE_REQUIRE_SERVER is set and `{method}` would run in this process: {why}");
-            }
+            self.may_run_here(method)?;
             if self.verbose {
+                let why = self.unused.as_deref().unwrap_or("no server");
                 eprintln!("simee: `{method}` runs in this process: {why}");
             }
         } else if self.verbose {
@@ -6510,8 +6517,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let (mut signals, mut canceled) = (false, "");
             let calling = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut call = |method: &str, params: Value| {
-                // A server undoes the upload of a client that is gone; without one, this process must.
+                // A server cancels a stage that stores, and undoes its upload, once its client is gone; without one, this process must.
                 let uploads = tooling_cli::fills_a_cache(method, &params) && !transport.connected();
+                if uploads {
+                    transport.may_run_here(method)?;
+                }
                 if !uploads && !tooling_cli::gets_xcode(method, &params) {
                     return transport.call(method, params);
                 }
@@ -9980,6 +9990,26 @@ mod tests {
         assert!(err.contains("simee serve --socket ") && err.contains("api.sock`"), "{err}");
         // The error that ends the command doesn't also say the command can run here.
         assert!(!err.contains("when no server answers") && err.matches("api.sock").count() == 2, "{err}");
+        // So does a stage that stores, which runs here to undo its upload; and one whose server couldn't be started.
+        let stage = [
+            "tooling",
+            "stage",
+            "--platform",
+            "ios",
+            "tvos:99Z999",
+            "--source",
+            "cache",
+            "--cache",
+            "s3://farm/rt",
+            "--cache-write",
+            "--yes",
+        ];
+        let mut transport = Transport::open(&socket).requiring();
+        let err = outputs(&mut transport, &stage).2.expect("refused");
+        assert!(err.starts_with("SIMEE_REQUIRE_SERVER is set and `tooling_stage` would run in this process: no simee server at "), "{err}");
+        let mut transport = Transport { start_failed: true, unused: Some("it broke".into()), ..Transport::local() };
+        let err = outputs(&mut transport, &stage).2.expect("refused");
+        assert!(err.ends_with("is set and no server could be started for `tooling_stage`: it broke"), "{err}");
         // Without the requirement the same command runs here, and the reason stays known.
         let mut transport = Transport::open(&socket);
         assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
