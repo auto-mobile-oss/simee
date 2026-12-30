@@ -107,7 +107,7 @@
   "transcode_off": false,
   "video": {
     "bitrate_min_bps": null,
-    "bytes": 68966,
+    "bytes": 65736,
     "codec": "vp9",
     "file": "video.webm",
     "fps_max": 30,
@@ -150,7 +150,7 @@
           "x": 76,
           "y": 0
         },
-        "t_ns": 5066666666,
+        "t_ns": 6000000000,
         "width": 328
       }
     ],

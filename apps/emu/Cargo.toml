@@ -61,6 +61,8 @@ sim-apple-tooling.workspace = true
 emu-avd = { workspace = true, features = ["testing"] }
 emu-sdk = { workspace = true, features = ["testing"] }
 sim-android.workspace = true
+# The recording format's snapshot (`recording_doc`).
+serde_json.workspace = true
 # `script::write_script`: fake `adb`, `netsimd` and probe children.
 sim-core = { workspace = true, features = ["testing"] }
 

@@ -1,4 +1,4 @@
-{"t":0,"angle":0.0,"display":"outer","posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}
+{"t":20000000,"angle":0.0,"display":"outer","posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}
 {"t":1000000000,"angle":0.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}
 {"t":1100000000,"angle":9.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}
 {"t":1200000000,"angle":18.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}
