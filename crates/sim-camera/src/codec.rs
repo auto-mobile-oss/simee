@@ -24,6 +24,8 @@ use crate::yuv::{Chroma, Matrix, Range, planar_to_bgra};
 pub const FORMATS: &[&str] = &[
     #[cfg(feature = "openh264")]
     "video/avc",
+    #[cfg(feature = "vp8")]
+    VP8,
     #[cfg(feature = "vp9")]
     "video/x-vnd.on2.vp9",
     #[cfg(feature = "av1")]
@@ -36,6 +38,7 @@ pub const FORMATS: &[&str] = &[
 
 /// In place of a number of pictures: a text follows, what went wrong.
 pub const FAILED: u32 = u32::MAX;
+const VP8: &str = "video/x-vnd.on2.vp8";
 const VP9: &str = "video/x-vnd.on2.vp9";
 /// The most one request brings: a coded picture is far under it.
 const MOST: u32 = 32 << 20;
@@ -113,6 +116,8 @@ struct Video {
     given: Colors,
     said: Colors,
     vp9: bool,
+    /// A picture comes with its unit or not at all, as a VP8 frame that is only a reference: that one's time is no other's.
+    at_once: bool,
     /// The times of what was fed and not shown: a decoder gives pictures in the order they are shown in.
     waiting: BinaryHeap<Reverse<i64>>,
 }
@@ -153,6 +158,8 @@ fn decoder(format: &str) -> Result<Box<dyn VideoDecoder>> {
     match format {
         #[cfg(feature = "openh264")]
         "video/avc" => Ok(Box::new(crate::avc::OpenH264::new()?)),
+        #[cfg(feature = "vp8")]
+        VP8 => Ok(Box::new(crate::vp8::Vp8::new())),
         #[cfg(feature = "vp9")]
         "video/x-vnd.on2.vp9" => Ok(Box::new(crate::vp9::Vp9::new())),
         #[cfg(feature = "av1")]
@@ -225,6 +232,7 @@ fn answer(open: &mut HashMap<u32, Open>, ask: Ask, id: u32, flag: u8, time: i64,
             given: Colors::of(flag),
             said: Colors::default(),
             vp9,
+            at_once: format == VP8,
             waiting: BinaryHeap::new(),
         });
         open.insert(id, one);
@@ -243,6 +251,9 @@ fn answer(open: &mut HashMap<u32, Open>, ask: Ask, id: u32, flag: u8, time: i64,
         Ask::Decode => {
             if one.vp9 {
                 one.said = Colors::of_vp9(bytes).or(one.said);
+            }
+            if one.at_once {
+                one.waiting.clear();
             }
             one.waiting.push(Reverse(time));
             let shown = one.decoder.decode(bytes)?;
@@ -346,6 +357,7 @@ mod tests {
                 given: Colors::default(),
                 said: Colors::default(),
                 vp9: false,
+                at_once: false,
                 waiting: BinaryHeap::new(),
             }),
         )]);
@@ -362,6 +374,38 @@ mod tests {
         assert!(go(Ask::Drain, 0, &[]).is_empty(), "a reset forgets");
         let red = pixels(&Yuv { width: 2, height: 2, data: vec![81, 81, 81, 81, 90, 240] }, Matrix::Bt601, Range::Limited).expect("pixels");
         assert!(red[0] > 240 && red[2] < 15 && red[3] == 255, "{red:?}");
+    }
+
+    #[cfg(feature = "vp8")]
+    #[test]
+    fn a_vp8_frame_that_is_not_shown_keeps_its_time_and_a_damaged_one_is_an_error() {
+        let red = [
+            0xd0, 0x03, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x00, 0x40, 0x00, 0x00, 0x47, 0x08, 0x85, 0x85, 0x88, 0x85, 0x84, 0x88, 0x02, 0x02,
+            0x02, 0x75, 0xaa, 0x03, 0xf8, 0x03, 0xfa, 0x02, 0x07, 0x1a, 0x46, 0x46, 0x01, 0x70, 0xc7, 0x48, 0x4b, 0xc4, 0x00, 0xfe, 0xfd,
+            0x6e, 0xf3, 0xff, 0xe3, 0x99, 0x37, 0x30, 0xc4, 0xff, 0x8e, 0x6d, 0xff, 0xf1, 0x61, 0x3c, 0x0e, 0x28, 0xc8, 0xff, 0xf1, 0x51,
+            0x00,
+        ];
+        let blue = [
+            0x90, 0x03, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x00, 0x40, 0x00, 0x00, 0x47, 0x08, 0x85, 0x85, 0x88, 0x85, 0x84, 0x88, 0x02, 0x02,
+            0x02, 0x75, 0xaa, 0x03, 0xf8, 0x02, 0x06, 0xe8, 0x41, 0x5c, 0x31, 0xd2, 0x13, 0x00, 0x55, 0x58, 0x00, 0xfe, 0xff, 0x4d, 0x12,
+            0xff, 0xfc, 0x58, 0x57, 0xf1, 0x61, 0x5f, 0xc5, 0x85, 0x7f, 0xf1, 0x61, 0x5f, 0xfc, 0xfc, 0xce, 0xed, 0xc5, 0xfc, 0xe6, 0x00,
+        ];
+        // Of the frame's tag, the bit that has it shown.
+        let hidden = [&[blue[0] & !0x10][..], &blue[1..]].concat();
+        let mut open = HashMap::new();
+        let mut go = |ask, time, bytes: &[u8]| {
+            answer(&mut open, ask, 1, 0, time, bytes).map(|p| p.into_iter().map(|p| (p.time, p.bytes[0])).collect::<Vec<_>>())
+        };
+        assert!(go(Ask::Open, 0, VP8.as_bytes()).expect("opened").is_empty());
+        let first = go(Ask::Decode, 0, &red).expect("red");
+        assert!(matches!(first[..], [(0, 60..)]), "{first:?}");
+        assert!(go(Ask::Decode, 40, &hidden).expect("hidden").is_empty());
+        let third = go(Ask::Decode, 80, &blue).expect("blue");
+        assert!(matches!(third[..], [(80, ..60)]), "{third:?}");
+        assert!(go(Ask::Decode, 120, &red[..red.len() / 4]).is_err(), "cut short");
+        assert!(go(Ask::Decode, 160, &[]).is_err(), "nothing");
+        assert_eq!(go(Ask::Decode, 200, &red).expect("a key frame after it").len(), 1);
+        assert!(go(Ask::Drain, 0, &[]).expect("drained").is_empty());
     }
 
     #[test]

@@ -1,0 +1,164 @@
+// A screen that says what the phone tells of its network, and what comes of a server on this phone whose port is typed: the
+// same on an emulator with Wi-Fi, its addresses aside.
+package simee.fixture.broadcasts
+
+import android.app.Activity
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.os.Bundle
+import android.provider.Settings
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+
+class Online : Activity() {
+  private val net by lazy { getSystemService(ConnectivityManager::class.java) }
+
+  /** What [ask] answers, or how it fails. */
+  private fun said(ask: () -> Any?): String = runCatching { ask().toString() }.getOrElse { e -> generateSequence(e) { it.cause }.joinToString(" < ") { "${it.javaClass.simpleName}: ${it.message?.replace(Regex("port [0-9]+"), "port N")}" } }
+
+  private fun of(c: NetworkCapabilities?) =
+    if (c == null) "none"
+    else
+      listOf("wifi" to c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI), "cellular" to c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)).filter { it.second }.joinToString { it.first } +
+        " " + listOf("internet" to 12, "validated" to 16, "unmetered" to 11, "no vpn" to 15, "unrestricted" to 13, "trusted" to 14, "foreground" to 19, "awake" to 21).joinToString { (n, id) -> "$n ${c.hasCapability(id)}" }
+
+  private fun of(l: LinkProperties?) =
+    if (l == null) "none"
+    else "interface ${l.interfaceName}, addresses ${l.linkAddresses.isNotEmpty()}, default route ${l.routes.any { it.isDefaultRoute }}, servers ${l.dnsServers.isNotEmpty()}, proxy ${l.httpProxy}, private ${l.isPrivateDnsActive}"
+
+  private class Heard(val listen: (String) -> Unit) : ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: Network) = listen("available")
+    override fun onCapabilitiesChanged(network: Network, c: NetworkCapabilities) = listen("capabilities")
+    override fun onLinkPropertiesChanged(network: Network, l: LinkProperties) = listen("link")
+    override fun onBlockedStatusChanged(network: Network, blocked: Boolean) = listen("blocked $blocked")
+    override fun onLost(network: Network) = listen("lost")
+    override fun onUnavailable() = listen("unavailable")
+  }
+
+  private fun heard(register: (ConnectivityManager.NetworkCallback) -> Unit): String {
+    val all = CopyOnWriteArrayList<String>()
+    val one = Heard { if (it !in all) all += it }
+    return said {
+      register(one)
+      Thread.sleep(700)
+      net.unregisterNetworkCallback(one)
+      all.joinToString()
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun phone(): List<String> {
+    val wifi = applicationContext.getSystemService(WifiManager::class.java)
+    val any = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+    val cellular = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR).build()
+    val sticky = { action: String -> registerReceiver(null, IntentFilter(action)) }
+    return listOf(
+      "active " + said { net.activeNetwork != null },
+      "all " + said { net.allNetworks.any { it == net.activeNetwork } },
+      "can " + said { of(net.getNetworkCapabilities(net.activeNetwork)) },
+      "link " + said { of(net.getLinkProperties(net.activeNetwork)) },
+      "info " + said { net.activeNetworkInfo?.run { "$typeName, connected $isConnected, available $isAvailable, state $state/$detailedState, roaming $isRoaming, extra $extraInfo" } },
+      "info of wifi " + said { net.getNetworkInfo(ConnectivityManager.TYPE_WIFI)?.isConnected },
+      "metered " + said { net.isActiveNetworkMetered },
+      "default active " + said { net.isDefaultNetworkActive },
+      "restricted background " + said { net.restrictBackgroundStatus },
+      "proxy " + said { net.defaultProxy },
+      "wifi " + said { wifi.wifiState } + " " + said { wifi.isWifiEnabled },
+      "wifi network " + said { wifi.connectionInfo.run { "$ssid $bssid ${supplicantState}, address ${ipAddress != 0}, speed ${linkSpeed > 0}" } },
+      "flight mode " + said { Settings.Global.getInt(contentResolver, Settings.Global.AIRPLANE_MODE_ON) },
+      "default callback " + heard { net.registerDefaultNetworkCallback(it) },
+      "callback " + heard { net.registerNetworkCallback(any, it) },
+      "requested " + heard { net.requestNetwork(any, it, 500) },
+      "cellular " + heard { net.registerNetworkCallback(cellular, it) },
+      "changed " + said { sticky(ConnectivityManager.CONNECTIVITY_ACTION)?.run { "${getIntExtra("networkType", -1)} gone ${getBooleanExtra("noConnectivity", false)}" } },
+      "wifi changed " + said { sticky(WifiManager.WIFI_STATE_CHANGED_ACTION)?.getIntExtra(WifiManager.EXTRA_WIFI_STATE, -1) },
+    )
+  }
+
+  private fun server(port: Int): List<String> {
+    val here = InetAddress.getByName("127.0.0.1")
+    val on = net.activeNetwork
+    fun asked(socket: Socket) = socket.use {
+      it.soTimeout = 3000
+      it.tcpNoDelay = true
+      it.getOutputStream().write("tcp\n".toByteArray())
+      "${it.getInputStream().bufferedReader().readLine()}, no delay ${it.tcpNoDelay}, keep alive ${it.keepAlive}, to ${it.port == port} ${it.inetAddress.hostAddress}"
+    }
+    return listOf(
+      "tcp " + said { asked(Socket().apply { connect(InetSocketAddress(here, port), 3000) }) },
+      "tcp of the network " + said { asked(on!!.socketFactory.createSocket("127.0.0.1", port)) },
+      "udp " + said {
+        DatagramSocket().use {
+          it.soTimeout = 3000
+          it.send(DatagramPacket("udp\n".toByteArray(), 4, here, port))
+          val back = DatagramPacket(ByteArray(64), 64)
+          it.receive(back)
+          "${String(back.data, 0, back.length).trim()} from ${back.port == port}, bound ${it.localPort > 0}"
+        }
+      },
+      "refused " + said { Socket().use { it.connect(InetSocketAddress(here, 1), 3000) } },
+      "refused at once " + said { Socket("127.0.0.1", 1) },
+      "too late " + said { Socket().use { it.connect(InetSocketAddress(here, port)); it.soTimeout = 200; it.getInputStream().read() } },
+      "no such name " + said { InetAddress.getByName("nobody.invalid") },
+      "bound " + said { net.bindProcessToNetwork(on).toString() + " " + (net.boundNetworkForProcess == on) + " " + net.bindProcessToNetwork(null) + " " + net.boundNetworkForProcess },
+      "localhost " + said { InetAddress.getAllByName("localhost").any { it.isLoopbackAddress } },
+      "of the network " + said { on!!.getAllByName("localhost").any { it.isLoopbackAddress } },
+      "http " + said { hello("http://127.0.0.1:$port") },
+      "https " + said { hello("https://localhost:$port") },
+      "https of nobody trusted " + said { hello("https://127.0.0.1:$port") },
+      "trusts " + said {
+        val all = java.security.KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+        val one = all.getCertificate(all.aliases().nextElement()) as java.security.cert.X509Certificate
+        val trust = javax.net.ssl.TrustManagerFactory.getInstance("PKIX").apply { init(null as java.security.KeyStore?) }.trustManagers[0] as javax.net.ssl.X509TrustManager
+        // Android has a check without a name refused where some names have rules of their own.
+        android.net.http.X509TrustManagerExtensions(trust).checkServerTrusted(arrayOf(one), "RSA", "simee.invalid")
+        "many ${all.size() > 100}, all of them the system's ${all.aliases().toList().all { it.startsWith("system:") }}, the same ${trust.acceptedIssuers.size == all.size()}"
+      },
+    )
+  }
+
+  private fun hello(at: String): String = (java.net.URL("$at/hello").openConnection() as java.net.HttpURLConnection).run { "$responseCode ${inputStream.bufferedReader().readText().trim()}" }
+
+  override fun onCreate(state: Bundle?) {
+    super.onCreate(state)
+    val text = TextView(this).apply { text = "ONLINE: waits" }
+    val port = EditText(this).apply { hint = "port" }
+    val go = Button(this).apply {
+      isAllCaps = false
+      setText("Go")
+      setOnClickListener(
+        object : View.OnClickListener {
+          override fun onClick(v: View?) {
+            text.text = "ONLINE: asks"
+            Thread {
+              val said = (phone() + server(port.text.toString().toInt())).joinToString("\n", "ONLINE:\n")
+              runOnUiThread { text.text = said }
+            }.start()
+          }
+        }
+      )
+    }
+    setContentView(LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(0, 200, 0, 0)
+      addView(port)
+      addView(go)
+      addView(text)
+    })
+    intent.getStringExtra("port")?.let { port.setText(it); go.post { go.performClick() } }
+  }
+}
