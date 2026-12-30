@@ -291,7 +291,7 @@ const TLB_MASK: u32 = (area::TLB_ENTRIES - 1) * emu_x86math::ENTRY;
 
 impl Area {
     /// For blocks that were generated for a guest that is offered `offered`. An error on a host that lacks some of it: most of
-    /// the guest's SSE, SHA and AES instructions are in them as they are.
+    /// the guest's SSE, SHA, AES and PCLMULQDQ instructions are in them as they are.
     pub fn new(offered: &Model) -> Result<Area, Error> {
         Self::on(offered, sys::has, sys::tracks_x87())
     }
@@ -1313,7 +1313,7 @@ mod tests {
         for name in ["`kvm64`", "`host`", "`x86-64-v2-AES`"] {
             assert!(e.to_string().contains(name), "{e}");
         }
-        for f in [F::SHA, F::AES] {
+        for f in [F::SHA, F::AES, F::PCLMULQDQ] {
             assert!(start(&Model::ANDROID, &[f]).is_ok());
             assert!(matches!(start(&Model::ANDROID_SHA_AES, &[f]), Err(Error::Lacks(_))), "{f:?}");
         }

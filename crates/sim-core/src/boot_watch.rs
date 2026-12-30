@@ -508,19 +508,19 @@ mod tests {
     #[test]
     fn a_slow_connect_leaves_the_boot_only_the_rest_of_the_budget() {
         static W: Watchdog = Watchdog::new();
-        // Seconds, so a loaded CI machine that is late by some hundred milliseconds doesn't fail it.
-        let total = Duration::from_secs(2);
+        let total = Duration::from_millis(2000);
         let started = Instant::now();
         let b = Budget::new(started, total);
-        // The connect answers late, after 1 s; the boot then wedges.
-        let connect = W.within("svc", "connect", IfStuck::Refuse, b.left(), || std::thread::sleep(Duration::from_secs(1)));
+        // The connect answers late, after 1200 ms; the boot then wedges.
+        // Wide margins: a loaded Windows runner is hundreds of ms late (#6275). Two budgets would take 3200 ms.
+        let connect = W.within("svc", "connect", IfStuck::Refuse, b.left(), || std::thread::sleep(Duration::from_millis(1200)));
         assert_eq!(connect, Ok(()));
         let (_never, rx) = mpsc::channel();
         let service = Wedged(rx);
         let boot = W.within("svc", "boot ABC", IfStuck::Refuse, b.left(), move || service.boot());
         assert_eq!(boot, Err(Overran::Deadline));
         let took = started.elapsed();
-        assert!(took >= total && took < total + Duration::from_millis(800), "one budget, not two: {took:?}");
+        assert!(took >= total && took < total + Duration::from_millis(1000), "one budget, not two: {took:?}");
     }
 
     #[test]

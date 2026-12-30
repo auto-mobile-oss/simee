@@ -137,7 +137,7 @@ var methodHashes = [...]uint64{
 	0x90a76beaac983bb6, // sdk_capabilities
 	0xe4faea32f747e099, // sdk_request
 	0xcc7a52685528a7b6, // prototype_export
-	0x512a1108ceec9668, // prototype_run
+	0x31763ccf911aa8eb, // prototype_run
 	0xbb2667594d8b9cb4, // prototype_stamp
 	0xa69ad70598eea3d8, // demo_list
 	0x3cbc03afb6538dc3, // demo_render
