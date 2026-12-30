@@ -373,7 +373,8 @@ enum PrototypeRepeat {
                     return .object(member)
                 })
             }
-        case .string("button")?, .string("fab")?: string("label", &fields)
+        case .string("button")?, .string("fab")?, .string("chip")?: string("label", &fields)
+        case .string("badge")?: string("text", &fields)
         // A string `asset` binds a repeat row's media item id, e.g. "{item.thumbnail}" (#14192).
         case .string("image")?:
             string("asset", &fields)

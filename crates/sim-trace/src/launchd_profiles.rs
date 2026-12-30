@@ -19,6 +19,16 @@
 /// Android backend can say a name it doesn't have is iOS-only.
 pub const IOS_PROFILES: &[&str] = &["slim", "slim-wallpaper", "automobile"];
 
+/// The jobs the profile `name` turns off; none for a name that is no profile's.
+pub fn jobs(name: &str) -> &'static [Job] {
+    match name {
+        "slim" => SLIM,
+        "slim-wallpaper" => SLIM_WALLPAPER,
+        "automobile" => AUTOMOBILE,
+        _ => &[],
+    }
+}
+
 /// One launchd job a profile turns off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Job {

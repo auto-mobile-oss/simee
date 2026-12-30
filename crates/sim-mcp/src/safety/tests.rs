@@ -478,6 +478,9 @@ fn a_stage_that_writes_to_a_shared_cache_says_so_when_it_asks() {
     assert!(named.contains("stored in the shared cache `s3://farm/rt`") && !named.contains("s3cret"), "{named}");
     assert!(asks(json!({"platform": "ios", "cache_write": true})).contains("this Mac's shared runtime cache"));
     assert!(!asks(json!({"platform": "ios", "cache": "s3://farm/rt"})).contains("stored"));
+    let installed = asks(json!({"platform": "ios", "items": ["ios:23E244"], "source": "installed", "cache": "s3://farm/rt?x=s3cret"}));
+    assert!(installed.contains("ios:23E244") && installed.contains("the shared cache `s3://farm/rt`"), "{installed}");
+    assert!(installed.contains("nothing is downloaded") && !installed.contains("s3cret"), "{installed}");
 }
 
 /// `create {install: true}` (#2374) downloads a system image, so it is confirmed and runs with the

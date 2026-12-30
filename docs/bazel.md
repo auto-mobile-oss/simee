@@ -146,7 +146,10 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   lock or a port while another test spawns a child can flake under threads
   (`pool_runner`'s busy pool, `launchd_env`'s lock), as they would under `cargo test`. With `--config=rbe-rust`,
   `bazel/one_process.sh` starts each test in a process of its own too. That costs nothing that shows: 9,286 tests of 7
-  crates took 50 to 74 s together and 51 to 59 s apart (3 rounds each, 2026-12-29).
+  crates took 50 to 74 s together and 51 to 59 s apart (3 rounds each, 2026-12-29). It names the slowest tests at the end of
+  a program's log: the whole target waits for them. Shards don't help then: 4 of them took simee-api's and simee-core's
+  unit tests 48 to 56 s, against 48 to 53 s whole (3 rounds each, 2026-12-30).
+- **Optimized dependencies.** `MODULE.bazel` optimizes those that Cargo.toml's `[profile.dev.package]` does. Add one to both.
 - **Integration tests.** Each file of `tests/` is a target, `:test_<name>`, for the crates in `INTEGRATION` in
   `scripts/bazel-gen.py`, which also says what is left to Cargo and why. The check's `cargo test` runs none of them.
 - **The codecs.** The features are those of CI's `linux` job, the codecs included (`CODECS` in the generator). Their crates
