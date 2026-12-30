@@ -468,7 +468,10 @@ impl Vcpu<'_> {
         }
         LAST.set(Some(std::time::Instant::now()));
         let why = if self.bus.cpu == 0 { emu_x86cache::why_made() } else { String::new() };
-        eprintln!("NOW {} entries={};lookups={};blocks={};copied={};evictions={};misses={};interpreted={};invalidated={}{why}", self.bus.cpu, c.entries, c.lookups, c.blocks, c.copied, c.evictions, c.tlb_misses, c.interpreted, c.invalidated);
+        eprintln!(
+            "NOW {} entries={};lookups={};blocks={};copied={};evictions={};misses={};interpreted={};invalidated={}{why}",
+            self.bus.cpu, c.entries, c.lookups, c.blocks, c.copied, c.evictions, c.tlb_misses, c.interpreted, c.invalidated
+        );
     }
 
     /// The next block is the one for RIP in which each access has its own check. No jump finds that one, so it is found by the exit or here.

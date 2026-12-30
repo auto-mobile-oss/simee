@@ -8,11 +8,11 @@
 //! A block that is removed stays in its region, dead, until the region is emptied: some vCPU may be in it, its
 //! exits may still be linked, and those links are taken away like any other when their targets go.
 
-use std::sync::Mutex;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use emu_x86cpu::CodeMode;
 use emu_x86gen::{ExitKind, Key, Spot, move_to};
