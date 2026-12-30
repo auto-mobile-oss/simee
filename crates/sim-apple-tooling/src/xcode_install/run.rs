@@ -20,7 +20,9 @@ use sim_core::support::{Version, xcode_app, xcode_version};
 
 use super::{Done, Fail, Host, Outcome, Remote, Request, Source, app_name, pick, signature};
 use crate::runtime_fetch::{MAX_IMAGE_BYTES, hash_file_watched};
-use crate::xcode_download::{APP_BYTES, FILE_BYTES};
+use emu_sparse::compress;
+
+use crate::xcode_download::{FILE_BYTES, app_bytes};
 use crate::xcode_releases::Release;
 use crate::xcode_remove::Installed;
 use crate::xip::{self, ExpandOptions, Watch, XipError};
@@ -28,12 +30,18 @@ use crate::xip::{self, ExpandOptions, Watch, XipError};
 /// What is left free beside the expanded app: rounding to blocks, and room for the host to go on.
 const MARGIN: u64 = 1 << 30;
 
-/// What `xip --expand` is taken to need, in sizes of the `.xip`: it doesn't say beforehand. It writes compressed
-/// files: those of Xcode 27.2 take 1.9 times its `.xip`.
-const STOCK_FACTOR: u64 = 3;
+/// What an app is taken to need, in sizes of its `.xip`, where its files get compressed: how much smaller that
+/// makes them is known only afterwards. Those of Xcode 27.2 take 1.9 times its `.xip`.
+const APP_FACTOR: u64 = 3;
 
-/// What an app is taken to need before its `.xip` is here to say, in sizes of it: Xcode 27.2's needs 4.5.
-const APP_FACTOR: u64 = 5;
+/// The same where they don't: those of Xcode 27.2 take 4.8 times its `.xip`.
+const FULL_APP_FACTOR: u64 = 5;
+
+/// What the `.xip` for `to` and the app in it are taken to need there before the download, by the size a list gave.
+fn download_need(to: &Path, size: Option<u64>) -> u64 {
+    let factor = if compress::volume_has(to) { APP_FACTOR } else { FULL_APP_FACTOR };
+    size.map_or(FILE_BYTES + app_bytes(to), |bytes| bytes.saturating_mul(1 + factor))
+}
 
 /// How often a download whose size isn't known says how far it is.
 const TELL_BYTES: u64 = 100_000_000;
@@ -210,8 +218,7 @@ fn download(host: &dyn Host, remote: &Remote, version: Version, to: &Path) -> Re
     if let Some(bytes) = size.filter(|b| !(1..=MAX_IMAGE_BYTES).contains(b)) {
         return Err(format!("{from} is {bytes} bytes: that is no Xcode").into());
     }
-    let need = size.map_or(FILE_BYTES + APP_BYTES, |bytes| bytes.saturating_mul(1 + APP_FACTOR));
-    room(host, to, need, "the .xip and the app in it, as far as that is known before the download,")?;
+    room(host, to, download_need(to, size), "the .xip and the app in it, as far as that is known before the download,")?;
 
     let message = format!("downloading {from}");
     let meter = size.map(|bytes| Meter::new(host, PHASE, bytes, &message));
@@ -349,7 +356,7 @@ fn expand(host: &dyn Host, backend: Requested, xip: &Path, into: &Path, bytes: u
         let work = host.stock_work();
         // It moves the app here at its end, from the volume it works on.
         for at in [Some(into), work.as_deref().and_then(there)].into_iter().flatten() {
-            room(host, at, bytes.saturating_mul(STOCK_FACTOR), &format!("the expanded Xcode, by {STOCK_FACTOR} times its .xip,"))?;
+            room(host, at, bytes.saturating_mul(APP_FACTOR), &format!("the expanded Xcode, by {APP_FACTOR} times its .xip,"))?;
         }
         host.step("expanding", 0, bytes, "expanding with xip");
         host.stock_expand(xip, into).map_err(|e| match work {
@@ -406,7 +413,9 @@ fn native(host: &dyn Host, xip: &Path, into: &Path) -> Result<(), Native> {
     let canceled = || host.canceled();
     let meter = Meter::new(host, "checking", bytes, "checking the archive's checksums");
     let checked = xip::check(&mut file, &Watch { canceled: &canceled, progress: &|n| meter.tell(n) })?;
-    room(host, into, checked.expanded, "the expanded Xcode").map_err(Native::Fail)?;
+    // Never more than its files' full size, which is what a volume without compression gets.
+    let compressed = if compress::supported(into) { bytes.saturating_mul(APP_FACTOR) } else { u64::MAX };
+    room(host, into, checked.expanded.min(compressed), "the expanded Xcode").map_err(Native::Fail)?;
     let meter = Meter::new(host, "expanding", checked.expanded, "expanding");
     xip::expand(&mut file, into, &ExpandOptions::default(), &Watch { canceled: &canceled, progress: &|n| meter.tell(n) })?;
     Ok(())

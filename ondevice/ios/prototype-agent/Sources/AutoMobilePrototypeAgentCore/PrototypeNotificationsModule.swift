@@ -91,6 +91,8 @@ protocol NotificationCenterClient: AnyObject {
     var onChange: (() -> Void)? { get set }
     func snapshot() async -> PrototypeNotificationSnapshot
     func add(_ request: PrototypeNotificationRequest) async throws
+    /// Brings `prototypeId`'s pending requests closer; one that is due by then is delivered now.
+    func advance(prototypeId: String, by milliseconds: Int) async throws
     func remove(delivered: [String], pending: [String])
     func setBadge(_ count: Int) async throws
     /// Registers the category alongside existing categories for earlier notifications.
@@ -250,6 +252,32 @@ final class PrototypeNotificationsModule: PrototypePlatformModule {
         } onCancel: {
             task.cancel()
         }
+    }
+
+    /// The host stepped the prototype's clock (#4093). Waits for the calls before it; a message says what failed.
+    func advance(by milliseconds: Int) async -> String? {
+        guard let prototypeId, !channels.isEmpty else { return nil }
+        let previous = operation?.task
+        let id = UUID()
+        let task = Task { () -> PlatformCallResult in
+            if let previous { _ = await previous.value }
+            guard prototypeId == self.prototypeId else { return .success(.object([:])) }
+            refreshTask?.cancel()
+            refreshTask = nil
+            do {
+                try await client.advance(prototypeId: prototypeId, by: milliseconds)
+            } catch {
+                return .failure(.platformError, "Notification center rejected the request")
+            }
+            snapshot = await client.snapshot()
+            return .success(.object([:]))
+        }
+        operation = (id, task)
+        let result = await task.value
+        if operation?.id == id { operation = nil }
+        refresh()
+        if case .success = result { return nil }
+        return "The scheduled notifications could not be moved: the notification center rejected one"
     }
 
     private func perform(_ call: PlatformCall, prototypeId: String) async -> PlatformCallResult {

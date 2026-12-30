@@ -236,8 +236,10 @@ A release candidate calls itself by the final version, so it is refused only whe
 | `stock` | `/usr/bin/xip --expand`. It asks for free space of 3 times the `.xip`, an estimate. `xip` works in `~/Library/Group Containers/group.com.apple.xip.PKSignedContainer`; a canceled one leaves files there, and the answer says so |
 | `auto` (default) | `native`, and `stock` only for a format `native` doesn't read (`fallback_reason`), never after a failed check |
 
-The native reader writes files without file system compression, so the app takes its full size: Xcode 27.2
-takes 9.1 GB, and 3.7 GB when `xip` expands it. Both keep the archive's hard links.
+Both write the files with macOS's file system compression, so Xcode 27.2 takes 3.6 GB with `native` and
+4.0 GB with `stock`, not the 9.8 GB it takes uncompressed. Both keep the archive's hard links. The native reader
+asks for free space of 3 times the `.xip` too. On a volume without that compression (neither APFS nor HFS+) it writes
+the files plainly, and asks for room for their full size.
 
 No license is accepted and nothing runs as root. The answer says what is left (`license_accepted`,
 `first_launch_done`, `needs_root`, `next`), and an administrator does it with the script of `simee tooling
@@ -260,8 +262,9 @@ simee tooling xcode install 27.2 --from s3://bucket/xcode/     # the one named f
   `SIMEE_RUNTIME_CACHE_ENDPOINT`. An object's name ends in `.xip`, a folder's address in `/`. In a folder simee takes
   the file named for the release, as in a folder on this Mac. That needs the right to list the bucket (`s3:ListBucket`);
   without it simee asks for `Xcode_27.2.xip`, Apple's name for that release.
-- **Before the download** simee asks for room for the `.xip` and the app: 6 times the `.xip` when a bucket's list gave its
-  size, an estimate, and otherwise about 11 GB, by what Xcode 27.2 takes. During it, it stops when the volume has less than
+- **Before the download** simee asks for room for the `.xip` and the app: 4 times the `.xip` when a bucket's list gave its
+  size, an estimate, and otherwise about 6 GB, by what Xcode 27.2 takes (6 times and about 12 GB on a volume that
+  can't compress files). During it, it stops when the volume has less than
   1.1 GB left. A download that breaks off goes on where it stopped, or starts again, once, when the server can only
   send the whole file. A server that sends nothing for a minute is tried again, up to three times.
 - **After it**, a file that isn't a `.xip`, such as a sign-in page, is refused as that, before its digest is compared.
@@ -280,8 +283,8 @@ install the Xcode this way first, then run setup for the rest.
 2. A finished file that is already in Downloads is used, and no browser opens. Numbered copies (`Xcode_27.2 (1).xip`,
    `Xcode_27.2-1.xip`) and names with spaces count. A partial download (`.download`, `.crdownload`, `.part`,
    `.opdownload`) doesn't: the file has to keep its size and be whole by its own table of contents.
-3. Otherwise it checks that this Mac's macOS is new enough and that there is room for an Xcode (about 12 GB, by what
-   Xcode 27.2 takes), and refuses with the reason before anything is downloaded. Then it opens the page and waits, 30 minutes or `--wait-minutes`. You sign in.
+3. Otherwise it checks that this Mac's macOS is new enough and that there is room for an Xcode (about 7 GB, by what
+   Xcode 27.2 takes, or 13 GB on a volume that can't compress files), and refuses with the reason before anything is downloaded. Then it opens the page and waits, 30 minutes or `--wait-minutes`. You sign in.
 4. It installs the file with every check above, and leaves the file where it is. Of several complete files it takes the one
    with the digest you or the project gave; without one, the one for this kind of Mac, then the newest, and names it.
 

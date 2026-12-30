@@ -20,6 +20,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManagerGlobal
 import android.view.WindowRelayoutResult
+import android.view.accessibility.AccessibilityManager
 import java.io.File
 import java.util.Locale
 
@@ -420,9 +421,10 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       "getCacheQuotaBytes" to { _ -> 64L shl 20 },
       "getAllocatableBytes" to { _ -> File(app.info.dataDir).usableSpace },
     ),
-    // An accessibility service is on, as simee's is on a device: Compose keeps its nodes current only then.
+    // An accessibility service is on, as simee's is on a device: Compose and Flutter keep their nodes current only then.
     "accessibility" to mapOf(
-      "addClient" to { _ -> 1L },
+      // Two numbers in one: that one is on, and which events it wants, which is all.
+      "addClient" to { _ -> (AccessibilityManager.STATE_FLAG_ACCESSIBILITY_ENABLED.toLong() shl 32) or 0xffff_ffffL },
       "getEnabledAccessibilityServiceList" to { _ -> listOf(service()) },
       "getInstalledAccessibilityServiceList" to { _ -> ParceledListSlice(listOf(service())) },
       "getRecommendedTimeoutMillis" to { _ -> 0L },

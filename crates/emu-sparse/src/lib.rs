@@ -4,12 +4,14 @@
 //! Its own crate so the SDK installer (`emu-sdk`), the disk model (`emu-vmm`) and the API
 //! (`sim-api`, through `emu-sdk`) share one implementation without linking the hypervisor crate.
 //! Linux uses rustix's safe `fallocate`; Windows takes two `DeviceIoControl` calls (`windows.rs`); macOS needs `fcntl(F_PUNCHHOLE)`, which neither std nor
-//! rustix wraps: that one call is this crate's only `unsafe` (`macos.rs`).
+//! rustix wraps (`macos.rs`). [`compress`] is the other way a file takes less space: macOS's file system
+//! compression, for the Xcode installer (`sim-apple-tooling`).
 use std::fs::File;
 use std::io;
 
 use emu_blockmath::{Punch, close_run, scan_block};
 
+pub mod compress;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

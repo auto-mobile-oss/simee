@@ -20,6 +20,8 @@ doctest = false
 testing = []
 
 [dependencies]
+# `xip`: files with file system compression.
+emu-sparse.workspace = true
 # `xcode_pkg` and `xip`: the xar table of contents is zlib.
 flate2.workspace = true
 # `runtime_fetch::sigv4`: signed requests to an S3 store.
