@@ -845,14 +845,20 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
     serve_waiting(stream, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
 }
 
-/// [`serve_stream`] for the API's connections: a client that goes while its call boots devices
-/// cancels it (#6042), as an MCP client's cancel does, so the call stops at its next safe point and
+/// Whether a client that goes takes its call with it: one that boots devices (#6042), or one that stores a
+/// runtime in a shared cache (#6104).
+fn ends_with_its_client(method: &str, p: &Value) -> bool {
+    matches!(method, "boot" | "boot_many" | "golden_ensure" | "session_open") || (method == "tooling_stage" && p["cache_write"] == true)
+}
+
+/// [`serve_stream`] for the API's connections: a client that goes while a call runs that
+/// [`ends_with_its_client`] cancels it, as an MCP client's cancel does, so the call stops at its next safe point and
 /// undoes what it made. A client that only finished sending is still there. Every other method
 /// runs to its end, whether or not anyone still listens.
 pub(crate) fn serve_waiting(stream: Stream, mut call: impl FnMut(&str, &Value) -> Result<Value, String>) {
     let gone: Option<std::rc::Rc<dyn Fn() -> bool>> = transport::gone_check(&stream).map(std::rc::Rc::from);
     serve_stream(stream, true, |m, p| match &gone {
-        Some(gone) if matches!(m, "boot" | "boot_many" | "golden_ensure" | "session_open") => {
+        Some(gone) if ends_with_its_client(m, p) => {
             let gone = std::rc::Rc::clone(gone);
             let canceled = std::rc::Rc::clone(&gone);
             let hooks = CallHooks { canceled: Box::new(move || canceled()), progress: Box::new(|_| {}) };
@@ -1427,6 +1433,40 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// `simee tooling stage --cache-write` that a Ctrl-C ends must not leave its upload running on the server.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_that_hangs_up_cancels_a_stage_that_stores_and_no_other() {
+        for (params, cancels) in [(json!({"cache_write": true}), true), (json!({"cache_write": false}), false), (json!({}), false)] {
+            let (mut client, server) = std::os::unix::net::UnixStream::pair().expect("a pair");
+            let (runs, running) = std::sync::mpsc::channel();
+            let (hang_up, gone) = std::sync::mpsc::channel::<()>();
+            let served = std::thread::spawn(move || {
+                let mut canceled = None;
+                serve_waiting(server, |method, _| {
+                    assert_eq!(method, "tooling_stage");
+                    let before = call_canceled();
+                    runs.send(()).expect("the test listens");
+                    gone.recv().expect("the client goes");
+                    canceled = Some((before, call_canceled()));
+                    Err("canceled".to_owned())
+                });
+                canceled
+            });
+            writeln!(client, "{}", json!({"id": 1, "method": "tooling_stage", "params": params})).expect("sends");
+            running.recv().expect("it runs");
+            drop(client);
+            hang_up.send(()).expect("the call waits");
+            assert_eq!(served.join().expect("no panic"), Some((false, cancels)), "{params}");
+        }
+    }
+
+    /// A server that is told to end waits [`DRAIN`] for its calls, which must do for the undo of an upload.
+    #[test]
+    fn a_canceled_upload_is_undone_before_a_server_ends() {
+        assert!(sim_apple_tooling::runtime_fetch::s3::UNDO_LIMIT + Duration::from_secs(1) <= DRAIN);
+    }
 
     /// A private state directory is new, empty, the user's alone and never another's, and goes
     /// when its guard drops (#1566).

@@ -299,10 +299,13 @@ pub struct StageArgs {
     /// Xcode license is accepted), then `xcodebuild`.
     #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache"])]
     pub source: Option<String>,
-    /// iOS: a shared download cache, a directory (read and filled), or an https mirror or
-    /// `s3://bucket/prefix` (read only; docs/farm.md "A shared runtime cache"); default `SIMEE_RUNTIME_CACHE`.
+    /// iOS: a shared download cache, a directory (read and filled), a read-only https mirror, or
+    /// `s3://bucket/prefix` (docs/farm.md "A shared runtime cache"); default `SIMEE_RUNTIME_CACHE`.
     #[arg(long)]
     pub cache: Option<String>,
+    /// iOS: store what this stage fetched in the `s3://` cache too, for the other hosts. It needs credentials that may write there.
+    #[arg(long)]
+    pub cache_write: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -554,6 +557,11 @@ pub fn gets_xcode(method: &str, params: &Value) -> bool {
     }
 }
 
+/// Whether the call stores a runtime in a shared cache, where a Ctrl-C must not leave half an upload.
+pub fn fills_a_cache(method: &str, params: &Value) -> bool {
+    method == "tooling_stage" && params["cache_write"] == true
+}
+
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     match command {
         ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
@@ -654,7 +662,7 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             change("tooling_install", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Images(a) => images(a, call, out, ask)?,
-        ToolingCmd::Stage(StageArgs { items, channel, platform, os, yes, accept_android_sdk_license, source, cache, json }) => {
+        ToolingCmd::Stage(StageArgs { items, channel, platform, os, yes, accept_android_sdk_license, source, cache, cache_write, json }) => {
             let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
             if platform == "ios" {
                 params["platform"] = json!("ios");
@@ -662,8 +670,11 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 // A path is the caller's: the server it is forwarded to runs elsewhere.
                 params["cache"] = json!(cache.map(|c| absolute_cache(&c)).transpose()?);
                 limit(&mut params, os);
-            } else if source.is_some() || cache.is_some() || !os.is_empty() {
-                return Err(anyhow::anyhow!("--source, --cache and --os are for iOS runtimes: add --platform ios"));
+                if cache_write {
+                    params["cache_write"] = json!(true);
+                }
+            } else if source.is_some() || cache.is_some() || cache_write || !os.is_empty() {
+                return Err(anyhow::anyhow!("--source, --cache, --cache-write and --os are for iOS runtimes: add --platform ios"));
             } else {
                 license::param(&mut params, accept_android_sdk_license);
             }
@@ -1187,6 +1198,15 @@ fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
         }
         for why in i["native_skipped"].as_array().into_iter().flatten() {
             writeln!(out, "{:<19} not used: {}", "", text(why))?;
+        }
+        // Whether it is in the shared cache now.
+        let fill = &i["cache_fill"];
+        if fill["stored"] == true {
+            let at = fill["object"].as_str().or_else(|| fill["dir"].as_str()).unwrap_or("the cache");
+            let already = if fill["was_there"] == true { " already" } else { "" };
+            writeln!(out, "{:<19} in the cache{already}: {at}", "")?;
+        } else if let Some(why) = fill["reason"].as_str() {
+            writeln!(out, "{:<19} not stored in the cache: {why}", "")?;
         }
         if let Some(by) = i["in_use_by"].as_array().filter(|b| !b.is_empty()) {
             writeln!(out, "{:<19} in use by {}", "", by.iter().map(text).collect::<Vec<_>>().join(", "))?;
@@ -2170,6 +2190,39 @@ mod tests {
     }
 
     #[test]
+    fn cache_write_is_sent_for_ios_only_and_only_when_given() {
+        let stage = |platform: &str, cache_write: bool| {
+            let mut sent = Vec::new();
+            let args = StageArgs {
+                items: vec!["ios:24B8118".into()],
+                channel: None,
+                platform: platform.into(),
+                yes: true,
+                accept_android_sdk_license: false,
+                source: None,
+                cache: None,
+                cache_write,
+                json: false,
+            };
+            let ran = run(
+                ToolingCmd::Stage(args),
+                &mut |m, p| {
+                    sent.push((m.to_owned(), p));
+                    Ok(json!({"results": []}))
+                },
+                &mut Vec::new(),
+                &mut |_| Ok(None),
+            );
+            ran.map(|()| sent.remove(0))
+        };
+        let (method, params) = stage("ios", true).expect("sent");
+        assert!(params["cache_write"] == true && fills_a_cache(&method, &params), "{params}");
+        let (method, params) = stage("ios", false).expect("sent");
+        assert!(params.get("cache_write").is_none() && !fills_a_cache(&method, &params), "{params}");
+        assert!(stage("android", true).expect_err("android").to_string().contains("--platform ios"));
+    }
+
+    #[test]
     fn a_relative_cache_is_made_absolute_here_and_a_url_is_left_alone() {
         let c = absolute_cache("rtcache").expect("path");
         assert!(std::path::Path::new(&c).is_absolute() && c.ends_with("rtcache"), "{c}");
@@ -2184,7 +2237,10 @@ mod tests {
              "native_skipped": ["cache: ios-24B8118 wasn't read from s3://farm-cache/rt: no AWS credentials"]},
             {"id": "tvos:24K122", "status": "staged", "revision": "24K122", "bytes": 4_000_000_000u64, "source": "cache",
              "object": "s3://farm-cache/rt/tvos-24K122/a.dmg"},
-            {"id": "ios:23F81a", "status": "installed", "revision": "23F81a", "source": "xcodebuild"},
+            {"id": "ios:23F81a", "status": "installed", "revision": "23F81a", "source": "xcodebuild",
+             "cache_fill": {"stored": false, "reason": "no image"}},
+            {"id": "watchos:23T570", "status": "staged", "bytes": 1, "cache_fill": {"stored": true, "object": "s3://farm-cache/rt/w.dmg", "was_there": false}},
+            {"id": "xros:23N1", "status": "staged", "bytes": 1, "cache_fill": {"stored": true, "object": "s3://farm-cache/rt/x.dmg", "was_there": true}},
             {"id": "ios:22G86", "status": "failed", "revision": "22G86", "source": "cache", "reason": "cache: no entry"}]});
         let mut out = Vec::new();
         print_change(&r, &mut out).expect("printed");
@@ -2195,6 +2251,9 @@ mod tests {
             "source: cache, s3://farm-cache/rt/tvos-24K122/a.dmg\n",
             "source: xcodebuild\n",
             "cache: no entry\n",
+            "not stored in the cache: no image\n",
+            "in the cache: s3://farm-cache/rt/w.dmg\n",
+            "in the cache already: s3://farm-cache/rt/x.dmg\n",
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
@@ -2566,6 +2625,7 @@ mod tests {
                 accept_android_sdk_license: false,
                 source: None,
                 cache: None,
+                cache_write: false,
                 json: false,
             }),
             &mut |m, p| {
@@ -2603,6 +2663,7 @@ mod tests {
                 accept_android_sdk_license: false,
                 source: None,
                 cache: None,
+                cache_write: false,
                 json: false,
             }),
             &mut |_, _| {

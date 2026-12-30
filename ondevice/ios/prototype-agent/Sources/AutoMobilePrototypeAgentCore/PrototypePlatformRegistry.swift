@@ -32,17 +32,21 @@ public struct PlatformEvent: Equatable, Sendable {
     public let event: String
     public let data: JSONValue
     let simulated: Bool
+    /// What the host's event says in place of `data`, for a push (#4093).
+    let reported: JSONValue?
 
     public init(event: String, data: JSONValue) {
         simulated = false
+        reported = nil
         self.event = event
         self.data = data
     }
 }
 
 extension PlatformEvent {
-    init(simulating event: String, data: JSONValue) {
+    init(simulating event: String, data: JSONValue, reported: JSONValue? = nil) {
         self.event = event
+        self.reported = reported
         self.data = data
         simulated = true
     }

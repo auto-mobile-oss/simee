@@ -1369,8 +1369,17 @@ fn what_it_does(
             } else {
                 "every installed package with an update".to_owned()
             };
+            let store = if args.get("cache_write") == Some(&Value::Bool(true)) {
+                let cache = args.get("cache").and_then(Value::as_str).map(sim_core::dirs::address_shown);
+                format!(
+                    "; what is fetched is also stored in {}, for a bucket with this Mac's AWS credentials",
+                    cache.map_or_else(|| "this Mac's shared runtime cache".to_owned(), |c| format!("the shared cache `{c}`"))
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "download and unpack updates of {items} into the SDK's download area (gigabytes for a system image); nothing installed changes"
+                "download and unpack updates of {items} into the SDK's download area (gigabytes for a system image); nothing installed changes{store}"
             )
         }
         "tooling_apply" => {

@@ -544,6 +544,22 @@ fn simulate_steps_the_clock_delivers_an_event_and_queues_an_outcome() {
 }
 
 #[test]
+fn a_push_says_whether_a_handler_took_it() {
+    let (client, seen) = fake(vec![], |r| Some(vec![result(r, json!({"pushHandled": true, "pushDelivery": "foreground"}))]));
+    let mut state = state_with(client);
+    let push = json!({"type": "message", "data": {"sender": "Ada"}});
+    let ask = |push: &Value| json!({"action": "simulate", "id": "home", "event": "notifications.push", "data": push});
+    let sent = call(&mut state, ask(&push)).unwrap();
+    let want = json!({"id": "home", "delivered": "notifications.push", "simulated": true, "handled": true, "delivery": "foreground"});
+    assert_eq!(sent, want);
+    let e = call(&mut state, ask(&json!({"data": {}}))).unwrap_err();
+    assert!(e.contains("`type` is a name"), "{e}");
+    drop(state);
+    let seen = seen.join().unwrap();
+    assert_eq!((seen.len(), &seen[0]["event"], &seen[0]["data"]), (1, &json!("notifications.push"), &push));
+}
+
+#[test]
 fn a_long_clock_step_is_sent_an_hour_at_a_time() {
     let step = |seen: &[Value]| seen.iter().map(|r| r["advanceTimeMs"].as_u64().unwrap()).collect::<Vec<_>>();
     let ask = |ms: u64| json!({"action": "simulate", "id": "home", "advance_time_ms": ms});
