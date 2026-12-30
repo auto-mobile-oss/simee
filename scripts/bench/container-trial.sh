@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Trial for #210: boots Redroid through simee's container launcher and, as a control, through Docker, on a host with
-# binder. Usage: container-trial.sh ARM OUT, ARM one of simee, docker. Not a benchmark; nothing here is publishable.
+# binder. Usage: container-trial.sh ARM OUT, ARM one of simee, simee-cgroup
+# (the same in a control group that belongs to the container), docker. Not a benchmark; nothing here is publishable.
 set -uo pipefail
 : "${RUNNER_TEMP:?}"
 arm=$1 out=$2 port=5561 s=127.0.0.1:5561
 mkdir -p "$out"
 sh_() { timeout 30 adb -s "$s" shell "$@" 2>&1; }
 note() { echo "$*" | tee -a "$out/summary.txt"; }
+cat /proc/self/cgroup
+if [ "$arm" = simee-cgroup ]; then
+  # What a delegated systemd scope gives a user, by hand. 165536 is the container's root on these runners.
+  sudo mkdir /sys/fs/cgroup/simee-trial && sudo chown -R 165536:165536 /sys/fs/cgroup/simee-trial
+  echo $$ | sudo tee /sys/fs/cgroup/simee-trial/cgroup.procs >/dev/null
+  arm=simee
+fi
 start=$(date +%s.%N)
 since() { awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}'; }
 case $arm in

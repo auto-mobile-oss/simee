@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        arm: [simee]  # Docker, the control, booted on both in run 52771021042
+        arm: [simee, simee-cgroup]  # Docker, the control, booted on both in run 52771021042
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,14 +30,14 @@ jobs:
           grep "$USER" /etc/subuid /etc/subgid || true
           chmod o+x "$HOME"  # the container's root is another user, who must reach the image and the helper
       - uses: ./.github/actions/rust-toolchain
-        if: matrix.arm == 'simee'
+        if: matrix.arm != 'docker'
       - name: Build and probe
-        if: matrix.arm == 'simee'
+        if: matrix.arm != 'docker'
         run: |
           cargo build --locked --release -p simee-emu-container --bins --examples
           ./target/release/examples/probe
       - name: Launcher tests on a kernel with binder
-        if: matrix.arm == 'simee'
+        if: matrix.arm != 'docker'
         continue-on-error: true
         run: SIMEE_E2E_CONTAINER=1 cargo test --locked --release -p simee-emu-container --test real_host -- --nocapture --test-threads=1
       - name: Boot

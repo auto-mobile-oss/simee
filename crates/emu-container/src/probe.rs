@@ -646,6 +646,8 @@ pub(crate) mod fake {
             .path("/proc/fs")
             .path("/proc/irq")
             .path("/proc/sys")
+            .path("/proc/sys/kernel/kptr_restrict")
+            .path("/proc/sys/vm/mmap_rnd_bits")
             .path("/proc/sysrq-trigger")
             .path("/sys/firmware")
         }

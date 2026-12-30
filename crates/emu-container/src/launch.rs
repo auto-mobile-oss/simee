@@ -512,6 +512,23 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         }
     }
 
+    // Files of the container's own over the settings `/init` must be able to raise (`SYSCTLS`).
+    let sysctls = spec.dir.join("sysctl");
+    for (i, (name, value)) in SYSCTLS.iter().filter(|(name, _)| view.exists(&format!("/proc/sys/{name}"))).enumerate() {
+        if i == 0 {
+            steps.push(Step::Mkdir(sysctls.clone()));
+        }
+        let own = sysctls.join(name.replace('/', "."));
+        steps.push(Step::Write { path: own.clone(), content: format!("{value}\n"), mode: 0o644 });
+        steps.push(Step::Mount(Mount {
+            fstype: None,
+            source: own.display().to_string(),
+            target: proc.join("sys").join(name),
+            options: vec![],
+            recursive: false,
+        }));
+    }
+
     // /sys is the host's (a user namespace can't mount a sysfs without owning the network
     // namespace). It has to be bound recursively (the kernel refuses a plain bind of a mount with
     // locked children), then every mount in the tree is made read-only, and /sys/firmware masked.
@@ -534,6 +551,12 @@ const PROC_MASKED_FILES: [&str; 6] = ["kcore", "keys", "latency_stats", "timer_l
 const PROC_MASKED_DIRS: [&str; 2] = ["acpi", "scsi"];
 /// Paths under `/proc` that stay visible but can't be written.
 const PROC_READ_ONLY: [&str; 5] = ["bus", "fs", "irq", "sys", "sysrq-trigger"];
+
+/// Kernel settings Android's `/init` writes, reads back, and reboots without (its
+/// `SetKptrRestrictAction` and `SetMmapRndBitsAction`), with the values it asks for. They are the
+/// host's, for every process on it, so the container gets files of its own in their place: the host
+/// keeps what it had, and nothing in the container changes with them.
+const SYSCTLS: [(&str, &str); 3] = [("kernel/kptr_restrict", "2"), ("vm/mmap_rnd_bits", "32"), ("vm/mmap_rnd_compat_bits", "16")];
 
 /// POSIX-shell single quoting: safe for any bytes but NUL.
 pub fn quote(s: &str) -> String {
@@ -1166,6 +1189,8 @@ mod tests {
                 "ro /proc/sys",
                 "bind /proc/sysrq-trigger -> /proc/sysrq-trigger",
                 "ro /proc/sysrq-trigger",
+                "bind /avd/Pixel.avd/simee/container/sysctl/kernel.kptr_restrict -> /proc/sys/kernel/kptr_restrict",
+                "bind /avd/Pixel.avd/simee/container/sysctl/vm.mmap_rnd_bits -> /proc/sys/vm/mmap_rnd_bits",
                 "rbind /sys -> /sys",
                 "tmpfs /sys/firmware",
             ],
@@ -1370,7 +1395,7 @@ mod tests {
         // Disabled: the image's own setting, nothing added.
         let off = plan_of(&spec(), &host());
         assert!(!off.init.iter().any(|a| a.starts_with("ro.adb.secure")), "{:?}", off.init);
-        assert!(!off.steps.iter().any(|s| matches!(s, Step::Write { .. })));
+        assert!(!off.steps.iter().any(|s| matches!(s, Step::Write { path, .. } if path.ends_with(ADB_KEYS_PATH.trim_start_matches('/')))));
         // Keys: the property, and the keys where adbd reads them, before the container starts.
         let mut s = spec();
         s.adb_auth = AdbAuth::Keys(vec!["QAAAA host-key user@host".into(), "QBBBB other".into()]);
