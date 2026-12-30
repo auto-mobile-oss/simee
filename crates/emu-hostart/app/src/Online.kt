@@ -61,6 +61,13 @@ object WiFi {
   var on = false
   lateinit var permissions: Permissions
 
+  /** Trusts the certificates in [folder], a phone's own, which both who checks one for an app and the store it can list them of read. */
+  fun trust(folder: File) {
+    val system = Class.forName("android.security.net.config.SystemCertificateSource")
+    field(Class.forName("android.security.net.config.DirectoryCertificateSource"), "mDir").set(method(system, "getInstance", 0).on(null), folder)
+    field(Class.forName("com.android.org.conscrypt.TrustedCertificateStore\$PreloadHolder"), "defaultCaCertsSystemDir").set(null, folder)
+  }
+
   fun may(permission: String) = permissions.check(permission) == PackageManager.PERMISSION_GRANTED
 
   private fun needs(permission: String) {

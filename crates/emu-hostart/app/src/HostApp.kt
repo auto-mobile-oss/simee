@@ -215,6 +215,7 @@ object HostApp {
     // Below what checks each call, which compares with the same numbers.
     if (libcore.io.Libcore.os.uname().sysname != "Linux") libcore.io.Libcore.os.let { it.set("os", Numbers(it.get("os") as libcore.io.Os)) }
     WiFi.on = File(work, "online").exists()
+    if (WiFi.on) WiFi.trust(File(File(work, "online").readText()))
     if (WiFi.on) check(Natives.oneNetwork(Class.forName("android.net.NetworkUtils"))) { "NetworkUtils's natives were not replaced" }
     libcore.io.Libcore.os = if (WiFi.on) HostNetwork(libcore.io.Libcore.os, work.path) else Offline(libcore.io.Libcore.os, work.path)
     // What java.lang.System read of the kernel before: libraries tell Android from others by it.
