@@ -31,6 +31,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths =
         ensure_image(&ImageRequest { cache: &dir, android: 15, arch, fetch: image::Fetch::Allowed, idmap: &idmap, helper: &helper })?;
     println!("image ready in {:.1} s: {}", at.elapsed().as_secs_f64(), paths.rootfs.display());
+    // Trial only: a script that changes the unpacked image, given its path and the host uid of the container's root.
+    if let Ok(script) = std::env::var("BOOT_PREPARE") {
+        let ok = std::process::Command::new(script).arg(&paths.rootfs).arg(idmap.container_root_owner().0.to_string()).status()?.success();
+        if !ok {
+            return Err("BOOT_PREPARE failed".into());
+        }
+    }
     let (img, _) = image::pinned(15, arch).ok_or("no pinned image")?;
     let spec = Spec {
         dir: dir.join("device"),

@@ -19,6 +19,7 @@ start=$(date +%s.%N)
 since() { awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}'; }
 case $arm in
   simee)
+    export BOOT_PREPARE=$PWD/scripts/bench/container-prepare.sh
     ./target/release/examples/boot "$RUNNER_TEMP/container" "$port" 900 >"$out/launcher.txt" 2>&1 &
     pid=$!
     for _ in $(seq 600); do grep -q '^started' "$out/launcher.txt" && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
