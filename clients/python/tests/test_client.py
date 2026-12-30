@@ -158,7 +158,13 @@ class ClientTests(unittest.TestCase):
         self.assertTrue(lease.retryable)
 
     def test_a_device_being_undone_is_retried_and_is_no_lease(self) -> None:
-        detail = {"code": "device_undoing", "class": "device", "retryable": True, "retry_after_ms": 2000, "same_device": True}
+        detail = {
+            "code": "device_undoing",
+            "class": "device",
+            "retryable": True,
+            "retry_after_ms": 2000,
+            "same_device": True,
+        }
         e = self.raised_by("device_undoing: x is being shut down after a canceled call", **detail)
         self.assertIs(type(e), simee.RetryableError)
         self.assertNotIsInstance(e, simee.LeaseError)

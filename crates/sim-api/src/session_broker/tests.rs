@@ -272,6 +272,7 @@ impl Methods for Fake {
                     }),
                     Some("renew") if self.leases.get(&device).map(String::as_str) != Some(owner) => Err("device_not_leased".into()),
                     Some("renew") => Ok(json!({"held": true})),
+                    Some("acquire") if crate::lease::undoing(&device).is_some() => Err(crate::lease::undoing(&device).unwrap_or_default()),
                     Some("acquire") => match self.leases.get(&device) {
                         Some(o) if o != owner => Err(format!("device_owned_by_other: {o}")),
                         _ => {
@@ -1298,6 +1299,21 @@ fn a_provider_that_cannot_connect_is_released_and_leaves_no_session() {
     );
 }
 
+/// A provider's fixed device can be under a canceled call's undo, as a local one can (#6214).
+#[cfg(unix)]
+#[test]
+fn a_provider_device_being_undone_says_so_and_opens_afterwards() {
+    let dir = state_dir("remote-undone");
+    let (w, mut providers) = world();
+    let mut t = Fake::new(&[]);
+    let undo = crate::undo::hold(Platform::Android, "hosted.example:5555").map_err(drop).expect("free");
+    let err = open_with(&mut t, &dir, &mut providers, &hosted(), 1_000).expect_err("refused");
+    assert!(err.starts_with("device_undoing: hosted.example:5555 ") && err.ends_with("(retryable, retry_after_ms 2000)"), "{err}");
+    assert_eq!(w.borrow().released, ["vm-1"]);
+    drop(undo);
+    open_with(&mut t, &dir, &mut providers, &hosted(), 2_000).expect("opens");
+}
+
 #[test]
 fn a_provider_nobody_configured_or_the_wrong_platform_is_refused() {
     let dir = state_dir("remote-unconfigured");
@@ -1458,6 +1474,22 @@ fn an_open_that_waits_gets_the_device_when_it_is_freed_and_says_how_long_it_wait
     // An open that doesn't ask to wait measures nothing.
     let plain = t.open(&state_dir("wait-plain"), &create_never(want()));
     assert!(plain.expect_err("held").starts_with("device_cap:"));
+}
+
+/// Its time can end while a canceled call's undo has the only match (#6214).
+#[cfg(unix)]
+#[test]
+fn an_open_that_waited_for_an_undo_names_it() {
+    const ID: &str = "wait-undone";
+    let dir = state_dir("wait-undone");
+    let mut t = Fake::new(&[(ID, "Booted")]);
+    t.look_ms = 1_000;
+    let _undo = crate::undo::hold(Platform::Android, ID).map_err(drop).expect("free");
+    let err = t.open(&dir, &create_never(waiting(5))).expect_err("never free");
+    assert!(err.starts_with("device_cap: no device was admitted within timeout_s 5"), "{err}");
+    assert!(err.contains("device_undoing: wait-undone is being shut down after a canceled call"), "{err}");
+    let detail = sim_core::error_detail::classify(&err);
+    assert_eq!((detail.code, detail.retry_after_ms), ("device_cap", Some(5_000)));
 }
 
 #[test]

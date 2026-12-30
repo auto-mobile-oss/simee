@@ -578,6 +578,8 @@ fn a_replay_during_the_undo_is_told_to_come_back_and_then_opens() {
         let detail = json!({"code": "device_undoing", "class": "device", "retryable": true, "retry_after_ms": 2000, "same_device": true});
         assert_eq!(classify(&refused).to_json(None), detail, "{refused}");
         assert!(refused.contains("being shut down after a canceled call"), "{refused}");
+        // By which the JUnit runners released before the code wait.
+        assert!(refused.ends_with("; try again in a few seconds (retryable, retry_after_ms 2000)"), "{refused}");
     }
     let resolve = || super::super::resolve::resolve(&mut host.table(), &host.state, &p, false).expect("resolves");
     let said = resolve()["refusal"].clone();

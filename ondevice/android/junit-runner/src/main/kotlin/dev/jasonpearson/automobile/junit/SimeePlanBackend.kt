@@ -117,7 +117,7 @@ internal class SimeePlanBackend(
       try {
         return api.call("session_open", params, left + CALL_MS) as JsonObject
       } catch (e: SimeeApiException) {
-        val wait = retryAfterMs(e.message.orEmpty())
+        val wait = retryAfterMs(e)
         if (wait == null || nowMs() + wait >= deadline) throw e
         println("AutoMobile: waiting for a device: ${e.message}")
         sleep(wait)
@@ -308,9 +308,15 @@ internal class SimeePlanBackend(
     private val RUNS = AtomicInteger()
     private val RETRY_AFTER = Regex("""\(retryable, retry_after_ms (\d+)\)""")
 
-    /** How long simee says to wait before asking again, or null when asking again won't help. */
-    fun retryAfterMs(error: String): Long? =
-      RETRY_AFTER.find(error)?.groupValues?.get(1)?.toLongOrNull()
+    /**
+     * How long simee says to wait before asking again, or null when asking again won't help: what the
+     * error's detail says, else (a server that sent none) the end of its text.
+     */
+    fun retryAfterMs(error: SimeeApiException): Long? {
+      if (error.retryable == false) return null
+      return error.retryAfterMs
+        ?: RETRY_AFTER.find(error.message.orEmpty())?.groupValues?.get(1)?.toLongOrNull()
+    }
 
     /** `session_open`'s requirements for a plan: its `platform` (Android's when it has none) and `requires`. */
     fun requirements(planText: String, apps: List<String>): JsonObject {

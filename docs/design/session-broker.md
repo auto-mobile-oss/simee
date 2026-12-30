@@ -622,7 +622,8 @@ As built (#5467, #5516, #5517): ends and names.
   at the next look after that.
 - **An open that finds only such a device** is refused with `device_undoing` and `retry_after_ms`, not `device_cap`
   (#6214): that is what a client meets that lost its connection and sends its `request_id` again. As with any held
-  match, another match is taken or another device made first, and with `admission: wait` the open goes on waiting. When the
+  match, another match is taken or another device made first, and with `admission: wait` the open goes on waiting; one whose `timeout_s` ends
+  meanwhile is refused with `device_cap`, as any that waited for held devices, and its reasons say which device is being undone. When the
   host's verdict stops a boot of another match, the refusal is the host's.
 - **A close can be retried.** `session_close` of a session that ended, whoever ended it, touches nothing and
   answers that end again with `already_closed: true`. The end's fields (`released`, `reset`, `clean`,
