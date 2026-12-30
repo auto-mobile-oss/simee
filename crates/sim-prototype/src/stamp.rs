@@ -80,13 +80,18 @@ pub struct IosApp {
     pub label: String,
     /// `Info.plist` usage descriptions by key: the spec's own purposes.
     pub usage: Vec<(String, String)>,
+    /// Whether it goes on playing in a picture-in-picture window, which iOS wants the `audio` background mode for.
+    pub plays_in_background: bool,
     pub icon_background: Option<u32>,
 }
+
+/// A stamped app has it when its spec needs it: iOS wants a background mode for it.
+const PICTURE_IN_PICTURE: &str = "prototype_platform_media_pip_v1";
 
 /// The platform modules the viewer registers itself (`makeSystemRegistry` and its notifications) and links, which the
 /// table doesn't say: its `ios` is what the renderer does in any app. A stamped app advertises these; the viewer
 /// itself has no player, so not the `media` ones.
-pub const VIEWER_CAPABILITIES: [&str; 17] = [
+pub const VIEWER_CAPABILITIES: [&str; 18] = [
     "prototype_links_v1",
     "prototype_platform_audio_v1",
     "prototype_platform_battery_v1",
@@ -95,6 +100,7 @@ pub const VIEWER_CAPABILITIES: [&str; 17] = [
     "prototype_platform_links_v1",
     "prototype_platform_location_v1",
     "prototype_platform_media_fullscreen_v1",
+    PICTURE_IN_PICTURE,
     "prototype_platform_media_v1",
     "prototype_platform_notifications_scheduled_v1",
     "prototype_platform_notifications_v1",
@@ -118,8 +124,9 @@ pub fn plan_ios(spec: &Value, options: Options<'_>) -> Result<IosApp, String> {
                 .flatten()
                 .any(|c| c["name"] == name && strings(&c["on"]).iter().any(|on| on == "ios"))
     };
-    let missing: BTreeSet<String> =
-        required_capabilities(spec, Some(Renderer::Ios)).into_iter().map(|r| r.capability).filter(|c| !on_ios(c)).collect();
+    let needed: BTreeSet<String> = required_capabilities(spec, Some(Renderer::Ios)).into_iter().map(|r| r.capability).collect();
+    let plays_in_background = needed.contains(PICTURE_IN_PICTURE);
+    let missing: BTreeSet<String> = needed.into_iter().filter(|c| !on_ios(c)).collect();
     if !missing.is_empty() {
         let missing: Vec<String> = missing.into_iter().collect();
         return Err(format!("the iOS viewer can't show this spec: it lacks {}. Nothing was written", missing.join(", ")));
@@ -151,6 +158,7 @@ pub fn plan_ios(spec: &Value, options: Options<'_>) -> Result<IosApp, String> {
         link_scheme,
         label: options.label.map_or_else(|| Ok(words(id)), label)?,
         usage,
+        plays_in_background,
         icon_background: icon_background(spec, chosen(options)?),
     })
 }

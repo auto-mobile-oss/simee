@@ -971,9 +971,12 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   since Android gives an app none: the person opens the app again or closes the window. The small window is the
   picture alone, without the prototype's captions or controls. `pictureInPicture` in the player's state and
   `media.pictureInPictureChanged {player, pictureInPicture}` tell the mode. A host needs
-  `prototype_platform_media_pip_v1`, which only a stamped Android app has: CtrlProxy's overlay is no window that
-  could shrink, and stamped iOS apps don't have it yet. A device without such windows, such as Android 7,
-  draws no button and answers the call with `unavailable`.
+  `prototype_platform_media_pip_v1`, which only a stamped app has: CtrlProxy's overlay is no window that
+  could shrink, and the prototype agent is a guest in another app. A device without such windows, such as Android 7
+  or an iPhone simulator (an iPad one has them), draws no button and answers the call with `unavailable`. On iOS the
+  stamper adds the `audio` background mode to an app whose spec has picture-in-picture, and only such an app
+  advertises the capability; its videos play with the silent switch on. The page stays usable beside the small
+  window there, and a window the person closes leaves the video paused.
 - **Decoders.** At most three players hold a decoder at once; another one takes the place of the one unused
   longest, which keeps its position and loads again when it is played. A player gives up its decoder and its
   surface when its node leaves the screen (a declared one when the spec drops it), when the prototype is

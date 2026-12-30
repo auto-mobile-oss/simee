@@ -5,6 +5,8 @@ import XCTest
 @MainActor
 private final class FakeVideoEngine: PrototypeVideoEngine {
     static let durationMs = 10000
+    var offersPictureInPicture = false
+    var hasPictureInPicture = true
     private(set) var players: [FakeVideoPlayer] = []
     /// The most players that were ever live at once.
     private(set) var peak = 0
@@ -52,6 +54,10 @@ private final class FakeVideoPlayer: PrototypeVideoPlayer {
     private(set) var positionMs = 0
     private(set) var aspect: Double?
     let buffering = false
+    /// The system refuses its small window.
+    var refusesSmall = false
+    private(set) var small = false
+    private(set) var smallOnLeave = false
     var durationMs: Int { phase == .loading ? -1 : FakeVideoEngine.durationMs }
 
     init(_ listener: any PrototypeVideoPlayerListener) { self.listener = listener }
@@ -127,6 +133,30 @@ private final class FakeVideoPlayer: PrototypeVideoPlayer {
     func show(_ surface: AnyObject?) {
         used()
         self.surface = surface
+    }
+
+    func startPictureInPicture() -> Bool {
+        used()
+        if refusesSmall { return false }
+        window(true)
+        return true
+    }
+
+    func stopPictureInPicture() {
+        used()
+        small = false
+    }
+
+    func followPictureInPicture(_ onLeave: Bool) {
+        used()
+        smallOnLeave = onLeave
+    }
+
+    /// The system opened the small window, or closed it; its close button pauses first.
+    func window(_ active: Bool, restoring: Bool = false) {
+        small = active
+        if !active, !restoring { playing = false }
+        listener.playerPictureInPicture(active, restoring: restoring)
     }
 
     func close() {
@@ -314,6 +344,92 @@ final class PrototypeMediaModuleTests: XCTestCase {
         XCTAssertEqual(modes, [
             "main true", "main false", "a true", "a false", "main true", "main false", "main true", "main false",
         ])
+    }
+
+    private func small(_ module: PrototypeMediaModule) -> JSONValue? { player(module)?["pictureInPicture"] }
+
+    func testOnlyAHostWithASmallWindowAdvertisesIt() async throws {
+        let module = try module()
+        let pip = PrototypeMediaModule.pictureInPictureCapability
+        XCTAssertFalse(PrototypePlatformRegistry(modules: [module]).capabilities.contains(pip))
+        try module.enter(slot("a"))
+        XCTAssertFalse(module.hasPictureInPicture)
+        engine.offersPictureInPicture = true
+        XCTAssertTrue(PrototypePlatformRegistry(modules: [module]).capabilities.contains(pip))
+        engine.hasPictureInPicture = false
+        XCTAssertFalse(module.hasPictureInPicture, "as on the iPhone simulator")
+        let refused = await call(module, "enterPictureInPicture", player: "a")
+        XCTAssertEqual(refused, .failure(.unavailable, "the system refused picture-in-picture"))
+    }
+
+    func testAPlayerTakesTheSmallWindowAndGoesBack() async throws {
+        let module = try module()
+        engine.offersPictureInPicture = true
+        let events = module.events
+        let undrawn = await call(module, "enterPictureInPicture")
+        XCTAssertEqual(undrawn, .failure(.unavailable, "no videoPlayer on screen shows 'main'"))
+        let main = try PrototypeVideoSlot(
+            playerId: "main", video: JSONDecoder().decode(PrototypeVideoNode.self, from: Data("{}".utf8))
+        )
+        module.enter(main)
+        let clip = try XCTUnwrap(engine.players.first)
+        clip.refusesSmall = true
+        let refused = await call(module, "enterPictureInPicture")
+        XCTAssertEqual(refused, .failure(.unavailable, "the system refused picture-in-picture"))
+        clip.refusesSmall = false
+
+        await call(module, "enterFullscreen")
+        module.startPictureInPicture(main)
+        XCTAssertEqual(small(module), .bool(true))
+        XCTAssertEqual(player(module)?["fullscreen"], .bool(true), "it fills the window again afterwards")
+        clip.window(false)
+        XCTAssertEqual(small(module), .bool(false))
+        module.startPictureInPicture(main)
+        module.leave(main)
+        XCTAssertFalse(clip.small, "a node that goes gives the window up")
+        let modes = try await drain(events, module, keeping: Self.clip + ",")
+            .filter { $0.event == "media.pictureInPictureChanged" }
+            .map { $0.data.objectFields?["pictureInPicture"] }
+        XCTAssertEqual(modes, [.bool(true), .bool(false), .bool(true), .bool(false)])
+    }
+
+    func testLeavingTheAppKeepsThePlayingVideoOfANodeThatAsksForIt() async throws {
+        let module = try module()
+        engine.offersPictureInPicture = true
+        let main = try PrototypeVideoSlot(playerId: "main", video: JSONDecoder().decode(
+            PrototypeVideoNode.self, from: Data(#"{"pictureInPicture":true}"#.utf8)
+        ))
+        let other = try slot("a")
+        module.enter(main)
+        module.enter(other)
+        let clip = try XCTUnwrap(engine.players.first), plain = try XCTUnwrap(engine.players.last)
+        module.toggle(other)
+        XCTAssertFalse(clip.smallOnLeave || plain.smallOnLeave, "a paused one has nothing to go on with")
+        await call(module, "play")
+        XCTAssertTrue(clip.smallOnLeave && !plain.smallOnLeave)
+
+        module.setForeground(false)
+        XCTAssertTrue(clip.playing && !plain.playing)
+        clip.window(true)
+        await call(module, "pause")
+        await call(module, "play")
+        XCTAssertTrue(clip.playing, "the small window plays without the app")
+        module.setForeground(true)
+        XCTAssertFalse(clip.small, "being back closes it")
+        XCTAssertTrue(clip.playing && plain.playing)
+
+        module.setForeground(false)
+        clip.window(true)
+        clip.window(false, restoring: true)
+        XCTAssertFalse(clip.playing)
+        module.setForeground(true)
+        XCTAssertTrue(clip.playing, "it goes on in the app")
+
+        module.setForeground(false)
+        clip.window(true)
+        clip.window(false)
+        module.setForeground(true)
+        XCTAssertFalse(clip.playing, "the person closed it")
     }
 
     func testTrackIdsAreToldApartByTheirCodeUnits() async throws {

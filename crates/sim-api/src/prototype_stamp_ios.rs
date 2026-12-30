@@ -246,6 +246,9 @@ fn info_plist(template: Plist, app: &IosApp) -> Result<Plist, String> {
         ("CFBundleDisplayName".into(), text(&app.label)),
         ("CFBundleURLTypes".into(), Plist::Array(vec![urls])),
     ];
+    if app.plays_in_background {
+        own.push(("UIBackgroundModes".into(), Plist::Array(vec![text("audio")])));
+    }
     own.extend(app.usage.iter().map(|(key, purpose)| (key.clone(), text(purpose))));
     entries.retain(|(k, _)| !(k.starts_with("NS") && k.ends_with("UsageDescription")) && !own.iter().any(|(o, _)| o == k));
     entries.extend(own);
@@ -322,10 +325,12 @@ mod tests {
         std::fs::write(dir.path().join("clip.webm"), b"\x1a\x45\xdf\xa3 a clip").unwrap();
         let spec = json!({"id": "clips", "window": {"placement": {"type": "fullscreen"}},
             "requires": {"platform": ["media"]}, "media": {"players": {"main": {"kind": "video", "source": {"asset": "clip"}}}},
-            "root": {"type": "videoPlayer", "player": "main", "fullscreen": true, "captions": [{"id": "en", "label": "English", "language": "en", "source": {"asset": "words"}}]}});
+            "root": {"type": "videoPlayer", "player": "main", "fullscreen": true, "pictureInPicture": true, "captions": [{"id": "en", "label": "English", "language": "en", "source": {"asset": "words"}}]}});
         let file = |id: &str, name: &str| json!({"id": id, "path": dir.path().join(name)});
         let out = call(dir.path(), json!({"spec": spec, "assets": [file("clip", "clip.mp4"), file("words", "words.vtt")]})).unwrap();
         assert_eq!((&out["assets"], &out["assets_missing"]), (&json!(["clip", "words"]), &json!([])));
+        let info = plist::decode(&std::fs::read(dir.path().join("News.app/Info.plist")).unwrap()).unwrap();
+        assert!(format!("{:?}", info.get("UIBackgroundModes")).contains("audio"), "picture-in-picture needs it");
         let saved = dir.path().join("News.app/prototype");
         let manifest: Value = serde_json::from_slice(&std::fs::read(saved.join("manifest.json")).unwrap()).unwrap();
         assert_eq!((&manifest["formatVersion"], &manifest["assets"]), (&json!(2), &json!([])));
