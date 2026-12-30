@@ -469,6 +469,8 @@ impl Cpu {
         self.world.user = state.cpl() == 3;
         if self.next > CACHE - (1 << 20) {
             (self.code, self.table, self.next) = (CodeMemory::new(CACHE).expect("code memory"), Table::default(), 0);
+            // It keeps to the code memory it ran from last.
+            self.area = Area::new(&offered()).expect("an area");
         }
         self.area.flush(Flush::All);
         self.area.reset_returns();

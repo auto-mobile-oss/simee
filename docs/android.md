@@ -3606,8 +3606,13 @@ Without KVM, on simee's own CPU, API 29 doesn't boot and API 30 is very slow. On
 |---|---|
 | API 36 `ai-glasses` | 62 s |
 | API 33 `google_apis` | 94 s |
-| API 30 `default` | 730 s ([#6113](https://github.com/auto-mobile-oss/simee/issues/6113)) |
+| API 30 `default` | 730 s, and about 50 s since [#6113](https://github.com/auto-mobile-oss/simee/issues/6113) (below) |
 | API 29 `google_apis` | none in 1,500 s: its kernel uses an instruction that CPU doesn't offer ([#6112](https://github.com/auto-mobile-oss/simee/issues/6112)) |
+
+API 30's time went to 32-bit code (its `dex2oat32` and second zygote), which this CPU interpreted: 1,827 of the 2,074 vCPU seconds
+a first boot didn't halt. It translates a program's 32-bit code since #6113. Three first boots each, in turns on one hosted runner
+on 2026-12-30 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801802469)): API 30 `default` took 645 to 670 s
+before and 49 to 54 s after; API 36 `default` 50 to 56 s before and 52 to 55 s after. No boot had a crash.
 
 - **Video on API 31 to 33** needs the renderer's YUV cache, which their images ask for: without it the image's decoder crashes. `emu`
   keeps that cache from guests on ANGLE before API 36 unless it can fix their allocator (#4723). Guests on the encoder have it.
