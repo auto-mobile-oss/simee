@@ -97,7 +97,7 @@ processes are those between host processes.
 ### Alternative: `ptrace` only
 
 `PTRACE_SYSEMU` stops a thread at each system call without running it, with no filter and no code in the stub, so there
-is nothing for a guest to jump to. It is easier to argue and costs 14.8 µs a call across two CPUs
+is nothing for a guest to jump to. It is easier to argue and costs 13 to 15 µs a call across two CPUs
 ([research](../research/arm64-translator.md#the-stub)), so it isn't the design.
 
 ### Tests
@@ -152,6 +152,7 @@ Piece 8 starts with a gate: a static arm64 program running in a stub, its system
 and mapping costs of the research document. If a trapped call costs much more there, or the filter can't be made tight,
 we stop and translate everything.
 
-The gate's result: the program runs and the filter holds its tests; a trapped call costs 1.9 µs and a fault 6.9 µs,
-about twice the research document's figures and 1.4 and 1.5 times what the same runner does inside one process
-([research](../research/arm64-translator.md#the-stub)). Whether that is close enough is not decided.
+The gate's result: the program runs and the filter holds its tests. With both sides spinning, a trapped call costs
+1.4 µs and a fault 5.0 µs on the research document's CPU (Neoverse-V3), 1.5 and 1.6 times its figures; on a
+Neoverse-N2, 1.9 and 6.9 µs ([research](../research/arm64-translator.md#the-stub)). The difference is the hand-over to
+another process, which those figures left out. Whether that is close enough is not decided.
