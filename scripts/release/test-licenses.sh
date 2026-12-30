@@ -41,7 +41,7 @@ json.dump({"packages": [crate("plain", "MIT"), crate("twin", "MIT"), crate("bare
                         crate("ours", "Apache-2.0", None), crate("unused", "MIT")]}, open(f"{work}/metadata", "w"))
 PY
 printf 'ours v1.0.0 (/x)\nplain v1.0.0\ntwin v1.0.0\nplain v1.0.0 (*)\nbare v1.0.0\nvendored v1.0.0\n' >"$work/tree"
-run() { FAKE_DIR=$work PATH="$work/bin:$PATH" python3 "$here/licenses.py" "$work/out" --target t-1 --package simee --features a,b "$@" 2>"$work/err"; }
+run() { FAKE_DIR=$work PATH="$work/bin:$PATH" python3 "$here/licenses.py" "$work/out" --target t-1 --package simee --features a,b 2>"$work/err"; }
 stops() { ! run >/dev/null; }
 count() { grep -c -- "$1" "$work/out"; }
 
