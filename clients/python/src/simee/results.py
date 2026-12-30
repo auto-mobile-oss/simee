@@ -146,6 +146,7 @@ class ActResult(_ActResult, total=False):
     custom_actions: List[str]
     gesture: str
     link: Optional[str]  # None or absent: no value
+    may_have_run: bool
     no_tap: str
     note: str
     secure: bool
@@ -7284,18 +7285,20 @@ class ScreenLockResult(_ScreenLockResult, total=False):
 
 class _ScreenReaderNavResult(TypedDict):
     action: str
+    backend_used: Literal["native", "stock"]
     count: int
     focused: Optional[Dict[str, Any]]
     gesture: Optional[str]
     moved: Optional[bool]
-    moves: int
+    moves: Optional[int]
     reader: Literal["talkback", "voiceover"]
     sent: int
     via: Literal["gesture", "action"]
 
 
 class ScreenReaderNavResult(_ScreenReaderNavResult, total=False):
-    changed: bool
+    changed: Optional[bool]  # None or absent: no value
+    fallback_reason: str
     focus_error: str
     note: str
     visited: List[Dict[str, Any]]
@@ -8429,6 +8432,7 @@ class TapResult(TypedDict, total=False):
     backend_used: str
     checked: bool
     fallback_reason: str
+    screen_reader: Dict[str, Any]
     skipped: Literal["already-checked"]
     target: Dict[str, Any]
 

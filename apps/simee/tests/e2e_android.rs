@@ -2258,3 +2258,42 @@ fn playground_notifications_are_found_opened_answered_and_cleared() {
 fn a_playground_conversation_is_answered_through_stock() {
     with_playground_notifications(|call| a_conversation_is_driven(call, "stock"));
 }
+
+/// `screen_reader_nav` (#5993) by each path, from the same element of Settings: the focus, read natively after each, lands on the
+/// same one. The stock answer doesn't claim it. Turns TalkBack on and off, so it is run by name.
+#[test]
+#[ignore = "turns TalkBack on; run it by name"]
+fn talkback_moves_the_same_way_by_both_paths() {
+    let Some(avd) = avd() else { return };
+    let _front = front_app();
+    let nav = |action: &str, backend: &str| -> serde_json::Value {
+        serde_json::from_str(&ok(&["screen-reader", action, &avd, "--backend", backend])).expect("json")
+    };
+    let focus = || -> serde_json::Value {
+        // TalkBack moves a moment after the stock gesture.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let frame: serde_json::Value = serde_json::from_str(&ok(&["observe", &avd, "--json"])).expect("json");
+        frame["a11y_focus"].clone()
+    };
+    let off = sim(&["screen-reader", "next", &avd, "--backend", "stock"]);
+    assert!(!off.status.success(), "with TalkBack off nothing is sent");
+    ok(&["launch", &avd, "com.android.settings"]);
+    ok(&["screen-reader", "on", &avd]);
+    let mut landed = Vec::new();
+    for backend in ["native", "stock"] {
+        nav("first", "native");
+        let start = focus();
+        let next = nav("next", backend);
+        assert_eq!((&next["backend_used"], &next["gesture"]), (&backend.into(), &"swipe_right".into()), "{next}");
+        if backend == "stock" {
+            assert!(next["moved"].is_null() && next["focused"].is_null() && next["focus_error"].is_string(), "{next}");
+        }
+        let there = focus();
+        assert_ne!(start, there, "{backend} moved the focus");
+        nav("prev", backend);
+        assert_eq!(focus(), start, "{backend} moved it back");
+        landed.push(there);
+    }
+    ok(&["screen-reader", "off", &avd]);
+    assert_eq!(landed[0], landed[1], "both paths go to the same element");
+}

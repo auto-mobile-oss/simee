@@ -42,6 +42,9 @@ pub(crate) struct Fake {
     pub(crate) second_read_ms: u64,
     /// An app was just launched here.
     pub(crate) launched: bool,
+    /// Whether the reads say a screen reader takes the touches, and whether each tap had an element for it.
+    pub(crate) reader: bool,
+    pub(crate) aimed: Vec<Option<Aim>>,
 }
 
 impl Fake {
@@ -58,6 +61,9 @@ impl Fake {
 impl Io for Fake {
     fn observe(&mut self) -> Result<Value, String> {
         self.reads += 1;
+        if self.reader {
+            reader_press::note(Takes::Yes);
+        }
         if self.reads == 1 {
             self.now += self.first_read_ms;
         }
@@ -76,6 +82,9 @@ impl Io for Fake {
         let mut answer = if method == "tap" { json!({"backend_used": "native"}) } else { Value::Null };
         if let Some(mode) = call.get("system_alerts") {
             answer["system_alerts"] = json!({"mode": mode});
+        }
+        if method == "tap" {
+            self.aimed.push(reader_press::take_aim());
         }
         self.sent.push((method.to_owned(), call));
         Ok(answer)
@@ -479,4 +488,28 @@ fn type_finds_a_field_by_its_hint_beside_a_caption_of_the_same_text() {
     let mut f = Fake::showing([screen(vec![caption(), field(&Value::Null, false)])]);
     f.call("tap", json!({"device": "d", "selector": {"text": "Phone"}})).expect("tapped");
     assert_eq!(f.sent[0].1["y"], json!(125));
+}
+
+#[test]
+fn every_tap_by_selector_hands_its_element_to_a_screen_readers_press_and_costs_nothing_without_one() {
+    let wifi = |on: bool| screen(vec![node("wifi", "switch", "Wi-Fi", [100, 500, 200, 100], json!({"checked": on}))]);
+    let field = |focused: bool| screen(vec![node("name", "text_field", "Name", [100, 500, 200, 100], json!({"focused": focused}))]);
+    let cases = [
+        ("tap", json!({"device": "d", "selector": {"text": "Wi-Fi"}}), vec![wifi(false)], "wifi"),
+        ("tap", json!({"device": "d", "selector": {"text": "Wi-Fi"}, "ensure_checked": true}), vec![wifi(false), wifi(true)], "wifi"),
+        ("type", json!({"device": "d", "selector": {"text": "Name"}, "text": "Ada"}), vec![field(false), field(true)], "name"),
+    ];
+    for (method, p, screens, key) in cases {
+        let run = |reader| {
+            let mut f = Fake { reader, ..Fake::showing(screens.clone()) };
+            f.call(method, p.clone()).expect(method);
+            f
+        };
+        let (off, on) = (run(false), run(true));
+        assert_eq!(off.aimed, [None], "{p}");
+        reader_press::note(Takes::Yes);
+        let aim = Aim::of(&parsed(&screens[0]).expect("frame"), 7, key);
+        assert!(aim.is_some() && on.aimed == [aim], "{p}: {:?}", on.aimed);
+        assert_eq!((off.sent, off.reads, off.now), (on.sent, on.reads, on.now), "{p}: the same calls and reads around it");
+    }
 }

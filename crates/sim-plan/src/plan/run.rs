@@ -5,7 +5,7 @@
 //! its own dispatcher (#2468): a step then runs exactly as a client's call, under the run's lease.
 //!
 //! - A step runs its calls in order; the first failure ends the attempt. `retries: n` allows `n`
-//!   more attempts, `retry_delay_ms` apart. A step's `expect` is checked against the text of the
+//!   more attempts, `retry_delay_ms` apart, none after a call whose error is `ambiguous` (it may have run). A step's `expect` is checked against the text of the
 //!   attempt's results (their compact JSON, one per call, joined by newlines); a miss is a failure.
 //! - A step's `expectations` are checked after its calls and `expect`, in order, through the port:
 //!   `elementVisible`, `elementAbsent`, `textEquals` and `textContains` are each a [`Resolve::Wait`]
@@ -644,6 +644,8 @@ fn run_step(
         match &last {
             Ok(()) => break,
             Err(PortError::Interrupted(_)) => break,
+            // The call may have run: sent again it could press twice.
+            Err(PortError::Failed(why)) if why.starts_with(AMBIGUOUS) => break,
             Err(PortError::Failed(_)) => {}
         }
     }
@@ -679,6 +681,9 @@ fn run_step(
     rec.end_ms = clock.now_ms();
     rec
 }
+
+/// How a call's error starts when the call may have run (the API's `ambiguous` code).
+const AMBIGUOUS: &str = "ambiguous: ";
 
 /// A step of the plan itself, and what its port says of the screen it left.
 fn run_checked(
