@@ -73,6 +73,9 @@ pub mod id {
     pub const ANDROIDCONFIGURATION: usize = 7;
 }
 
+/// The number of `SL_IID_BUFFERQUEUE`, which on Android is another name of `SL_IID_ANDROIDSIMPLEBUFFERQUEUE`.
+pub const BUFFERQUEUE: usize = 26;
+
 /// The structures the symbols point to.
 static STRUCTURES: [[u32; 4]; 53] = {
     let mut all = [[0; 4]; 53];

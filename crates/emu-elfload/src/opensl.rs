@@ -49,25 +49,19 @@ const OBJECTID_OUTPUTMIX: u32 = 0x1009;
 
 const LOCATOR_OUTPUTMIX: u32 = 4;
 const LOCATOR_SIMPLE_QUEUE: u32 = 0x8000_07bd;
+/// OpenSL ES's own buffer queue: on Android another name of the simple one, as its interface is.
+const LOCATOR_QUEUE: u32 = 6;
 /// What `SL_DATALOCATOR_*` of the headers number, and a data source or sink that is one of them is real but not here.
-const LOCATORS_NOT_HERE: [u32; 8] = [1, 2, 3, 5, 6, 7, 0x8000_07bc, 0x8000_07be];
+const LOCATORS_NOT_HERE: [u32; 7] = [1, 2, 3, 5, 7, 0x8000_07bc, 0x8000_07be];
+/// Most buffers a queue can have.
+const MOST_BUFFERS: u32 = 255;
 const FORMAT_PCM: u32 = 2;
 const FORMAT_PCM_EX: u32 = 4;
-const RATES: [u32; 13] = [
-    8_000_000,
-    11_025_000,
-    12_000_000,
-    16_000_000,
-    22_050_000,
-    24_000_000,
-    32_000_000,
-    44_100_000,
-    48_000_000,
-    64_000_000,
-    88_200_000,
-    96_000_000,
-    192_000_000,
-];
+/// The rates there are, in thousandths of a frame a second: any between these.
+const RATES: std::ops::RangeInclusive<u32> = 8_000_000..=192_000_000;
+const MOST_CHANNELS: u32 = 8;
+/// A mask of speakers that says how many channels there are and not where each sounds.
+const NO_PLACES: u32 = 0x8000_0000;
 /// Most interfaces a creation can ask for, and most players that are alive at once.
 const MOST_INTERFACES: u32 = 64;
 const MOST_PLAYERS: usize = 32;
@@ -86,6 +80,12 @@ enum Kind {
 const KINDS: [Kind; 7] = [Kind::Object, Kind::Engine, Kind::Play, Kind::Queue, Kind::Volume, Kind::Send, Kind::Config];
 
 impl Kind {
+    /// The kind an identifier's number names: the plain buffer queue is Android's simple one.
+    fn named(number: usize) -> Option<Kind> {
+        let number = if number == ids::BUFFERQUEUE { id::ANDROIDSIMPLEBUFFERQUEUE } else { number };
+        KINDS.into_iter().find(|k| k.number() == number)
+    }
+
     fn number(self) -> usize {
         match self {
             Kind::Object => id::OBJECT,
@@ -388,9 +388,9 @@ unsafe fn chosen(what: What, count: u32, ids: *const *const c_void, required: *c
         if iid.is_null() {
             return Err(PARAMETER_INVALID);
         }
-        let found = ids::number(iid).and_then(|n| implicit.iter().chain(explicit).find(|k| k.number() == n));
+        let found = ids::number(iid).and_then(Kind::named).filter(|k| implicit.contains(k) || explicit.contains(k));
         match found {
-            Some(k) => mask |= 1 << *k as u8,
+            Some(k) => mask |= 1 << k as u8,
             None => missing |= must != 0,
         }
     }
@@ -579,7 +579,7 @@ unsafe extern "C" fn get_interface(this: Itf, iid: *const c_void, to: *mut *cons
     if to.is_null() || iid.is_null() {
         return PARAMETER_INVALID;
     }
-    let found = ids::number(iid).and_then(|n| KINDS.into_iter().find(|k| k.number() == n)).filter(|k| o.has(*k));
+    let found = ids::number(iid).and_then(Kind::named).filter(|k| o.has(*k));
     // SAFETY: the library's place; null for an interface that isn't there.
     unsafe { to.write(found.map_or(std::ptr::null(), |k| o.handle(k))) };
     if found.is_some() { OK } else { FEATURE_UNSUPPORTED }
@@ -814,6 +814,22 @@ unsafe extern "C" fn create_recorder(
     CONTENT_UNSUPPORTED
 }
 
+/// How many channels a mask of speakers is for.
+fn speakers(mask: u32) -> u32 {
+    (mask & if mask & NO_PLACES != 0 { 0xff } else { 0x3_ffff }).count_ones()
+}
+
+/// Whether a phone can play a mask on two speakers: with front left and right when there is more than one channel, the
+/// side and the back ones in pairs, and none above or between. No mask is the usual places of that many channels.
+fn downmixes(mask: u32, channels: u32) -> bool {
+    const FRONT: u32 = 3;
+    const BACK: u32 = 0x30;
+    const SIDE: u32 = 0x600;
+    const NEVER: u32 = 0x3_f8c0;
+    let whole = |pair: u32| mask & pair == 0 || mask & pair == pair;
+    mask == 0 || mask & NO_PLACES != 0 || mask & NEVER == 0 && (channels == 1 || mask & FRONT == FRONT) && whole(BACK) && whole(SIDE)
+}
+
 /// The settings of a PCM format that is played here, or the result for one that isn't.
 ///
 /// SAFETY: `format` is the library's `SLDataFormat_PCM` or `SLAndroidDataFormat_PCM_EX`, as its first word says.
@@ -837,23 +853,25 @@ unsafe fn pcm(format: *const u32) -> std::result::Result<(u32, i64, u32), Result
     };
     let [_, channels, rate, bits, container, mask, endian] = words[..7] else { return Err(PARAMETER_INVALID) };
     let representation = words.get(7).copied().unwrap_or(1);
-    if !(1..=2).contains(&channels) || !RATES.contains(&rate) {
+    if channels == 0 || rate == 0 {
         return Err(PARAMETER_INVALID);
     }
-    // Speakers: front left and right for two channels, front center for one, or none given.
-    if ![0, if channels == 1 { 4 } else { 3 }].contains(&mask) {
-        return Err(PARAMETER_INVALID);
+    if channels > MOST_CHANNELS || !RATES.contains(&rate) {
+        return Err(CONTENT_UNSUPPORTED);
     }
-    if endian != 2 {
-        return Err(PARAMETER_INVALID);
-    }
-    let fits = match (kind, representation, bits, container) {
-        (FORMAT_PCM, _, 8 | 16, c) => c == bits,
-        (FORMAT_PCM_EX, 2, 8, 8) | (FORMAT_PCM_EX, 1, 16, 16) | (FORMAT_PCM_EX, 1, 24, 24 | 32) | (FORMAT_PCM_EX, 1 | 3, 32, 32) => true,
+    // Numbers without a sign are for 8 bits, with one for the rest, and a float has 32.
+    let known = match container {
+        8 => kind == FORMAT_PCM || representation == 2,
+        16 | 24 => representation == 1,
+        32 => matches!(representation, 1 | 3),
         _ => false,
     };
-    if !fits {
+    if !known || bits == 0 || bits > container || mask != 0 && speakers(mask) != channels || !matches!(endian, 1 | 2) {
         return Err(PARAMETER_INVALID);
+    }
+    // The big end first, and a sample in a larger place, are formats that Android's players don't take.
+    if endian != 2 || bits != container || !downmixes(mask, channels) {
+        return Err(CONTENT_UNSUPPORTED);
     }
     Ok((channels, i64::from(rate / 1000), channels * container / 8))
 }
@@ -884,8 +902,8 @@ unsafe extern "C" fn create_player(
         // The source: a queue that Android's functions fill, and sound as numbers.
         let [kind, buffers] = source_locator.cast::<[u32; 2]>().read();
         match kind {
-            LOCATOR_SIMPLE_QUEUE if buffers == 0 => return PARAMETER_INVALID,
-            LOCATOR_SIMPLE_QUEUE => {}
+            LOCATOR_SIMPLE_QUEUE | LOCATOR_QUEUE if !(1..=MOST_BUFFERS).contains(&buffers) => return PARAMETER_INVALID,
+            LOCATOR_SIMPLE_QUEUE | LOCATOR_QUEUE => {}
             k if LOCATORS_NOT_HERE.contains(&k) => return FEATURE_UNSUPPORTED,
             _ => return PARAMETER_INVALID,
         }
@@ -896,7 +914,7 @@ unsafe extern "C" fn create_player(
         // The sink: an output mix that is alive.
         let sink_kind = sink_locator.cast::<u32>().read();
         if sink_kind != LOCATOR_OUTPUTMIX {
-            return if LOCATORS_NOT_HERE.contains(&sink_kind) || sink_kind == LOCATOR_SIMPLE_QUEUE {
+            return if LOCATORS_NOT_HERE.contains(&sink_kind) || [LOCATOR_SIMPLE_QUEUE, LOCATOR_QUEUE].contains(&sink_kind) {
                 FEATURE_UNSUPPORTED
             } else {
                 PARAMETER_INVALID
@@ -1197,6 +1215,10 @@ unsafe extern "C" fn queue_state(this: Itf, to: *mut [u32; 2]) -> Result {
 
 unsafe extern "C" fn queue_register(this: Itf, callback: Option<QueueCallback>, context: *mut c_void) -> Result {
     with_player(this, Kind::Queue, true, |p| {
+        // As Android has it: only a player that is stopped takes another.
+        if p.state != STOPPED {
+            return PRECONDITIONS_VIOLATED;
+        }
         p.on_buffer = callback.map(|f| (f as usize, context as usize));
         OK
     })

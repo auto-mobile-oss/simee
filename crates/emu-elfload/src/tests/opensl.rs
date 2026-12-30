@@ -491,21 +491,38 @@ fn a_player_that_isnt_made_for_a_data_source_and_a_sink_it_has_is_refused_with_t
         change(&mut p);
         try_player(&Source { locator: source.locator, format: (&raw const p).cast() }, &sink)
     };
-    assert_eq!(with(&|p| p.rate = 44_100_001), Err(INVALID));
-    assert_eq!(with(&|p| p.rate = 7_999_000), Err(INVALID));
-    assert_eq!(with(&|p| p.channels = 3), Err(INVALID));
+    assert!(with(&|p| p.rate = 44_056_000).is_ok(), "any rate in the range");
+    assert_eq!(with(&|p| p.rate = 0), Err(INVALID));
+    assert_eq!(with(&|p| p.rate = 7_999_000), Err(CONTENT));
+    assert_eq!(with(&|p| p.rate = 192_000_001), Err(CONTENT));
+    assert!(with(&|p| p.rate = 192_000_000).is_ok());
     assert_eq!(with(&|p| p.channels = 0), Err(INVALID));
-    assert_eq!(with(&|p| p.bits = 12), Err(INVALID));
-    assert_eq!(with(&|p| p.container = 32), Err(INVALID));
-    assert_eq!(with(&|p| p.endian = 1), Err(INVALID), "big endian");
-    assert_eq!(with(&|p| p.mask = 3), Err(INVALID), "two speakers for one channel");
+    assert_eq!(with(&|p| p.channels = 9), Err(CONTENT));
+    assert_eq!(with(&|p| p.bits = 0), Err(INVALID));
+    assert_eq!(with(&|p| p.bits = 17), Err(INVALID), "larger than its place");
+    assert_eq!(with(&|p| p.bits = 12), Err(CONTENT), "smaller than its place");
+    assert_eq!(with(&|p| p.container = 32), Err(CONTENT));
+    assert_eq!(with(&|p| p.container = 20), Err(INVALID));
+    for bits in [8, 16, 24, 32] {
+        assert!(with(&|p| (p.bits, p.container) = (bits, bits)).is_ok(), "{bits}");
+    }
+    assert_eq!(with(&|p| p.endian = 1), Err(CONTENT), "big endian");
+    assert_eq!(with(&|p| p.endian = 3), Err(INVALID));
     assert_eq!(with(&|p| p.kind = 1), Err(CONTENT), "a MIME type");
     assert_eq!(with(&|p| p.kind = 77), Err(INVALID));
-    assert!(with(&|p| p.mask = 4).is_ok());
-    assert!(with(&|p| (p.channels, p.mask) = (2, 3)).is_ok());
-    assert!(with(&|p| p.bits = 8).is_err(), "container 16 with 8 bits");
-    assert!(with(&|p| (p.bits, p.container) = (8, 8)).is_ok());
-    assert!(with(&|p| p.rate = 192_000_000).is_ok());
+    // Speakers: as many as there are channels, and ones that a phone can play on two.
+    let places = |channels: u32, mask: u32| with(&|p| (p.channels, p.mask) = (channels, mask));
+    for (channels, mask) in [(1, 1), (1, 2), (1, 4), (2, 3), (3, 7), (4, 0x33), (6, 0x3f), (8, 0x63f), (3, 0x8000_0007)] {
+        assert_eq!(places(channels, mask), Ok(()), "{channels} {mask:#x}");
+        assert_eq!(places(channels, 0), Ok(()), "{channels}");
+    }
+    assert_eq!(places(1, 3), Err(INVALID), "two speakers for one channel");
+    assert_eq!(places(2, 4), Err(INVALID), "one speaker for two channels");
+    assert_eq!(places(2, 0x8000_0001), Err(INVALID));
+    assert_eq!(places(2, 0x30), Err(CONTENT), "no front");
+    assert_eq!(places(3, 0x13), Err(CONTENT), "half of the back");
+    assert_eq!(places(3, 0x203), Err(CONTENT), "half of the sides");
+    assert_eq!(places(1, 0x800), Err(CONTENT), "above");
     // PCM_EX: floating point and 32 bits, and a representation that doesn't fit its size.
     #[repr(C)]
     struct Ex(Pcm, u32);
@@ -515,7 +532,8 @@ fn a_player_that_isnt_made_for_a_data_source_and_a_sink_it_has_is_refused_with_t
     };
     assert!(ex(32, 32, 3).is_ok());
     assert!(ex(16, 16, 1).is_ok());
-    assert!(ex(24, 32, 1).is_ok());
+    assert!(ex(24, 24, 1).is_ok());
+    assert_eq!(ex(24, 32, 1), Err(CONTENT));
     assert!(ex(8, 8, 2).is_ok());
     assert_eq!(ex(16, 16, 3), Err(INVALID), "a float of 16 bits");
     assert_eq!(ex(8, 8, 1), Err(INVALID), "signed 8-bit");
@@ -527,7 +545,10 @@ fn a_player_that_isnt_made_for_a_data_source_and_a_sink_it_has_is_refused_with_t
         try_player(&Source { locator: (&raw const q).cast(), format: source.format }, &sink)
     };
     assert_eq!(numbered(SIMPLE_QUEUE, 0), Err(INVALID));
-    assert_eq!(numbered(6, 2), Err(UNSUPPORTED), "the generic buffer queue");
+    assert_eq!(numbered(SIMPLE_QUEUE, 255), Ok(()));
+    assert_eq!(numbered(SIMPLE_QUEUE, 256), Err(INVALID));
+    assert_eq!(numbered(6, 2), Ok(()), "the plain buffer queue is the same one");
+    assert_eq!(numbered(6, 0), Err(INVALID));
     assert_eq!(numbered(1, 2), Err(UNSUPPORTED), "a URI");
     assert_eq!(numbered(0x8000_07bc, 2), Err(UNSUPPORTED), "a file descriptor");
     assert_eq!(numbered(0x1234, 2), Err(INVALID));
@@ -572,6 +593,13 @@ fn a_player_that_isnt_made_for_a_data_source_and_a_sink_it_has_is_refused_with_t
     assert_eq!(interface(bare, "VOLUME"), Err(UNSUPPORTED));
     assert!(interface(bare, "PLAY").is_ok(), "play comes with a player");
     destroy(bare);
+    // The two names of the queue's interface are one, whichever was asked for.
+    for name in ["BUFFERQUEUE", "ANDROIDSIMPLEBUFFERQUEUE"] {
+        let player = make_player(itf, &source, &sink, &[name], &[1]).unwrap();
+        let queue = interface(player, "BUFFERQUEUE").unwrap();
+        assert_eq!(interface(player, "ANDROIDSIMPLEBUFFERQUEUE"), Ok(queue), "{name}");
+        destroy(player);
+    }
     destroy(engine);
 }
 
@@ -625,6 +653,7 @@ fn buffers_are_used_up_at_the_pace_of_a_speaker_and_each_says_so_in_order_on_a_t
     let started = Instant::now();
     assert_eq!(set_state(play, 3), OK);
     assert_eq!(play_state(play), 3);
+    assert_eq!(call!(queue, 3, fn(usize, *mut c_void) -> u32, callback as usize, context), PRECONDITIONS, "only while stopped");
     log.wait_for(5, Duration::from_secs(10));
     let seen = log.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 5, "{:?}", log.what());
