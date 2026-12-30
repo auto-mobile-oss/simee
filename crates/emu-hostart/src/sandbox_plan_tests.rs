@@ -168,3 +168,30 @@ fn a_library_the_loader_cant_find_is_left_out_and_the_plan_stands() {
     let p = with_renderer(&dir, true);
     assert!(p.rules.iter().all(|r| !r.path.to_bytes().ends_with(b"libXext.so.6")));
 }
+
+#[test]
+fn the_frameworks_native_library_adds_the_system_libraries_it_needs() {
+    let dir = Scratch::new("emu-hostart-plan-framework");
+    let sys = dir.join("sys");
+    std::fs::create_dir_all(&sys).expect("sys");
+    for f in ["librt.so.1", "libc.so.6"] {
+        std::fs::write(sys.join(f), "x").expect(f);
+    }
+    let loader = dir.join("loader");
+    let script = format!(
+        "case \"$2\" in\n*libandroid_runtime.so) echo '\\tlibrt.so.1 => {0}/librt.so.1 (0x1)';;\n*) echo '\\tlibc.so.6 => {0}/libc.so.6 (0x3)';;\nesac\n",
+        sys.display()
+    );
+    sim_core::script::write_script(&loader, &script);
+    let program = dir.join("program");
+    std::fs::write(&program, elf_with(loader.to_str().expect("utf8"))).expect("program");
+    let (run, lib64) = (dir.join("run"), dir.join("lib64"));
+    std::fs::create_dir_all(&run).expect("run");
+    std::fs::create_dir_all(&lib64).expect("lib64");
+    std::fs::write(lib64.join("libandroid_runtime.so"), "x").expect("lib");
+    let plan = |reads: &[PathBuf]| Plan::new(3, &Inputs { program: &program, run: &run, reads, env: &[] }, &never).expect("a plan");
+    let (with, without) = (plan(&[lib64]), plan(&[]));
+    let librt = std::fs::canonicalize(sys.join("librt.so.1")).expect("there");
+    assert_eq!(access(&with, &librt), fs::READ_FILE, "read only, by its real path");
+    assert_eq!(access(&without, &librt), 0, "only a run that has the library");
+}
