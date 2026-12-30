@@ -70,7 +70,7 @@ shell's environment and none of your open files. The answer has `sandboxed: true
 
 **On a Mac the sandbox doesn't hide what your other programs were started with.** The app can read the start commands and the environment of
 the programs you run, access tokens in them included. macOS has no sandbox rule that stops it. Confined, an app has no network and so no way to
-send them out. With `--no-sandbox` it has your network: run only apps you trust that way. On Linux the app can't read them.
+send them out. With `--no-sandbox` it has your network ([The network](#the-network)): run only apps you trust that way. On Linux the app can't read them.
 
 - **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
   files and network. Use that only for an app of your own.
@@ -231,6 +231,21 @@ The note holds for that copy and that version of the runtime only: if the copy, 
 the code is checked again. Changes are told by the copy's size, inode, times and the checksums its directory lists, not by
 reading it whole, so damage to the disk that changes none of them goes unnoticed. An APK used where it is gets no note.
 
+## The network
+
+In the sandbox, the default, the phone is in flight mode. Without it (`--no-sandbox`, `sandbox: false`) the phone is on Wi-Fi, and the app's
+connections are your computer's; the answer has `network: true`. `--no-network` (`network: false`) keeps such a run in flight mode, and
+`network: true` in the sandbox is refused.
+
+- The app is told what a phone on Wi-Fi tells it: an active, validated, unmetered network with internet, its link, and Wi-Fi switched on. Its network callbacks are called.
+- TCP, UDP and name lookups are your computer's. `127.0.0.1` is your computer too, so an app can reach a server you run there. An app without
+  `android.permission.INTERNET` gets no socket, and plain HTTP is refused where the app's own settings refuse it, as on a phone.
+- HTTPS works from Java and Kotlin, and certificates are checked as on a phone: the app trusts the system image's own certificates and what its
+  `networkSecurityConfig` says. There are no certificates a user added. An app that brings TLS in a native library doesn't find the
+  system's certificates by their path yet (#6175).
+- A `WebView` still loads nothing.
+- The network never changes, and `PendingIntent`s that wait for one aren't sent.
+
 ## What stood in for the system
 
 `stood_in` lists what got only a default answer, at the start and then for the step that used it first:
@@ -263,7 +278,7 @@ on the network and a native library that doesn't load here always make a run ine
 - A window that forbids screenshots (`FLAG_SECURE`) is shown all the same.
 - Pages of a pager that are off the screen are listed as if they were on it.
 - A swipe's fling ends 75 to 143 px further along than on an emulator (three swipes of one list).
-- The phone is one in flight mode, with an app that was installed a moment ago: no network, an empty clipboard, no
+- The phone is one in flight mode unless it is [on Wi-Fi](#the-network), with an app that was installed a moment ago: an empty clipboard, no
   autofill service, and every system setting unset. An app that asks whether there is a network is told there is none,
   and that alone doesn't make a run inexact.
 - Animations take their time, and a step waits for them, up to 1.5 s. `--no-animations` (`animations: false`) turns them off as
@@ -289,10 +304,10 @@ on the network and a native library that doesn't load here always make a run ine
   that is required fails with `SL_RESULT_FEATURE_UNSUPPORTED`). `SetPlayState(STOPPED)` keeps the queued buffers and starts the first
   again, `SL_PLAYEVENT_HEADATEND` is never sent, the engine lists only the interfaces it has, and an object
   gives them before it is realized. At most 32 players are alive at once.
-- Video plays in H.264, VP9 and AV1, 8 bits a color, and sound in AAC and Opus, through `MediaCodec` and what is built on it, as ExoPlayer is:
+- Video plays in H.264, VP8, VP9 and AV1, 8 bits a color, and sound in AAC and Opus, through `MediaCodec` and what is built on it, as ExoPlayer is:
   video onto a surface or into the app's buffers, sound as 16-bit samples. simee decodes both on the CPU in a process of its own, which starts
   with the first of them, is in a sandbox like the app's and sees nothing but what it decodes. A `simee` you build yourself needs
-  `--features openh264,vp9,av1,aac,opus`; the released ones have them. There is no HEVC or VP8, no encoder, no `MediaExtractor` or
+  `--features openh264,vp8,vp9,av1,aac,opus`; the released ones have them. There is no HEVC, no encoder, no `MediaExtractor` or
   `MediaPlayer`, and none of this on Windows.
 - `AudioTrack` is silent, as the C audio interfaces are: a track takes sound at the speed a speaker plays it, tells its position and time,
   repeats, changes speed and calls back at its markers, so a player that keeps time by its sound runs at the right speed. It takes 8, 16, 24 and
@@ -353,7 +368,7 @@ The Mac's cells are from runs on Apple silicon (Android 16 runtime) on 2026-12-2
 | A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
 | The APK's native libraries | load (arm64-v8a), with simee's own loader | load (x86_64), with simee's own loader; windows, loopers, assets and bitmaps as on a Mac. Tried on 2026-12-29 with `--no-sandbox` (that kernel had no Landlock): the 15 tests of `e2e_host_app` pass | #5573 |
 | OpenGL ES and EGL for an app: its library, Java's classes with `GLSurfaceView` and a `TextureView`, `SurfaceTexture` pictures (`e2e_host_app`, three tests, with simee's renderer) | pass | pass, the same lines as the Mac's (the Android 16 emulator's), tried on 2026-12-29 with `--no-sandbox` on a kernel with no Landlock; in the sandbox in the `host-app` CI job ([OpenGL ES](#opengl-es)) | #5841 |
-| Shaders, glass, video | the Playground's Glass Effects screen (Haze, Compose's blur, an AGSL shader) draws as on an Android 16 emulator to within 8 of 255 a color, text's edges aside; ExoPlayer plays a VP9 video, and `MediaCodec` answers test screens for H.264, VP9, AV1, AAC and Opus as Android 16's own software decoders do (`e2e_host_app`; 2026-12-29) | not tried | #5702 |
+| Shaders, glass, video | the Playground's Glass Effects screen (Haze, Compose's blur, an AGSL shader) draws as on an Android 16 emulator to within 8 of 255 a color, text's edges aside; ExoPlayer plays a VP8 and a VP9 video, and `MediaCodec` answers test screens for H.264, VP8, VP9, AV1, AAC and Opus as Android 16's own software decoders do (`e2e_host_app`; 2026-12-30) | not tried | #5702 |
 | Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |
 
 ## iOS apps

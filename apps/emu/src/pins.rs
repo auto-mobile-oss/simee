@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use sim_core::android_pins::{self, Pinned};
+use sim_core::form_factor::FormFactor;
 use sim_core::host_class::HostClass;
 
 use crate::args::Opts;
@@ -25,12 +26,18 @@ pub fn find(opts: &Opts, cwd: Option<&Path>) -> Result<Option<Pinned>, String> {
     }
 }
 
-/// Fills `opts` in from `pinned`, `env` being the environment, and says which settings that decided: `gpu = lavapipe`.
-pub fn apply(opts: &mut Opts, pinned: &Pinned, env: impl Fn(&str) -> Option<String>) -> Vec<String> {
+/// The directory to look from: none where simee started this emulator ([`android_pins::LOOKUP_VAR`], its value in `lookup`).
+pub fn look_from(lookup: Option<&str>) -> Option<std::path::PathBuf> {
+    if lookup == Some("off") { None } else { std::env::current_dir().ok() }
+}
+
+/// Fills `opts` in from `pinned` for a device of `form_factor`, `env` being the environment, and says which settings that decided:
+/// `gpu = lavapipe`.
+pub fn apply(opts: &mut Opts, pinned: &Pinned, form_factor: FormFactor, env: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let pins = &pinned.pins;
     let mut used = Vec::new();
     for key in android_pins::KEYS {
-        let Some(value) = pins.get(key) else { continue };
+        let Some(value) = pins.get(key).filter(|_| android_pins::applies(key, form_factor)) else { continue };
         let decided = VARIABLES.iter().filter(|(k, _)| *k == key).filter_map(|(_, var)| env(var)).any(|v| {
             // The features variable is about more than this setting.
             !v.is_empty() && (key != "external_memory" || v.contains("VulkanExternalMemoryMode:"))
@@ -91,7 +98,7 @@ mod tests {
     #[test]
     fn a_pin_fills_in_what_nothing_else_asked_for() {
         let mut o = opts("-avd x");
-        assert_eq!(apply(&mut o, &pinned(), |_| None).len(), android_pins::KEYS.len());
+        assert_eq!(apply(&mut o, &pinned(), FormFactor::Phone, |_| None).len(), android_pins::KEYS.len());
         assert_eq!(
             (o.accel, o.gpu.as_deref(), o.thp, o.memory_mb, o.cores),
             (Some(true), Some("lavapipe"), Some(false), Some(3072), Some(2))
@@ -103,23 +110,44 @@ mod tests {
     #[test]
     fn a_flag_wins_over_the_pin_auto_included() {
         let mut o = opts("-avd x -accel auto -gpu auto -thp auto -memory 2048 -cores 6 -renderer /r");
-        assert_eq!(apply(&mut o, &pinned(), |_| None), ["external_memory = DmaBuf"]);
+        assert_eq!(apply(&mut o, &pinned(), FormFactor::Phone, |_| None), ["external_memory = DmaBuf"]);
         assert_eq!((o.accel, o.gpu.as_deref(), o.thp, o.memory_mb, o.cores), (None, Some("auto"), None, Some(2048), Some(6)));
         assert_eq!(o.renderer_source, None);
         let mut o = opts("-avd x -no-accel");
-        apply(&mut o, &pinned(), |_| None);
+        apply(&mut o, &pinned(), FormFactor::Phone, |_| None);
         assert_eq!(o.accel, Some(false));
+    }
+
+    #[test]
+    fn a_watch_keeps_the_memory_and_cores_of_its_avd() {
+        let mut o = opts("-avd x");
+        let used = apply(&mut o, &pinned(), FormFactor::Watch, |_| None);
+        assert_eq!((o.memory_mb, o.cores, o.gpu.as_deref()), (None, None, Some("lavapipe")));
+        assert_eq!(used.len(), android_pins::KEYS.len() - 2);
+    }
+
+    #[test]
+    fn an_emulator_simee_started_looks_nowhere_by_itself() {
+        assert_eq!(look_from(Some("off")), None);
+        assert_eq!(look_from(None), std::env::current_dir().ok());
+        assert_eq!(find(&opts("-avd x"), None), Ok(None));
     }
 
     #[test]
     fn an_environment_variable_wins_over_the_pin_for_its_own_setting() {
         let env = |set: &'static [(&str, &str)]| move |var: &str| set.iter().find(|(k, _)| *k == var).map(|(_, v)| (*v).to_owned());
         let has = |used: &[String], key: &str| used.iter().any(|u| u.starts_with(key));
-        let used = apply(&mut opts("-avd x"), &pinned(), env(&[("SIMEE_RENDERER_SOURCE", "fork"), ("EMU_X86_CPU", "soft")]));
+        let used =
+            apply(&mut opts("-avd x"), &pinned(), FormFactor::Phone, env(&[("SIMEE_RENDERER_SOURCE", "fork"), ("EMU_X86_CPU", "soft")]));
         assert!(!has(&used, "renderer_source") && !has(&used, "accel") && has(&used, "gpu"), "{used:?}");
-        let used = apply(&mut opts("-avd x"), &pinned(), env(&[("EMU_RENDERER_FEATURES", "HostComposition:disabled")]));
+        let used = apply(&mut opts("-avd x"), &pinned(), FormFactor::Phone, env(&[("EMU_RENDERER_FEATURES", "HostComposition:disabled")]));
         assert!(has(&used, "external_memory"), "another feature decides nothing here");
-        let used = apply(&mut opts("-avd x"), &pinned(), env(&[("EMU_RENDERER_FEATURES", "VulkanExternalMemoryMode:OpaqueFd")]));
+        let used = apply(
+            &mut opts("-avd x"),
+            &pinned(),
+            FormFactor::Phone,
+            env(&[("EMU_RENDERER_FEATURES", "VulkanExternalMemoryMode:OpaqueFd")]),
+        );
         assert!(!has(&used, "external_memory"));
     }
 

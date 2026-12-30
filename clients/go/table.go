@@ -17,28 +17,28 @@ var methodHashes = [...]uint64{
 	0xd25a0a8a9f9a6222, // runtimes
 	0x514484e24accdf1d, // devices_partial
 	0xea7d8589f8e5c1b3, // runtimes_partial
-	0x6c832e8f69797e14, // tooling_inventory
-	0x104d3de96609203a, // tooling_check
+	0xd1d4add4bd19e3d1, // tooling_inventory
+	0xfed0dacf42b27ad8, // tooling_check
 	0xaccc4b476735ee02, // tooling_sdk
 	0x1797cf1976057430, // tooling_install
 	0x316846b012011f3f, // tooling_images
-	0xbcccfdfac3bc46f9, // tooling_stage
+	0x4ffd6ac8bc4b1ce2, // tooling_stage
 	0xd238a4a5d6068539, // tooling_apply
 	0x633a7af8f24fee43, // tooling_rollback
 	0xb3bb8c9c5121ddfe, // tooling_cleanup
 	0xfe500d8a63904f91, // storage
 	0x71bc8da69603ea35, // reclaim
 	0x31f502df627db2fb, // storage_mark
-	0x5f5cde912a1dd23b, // tooling_setup_plan
+	0x5adae49b164d6973, // tooling_setup_plan
 	0xb9b67489e8d62e5f, // tooling_xcode
-	0x15c40b58aae8f9d7, // tooling_setup
+	0x8b1df90f6ccef4c2, // tooling_setup
 	0xb10f3ac58c84c09e, // tooling_policy
 	0xdfd26c0ff1c4f0cd, // tooling_pin
 	0x9cceb53c564ac5fb, // device_types
 	0x26b7c8e0d4c984ab, // create
 	0xfb741c79728dfd6b, // delete
-	0x762fa6313808f26c, // boot
-	0x89187c87deaeced8, // boot_many
+	0x0495a6698044882f, // boot
+	0xe1f5780c7850be10, // boot_many
 	0xd224c0ebfc49bef9, // park
 	0x8cb1738aee418897, // unpark
 	0x54afecbee5420797, // admission_check
@@ -224,7 +224,7 @@ var methodHashes = [...]uint64{
 	0xaa2dcc92eed14406, // keyboard_profiles
 	0xc3f98fc989a4cfd6, // ble_peripheral
 	0x31963d90b5912d48, // keystore
-	0x5828700ed05d9034, // prototype
+	0x64d9a0eebb6a2cc5, // prototype
 	0xe46949fa364637e3, // clipboard_get
 	0xdf0b1508e107428c, // clipboard_set
 	0xee7d90ffaf9df623, // locale

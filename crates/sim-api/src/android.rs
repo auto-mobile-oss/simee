@@ -1153,7 +1153,9 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     let (timeout, first) = boot_many_options(p)?;
     let spares = crate::park::park_spare(p, udids.len())?;
     let balloon = balloon_options(p)?;
-    let flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).chain(crate::recommend::project_flags(p)?).collect();
+    let project = crate::recommend::project(p)?;
+    let ours = balloon.flags().iter().chain(crate::lower_memory::flags(p)?).map(|f| (*f).to_owned());
+    let flags: Vec<String> = ours.chain(project.flags).collect();
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
     let start = std::time::Instant::now();
     let blocked = udids
@@ -1200,6 +1202,9 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     let unsettled = devices.iter().filter(|d| d["settled"] == json!(false)).count();
     let mut r = json!({"concurrency": concurrency, "all_s": (start.elapsed().as_secs_f64() * 10.0).round() / 10.0, "failed": failed,
         "unsettled": unsettled});
+    if let Some(file) = project.pinned_in {
+        r["project_file"] = json!(file);
+    }
     if let Some(parked) = parked {
         r["parked"] = json!(parked);
     }
@@ -1936,8 +1941,11 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             }
             let mut flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).collect();
             flags.extend(hw.flags());
+            flags.extend(crate::lower_memory::flags(p)?.iter().map(|f| (*f).to_owned()));
             // The project's pins: emu reads them, and the flags above win.
-            flags.extend(crate::recommend::project_flags(p)?);
+            let project = crate::recommend::project(p)?;
+            flags.extend(project.flags);
+            let pinned_in = project.pinned_in.filter(|_| d.running.is_none());
             let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
             if d.running.is_none() && hw.wipe_data {
                 // A wiped userdata has no lock: forget the credential this serve session remembered.
@@ -1962,6 +1970,12 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
                     r = json!({});
                 }
                 r["balloon"] = balloon_target(&android, &d.info.udid, mib);
+            }
+            if let Some(file) = pinned_in {
+                if r.is_null() {
+                    r = json!({});
+                }
+                r["project_file"] = json!(file);
             }
             Ok(r)
         }

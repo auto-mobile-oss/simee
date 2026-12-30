@@ -113,6 +113,7 @@ object Codecs {
       Kind("c2.android.avc.decoder", MediaFormat.MIMETYPE_VIDEO_AVC,
         intArrayOf(CodecProfileLevel.AVCProfileBaseline, CodecProfileLevel.AVCProfileConstrainedBaseline, CodecProfileLevel.AVCProfileMain,
           CodecProfileLevel.AVCProfileHigh, CodecProfileLevel.AVCProfileConstrainedHigh), CodecProfileLevel.AVCLevel51),
+      Kind("c2.android.vp8.decoder", MediaFormat.MIMETYPE_VIDEO_VP8, intArrayOf(CodecProfileLevel.VP8ProfileMain), CodecProfileLevel.VP8Level_Version0),
       Kind("c2.android.vp9.decoder", MediaFormat.MIMETYPE_VIDEO_VP9, intArrayOf(CodecProfileLevel.VP9Profile0), CodecProfileLevel.VP9Level51),
       Kind("c2.android.av1.decoder", MediaFormat.MIMETYPE_VIDEO_AV1, intArrayOf(CodecProfileLevel.AV1ProfileMain8), CodecProfileLevel.AV1Level51),
       Kind("c2.android.aac.decoder", MediaFormat.MIMETYPE_AUDIO_AAC,

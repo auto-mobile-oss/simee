@@ -623,7 +623,7 @@ fn real_main() -> Result<ExitCode> {
         return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     let name = opts.avd.clone().context("no AVD given (use -avd NAME, or -list-avds)")?;
-    pin(&mut opts)?;
+    pin(&env, &name, &mut opts)?;
     // An override that can't work is an error, never a quiet other renderer.
     emu_sdk::renderer::check_env_override().map_err(anyhow::Error::msg)?;
     if opts.dry_run {
@@ -633,9 +633,11 @@ fn real_main() -> Result<ExitCode> {
 }
 
 /// The settings the project pins for this kind of host, put on a boot's options ([`pins`]) and said.
-fn pin(opts: &mut args::Opts) -> Result<()> {
-    let Some(pinned) = pins::find(opts, std::env::current_dir().ok().as_deref()).map_err(anyhow::Error::msg)? else { return Ok(()) };
-    let used = pins::apply(opts, &pinned, |var| std::env::var(var).ok());
+fn pin(env: &emu_avd::Env, name: &str, opts: &mut args::Opts) -> Result<()> {
+    let from = pins::look_from(std::env::var(sim_core::android_pins::LOOKUP_VAR).ok().as_deref());
+    let Some(pinned) = pins::find(opts, from.as_deref()).map_err(anyhow::Error::msg)? else { return Ok(()) };
+    let form_factor = opts.load(env, name)?.profile().kind.form_factor;
+    let used = pins::apply(opts, &pinned, form_factor, |var| std::env::var(var).ok());
     if let Some(source) = opts.renderer_source {
         emu_sdk::fork::set_pinned(source);
     }

@@ -36,6 +36,11 @@ pub fn set_project(params: &mut Value, dir: Option<&std::path::Path>) {
     }
 }
 
+/// The line for a boot (`r`) that started with a project's pinned settings.
+pub fn pins_line(r: &Value) -> Option<String> {
+    r["project_file"].as_str().map(|file| format!("simee: settings pinned in {file}"))
+}
+
 /// What the report judged, for a sentence: ` for ios`, or nothing when it was both platforms.
 fn judged(r: &Value) -> String {
     r["summary"]["platform"].as_str().filter(|p| *p != "all").map(|p| format!(" for {p}")).unwrap_or_default()
@@ -375,6 +380,8 @@ mod tests {
         assert!(!ran && String::from_utf8_lossy(&err).contains("nothing to fix"));
         assert_eq!((params(Some("ios"), false, None), params(None, false, None)), (json!({"platform": "ios"}), json!({})));
         assert_eq!(params(None, true, None), json!({"recommend": true}));
+        assert_eq!(pins_line(&json!({"project_file": "/p/simee.toml"})).as_deref(), Some("simee: settings pinned in /p/simee.toml"));
+        assert_eq!((pins_line(&json!({})), pins_line(&Value::Null)), (None, None));
         let dir = sim_core::scratch::Scratch::new("simee-doctor-project");
         let file = dir.join("simee.toml");
         std::fs::write(&file, "").expect("write");

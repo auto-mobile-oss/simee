@@ -219,8 +219,9 @@ impl ProjectPins {
     /// `revision`, `sim_runtime` items' `platform`, `version` and `revision`): per pinned runtime
     /// `installed` or `missing` (with the `simee tooling stage` that fetches it), the pinned Xcode
     /// `match` or `missing`, and `drift`, how many pins are unmet. Android pins are listed as
-    /// `unchecked`: their images are the Android inventory's, not read here.
-    pub fn drift(&self, items: &[Value]) -> Value {
+    /// `unchecked`: their images are the Android inventory's, not read here. `named` says whether the
+    /// command has to name the OS in `--os`, because the host limits itself to others (#6185).
+    pub fn drift(&self, items: &[Value], named: &dyn Fn(AppleOs) -> bool) -> Value {
         let mut unmet = 0usize;
         let runtimes: Vec<Value> = self
             .runtimes
@@ -244,7 +245,9 @@ impl ProjectPins {
                         RuntimeTarget::Release(v, _) => format!("{}.{}.{}", v.major, v.minor, v.patch),
                         RuntimeTarget::Build(b) => b.clone(),
                     };
-                    json!({"pin": p.raw, "status": "missing", "fix": format!("simee tooling stage --platform ios {}:{target}", p.os.as_str())})
+                    let os = p.os.as_str();
+                    let limit = if named(p.os) { format!(" --os {os}") } else { String::new() };
+                    json!({"pin": p.raw, "status": "missing", "fix": format!("simee tooling stage --platform ios{limit} {os}:{target}")})
                 } else {
                     json!({"pin": p.raw, "status": "installed", "installed": have})
                 }
@@ -407,7 +410,7 @@ mod tests {
         ];
         let p =
             parse("xcode = \"27.2\"\nruntimes = [\"ios 27.2\", \"iOS:18.6\", \"tvos 22J5\", \"ios 22G86\"]\nandroid = [\"36\"]\n").unwrap();
-        let d = p.drift(&items);
+        let d = p.drift(&items, &|_| false);
         assert_eq!(d["xcode"]["status"], "match");
         let statuses: Vec<&str> = d["runtimes"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
         assert_eq!(statuses, ["installed", "missing", "installed", "missing"], "an iOS pin isn't met by a tvOS runtime");
@@ -418,11 +421,19 @@ mod tests {
     }
 
     #[test]
+    fn a_fix_names_the_os_where_the_host_is_limited_to_others() {
+        let p = parse("runtimes = [\"ios 18.6\", \"tvos 26.2\"]\n").unwrap();
+        let d = p.drift(&[], &|os| os != AppleOs::Ios);
+        assert_eq!(d["runtimes"][0]["fix"], "simee tooling stage --platform ios ios:18.6");
+        assert_eq!(d["runtimes"][1]["fix"], "simee tooling stage --platform ios --os tvos tvos:26.2");
+    }
+
+    #[test]
     fn a_missing_xcode_is_drift_and_no_pins_is_none() {
         let p = parse("xcode = \"26.6\"\n").unwrap();
-        let d = p.drift(&[json!({"kind": "xcode", "revision": "27.2.0"})]);
+        let d = p.drift(&[json!({"kind": "xcode", "revision": "27.2.0"})], &|_| false);
         assert_eq!((d["xcode"]["status"].as_str(), d["drift"].as_u64()), (Some("missing"), Some(1)));
-        assert_eq!(p.drift(&[json!({"kind": "xcode", "revision": "26.6.1"})])["xcode"]["status"], "match");
-        assert_eq!(ProjectPins::default().drift(&[])["drift"], 0);
+        assert_eq!(p.drift(&[json!({"kind": "xcode", "revision": "26.6.1"})], &|_| false)["xcode"]["status"], "match");
+        assert_eq!(ProjectPins::default().drift(&[], &|_| false)["drift"], 0);
     }
 }

@@ -469,13 +469,15 @@ struct PrototypeSession {
     mutating func deliverPlatformEvent(
         _ name: String,
         data: JSONValue,
-        simulated: Bool = false
+        simulated: Bool = false,
+        reported: JSONValue? = nil
     )
         throws -> [PrototypeEvent]
     {
         guard let spec else { return [] }
-        var payload = JSONValue.object(["event": .string(name), "data": data])
-        if simulated { payload = .object(["event": .string(name), "data": data, "simulated": .bool(true)]) }
+        let told = reported ?? data
+        var payload = JSONValue.object(["event": .string(name), "data": told])
+        if simulated { payload = .object(["event": .string(name), "data": told, "simulated": .bool(true)]) }
         let overBudget: Bool
         if simulated {
             overBudget = (PrototypeEmitContext.jsonByteCount(payload) ?? Int.max) > PrototypeLimits.maxEmitPayloadBytes

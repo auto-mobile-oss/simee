@@ -96,9 +96,12 @@ same OS and CPU share a table.
 - **What wins**: a flag or parameter (`-gpu`, `memory_mb`), then an environment variable, then the pin, then the AVD's
   `config.ini`, then simee's pick. `-accel auto` and `-thp auto` are flags like any other. `emu` prints which pins it
   used.
-- **What reads it**: `emu`, from its working directory up or the file `-project-file` names; `simee boot` and `simee
-  boot-many`, from yours; the API's `boot` and `boot_many` with `project_file`, an absolute path. Without that, the
-  emulator a server starts looks from the server's directory. A device that runs already keeps its settings.
+- **`memory_mb` and `cores` are for phones, tablets and foldables.** A watch, a TV, a car or a headset keeps what its AVD
+  asks for. The other keys are about the host and apply to every device.
+- **What reads it**: `simee boot` and `simee boot-many` find the file from your directory up, and `emu` started by hand
+  from its own. The API's `boot` and `boot_many` take it as `project_file`, an absolute path, and their result names it
+  as `project_file` where it pinned something. A server never looks for a file itself, nor does an emulator it starts,
+  so one project's pins don't reach another's devices. A device that runs already keeps its settings.
 - **Mistakes are errors**: an unknown key or class, or a value the class can't use, stops the boot and names the file
   and key, whichever class this host is.
 - **`doctor --recommend`** shows each pin on its row (`pinned`). One that `differs` from simee's pick says whether the

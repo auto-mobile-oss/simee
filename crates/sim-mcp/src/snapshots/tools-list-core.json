@@ -231,7 +231,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Boot and wait. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard). Android: audio on host; camera_back/front: cameras; balloon frees memory, balloon_mib: held; cold, wipe_data, gpu, memory_mb, cores: emu flags; project_file: pins. companions: linked too. admission: by host load. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?, project_file?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?. Toolsets: core, lifecycle.",
+      "description": "Boot and wait. iOS: shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: project_file: pins; lower_memory ask: `question`: not booted. companions: linked too. admission: refuse unless admitted, or wait. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?, project_file?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?, lower_memory?(yes|no|ask). Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -291,6 +291,14 @@
             "type": "object"
           },
           "gpu": {
+            "type": "string"
+          },
+          "lower_memory": {
+            "enum": [
+              "yes",
+              "no",
+              "ask"
+            ],
             "type": "string"
           },
           "memory_mb": {
@@ -481,6 +489,9 @@
               "null"
             ]
           },
+          "lower_memory": {
+            "type": "object"
+          },
           "pacing": {
             "properties": {
               "canceled": {
@@ -505,6 +516,12 @@
             "type": "integer"
           },
           "profile": {
+            "type": "object"
+          },
+          "project_file": {
+            "type": "string"
+          },
+          "question": {
             "type": "object"
           },
           "settle_error": {

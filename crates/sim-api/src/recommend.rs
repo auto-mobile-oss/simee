@@ -37,12 +37,9 @@ pub(crate) struct Known<'a> {
     pub pinned: Option<Pinned>,
 }
 
-/// The pins of `doctor {project_file}`, else of the project file at or above the working directory.
+/// The pins of `doctor {project_file}`. Without one there are none: a project at the server's directory isn't the caller's.
 pub(crate) fn pinned(p: &Value) -> Result<Option<Pinned>, String> {
-    match project_file(p)? {
-        Some(file) => android_pins::read(&file, HostClass::HOST),
-        None => std::env::current_dir().map_or(Ok(None), |dir| android_pins::read_from(&dir, HostClass::HOST)),
-    }
+    project_file(p)?.map_or(Ok(None), |file| android_pins::read(&file, HostClass::HOST))
 }
 
 /// `project_file`: an absolute path, since the server's directory isn't the caller's.
@@ -54,13 +51,21 @@ fn project_file(p: &Value) -> Result<Option<PathBuf>, String> {
     if file.is_absolute() { Ok(Some(file)) } else { Err(format!("project_file must be an absolute path, not `{}`", file.display())) }
 }
 
-/// What `boot` and `boot_many` add to `emu`'s command line for `project_file`. The file is read here first: a mistake in it is this
-/// call's error, before anything starts.
-pub(crate) fn project_flags(p: &Value) -> Result<Vec<String>, String> {
-    let Some(file) = project_file(p)? else { return Ok(Vec::new()) };
-    android_pins::read(&file, HostClass::HOST)?;
+/// What `boot` and `boot_many` do with `project_file`.
+#[derive(Default)]
+pub(crate) struct Project {
+    /// Added to `emu`'s command line.
+    pub flags: Vec<String>,
+    /// The file, where it pins something for this class of host: what the result names.
+    pub pinned_in: Option<String>,
+}
+
+/// The [`Project`] of a call. The file is read here first: a mistake in it is this call's error, before anything starts.
+pub(crate) fn project(p: &Value) -> Result<Project, String> {
+    let Some(file) = project_file(p)? else { return Ok(Project::default()) };
+    let pins = android_pins::read(&file, HostClass::HOST)?.is_some_and(|p| p.pins != Default::default());
     let file = file.into_os_string().into_string().map_err(|f| format!("project_file isn't text: {}", f.display()))?;
-    Ok(vec!["-project-file".to_owned(), file])
+    Ok(Project { flags: vec!["-project-file".to_owned(), file.clone()], pinned_in: pins.then_some(file) })
 }
 
 /// The `recommended` block for this host.
@@ -229,14 +234,18 @@ mod tests {
         let dir = Scratch::new("simee-recommend-project");
         let file = dir.join("simee.toml");
         let p = serde_json::json!({"project_file": file});
-        assert!(project_flags(&p).is_err_and(|e| e.contains("simee.toml")), "no such file");
+        assert!(project(&p).is_err_and(|e| e.contains("simee.toml")), "no such file");
         std::fs::write(&file, "[android.host.linux-x86_64]\ngpus = \"host\"\n").expect("write");
-        assert!(project_flags(&p).is_err_and(|e| e.contains("simee.toml") && e.contains("android.host.linux-x86_64.gpus")));
+        assert!(project(&p).is_err_and(|e| e.contains("simee.toml") && e.contains("android.host.linux-x86_64.gpus")));
         std::fs::write(&file, "[android.host.linux-x86_64]\ngpu = \"host\"\n").expect("write");
-        assert_eq!(project_flags(&p).expect("reads"), ["-project-file", file.to_str().expect("utf8")]);
+        let read = project(&p).expect("reads");
+        assert_eq!(read.flags, ["-project-file", file.to_str().expect("utf8")]);
+        assert_eq!(read.pinned_in.is_some(), HostClass::HOST == HostClass::LinuxX86_64, "named only where it pins something");
         assert_eq!(pinned(&p).expect("reads").is_some(), HostClass::HOST == HostClass::LinuxX86_64);
-        assert!(project_flags(&serde_json::json!({})).expect("none").is_empty());
-        assert!(project_flags(&serde_json::json!({"project_file": "simee.toml"})).is_err_and(|e| e.contains("absolute")));
+        let none = project(&serde_json::json!({})).expect("none");
+        assert!(none.flags.is_empty() && none.pinned_in.is_none());
+        assert_eq!(pinned(&serde_json::json!({})), Ok(None));
+        assert!(project(&serde_json::json!({"project_file": "simee.toml"})).is_err_and(|e| e.contains("absolute")));
     }
 
     #[test]

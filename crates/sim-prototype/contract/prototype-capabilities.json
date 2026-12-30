@@ -93,7 +93,7 @@
     {"name": "prototype_platform_outcomes_v1", "spec": false, "on": ["ctrlproxy"]},
     {"name": "prototype_platform_permissions_v1", "spec": true, "on": ["app_shell"]},
     {"name": "prototype_platform_power_v1", "spec": true, "on": []},
-    {"name": "prototype_platform_push_v1", "spec": true, "on": []},
+    {"name": "prototype_platform_push_v1", "spec": true, "on": ["app_shell"]},
     {"name": "prototype_platform_realtime_device_v1", "spec": true, "on": []},
     {"name": "prototype_platform_realtime_v1", "spec": true, "on": []},
     {"name": "prototype_platform_secureStorage_v1", "spec": true, "on": ["app_shell"]},

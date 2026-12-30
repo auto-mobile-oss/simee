@@ -7,10 +7,21 @@ use std::path::{Path, PathBuf};
 
 use crate::android_hw::BootHw;
 use crate::android_project::{find_up, parse};
+use crate::form_factor::FormFactor;
 use crate::host_class::HostClass;
 
 /// The keys of a table, as `doctor`'s recommended settings name them.
 pub const KEYS: [&str; 7] = ["accel", "gpu", "renderer_source", "external_memory", "huge_pages", "memory_mb", "cores"];
+
+/// Set to `off`, `emu` looks for no project file by itself and reads only the one `-project-file` names. simee sets it on every
+/// emulator it starts: a server's own directory says nothing about whose project a device belongs to.
+pub const LOOKUP_VAR: &str = "EMU_PROJECT_LOOKUP";
+
+/// Whether the pinned `key` applies to a device of `form_factor`. `memory_mb` and `cores` are sizes for a phone, so they apply to
+/// phones, tablets and foldables; a watch, a TV, a car or a headset keeps what its AVD asks for. Every other key is about the host.
+pub fn applies(key: &str, form_factor: FormFactor) -> bool {
+    !matches!(key, "memory_mb" | "cores") || matches!(form_factor, FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)
+}
 
 /// What a project pins for one class of host.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -143,6 +154,16 @@ mod tests {
         assert_eq!(of(HostClass::MacosArm64).expect("a table").pins, Pins { gpu: Some("host".into()), ..Pins::default() });
         assert_eq!(of(HostClass::LinuxArm64), None);
         assert_eq!(linux.pins.get("guest_egl"), None);
+    }
+
+    #[test]
+    fn sizes_are_for_phones_tablets_and_foldables() {
+        use FormFactor::*;
+        for f in [Phone, Tablet, Foldable, Watch, Tv, Auto, Vision] {
+            let sized: Vec<_> = KEYS.into_iter().filter(|k| !applies(k, f)).collect();
+            let want: &[&str] = if matches!(f, Phone | Tablet | Foldable) { &[] } else { &["memory_mb", "cores"] };
+            assert_eq!(sized, want, "{f:?}");
+        }
     }
 
     #[test]

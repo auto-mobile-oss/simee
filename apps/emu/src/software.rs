@@ -9,9 +9,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use emu_avd::pick::{self, Accel, NoAccel, WhyOwn};
-use emu_vmm::hv::x86::{CPU_VAR, Cpu, Engine, SoftError};
+use emu_vmm::hv::x86::{CODE_CACHE_VAR, CPU_VAR, Cpu, Engine, SoftError, code_cache_mb, set_code_cache_mb};
 
 use crate::{args, console, display_server, fold, instance};
 
@@ -199,6 +199,9 @@ fn own_board_line(cpu: Cpu) -> &'static str {
 fn start_on<T>(pick: std::result::Result<Pick, String>, start: impl FnOnce(Cpu) -> Result<T>) -> Result<T> {
     let pick = pick.map_err(anyhow::Error::msg)?;
     eprintln!("{}", own_board_line(pick.cpu()));
+    if pick.cpu() == Cpu::Soft(Engine::Translate) {
+        eprintln!("emu: up to {} MiB of translated code ({CODE_CACHE_VAR})", code_cache_mb()?);
+    }
     if let Pick::Soft(_, why) = &pick
         && *why != WhySoft::Named
     {
@@ -362,6 +365,9 @@ pub fn boot(
         anyhow::bail!(why);
     }
     instance::refuse_without_renderer(&avd, opts)?;
+    if let Some(mb) = opts.code_cache_mb {
+        set_code_cache_mb(mb).context("-code-cache-mb")?;
+    }
     start_on(pick_here(opts.accel), |cpu| start(&avd, opts, cpu, signals, launched))
 }
 

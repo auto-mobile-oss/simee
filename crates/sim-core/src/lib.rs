@@ -257,6 +257,7 @@ pub mod log_stream;
 pub mod logcat;
 pub mod logline;
 pub mod logview;
+pub mod lower_memory;
 pub mod manufacturer;
 pub mod media;
 pub mod media_session;

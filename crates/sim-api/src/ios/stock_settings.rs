@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::debug::CONTENT_SIZES;
+use sim_core::device::PrivacyState;
 use sim_core::platform::Platform;
 use sim_coresim::{Appearance, Device, SimCall};
 
@@ -221,6 +222,20 @@ fn push_failed(d: &Device, bundle: &str, e: &str) -> String {
 
 fn push_native(d: &Device, bundle: &str, payload: &str) -> Result<(), String> {
     d.push(bundle, payload).map_err(|e| push_failed(d, bundle, &err(e)))
+}
+
+/// A simulated push to an app of a prototype's own that no connection reaches (#4093). iOS drops a push to an app
+/// that may not show notifications without a word, so that is an error here.
+pub(super) fn push_prototype(d: &Device, bundle: &str, payload: &Value) -> Result<(), String> {
+    push_native(d, bundle, &payload.to_string())?;
+    match super::privacy::notification_authorization(std::path::Path::new(&d.data_path()), bundle) {
+        Ok(a) if matches!(a.state, PrivacyState::Denied | PrivacyState::NotDetermined) => Err(format!(
+            "{bundle} may not show notifications ({}), so iOS shows no push: allow them with `privacy` {{action: grant, service: notifications}}",
+            a.state.as_str()
+        )),
+        // What can't be read is no reason to call a sent push failed.
+        _ => Ok(()),
+    }
 }
 
 fn push_stock(d: &Device, bundle: &str, payload: &str) -> Result<(), String> {

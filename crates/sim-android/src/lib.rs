@@ -2153,6 +2153,8 @@ impl Device {
             Command::new(emulator_launch_path(&bin))
         };
         cmd.args(["-avd", &self.info.udid, "-no-boot-anim"]);
+        // Only a project file the caller named (`-project-file`) pins settings, never one at this process's directory.
+        cmd.env(sim_core::android_pins::LOOKUP_VAR, "off");
         if !audio {
             cmd.arg("-no-audio");
         }
@@ -5904,6 +5906,18 @@ esac
         assert_eq!(Path::new(&args[at + 1]), emu_avd::state_dir(&d.avd.as_ref().expect("avd").dir).join(LOGCAT_FILE));
         let at = args.iter().position(|a| a == "-logcat").expect("-logcat");
         assert_eq!(args[at + 1], LOGCAT_FILTER);
+    }
+
+    /// A server's directory may hold another project's file (#6174): no emulator started here looks for one by itself.
+    #[test]
+    fn a_launch_reads_no_project_file_of_its_own_accord() {
+        let f = fixture("project-lookup");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("phone").expect("device");
+        for cmd in [d.launch_command(None, false), d.farm_launch_command(5600, &[])] {
+            let off = cmd.get_envs().any(|(k, v)| k == sim_core::android_pins::LOOKUP_VAR && v.is_some_and(|v| v == "off"));
+            assert!(off && !cmd.get_args().any(|a| a == "-project-file"), "{cmd:?}");
+        }
     }
 
     /// A farm's devices get the on-change sensor feed (no idle wakeups, #2722); a lone boot keeps
