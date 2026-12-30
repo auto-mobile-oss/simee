@@ -13,6 +13,7 @@
 //! through `127.0.0.1:<adb_port>` on the host, never on the host's other addresses. Its root is a
 //! subordinate id, never the launching user's own uid or the host's root ([`IdMap`]).
 
+use crate::cgroup::{self, Group, Scope};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -299,6 +300,8 @@ pub struct Plan {
     pub init: Vec<String>,
     /// The container's network namespace and how adb gets out of it.
     pub net: NetPlan,
+    /// Who gives the container its control group.
+    pub scope: Scope,
 }
 
 /// The namespaces `unshare` creates, besides the network namespace a container adds
@@ -384,6 +387,8 @@ impl Spec {
 pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> Result<Plan> {
     spec.validate()?;
     let net = NetPlan::for_host(view, spec.adb_port)?;
+    let scope =
+        Scope::for_host(view).map_err(|m| Error::Invalid(format!("no control group for the container: {} (fix: {})", m.why, m.fix)))?;
     let root = spec.dir.join("merged");
     let at = |sub: &str| root.join(sub);
     let (upper, work) = (spec.dir.join("upper"), spec.dir.join("work"));
@@ -563,7 +568,7 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
 
     let mut init = vec!["/init".to_string()];
     init.extend(spec.init_args());
-    Ok(Plan { root, state_dir: spec.dir.clone(), idmap, helper, steps, init, net })
+    Ok(Plan { root, state_dir: spec.dir.clone(), idmap, helper, steps, init, net, scope })
 }
 
 /// Files under `/proc` that expose the host kernel: bound over with `/dev/null`.
@@ -748,20 +753,30 @@ pub fn prepare_dir(idmap: &IdMap, dir: &Path) -> Result<()> {
 /// credential change comes before the pid namespace: `become-root` clears the parent-death signal
 /// with it and sets it again, checking that this process (`std::process::id()`, the launcher) is
 /// still its parent, which only means something outside the new pid namespace.
+///
+/// A container (`net`) with a `helper` starts the same way when root launches it: its supervisor
+/// (`emu_supervisor`) must be the namespace's root and outside its pid namespace, which is what
+/// `become-root` is.
 pub fn unshare_command(idmap: &IdMap, helper: Option<&Helper>, script: &str, net: bool) -> Result<Vec<String>> {
     let mut argv = vec!["unshare".to_string()];
     let rootless = matches!(idmap, IdMap::Rootless { .. });
-    // The pid namespace comes from the second `unshare` for an unprivileged user.
-    argv.extend(NAMESPACES.iter().filter(|ns| !(rootless && **ns == "--pid")).map(|s| s.to_string()));
+    let supervised = net && helper.is_some();
+    let become_root = rootless || supervised;
+    // The pid namespace comes from the second `unshare` then.
+    argv.extend(NAMESPACES.iter().filter(|ns| !(become_root && **ns == "--pid")).map(|s| s.to_string()));
     if net {
         argv.push("--net".into());
     }
     let pid_ns = ["--fork".to_string(), "--kill-child".to_string()];
-    if rootless {
+    if become_root {
         argv.extend(["--keep-caps".into(), "--".into()]);
         let helper =
             helper.ok_or_else(|| Error::Invalid("an unprivileged container needs the helper: it becomes the namespace's root".into()))?;
-        let request = ["become-root".to_string(), "--parent".into(), std::process::id().to_string(), "--".into()];
+        let mut request = vec!["become-root".to_string(), "--parent".into(), std::process::id().to_string()];
+        if supervised {
+            request.push("--supervise".into());
+        }
+        request.push("--".into());
         argv.extend(helper.argv(&request));
         argv.extend(["unshare".into(), "--pid".into()]);
     }
@@ -793,6 +808,8 @@ pub const NAMESPACE_DEADLINE: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
     Container,
+    /// The container in its scope, whose command drops to the container's range itself.
+    Scoped,
     Admin,
 }
 
@@ -812,15 +829,24 @@ pub fn spawn_isolated(idmap: &IdMap, script: &str, helper: Option<&Helper>, stdo
 /// pivot refuses to start on a hung-up pipe: [`crate::helper`]): `Container` holds it, and a caller
 /// that waits on the child itself must keep `child.stdin` rather than call `wait_with_output`
 /// straight away.
-pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, stderr: Stdio) -> Result<(Child, Session)> {
-    let argv = unshare_command(&plan.idmap, Some(&plan.helper), script, true)?;
-    spawn_in(&plan.idmap, Role::Container, argv, Some(&plan.helper), stdout, stderr, |pid| {
+pub fn spawn_container(plan: &Plan, script: &str, dir: &Path, stdout: Stdio, stderr: Stdio) -> Result<(Child, Attached)> {
+    let unit = cgroup::unit();
+    let argv = plan.scope.argv(&unit, &plan.idmap, unshare_command(&plan.idmap, Some(&plan.helper), script, true)?);
+    spawn_in(&plan.idmap, Role::Scoped, argv, Some(&plan.helper), stdout, stderr, |pid| {
+        let group = Group::hand_over(pid, &unit, &plan.idmap)?;
         let owner = match plan.idmap {
             IdMap::Root { uid, gid } => Some((uid.0, gid.0)),
             IdMap::Rootless { .. } => None,
         };
-        Session::start(&plan.net, pid, dir, owner, Some(&plan.helper))
+        Ok(Attached { net: Session::start(&plan.net, pid, dir, owner, Some(&plan.helper))?, group })
     })
+}
+
+/// What a running container has on the host beside its processes. Drop it after they are gone.
+pub struct Attached {
+    /// The network helpers and the loopback forward.
+    pub net: Session,
+    pub group: Group,
 }
 
 /// Starts `argv` (an `unshare` command), maps its ids, runs `attach` with its pid, releases it.
@@ -920,7 +946,7 @@ fn wait_for_namespace(child: &mut Child, deadline: Duration) -> Result<()> {
 
 /// Runs `script` in the admin namespace of an unprivileged user (see [`IdMap::admin_actions`]);
 /// errors carry what the script said. `what` and `path` describe it for the message.
-fn run_admin(idmap: &IdMap, script: &str, what: &str, path: &Path) -> Result<()> {
+pub(crate) fn run_admin(idmap: &IdMap, script: &str, what: &str, path: &Path) -> Result<()> {
     let script = format!("set -eu\nread -r _go\n{script}\n");
     let (child, ()) = spawn_in(idmap, Role::Admin, admin_command(&script), None, Stdio::null(), Stdio::piped(), |_| Ok(()))?;
     let out = child.wait_with_output().map_err(io("waiting for the admin namespace's command"))?;
@@ -966,8 +992,8 @@ pub fn remove_tree(idmap: &IdMap, helper: Option<&Helper>, path: &Path) -> Resul
 /// A running container. Dropping it kills it.
 pub struct Container {
     child: Child,
-    /// The network helpers and the loopback forward; dropped (and stopped) after the child.
-    net: Session,
+    /// Dropped (and the network helpers stopped) after the child.
+    attached: Attached,
     /// Keeps the guest's `/dev/kmsg` readable while the container runs.
     _kmsg: Option<Kmsg>,
 }
@@ -1034,7 +1060,7 @@ impl Container {
 
     /// Whether the container's network helpers are still running.
     pub fn network_healthy(&mut self) -> bool {
-        self.net.healthy()
+        self.attached.net.healthy()
     }
 
     /// Waits for the container to exit.
@@ -1070,8 +1096,8 @@ pub fn start(plan: &Plan, log: &Path) -> Result<Container> {
     let err = file.try_clone().map_err(io("duplicating the log handle"))?;
     check_searchable(&plan.idmap, &dir.join("kmsg"))?;
     let kmsg = Kmsg::start(dir.join("kmsg"), file.try_clone().map_err(io("duplicating the log handle"))?)?;
-    let (child, net) = spawn_container(plan, &plan.script_logging_to(&kmsg.path), dir, Stdio::from(file), Stdio::from(err))?;
-    Ok(Container { child, net, _kmsg: Some(kmsg) })
+    let (child, attached) = spawn_container(plan, &plan.script_logging_to(&kmsg.path), dir, Stdio::from(file), Stdio::from(err))?;
+    Ok(Container { child, attached, _kmsg: Some(kmsg) })
 }
 
 #[cfg(test)]
@@ -1343,7 +1369,7 @@ mod tests {
         let bound = |p: &Plan, n: &str| p.mount_commands().iter().any(|c| c[c.len() - 2] == format!("/dev/{n}"));
         let bare = FakeView::container_host();
         let mut none = bare.clone();
-        none.paths.clear();
+        none.paths.retain(|p| !p.starts_with("/dev/"));
         let p = plan_of(&spec(), &none);
         for n in ["fuse", "ion", "dri", "dma_heap"] {
             assert!(!bound(&p, n), "{n}");
@@ -1385,10 +1411,10 @@ mod tests {
         assert_eq!(cmd.iter().filter(|a| *a == "--net").count(), 1, "a network namespace of its own: {cmd:?}");
         assert!(cmd.contains(&"--fork".to_string()) && cmd.contains(&"--kill-child".to_string()));
         assert_eq!(cmd[cmd.len() - 4..cmd.len() - 2], ["sh", "-c"]);
-        assert!(!cmd.contains(&"--keep-caps".to_string()), "root maps its own range and needs no help: {cmd:?}");
         // The id mapping's own helpers (an unpack, a `chown`) need no network.
         let bare = unshare_command(&root_map(), None, "true", false).expect("command");
         assert!(!bare.contains(&"--net".to_string()), "{bare:?}");
+        assert!(!bare.contains(&"--keep-caps".to_string()), "root maps its own range and needs no help: {bare:?}");
     }
 
     #[test]
@@ -1678,7 +1704,8 @@ mod tests {
         assert_eq!(cmd[dashdash + 1..dashdash + 3], ["/usr/bin/emu", "__container-helper"]);
         // The helper becomes root, then runs stage two: the pid namespace and the script.
         let request = crate::helper::parse(&cmd[dashdash + 3..]).expect("a helper request");
-        let crate::helper::Request::BecomeRoot { parent, command } = request else { panic!("become-root expected") };
+        let crate::helper::Request::BecomeRoot { parent, supervise, command } = request else { panic!("become-root expected") };
+        assert!(supervise, "a container has its supervisor");
         assert_eq!(parent, std::process::id(), "it re-arms the parent-death signal for this launcher");
         assert_eq!(command, ["unshare", "--pid", "--fork", "--kill-child", "--", "sh", "-c", "true", "simee-container"]);
         // Without the helper there is nothing to become root.
@@ -1687,10 +1714,14 @@ mod tests {
     }
 
     #[test]
-    fn root_keeps_the_one_stage_chain_and_the_launcher_supervises_either() {
+    fn roots_container_becomes_root_the_same_way_and_the_launcher_supervises_either() {
         let cmd = unshare_command(&root_map(), Some(&helper()), "true", true).expect("command");
-        assert!(cmd.contains(&"--pid".to_string()) && cmd.iter().filter(|a| *a == "unshare").count() == 1, "{cmd:?}");
-        assert!(!cmd.iter().any(|a| a == "become-root"), "root needs no become-root: {cmd:?}");
+        // Its supervisor starts between the two, outside the pid namespace.
+        let at = |word: &str| cmd.iter().position(|a| a == word).unwrap_or_else(|| panic!("{word} missing: {cmd:?}"));
+        assert!(at("--keep-caps") < at("become-root") && at("--supervise") < at("--pid"), "{cmd:?}");
+        // An unpack has no init and no supervisor, and root needs no help for it.
+        let unpack = unshare_command(&root_map(), Some(&helper()), "true", false).expect("command");
+        assert!(unpack.contains(&"--pid".to_string()) && !unpack.iter().any(|a| a == "become-root"), "{unpack:?}");
         // Both are wrapped by `die-with-parent` for the launcher, outermost.
         let map = IdMap::Rootless { uid: 1000, gid: 1000, sub_uid: (100000, 65536), sub_gid: (100000, 65536) };
         for idmap in [&root_map(), &map] {
@@ -1807,7 +1838,7 @@ mod tests {
         let alive = |pid: u32| rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid as i32).expect("pid")).is_ok();
         let child = Command::new("sleep").arg("600").spawn().expect("sleep");
         let pid = child.id();
-        let c = Container { child, net: Session::default(), _kmsg: None };
+        let c = Container { child, attached: Attached { net: Session::default(), group: Group::nowhere() }, _kmsg: None };
         assert!(alive(pid));
         drop(c);
         assert!(!alive(pid));
