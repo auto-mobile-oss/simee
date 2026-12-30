@@ -319,6 +319,13 @@ fn real_host_the_container_has_its_own_network_and_adb_only_on_loopback() {
     }
     eprintln!("uplink {:?}, guest says: {guest:#?}", p.net.uplink);
 
+    // Its control group is its own scope, and container root's to change.
+    let group = net.group.dir().to_path_buf();
+    let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(group.join("cgroup.procs")).expect("the control group"));
+    assert_eq!(owner, p.idmap.container_root_owner().0, "{}", group.display());
+    let inside = std::fs::read_to_string(group.join("cgroup.procs")).expect("its processes");
+    assert!(inside.lines().any(|l| l == child.id().to_string()), "{} holds {inside:?}", group.display());
+
     // The container's namespace is its own.
     let theirs = std::fs::read_link(format!("/proc/{}/ns/net", child.id())).expect("their netns");
     assert_ne!(theirs, std::fs::read_link("/proc/self/ns/net").expect("our netns"), "the container shares the host's network namespace");
@@ -341,6 +348,14 @@ fn real_host_the_container_has_its_own_network_and_adb_only_on_loopback() {
     child.kill().expect("kill");
     child.wait().expect("wait");
     drop(net);
+    // systemd removes the group on its own time.
+    let gone = (0..100).any(|_| {
+        !group.exists() || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            false
+        }
+    });
+    assert!(gone, "{} outlived the container", group.display());
     assert!(listeners_on(port).is_empty(), "the forward outlived the container: {:?}", listeners_on(port));
 }
 
@@ -538,4 +553,60 @@ fn real_host_the_probe_agrees_with_the_kernel_about_binder() {
     } else if let Some(devices) = view.binderfs_devices() {
         assert_eq!(ok, ["binder", "hwbinder", "vndbinder"].iter().all(|d| devices.iter().any(|x| x == d)), "{devices:?}");
     }
+}
+
+/// A package as Android builds one (`mke2fs -d`, a stored member of a zip), unpacked by the helper as container root: what is in it,
+/// its modes, links and owners, which the host sees in the container's id range.
+#[test]
+fn real_host_unpacks_an_apex_with_the_containers_owners() {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if !enabled() {
+        return;
+    }
+    let dir = tmp("apex");
+    let (tree, img, rootfs) = (dir.join("tree"), dir.join("img"), dir.join("rootfs"));
+    std::fs::create_dir_all(tree.join("bin")).expect("mkdir");
+    std::fs::create_dir_all(rootfs.join("system/apex")).expect("mkdir");
+    // Larger than one read, and not a whole number of blocks.
+    let big: Vec<u8> = (0..3_000_001u32).map(|i| (i * 31 % 251) as u8).collect();
+    std::fs::write(tree.join("bin/big"), &big).expect("write");
+    std::fs::set_permissions(tree.join("bin/big"), std::fs::Permissions::from_mode(0o4755)).expect("chmod");
+    std::os::unix::fs::symlink("big", tree.join("bin/link")).expect("link");
+    let made = Command::new("mke2fs")
+        .args(["-q", "-t", "ext4", "-b", "4096", "-E", "root_owner=0:2000", "-d"])
+        .args([&tree, &img])
+        .arg("8M")
+        .output()
+        .expect("mke2fs");
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(rootfs.join("system/apex/com.android.x.apex")).expect("create"));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("apex_payload.img", stored).expect("member");
+    zip.write_all(&std::fs::read(&img).expect("image")).expect("write");
+    zip.finish().expect("finish");
+
+    let idmap = IdMap::for_host(&FsView, rustix::process::getegid().as_raw()).expect("an id mapping for this user");
+    launch::prepare_dir(&idmap, &rootfs).expect("handed over");
+    let argv: Vec<String> =
+        helper().argv(&["unpack-apexes".into(), rootfs.display().to_string()]).iter().map(|a| launch::quote(a)).collect();
+    let script = format!("set -eu\nread -r _go\nexec {}\n", argv.join(" "));
+    let out = launch::spawn_isolated(&idmap, &script, Some(&helper()), Stdio::piped(), Stdio::piped())
+        .expect("spawn")
+        .wait_with_output()
+        .expect("wait");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1 APEX packages");
+
+    let top = rootfs.join("simee/apex/system/apex/com.android.x.apex");
+    let (uid, gid) = idmap.container_root_owner();
+    let root = std::fs::metadata(&top).expect("unpacked");
+    assert_eq!((root.uid(), root.gid()), (uid, gid + 2000), "the owner in the image, as the host sees it");
+    let file = std::fs::metadata(top.join("bin/big")).expect("the file");
+    let source = std::fs::metadata(tree.join("bin/big")).expect("the source");
+    assert_eq!((file.uid(), file.mode() & 0o7777), (uid + source.uid(), 0o4755));
+    assert!(std::fs::read(top.join("bin/big")).expect("read") == big, "the contents");
+    assert_eq!(std::fs::read_link(top.join("bin/link")).expect("link"), Path::new("big"));
+    launch::remove_tree(&idmap, Some(&helper()), &rootfs).expect("removed");
+    let _ = std::fs::remove_dir_all(&dir);
 }
