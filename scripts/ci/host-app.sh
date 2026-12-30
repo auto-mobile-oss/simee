@@ -52,27 +52,6 @@ pinned() {
   get "$url" "$sdk/.downloads/${sha:0:16}-${url##*/}.part"
 }
 
-# TEMPORARY (#5706): the Linux runtime has no release yet, so take its archive from the workflow artifact of the public repository's
-# run that made it, with this job's own token (GH_TOKEN, set on the step that starts `prepare` alone), check it against the size and
-# SHA-256 pinned in hostart.rs and unpack it where the install looks first. Reverted before the pull request is ready.
-artifact_runtime() {
-  local sha size release dir work
-  sha=$(sed -n "/^pub const RUNTIME_LINUX: Pinned/,/^};/s/.*sha256: \"\(.*\)\",/\1/p" "$pins")
-  size=$(sed -n "/^pub const RUNTIME_LINUX: Pinned/,/^};/s/.*size: \([0-9_]*\),/\1/p" "$pins")
-  size=${size//_/}
-  release=$(sed -n '/^pub static LINUX_X86_64: Build/,/^};/s/.*release: "\(.*\)",/\1/p' crates/sim-core/src/host_art.rs)
-  [[ ${#sha} == 64 && $size =~ ^[0-9]+$ && -n $release ]] || die "no runtime pin to check the artifact against"
-  work=$(mktemp -d)
-  gh run download 52533754694 --repo auto-mobile-oss/host-art --name "$release-linux-x86_64" --dir "$work" || die "the runtime's workflow artifact didn't download"
-  local archive=$work/$release-linux-x86_64.tar.gz
-  [[ $(stat -c %s "$archive") == "$size" ]] || die "the runtime artifact's size isn't the pinned $size"
-  [[ $(sha256sum "$archive") == "$sha "* ]] || die "the runtime artifact isn't the pinned archive"
-  dir=$sdk/simee/host-art/$release
-  mkdir -p "$dir"
-  tar -xzf "$archive" -C "$dir" --strip-components=1 || die "the runtime artifact didn't unpack"
-  rm -rf "$work"
-}
-
 timed() {
   local name=$1 from=$SECONDS
   shift
@@ -87,7 +66,7 @@ prepare() {
   pids+=($!)
   timed image image &
   pids+=($!)
-  timed runtime artifact_runtime &
+  timed runtime pinned RUNTIME_LINUX &
   pids+=($!)
   timed layoutlib pinned LAYOUTLIB_LINUX &
   pids+=($!)
