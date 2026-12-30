@@ -2682,7 +2682,7 @@ METHOD_HASHES: Dict[str, int] = {
     "runtimes": 0xd25a0a8a9f9a6222,
     "devices_partial": 0x514484e24accdf1d,
     "runtimes_partial": 0xea7d8589f8e5c1b3,
-    "tooling_inventory": 0x6c832e8f69797e14,
+    "tooling_inventory": 0x9daea6dc58462bda,
     "tooling_check": 0x104d3de96609203a,
     "tooling_sdk": 0xaccc4b476735ee02,
     "tooling_install": 0x1797cf1976057430,

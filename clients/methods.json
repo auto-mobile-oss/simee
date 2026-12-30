@@ -281,6 +281,18 @@
               "id": {
                 "type": "string"
               },
+              "image_kind": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "image_path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "in_use": {
                 "type": [
                   "boolean",

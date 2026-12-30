@@ -7,7 +7,7 @@ use sim_apple_tooling::fake_s3::Store;
 use sim_apple_tooling::runtime_fetch::{Entry, entry_manifest, hash_bytes, parse_entry};
 use sim_core::scratch::Scratch;
 
-use super::super::super::apple_installed::fill_with;
+use super::super::super::apple_installed::{fill_with, sweep};
 use super::native_sources::stage_with_store;
 use super::*;
 
@@ -337,8 +337,10 @@ fn a_bucket_takes_an_installed_image_and_keeps_another_one() {
 #[test]
 fn source_installed_needs_items_and_a_cache_it_may_write() {
     let refused = |p: Value| stage_options(&p).expect_err("refused");
-    let e = refused(json!({"platform": "ios", "source": "installed", "cache": "/srv/rt"}));
-    assert!(e.contains("named in `items`"), "{e}");
+    for items in [Value::Null, json!([])] {
+        let e = refused(json!({"platform": "ios", "source": "installed", "cache": "/srv/rt", "items": items}));
+        assert!(e.contains("named in `items`"), "{e}");
+    }
     let e = refused(json!({"platform": "ios", "source": "installed", "items": ["tvos:24K122"], "cache_write": false}));
     assert!(e.contains("`cache_write: false`"), "{e}");
     let w = World::new("installed-where");
@@ -365,4 +367,151 @@ fn the_inventory_says_where_each_image_is() {
     let (kind, path) = of("23T570");
     assert!(kind == CRYPTEX && path.ends_with("/AssetData/Restore/094-56758-089.dmg"), "{path}");
     assert!(of("24S118").1.ends_with("/AssetData"));
+}
+
+/// Stores the runtime of `w` in `cache` with `clone`, running `meanwhile` once some of the image was read.
+fn store_while(w: &World, cache: &Path, clone: crate::storage_dedupe::CloneFn, meanwhile: impl Fn() + 'static) -> Value {
+    let once = Cell::new(false);
+    let hooks = crate::progress::CallHooks {
+        canceled: Box::new(|| false),
+        progress: Box::new(move |p| {
+            if p.phase == "storing" && p.message.contains("into the cache") && !once.replace(true) {
+                meanwhile();
+            }
+        }),
+    };
+    let inv = w.inventory.borrow().clone();
+    let r = inv["items"].as_array().and_then(|i| i.last()).expect("runtime");
+    crate::progress::with_call_hooks(hooks, || fill_with(&w.view(), &Cache::Dir(cache.to_owned()), &item(), r, false, clone))
+}
+
+fn refused_as(out: &Value, says: &str) {
+    assert!(out["stored"] == false && out["reason"].as_str().is_some_and(|s| s.contains(says)), "{says}: {out}");
+}
+
+/// The unfinished image in the entry's folder.
+fn part_in(dir: &Path) -> PathBuf {
+    let mut all = fs::read_dir(dir).expect("dir").map(|e| e.expect("entry").path());
+    all.find(|p| p.extension().is_some_and(|e| e == "part")).expect("a part")
+}
+
+fn copied(from: &fs::File, to: &Path) -> std::io::Result<()> {
+    std::io::copy(&mut &*from, &mut fs::File::create_new(to)?).map(|_| ())
+}
+
+#[test]
+fn a_file_put_in_the_parts_place_is_neither_followed_nor_stored() {
+    let root = Scratch::new("simee-installed-swap");
+    let cache = root.join("runtimes");
+    let w = host("installed-swap", CRYPTEX, &asset(&root, &["a.dmg"], BUILD));
+    let victim = root.join("victim");
+    fs::write(&victim, image()).expect("victim");
+    fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).expect("mode");
+    // Between the clone and its opening: `<root>/runtimes/tvos-24K122/<part>`.
+    let links: [crate::storage_dedupe::CloneFn; 2] = [
+        |_, to| std::os::unix::fs::symlink(to.ancestors().nth(3).expect("root").join("victim"), to),
+        |_, to| fs::hard_link(to.ancestors().nth(3).expect("root").join("victim"), to),
+    ];
+    for clone in links {
+        assert_eq!(store_while(&w, &cache, clone, || {})["stored"], false);
+    }
+    // While it is hashed or copied.
+    for clone in [copied, no_clone] {
+        let (dir, target) = (cache.join("tvos-24K122"), victim.clone());
+        let out = store_while(&w, &cache, clone, move || {
+            let part = part_in(&dir);
+            fs::remove_file(&part).expect("removed");
+            std::os::unix::fs::symlink(&target, &part).expect("symlink");
+        });
+        refused_as(&out, "something else replaced");
+    }
+    assert_eq!(fs::metadata(&victim).expect("victim").permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read(&victim).expect("victim"), image());
+    assert!(!cache.join("tvos-24K122").exists(), "{:?}", files(&cache));
+}
+
+#[test]
+fn an_installed_image_that_changes_meanwhile_is_not_stored() {
+    let root = Scratch::new("simee-installed-changes");
+    let cache = root.join("runtimes");
+    let data = asset(&root, &["a.dmg"], BUILD);
+    let at = data.join("Restore/a.dmg");
+    let w = host("installed-changes", CRYPTEX, &data);
+    for clone in [copied, no_clone] {
+        // Written to, then replaced: the same length both times.
+        let path = at.clone();
+        refused_as(&store_while(&w, &cache, clone, move || fs::write(&path, vec![7u8; image().len()]).expect("write")), "changed while");
+        let path = at.clone();
+        let replace = move || {
+            let new = path.with_extension("new");
+            fs::write(&new, image()).expect("write");
+            fs::rename(&new, &path).expect("rename");
+        };
+        refused_as(&store_while(&w, &cache, clone, replace), "changed while");
+        assert!(!cache.join("tvos-24K122").exists(), "{:?}", files(&cache));
+    }
+}
+
+#[test]
+fn an_image_whose_manifest_cannot_be_written_stays_for_the_host_that_names_it() {
+    let root = Scratch::new("simee-installed-shared-name");
+    let cache = root.join("runtimes");
+    let w = host("installed-shared-name", CRYPTEX, &asset(&root, &["a.dmg"], BUILD));
+    let manifest = cache.join("tvos-24K122/manifest.json");
+    let blocks = manifest.clone();
+    let out = store_while(&w, &cache, no_clone, move || fs::create_dir(&blocks).expect("in the way"));
+    refused_as(&out, "the image stays as");
+    let names = files(&cache);
+    assert!(names.len() == 2 && names.iter().any(|n| n.ends_with(".dmg")), "the image, and what was in the way: {names:?}");
+    fs::remove_dir(&manifest).expect("cleared");
+    assert_eq!(store_while(&w, &cache, no_clone, || {})["stored"], true);
+    assert_eq!(files(&cache).len(), 2);
+}
+
+#[test]
+fn only_old_unfinished_files_are_swept() {
+    let root = Scratch::new("simee-installed-sweep");
+    let left = ["image.71-0123456789abcdef-0.part", "a.dmg.71-0123456789abcdef-12.part", "manifest.json.71-0123456789abcdef-1.tmp"];
+    let kept = ["a.dmg", "manifest.json", "mine.part", "image.x-0123456789abcdef-0.part", "image.71-0123-0.part"];
+    for name in left.iter().chain(&kept) {
+        fs::write(root.join(name), b"x").expect("file");
+        // A clone has the installed image's write time: that isn't its age.
+        let f = fs::File::options().write(true).open(root.join(name)).expect("open");
+        f.set_modified(std::time::UNIX_EPOCH).expect("time");
+    }
+    let names = || {
+        let mut n: Vec<_> =
+            fs::read_dir(&*root).expect("dir").map(|e| e.expect("entry").file_name().into_string().expect("name")).collect();
+        n.sort();
+        n
+    };
+    sweep(&root, 3600);
+    assert_eq!(names().len(), left.len() + kept.len(), "another host may be writing them");
+    sweep(&root, 0);
+    let mut expected = kept.map(str::to_owned).to_vec();
+    expected.sort();
+    assert_eq!(names(), expected);
+}
+
+#[test]
+fn a_stage_that_may_store_is_told_from_one_that_will_not() {
+    let ios = |more: Value| {
+        let mut p = json!({"platform": "ios"});
+        p.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+        p
+    };
+    for (p, default, stores) in [
+        (ios(json!({"cache": "/srv/rt"})), None, true),
+        (ios(json!({"cache": "/srv/rt", "source": "xcodebuild"})), None, true),
+        (ios(json!({})), Some("/srv/rt"), true),
+        (ios(json!({"source": "installed"})), None, true),
+        (ios(json!({"cache": "s3://farm/rt", "cache_write": true})), None, true),
+        (ios(json!({"cache": "s3://farm/rt"})), Some("/srv/rt"), false),
+        (ios(json!({"cache": "/srv/rt", "cache_write": false})), None, false),
+        (ios(json!({"cache": "/srv/rt", "source": "cache"})), None, false),
+        (ios(json!({})), None, false),
+        (json!({"items": ["platform-tools"]}), Some("/srv/rt"), false),
+    ] {
+        assert_eq!(may_store(&p, default), stores, "{p} {default:?}");
+    }
 }

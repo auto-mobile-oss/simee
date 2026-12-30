@@ -9,10 +9,11 @@
 //! - **Checked first**: the runtime is `Ready`, it is of one of those two kinds, there is one image, and
 //!   the asset's own `Restore.plist`, where there is one, names the same build. Anything else stores nothing.
 //! - **The installed image is only read**: it is cloned (APFS) or copied block by block into the cache, under a
-//!   `.part` name until it is whole and hashed; the manifest comes last. A bucket's upload reads it in place.
+//!   `.part` name until it is whole and hashed; the manifest comes last. A `.part` a killed process left goes with a later
+//!   store of the build, once it is a day old ([`sweep`]). A bucket's upload reads it in place.
 //! - **An entry that is there stays**, when its image is the one its manifest names.
 
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -38,6 +39,8 @@ const FROM: &str = "installed image";
 struct Image {
     path: PathBuf,
     bytes: u64,
+    /// The file as it was when it was checked.
+    stamp: Stamp,
     /// What named its build.
     checked: Vec<&'static str>,
 }
@@ -146,7 +149,7 @@ fn locate(r: &Value, build: &str) -> Result<Image, String> {
         }
         checked.push("Restore.plist");
     }
-    Ok(Image { path, bytes: meta.len(), checked })
+    Ok(Image { path, bytes: meta.len(), stamp: Stamp::of(&meta), checked })
 }
 
 fn is_dmg(path: &Path) -> bool {
@@ -234,6 +237,164 @@ fn there(dir: &Path, item: &Item) -> Result<There, String> {
     }
 }
 
+/// What tells a file from another, or from itself once it was written to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    /// Device and inode.
+    #[cfg(unix)]
+    file: (u64, u64),
+    bytes: u64,
+    /// Seconds and nanoseconds of the last write, and of the last change of anything else about it.
+    #[cfg(unix)]
+    times: [(i64, i64); 2],
+    #[cfg(not(unix))]
+    times: Option<std::time::SystemTime>,
+}
+
+impl Stamp {
+    #[cfg(unix)]
+    fn of(m: &Metadata) -> Stamp {
+        use std::os::unix::fs::MetadataExt as _;
+        Stamp { file: (m.dev(), m.ino()), bytes: m.len(), times: [(m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec())] }
+    }
+
+    #[cfg(not(unix))]
+    fn of(m: &Metadata) -> Stamp {
+        Stamp { bytes: m.len(), times: m.modified().ok() }
+    }
+
+    /// Times are left out: a shared folder may give a name's a little later than the open file's.
+    fn same_file(&self, other: &Stamp) -> bool {
+        #[cfg(unix)]
+        if self.file != other.file {
+            return false;
+        }
+        self.bytes == other.bytes
+    }
+}
+
+/// Refuses an installed image that isn't as it was when it was looked at, by its name and in the open file.
+fn unchanged(image: &Image, open: &File) -> Result<(), String> {
+    let read = |e: std::io::Error| format!("{}: {e}", image.path.display());
+    let named = Stamp::of(&fs::symlink_metadata(&image.path).map_err(read)?);
+    let held = Stamp::of(&open.metadata().map_err(read)?);
+    if (named, held) == (image.stamp, image.stamp) { Ok(()) } else { Err(changed(image)) }
+}
+
+fn changed(image: &Image) -> String {
+    format!("{} changed while it was read", image.path.display())
+}
+
+/// Reads `from` to its end, `image.bytes` long, and hands each block to `each`. Its SHA-256.
+fn read_all(
+    from: &mut File,
+    image: &Image,
+    step: &dyn Fn(u64),
+    each: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<String, String> {
+    let (mut buf, mut done, mut sums) = (vec![0u8; 4 << 20], 0u64, rf::Hash::default());
+    loop {
+        if call_canceled() {
+            return Err("canceled".into());
+        }
+        let n = from.read(&mut buf).map_err(|e| format!("reading {}: {e}", image.path.display()))?;
+        if n == 0 {
+            return if done == image.bytes { Ok(sums.hex()) } else { Err(changed(image)) };
+        }
+        done += n as u64;
+        if done > image.bytes {
+            return Err(changed(image));
+        }
+        each(&buf[..n])?;
+        sums.add(&buf[..n]);
+        step(done);
+    }
+}
+
+/// Opens the clone at `path`, which others who may write to the entry's folder can have replaced: not through a
+/// symlink, and only a file with this one name, or another file of the caller's would get its mode.
+#[cfg(unix)]
+fn open_clone(path: &Path) -> Result<File, String> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    // NONBLOCK: a pipe put there would wait for its writer.
+    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits().cast_signed();
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = File::options().read(true).custom_flags(flags).open(path).map_err(failed)?;
+    let m = file.metadata().map_err(failed)?;
+    if m.is_file() && m.nlink() == 1 { Ok(file) } else { Err(replaced(path)) }
+}
+
+/// No file system simee clones on is mounted here.
+#[cfg(not(unix))]
+fn open_clone(path: &Path) -> Result<File, String> {
+    File::open(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn replaced(path: &Path) -> String {
+    format!("something else replaced {} while it was written", path.display())
+}
+
+/// Refuses when `path` no longer names the open file `file`.
+fn still(path: &Path, file: &File) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let named = fs::symlink_metadata(path).map_err(failed)?;
+    if named.is_file() && Stamp::of(&named).same_file(&Stamp::of(&file.metadata().map_err(failed)?)) { Ok(()) } else { Err(replaced(path)) }
+}
+
+/// How long nothing changed about an unfinished file before it counts as left by a process that was killed.
+const LEFT_AFTER_SECS: i64 = 24 * 3600;
+
+/// `<name>.<pid>-<nonce>-<n>.part` or `.tmp`, as [`rf::unique_sibling`] names what isn't finished.
+fn unfinished(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".part").or_else(|| name.strip_suffix(".tmp")) else { return false };
+    let id: Vec<&str> = stem.rsplit_once('.').map(|(_, id)| id.split('-').collect()).unwrap_or_default();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    matches!(id[..], [pid, nonce, n] if digits(pid) && digits(n) && nonce.len() == 16 && nonce.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Seconds of the last change of the file: its status change on unix, which a clone gets when it is made (its
+/// write time is the installed image's).
+#[cfg(unix)]
+fn changed_at(m: &Metadata) -> Option<i64> {
+    Some(std::os::unix::fs::MetadataExt::ctime(m))
+}
+
+#[cfg(not(unix))]
+fn changed_at(m: &Metadata) -> Option<i64> {
+    m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs().try_into().ok()
+}
+
+/// Removes the unfinished files a killed process left in the entry's folder `dir`.
+///
+/// They are told by age, [`LEFT_AFTER_SECS`]: a copy that goes on changes its file with each block, and a clone is
+/// hashed within minutes. The names' process ids say nothing about another host's processes, and locks aren't kept on
+/// every shared folder. Both times are the file server's: "now" is the time a new file gets there. A writer that slept
+/// for a day finds its file gone ([`still`]) and stores nothing.
+pub(super) fn sweep(dir: &Path, left_after_secs: i64) {
+    let found: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(unfinished) && e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    let clock = rf::unique_sibling(&dir.join("clock"), "tmp");
+    let Ok(file) = File::create_new(&clock) else { return };
+    let now = file.metadata().ok().as_ref().and_then(changed_at);
+    drop(file);
+    let _ = fs::remove_file(&clock);
+    let Some(now) = now else { return };
+    for path in found {
+        let at = fs::symlink_metadata(&path).ok().as_ref().and_then(changed_at);
+        if at.is_some_and(|at| now.saturating_sub(at) >= left_after_secs) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// Removes what a store that didn't finish left: its files, and the entry's folder when this call made it.
 struct Undo {
     files: Vec<PathBuf>,
@@ -257,6 +418,7 @@ fn to_dir(v: &AppleChangeView, base: &Path, item: &Item, r: &Value, image: &Imag
     let dir = base.join(rf::entry_dir(item.os.as_str(), &item.build));
     let failed = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     call_step("storing", 0, image.bytes, format!("{id}: looking in the cache"));
+    sweep(&dir, LEFT_AFTER_SECS);
     let damaged = match there(&dir, item)? {
         There::Good => return Ok(json!({"stored": true, "dir": dir, "was_there": true})),
         There::Nothing => None,
@@ -265,8 +427,9 @@ fn to_dir(v: &AppleChangeView, base: &Path, item: &Item, r: &Value, image: &Imag
     let new = !dir.exists();
     fs::create_dir_all(&dir).map_err(|e| failed(&dir, e))?;
     let (part, tmp) = (rf::unique_sibling(&dir.join("image"), "part"), rf::unique_sibling(&dir.join(rf::ENTRY_MANIFEST), "tmp"));
-    let mut undo = Undo { files: vec![part.clone(), tmp.clone()], dir: new.then(|| dir.clone()) };
-    let sha256 = copy(v, &id, image, &part, clone)?;
+    let _undo = Undo { files: vec![part.clone(), tmp.clone()], dir: new.then(|| dir.clone()) };
+    // Others may write to a shared folder, so both files are held open, and used through that and not by name.
+    let (copied, sha256) = copy(v, &id, image, &part, clone)?;
     let entry = Entry { name: entry_name(item, r, &sha256)?, bytes: image.bytes, sha256 };
     let mut manifest = File::create_new(&tmp).map_err(|e| failed(&tmp, e))?;
     manifest
@@ -275,19 +438,20 @@ fn to_dir(v: &AppleChangeView, base: &Path, item: &Item, r: &Value, image: &Imag
         .map_err(|e| failed(&tmp, e))?;
     // A clone has the installed image's mode: the copy gets the one a new file has here, for the other hosts.
     let mode = manifest.metadata().map_err(|e| failed(&tmp, e))?.permissions();
-    if fs::metadata(&part).map_err(|e| failed(&part, e))?.permissions() != mode {
-        fs::set_permissions(&part, mode).map_err(|e| failed(&part, e))?;
+    if copied.metadata().map_err(|e| failed(&part, e))?.permissions() != mode {
+        copied.set_permissions(mode).map_err(|e| failed(&part, e))?;
     }
     if call_canceled() {
         return Err("canceled".into());
     }
     let (at, named) = (dir.join(&entry.name), dir.join(rf::ENTRY_MANIFEST));
+    still(&part, &copied)?;
+    still(&tmp, &manifest)?;
+    // Windows renames no file that is open.
+    drop((copied, manifest));
     fs::rename(&part, &at).map_err(|e| failed(&at, e))?;
-    if let Err(e) = fs::rename(&tmp, &named) {
-        // No manifest names it. (With a name of its own digest, nobody else's differs.)
-        undo.files.push(at);
-        return Err(failed(&named, e));
-    }
+    // When this fails the image stays: another host that stored the same bytes has the same name in its manifest.
+    fs::rename(&tmp, &named).map_err(|e| format!("{}: {e}; the image stays as {}", named.display(), at.display()))?;
     let mut out = json!({"stored": true, "dir": dir, "was_there": false, "bytes": entry.bytes, "sha256": entry.sha256});
     if let Some(old) = damaged.filter(|old| *old != at && old.exists()) {
         out["note"] =
@@ -296,52 +460,35 @@ fn to_dir(v: &AppleChangeView, base: &Path, item: &Item, r: &Value, image: &Imag
     Ok(out)
 }
 
-/// Clones or copies the installed image to the new file `part`; the SHA-256 of what is there now.
-fn copy(v: &AppleChangeView, id: &str, image: &Image, part: &Path, clone: CloneFn) -> Result<String, String> {
+/// Clones or copies the installed image to the new file `part`: that file, open, and its SHA-256.
+fn copy(v: &AppleChangeView, id: &str, image: &Image, part: &Path, clone: CloneFn) -> Result<(File, String), String> {
     let step = |n: u64| call_step("storing", n, image.bytes, format!("{id}: the installed image into the cache"));
-    let read = |e: std::io::Error| format!("{}: {e}", image.path.display());
     let written = |e: std::io::Error| format!("{}: {e}", part.display());
-    let changed = || format!("{} changed while it was copied", image.path.display());
-    let mut from = File::open(&image.path).map_err(read)?;
-    if clone(&from, part).is_ok() {
-        let (bytes, sha256) = rf::hash_file_watched(part, &call_canceled, &step)?;
-        return if bytes == image.bytes { Ok(sha256) } else { Err(changed()) };
-    }
-    let need = tooling_apply::runtime_space_needed(Some(image.bytes));
-    tooling_apply::check_runtime_space((v.free)(part.parent().unwrap_or(part)), need, "copy into the cache", id)?;
-    let mut to = File::create_new(part).map_err(written)?;
-    let (mut buf, mut done, mut sums) = (vec![0u8; 4 << 20], 0u64, rf::Hash::default());
-    loop {
-        if call_canceled() {
-            return Err("canceled".into());
-        }
-        let n = from.read(&mut buf).map_err(read)?;
-        if n == 0 {
-            break;
-        }
-        done += n as u64;
-        if done > image.bytes {
-            return Err(changed());
-        }
-        to.write_all(&buf[..n]).map_err(written)?;
-        sums.add(&buf[..n]);
-        step(done);
-    }
-    if done != image.bytes {
-        return Err(changed());
-    }
-    to.sync_all().map_err(written)?;
-    Ok(sums.hex())
+    let mut from = File::open(&image.path).map_err(|e| format!("{}: {e}", image.path.display()))?;
+    unchanged(image, &from)?;
+    let (to, sha256) = if clone(&from, part).is_ok() {
+        let mut to = open_clone(part)?;
+        let sha256 = read_all(&mut to, image, &step, &mut |_| Ok(()))?;
+        (to, sha256)
+    } else {
+        let need = tooling_apply::runtime_space_needed(Some(image.bytes));
+        tooling_apply::check_runtime_space((v.free)(part.parent().unwrap_or(part)), need, "copy into the cache", id)?;
+        let mut to = File::create_new(part).map_err(written)?;
+        let sha256 = read_all(&mut from, image, &step, &mut |block| to.write_all(block).map_err(written))?;
+        to.sync_all().map_err(written)?;
+        (to, sha256)
+    };
+    unchanged(image, &from)?;
+    Ok((to, sha256))
 }
 
 fn to_bucket(v: &AppleChangeView, cache: &Cache, item: &Item, r: &Value, image: &Image, refused: bool) -> Result<Value, String> {
     let id = item.id();
     let hashed = |n| call_step("storing", n, image.bytes, format!("{id}: hashing the installed image"));
-    let (bytes, sha256) = rf::hash_file_watched(&image.path, &call_canceled, &hashed)?;
-    if bytes != image.bytes {
-        return Err(format!("{} changed while it was read", image.path.display()));
-    }
-    let entry = Entry { name: entry_name(item, r, &sha256)?, bytes, sha256 };
+    let mut from = File::open(&image.path).map_err(|e| format!("{}: {e}", image.path.display()))?;
+    let sha256 = read_all(&mut from, image, &hashed, &mut |_| Ok(()))?;
+    unchanged(image, &from)?;
+    let entry = Entry { name: entry_name(item, r, &sha256)?, bytes: image.bytes, sha256 };
     // The upload's parts go through a folder of simee's own: the image's isn't written to.
     let scratch = rf::unique_sibling(&v.state.join(rt::DIR).join(".upload"), "tmp");
     fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;

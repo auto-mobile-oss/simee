@@ -88,6 +88,7 @@ mod wait_for;
 mod work_dir;
 pub(crate) use sim_api_camera as camera;
 // Host tooling and storage, below the table (#3425).
+pub use sim_api_tooling::tooling::stores_runtime;
 pub(crate) use sim_api_tooling::{storage, tooling};
 mod camera_host;
 #[cfg(all(test, unix))]
@@ -849,8 +850,7 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
 /// Whether a client that goes takes its call with it: one that boots devices (#6042), or one that stores a
 /// runtime in a shared cache (#6104, #6183).
 fn ends_with_its_client(method: &str, p: &Value) -> bool {
-    matches!(method, "boot" | "boot_many" | "golden_ensure" | "session_open")
-        || (method == "tooling_stage" && (p["cache_write"] == true || p["source"] == "installed"))
+    matches!(method, "boot" | "boot_many" | "golden_ensure" | "session_open") || stores_runtime(method, p)
 }
 
 /// [`serve_stream`] for the API's connections: a client that goes while a call runs that
@@ -1443,6 +1443,8 @@ mod tests {
         for (params, cancels) in [
             (json!({"cache_write": true}), true),
             (json!({"source": "installed"}), true),
+            (json!({"platform": "ios", "cache": "/srv/runtimes"}), true),
+            (json!({"platform": "ios", "cache": "s3://farm/rt"}), false),
             (json!({"cache_write": false}), false),
             (json!({}), false),
         ] {

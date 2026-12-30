@@ -157,9 +157,12 @@ What was run, in December 2026:
   `simctl runtime delete`, and `simctl runtime add <copy>.dmg` made it `Ready` again, now as a `Disk Image`. A device booted on it.
 - macOS 27.3 with Xcode 27.2: `simctl runtime add` verified a copy of the watchOS 26.5 image (`signatureState: Verified`) and refused it
   only because that runtime was installed.
+- The whole way with simee's own commands, on macOS 26.7.3 with Xcode 26.6: iOS 26.5 (23F77, `Patchable Cryptex Disk Image`, 10.6 GB) was
+  stored with `--source installed` in 41 s, its build checked against simctl's list and `Restore.plist`. The runtime was deleted, staged
+  with `--source cache` and added with `simee tooling apply`. It came back `Ready` as a `Disk Image`, and a device booted on it.
 
-**Not tried:** adding the copy on another Mac than the one it came from, or on another macOS version. Try one host before a
-farm relies on it.
+**Not tried:** each of these was done on one Mac. Adding the copy on another Mac than the one it came from, or on another
+macOS version, is untried: try one host before a farm relies on it.
 
 ## A project's Xcode
 

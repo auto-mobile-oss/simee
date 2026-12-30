@@ -17,7 +17,7 @@ var methodHashes = [...]uint64{
 	0xd25a0a8a9f9a6222, // runtimes
 	0x514484e24accdf1d, // devices_partial
 	0xea7d8589f8e5c1b3, // runtimes_partial
-	0x6c832e8f69797e14, // tooling_inventory
+	0x9daea6dc58462bda, // tooling_inventory
 	0x104d3de96609203a, // tooling_check
 	0xaccc4b476735ee02, // tooling_sdk
 	0x1797cf1976057430, // tooling_install

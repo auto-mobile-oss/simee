@@ -522,9 +522,9 @@ pub fn gets_xcode(method: &str, params: &Value) -> bool {
     }
 }
 
-/// Whether the call stores a runtime in a shared cache, where a Ctrl-C must not leave half an upload.
+/// Whether the call may store a runtime in a shared cache, where a Ctrl-C must not leave half a copy or upload.
 pub fn fills_a_cache(method: &str, params: &Value) -> bool {
-    method == "tooling_stage" && (params["cache_write"] == true || params["source"] == "installed")
+    sim_api::stores_runtime(method, params)
 }
 
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
@@ -2177,6 +2177,8 @@ mod tests {
         assert!(
             fills_a_cache("tooling_stage", &json!({"source": "installed"})) && !fills_a_cache("tooling_stage", &json!({"source": "auto"}))
         );
+        let dir = json!({"platform": "ios", "cache": "/srv/runtimes"});
+        assert!(fills_a_cache("tooling_stage", &dir) && !fills_a_cache("tooling_apply", &dir), "a directory is filled unasked");
         assert!(stage("android", true).expect_err("android").to_string().contains("--platform ios"));
     }
 

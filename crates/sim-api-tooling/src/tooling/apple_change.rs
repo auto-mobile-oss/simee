@@ -144,7 +144,7 @@ pub fn stage_options(p: &Value) -> Result<StageOptions, String> {
     }
     let named = items_param(p)?.is_some();
     let cache_write = opt_bool(p, "cache_write")?;
-    if source == Source::Installed && !named {
+    if source == Source::Installed && builds.is_empty() {
         return Err("`source: installed` stores the runtimes named in `items` (`ios:23E244`) in the cache: name one".into());
     }
     if source == Source::Installed && cache_write == Some(false) {
@@ -158,6 +158,17 @@ pub fn stage_options(p: &Value) -> Result<StageOptions, String> {
         cache,
         cache_write,
     })
+}
+
+/// Whether the `tooling_stage` call `p` may store a runtime in a cache, a copy or an upload of several GB that a cancel
+/// must end and undo (#6104, #6183). `default`: the cache of a call that names none.
+pub fn may_store(p: &Value, default: Option<&str>) -> bool {
+    match (p["cache_write"].as_bool(), str_param(p, "source")) {
+        (Some(true), _) | (_, Some("installed")) => true,
+        (Some(false), _) | (_, Some("cache")) => false,
+        // A directory is filled without being asked to, a bucket or a mirror isn't.
+        _ => is_ios(p) && str_param(p, "cache").or(default).is_some_and(|c| !c.trim().is_empty() && !c.contains("://")),
+    }
 }
 
 /// `tooling_apply {platform: ios}`'s parameters.
