@@ -394,7 +394,7 @@ simee_stub_handler:
     b.lo 23f
     add x4, x4, w7, uxtw
     b 20b
-23: nop
+23: str xzr, [x3, #528]
     str w9, [x20, #{SVE}]
     // Registers a guest isn't told of that the frame doesn't carry: TPIDR2_EL0 and FPMR.
     ldr x6, [x13, #{FEATURES}]
