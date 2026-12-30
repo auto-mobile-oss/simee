@@ -165,6 +165,7 @@ const MAC_CRATES = [
   "simee-core",
   "simee-coresim",
   "simee-emu",
+  "simee-emu-a64diff",
   "simee-emu-avd",
   "simee-emu-container",
   "simee-emu-elfload",
