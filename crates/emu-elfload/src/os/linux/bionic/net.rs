@@ -182,6 +182,10 @@ pub unsafe extern "C" fn getaddrinfo(node: *const c_char, service: *const c_char
     let mut list = std::ptr::null_mut();
     // SAFETY: strings or null, glibc's hints, and a place for its list.
     let r = unsafe { glibc_getaddrinfo(node, service, &ask, &mut list) };
+    // Android says of a name nobody knows that it has no address (`AI_NUMERICHOST`, 4, looks up none).
+    if r == -2 && !node.is_null() && asked & 4 == 0 {
+        return EAI_NODATA;
+    }
     if r != 0 {
         return error(r);
     }
