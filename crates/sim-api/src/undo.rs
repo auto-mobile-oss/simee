@@ -59,7 +59,7 @@ struct Mark {
     /// When others may have it, whatever still runs ([`hold_limit`]).
     ends: Instant,
     /// Held by the step under way.
-    turn: Mutex<()>,
+    turn: Arc<Mutex<()>>,
 }
 
 /// [`Mark`]s and their ids, by [`Mark::at`].
@@ -203,7 +203,7 @@ pub(crate) fn hold(platform: Platform, id: &str) -> Result<Held, String> {
             let limit = hold_limit(platform);
             lease::begin_undo(&at.1, limit)?;
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let mark = Arc::new(Mark { at: at.clone(), id, ends: Instant::now() + limit, turn: Mutex::new(()) });
+            let mark = Arc::new(Mark { at: at.clone(), id, ends: Instant::now() + limit, turn: Arc::default() });
             marks.insert(at, (id, Arc::downgrade(&mark)));
             Held(mark)
         }
@@ -276,8 +276,12 @@ pub(crate) fn start<T: Send + 'static>(platform: Platform, id: &str, step: impl 
         #[cfg(test)]
         lease::use_table_in_test(table);
         let _acting = lease::acting(conn, owner.as_deref());
+        let turn = held.0.turn.clone();
         let done = {
-            let _turn = lock(&held.0.turn);
+            let _turn = lock(&turn);
+            // Goes before the turn does, however the step ends: a step after this one may be the call's last,
+            // and whoever hears that it is over finds the device free.
+            let held = held;
             if let Err(e) = held.ours() {
                 // The step before it hung, and the device may be somebody else's by now.
                 return warn(&format!("simee: {e}"));
@@ -286,8 +290,6 @@ pub(crate) fn start<T: Send + 'static>(platform: Platform, id: &str, step: impl 
             let _here = OnThisThread;
             crate::progress::undoing(step)
         };
-        // First: whoever hears that it is over may find the device free.
-        drop(held);
         let _ = tx.send(done);
     });
     Ok(Step(rx))
@@ -437,11 +439,16 @@ mod tests {
         assert!(slow.map_err(drop).expect("its own").wait(Instant::now() + Duration::from_millis(50)).is_none());
         begins.recv().expect("it runs");
         let second = log.clone();
-        let last = start(Android, "undo-steps", move || lock(&second).push("second")).map_err(drop).expect("its own");
+        let last = start(Android, "undo-steps", move || {
+            lock(&second).push("second");
+            STEPS.with(|s| s.borrow().last().map(|h| Arc::strong_count(&h.0)))
+        });
+        let last = last.map_err(drop).expect("its own");
         drop(call);
         assert!(busy() && lock(&log).is_empty(), "the call has answered, and its undo goes on");
         go_on.send(()).expect("it waits");
-        last.wait(LATE()).expect("done");
+        // Its own and its thread's: the step before it had let go of the device before this one began.
+        assert_eq!(last.wait(LATE()), Some(Some(2)));
         assert_eq!(*lock(&log), ["first", "second"]);
         assert!(!busy());
     }
