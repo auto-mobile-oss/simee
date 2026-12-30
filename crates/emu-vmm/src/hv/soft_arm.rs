@@ -176,10 +176,6 @@ impl Hypervisor {
                         }
                     }
                 }
-                Step::Unimplemented(word) => cpus.request_stop(StopReason::Fault(format!(
-                    "vcpu0: simee's own arm64 CPU has no floating point or Advanced SIMD yet: {word:#010x} at pc {:#x} (EL{}, lr {:#x})",
-                    cpu.pc, cpu.pstate.el, cpu.x[30]
-                ))),
             }
         }
         eprintln!("emu: {}, stopped at pc {:#x} (EL{})", done.line(board.count()), cpu.pc, cpu.pstate.el);

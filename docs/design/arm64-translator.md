@@ -82,9 +82,7 @@ Not built:
 (`hv/arm.rs`; `hv/soft_arm.rs`), with `emu-gicv3`'s GIC and timers and PSCI shared with `hv/hvf.rs`. Without the
 variable nothing changes. It is for hosts without a hypervisor; on a Mac it is a fast loop to debug in.
 
-One vCPU: a machine that asks for more gets one. No floating point or Advanced SIMD yet, so Android's kernel reaches
-`/init` and the first such instruction there stops the machine. No renderer, guest clock commands, profiler or
-suspend to RAM.
+One vCPU: a machine that asks for more gets one. No renderer, guest clock commands, profiler or suspend to RAM.
 
 `scripts/soft-arm-boot.sh <system-image-dir>` boots an image's kernel and ramdisk; `soft-arm-boot.yml` runs it on
 `ubuntu-24.04-arm`. CPU 0 prints how many instructions it ran when it stops, and every 30 s.
