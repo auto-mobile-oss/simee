@@ -18,6 +18,7 @@ use sim_core::platform::Platform;
 use sim_core::share_sheet::{By, ShareTarget, Sheet, activity_choices, detect_sheet, without_repeats};
 
 use crate::by_selector::{Io, SHOWN, parsed};
+use crate::observe::{code, coded};
 use crate::params::str_param;
 use crate::reader_press::{self, Press, Takes};
 
@@ -27,6 +28,8 @@ const MAX_PAGES: usize = 12;
 const SETTLE_MS: u64 = 500;
 /// How long a sheet may take to close.
 const CLOSE_MS: u64 = 3000;
+/// How long VoiceOver holds a target of an iOS sheet for the app, after the second it keeps to itself.
+const HOLD_MS: u64 = 900;
 const POLL_MS: u64 = 150;
 /// Looks in a row that show no sheet before it counts as closed: the question which activity to open
 /// comes up a moment after the sheet has gone.
@@ -74,6 +77,8 @@ struct Device<'a> {
     choices: Vec<String>,
     /// The last look.
     frame: Option<ObserveFrame>,
+    /// What an iOS sheet showed when VoiceOver's press went out.
+    pressed_on: Option<Vec<ShareTarget>>,
 }
 
 impl Device<'_> {
@@ -221,8 +226,49 @@ impl Device<'_> {
             self.io.sleep_ms(SETTLE_MS);
             t = pick(&self.sheet()?)?.filter(|t| !t.off_screen).ok_or_else(|| format!("{} didn't scroll onto the screen", name(by)))?;
         }
-        self.tap(&t)?;
+        let voiceover = match reader_press::last() {
+            Takes::No => false,
+            Takes::Yes => true,
+            Takes::Unknown => {
+                self.io.reader_runs().map_err(|e| format!("{}: whether VoiceOver runs couldn't be read: {e}", sim_android::ui::NOT_SENT))?
+            }
+        };
+        if voiceover {
+            self.hold(&t)?;
+        } else {
+            self.tap(&t)?;
+        }
         Ok(t)
+    }
+
+    /// Presses the iOS target `t` for VoiceOver: held, since the sheet's cells, drawn by another process, do nothing at its
+    /// double tap (iOS 27.2: none of 10 pressed Copy, and 7 of 9 held ones did).
+    fn hold(&mut self, t: &ShareTarget) -> Result<(), String> {
+        let (window, key) = &t.node;
+        let root = self.frame.iter().flat_map(|f| &f.windows).find(|w| w.id == *window).and_then(|w| w.root.as_ref());
+        let n = root.and_then(|r| r.walk().into_iter().find(|n| n.key == *key)).ok_or("the target isn't in the read it was found in")?;
+        let expect = json!({"label": n.label, "identifier": n.identifier});
+        let call = json!({"window": window, "key": key, "action": "press_and_hold", "args": {"duration_ms": HOLD_MS}, "expect": expect});
+        let shown = self.sheet()?.targets;
+        let answer = self.send("act", call)?;
+        reader_press::pressed_ios(&answer)?;
+        self.pressed_on = Some(shown);
+        Ok(())
+    }
+
+    /// An error when the sheet that VoiceOver's press left open is as it was: nothing says that the target was pressed.
+    fn answered(&mut self, name: &str) -> Result<(), String> {
+        let Some(before) = self.pressed_on.take() else { return Ok(()) };
+        if self.look()?.is_none_or(|s| s.targets != before) {
+            return Ok(());
+        }
+        Err(coded(
+            code::AMBIGUOUS,
+            format!(
+                "VoiceOver is on, and its press of `{name}` was sent once, but the share sheet is still open and unchanged: it likely \
+                 wasn't pressed. Look for what it does before sending it again"
+            ),
+        ))
     }
 
     /// Taps `t`, a row of the last look.
@@ -294,7 +340,7 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
     }
     let keys: &[&str] = if platform == Platform::Android { &["device", "platform", "backend"] } else { &["device", "platform", "set"] };
     let base = keys.iter().filter_map(|k| p.get(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_owned(), v.clone()))).collect();
-    let mut d = Device { io, platform, base, path: Map::new(), choices: Vec::new(), frame: None };
+    let mut d = Device { io, platform, base, path: Map::new(), choices: Vec::new(), frame: None, pressed_on: None };
     let mut out = match req {
         Request::List => {
             let s = d.sheet()?;
@@ -303,6 +349,9 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
         Request::Select(by) => {
             let selected = if d.platform == Platform::Ios { d.select_ios(by)? } else { d.select_android(by)? };
             let closed = d.closes()?;
+            if !closed {
+                d.answered(&selected.label)?;
+            }
             let mut out = json!({"selected": selected, "closed": closed});
             if !d.choices.is_empty() {
                 out["choices"] = json!(d.choices);

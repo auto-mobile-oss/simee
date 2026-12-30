@@ -1189,9 +1189,11 @@ it all the same, so a node that changed after the refusal is that too), and `not
 of its own (a stock emulator, a phone) the tap is adb's `input tap` as ever, which goes past TalkBack and presses.
 `set_ui_state`, `share_sheet`, `notification` and iOS's `act {action: set_text}` press what they find the same way, once (#6161).
 A reader takes a one-finger swipe for its own, so what they do by one is refused as `unsupported` with the reader named: a field
-or choice that has to be scrolled to, an iOS notification's dismissal, a row out of reach, or a `button` or `reply` on a row that a hold doesn't open
-(iOS 27 draws its View button out with a swipe), and the tap beside an iOS share sheet
-that dismisses it. An Android share sheet is opened and paged by its accessibility actions instead. Android's `backend: stock` is
+or choice that has to be scrolled to, an iOS notification that is out of reach, or whose `button` or `reply` a hold doesn't open
+(iOS 27 draws its View button out with a swipe, and VoiceOver's own View action does nothing there), and the tap beside an iOS share sheet
+that dismisses it. An iOS notification is dismissed by VoiceOver's own Clear action instead, and an Android share sheet is opened and paged by its
+accessibility actions. A target of an iOS share sheet gets a held double tap, since its cells do nothing at a plain one (iOS 27.2); that one
+misses at times too, so a sheet that stays as it was is `ambiguous`, never a success. Android's `backend: stock` is
 refused for these calls while TalkBack is on, since `uiautomator dump` restarts it. A
 plan's `doubleTap` stays two taps, which a reader takes as its own double tap. `accessibility_reset` turns either reader off.
 `EnhancedTextLegibilityEnabled` showed no clear effect, and the simulator's color filter keys aren't

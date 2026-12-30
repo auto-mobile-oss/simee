@@ -67,6 +67,10 @@ struct Phone {
     /// The reads can't say; what the device says when asked, and how often it was.
     unsaid: Option<Result<bool, String>>,
     asked: usize,
+    /// iOS: VoiceOver's focus is on the clock, the taps it then got on a drawn-out button, and a row without its actions.
+    aside: bool,
+    taps: usize,
+    no_clear: bool,
     aimed: Vec<Option<String>>,
     /// What `act click` answers, with nothing done.
     refusal: Option<Value>,
@@ -161,7 +165,11 @@ impl Phone {
             ("click", _) if title.is_some() => self.open = false,
             ("long_click", _) if self.views => self.drawn = title.map(|t| ("Open", t)),
             ("expand" | "long_click", _) => self.held = title,
-            ("dismiss", _) => self.remove(&title.unwrap_or_default()),
+            ("dismiss" | "custom:Clear", _) => self.remove(&title.unwrap_or_default()),
+            ("custom:Clear All", _) => {
+                let gone = self.grouped.clone();
+                gone.into_iter().for_each(|t| self.remove(t));
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -237,6 +245,10 @@ impl Io for Phone {
                 cells.push(f);
                 cells.push(n("", "Send", [300, 700, 40, 40], &["click"], vec![]));
             }
+            cells.push(n("lockscreen-date-view", "", [100, 20, 200, 40], &[], vec![n("", "9:41", [100, 20, 200, 40], &[], vec![])]));
+            if let Some(time) = cells.last_mut() {
+                time["children"][0]["role"] = json!("text");
+            }
             let mut sheet =
                 n("SBCoverSheetWindow", "", [0, 0, 400, 800], &[], vec![n("combined-list-view", "", [0, 0, 400, 800], &[], cells)]);
             sheet["native"] = json!({"class": "UIWindow"});
@@ -250,6 +262,18 @@ impl Io for Phone {
         self.sent.push((method.to_owned(), call.clone()));
         if method == "tap" {
             self.aimed.push(aim.clone());
+            // For no element: VoiceOver's focus moves to the clock, where its double tap is for what is under the finger.
+            if self.ios && reader_press::last() == Takes::Yes && aim.is_none() {
+                if call["y"] == 40 {
+                    self.aside = true;
+                } else {
+                    self.taps += 1;
+                    if self.aside && self.taps == 2 {
+                        self.act("swipe-action", "click", &Value::Null);
+                    }
+                }
+                return Ok(Value::Null);
+            }
             // On Android each is a tap for its element, which the dispatcher presses.
             if let Some(key) = aim.filter(|_| !self.ios) {
                 if let Some(why) = self.refusal.as_ref().and_then(|r| r["error"].as_str()) {
@@ -299,6 +323,9 @@ impl Io for Phone {
             "act" if self.refusal.is_some() && call["action"] == "click" => return Ok(self.refusal.clone().unwrap_or_default()),
             "act" if self.deaf && !self.expanded && call["action"] == "click" => return Ok(json!({"accepted": false})),
             "tap" if self.ios && !self.grouped.is_empty() && !self.expanded => self.expanded = true,
+            "act" if self.no_clear && call["action"].as_str().is_some_and(|a| a.starts_with("custom:")) => {
+                return Ok(json!({"accepted": false, "custom_actions": ["Options", "View"]}));
+            }
             "act" if self.moved => {
                 self.moved = false;
                 return Err("stale: window 5 has no node `cell` now".into());
@@ -697,8 +724,8 @@ fn with_voiceover_on_the_open_button_and_send_are_pressed_for_their_elements() {
     for reader in [false, true] {
         let mut f = Phone { reader, ..iphone(&TWO) };
         f.call(json!({"action": "tap", "title": "Ada"})).expect("opens");
-        assert_eq!((sent(&f, "act"), f.aimed.len()), (1, 1), "the row, then its Open button");
-        assert_eq!(f.aimed[0].as_deref().is_some_and(|k| k.contains("swipe-action")), reader, "{:?}", f.aimed);
+        // VoiceOver's focus on the clock and the row pressed, then a tap of the Open button, or VoiceOver's double tap.
+        assert_eq!((sent(&f, "act"), f.aimed.len(), f.open), (1, if reader { 3 } else { 1 }, false), "{:?}", f.sent);
         let mut f = Phone { reader, ..iphone(&TWO) };
         f.call(json!({"action": "reply", "title": "Ada", "reply": "Yes"})).expect("sends");
         assert_eq!((f.typed.as_deref(), f.aimed.len()), (Some("Yes"), 1));
@@ -712,7 +739,7 @@ fn with_voiceover_on_a_row_is_never_pressed_twice() {
     let taken = Some(json!({"accepted": true}));
     let mut f = Phone { reader: true, refusal: taken.clone(), ..iphone(&TWO) };
     let e = f.call(json!({"action": "tap", "title": "Ada"})).expect_err("nothing opened");
-    assert!(e.contains("still up") && sent(&f, "act") == 1 && f.aimed.is_empty(), "{e}: {:?}", f.sent);
+    assert!(e.contains("still up") && sent(&f, "act") == 1 && f.taps == 0, "{e}: {:?}", f.sent);
     let mut f = Phone { refusal: taken, ..iphone(&TWO) };
     f.call(json!({"action": "tap", "title": "Ada"})).expect_err("nothing opened");
     assert!(sent(&f, "act") > 1, "with it off, as before");
@@ -726,7 +753,7 @@ fn a_press_voiceover_didnt_make_is_an_error_with_the_reason() {
             let mut f = Phone { reader: true, refusal: Some(refusal.clone()), grouped, ..iphone(&TWO) };
             let e = f.call(json!({"action": "tap", "title": "Ada"})).expect_err("not pressed");
             assert!(e.starts_with(starts) && e.contains("a banner is over it"), "{e}");
-            assert_eq!((sent(&f, "act"), f.aimed.len()), (1, 0), "tried once");
+            assert_eq!((sent(&f, "act"), f.taps), (1, 0), "tried once");
         }
     }
 }
@@ -743,7 +770,7 @@ fn with_voiceover_on_a_stack_that_doesnt_open_is_pressed_once() {
     }
     let mut f = Phone { reader: true, grouped: vec!["Ada", "Bob"], ..iphone(&TWO) };
     f.call(json!({"action": "tap", "title": "Ada"})).expect("opens");
-    assert_eq!((sent(&f, "act"), f.aimed.len(), f.open), (2, 1, false), "the stack, the row and its Open button");
+    assert_eq!((sent(&f, "act"), f.aimed.len(), f.open), (2, 3, false), "the stack, the row and its Open button");
 }
 
 #[test]
@@ -761,10 +788,29 @@ fn where_the_reads_cant_say_the_device_is_asked_once_whether_voiceover_runs() {
 }
 
 #[test]
+fn with_voiceover_on_a_dismissal_is_the_notifications_own_action() {
+    for storeless in [false, true] {
+        let mut f = Phone { reader: true, storeless, ..iphone(&TWO) };
+        f.call(json!({"action": "dismiss", "title": "Ada"})).expect("dismissed");
+        assert_eq!((f.notes.len(), f.notes[0].0, sent(&f, "act"), sent(&f, "swipe")), (1, "Bob", 1, 0), "{:?}", f.sent);
+        // One that runs and leaves it there isn't run again; one it hasn't is named.
+        let mut f = Phone { reader: true, storeless, stuck: true, ..iphone(&TWO) };
+        let e = f.call(json!({"action": "dismiss", "title": "Ada"})).expect_err("still there");
+        assert!(e.contains("still") && sent(&f, "act") == 1, "{e}");
+        let mut f = Phone { reader: true, storeless, no_clear: true, ..iphone(&TWO) };
+        let e = f.call(json!({"action": "dismiss", "title": "Ada"})).expect_err("no such action");
+        assert!(e.starts_with("unsupported: VoiceOver is on") && e.contains("`Clear`") && e.contains("View"), "{e}");
+    }
+    let mut f = Phone { reader: true, grouped: vec!["Ada", "Bob"], ..iphone(&TWO) };
+    f.call(json!({"action": "clear_all"})).expect("cleared");
+    assert_eq!((f.notes.len(), sent(&f, "act"), sent(&f, "swipe")), (0, 1, 0), "the stack whole: {:?}", f.sent);
+}
+
+#[test]
 fn with_voiceover_on_a_swipe_is_refused_and_the_list_says_what_it_leaves_out() {
-    let mut f = Phone { reader: true, ..iphone(&TWO) };
-    let e = f.call(json!({"action": "dismiss", "title": "Ada"})).expect_err("a swipe");
-    assert!(e.starts_with("unsupported: VoiceOver is on and takes a swipe") && f.notes.len() == 2, "{e}");
+    let mut f = Phone { reader: true, views: true, ..iphone(&TWO) };
+    let e = f.call(json!({"action": "reply", "title": "Ada", "reply": "Yes"})).expect_err("a swipe");
+    assert!(e.starts_with("unsupported: VoiceOver is on and takes a swipe") && e.contains("reply field") && f.typed.is_none(), "{e}");
     let mut f = Phone { reader: true, storeless: true, ..iphone(&TWO) };
     let out = drawn(&mut f, &json!({"device": "d"})).expect("lists");
     assert_eq!(out["count"], 2, "{out}");

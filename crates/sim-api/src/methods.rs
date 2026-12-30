@@ -3242,7 +3242,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          suggested?, bounds}]}: what shows now. select taps the target whose label (or title) is exactly label, or whose package is bundle_id \
          (Android), after opening a collapsed sheet and looking through its whole list; a name two targets have is refused and nothing is tapped. \
          Answers {selected, closed: whether the sheet went away, choices? (Android: the activities the target asks to pick from, still open: tap one)}. dismiss closes the sheet and answers once it is gone. No sheet open is an error. \
-         With a screen reader on, the target gets the reader's own press, once, or an error says why not; iOS's dismiss and Android's backend stock (but for list) are then unsupported",
+         With a screen reader on, the target gets the reader's own press, once, or an error says why not (ambiguous when an iOS sheet stays as it was, so nothing says that it was pressed); iOS's dismiss and Android's backend stock (but for list) are then unsupported",
     ),
     // A form in one call (#4776).
     (
@@ -3788,7 +3788,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
          another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row \
          that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a \
-         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. With a screen reader on, what is tapped gets the reader's own press, once, or an error says why not; what needs a swipe (on iOS a dismissal, a row out of reach, or a `button` or reply on a row that a hold doesn't open) \
+         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. With a screen reader on, what is tapped gets the reader's own press, once, or an error says why not; on iOS a dismissal is VoiceOver's own Clear action; what needs a swipe (on iOS a row out of reach, or a `button` or reply on a row that a hold doesn't open, as on iOS 27) \
          is unsupported, as is Android's backend stock but for find and wait. Not on a watch, whose stream isn't a shade",
     ),
     (

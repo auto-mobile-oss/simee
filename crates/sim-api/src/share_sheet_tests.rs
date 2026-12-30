@@ -241,8 +241,11 @@ fn a_sheet_is_dismissed_and_seen_to_go() {
 struct Activity {
     shown: bool,
     open: bool,
+    /// VoiceOver's press of a target does nothing.
+    inert: bool,
     sent: Vec<(String, Value)>,
     reader: bool,
+    now: u64,
     aimed: Vec<Option<String>>,
 }
 
@@ -278,18 +281,21 @@ impl Io for Activity {
         if method == "tap" {
             self.aimed.push(aim);
         }
-        if method == "act" {
+        if method == "act" && call["action"] == "show_on_screen" {
             self.shown = true
-        } else {
+        } else if !(method == "act" && self.inert) {
             self.open = false
         }
         self.sent.push((method.into(), call));
-        Ok(json!({}))
+        self.now += 100;
+        Ok(json!({"accepted": true, "via": "hid", "gesture": "double_tap_hold"}))
     }
     fn now_ms(&mut self) -> u64 {
-        0
+        self.now
     }
-    fn sleep_ms(&mut self, _: u64) {}
+    fn sleep_ms(&mut self, ms: u64) {
+        self.now += ms;
+    }
     fn canceled(&mut self) -> bool {
         false
     }
@@ -298,7 +304,7 @@ impl Io for Activity {
 #[test]
 fn an_ios_target_out_of_sight_is_brought_onto_the_screen_first() {
     let ask = |p: Value| {
-        let mut d = Activity { shown: false, open: true, sent: Vec::new(), reader: false, aimed: Vec::new() };
+        let mut d = Activity { shown: false, open: true, inert: false, now: 0, sent: Vec::new(), reader: false, aimed: Vec::new() };
         let r = run(&mut d, Platform::Ios, &p, &Request::parse(&p).expect("a request"));
         (r, d.sent)
     };
@@ -359,13 +365,21 @@ fn with_talkback_on_the_sheet_is_worked_by_actions_and_the_target_pressed_once()
 
 #[test]
 fn with_voiceover_on_a_cell_is_pressed_and_the_tap_beside_the_sheet_is_refused() {
-    let ask = |p: Value| {
-        let mut d = Activity { shown: false, open: true, sent: Vec::new(), reader: true, aimed: Vec::new() };
+    let ask = |inert: bool, p: Value| {
+        let mut d = Activity { shown: false, open: true, inert, now: 0, sent: Vec::new(), reader: true, aimed: Vec::new() };
         (run(&mut d, Platform::Ios, &p, &Request::parse(&p).expect("a request")), d)
     };
-    let (r, d) = ask(json!({"device": "i", "action": "select", "label": "Print"}));
-    assert_eq!((r.expect("selects")["closed"].clone(), d.aimed), (json!(true), vec![Some("b".to_owned())]));
-    let (r, d) = ask(json!({"device": "i", "action": "dismiss"}));
+    let print = || json!({"device": "i", "action": "select", "label": "Print"});
+    let held = |d: &Activity| -> Vec<Value> {
+        d.sent.iter().filter(|(_, c)| c["action"] == "press_and_hold").map(|(_, c)| c["key"].clone()).collect()
+    };
+    let (r, d) = ask(false, print());
+    assert_eq!((r.expect("selects")["closed"].clone(), held(&d)), (json!(true), vec![json!("b")]));
+    // A sheet left as it was says nothing of a press: no success, and no second one.
+    let (r, d) = ask(true, print());
+    let e = r.expect_err("nothing happened");
+    assert!(e.starts_with("ambiguous: ") && e.contains("`Print`") && held(&d).len() == 1 && d.aimed.is_empty(), "{e}: {:?}", d.sent);
+    let (r, d) = ask(false, json!({"device": "i", "action": "dismiss"}));
     let e = r.expect_err("it would only move the focus");
     assert!(e.starts_with("unsupported: VoiceOver is on") && d.open && d.sent.is_empty(), "{e}");
 }
