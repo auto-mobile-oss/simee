@@ -1901,7 +1901,8 @@ mod tests {
             }
         }
         let mut here: Vec<&str> = SHARED_LABELS.to_vec();
-        here.push("release imports");
+        // A Mac's alone: `cargo xtask check` doesn't use grotz.
+        here.extend(["release imports", "tests and clippy (grotz)", "tests (macOS code)"]);
         for label in &in_script {
             assert!(
                 here.contains(&label.as_str()),

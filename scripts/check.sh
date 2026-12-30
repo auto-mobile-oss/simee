@@ -285,6 +285,38 @@ no_cross_c_windows='target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_c
 # linked path instead, which compiles nothing (a lint links nothing).
 no_bundled_sqlite='env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
 
+# On a Mac that has grotz's address, the tests and the Linux clippy run on grotz beside the steps here, which leaves this
+# machine what only it can do: its own clippy and the tests of macOS code (docs/bazel.md "Rust tests from a Mac"). When grotz can't
+# run them, they run here at the end. `--all` and SIMEE_GROTZ=off keep everything here.
+grotz=
+# shellcheck disable=SC2329 # run by `lane`, by name
+grotz_lane() {
+  # Not `out`: `step` has its own, which `replay` would see.
+  local start lane_out lane_code
+  start=$(date +%s)
+  lane_out=$(scripts/rust-grotz-test.sh --no-fallback ${test_scope[@]+"${test_scope[@]}"} 2>&1)
+  lane_code=$?
+  if [[ $lane_code == 90 ]]; then
+    : >"$tmp/grotz.none"
+    printf 'check: %-40snot run (%ss): %s\n' "tests and clippy (grotz)" $(($(date +%s) - start)) "$(tail -n 1 <<<"$lane_out")"
+    return
+  fi
+  replay() {
+    printf '%s\n' "$lane_out"
+    return "$lane_code"
+  }
+  step "tests and clippy (grotz)" replay
+  printf 'check: %-40snote: took %ss\n' "tests and clippy (grotz)" $(($(date +%s) - start))
+  sed -n '/^Not tested by this run/,$s/^/check:   /p' <<<"$lane_out"
+}
+if [[ $mode != all && $(uname -s) == Darwin && ${SIMEE_GROTZ:-} != off ]] &&
+  command grep -qs '^build:rbe --remote_executor=' user.bazelrc "$HOME/.config/simee/grotz.bazelrc" &&
+  scope_open "$host_scope" "tests and clippy (grotz)"; then
+  grotz=1
+  test_scope_crates
+  lane grotz grotz_lane
+fi
+
 step fmt cargo fmt --all --check
 # The one enum `cargo fmt` can't reach.
 step "fmt (Cmd enum)" scripts/lint.sh cmd-enum
@@ -348,7 +380,9 @@ if [[ $mode != quick ]]; then
       # The Mac targets are CI's mac-cross-lint (`lint`); the Linux target from a Mac is its linux job.
       other_scope=linux
       [[ $other == *-apple-darwin ]] && other_scope=lint
-      if scope_open "$other_scope" "clippy ($other)"; then
+      if [[ -n $grotz && $other == *-linux-gnu ]]; then
+        printf 'check: %-40snote: on grotz, with the tests\n' "clippy ($other)"
+      elif scope_open "$other_scope" "clippy ($other)"; then
         step "clippy ($other)" cargo clippy --target "$other" --no-default-features ${no_sdk[@]+"${no_sdk[@]}"} --all-targets --quiet -- -D warnings
       fi
     else
@@ -367,7 +401,58 @@ if [[ $mode != quick ]]; then
     fi
   fi
 fi
-if scope_open "$host_scope" tests; then
+# The packages this change edits whose tests grotz can't stand for, as `-p <crate>` words in here_scope, and the nextest filter
+# of their tests that run here: those that macOS code can change, and a package that Bazel leaves out whole. xtask's run too.
+here_scope=()
+here_filter=
+tests_left_here() {
+  local dirs file dir name terms=() on_mac="" left=""
+  dirs=$(python3 scripts/ci-scope.py mac-only-dirs) || return 1
+  while IFS= read -r file; do
+    [[ $file =~ ^((crates|apps)/[^/]+|xtask)/ ]] || continue
+    dir=${BASH_REMATCH[1]}
+    name=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$dir/Cargo.toml" 2>/dev/null | head -n 1)
+    [[ -n $name ]] || continue
+    if [[ $name == simee-whep-tests ]]; then
+      left+="$name"$'\n'
+    elif command grep -qx "$dir" <<<"$dirs" || [[ $file =~ \.(m|mm|h|swift|metal)$|/ios[^/]*(/|\.rs$)|/build\.rs$ ]] ||
+      command grep -qsE 'target_os = "macos"|target_vendor = "apple"' "$file"; then
+      on_mac+="$name"$'\n'
+    fi
+  done <<<"$changed"
+  # xtask's tests read this script, the workflows and the generated docs: they run whenever the change can reach them.
+  [[ ${#test_scope[@]} -gt 0 && " ${test_scope[*]} " != *" xtask "* ]] || left+=xtask$'\n'
+  if [[ -n $on_mac ]]; then
+    # shellcheck disable=SC2046 # package names, one word each
+    here_filter=$(python3 scripts/ci-scope.py mac-filter $(sort -u <<<"$on_mac") 2>/dev/null) || return 1
+    terms+=("$here_filter")
+  fi
+  while IFS= read -r name; do
+    [[ -z $name ]] || terms+=("package(=$name)")
+  done < <(sort -u <<<"$left")
+  while IFS= read -r name; do
+    [[ -z $name ]] || here_scope+=(-p "$name")
+  done < <(sort -u <<<"$on_mac$left")
+  here_filter=$(printf ' | %s' ${terms[@]+"${terms[@]}"})
+  here_filter=${here_filter# | }
+}
+if [[ -n $grotz ]]; then
+  join_lanes
+  if [[ -f $tmp/grotz.none ]]; then
+    grotz=
+    other=x86_64-unknown-linux-gnu
+    if [[ $mode != quick ]] && installed_target "$other"; then
+      step "clippy ($other)" cargo clippy --target "$other" --no-default-features --config "$no_cross_c_linux" --all-targets --quiet -- -D warnings
+    fi
+  elif ! tests_left_here || ! cargo nextest --version >/dev/null 2>&1; then
+    grotz= # can't tell which are left, or can't choose them: all of them
+  elif ((${#here_scope[@]})); then
+    step "tests (macOS code)" bash scripts/check-tmp-leaks.sh -- cargo nextest run "${here_scope[@]}" -E "$here_filter" --no-tests pass --no-fail-fast --status-level fail --final-status-level fail --hide-progress-bar
+  else
+    printf 'check: %-40snote: none left here: the change edits no macOS code\n' tests
+  fi
+fi
+if [[ -z $grotz ]] && scope_open "$host_scope" tests; then
   # The tests run alone: timing-sensitive ones (adb handshakes, deadlines) fail when linters and
   # python checks take the CPUs, and a red gate costs a rerun of the whole suite.
   join_lanes

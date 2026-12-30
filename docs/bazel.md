@@ -71,15 +71,37 @@ this machine. `SIMEE_GROTZ=off` skips the wait.
 ### Rust tests from a Mac
 
 ```bash
-scripts/rust-grotz-test.sh          # the full unit tests on grotz, or here with cargo when grotz fails
-scripts/rust-grotz-test.sh --list   # which packages that covers, and which not
+scripts/rust-grotz-test.sh                              # clippy and every test on grotz, or here with cargo when grotz fails
+scripts/rust-grotz-test.sh -p simee-core -p simee-api   # only these packages
+scripts/rust-grotz-test.sh --list                       # which packages it covers, and which not
 ```
 
-Compile with `cargo` while you work, which is faster for a small change, and run this before a push. It says at the end where the
-tests ran and what it left out: the packages it doesn't test on grotz (`xtask`, the Windows ones and `simee-whep-tests`), clippy and
-all code for macOS, since grotz builds for Linux. `SIMEE_GROTZ=off` runs the same packages here.
+This is the normal way to lint and test from a Mac that has grotz's address (`~/.config/simee/grotz.bazelrc`, or the checkout's
+`user.bazelrc`). Compile with `cargo c` while you work, and run one test you are working on with `cargo t`. The script says at the end where the
+tests ran and what it left out: the packages it doesn't test on grotz (`xtask`, the Windows ones and `simee-whep-tests`) and
+all code for macOS, since grotz builds for Linux. A few tests of the packages it covers don't run there either (`SKIP`, `CURL` and
+`INTEGRATION_SKIP` in `scripts/bazel-gen.py`, each with why). `SIMEE_GROTZ=off` runs the same packages here.
 
-Measured on 2026-12-28 from a busy Mac, once each:
+`scripts/check.sh` does it by itself on such a Mac: the tests and the Linux clippy run on grotz beside its other steps. Here it runs the Mac's own
+clippy, and tests only what grotz can't stand for: of the packages the change edits, the tests that their macOS code can change
+(`ci-scope.py mac-filter`), when it edits such code, `simee-whep-tests` when it edits that, and `xtask` when it reaches it. CI tests the rest on macOS after the merge. When
+grotz can't run them, everything runs here as before, and `--all` always runs everything here.
+
+clippy comes from rules_rust's aspect (`--config=clippy` in `.bazelrc`), with each crate's `[lints]` and `-D warnings`. It lints
+the tests too, and unlike the Linux clippy that a Mac can cross-run, the default features (HTTPS inspection, TLS).
+
+Measured on 2026-12-30 from a busy Mac, clippy and the tests of simee-core, simee-api, simee-android, simee-a11y and simee after an edit in
+simee-core, three rounds each, one after the other:
+
+| | grotz | `cargo` here, 6 or 7 cores |
+| --- | --- | --- |
+| Time | 177 to 242 s | 198 to 222 s |
+| CPU time on this Mac | 4 to 21 s | 509 to 544 s |
+
+So a run takes about as long, and leaves the Mac free. In the first round 20 of 22 test programs ran, in the others 1 (a new function that
+nothing calls; the other results came from the cache). An edit inside a function that is used ran 21 of 22 in 226 s, measured once.
+
+Tests only, measured on 2026-12-28 from a busy Mac, once each:
 
 | Changed | grotz, tests included | `cargo` here, compiling only |
 | --- | --- | --- |
@@ -168,7 +190,7 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   past their tests' time limit); they keep debug assertions and overflow checks.
 
 Not covered: the other crates (the two that only build for Windows, desktop, website), tests that need a GPU, macOS-only code, the
-integration tests that need Chromium or a Mac, examples (`simee-encode`'s `hub_bench` has two tests), features other than the workspace's resolution, doctests (off in the workspace), and clippy.
+integration tests that need Chromium or a Mac, examples (`simee-encode`'s `hub_bench` has two tests), features other than the workspace's resolution, and doctests (off in the workspace).
 
 ## On-device iOS
 
