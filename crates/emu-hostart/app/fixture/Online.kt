@@ -3,6 +3,10 @@
 package simee.fixture.broadcasts
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -64,6 +68,29 @@ class Online : Activity() {
   }
 
   @Suppress("DEPRECATION")
+  /** What the PendingIntent [ask] is given is sent with. */
+  private fun sent(ask: (PendingIntent) -> Unit): String {
+    val got = java.util.concurrent.LinkedBlockingQueue<String>()
+    val name = "simee.fixture.NETWORK"
+    val receiver =
+      object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
+        override fun onReceive(context: Context, intent: Intent) {
+          val network = intent.getParcelableExtra<Network>(ConnectivityManager.EXTRA_NETWORK)
+          got += "network ${network != null && network == getSystemService(ConnectivityManager::class.java).activeNetwork}, request ${intent.hasExtra(ConnectivityManager.EXTRA_NETWORK_REQUEST)}"
+        }
+      }
+    registerReceiver(receiver, IntentFilter(name), Context.RECEIVER_NOT_EXPORTED)
+    val operation = PendingIntent.getBroadcast(this, 0, Intent(name).setPackage(packageName), PendingIntent.FLAG_MUTABLE)
+    try {
+      ask(operation)
+      return got.poll(2, java.util.concurrent.TimeUnit.SECONDS) ?: "nothing"
+    } finally {
+      getSystemService(ConnectivityManager::class.java).releaseNetworkRequest(operation)
+      unregisterReceiver(receiver)
+    }
+  }
+
   private fun phone(): List<String> {
     val wifi = applicationContext.getSystemService(WifiManager::class.java)
     val any = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
@@ -87,6 +114,8 @@ class Online : Activity() {
       "callback " + heard { net.registerNetworkCallback(any, it) },
       "requested " + heard { net.requestNetwork(any, it, 500) },
       "cellular " + heard { net.registerNetworkCallback(cellular, it) },
+      "pending " + said { sent { net.requestNetwork(any, it) } },
+      "pending listen " + said { sent { net.registerNetworkCallback(any, it) } },
       "changed " + said { sticky(ConnectivityManager.CONNECTIVITY_ACTION)?.run { "${getIntExtra("networkType", -1)} gone ${getBooleanExtra("noConnectivity", false)}" } },
       "wifi changed " + said { sticky(WifiManager.WIFI_STATE_CHANGED_ACTION)?.getIntExtra(WifiManager.EXTRA_WIFI_STATE, -1) },
     )
