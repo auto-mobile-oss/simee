@@ -153,6 +153,18 @@ EMU
     "$([[ $line =~ \ echo=$ms\ .*\ loop100k=$ms\ md5x4=$ms\  ]] && echo ok || echo no)"
   check "android-bench.sh: four slow echoes of nine don't move the median" \
     "$(printf '%s\n' "$line" | sed -n 's/.* echo=\([0-9.]*\) .*/\1/p' | awk '{ print ($1 < 1) ? "ok" : "no"; n = 1 } END { if (!n) print "no" }')"
+  # A ps whose process grows from 100 to 900 MB at the moment the device is found booted.
+  mkdir -p "$work/bin"
+  cat >"$work/bin/ps" <<'PS'
+#!/bin/sh
+case "$*" in *time=*) echo 0:01; exit 0 ;; esac
+if [ -e WORK/booted ]; then echo 921600; else echo 102400; fi
+PS
+  sed -i.bak "s|WORK|$work|g" "$work/bin/ps"
+  chmod +x "$work/bin/ps"
+  sed -i.bak "s|\*sys.boot_completed\*) echo 1 ;;|*sys.boot_completed*) echo 1; touch $work/booted ;;|" "$work/sdk/platform-tools/adb"
+  line=$(PATH="$work/bin:$PATH" bench i 98000 warm)
+  check "android-bench.sh reads the memory once more when the boot has ended" "$(has ' peak_rss_mb=900 ' "$line")"
   echo "emu: running Google's gfxstream renderer from /g (r1), because simee's own didn't load: x" >"$work/says"
   line=$(bench g 98000 warm 2>/dev/null)
   check "android-bench.sh: Google's renderer in place of simee's is no result" "$(has ' state=wrong-renderer ' "$line")"

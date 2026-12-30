@@ -76,17 +76,19 @@ trap interrupted INT TERM
 # CPU-seconds of the emulator's process tree (the stock launcher execs a qemu child).
 cpu_s() { ps -o time= -p "$pid" $(pgrep -P "$pid") 2>/dev/null | awk -F: '{ s += (NF == 3) ? $1*3600 + $2*60 + $3 : $1*60 + $2 } END { printf "%.1f", s }'; }
 deadline=$(( SECONDS + ${BOOT_TIMEOUT:-600} )); state=timeout; t_adb=""; t_line=""; rss=0; tick=0
+# The peak so far of the process tree's resident sizes.
+sample_rss() { local r; r=$(ps -o rss= -p "$pid" $(pgrep -P "$pid") 2>/dev/null | awk '{ s += $1 } END { print s + 0 }'); if [ "$r" -gt "$rss" ]; then rss=$r; fi; }
 # Poll every POLL seconds (default 0.15), so a sub-second win shows. Per poll: a builtin liveness
 # check and a grep of emu's log for its own `emu: boot completed in X s` line (emu only); adb is
 # asked about the device until it's up, and about sys.boot_completed on each poll for the stock
 # emulator (which prints nothing) or once the log line has appeared (to confirm it). Peak RSS is
-# sampled about once a second, not every poll.
+# sampled about once a second, not every poll, and once more when the wait ends: emu's grows
+# fastest near the end of a warm boot, so without that reading the peak depended on how long before
+# the end the last sample fell (#5426).
 while [ "$SECONDS" -lt "$deadline" ]; do
   kill -0 $pid 2>/dev/null || { state=exited; break; }
   tick=$((tick + 1))
-  if [ $((tick % 7)) -eq 1 ]; then
-    r=$(ps -o rss= -p $pid $(pgrep -P $pid) 2>/dev/null | awk '{s+=$1} END{print s+0}'); [ "$r" -gt "$rss" ] && rss=$r
-  fi
+  [ $((tick % 7)) -eq 1 ] && sample_rss
   [ -z "$t_adb" ] && "$adb" -s "$serial" get-state 2>/dev/null | grep -q device && t_adb=$(since "$t0")
   if [ "$kind" != emu ] || [ -n "$t_line" ] || [ $((tick % 14)) -eq 0 ] || { grep -q 'emu: boot completed in' "$out/$label.log" 2>/dev/null && t_line=$(since "$t0" 2); }; then
     [ "$("$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { state=booted; break; }
@@ -94,6 +96,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   sleep "${POLL:-0.15}"
 done
 t_boot=$(since "$t0")
+sample_rss
 wrong=$(emu_not_simees_renderer "$out/$label.log" 2>/dev/null) && {
   state=wrong-renderer
   echo "android-bench.sh: $label didn't run simee's renderer: $wrong" >&2
