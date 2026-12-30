@@ -314,7 +314,7 @@ wheels = [
 
 [[package]]
 name = "simee"
-version = "0.7.0"
+version = "0.7.1"
 source = { editable = "." }
 
 [package.dev-dependencies]
