@@ -857,7 +857,8 @@ Over HTTP the view is live: `device_view`'s result carries `stream.url`, the ser
 `/stream.avcc` with a ticket for that device, and the App resource's CSP allows that origin
 (`connectDomains`). The page decodes the device's H.264 there with WebCodecs onto a canvas, and
 falls back to one screenshot a second when it can't (no stream over stdio, a refused or stalled
-stream, no WebCodecs). The format, the tickets and the backpressure are in
+stream, no WebCodecs). When the picture's shape changes (a rotation, a fold), the page asks for the
+screen's size with a `screenshot` before it sends the next tap or swipe. The format, the tickets and the backpressure are in
 [streaming.md](streaming.md#in-a-browser-without-a-media-server-1175).
 
 ## Over HTTP

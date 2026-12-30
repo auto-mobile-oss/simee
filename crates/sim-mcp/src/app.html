@@ -58,7 +58,7 @@
 // the page polls `screenshot`.
 const host = window.parent;
 const el = (id) => document.getElementById(id);
-const state = { device: null, size: null, busy: false, stopped: false, nextId: 1, pending: new Map(), live: null, retries: 0 };
+const state = { device: null, size: null, busy: false, stopped: false, nextId: 1, pending: new Map(), live: null, retries: 0, measuring: null };
 
 function send(message) { host.postMessage({ jsonrpc: '2.0', ...message }, '*'); }
 function request(method, params) {
@@ -115,6 +115,11 @@ function fitSize(size, w, h) {
   const height = Math.round(h * scale);
   return Math.abs(width - size.width) <= 1 && Math.abs(height - size.height) <= 1 ? size : { width, height };
 }
+// Whether a frame of `w`×`h` can be a picture of a screen of `size`: the same shape, but for the
+// pixel an encoder drops to make a side even.
+function sameShape(size, w, h) {
+  return !!size && Math.abs(size.width * h - size.height * w) <= 0.01 * size.width * h;
+}
 // How long to wait before the nth (from 0) reconnect: 0.5 s, doubling, at most 8 s.
 function reconnectDelay(n) { return Math.min(8000, 500 * 2 ** n); }
 // </rules>
@@ -163,14 +168,37 @@ function pollStatus() {
   el('status').title = why ? 'No live stream: ' + why : '';
 }
 
+// Asks for the size of the screen now shown. A screenshot can still be of the screen before: then
+// it asks again, a few times.
+async function measure(run) {
+  const canvas = el('canvas');
+  for (let i = 0; i < 4 && state.live === run; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 300));
+    try {
+      const shape = (await callTool('screenshot', target())).structuredContent;
+      if (state.live !== run) return;
+      if (shape && sameShape(shape, canvas.width, canvas.height)) {
+        state.size = { width: shape.width, height: shape.height };
+        return;
+      }
+    } catch (e) {
+      // The guess from the picture stands.
+    }
+  }
+}
+
 function draw(run, frame) {
   if (state.live !== run) { frame.close(); return; }
   const canvas = el('canvas');
   if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
     canvas.width = frame.displayWidth;
     canvas.height = frame.displayHeight;
-    // A rotation or resize while streaming: taps scale by the new picture, not the first one.
+    // A rotation or a fold while streaming: taps scale by the new picture, not the first one. A
+    // folding device's other screen has a size of its own, which the picture doesn't say.
+    const known = sameShape(state.size, frame.displayWidth, frame.displayHeight);
     state.size = fitSize(state.size, frame.displayWidth, frame.displayHeight);
+    if (!known) state.measuring = measure(run);
+    if (run.frames > 0) say('live · ' + canvas.width + '×' + canvas.height);
   }
   canvas.getContext('2d').drawImage(frame, 0, 0);
   frame.close();
@@ -285,15 +313,17 @@ async function act(name, args) {
   setTimeout(refresh, 250);
 }
 
-// A point on the picture, in the device's pixels.
-function devicePoint(event) {
+// Where on the picture the pointer is, as fractions of it.
+function onPicture(event) {
+  const box = (streaming() ? el('canvas') : el('frame')).getBoundingClientRect();
+  return { u: (event.clientX - box.left) / box.width, v: (event.clientY - box.top) / box.height };
+}
+
+// That point in the device's pixels.
+function devicePoint(at) {
   const shown = streaming() ? el('canvas') : el('frame');
-  const box = shown.getBoundingClientRect();
   const size = state.size || { width: shown.naturalWidth || shown.width, height: shown.naturalHeight || shown.height };
-  return {
-    x: Math.round(((event.clientX - box.left) / box.width) * size.width),
-    y: Math.round(((event.clientY - box.top) / box.height) * size.height),
-  };
+  return { x: Math.round(at.u * size.width), y: Math.round(at.v * size.height) };
 }
 
 function showDot(event) {
@@ -307,21 +337,25 @@ function showDot(event) {
 
 let drag = null;
 el('screen').addEventListener('pointerdown', (event) => {
-  drag = { at: devicePoint(event), px: [event.clientX, event.clientY], time: Date.now() };
+  drag = { at: onPicture(event), px: [event.clientX, event.clientY], time: Date.now() };
   el('screen').setPointerCapture(event.pointerId);
 });
-el('screen').addEventListener('pointerup', (event) => {
+el('screen').addEventListener('pointerup', async (event) => {
   if (!drag) return;
   const start = drag;
   drag = null;
   showDot(event);
-  const end = devicePoint(event);
+  const last = onPicture(event);
   const moved = Math.hypot(event.clientX - start.px[0], event.clientY - start.px[1]);
+  const duration = Math.min(800, Math.max(80, Date.now() - start.time));
+  // Right after a fold the size isn't known yet.
+  await state.measuring;
+  const from = devicePoint(start.at);
   if (moved < 10) {
-    act('tap', start.at);
+    act('tap', from);
   } else {
-    const duration = Math.min(800, Math.max(80, Date.now() - start.time));
-    act('swipe', { x1: start.at.x, y1: start.at.y, x2: end.x, y2: end.y, duration_ms: duration });
+    const to = devicePoint(last);
+    act('swipe', { x1: from.x, y1: from.y, x2: to.x, y2: to.y, duration_ms: duration });
   }
 });
 document.querySelectorAll('[data-button]').forEach((b) => b.addEventListener('click', () => act('button', { button: b.dataset.button })));

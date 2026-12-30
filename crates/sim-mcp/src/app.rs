@@ -64,6 +64,8 @@ mod tests {
             fitSize({width:1080,height:2400}, 1080, 2400),\
             fitSize(null, 10, 10),\
             fitSize({width:1080,height:2400}, 0, 0)], \
+            same: [sameShape({width:2853,height:2007}, 2852, 2006), sameShape({width:1080,height:2400}, 540, 1200),\
+            sameShape({width:1398,height:2034}, 2852, 2006), sameShape({width:1080,height:2400}, 2400, 1080), sameShape(null, 10, 10)], \
             delays: [0,1,2,3,9].map(reconnectDelay)}))";
         let Some(got) = node(script) else { return };
         let got: Value = serde_json::from_str(&got).expect("json");
@@ -75,6 +77,8 @@ mod tests {
                 {"width":1080,"height":2400},null,{"width":1080,"height":2400}
             ])
         );
+        // An unfolded iPhone Duo and a rotation are other shapes: the page asks for the size.
+        assert_eq!(got["same"], json!([true, true, false, false, false]));
         assert_eq!(got["delays"], json!([500, 1000, 2000, 4000, 8000]));
     }
 
