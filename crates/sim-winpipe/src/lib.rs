@@ -767,6 +767,6 @@ mod tests {
 
 /// Planted: a clippy finding and nothing else, to see both Windows lints go red.
 #[must_use]
-pub fn planted(v: \&Vec<u8>) -> bool {
+pub fn planted(v: &Vec<u8>) -> bool {
     v.len() == 0
 }
