@@ -22,6 +22,7 @@ fn host(class: HostClass) -> Facts {
         images: vec![Image { id: "system-images;android-36;google_apis;x".into(), api: Some(36), egl: "angle", lacks_host_gl: false }],
         fit: Some(Fit { devices: 4, asked: 64, stopped_by: None }),
         overrides: Vec::new(),
+        pinned: None,
     }
 }
 
@@ -238,6 +239,61 @@ fn a_variable_that_decides_a_row_is_named_on_it() {
     assert_eq!(row(&r, "guest_egl").overridden_by.as_deref(), Some("EMU_GUEST_EGL=emulation"));
     assert_eq!(row(&r, "renderer_source").overridden_by.as_deref(), Some("SIMEE_RENDERER=/r"), "the one that wins");
     assert_eq!(row(&r, "gpu").overridden_by, None);
+}
+
+fn pins(pins: sim_core::android_pins::Pins) -> Option<Pinned> {
+    Some(Pinned { file: "/p/simee.toml".into(), pins })
+}
+
+#[test]
+fn a_pin_that_differs_from_the_pick_says_whether_the_pick_is_better() {
+    use sim_core::android_pins::Pins;
+    let mine =
+        Pins { gpu: Some("swiftshader".into()), memory_mb: Some(4096), cores: Some(4), accel: Some("auto".into()), ..Pins::default() };
+    let r = recommend(&Facts { pinned: pins(mine), ..host(HostClass::LinuxX86_64) });
+    let pin = |key: &str| row(&r, key).pinned;
+    let gpu = pin("gpu").expect("pinned");
+    assert_eq!((gpu.value, gpu.file.as_str(), gpu.differs), (json!("swiftshader"), "/p/simee.toml", true));
+    assert!(gpu.why.is_some_and(|w| w.contains("would pick lavapipe") && w.contains(BOTH_SWIFTSHADER)));
+    let memory = pin("memory_mb").expect("pinned");
+    assert!(memory.differs && memory.why.is_some_and(|w| w.contains("neither is known to be better")));
+    for same in ["cores", "accel"] {
+        assert_eq!(pin(same).map(|p| (p.differs, p.why)), Some((false, None)), "{same}");
+    }
+    assert_eq!(pin("renderer_source"), None, "not pinned");
+    // Another spelling of the same driver isn't a difference.
+    let host_mode = Pins { gpu: Some("software".into()), ..Pins::default() };
+    let r = recommend(&Facts { pinned: pins(host_mode), ..host(HostClass::LinuxX86_64) });
+    assert_eq!(row(&r, "gpu").pinned.map(|p| p.differs), Some(false));
+}
+
+#[test]
+fn a_pin_this_host_cannot_have_fails_its_row() {
+    use sim_core::android_pins::Pins;
+    let mine = Pins {
+        accel: Some("on".into()),
+        gpu: Some("lavapipe".into()),
+        renderer_source: Some("fork".into()),
+        external_memory: Some("DmaBuf".into()),
+        ..Pins::default()
+    };
+    let bad = Facts {
+        hypervisor: no_kvm(),
+        udmabuf: Err("No such file or directory".into()),
+        renderer: Ok(Some(Renderer { source: Source::Prebuilt, missing: Some(vec!["libX11.so.6".into()]), ..ours() })),
+        pinned: pins(mine),
+        ..host(HostClass::LinuxX86_64)
+    };
+    let r = recommend(&bad);
+    for (key, differs) in [("accel", false), ("gpu", false), ("renderer_source", false), ("external_memory", true)] {
+        let s = row(&r, key);
+        let pin = s.pinned.expect("pinned");
+        assert_eq!((s.status, pin.differs), (Level::Fail, differs), "{key}");
+        assert!(pin.why.is_some_and(|w| w.contains("stops with an error")), "{key}");
+    }
+    // The variable decides instead, so the pin stops nothing.
+    let s = row(&recommend(&Facts { overrides: vec![("EMU_X86_CPU", "soft".into())], ..bad }), "accel");
+    assert!(s.status == Level::Warn && s.pinned.is_some_and(|p| p.why.is_some_and(|w| w.contains("EMU_X86_CPU=soft wins"))));
 }
 
 /// Hosts of every class and place, working and not.

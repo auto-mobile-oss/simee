@@ -9,7 +9,7 @@ var methodHashes = [...]uint64{
 	0x610956c89d8b9276, // identity
 	0xfed5f303966e4063, // host
 	0x966b3467d90e71b3, // devtools
-	0x55f94cc0010d408a, // doctor
+	0x872b1fc1e4b6b4d4, // doctor
 	0x0e5e2d31c838e731, // devices_usage
 	0xb9ad6a8e7e37a9d9, // memory_sample
 	0x2850c3f778c62ac6, // form_factors
@@ -37,8 +37,8 @@ var methodHashes = [...]uint64{
 	0x9cceb53c564ac5fb, // device_types
 	0x26b7c8e0d4c984ab, // create
 	0xfb741c79728dfd6b, // delete
-	0xf7f6914a47687143, // boot
-	0xf1c15f58feb11944, // boot_many
+	0x762fa6313808f26c, // boot
+	0x89187c87deaeced8, // boot_many
 	0xd224c0ebfc49bef9, // park
 	0x8cb1738aee418897, // unpark
 	0x54afecbee5420797, // admission_check

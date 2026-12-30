@@ -24,6 +24,8 @@ pub struct Project {
     pub renderer: Option<String>,
     /// The SDK channel (`stable`, `beta`, ...), if the project names one.
     pub channel: Option<String>,
+    /// The settings pinned per host class (`[android.host.<class>]`, [`crate::android_pins`]).
+    pub hosts: Vec<(crate::host_class::HostClass, crate::android_pins::Pins)>,
 }
 
 /// The nearest project file at or above `start`, as its path.
@@ -56,7 +58,8 @@ pub fn parse(text: &str) -> Result<Project, String> {
             }
             "renderer" => project.renderer = Some(string(value, "android.renderer")?),
             "channel" => project.channel = Some(string(value, "android.channel")?),
-            other => return Err(format!("unknown key `android.{other}` (known: images, renderer, channel)")),
+            "host" => project.hosts = crate::android_pins::hosts(value)?,
+            other => return Err(format!("unknown key `android.{other}` (known: images, renderer, channel, host)")),
         }
     }
     Ok(project)

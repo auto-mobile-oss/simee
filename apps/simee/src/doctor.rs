@@ -16,15 +16,24 @@ const NOT_READY: i32 = 1;
 pub const NOT_CHECKED: i32 = 2;
 
 /// The method's parameters: a `platform` only when one was named.
-pub fn params(platform: Option<&str>, recommend: bool) -> Value {
+pub fn params(platform: Option<&str>, recommend: bool, project: Option<&std::path::Path>) -> Value {
     let mut params = json!({});
     if let Some(p) = platform {
         params["platform"] = json!(p);
     }
     if recommend {
         params["recommend"] = json!(true);
+        set_project(&mut params, project);
     }
     params
+}
+
+/// Adds the project file (`simee.toml` or `.simee/android.toml`) found from `dir`, for its pinned settings (#6174): a server doesn't
+/// run in the caller's directory.
+pub fn set_project(params: &mut Value, dir: Option<&std::path::Path>) {
+    if let Some(file) = dir.and_then(sim_core::android_project::find_up) {
+        params["project_file"] = json!(file);
+    }
 }
 
 /// What the report judged, for a sentence: ` for ios`, or nothing when it was both platforms.
@@ -282,6 +291,12 @@ fn recommended(r: &Value) -> String {
         if let Value::String(by) = &row["overridden_by"] {
             out.push_str(&format!("       {by} decides it instead\n"));
         }
+        if row["pinned"].is_object() {
+            let p = &row["pinned"];
+            let differs = if p["differs"] == json!(true) { ", which differs" } else { "" };
+            let why = p["why"].as_str().map(|w| format!(": {w}")).unwrap_or_default();
+            out.push_str(&format!("       pinned: {} in {}{differs}{why}\n", s(&p["value"]), s(&p["file"])));
+        }
         if row["fix"].is_object() {
             out.push_str(&format!("       fix: {}\n", fix_text(&row["fix"])));
         }
@@ -358,8 +373,14 @@ mod tests {
         let mut err = Vec::new();
         let ran = run_fixes(&ios, true, &mut |_| panic!("asked"), &mut |m, _| panic!("{m} ran"), &mut err).expect("run_fixes");
         assert!(!ran && String::from_utf8_lossy(&err).contains("nothing to fix"));
-        assert_eq!((params(Some("ios"), false), params(None, false)), (json!({"platform": "ios"}), json!({})));
-        assert_eq!(params(None, true), json!({"recommend": true}));
+        assert_eq!((params(Some("ios"), false, None), params(None, false, None)), (json!({"platform": "ios"}), json!({})));
+        assert_eq!(params(None, true, None), json!({"recommend": true}));
+        let dir = sim_core::scratch::Scratch::new("simee-doctor-project");
+        let file = dir.join("simee.toml");
+        std::fs::write(&file, "").expect("write");
+        std::fs::create_dir(dir.join("app")).expect("mkdir");
+        assert_eq!(params(None, true, Some(&dir.join("app"))), json!({"recommend": true, "project_file": file}));
+        assert_eq!(params(None, false, Some(&dir.join("app"))), json!({}), "pins are for the recommended settings");
     }
 
     fn report_with_fixes() -> Value {
@@ -472,7 +493,8 @@ mod tests {
             "settings": [
                 row("gpu", json!("swiftshader"), json!({"after_fix": "lavapipe", "status": "warn",
                     "evidence": {"kind": "measured", "doc": "docs/x.md#y"}, "fix": {"kind": "command", "command": "apt-get install -y libxshmfence1"}})),
-                row("cores", json!(2), json!({"applied_by_default": false, "overridden_by": "X=1"})),
+                row("cores", json!(2), json!({"applied_by_default": false, "overridden_by": "X=1",
+                    "pinned": {"value": 4, "file": "/p/simee.toml", "differs": true, "why": "because"}})),
                 row("guest_egl", json!([{"image": "i28", "egl": "emulation", "boots": false}]), json!({})),
                 row("devices_that_fit", Value::Null, json!({})),
             ],
@@ -484,6 +506,7 @@ mod tests {
             "apt-get install -y libxshmfence1",
             "  ok   cores: 2 (not applied by itself)\n",
             "       X=1 decides it instead\n",
+            "       pinned: 4 in /p/simee.toml, which differs: because\n",
             "       i28: emulation, can't boot here\n",
             "devices_that_fit: not known\n",
             "the SDK's emulator, nearest: emulator -avd NAME\n",

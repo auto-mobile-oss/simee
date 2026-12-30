@@ -70,3 +70,37 @@ device run on those two without an emulator ([host-test.md](host-test.md)).
 
 `guest_egl` has one entry per installed image of the host's ABI: the GLES driver its guest gets
 ([which images](android.md#which-images-get-the-vulkan-only-renderer)) and whether it boots here.
+
+## Pinning settings in a project
+
+`simee.toml` (or `.simee/android.toml`), the file that names a project's images, can pin the settings, with one table
+per OS and CPU:
+
+```toml
+[android.host.linux-x86_64]
+accel = "on"                  # auto, on (KVM or an error) or off (simee's own CPU)
+gpu = "lavapipe"              # a -gpu mode
+renderer_source = "fork"      # fork (simee's) or prebuilt (Google's)
+external_memory = "OpaqueFd"  # OpaqueFd or DmaBuf; Linux only
+huge_pages = true             # Linux only
+memory_mb = 3072
+cores = 4
+
+[android.host.macos-arm64]
+gpu = "host"
+```
+
+`linux-arm64` is the third class; those that boot no guest have no table. A container and a host of the
+same OS and CPU share a table.
+
+- **What wins**: a flag or parameter (`-gpu`, `memory_mb`), then an environment variable, then the pin, then the AVD's
+  `config.ini`, then simee's pick. `-accel auto` and `-thp auto` are flags like any other. `emu` prints which pins it
+  used.
+- **What reads it**: `emu`, from its working directory up or the file `-project-file` names; `simee boot` and `simee
+  boot-many`, from yours; the API's `boot` and `boot_many` with `project_file`, an absolute path. Without that, the
+  emulator a server starts looks from the server's directory. A device that runs already keeps its settings.
+- **Mistakes are errors**: an unknown key or class, or a value the class can't use, stops the boot and names the file
+  and key, whichever class this host is.
+- **`doctor --recommend`** shows each pin on its row (`pinned`). One that `differs` from simee's pick says whether the
+  pick is known to be better, and a pin this host can't have (KVM that doesn't open, a renderer that isn't installed)
+  fails its row.

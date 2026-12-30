@@ -11,6 +11,7 @@ use emu_avd::Avd;
 use emu_avd::pick::{self, Drivers};
 use emu_avd::recommend::{Facts, Fit, Image, OVERRIDES, Place, Renderer, Source, recommend};
 use serde_json::Value;
+use sim_core::android_pins::{self, Pinned};
 use sim_core::form_factor::FormFactor;
 use sim_core::host_class::HostClass;
 use sim_core::platform::Platform;
@@ -32,6 +33,34 @@ pub(crate) struct Known<'a> {
     pub kvm: Option<Kvm>,
     pub whpx: Option<&'a sim_core::whpx::Report>,
     pub cpus: Option<u32>,
+    /// The project's pins for this class.
+    pub pinned: Option<Pinned>,
+}
+
+/// The pins of `doctor {project_file}`, else of the project file at or above the working directory.
+pub(crate) fn pinned(p: &Value) -> Result<Option<Pinned>, String> {
+    match project_file(p)? {
+        Some(file) => android_pins::read(&file, HostClass::HOST),
+        None => std::env::current_dir().map_or(Ok(None), |dir| android_pins::read_from(&dir, HostClass::HOST)),
+    }
+}
+
+/// `project_file`: an absolute path, since the server's directory isn't the caller's.
+fn project_file(p: &Value) -> Result<Option<PathBuf>, String> {
+    let file = match p.get("project_file") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => PathBuf::from(v.as_str().ok_or("project_file must be a path")?),
+    };
+    if file.is_absolute() { Ok(Some(file)) } else { Err(format!("project_file must be an absolute path, not `{}`", file.display())) }
+}
+
+/// What `boot` and `boot_many` add to `emu`'s command line for `project_file`. The file is read here first: a mistake in it is this
+/// call's error, before anything starts.
+pub(crate) fn project_flags(p: &Value) -> Result<Vec<String>, String> {
+    let Some(file) = project_file(p)? else { return Ok(Vec::new()) };
+    android_pins::read(&file, HostClass::HOST)?;
+    let file = file.into_os_string().into_string().map_err(|f| format!("project_file isn't text: {}", f.display()))?;
+    Ok(vec!["-project-file".to_owned(), file])
 }
 
 /// The `recommended` block for this host.
@@ -62,6 +91,7 @@ fn facts(s: &Session, known: &Known) -> Facts {
             .filter_map(|(var, _)| Some((*var, std::env::var_os(var)?.to_string_lossy().into_owned())))
             .filter(|(_, v)| !v.is_empty())
             .collect(),
+        pinned: known.pinned.clone(),
     }
 }
 
@@ -195,6 +225,21 @@ mod tests {
     }
 
     #[test]
+    fn a_project_file_becomes_a_flag_once_it_reads() {
+        let dir = Scratch::new("simee-recommend-project");
+        let file = dir.join("simee.toml");
+        let p = serde_json::json!({"project_file": file});
+        assert!(project_flags(&p).is_err_and(|e| e.contains("simee.toml")), "no such file");
+        std::fs::write(&file, "[android.host.linux-x86_64]\ngpus = \"host\"\n").expect("write");
+        assert!(project_flags(&p).is_err_and(|e| e.contains("simee.toml") && e.contains("android.host.linux-x86_64.gpus")));
+        std::fs::write(&file, "[android.host.linux-x86_64]\ngpu = \"host\"\n").expect("write");
+        assert_eq!(project_flags(&p).expect("reads"), ["-project-file", file.to_str().expect("utf8")]);
+        assert_eq!(pinned(&p).expect("reads").is_some(), HostClass::HOST == HostClass::LinuxX86_64);
+        assert!(project_flags(&serde_json::json!({})).expect("none").is_empty());
+        assert!(project_flags(&serde_json::json!({"project_file": "simee.toml"})).is_err_and(|e| e.contains("absolute")));
+    }
+
+    #[test]
     fn the_kernels_choice_is_the_word_in_brackets() {
         assert_eq!(in_brackets("always [madvise] never\n").as_deref(), Some("madvise"));
         assert_eq!(in_brackets("always madvise never"), None);
@@ -216,7 +261,7 @@ mod tests {
                 abi: "arm64-v8a".into(),
             });
         }
-        let known = Known { sdk: Some(&sdk), images: &found, emu: None, kvm: None, whpx: None, cpus: None };
+        let known = Known { sdk: Some(&sdk), images: &found, emu: None, kvm: None, whpx: None, cpus: None, pinned: None };
         for (class, lacks) in [(HostClass::MacosArm64, false), (HostClass::LinuxArm64, true)] {
             let got: Vec<_> = images(&known, class).into_iter().map(|i| (i.api, i.egl, i.lacks_host_gl)).collect();
             assert_eq!(got, [(Some(33), "emulation", lacks), (Some(36), "angle", false)], "{class}");
@@ -227,8 +272,8 @@ mod tests {
     /// On this host, whatever it has: the block is whole, and its class is this one's.
     #[test]
     fn this_host_gets_a_block() {
-        let r =
-            here(&Session::default(), &Known { sdk: None, images: &[], emu: None, kvm: None, whpx: None, cpus: Some(4) }).expect("block");
+        let r = here(&Session::default(), &Known { sdk: None, images: &[], emu: None, kvm: None, whpx: None, cpus: Some(4), pinned: None })
+            .expect("block");
         assert!(r["host_class"].as_str().is_some_and(|c| c.starts_with(HostClass::HOST.as_str())), "{r:#}");
         let want = if HostClass::HOST.boots_guests() { Value::Null } else { Value::Bool(false) };
         assert_eq!(r["supported"], want, "no emu was given to ask");

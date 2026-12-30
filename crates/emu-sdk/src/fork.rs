@@ -307,14 +307,38 @@ pub fn named_in(value: Option<&str>) -> Option<Preference> {
     value?.parse().ok()
 }
 
-/// The source [`SOURCE_ENV`] asks for by name.
-pub fn named() -> Option<Preference> {
-    named_in(std::env::var(SOURCE_ENV).ok().as_deref())
+static PINNED: std::sync::OnceLock<Preference> = std::sync::OnceLock::new();
+
+/// Records the source a project file pins (`renderer_source`, #6174) for this process. [`SOURCE_ENV`] wins over it.
+pub fn set_pinned(source: Preference) {
+    // `emu` reads one project file; a second call keeps the first.
+    let _ = PINNED.set(source);
 }
 
-/// The preference in force on this host ([`SOURCE_ENV`], else the default).
+/// The text that names a source: [`SOURCE_ENV`]'s, else the pinned one's.
+pub fn source_text() -> Option<String> {
+    let env = std::env::var(SOURCE_ENV).ok().filter(|v| !v.trim().is_empty());
+    env.or_else(|| PINNED.get().map(Preference::to_string))
+}
+
+/// What names the source `want`, for an error: the variable, or the project file's key.
+pub fn asked_by(want: Preference) -> String {
+    let env = std::env::var(SOURCE_ENV).is_ok_and(|v| !v.trim().is_empty());
+    if !env && PINNED.get().is_some() {
+        format!("renderer_source = \"{want}\" in the project file")
+    } else {
+        format!("{SOURCE_ENV}={want}")
+    }
+}
+
+/// The source [`SOURCE_ENV`] or a project's pin asks for by name.
+pub fn named() -> Option<Preference> {
+    named_in(source_text().as_deref())
+}
+
+/// The preference in force on this host ([`source_text`], else the default).
 pub fn preference() -> Preference {
-    preference_from(std::env::var(SOURCE_ENV).ok().as_deref(), Host::current()).0
+    preference_from(source_text().as_deref(), Host::current()).0
 }
 
 /// The lavapipe an overlay carries: its release and the archive it came from.

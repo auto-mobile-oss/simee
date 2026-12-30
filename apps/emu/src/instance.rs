@@ -690,6 +690,7 @@ impl Instance {
             #[cfg(soft)]
             image_features: software_renderer_features(&self.avd, software_vendor_fixed(&self.plan(opts))),
             features_off: image_renderer_features_off(&self.avd),
+            pinned_features: opts.renderer_features.clone(),
             vulkan_maps: emu_vmm::VulkanMaps::of_api(self.avd.api_level()),
             metal_present: opts.metal_present,
             vsync_hz: self.avd.vsync_hz(),
@@ -3956,6 +3957,7 @@ mod tests {
                 images: [name, "old"].map(|n| Image::of(n, &s.env.load(n).expect("load"), class)).to_vec(),
                 fit: None,
                 overrides: Vec::new(),
+                pinned: None,
             });
             let value = |key: &str| r.settings.iter().find(|s| s.key == key).map(|s| s.value.clone());
             let mut plan = BootPlan::new(&avd, &Opts::default(), Some(lib64.clone()));

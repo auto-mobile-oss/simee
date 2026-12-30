@@ -37,6 +37,7 @@ mod locale;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod netsim;
 mod on_signal;
+mod pins;
 #[cfg_attr(not(soft), allow(dead_code))]
 mod profile;
 mod provision;
@@ -547,7 +548,7 @@ fn real_main() -> Result<ExitCode> {
             return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(vkprobe::PROBE_FAILED) });
         }
     }
-    let opts = args::parse(std::env::args().skip(1))?;
+    let mut opts = args::parse(std::env::args().skip(1))?;
     // Recorded now, validated where a boot picks a renderer: `-help` and `-provision-renderer`
     // must work with a bad one.
     if let Some(dir) = &opts.renderer {
@@ -622,12 +623,26 @@ fn real_main() -> Result<ExitCode> {
         return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     let name = opts.avd.clone().context("no AVD given (use -avd NAME, or -list-avds)")?;
+    pin(&mut opts)?;
     // An override that can't work is an error, never a quiet other renderer.
     emu_sdk::renderer::check_env_override().map_err(anyhow::Error::msg)?;
     if opts.dry_run {
         return dry_run(&env, &name, &opts);
     }
     boot(&env, &name, &opts, signals, launched)
+}
+
+/// The settings the project pins for this kind of host, put on a boot's options ([`pins`]) and said.
+fn pin(opts: &mut args::Opts) -> Result<()> {
+    let Some(pinned) = pins::find(opts, std::env::current_dir().ok().as_deref()).map_err(anyhow::Error::msg)? else { return Ok(()) };
+    let used = pins::apply(opts, &pinned, |var| std::env::var(var).ok());
+    if let Some(source) = opts.renderer_source {
+        emu_sdk::fork::set_pinned(source);
+    }
+    if !used.is_empty() {
+        eprintln!("emu: {} from {}", used.join(", "), pinned.file.display());
+    }
+    Ok(())
 }
 
 /// `-accel-check`: whether this host can boot a guest, and what runs it or what's missing (stock

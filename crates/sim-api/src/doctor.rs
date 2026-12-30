@@ -213,6 +213,10 @@ pub(crate) fn call(s: &mut crate::methods::Session, p: &Value) -> Result<Value, 
     if recommend && scope == Some(sim_core::platform::Platform::Ios) {
         return Err("recommend is about Android devices: leave platform out, or use android".into());
     }
+    if !recommend && p.get("project_file").is_some_and(|v| !v.is_null()) {
+        return Err("project_file goes with recommend: true".into());
+    }
+    let pinned = if recommend { crate::recommend::pinned(p)? } else { None };
     let m = sim_host::machine();
     let (dev, reason, tried) = developer_dir();
     let xc = dev.as_ref().and_then(|(d, _)| xcode(d));
@@ -299,6 +303,7 @@ pub(crate) fn call(s: &mut crate::methods::Session, p: &Value) -> Result<Value, 
                 kvm: host.kvm,
                 whpx: host.whpx_state.as_ref(),
                 cpus: std::thread::available_parallelism().ok().and_then(|n| u32::try_from(n.get()).ok()),
+                pinned: pinned.clone(),
             };
             crate::recommend::here(s, &known)
         })

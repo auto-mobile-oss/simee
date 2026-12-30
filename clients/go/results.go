@@ -2127,15 +2127,16 @@ type DoctorResultRecommendedFix3 struct {
 
 // DoctorResultRecommendedSettingsItem is part of a result.
 type DoctorResultRecommendedSettingsItem struct {
-	AfterFix         any                                       `json:"after_fix"`
-	AppliedByDefault bool                                      `json:"applied_by_default"`
-	Evidence         json.RawMessage                           `json:"evidence"`
-	Fix              json.RawMessage                           `json:"fix"`
-	Key              DoctorResultRecommendedSettingsItemKey    `json:"key"`
-	OverriddenBy     *string                                   `json:"overridden_by"`
-	Status           DoctorResultRecommendedSettingsItemStatus `json:"status"`
-	Value            any                                       `json:"value"`
-	Why              string                                    `json:"why"`
+	AfterFix         any                                        `json:"after_fix"`
+	AppliedByDefault bool                                       `json:"applied_by_default"`
+	Evidence         json.RawMessage                            `json:"evidence"`
+	Fix              json.RawMessage                            `json:"fix"`
+	Key              DoctorResultRecommendedSettingsItemKey     `json:"key"`
+	OverriddenBy     *string                                    `json:"overridden_by"`
+	Pinned           *DoctorResultRecommendedSettingsItemPinned `json:"pinned"`
+	Status           DoctorResultRecommendedSettingsItemStatus  `json:"status"`
+	Value            any                                        `json:"value"`
+	Why              string                                     `json:"why"`
 }
 
 // DoctorResultRecommendedSettingsItemEvidence is part of a result.
@@ -2173,6 +2174,14 @@ type DoctorResultRecommendedSettingsItemFix2 struct {
 type DoctorResultRecommendedSettingsItemFix3 struct {
 	Doc  string                                      `json:"doc"`
 	Kind DoctorResultRecommendedSettingsItemFix3Kind `json:"kind"`
+}
+
+// DoctorResultRecommendedSettingsItemPinned is part of a result.
+type DoctorResultRecommendedSettingsItemPinned struct {
+	Differs bool    `json:"differs"`
+	File    string  `json:"file"`
+	Value   any     `json:"value"`
+	Why     *string `json:"why"`
 }
 
 // DoctorResultSummary is part of a result.

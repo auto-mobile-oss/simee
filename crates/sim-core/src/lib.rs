@@ -20,6 +20,7 @@ pub mod already;
 pub mod android_hw;
 pub mod android_image;
 pub mod android_install;
+pub mod android_pins;
 pub mod android_project;
 pub mod android_settings;
 pub mod android_setup;

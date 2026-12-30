@@ -1153,6 +1153,8 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
     let (timeout, first) = boot_many_options(p)?;
     let spares = crate::park::park_spare(p, udids.len())?;
     let balloon = balloon_options(p)?;
+    let flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).chain(crate::recommend::project_flags(p)?).collect();
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
     let start = std::time::Instant::now();
     let blocked = udids
         .iter()
@@ -1164,7 +1166,7 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
             d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
         })
         .collect();
-    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, balloon.flags(), &Outcomes(hook, blocked, udids))?;
+    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, &flags, &Outcomes(hook, blocked, udids))?;
     let mut devices: Vec<Value> = outcomes.iter().map(outcome_json).collect();
     if let Some(mib) = balloon.target_mib {
         // Each booted device settles and takes its target on a thread of its own.
@@ -1934,6 +1936,8 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             }
             let mut flags: Vec<String> = balloon.flags().iter().map(|f| (*f).to_owned()).collect();
             flags.extend(hw.flags());
+            // The project's pins: emu reads them, and the flags above win.
+            flags.extend(crate::recommend::project_flags(p)?);
             let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
             if d.running.is_none() && hw.wipe_data {
                 // A wiped userdata has no lock: forget the credential this serve session remembered.

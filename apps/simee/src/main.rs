@@ -4589,7 +4589,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             not_missing(&r, "devices")?;
         }
         Cmd::Doctor { platform, json, fix, yes, check, recommend } => {
-            let params = doctor::params(platform.as_deref(), recommend);
+            let params = doctor::params(platform.as_deref(), recommend, std::env::current_dir().ok().as_deref());
             let mut r = call("doctor", params.clone())?;
             if fix {
                 let mut ask = |q: &str| ask_a_person(q);
@@ -4786,6 +4786,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if wipe_data {
                 params["wipe_data"] = json!(true);
             }
+            doctor::set_project(&mut params, std::env::current_dir().ok().as_deref());
             set_hardware(&mut params, [("gpu", json!(gpu)), ("memory_mb", json!(memory_mb)), ("cores", json!(cores))]);
             if companions {
                 params["companions"] = json!(true);
@@ -4877,6 +4878,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             set_admission(&mut params, admission, admission_timeout);
             set_balloon(&mut params, balloon, balloon_mib);
+            doctor::set_project(&mut params, std::env::current_dir().ok().as_deref());
             let r = call("boot_many", params)?;
             for c in r["cloned"].as_array().into_iter().flatten() {
                 writeln!(err, "simee: cloned {} as {} in {} s", text(&c["device"]), text(&c["name"]), c["clone_s"])?;

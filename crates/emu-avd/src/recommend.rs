@@ -7,6 +7,7 @@
 
 use serde::Serialize;
 use serde_json::{Value, json};
+use sim_core::android_pins::Pinned;
 use sim_core::doctor::{Fix, Level};
 use sim_core::host_class::HostClass;
 use sim_core::support::Kvm;
@@ -123,6 +124,8 @@ pub struct Facts {
     pub fit: Option<Fit>,
     /// Environment variables that take a choice from simee ([`OVERRIDES`]), with their values.
     pub overrides: Vec<(&'static str, String)>,
+    /// What the project pins for this class.
+    pub pinned: Option<Pinned>,
 }
 
 /// The variables that decide a row before simee does, and the row.
@@ -172,6 +175,19 @@ pub struct Setting {
     pub fix: Option<Fix>,
     /// The environment variable that decides it instead, `NAME=value`.
     pub overridden_by: Option<String>,
+    /// What the project's file pins it to.
+    pub pinned: Option<Pin>,
+}
+
+/// A setting's pin in the project file, against what simee would pick.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Pin {
+    pub value: Value,
+    pub file: String,
+    /// It isn't what simee would pick (once the row's `fix` is done, where there is one).
+    pub differs: bool,
+    /// Where it differs, whether simee's pick is known to be better; or why a boot can't have the pinned value.
+    pub why: Option<String>,
 }
 
 fn setting(key: &'static str, value: impl Into<Value>, why: impl Into<String>, evidence: Evidence) -> Setting {
@@ -185,6 +201,7 @@ fn setting(key: &'static str, value: impl Into<Value>, why: impl Into<String>, e
         status: Level::Ok,
         fix: None,
         overridden_by: None,
+        pinned: None,
     }
 }
 
@@ -301,6 +318,7 @@ pub fn recommend(f: &Facts) -> Recommendation {
             OVERRIDES.iter().any(|(v, key)| v == var && *key == s.key) && (s.key != "external_memory" || value.contains(MEMORY_MODE))
         });
         s.overridden_by = var.map(|(var, value)| format!("{var}={value}"));
+        pin(f, s);
     }
     Recommendation {
         host_class,
@@ -311,6 +329,57 @@ pub fn recommend(f: &Facts) -> Recommendation {
         settings,
         stock_equivalent: stock,
     }
+}
+
+/// Sets a row's pin, and fails the row where a boot can't have the pinned value: what it asks for then stops the boot, as the same
+/// flag or variable would.
+fn pin(f: &Facts, s: &mut Setting) {
+    let Some((pinned, value)) = f.pinned.as_ref().and_then(|p| Some((p, p.pins.get(s.key)?))) else { return };
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    // The pin in the row's words.
+    let asked = match (s.key, value.as_str()) {
+        ("accel", Some("auto")) => s.value.clone(),
+        ("accel", Some("on")) if f.class.is_linux() => "kvm".into(),
+        ("accel", Some("on")) => "hvf".into(),
+        ("accel", Some(_)) => "own_cpu".into(),
+        ("gpu", Some(mode)) => {
+            let drivers = f.renderer.as_ref().ok().and_then(Option::as_ref).map(|r| r.drivers).unwrap_or_default();
+            pick::gpu(f.class, Some(mode), None, drivers, Vec::new).0.backend.name().into()
+        }
+        _ => value.clone(),
+    };
+    let best = s.after_fix.clone().unwrap_or_else(|| s.value.clone());
+    let auto = s.key == "accel" && value == "auto";
+    let differs = !best.is_null() && asked != best && !auto;
+    // KVM and a renderer asked for by name are that or nothing; so are the libraries of a driver, and DmaBuf's device.
+    let stops = !auto
+        && s.overridden_by.is_none()
+        && match s.key {
+            "accel" => asked == "kvm" && s.value == "own_cpu",
+            "renderer_source" => asked != s.value && s.value != "named",
+            // Google's lavapipe loads where simee's isn't installed.
+            "gpu" => value == "lavapipe" && s.value == "swiftshader" && matches!(&f.renderer, Ok(Some(r)) if r.drivers.own_lavapipe),
+            "external_memory" => asked == "DmaBuf" && f.udmabuf.is_err(),
+            _ => false,
+        };
+    let mut why = Vec::new();
+    if differs {
+        let known = match &s.evidence {
+            Evidence::Measured { doc } => format!("which was measured ({doc})"),
+            Evidence::Probe { .. } => format!("because {}", s.why),
+            Evidence::Estimate { .. } => "and neither is known to be better: nothing here compared them".to_owned(),
+        };
+        why.push(format!("simee would pick {}, {known}", text(&best)));
+    }
+    if stops {
+        why.push("a boot with it stops with an error on this host as it is".to_owned());
+        s.status = Level::Fail;
+    }
+    if let Some(var) = &s.overridden_by {
+        why.push(format!("{var} wins over it"));
+    }
+    let why = (!why.is_empty()).then(|| why.join("; "));
+    s.pinned = Some(Pin { value, file: pinned.file.display().to_string(), differs, why });
 }
 
 /// Why `emu` boots no guest on a class it isn't built to.

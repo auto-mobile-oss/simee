@@ -334,7 +334,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
                     evidence: {kind: "measured", doc: string} | {kind: "probe", from: string} | {kind: "estimate", from: string},
                     status: "ok"|"info"|"warn"|"fail",
                     fix: {kind: "command", command: string} | {kind: "method", method: string, params: object} | {kind: "doc", doc: string}|null,
-                    overridden_by: string|null}],
+                    overridden_by: string|null,
+                    pinned: {value: any, file: string, differs: boolean, why: string|null}|null}],
                 stock_equivalent: string|null}}"#,
     ),
     (

@@ -2137,6 +2137,7 @@ class DoctorResultRecommendedSettingsItem(TypedDict):
     fix: Optional[Union[DoctorResultRecommendedSettingsItemFix, DoctorResultRecommendedSettingsItemFix2, DoctorResultRecommendedSettingsItemFix3]]
     key: Literal["accel", "gpu", "renderer_source", "x11_libs", "external_memory", "guest_egl", "huge_pages", "memory_mb", "cores", "devices_that_fit"]
     overridden_by: Optional[str]
+    pinned: Optional[DoctorResultRecommendedSettingsItemPinned]
     status: Literal["ok", "info", "warn", "fail"]
     value: Any
     why: str
@@ -2173,6 +2174,13 @@ class DoctorResultRecommendedSettingsItemFix2(TypedDict):
 class DoctorResultRecommendedSettingsItemFix3(TypedDict):
     doc: str
     kind: Literal["doc"]
+
+
+class DoctorResultRecommendedSettingsItemPinned(TypedDict):
+    differs: bool
+    file: str
+    value: Any
+    why: Optional[str]
 
 
 class DoctorResultSummary(TypedDict):
