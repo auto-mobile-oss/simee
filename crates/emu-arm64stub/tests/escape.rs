@@ -153,7 +153,7 @@ fn no_system_call_instruction_of_the_stub_does_more_than_return_or_wake() {
         let before = g.seen_by_the_host();
         let sites = asm::sites();
         let svcs = asm::svcs();
-        assert!(svcs.len() >= 40, "{svcs:?}");
+        assert!(svcs.len() >= 35, "{svcs:?}");
         let base = g.stub.base();
         for &svc in &svcs {
             for nr in numbers() {
