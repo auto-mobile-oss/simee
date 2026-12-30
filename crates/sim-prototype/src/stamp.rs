@@ -49,8 +49,19 @@ pub struct Options<'a> {
 
 /// The capabilities `spec` needs on Android, sorted: what the template app is chosen by.
 pub fn needs(spec: &Value) -> Vec<String> {
-    let all: BTreeSet<String> = required_capabilities(spec, Some(Renderer::Android)).into_iter().map(|r| r.capability).collect();
-    all.into_iter().collect()
+    needed(spec, Renderer::Android).into_iter().collect()
+}
+
+/// The capabilities `spec` needs in an app of its own. The gate table asks for the realtime module for a value taken
+/// from an event, `upsertData` and `maxItems` too, because one runtime version brought them together. Every template's
+/// renderer has those itself; only a spec that names the module, as one with channels must, needs a transport.
+fn needed(spec: &Value, renderer: Renderer) -> BTreeSet<String> {
+    let mut all: BTreeSet<String> = required_capabilities(spec, Some(renderer)).into_iter().map(|r| r.capability).collect();
+    let names = |list: &str, name: &str| strings(&spec["requires"][list]).iter().any(|n| n == name);
+    if !names("platform", "realtime") && !names("capabilities", REALTIME) {
+        all.remove(REALTIME);
+    }
+    all
 }
 
 /// `spec`'s app, or why it can't have one. `spec` is valid already; `capabilities` are the template's.
@@ -84,6 +95,9 @@ pub struct IosApp {
     pub plays_in_background: bool,
     pub icon_background: Option<u32>,
 }
+
+/// Channels to a server.
+const REALTIME: &str = "prototype_platform_realtime_v1";
 
 /// A stamped app has it when its spec needs it: iOS wants a background mode for it.
 const PICTURE_IN_PICTURE: &str = "prototype_platform_media_pip_v1";
@@ -124,7 +138,7 @@ pub fn plan_ios(spec: &Value, options: Options<'_>) -> Result<IosApp, String> {
                 .flatten()
                 .any(|c| c["name"] == name && strings(&c["on"]).iter().any(|on| on == "ios"))
     };
-    let needed: BTreeSet<String> = required_capabilities(spec, Some(Renderer::Ios)).into_iter().map(|r| r.capability).collect();
+    let needed = needed(spec, Renderer::Ios);
     let plays_in_background = needed.contains(PICTURE_IN_PICTURE);
     let missing: BTreeSet<String> = needed.into_iter().filter(|c| !on_ios(c)).collect();
     if !missing.is_empty() {
@@ -340,6 +354,32 @@ mod tests {
         let undeclared = spec("a", json!({"requires": {"platform": ["audioRecorder"]}, "root": button}));
         let e = valid(&undeclared).unwrap_err();
         assert!(format!("{e:?}").contains("requires permission microphone in requires.permissions"), "{e:?}");
+    }
+
+    /// The text of a reply is a value from an event: no channel, so no transport (#4052).
+    #[test]
+    fn a_value_from_an_event_needs_no_channel_and_a_channel_does() {
+        let shell: Vec<String> = template().into_iter().filter(|c| c != REALTIME).collect();
+        let reply = json!({"notifications.reply": [
+            {"type": "setState", "key": "said", "value": {"event": "/reply"}},
+            {"type": "appendData", "path": "/data/all", "value": {"event": "/reply"}, "maxItems": 20}]});
+        let mut requires = json!({"platform": ["notifications"], "permissions": [{"name": "notifications", "purpose": "Messages"}]});
+        let answered = |requires: &Value, more: Value| {
+            let mut spec =
+                spec("chat", json!({"state": {"said": ""}, "data": {"all": []}, "requires": requires, "platform": {"on": reply}}));
+            spec.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            crate::validate_value(&spec, &crate::ValidationOptions::default()).unwrap();
+            spec
+        };
+        let plain = answered(&requires, json!({}));
+        plan(&plain, &shell, Options::default()).unwrap();
+        plan_ios(&plain, Options::default()).unwrap();
+        requires["platform"] = json!(["notifications", "realtime"]);
+        let channel = json!({"channels": {"feed": {"kind": "sse", "url": "https://example.com/feed", "via": "device"}}});
+        let live = answered(&requires, channel);
+        for refused in [plan(&live, &shell, Options::default()).unwrap_err(), plan_ios(&live, Options::default()).unwrap_err()] {
+            assert!(refused.contains(REALTIME), "{refused}");
+        }
     }
 
     #[test]

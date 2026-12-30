@@ -182,7 +182,8 @@ serving the call, then the newest of `prototype-template/` beside simee or one d
 It is refused, with nothing written, when:
 
 - the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders; a map, when
-  `--template` names `base`);
+  `--template` names `base`). A value from an event (`{"event": "/reply"}`), `upsertData` and `maxItems` work without the
+  realtime module; channels don't;
 - `requires.background` names work that needs a foreground service;
 - an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
