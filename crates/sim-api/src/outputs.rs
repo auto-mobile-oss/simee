@@ -47,7 +47,9 @@ const DEFS: &[(&str, &str)] = &[
             acquisition?: {admission: "reuse"|"create", verdict?: string, reasons?: [string], outcome: "pending"|"ready"|"failed",
                 started_at_ms: integer, completed_at_ms?: integer, queue_ms?: integer, admission_wait_ms?: integer, create_ms?: integer, boot_ms?: integer,
                 settle_ms?: integer, ready_ms?: integer, restore_ms?: integer, apps_ms?: integer, total_ms?: integer,
-                baseline?: {name: string, kind: "snapshot"|"golden", golden?: string}, device_type?: string, api_level?: integer,
+                baseline?: {name: string, kind: "snapshot"|"golden", golden?: string},
+                profile?: {name: "slim"|"slim-wallpaper"|"automobile"|"none", from: "golden"|"request", error?: string},
+                earlier_profiles?: {names: ["slim"|"slim-wallpaper"|"automobile"], error?: string}, device_type?: string, api_level?: integer,
                 reset_baseline?: {kind: "created"|"recorded"|"admission"|"no_baseline", unverified?: boolean, error?: string}},
             release?: {disposition: string, outcome: string, revert: {reverted: integer, diverged: integer, revert_failed: integer},
                 phases?: {*: integer}, total_ms?: integer, retired?: boolean, fallback_reason?: string, started_at_ms: integer, completed_at_ms?: integer}}"#,
@@ -608,7 +610,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("scene_locate", "@scene_point"),
     ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load, ...@ui_ready}"),
-    ("profile", "{name: string, failed: [string], disabled?: integer, already?: integer, not_loaded?: [string], enabled?: integer, posters_stopped?: integer}"),
+    ("profile", "{applied?: {*: boolean|null}, name?: string, failed?: [string], disabled?: integer, already?: integer, not_loaded?: [string], enabled?: integer, posters_stopped?: integer}"),
     (
         "clone",
         "{...@device_fields, admission?: @admission, backend_used?: string, fallback_reason?: string, relocated?: {files: integer, links: integer, checkpointed: integer, verified: integer,
@@ -1477,9 +1479,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "info",
-        "{device: @device, data_path?: string, runtime_root?: string|null, avd_dir?: string|null, system_image?: string|null,
+        r#"{device: @device, data_path?: string, runtime_root?: string|null, avd_dir?: string|null, system_image?: string|null,
             profile?: @profile|null, running?: object|null, input?: object|null,
-            disk_full?: [{disk: string, writes: integer, seconds: integer, image: string}]}",
+            disk_full?: [{disk: string, writes: integer, seconds: integer, image: string}]}"#,
     ),
     (
         "network_shape",

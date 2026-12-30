@@ -195,6 +195,10 @@ pub struct Event {
     pub address: u64,
     /// The number of a trapped system call.
     pub syscall: u32,
+    /// The thread ran SVE or SME instructions since it was resumed. Those registers are not in `regs` and are gone: a
+    /// guest is told of neither ([`crate::regs::guest_hwcaps`]), so its kernel should treat this as an undefined
+    /// instruction. Not seen for a thread that stopped at a system call, which discards them anyway.
+    pub sve: bool,
     pub regs: Regs,
 }
 
@@ -204,10 +208,162 @@ struct Vcpu {
     tid: i32,
 }
 
+/// The stub's process: the supervisor's child either way.
+enum Process {
+    Spawned(Child),
+    /// Made by the parent stub's forker. `pid` is 0 until the new process has said it.
+    Forked {
+        pid: i32,
+        ended: Option<ExitStatus>,
+    },
+}
+
+impl Process {
+    fn id(&self) -> u32 {
+        match self {
+            Process::Spawned(child) => child.id(),
+            Process::Forked { pid, .. } => *pid as u32,
+        }
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match self {
+            Process::Spawned(child) => child.try_wait(),
+            Process::Forked { pid, ended } => {
+                if ended.is_none() && *pid > 0 {
+                    let mut status = 0;
+                    // SAFETY: a status in a local.
+                    let r = check(unsafe { libc::waitpid(*pid, &mut status, libc::WNOHANG | libc::__WALL) }.into())?;
+                    if r > 0 {
+                        *ended = Some(ExitStatus::from_raw(status));
+                    }
+                }
+                Ok(*ended)
+            }
+        }
+    }
+
+    fn end(&mut self) {
+        match self {
+            Process::Spawned(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            // Never 0, which would be the supervisor's whole process group.
+            Process::Forked { pid, ended } if *pid > 0 && ended.is_none() => {
+                let mut status = 0;
+                // SAFETY: a child not yet waited for, so the number is still its own.
+                unsafe {
+                    libc::kill(*pid, libc::SIGKILL);
+                    libc::waitpid(*pid, &mut status, libc::__WALL);
+                }
+            }
+            Process::Forked { .. } => {}
+        }
+    }
+}
+
+/// What a new stub process needs from the supervisor: its mailboxes, its acknowledgement and its socket.
+struct Link {
+    channel: Shared,
+    channel_fd: OwnedFd,
+    ack: File,
+    /// The supervisor's end of the socket, and the stub's.
+    control: OwnedFd,
+    theirs: OwnedFd,
+}
+
+impl Link {
+    fn new(config: Config, task_top: u64) -> io::Result<Self> {
+        let channel_fd = memfd(c"simee-stub-channel", 2 * layout::SHARED_LEN)?;
+        seal(&channel_fd)?;
+        let channel = Shared::new(channel_fd.as_raw_fd(), 2 * layout::SHARED_LEN as usize)?;
+        fill(&channel, config, task_top);
+        // SAFETY: flags only.
+        let ack = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        check(ack.into())?;
+        // SAFETY: a descriptor the kernel just made.
+        let ack = File::from(above_standard(unsafe { OwnedFd::from_raw_fd(ack) })?);
+        let mut pair = [0; 2];
+        // SAFETY: two descriptors written to a local of two.
+        check(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, pair.as_mut_ptr()) }.into())?;
+        // SAFETY: descriptors the kernel just made.
+        let (control, theirs) = unsafe { (OwnedFd::from_raw_fd(pair[0]), OwnedFd::from_raw_fd(pair[1])) };
+        Ok(Self { channel, channel_fd, ack, control: above_standard(control)?, theirs: above_standard(theirs)? })
+    }
+}
+
+/// Writes the request page: the stub's constants and its filters.
+fn fill(channel: &Shared, config: Config, task_top: u64) {
+    let Config { vcpus, base, spin } = config;
+    let at = base + layout::REQUEST;
+    let put = |offset: u64, value: u64| channel.word(offset).store(value, Ordering::Relaxed);
+    // SAFETY: a plain query.
+    let hwcap2 = unsafe { libc::getauxval(libc::AT_HWCAP2) };
+    let feature = |bit: u64, feature: u64| if hwcap2 & (1 << bit) != 0 { feature } else { 0 };
+    put(request::VCPUS, vcpus);
+    put(request::TASK_TOP, task_top);
+    put(request::SPIN, spin);
+    put(request::FEATURES, feature(23, layout::FEATURE_SME) | feature(48, layout::FEATURE_FPMR));
+    put(request::ACK_OK, 1);
+    put(request::ACK_FAIL, 1 << 32);
+    put(request::ALL_SIGNALS, u64::MAX);
+    put(request::NO_SIGNALS, 0);
+    let (handler, restorer) = asm::handler();
+    const SA_SIGINFO_ONSTACK_RESTORER: u64 = 4 | 0x0800_0000 | 0x0400_0000;
+    for (i, v) in [base + handler, SA_SIGINFO_ONSTACK_RESTORER, base + restorer, u64::MAX].into_iter().enumerate() {
+        put(request::SIGACTION + 8 * i as u64, v);
+    }
+    for i in 0..vcpus {
+        let stack = base + layout::STACKS + (i << layout::SLOT_SHIFT) + layout::STACK_GAP;
+        for (j, v) in [stack, 0, layout::STACK_LEN].into_iter().enumerate() {
+            put(request::SIGSTACKS + 24 * i + 8 * j as u64, v);
+        }
+    }
+    let sites = asm::sites();
+    for (prog, table, program) in [
+        (request::GUEST_PROG, request::GUEST_FILTER, filter::guest(base, vcpus, sites)),
+        (request::MAPPER_PROG, request::MAPPER_FILTER, filter::mapper(base, task_top)),
+        (request::FORKER_PROG, request::FORKER_FILTER, filter::forker(base, task_top, vcpus, sites)),
+    ] {
+        assert!(program.len() as u64 * 8 <= request::FILTER_MAX);
+        put(prog, program.len() as u64);
+        put(prog + 8, at + table);
+        for (i, x) in program.iter().enumerate() {
+            let word = u64::from(x.code) | u64::from(x.jt) << 16 | u64::from(x.jf) << 24 | u64::from(x.k) << 32;
+            put(table + 8 * i as u64, word);
+        }
+    }
+}
+
+/// Sends one byte with three descriptors.
+fn send(socket: &OwnedFd, fds: [RawFd; 3]) -> io::Result<()> {
+    let byte = 0u8;
+    let mut iov = libc::iovec { iov_base: (&raw const byte).cast_mut().cast(), iov_len: 1 };
+    let mut control = [0u64; 4];
+    // SAFETY: a `msghdr` is integers and pointers, for which zero is a value.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &raw mut iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = size_of_val(&control) as _;
+    // SAFETY: the control buffer is aligned and holds one header with three descriptors (`CMSG_SPACE(12)` is 32), and
+    // every pointer of the message is to a local that outlives the call.
+    unsafe {
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(12) as _;
+        std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(header).cast::<RawFd>(), 3);
+        check(libc::sendmsg(socket.as_raw_fd(), &message, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) as _).map(drop)
+    }
+}
+
 pub struct Stub {
-    child: Child,
+    process: Process,
     channel: Shared,
     ack: File,
+    control: OwnedFd,
     config: Config,
     task_top: u64,
     vcpus: Vec<Vcpu>,
@@ -238,91 +394,99 @@ impl Stub {
     /// A stub over `ram`, each of its vCPU threads stopped at its first event (a `SIGTRAP`) and waiting for
     /// registers. The stub dies with the thread that calls this.
     pub fn spawn(ram: &Ram, config: Config) -> Result<Self, Error> {
-        let Config { vcpus, base, spin } = config;
+        let Config { vcpus, base, .. } = config;
         let task_top = task_top();
         if vcpus == 0 || vcpus > layout::VCPUS_MAX || !base.is_multiple_of(1 << 32) || base + (1 << 32) >= task_top {
             return Err(Error::Refused);
         }
-        let channel_fd = memfd(c"simee-stub-channel", 2 * layout::SHARED_LEN)?;
-        seal(&channel_fd)?;
-        let channel = Shared::new(channel_fd.as_raw_fd(), 2 * layout::SHARED_LEN as usize)?;
-        // SAFETY: flags only.
-        let ack = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-        check(ack.into())?;
-        // SAFETY: a descriptor the kernel just made.
-        let ack = File::from(above_standard(unsafe { OwnedFd::from_raw_fd(ack) })?);
-        let fds = [ram.fd.as_raw_fd(), ack.as_raw_fd()];
-
-        let at = base + layout::REQUEST;
-        let put = |offset: u64, value: u64| channel.word(offset).store(value, Ordering::Relaxed);
-        put(request::VCPUS, vcpus);
-        put(request::TASK_TOP, task_top);
-        put(request::SPIN, spin);
-        put(request::RAM_FD, fds[0] as u64);
-        put(request::ACK_FD, fds[1] as u64);
-        put(request::ACK_OK, 1);
-        put(request::ACK_FAIL, 1 << 32);
-        put(request::ALL_SIGNALS, u64::MAX);
-        let (handler, restorer) = asm::handler();
-        const SA_SIGINFO_ONSTACK_RESTORER: u64 = 4 | 0x0800_0000 | 0x0400_0000;
-        for (i, v) in [base + handler, SA_SIGINFO_ONSTACK_RESTORER, base + restorer, u64::MAX].into_iter().enumerate() {
-            put(request::SIGACTION + 8 * i as u64, v);
-        }
-        for i in 0..vcpus {
-            let stack = base + layout::STACKS + (i << layout::SLOT_SHIFT) + layout::STACK_GAP;
-            for (j, v) in [stack, 0, layout::STACK_LEN].into_iter().enumerate() {
-                put(request::SIGSTACKS + 24 * i + 8 * j as u64, v);
-            }
-        }
-        for (prog, table, program) in [
-            (request::GUEST_PROG, request::GUEST_FILTER, filter::guest(base, vcpus, asm::sites())),
-            (request::MAPPER_PROG, request::MAPPER_FILTER, filter::mapper(base, task_top, fds[0] as u64, fds[1] as u64)),
-        ] {
-            assert!(program.len() as u64 * 8 <= request::FILTER_MAX);
-            put(prog, program.len() as u64);
-            put(prog + 8, at + table);
-            for (i, x) in program.iter().enumerate() {
-                let word = u64::from(x.code) | u64::from(x.jt) << 16 | u64::from(x.jf) << 24 | u64::from(x.k) << 32;
-                put(table + 8 * i as u64, word);
-            }
-        }
+        let Link { channel, channel_fd, ack, control, theirs } = Link::new(config, task_top)?;
+        // The stub's first message, waiting for it when it starts.
+        send(&control, [ram.fd.as_raw_fd(), ack.as_raw_fd(), channel_fd.as_raw_fd()])?;
+        drop(channel_fd);
 
         let file = memfd(c"simee-stub", 0)?;
         let mut file = File::from(file);
         file.write_all(&elf::stub_file(asm::stub_code(), base))?;
         let mut command = Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
-        // The channel is the stub's standard input, which it closes once it has mapped it.
-        command.env_clear().stdin(Stdio::from(channel_fd)).stdout(Stdio::null()).stderr(Stdio::null());
+        command.env_clear().stdin(Stdio::from(theirs)).stdout(Stdio::null()).stderr(Stdio::null());
         // SAFETY: between fork and exec, only system calls over values made before.
         unsafe {
-            command.pre_exec(move || {
+            command.pre_exec(|| {
                 check(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL).into())?;
                 let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
                 check(libc::setrlimit(libc::RLIMIT_CORE, &none).into())?;
-                // Besides the standard three, nothing but these descriptors reaches the stub. CLOSE_RANGE_CLOEXEC.
+                // Besides the standard three, nothing reaches the stub. CLOSE_RANGE_CLOEXEC.
                 check(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32))?;
-                for fd in fds {
-                    check(libc::fcntl(fd, libc::F_SETFD, 0).into())?;
-                }
                 Ok(())
             });
         }
         let child = command.spawn()?;
-        let mut stub = Stub { child, channel, ack, config, task_top, vcpus: vec![Vcpu::default(); vcpus as usize], mapper_seq: 0 };
+        // With the command goes the last of the supervisor's hold on the stub's end of the socket.
+        drop(command);
+        let process = Process::Spawned(child);
+        let mut stub =
+            Stub { process, channel, ack, control, config, task_top, vcpus: vec![Vcpu::default(); vcpus as usize], mapper_seq: 0 };
         stub.acked(Duration::from_secs(10))?;
-        for i in 0..vcpus as usize {
-            let e = stub.wait(i, Duration::from_secs(10))?;
+        stub.started()?;
+        Ok(stub)
+    }
+
+    /// Waits for each vCPU thread's first event.
+    fn started(&mut self) -> Result<(), Error> {
+        for i in 0..self.vcpus.len() {
+            let e = self.wait(i, Duration::from_secs(10))?;
             if e.signal != libc::SIGTRAP {
                 return Err(Error::Refused);
             }
             // Read before the thread runs guest code, which can write its mailbox.
-            stub.vcpus[i].tid = stub.channel.word32(stub.mailbox(i) + mailbox::TID).load(Ordering::Relaxed) as i32;
+            self.vcpus[i].tid = self.channel.word32(self.mailbox(i) + mailbox::TID).load(Ordering::Relaxed) as i32;
         }
-        Ok(stub)
+        Ok(())
+    }
+
+    /// A copy of this stub, for a guest's `fork`: the same pointer authentication keys and the same guest mappings, with
+    /// mailboxes, mapper and acknowledgement of its own, its threads stopped at their first event as after
+    /// [`Stub::spawn`]. Changing a mapping of one no longer changes the other; the pages are guest RAM in both, so
+    /// copying on write is the guest kernel's to arrange, with [`Stub::protect`] in each. The new stub does not depend
+    /// on this one living, and dies with the thread that spawned the first of them.
+    pub fn fork(&mut self) -> Result<Self, Error> {
+        let Link { channel, channel_fd, ack, control, theirs } = Link::new(self.config, self.task_top)?;
+        send(&self.control, [channel_fd.as_raw_fd(), ack.as_raw_fd(), theirs.as_raw_fd()])?;
+        drop((channel_fd, theirs));
+        let process = Process::Forked { pid: 0, ended: None };
+        let (config, task_top) = (self.config, self.task_top);
+        let vcpus = vec![Vcpu::default(); config.vcpus as usize];
+        let mut child = Stub { process, channel, ack, control, config, task_top, vcpus, mapper_seq: 0 };
+        let start = Instant::now();
+        loop {
+            let mut fds = [
+                libc::pollfd { fd: child.ack.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                // No events asked for: a hang-up is reported anyway, and says the new process is gone.
+                libc::pollfd { fd: child.control.as_raw_fd(), events: 0, revents: 0 },
+            ];
+            // SAFETY: two entries of a local.
+            unsafe { libc::poll(fds.as_mut_ptr(), 2, 5) };
+            if fds[0].revents & libc::POLLIN != 0 {
+                child.acked(Duration::from_secs(1))?;
+                break;
+            }
+            self.alive()?;
+            if fds[1].revents & (libc::POLLHUP | libc::POLLERR) != 0 || start.elapsed() > Duration::from_secs(10) {
+                return Err(Error::Refused);
+            }
+        }
+        // Written before the new process had any thread that runs guest code.
+        let pid = child.channel.word32(layout::SHARED_LEN + mailbox::PID).load(Ordering::Acquire) as i32;
+        if pid <= 0 || pid as u32 == self.pid() {
+            return Err(Error::Refused);
+        }
+        child.process = Process::Forked { pid, ended: None };
+        child.started()?;
+        Ok(child)
     }
 
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        self.process.id()
     }
 
     pub fn base(&self) -> u64 {
@@ -338,7 +502,7 @@ impl Stub {
     }
 
     fn alive(&mut self) -> Result<(), Error> {
-        match self.child.try_wait()? {
+        match self.process.try_wait()? {
             Some(status) => Err(Error::Died(status)),
             None => Ok(()),
         }
@@ -379,9 +543,15 @@ impl Stub {
         self.vcpus[vcpu].seen = sequence;
         let word = |o| self.channel.word32(at + o).load(Ordering::Relaxed);
         let mut regs = Regs::default();
+        let long = |o| self.channel.word(at + o).load(Ordering::Relaxed);
         let mut raw = [0u64; 35];
         for (i, r) in raw.iter_mut().enumerate() {
-            *r = self.channel.word(at + mailbox::REGS + 8 * i as u64).load(Ordering::Relaxed);
+            *r = long(mailbox::REGS + 8 * i as u64);
+        }
+        let status = long(mailbox::FPSR);
+        (regs.fpsr, regs.fpcr) = (status as u32, (status >> 32) as u32);
+        for (i, half) in regs.v.as_flattened_mut().iter_mut().enumerate() {
+            *half = long(mailbox::VREGS + 8 * i as u64);
         }
         regs.x.copy_from_slice(&raw[..31]);
         (regs.sp, regs.pc, regs.pstate, regs.tpidr) = (raw[31], raw[32], raw[33], raw[34]);
@@ -390,6 +560,7 @@ impl Stub {
             code: word(mailbox::CODE) as i32,
             address: self.channel.word(at + mailbox::ADDRESS).load(Ordering::Relaxed),
             syscall: word(mailbox::SYSCALL),
+            sve: word(mailbox::SVE) != 0,
             regs,
         })
     }
@@ -400,6 +571,11 @@ impl Stub {
         let raw = regs.x.iter().chain([&regs.sp, &regs.pc, &regs.pstate, &regs.tpidr]);
         for (i, r) in raw.enumerate() {
             self.channel.word(at + mailbox::REGS + 8 * i as u64).store(*r, Ordering::Relaxed);
+        }
+        let status = u64::from(regs.fpsr) | u64::from(regs.fpcr) << 32;
+        self.channel.word(at + mailbox::FPSR).store(status, Ordering::Relaxed);
+        for (i, half) in regs.v.as_flattened().iter().enumerate() {
+            self.channel.word(at + mailbox::VREGS + 8 * i as u64).store(*half, Ordering::Relaxed);
         }
         let reply = self.channel.word32(at + mailbox::REPLY);
         reply.store(self.vcpus[vcpu].seen, Ordering::Release);
@@ -484,7 +660,7 @@ impl Stub {
     pub fn kick(&mut self, vcpu: usize) -> io::Result<()> {
         let tid = self.vcpus[vcpu].tid;
         // SAFETY: integers only.
-        check(unsafe { libc::syscall(libc::SYS_tgkill, self.child.id() as i32, tid, libc::SIGUSR1) }).map(drop)
+        check(unsafe { libc::syscall(libc::SYS_tgkill, self.pid() as i32, tid, libc::SIGUSR1) }).map(drop)
     }
 
     /// Clears a thread's signal mask with `ptrace`, which no mask stops, and lets it go.
@@ -508,7 +684,7 @@ impl Stub {
     pub fn end(&mut self, limit: Duration) -> Option<i32> {
         let start = Instant::now();
         while start.elapsed() < limit {
-            if let Ok(Some(status)) = self.child.try_wait() {
+            if let Ok(Some(status)) = self.process.try_wait() {
                 return status.signal();
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -519,8 +695,7 @@ impl Stub {
 
 impl Drop for Stub {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.process.end();
     }
 }
 

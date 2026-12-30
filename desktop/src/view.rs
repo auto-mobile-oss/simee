@@ -1437,7 +1437,7 @@ mod tests {
         type Scene = fn(&mut State);
         let window = (1240.0, 870.0);
         // (scene, the sheet's card, whether the app's poll runs, whether the card reaches over the inspector)
-        let scenes: [(&str, Scene, &str, bool, bool); 7] = [
+        let scenes: [(&str, Scene, &str, bool, bool); 8] = [
             ("new-device", crate::new_device::scene, "new-device-sheet", true, true),
             ("tool-confirm", crate::palette::confirm_scene, "tool-confirm-sheet", true, false),
             ("palette", crate::palette::scene, "palette", true, true),
@@ -1445,6 +1445,7 @@ mod tests {
             ("settings-light", crate::settings_window::light_scene, "settings-frame", true, true),
             ("settings-confirm", crate::settings_window::confirm_scene, "settings-frame", true, true),
             ("admission", crate::admission::scene, "admission-sheet", false, true),
+            ("lower-memory", crate::lower_memory::scene, "lower-memory-sheet", false, false),
         ];
         for (what, scene, card, polled, reaches) in scenes {
             let mut s = crate::init();

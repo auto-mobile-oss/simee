@@ -327,6 +327,8 @@ impl<'a> Scan<'_, 'a> {
                 self.object(node, "menu", path, |s, menu, at| s.list(menu, "items", at, Self::part));
             }
             "segmentedButton" => self.list(node, "options", path, Self::label_only),
+            "chip" => self.field(node, "label", path, "text"),
+            "badge" => self.field(node, "text", path, "text"),
             "topAppBar" => {
                 self.field(node, "title", path, "text");
                 self.object(node, "navigationIcon", path, Self::part);

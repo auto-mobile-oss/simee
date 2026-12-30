@@ -11,10 +11,11 @@ use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
 use sim_core::broker::disposition::Outcome;
-use sim_core::broker::receipt::{AcquisitionPhases, Baseline, ResetBaseline, ResetBaselineKind};
+use sim_core::broker::receipt::{AcquisitionPhases, Baseline, BootProfile, EarlierProfiles, NO_PROFILE, ResetBaseline, ResetBaselineKind};
 use sim_core::broker::requirement::{self, Provision, Requirement};
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
 use sim_core::form_factor::FormFactor;
+use sim_core::launchd_profiles;
 use sim_core::platform::Platform;
 
 use super::{Listed, lease, refuse, state};
@@ -82,6 +83,8 @@ pub(super) struct Target<'a> {
     pub booted: bool,
     /// The broker made it for this session.
     pub created: bool,
+    /// A session made it, this one or an earlier: a profile on it is nobody's to keep.
+    pub ours: bool,
     /// The device type or AVD profile it is of, and on Android its image's API level.
     pub device_type: Option<&'a str>,
     pub api_level: Option<u64>,
@@ -95,6 +98,10 @@ pub(super) struct Ready {
     pub phases: AcquisitionPhases,
     /// What the device is put at first; a device made for the session is at it already.
     pub baseline: Option<Baseline>,
+    /// What its boot is to use at first, then what it used: none for a device that ran.
+    pub profile: Option<BootProfile>,
+    /// The profiles on it that the open didn't apply.
+    pub earlier_profiles: Option<EarlierProfiles>,
     /// Its boot was canceled, and has undone itself: the device is off, or another call booted it.
     pub boot_undone: bool,
     /// What the session's end puts the device back to.
@@ -212,6 +219,95 @@ fn reset_baseline(
     }
 }
 
+/// The profiles on the simulator by simee's ledger beside its launchd overrides (`profile` without a `name`), each with
+/// whether it is in force. Not the session records: a boot that failed, a pruned session and a `profile` call
+/// are in the ledger too.
+fn on_device(t: &mut dyn Methods, id: &str) -> Result<Vec<(String, Option<bool>)>, String> {
+    let read = |e: &str| format!("which profiles are on it can't be read: {e}");
+    let on = t.call("profile", &json!({"device": id})).map_err(|e| read(&e))?;
+    let on = on["applied"].as_object().ok_or_else(|| read("the answer has no `applied`"))?;
+    Ok(on.iter().map(|(name, on)| (name.clone(), on.as_bool())).collect())
+}
+
+/// Turns the jobs of the profiles `on` a device that is off on again before its boot with `wanted` (#6186).
+/// What stays off of them.
+fn take_off(t: &mut dyn Methods, target: &Target<'_>, on: &[(String, Option<bool>)], wanted: &str) -> Vec<String> {
+    let mut left = Vec::new();
+    for (i, (name, _)) in on.iter().enumerate().filter(|(_, (name, _))| name != wanted) {
+        let p = json!({"device": target.id, "name": name, "undo": true, "owner": target.owner});
+        let done = match t.call("profile", &p) {
+            Ok(done) => done,
+            Err(e) => {
+                left.push(format!("the jobs of `{name}`, from before, may still be off: {e}"));
+                continue;
+            }
+        };
+        // A job another of them holds goes on with that one, and one of `wanted` is to be off.
+        let held = |label: &str| {
+            let after = on[i + 1..].iter().map(|(n, _)| n.as_str()).chain([wanted]);
+            after.flat_map(launchd_profiles::jobs).any(|j| j.label == label)
+        };
+        let still: Vec<&str> = ["failed", "kept"]
+            .iter()
+            .filter_map(|k| done[*k].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|l| !held(l))
+            .collect();
+        if !still.is_empty() {
+            left.push(format!("jobs of `{name}`, from before, are still off: {}", still.join(", ")));
+        }
+    }
+    left
+}
+
+/// Says what is on the simulator beside what this open's boot applied: `errors` are what reading or undoing
+/// gave. A profile the open asked for isn't clean then.
+fn say_earlier(t: &mut dyn Methods, id: &str, mut errors: Vec<String>, ready: &mut Ready) {
+    let mut names = Vec::new();
+    match on_device(t, id) {
+        Ok(on) => {
+            let applied = ready.profile.as_ref().map(|p| p.name.as_str());
+            for (name, on) in on.into_iter().filter(|(n, on)| Some(n.as_str()) != applied && *on != Some(false)) {
+                if on.is_none() {
+                    errors.push(format!("`{name}` was applied, and whether this runtime kept it isn't known"));
+                }
+                names.push(name);
+            }
+        }
+        Err(e) if !errors.contains(&e) => errors.push(e),
+        Err(_) => {}
+    }
+    if names.is_empty() && errors.is_empty() {
+        return;
+    }
+    if let Some(profile) = &mut ready.profile {
+        let on = (!names.is_empty()).then(|| format!("from before the open, still on: {}", names.join(", ")));
+        let all: Vec<String> = profile.error.take().into_iter().chain(on).chain(errors.iter().cloned()).collect();
+        profile.error = Some(all.join("; "));
+    }
+    ready.earlier_profiles = Some(EarlierProfiles { names, error: (!errors.is_empty()).then(|| errors.join("; ")) });
+}
+
+/// What a boot with the profile `wanted` did, by its answer; none when it only waited for another call's plain boot.
+fn used(wanted: BootProfile, booted: &Value) -> Option<BootProfile> {
+    let did = &booted["profile"];
+    let error = if wanted.name == NO_PROFILE {
+        if booted["was_booted"] == true {
+            return None;
+        }
+        None
+    } else if let Some(e) = did["error"].as_str() {
+        Some(e.to_owned())
+    } else if did["name"] != wanted.name.as_str() {
+        Some("`boot` didn't say that it applied it".to_owned())
+    } else {
+        let on: Vec<&str> = did["failed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        (!on.is_empty()).then(|| format!("jobs of it are still on: {}", on.join(", ")))
+    };
+    Some(BootProfile { error, ..wanted })
+}
+
 /// Boots the device if it is off, waits until it answers, puts it at the requirement's `state`,
 /// records its `reset` baseline when it has none, and puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
 pub(super) fn prepare(
@@ -222,13 +318,24 @@ pub(super) fn prepare(
     ready: &mut Ready,
 ) -> Result<(), Fail> {
     let (id, owner) = (target.id, target.owner);
+    let ios = target.platform == Platform::Ios;
     if !target.booted {
         let started = deadline.now();
+        // One just made has none: a clone doesn't inherit them.
+        let before = if ios && !target.created { on_device(t, id) } else { Ok(Vec::new()) };
+        let look_again = before.as_ref().map_or(true, |on| !on.is_empty());
+        let errors = match before {
+            // Only from a device a session made: on any other they may be its owner's.
+            Ok(on) if target.ours => take_off(t, target, &on, ready.profile.as_ref().map_or(NO_PROFILE, |w| &w.name)),
+            Ok(_) => Vec::new(),
+            Err(e) => vec![e],
+        };
         let mut p = json!({"device": id, "owner": owner, "timeout_s": deadline.left_s("boot")?});
+        if let Some(wanted) = ready.profile.as_ref().filter(|w| w.name != NO_PROFILE) {
+            p["profile"] = json!(wanted.name);
+        }
         // SpringBoard's screen reads: the native reader is for iPhones and iPads.
-        if target.platform == Platform::Ios
-            && matches!(target.form_factor, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable))
-        {
+        if ios && matches!(target.form_factor, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)) {
             p["ready"] = json!("ui");
         }
         let booted = t.call("boot", &p);
@@ -239,6 +346,17 @@ pub(super) fn prepare(
             return Err(Fail::Device(format!("boot: its screen never read: {}", booted["ui_error"])));
         }
         ready.phases.boot_ms = Some(deadline.now().saturating_sub(started));
+        ready.profile = ready.profile.take().and_then(|wanted| used(wanted, &booted));
+        // Somebody else's boot may have brought a profile.
+        if look_again || (ios && booted["was_booted"] == true) {
+            say_earlier(t, id, errors, ready);
+        }
+    } else {
+        // Left as it is: this open applied nothing.
+        ready.profile = None;
+        if ios {
+            say_earlier(t, id, Vec::new(), ready);
+        }
     }
     // A list of apps needs the package manager (installd on iOS): a device that is on and still
     // coming up doesn't answer it.
@@ -332,7 +450,8 @@ pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[S
     let (platform, booted, created, installed) = (target.platform, target.booted, target.created, installed.to_vec());
     let step = move || {
         let (id, owner, pools) = (&*id, &*owner, pools.as_deref());
-        let target = Target { id, platform, form_factor: None, owner, booted, created, device_type: None, api_level: None, pools };
+        let target =
+            Target { id, platform, form_factor: None, owner, booted, created, ours: created, device_type: None, api_level: None, pools };
         undo(&mut *apart(), &target, &installed, false)
     };
     let _acting = crate::lease::acting(None, Some(target.owner));

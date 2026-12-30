@@ -7,13 +7,16 @@
 //!
 //! What can't be restored is refused (`state_unavailable`), never recorded and passed over.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
-use sim_core::broker::receipt::{Baseline, BaselineKind};
+use sim_core::broker::receipt::{Baseline, BaselineKind, BootProfile, NO_PROFILE, ProfileFrom};
 use sim_core::broker::requirement::Requirement;
 use sim_core::platform::Platform;
 
+use super::asked::is_profile;
 use super::prepare::{CREATED_BY, Deadline, Fail};
 use super::{Listed, Record, refuse};
 
@@ -42,6 +45,31 @@ pub(super) fn golden(goldens: &[Value], name: &str) -> Result<Option<Baseline>, 
         return Err(refuse(Code::StateUnavailable, format!("the golden `{name}` is stale ({why}): `golden_ensure` rebuilds it")));
     }
     Ok(Some(Baseline { name: name.to_owned(), kind: BaselineKind::Golden, golden: g["udid"].as_str().map(str::to_owned) }))
+}
+
+/// The profile the golden `b` was built with, which its clones boot with (#6186); a record without one is of a
+/// golden built with none. The refusal when this simee doesn't have it: a newer one made the golden, and a
+/// clone booted with a guess may run what the golden never did.
+pub(super) fn golden_profile(goldens: &[Value], b: &Baseline) -> Result<BootProfile, String> {
+    let name = goldens.iter().find(|g| g["udid"].as_str() == b.golden.as_deref()).and_then(|g| g["profile"].as_str());
+    let name = name.unwrap_or(NO_PROFILE);
+    if is_profile(name) {
+        return Ok(from_golden(name));
+    }
+    let or =
+        "name the `profile` to boot its clone with in `session_open` (`none` for a plain boot), or build it again with `golden_ensure`";
+    let why = format!("the golden `{}` was built with the profile `{name}`, which this simee doesn't have: {or}", b.name);
+    Err(refuse(Code::StateUnavailable, why))
+}
+
+fn from_golden(name: &str) -> BootProfile {
+    BootProfile { name: name.to_owned(), from: ProfileFrom::Golden, error: None }
+}
+
+/// The devices sessions made: no profile on them is anybody's but a session's.
+pub(super) fn made(records: &[Record]) -> BTreeSet<String> {
+    let clone = |r: &Record| r.receipt.acquisition.as_ref().and_then(|a| a.baseline.as_ref()).is_some_and(|b| b.golden.is_some());
+    records.iter().filter(|r| r.created || clone(r)).map(|r| r.device.clone()).collect()
 }
 
 /// How `device` can be put at `name`: its snapshot, or the golden it is a session's clone of.
