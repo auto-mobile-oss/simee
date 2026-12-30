@@ -67,24 +67,86 @@ device lock; "Crash recovery": a claimed release is resumed at most 3 times, the
 marked dirty and the release finishes). #2461 and the maintainer implement them. The spec doesn't
 model the resume budget yet: `BrokerLease.cfg` passes `ReleasedIfMaintainerRecovers` without it.
 
-### Check it
+Bounds: 3 clients, 2 calls each, 3 leases.
 
-`scripts/check-broker-lease.sh` runs every config above, each against its expected exit code (a
-passing config passes; a seeded-gap config must still fail). It runs
-[tlala](https://github.com/tinkworks/tlala), a checker that answers as TLC does and needs no Java:
-`scripts/tlala-fetch.sh` downloads its binary, pinned by version and SHA-256 (Linux x86_64 and arm64,
-macOS arm64; elsewhere, build tlala and set `TLALA` to it). No PR workflow runs it: it is a local
-check when the spec or the broker design changes.
+## VcpuLifecycle
 
-By hand, each check is one command (`--no-deadlock` because the call bounds make terminal states
-expected):
+`VcpuLifecycle.tla` models how one machine's vCPU threads start, stop and are joined (#2286): `spawn_vcpus`, which
+every backend's `start_vcpus` goes through, `Cpus::request_stop` with each backend's `force_exit_all`
+(`crates/emu-vmm/src/vcpu.rs`, `hv/*.rs`), and the teardown in `machine.rs`.
+
+What is modeled: the starter spawns one thread per vCPU in turn, and a spawn can fail. A thread registers for kicks,
+then loops: it checks for the stop, enters the guest, and leaves it when the guest exits (never forced), on a kick,
+or on a fault or power-off, which requests the stop itself. The starter waits for a stop, requests it and joins the
+threads in order.
+
+Not modeled: threads that wait in the host (a parked or powered-off vCPU, the guest clock's gate, a sleeping guest),
+the renderer and device threads, and what a vCPU does in the guest.
+
+| Name | Kind | Says |
+| --- | --- | --- |
+| `AllJoined` | invariant | when the starter has returned, with or without an error, no vCPU thread is left unjoined |
+| `StopTerminates` | liveness | a requested stop ends with every thread joined, even with one blocked in the guest |
+
+| Config | Expected |
+| --- | --- |
+| `VcpuLifecycle.cfg` | both, for KVM and Hypervisor.framework, whose kick waits for a vCPU's next entry: no error |
+| `VcpuLifecycleRepeat.cfg` | both, for WHPX, whose helper kicks until no thread runs: no error |
+| `VcpuLifecycleNoCleanup.cfg` | `AllJoined` violated: a failed spawn left the threads before it running. This model found it, and #3857 fixed it |
+| `VcpuLifecycleKickOnce.cfg` | `StopTerminates` violated: one kick that doesn't wait misses a thread about to enter the guest |
+| `VcpuLifecycleRegisterLate.cfg` | `StopTerminates` violated: a thread that checks for the stop before it registers misses the kick (the rule `Kicks::register` states) |
+
+Bounds: 3 vCPUs.
+
+## ObserveDiff
+
+`ObserveDiff.tla` models the observe/watch diff protocol of [docs/observe.md](../observe.md) ("Applying a diff",
+"Watching"; #2286, from #2112): the feed behind `watch` (`FeedState` and `Feed::poll` in
+`crates/sim-api/src/observe.rs`) and a client that applies its diffs (`wire::Frame::apply`,
+`crates/sim-a11y/src/wire.rs`).
+
+What is modeled: a tree is a map from keys to values and a diff carries the keys that changed, so a diff applied to
+the wrong base gives a wrong tree. A cursor is a position in the feed; diffs, resets and UI events each take the
+next one. A read that moves only `seq` waits as a carry until the next answer or diff. The feed drops its oldest
+diffs, and the reader restarts with `seq` from 1. The client applies every diff after its cursor in order, checks
+`epoch` and `base_seq`, and comes back without a cursor when it refuses one.
+
+Not modeled: windows and their hashes (which would catch some wrong trees too), `child_keys` walks, waiting with
+`wait_ms`, the end of a feed, and several clients. The reader and the feed's thread are one step: the stream
+between them keeps its order.
+
+| Name | Kind | Says |
+| --- | --- | --- |
+| `ClientCorrect` | invariant | the client's tree is the tree of the frame it names, the one a whole frame gives |
+| `NeverRefused` | invariant | the feed never gives a diff its client can't apply |
+| `Converges` | liveness | once reads stop, a client that keeps watching reaches the feed's frame |
+
+| Config | Expected |
+| --- | --- |
+| `ObserveDiff.cfg` | both invariants, the code: no error |
+| `ObserveDiffLiveness.cfg` | `Converges`: no error |
+| `ObserveDiffSameEpoch.cfg` | both invariants with a restart that keeps the epoch: no error, since a reset puts older cursors out of reach |
+| `ObserveDiffResetInReach.cfg` | `NeverRefused` violated: without that, the feed gives a diff of the new history, and the client's epoch check refuses it |
+| `ObserveDiffNoEpoch.cfg` | `ClientCorrect` violated: without either, the diff applies to the old tree |
+| `ObserveDiffCarryLate.cfg` | `NeverRefused` violated: a diff given ahead of the waiting carry leads from a read the client never got |
+
+So two rules keep a client right across a restart, and either is enough: the feed's positions, and the epoch for a
+receiver that has only the diffs (a recording, the reader's own stream).
+
+Bounds: 2 keys with 2 values, 5 reads, and one each of restart, dropped diff and UI event.
+
+## Check them
+
+`scripts/check-specs.sh` runs every config above, each against its expected exit code: a passing config passes, a
+seeded-gap config must still fail. Name specs to run only those. It uses [tlala](https://github.com/tinkworks/tlala),
+a checker that answers as TLC does and needs no Java: `scripts/tlala-fetch.sh` downloads its binary, pinned by version
+and SHA-256 (Linux x86_64 and arm64, macOS arm64; elsewhere, build tlala and set `TLALA` to it). The `models` workflow
+runs it when a spec or the code it names changes; it isn't part of `ci-ok`.
+
+By hand, each check is one command (`--no-deadlock` because the bounds make terminal states expected):
 
 ```bash
 "$(scripts/tlala-fetch.sh)" check docs/specs/BrokerLease.tla --config docs/specs/BrokerLease.cfg --no-deadlock
 ```
 
-Bounds: 3 clients, 2 calls each, 3 leases.
-
-Last run of `scripts/check-broker-lease.sh` (tlala 0.1.2, M3 Max, macOS, 2026-12-25): every config gave its
-expected result, about 3 s in all. The safety and the liveness config each generated 1,453,372 states (556,474
-distinct), depth 37, no error: the counts of the last run with TLC.
+LASTRUN

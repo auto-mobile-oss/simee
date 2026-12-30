@@ -1,0 +1,76 @@
+name: models
+
+# The concurrency models (docs/verification.md "Concurrency models") and the TLA+ specs (docs/specs), on a pull request or push that touches
+# what they are about, and weekly, so a fetch that stops working shows up before a change needs it.
+# Not part of `ci-ok`.
+on:
+  pull_request:
+    paths:
+      - crates/sim-seqlock/**
+      - apps/emu/src/display_server.rs
+      - crates/sim-android/src/display.rs
+      - docs/specs/**
+      - scripts/check-loom.sh
+      - scripts/check-specs.sh
+      - scripts/tlala-fetch.sh
+      - crates/emu-vmm/src/vcpu.rs
+      - crates/emu-vmm/src/hv/**
+      - crates/emu-kvm/src/kick*.rs
+      - crates/sim-api/src/observe.rs
+      - crates/sim-a11y/src/wire.rs
+      - rust-toolchain.toml
+      - .github/workflows/models.yml
+  push:
+    branches: [main]
+    paths:
+      - crates/sim-seqlock/**
+      - apps/emu/src/display_server.rs
+      - crates/sim-android/src/display.rs
+      - docs/specs/**
+      - scripts/check-loom.sh
+      - scripts/check-specs.sh
+      - scripts/tlala-fetch.sh
+      - crates/emu-vmm/src/vcpu.rs
+      - crates/emu-vmm/src/hv/**
+      - crates/emu-kvm/src/kick*.rs
+      - crates/sim-api/src/observe.rs
+      - crates/sim-a11y/src/wire.rs
+      - rust-toolchain.toml
+      - .github/workflows/models.yml
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: models-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: 10
+
+jobs:
+  # Every schedule of the frame ring's writer and reader: about a minute, most of it the build.
+  loom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: The frame ring's seqlock
+        run: scripts/check-loom.sh
+
+  # Every config in docs/specs with the result its README lists.
+  specs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-specs.sh
