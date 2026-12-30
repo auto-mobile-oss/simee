@@ -1,0 +1,43 @@
+name: KVM arm64 Android
+
+# An arm64 Android boot under emu's KVM backend, with KVM nested in QEMU TCG on a hosted arm64 runner
+# (no hosted arm64 runner has /dev/kvm). Slow and correct: scripts/kvm-android.sh, #6224. Runs on
+# demand and when the job itself changes.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/kvm-android.yml
+      - scripts/kvm-android.sh
+
+concurrency:
+  group: kvm-android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  boot:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -q
+          scripts/ci/apt-install.sh qemu-system-arm
+      - run: scripts/kvm-android.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: kvm-android-log
+          path: target/kvm-android/boot.log
+          if-no-files-found: ignore

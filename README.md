@@ -226,10 +226,9 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 
 - iOS needs an Apple silicon Mac (Intel: [#241](https://github.com/auto-mobile-oss/simee/issues/241)). Android
   runs on Apple silicon (Intel: [#242](https://github.com/auto-mobile-oss/simee/issues/242)), and on x86_64 Linux
-  (x86_64 images). Without KVM it is slow, and its CPU is new, and apps crash more often than on KVM (see above). arm64 Linux with KVM boots the board (a Linux
-  guest, under KVM inside an emulated machine in CI), but no Android image has been booted on
-  arm64 KVM hardware yet. KVM boots attach the renderer on software Vulkan (lavapipe), also
-  unverified with a guest
+  (x86_64 images). Without KVM it is slow, and its CPU is new, and apps crash more often than on KVM (see above). arm64 Linux with KVM has booted one
+  Android image (API 36, to the launcher, drawn on software Vulkan), in a nested Linux VM on a Mac;
+  no bare-metal host yet, and no published numbers
   ([#54](https://github.com/auto-mobile-oss/simee/issues/54)).
 - No whole-machine Android snapshots, so every boot is a full boot (`simee snapshot` saves apps, their data and settings).
 - `emu` doesn't implement some of the SDK emulator's flags: `-snapshot`, `-dns-server`, `-http-proxy`,
