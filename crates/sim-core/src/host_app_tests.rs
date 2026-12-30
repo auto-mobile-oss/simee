@@ -167,3 +167,31 @@ fn the_reviewed_list_is_sorted_with_a_reason_for_each() {
     assert!(REVIEWED.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)), "sorted by kind and name, each once");
     assert_eq!(reviewed().lines().count(), REVIEWED.len());
 }
+
+#[test]
+fn dns_is_names_and_servers_as_lines() {
+    let lines = dns(
+        &json!({"hosts": {"api.example.com": "127.0.0.1", "six.test.": "::1"}, "servers": ["192.0.2.1", "127.0.0.1:5353", "[::1]:54"]}),
+    );
+    assert_eq!(
+        lines.as_ref().map(Option::as_deref),
+        Ok(Some("host api.example.com 127.0.0.1\nhost six.test. ::1\nserver 192.0.2.1:53\nserver 127.0.0.1:5353\nserver [::1]:54\n"))
+    );
+    for none in [json!(null), json!({}), json!({"hosts": {}, "servers": []})] {
+        assert_eq!(dns(&none), Ok(None), "{none}");
+    }
+    for bad in [
+        json!("1.1.1.1"),
+        json!({"host": {}}),
+        json!({"hosts": ["a"]}),
+        json!({"hosts": {"a b": "127.0.0.1"}}),
+        json!({"hosts": {"a\nserver 1.1.1.1": "127.0.0.1"}}),
+        json!({"hosts": {"a..b": "127.0.0.1"}}),
+        json!({"hosts": {"a": "b.example"}}),
+        json!({"servers": "1.1.1.1"}),
+        json!({"servers": ["one.example"]}),
+        json!({"servers": ["127.0.0.1:0"]}),
+    ] {
+        assert!(dns(&bad).is_err(), "{bad}");
+    }
+}

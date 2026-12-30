@@ -358,6 +358,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
         "runtime" if method == "host_app" => Str,
         "network" if method == "host_app" => Bool,
+        "dns" if method == "host_app" => Obj,
         "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
