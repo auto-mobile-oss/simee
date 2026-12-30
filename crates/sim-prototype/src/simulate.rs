@@ -17,6 +17,9 @@ pub const MAX_ADVANCE_MS: u64 = 604_800_000;
 /// The longest step a runtime takes in one message, in milliseconds.
 pub const ADVANCE_STEP_MS: u64 = 3_600_000;
 
+/// The event a simulated push is delivered as (#4093). Its data is the push.
+pub const PUSH_EVENT: &str = "notifications.push";
+
 /// The steps a clock step of `ms` is sent as.
 pub fn advance_steps(ms: u64) -> impl Iterator<Item = u64> {
     (0..ms.div_ceil(ADVANCE_STEP_MS)).map(move |n| (ms - n * ADVANCE_STEP_MS).min(ADVANCE_STEP_MS))
@@ -49,6 +52,9 @@ pub fn check_event(event: &str, data: &Value) -> Result<(), String> {
     let Some(fields) = data.as_object() else {
         return Err("`data` must be a JSON object, the event's payload".into());
     };
+    if event == PUSH_EVENT {
+        return check_push(data, fields);
+    }
     let bytes = json!({"event": event, "data": data, "simulated": true}).to_string().len();
     let most = budget();
     if bytes > most {
@@ -60,6 +66,52 @@ pub fn check_event(event: &str, data: &Value) -> Result<(), String> {
             .into());
     }
     crate::ble::check_event(event, fields).map_err(|e| format!("`data`: {e}"))
+}
+
+/// The most a push weighs as compact JSON, in bytes: APNs' own limit.
+const MAX_PUSH_BYTES: usize = 4096;
+
+/// Whether `push` is one a device takes: `{type, data?, notification?}`, a port of AutoMobile's `prototypePush.ts`.
+fn check_push(push: &Value, fields: &Map<String, Value>) -> Result<(), String> {
+    let shape = "`data` for notifications.push is {type, data?: an object, notification?: {title, body?, channel?, group?, badge?}}";
+    let key = |v: &Value| v.as_str().is_some_and(crate::template::state_key);
+    let text = |v: &Value, most: usize| v.as_str().is_some_and(|s| s.encode_utf16().count() <= most);
+    if let Some(extra) = fields.keys().find(|k| !matches!(k.as_str(), "type" | "data" | "notification")) {
+        return Err(format!("{shape}; it has `{extra}`"));
+    }
+    if !fields.get("type").is_some_and(key) {
+        return Err(format!("{shape}; `type` is a name such as `message` (letters, digits and _)"));
+    }
+    if fields.get("data").is_some_and(|d| !d.is_object()) {
+        return Err(format!("{shape}; its own `data` is not an object"));
+    }
+    if let Some(alert) = fields.get("notification") {
+        let alert = alert.as_object().ok_or_else(|| format!("{shape}; `notification` is not an object"))?;
+        if !alert.contains_key("title") {
+            return Err(format!("{shape}; `notification` has no `title`"));
+        }
+        for (name, value) in alert {
+            let ok = match name.as_str() {
+                "title" => text(value, 128) && value.as_str().is_some_and(|s| !s.trim().is_empty()),
+                "body" => text(value, 1024),
+                "group" => text(value, 128),
+                "channel" => key(value),
+                "badge" => value.as_u64().is_some_and(|n| n <= 9999),
+                _ => return Err(format!("{shape}; `notification` has `{name}`")),
+            };
+            if !ok {
+                return Err(format!(
+                    "`notification.{name}` of the push is not valid: `title` is 1 to 128 characters, `body` up to 1024, `group` up to 128, \
+                     `channel` a declared channel's id, `badge` 0 to 9999"
+                ));
+            }
+        }
+    }
+    let bytes = push.to_string().len();
+    if bytes > MAX_PUSH_BYTES {
+        return Err(format!("the push is {bytes} bytes, over the {MAX_PUSH_BYTES}-byte limit APNs has too; send less `data`"));
+    }
+    Ok(())
 }
 
 /// What the fake store takes from a host; whether the product is held, or the transaction open, is the
@@ -149,6 +201,10 @@ mod tests {
     #[test]
     fn an_event_is_one_the_contract_has_with_an_object_that_fits() {
         check_event("location.updated", &json!({"latitude": 1})).unwrap();
+        let alert = json!({"title": "Ada", "body": "Hi", "channel": "chat", "group": "g", "badge": 1});
+        for push in [json!({"type": "m"}), json!({"type": "m", "data": {"x": "y".repeat(4060)}}), json!({"type": "m", "notification": alert})] {
+            check_event("notifications.push", &push).unwrap();
+        }
         for data in [json!({"productId": "pro", "change": "renew"}), json!({"transactionId": "t1", "resolution": "declined"})] {
             check_event("commerce.entitlementsChanged", &data).unwrap();
         }
@@ -163,6 +219,16 @@ mod tests {
             ("commerce.entitlementsChanged", json!({"productId": "pro", "change": "renew", "receipt": "r"}), "is {productId, change"),
             ("commerce.entitlementsChanged", json!({"transactionId": "t1", "resolution": "maybe"}), "is {productId, change"),
             ("ble.adapter", json!({"peripherals": [{"id": "x"}]}), "`data`: peripherals[0].name must be"),
+            ("notifications.push", json!({}), "`type` is a name"),
+            ("notifications.push", json!({"type": "a b"}), "`type` is a name"),
+            ("notifications.push", json!({"type": "m", "to": 1}), "it has `to`"),
+            ("notifications.push", json!({"type": "m", "data": 1}), "not an object"),
+            ("notifications.push", json!({"type": "m", "notification": 1}), "`notification` is not an object"),
+            ("notifications.push", json!({"type": "m", "notification": {"body": "b"}}), "has no `title`"),
+            ("notifications.push", json!({"type": "m", "notification": {"title": " "}}), "`notification.title`"),
+            ("notifications.push", json!({"type": "m", "notification": {"title": "t", "badge": 10000}}), "`notification.badge`"),
+            ("notifications.push", json!({"type": "m", "notification": {"title": "t", "sound": "x"}}), "has `sound`"),
+            ("notifications.push", json!({"type": "m", "data": {"x": "y".repeat(4096)}}), "over the 4096-byte limit"),
         ] {
             let e = check_event(event, &data).unwrap_err();
             assert!(e.contains(want), "{event}: {e}");

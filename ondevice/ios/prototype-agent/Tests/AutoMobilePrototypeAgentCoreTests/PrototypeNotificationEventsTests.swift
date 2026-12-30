@@ -76,6 +76,79 @@ final class PrototypeNotificationEventsTests: XCTestCase {
         XCTAssertNil(stopped)
     }
 
+    private func traces() throws -> [[String: JSONValue]] {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0 ..< 5 { root.deleteLastPathComponent() }
+        let file = root.appendingPathComponent("test/fixtures/prototype-spec/push/traces.json")
+        guard case let .array(traces) = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))
+        else { return [] }
+        return traces.compactMap(\.objectFields)
+    }
+
+    private func shown(_ spec: JSONValue) throws -> (PrototypePlatformDriver, PrototypeSession) {
+        let registry = PrototypePlatformRegistry(modules: [PrototypeNotificationsModule(client: client)])
+        let spec = try JSONDecoder().decode(PrototypeSpec.self, from: JSONEncoder().encode(spec))
+        registry.configureNotifications(for: spec)
+        var session = PrototypeSession()
+        _ = session.show(spec)
+        return (PrototypePlatformDriver(registry: registry, clock: ManualClock()), session)
+    }
+
+    func testAPushRunsTheHandlerOrPostsItsAlertAsTheSharedTracesSay() async throws {
+        let traces = try traces()
+        XCTAssertFalse(traces.isEmpty)
+        for trace in traces {
+            let name = trace["name"]?.stringValue ?? ""
+            client.requests = []
+            var (driver, session) = try shown(XCTUnwrap(trace["spec"]))
+            guard case let .array(steps)? = trace["steps"] else { return XCTFail(name) }
+            for step in steps {
+                let push = try XCTUnwrap(step.objectFields?["push"])
+                let expect = try XCTUnwrap(step.objectFields?["expect"]?.objectFields)
+                var delivered: [PlatformEvent] = []
+                driver.onEvent = { delivered.append($0) }
+                let id = try XCTUnwrap(session.spec?.id)
+                let outcome = try await driver.push(id: id, push: push, appState: "active", session: session).get()
+                let event = try XCTUnwrap(delivered.first)
+                let events = try session.deliverPlatformEvent(
+                    event.event, data: event.data, simulated: event.simulated, reported: event.reported
+                )
+                XCTAssertEqual(session.data, expect["data"]?.objectFields, name)
+                XCTAssertEqual(session.state, expect["state"]?.objectFields, name)
+                guard case let .array(wanted)? = expect["events"] else { return XCTFail(name) }
+                let told: [JSONValue?] = events.filter { $0.name == "prototype_platform_event" }.map(\.payload)
+                let payloads: [JSONValue?] = wanted.map { $0.objectFields?["payload"] }
+                XCTAssertEqual(told, payloads, name)
+                let alert = outcome.alert == nil ? nil : push.objectFields?["notification"]?.objectFields
+                let titles: [String] = [alert?["title"]?.stringValue].compactMap(\.self)
+                XCTAssertEqual(client.requests.map(\.title), titles, name)
+                if alert != nil { XCTAssertEqual(client.requests.first?.data, push.objectFields?["data"], name) }
+            }
+        }
+    }
+
+    func testAPushThatCantBeDeliveredChangesNothing() async throws {
+        let spec = try XCTUnwrap(traces().first { $0["name"]?.stringValue?.contains("unhandled") == true }?["spec"])
+        let (driver, session) = try shown(spec)
+        var delivered: [PlatformEvent] = []
+        driver.onEvent = { delivered.append($0) }
+        for (id, push, want) in [
+            ("other", #"{"type":"m"}"#, "Unknown or inactive"),
+            ("np-alert", #"{"data":{}}"#, "with a type"),
+            ("np-alert", #"{"type":"m","notification":{"title":"x","channel":"nope"}}"#, "declared notification channel"),
+        ] {
+            let result = try await driver.push(id: id, push: decodeJSON(push), appState: "active", session: session)
+            guard case let .failure(refusal) = result else { XCTFail(want); continue }
+            XCTAssertTrue(refusal.message.contains(want), refusal.message)
+        }
+        XCTAssertTrue(delivered.isEmpty)
+        let silent = try await driver.push(
+            id: "np-alert", push: decodeJSON(#"{"type":"m"}"#), appState: "background", session: session
+        ).get()
+        XCTAssertEqual(silent.event.objectFields?["data"]?.objectFields?["delivery"], .string("background"))
+        XCTAssertTrue(client.requests.isEmpty)
+    }
+
     func testANotificationWithoutActionsStillHasACategoryToReportItsDismissal() async throws {
         let module = module()
         let result = await module.call(PlatformCall(callId: "c", call: "notifications.post", args: [
