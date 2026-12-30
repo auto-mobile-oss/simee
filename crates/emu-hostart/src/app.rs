@@ -17,7 +17,7 @@ use sim_core::host_art::Framework;
 use sim_core::host_test::Ending;
 use sim_core::spans;
 
-use crate::launch::{self, Leftovers};
+use crate::launch::{self, Confined, Leftovers};
 use crate::runtime::Runtime;
 use crate::sandbox::Sandbox;
 use crate::{Error, Result, lock, mapped, stubs};
@@ -417,6 +417,10 @@ const SPANS_TEXT: &str = "SIMEE_CALL_SPANS_TEXT";
 const OPENED: &str = "opened.txt";
 const MAX_OPENED: u64 = 1 << 20;
 
+/// In a run's folder, there once the sandbox was seen to hold. The program opens nothing of the app's before
+/// (`app/src/HostApp.kt`), and waits for it whether or not there is a test, so a mistake here stops a run.
+const TESTED: &str = "sandbox-tested";
+
 /// What a start may have besides its arguments.
 #[derive(Default)]
 struct Extra<'a> {
@@ -450,15 +454,35 @@ fn start(host: &Host<'_>, work: &Path, args: &[String], with: &Extra<'_>, limits
     runner.extend_from_slice(args);
     let mut classpath = vec![dex];
     classpath.extend(with.app.filter(|_| with.more.record_app).map(Path::to_owned));
+    let tested = &work.join(TESTED);
+    match std::fs::remove_file(tested) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Error::io(tested)(e)),
+        _ => {}
+    }
+    let say_tested = move || std::fs::write(tested, b"").map_err(Error::io(tested));
     let confine = |command: &Command| match host.sandbox {
         Some(sandbox) => {
             let mut paths = reads(host);
             paths.extend(with.app.into_iter().chain(with.code).map(Path::to_owned));
             paths.extend(with.app.map(|a| a.with_extension(mapped::NOTE)).filter(|note| note.is_file()));
-            sandbox.confine(command, work, &paths, host.canceled)
+            // ART itself opens an app on its class path, before the program could wait.
+            if with.more.record_app {
+                let command = sandbox.confine(command, work, &paths, host.canceled)?;
+                say_tested()?;
+                return Ok(Confined { command, test: None });
+            }
+            let (command, test) = sandbox.confine_untried(command, work, &paths, host.canceled)?;
+            let Some(test) = test else {
+                say_tested()?;
+                return Ok(Confined { command, test: None });
+            };
+            Ok(Confined { command, test: Some(Box::new(move |canceled| test.passes(canceled).and_then(|()| say_tested()))) })
         }
         None => Err(Error::Setup("no sandbox".into())),
     };
+    if host.sandbox.is_none() {
+        say_tested()?;
+    }
     launch::run(&launch::Request {
         runtime: host.runtime,
         work,

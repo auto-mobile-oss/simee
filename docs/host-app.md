@@ -77,7 +77,9 @@ send them out. With `--no-sandbox` it has your network: run only apps you trust 
   files and network. Use that only for an app of your own.
 - **Each run tests the sandbox first.** It starts a process confined the same way and has it try to read, create and
   truncate a file outside, open a socket of each kind, attach to and signal this process, set up io_uring and start a
-  program; the run is refused if one of them works.
+  program; the run is refused if one of them works. On a Mac it has it start a program, and the app's process starts beside
+  that test, already confined: it sets up Android's own part and opens nothing of the app's until the test has passed. When
+  it fails, that process is killed and the run is refused.
 - **On a Mac it is `sandbox-exec`.** Apple marks that program as deprecated and still ships it (seen in macOS 27.3.1).
 - **On Linux (x86-64) it is the kernel's own, no helper program and no root:** [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
   for files and a seccomp filter for system calls, both set in the app's process just before it starts. It needs
