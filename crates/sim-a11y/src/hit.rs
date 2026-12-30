@@ -74,6 +74,9 @@ impl Hit for Node {
 /// contents, or only mirror another view's drawing (a portal).
 pub(crate) const PASS_THROUGH: [&str; 3] = ["_UITouchPassthroughView", "_UIFloatingBarContainerView", "_UIPortalView"];
 
+/// UIKit's scroll bar: drawn only while its view scrolls, and a tap goes to what is under it.
+pub(crate) const SCROLL_BAR: &str = "_UIScrollViewScrollIndicator";
+
 /// A container that only lays out others: a group (or a view of no known kind) with no action
 /// that says nothing (a developer's identifier alone doesn't count, Safari names its screen-sized
 /// `CapsuleViewController`), is as large as the `window`, or is of a [`PASS_THROUGH`] class. iOS
@@ -87,9 +90,13 @@ fn lays_out<N: Hit>(node: &N, window: Option<Bounds>) -> bool {
             || node.native("class").and_then(Value::as_str).is_some_and(|c| PASS_THROUGH.contains(&c)))
 }
 
+fn scroll_bar<N: Hit>(node: &N) -> bool {
+    node.native("class").and_then(Value::as_str) == Some(SCROLL_BAR)
+}
+
 /// The path from `root` to the deepest element holding the pixel, outermost first. Among siblings
 /// that overlap the later is on top, as drawn, except that a container that only lays out others
-/// lets the pixel through to what is below it ([`lays_out`]). Where nothing but those holds the
+/// lets the pixel through to what is below it ([`lays_out`]), as does a [`SCROLL_BAR`]. Where nothing but those holds the
 /// pixel, the topmost deepest one answers. An element `shown` refuses is passed over with its
 /// subtree, as is a copy of another (#4453).
 pub(crate) fn path<'a, N: Hit>(root: &'a N, x: i32, y: i32, shown: &dyn Fn(&N) -> bool) -> Option<Vec<&'a N>> {
@@ -161,7 +168,7 @@ fn descend<'a, N: Hit>(
     if topmost_first(node).into_iter().any(|c| descend(c, x, y, shown, past, path)) {
         return true;
     }
-    if boxless || node.out_of_sight() || past.is_some_and(|window| lays_out(node, window)) {
+    if boxless || node.out_of_sight() || past.is_some_and(|window| lays_out(node, window) || scroll_bar(node)) {
         path.pop();
         return false;
     }
