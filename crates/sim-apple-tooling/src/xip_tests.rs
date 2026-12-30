@@ -207,6 +207,36 @@ fn damaged_archives_say_what_is_wrong() {
     assert!(matches!(fails(xip(&payload[..120], 4096)), XipError::Cpio(_)));
 }
 
+/// As in the `.xip` of Xcode 27.2: 5,947 files there have several names, and only the first has the bytes.
+#[cfg(unix)]
+#[test]
+fn the_filler_under_later_names_of_a_file_never_reaches_it() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let real = b"the real bytes of a file";
+    let mut filler = b"NULLcanary".to_vec();
+    filler.resize(real.len(), 0);
+    let dir = sim_core::scratch::Scratch::new("simee-xip-links");
+    let expanded = |to: &str, first: &[u8], later: &[u8]| {
+        let file = |name: &'static str, bytes| (name, 0o100_444, 7, 3, bytes);
+        let archive = xip(&cpio(&[file("a", first), file("b", later), file("c", &filler)]), 4096);
+        expand(&mut Cursor::new(archive), &dir.join(to), &ExpandOptions::default(), &Watch::NONE).unwrap();
+        let meta = |name: &str| fs::metadata(dir.join(to).join(name)).unwrap();
+        for name in ["a", "b", "c"] {
+            assert_eq!(fs::read(dir.join(to).join(name)).unwrap(), real, "{to}: {name}");
+            assert_eq!((meta(name).ino(), meta(name).nlink(), meta(name).permissions().mode() & 0o777), (meta("a").ino(), 3, 0o444));
+        }
+    };
+    expanded("first", real, &filler);
+    // A read-only file whose bytes come under a later name is opened again.
+    expanded("second", b"", real);
+}
+
+#[test]
+fn a_symlink_target_longer_than_a_path_is_refused() {
+    let link = |n: usize| xip(&cpio(&[("l", 0o120_777, 1, 1, &vec![b'a'; n])]), 4096);
+    assert!(matches!(fails(link(4097)), XipError::Cpio(m) if m.contains("4097 bytes")));
+}
+
 #[test]
 fn a_chunk_that_decodes_to_the_wrong_size_is_refused() {
     let out = xz(b"hello");

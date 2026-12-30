@@ -176,8 +176,24 @@ no Homebrew, `xcodes` or Apple ID on the host. In a folder it takes the one name
 5. One rename puts it at `Xcode-27.2.0.app` in `--dir` (default `SIMEE_XCODE_DIR`, else `/Applications`).
 
 A check that fails ends the install. It never replaces an app: one that is in the way is refused, and an
-installed release answers `already_installed`. A failed or canceled install removes its folder; after a crash
-the next install into the same folder does. `--pin` also makes it the Xcode simee uses.
+installed release answers `already_installed`. A failed or canceled install (Ctrl-C) removes its folder; after a
+crash the next install into the same folder does. A folder that can't be removed is named (`leftover`).
+A release candidate calls itself by the final version, so it is refused only when the releases this host knows
+(`xcode list --refresh`) have its build; `release_checked: false` says they don't. `--pin` also makes it the Xcode simee uses.
+
+| `--backend` | Reader |
+| --- | --- |
+| `native` | simee's own, in this process. It checks the archive's checksums and the free space first |
+| `stock` | `/usr/bin/xip --expand`. It asks for free space of 3 times the `.xip`, an estimate. `xip` works in `~/Library/Group Containers/group.com.apple.xip.PKSignedContainer`; a canceled one leaves files there, and the answer says so |
+| `auto` (default) | `native`, and `stock` only for a format `native` doesn't read (`fallback_reason`), never after a failed check |
+
+The native reader writes files without file system compression, so the app takes its full size: Xcode 27.2
+takes 9.1 GB, and 3.7 GB when `xip` expands it. Both keep the archive's hard links.
+
+No license is accepted and nothing runs as root. The answer says what is left (`license_accepted`,
+`first_launch_done`, `needs_root`, `next`), and an administrator does it with the script of `simee tooling
+xcode prepare --print`. That script takes only an Xcode in `/Applications`: a user who can't write
+there can install into `--dir ~/Applications`, but the license and first launch still need an administrator.
 
 ### Through your browser
 
@@ -207,7 +223,8 @@ the reason:
 
 Run the same command again to go on. The command fails (exit code 1) while there is no Xcode, so `simee tooling xcode
 install 27.2 && next` stops. Chrome calls a running download `Unconfirmed 1234.crdownload`, which doesn't say what it is:
-simee then opens no page, waits, and says not to start a second download. Canceling installs nothing, and a download your browser began goes on.
+simee then opens no page, waits, and says not to start a second download. Ctrl-C ends the wait and installs nothing;
+a download your browser began goes on, and the next call finds it. `tooling setup` ends the same way.
 
 `--backend stock` without `--xip` uses a tool you already have, and simee never picks it by itself: `xcodes` when it is
 installed, else [`mas`](https://github.com/mas-cli/mas), which gets the App Store's Xcode, so only the newest release and
@@ -215,20 +232,6 @@ only into `/Applications`. `mas` needs root and asks for your password itself: s
 password, and otherwise prints the command for your terminal (`status: needs_terminal`). Both run without a terminal, so
 neither can wait for a password there, and for at most 3 hours. Neither has been tried with a
 real download yet.
-
-| `--backend` | Reader |
-| --- | --- |
-| `native` | simee's own, in this process. It checks the archive's checksums and the free space first |
-| `stock` | `/usr/bin/xip --expand` |
-| `auto` (default) | `native`, and `stock` only for a format `native` doesn't read (`fallback_reason`), never after a failed check |
-
-The native reader writes files without file system compression, so the app takes its full size: an
-installed Xcode 27.2 holds 8.9 GB of files.
-
-No license is accepted and nothing runs as root. The answer says what is left (`license_accepted`,
-`first_launch_done`, `needs_root`, `next`), and an administrator does it with the script of `simee tooling
-xcode prepare --print`. That script takes only an Xcode in `/Applications`: a user who can't write
-there can install into `--dir ~/Applications`, but the license and first launch still need an administrator.
 
 ## iPhone
 

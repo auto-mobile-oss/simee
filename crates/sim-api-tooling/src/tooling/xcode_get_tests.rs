@@ -73,7 +73,8 @@ impl Bench {
             tool: Exec::Done,
             ran: RefCell::default(),
             newest: Version::new(26, 4, 0),
-            free: None,
+            // Not this machine's: a sandbox's volume may have less than an Xcode takes.
+            free: Some(1 << 40),
         }
     }
 

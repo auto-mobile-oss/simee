@@ -3,8 +3,9 @@
 //! Staging is `<destination>/.simee-xcode-install-<uid>`, 0700, so it is on the destination's volume and
 //! the last step is a rename. It holds `lock`, held for the whole install, and `work`, which is all an install
 //! ever writes or deletes. It goes when the install ends, however it ends; after a crash or a kill the next
-//! install into the same folder removes `work` once it has the lock. The probe for installed Xcodes looks
-//! at `Xcode*.app` only, so nothing in staging is ever taken for one.
+//! install into the same folder removes `work` once it has the lock. A `work` that can't be removed is set
+//! aside as `stuck-<n>`, named in the answer and tried again by each later install, so it blocks none. The
+//! probe for installed Xcodes looks at `Xcode*.app` only, so nothing in staging is ever taken for one.
 
 use std::cell::Cell;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -26,6 +27,10 @@ use crate::xip::{self, ExpandOptions, Watch, XipError};
 /// What is left free beside the expanded app: rounding to blocks, and room for the host to go on.
 const MARGIN: u64 = 1 << 30;
 
+/// What `xip --expand` is taken to need, in sizes of the `.xip`: it doesn't say beforehand. It writes compressed
+/// files: those of Xcode 27.2 take 1.9 times its `.xip`.
+const STOCK_FACTOR: u64 = 3;
+
 /// Installs what `req` asks for. `installed` are the Xcodes this host has; `releases`, the published ones
 /// as far as they are known without asking, tell a beta by its build.
 pub fn install(host: &dyn Host, req: &Request, installed: &[Installed], releases: &[Release]) -> Result<Outcome, Fail> {
@@ -37,7 +42,11 @@ pub fn install(host: &dyn Host, req: &Request, installed: &[Installed], releases
     let out = Staging::open(&req.dir).map_err(Fail::from).and_then(|staging| {
         let done = staged(host, req, releases, &staging, &target);
         let left = staging.close();
-        done.map(|d| Outcome::Installed(Box::new(Done { leftover: left, ..d })))
+        match (done, left) {
+            (Ok(d), leftover) => Ok(Outcome::Installed(Box::new(Done { leftover, ..d }))),
+            (Err(e), Some(left)) => Err(Fail::Leftover(Box::new(e), left)),
+            (Err(e), None) => Err(e),
+        }
     });
     if made && out.is_err() {
         // Only when it is empty.
@@ -106,6 +115,8 @@ fn staged(host: &dyn Host, req: &Request, releases: &[Release], staging: &Stagin
         return Err(format!("{} holds Xcode {} ({build}): simee installs final releases only", from.display(), pre.name()).into());
     }
 
+    let listed = !known.is_empty();
+
     host.step("verifying", 0, 1, "checking the app's code signature");
     host.verify_app(&app)?;
     host.flush(&app)?;
@@ -116,7 +127,7 @@ fn staged(host: &dyn Host, req: &Request, releases: &[Release], staging: &Stagin
         _ => format!("moving the app to {}: {e}", target.display()),
     })?;
     host.step("verifying", 1, 1, "installed");
-    Ok(Done { app: target.to_owned(), build, xip: from, xip_bytes: bytes, sha256, signature, backend, fallback, leftover: None })
+    Ok(Done { app: target.to_owned(), build, xip: from, xip_bytes: bytes, sha256, signature, listed, backend, fallback, leftover: None })
 }
 
 fn go_on(host: &dyn Host) -> Result<(), Fail> {
@@ -188,25 +199,42 @@ fn copy(host: &dyn Host, from: &Path, to: &Path) -> Result<u64, Fail> {
     }
     let written = |e: io::Error| format!("copying {} to {}: {e}", from.display(), to.display());
     host.step("copying", 0, meta.len(), "copying the .xip");
+    // A clone keeps the source's flags, and a locked copy couldn't be removed again.
     #[cfg(target_os = "macos")]
-    if rustix::fs::fclonefileat(&source, rustix::fs::CWD, to, rustix::fs::CloneFlags::NOOWNERCOPY).is_ok() {
+    if !locked(&meta) && rustix::fs::fclonefileat(&source, rustix::fs::CWD, to, rustix::fs::CloneFlags::NOOWNERCOPY).is_ok() {
         fs::set_permissions(to, fs::Permissions::from_mode(0o600)).map_err(written)?;
         return Ok(fs::metadata(to).map_err(written)?.len());
     }
-    room(host, to, meta.len(), "the copy of the .xip")?;
-    let meter = Meter::new(host, "copying", meta.len(), "copying the .xip");
+    copy_blocks(host, &mut source, meta.len(), from, to)
+}
+
+/// Copies `source`, the file `from` of `len` bytes, to the new file `to`; refused when it isn't `len` long after all.
+fn copy_blocks(host: &dyn Host, source: &mut File, len: u64, from: &Path, to: &Path) -> Result<u64, Fail> {
+    let written = |e: io::Error| format!("copying {} to {}: {e}", from.display(), to.display());
+    room(host, to, len, "the copy of the .xip")?;
+    let meter = Meter::new(host, "copying", len, "copying the .xip");
     let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(to).map_err(written)?;
     let (mut buf, mut done) = (vec![0u8; 4 << 20], 0u64);
     loop {
         go_on(host)?;
         let n = source.read(&mut buf).map_err(|e| unreadable(from, &e))?;
-        if n == 0 {
+        if n == 0 && done == len {
             return Ok(done);
+        }
+        if n == 0 || done + n as u64 > len {
+            return Err(format!("{} changed while it was copied: is it still being downloaded?", from.display()).into());
         }
         out.write_all(&buf[..n]).map_err(written)?;
         done += n as u64;
         meter.tell(done);
     }
+}
+
+/// Whether Finder's "Locked", or another flag that keeps a file from being changed or deleted, is set.
+#[cfg(target_os = "macos")]
+fn locked(meta: &fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt as _;
+    meta.st_flags() & (libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND) != 0
 }
 
 /// Refuses when the volume of `at` has less than `need` bytes and the margin free.
@@ -229,8 +257,16 @@ fn room(host: &dyn Host, at: &Path, need: u64, what: &str) -> Result<(), Fail> {
 fn expand(host: &dyn Host, backend: Requested, xip: &Path, into: &Path, bytes: u64) -> Result<(Via, Option<String>), Fail> {
     let make = || fs::create_dir(into).map_err(|e| format!("{}: {e}", into.display()));
     let stock = || {
+        let work = host.stock_work();
+        // It moves the app here at its end, from the volume it works on.
+        for at in [Some(into), work.as_deref().and_then(there)].into_iter().flatten() {
+            room(host, at, bytes.saturating_mul(STOCK_FACTOR), &format!("the expanded Xcode, by {STOCK_FACTOR} times its .xip,"))?;
+        }
         host.step("expanding", 0, bytes, "expanding with xip");
-        host.stock_expand(xip, into)
+        host.stock_expand(xip, into).map_err(|e| match work {
+            Some(work) => Fail::ToolLeftover(Box::new(e), work),
+            None => e,
+        })
     };
     make()?;
     if backend == Requested::Stock {
@@ -249,6 +285,11 @@ fn expand(host: &dyn Host, backend: Requested, xip: &Path, into: &Path, bytes: u
         }
         Err(Native::Format(why)) => Err(format!("simee's own reader doesn't read this .xip ({why}): try `backend: stock`").into()),
     }
+}
+
+/// `path`, or the closest folder above it that exists.
+fn there(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|p| p.is_dir())
 }
 
 /// Why the native reader stopped.
@@ -368,6 +409,9 @@ fn remove_tree(dir: &Path) -> io::Result<()> {
     })
 }
 
+/// What a leftover that can't be removed is named, before its number.
+const STUCK: &str = "stuck-";
+
 /// The private folder an install works in, held by a lock.
 struct Staging {
     root: PathBuf,
@@ -416,7 +460,10 @@ impl Staging {
                 continue;
             }
             let work = root.join("work");
-            remove_tree(&work).map_err(failed)?;
+            let _ = clear(&root);
+            if fs::symlink_metadata(&work).is_ok() {
+                set_aside(&root, &work).map_err(failed)?;
+            }
             DirBuilder::new().mode(0o700).create(&work).map_err(failed)?;
             return Ok(Staging { root, work, lock: Some(lock) });
         }
@@ -431,7 +478,7 @@ impl Staging {
     /// Everything in it goes while the lock is held, the lock itself last.
     fn remove(&mut self) -> io::Result<()> {
         let Some(lock) = self.lock.take() else { return Ok(()) };
-        let gone = remove_tree(&self.work);
+        let gone = clear(&self.root);
         if gone.is_ok() {
             let _ = fs::remove_file(self.root.join("lock"));
             // Fails, rightly, when something else is in it or another install just began.
@@ -440,6 +487,33 @@ impl Staging {
         drop(lock);
         gone
     }
+}
+
+/// Removes what installs wrote in the staging folder `root`, as far as it can be; the last error.
+fn clear(root: &Path) -> io::Result<()> {
+    let mut out = Ok(());
+    for e in fs::read_dir(root)?.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if (name == "work" || name.starts_with(STUCK))
+            && let Err(e) = remove_tree(&e.path())
+        {
+            out = Err(e);
+        }
+    }
+    out
+}
+
+/// Moves a `work` that can't be removed out of the way: what keeps a file in it from being deleted doesn't keep
+/// the folder from being renamed.
+fn set_aside(root: &Path, work: &Path) -> io::Result<()> {
+    for n in 0..1000 {
+        match rename_new(work, &root.join(format!("{STUCK}{n}"))) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            done => return done,
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
 }
 
 impl Drop for Staging {

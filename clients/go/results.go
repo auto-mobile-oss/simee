@@ -8984,6 +8984,7 @@ type ToolingXcodeResult5 struct {
 	OpenedBrowser   *bool                           `json:"opened_browser,omitzero"`
 	PinError        *string                         `json:"pin_error,omitzero"`
 	Pinned          *bool                           `json:"pinned,omitzero"`
+	ReleaseChecked  *bool                           `json:"release_checked,omitzero"`
 	Sha256          *string                         `json:"sha256,omitzero"`
 	Signature       *ToolingXcodeResult5Signature   `json:"signature,omitzero"`
 	// Nil is null or absent: both mean no value.

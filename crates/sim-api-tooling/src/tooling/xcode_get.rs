@@ -105,7 +105,7 @@ mod unix {
     use crate::progress::{call_canceled, call_step};
     use crate::tooling::setup::{Exec, run_command_said};
     use crate::tooling::xcode::Host as _;
-    use crate::tooling::xcode_install::{FirstRun, NOT_HERE, Tools, with};
+    use crate::tooling::xcode_install::{FirstRun, NOT_HERE, Tools, ended, with};
     use crate::tooling::{apple, xcode};
 
     /// Xcode's number in the App Store.
@@ -372,7 +372,7 @@ mod unix {
             Fail::Canceled => {
                 format!("canceled: Xcode {version} was not installed. A download your browser began goes on, and the same call finds it")
             }
-            Fail::Refused(why) => format!("Xcode {version} was not installed: {why}"),
+            why => ended(&version.to_string(), why),
         }
     }
 

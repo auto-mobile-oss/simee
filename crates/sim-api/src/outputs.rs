@@ -478,7 +478,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
               needs_root: boolean|null, can_sudo: boolean|null, steps: [object], script: string|null, accept_flag: "--accept-license", next: string}
             | {action: "install", status: "installed"|"already_installed", app: string, version: string,
               build?: string, xip?: string, xip_bytes?: integer, sha256?: string, pinned?: boolean,
-              signature?: {status: string, chain: [string]}, backend_used?: "native"|"stock", fallback_reason?: string, leftover?: string,
+              signature?: {status: string, chain: [string]}, backend_used?: "native"|"stock", release_checked?: boolean, fallback_reason?: string, leftover?: string,
               license_accepted: boolean|null, first_launch_done: boolean|null, needs_root: boolean|null, next: string,
               simee_pin?: string|null, pin_error?: string, url?: string, opened_browser?: boolean, note?: string, installed_by?: "xcodes"|"mas"}
             | {action: "install", status: "needs_download", version: string, reason: "no_browser"|"downloads_unreadable"|"expanded_app"|"downloading"|"waiting",

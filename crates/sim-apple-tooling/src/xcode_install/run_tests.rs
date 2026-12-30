@@ -365,7 +365,7 @@ fn another_release_or_a_beta_is_refused() {
     let why = refusal(install(&host, &p.request(), &[], std::slice::from_ref(&candidate)));
     assert!(why.contains("27.2 Release Candidate"), "{why}");
     p.untouched();
-    done(install(&host, &p.request(), &[], &[candidate, release(Channel::Release)]));
+    assert!(done(install(&host, &p.request(), &[], &[candidate, release(Channel::Release)])).listed);
 }
 
 #[test]
@@ -374,6 +374,13 @@ fn too_little_space_is_said_before_anything_is_expanded() {
     let host = Fake { free: Some(MARGIN), ..Fake::new() };
     let why = refusal(install(&host, &p.request(), &[], &[]));
     assert!(why.contains("not enough space"), "{why}");
+    p.untouched();
+    // `xip` doesn't say what it needs: taken from the size of the .xip.
+    let stock = Request { backend: Requested::Stock, ..p.request() };
+    let need = MARGIN + 3 * xcode_xip().len() as u64;
+    let host = Fake { free: Some(need - 1), ..Fake::new() };
+    let why = refusal(install(&host, &stock, &[], &[]));
+    assert!(why.contains("3 times its .xip") && !host.log.borrow().contains(&"xip".to_owned()), "{why}");
     p.untouched();
     let host = Fake { free: Some(MARGIN + (1 << 20)), ..Fake::new() };
     done(install(&host, &p.request(), &[], &[]));
@@ -403,4 +410,84 @@ fn a_missing_destination_is_made_one_level_deep_and_goes_again_on_a_failure() {
     assert!(refusal(install(&Fake::new(), &into(dir.join("deeper")), &[], &[])).contains("doesn't exist"));
     fs::write(&p.xip, xcode_xip()).unwrap();
     assert_eq!(done(install(&Fake::new(), &into(dir.clone()), &[], &[])).app, dir.join("Xcode-27.2.0.app"));
+}
+
+#[cfg(target_os = "macos")]
+fn chflags(flag: &str, path: &Path) {
+    assert!(std::process::Command::new("/usr/bin/chflags").arg(flag).arg(path).status().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_xip_locked_in_finder_installs_and_its_copy_goes() {
+    let p = Place::new(&xcode_xip());
+    chflags("uchg", &p.xip);
+    refusal(install(&Fake { code: Err("no".into()), ..Fake::new() }, &p.request(), &[], &[]));
+    p.untouched();
+    let got = install(&Fake::new(), &p.request(), &[], &[]);
+    let still = locked(&fs::metadata(&p.xip).unwrap());
+    chflags("nouchg", &p.xip);
+    let got = done(got);
+    assert_eq!((got.leftover, got.listed), (None, false));
+    assert!(still, "the source keeps its lock");
+    assert_eq!(p.names(), ["Xcode-26.4.0.app", "Xcode-27.2.0.app"]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_leftover_that_cannot_be_removed_is_named_and_blocks_no_install() {
+    let p = Place::new(&xcode_xip());
+    let root = p.apps.join(format!(".simee-xcode-install-{}", rustix::process::geteuid().as_raw()));
+    fs::create_dir_all(root.join("work")).unwrap();
+    fs::write(root.join("work/Xcode.xip"), "x").unwrap();
+    chflags("uchg", &root.join("work/Xcode.xip"));
+    // One that fails says so beside its own reason, and the next one goes on all the same.
+    let failed = install(&Fake { code: Err("no".into()), ..Fake::new() }, &p.request(), &[], &[]);
+    let got = install(&Fake::new(), &p.request(), &[], &[]);
+    chflags("nouchg", &root.join("stuck-0/Xcode.xip"));
+    assert_eq!(failed, Err(Fail::Leftover(Box::new("no".into()), root.clone())));
+    assert_eq!(done(got).leftover, Some(root.clone()));
+    assert!(!root.join("work").exists() && !root.join("stuck-1").exists());
+    // Once it can be, the next install removes it.
+    remove_tree(&p.apps.join("Xcode-27.2.0.app")).unwrap();
+    assert_eq!(done(install(&Fake::new(), &p.request(), &[], &[])).leftover, None);
+    assert_eq!(p.names(), ["Xcode-26.4.0.app", "Xcode-27.2.0.app"]);
+}
+
+#[test]
+fn a_source_that_grows_while_it_is_copied_is_refused() {
+    let p = Place::new(&vec![7u8; 5 << 20]);
+    let to = p.apps.join("copy");
+    let grown = Cell::new(false);
+    // The first look for a cancel comes after the size is read and before the first block.
+    struct Growing<'a>(Fake<'a>, &'a Cell<bool>, PathBuf);
+    impl Host for Growing<'_> {
+        fn check_signature(&self, xip: &Path) -> Result<String, Fail> {
+            self.0.check_signature(xip)
+        }
+        fn verify_app(&self, app: &Path) -> Result<(), Fail> {
+            self.0.verify_app(app)
+        }
+        fn stock_expand(&self, xip: &Path, into: &Path) -> Result<(), Fail> {
+            self.0.stock_expand(xip, into)
+        }
+        fn free(&self, _: &Path) -> Option<u64> {
+            None
+        }
+        fn flush(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn canceled(&self) -> bool {
+            if !self.1.replace(true) {
+                OpenOptions::new().append(true).open(&self.2).unwrap().write_all(b"more").unwrap();
+            }
+            false
+        }
+        fn step(&self, _: &str, _: u64, _: u64, _: &str) {}
+    }
+    let host = Growing(Fake::new(), &grown, p.xip.clone());
+    let mut source = File::open(&p.xip).unwrap();
+    let e = copy_blocks(&host, &mut source, 5 << 20, &p.xip, &to).unwrap_err();
+    assert!(matches!(&e, Fail::Refused(why) if why.contains("changed while")), "{e:?}");
+    assert!(fs::metadata(&to).unwrap().len() <= 5 << 20);
 }

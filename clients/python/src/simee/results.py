@@ -9167,6 +9167,7 @@ class ToolingXcodeResult5(_ToolingXcodeResult5, total=False):
     opened_browser: bool
     pin_error: str
     pinned: bool
+    release_checked: bool
     sha256: str
     signature: ToolingXcodeResult5Signature
     simee_pin: Optional[str]  # None or absent: no value

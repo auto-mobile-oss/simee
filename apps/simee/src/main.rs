@@ -6480,14 +6480,28 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             // An Xcode takes minutes: a person watching sees what it waits for.
             let watched = std::io::stderr().is_terminal();
             let status = std::rc::Rc::new(std::cell::RefCell::new(std::io::stderr())) as tooling_cli::Status;
-            let mut call = |method: &str, params: serde_json::Value| {
-                if watched && matches!(method, "tooling_setup" | "tooling_xcode") {
-                    tooling_cli::told(&status, || call(method, params))
-                } else {
-                    call(method, params)
+            let (mut signals, mut canceled) = (false, false);
+            let mut call = |method: &str, params: Value| {
+                if !tooling_cli::gets_xcode(method, &params) {
+                    return transport.call(method, params);
                 }
+                // As `HostTest`: a Ctrl-C ends the call, which stops the wait for the browser, `xip` or setup's step
+                // (in groups of their own) and removes the gigabytes an install had written. From here only: at the
+                // question before it, a Ctrl-C ends the command as ever.
+                if !signals {
+                    sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+                    signals = true;
+                }
+                let here = || transport.call_here(method, params);
+                let r = if watched { tooling_cli::told(&status, here) } else { here() }?;
+                canceled |= r["stopped"] == "cancelled";
+                Ok(r)
             };
-            tooling_cli::run(command, &mut call, out, &mut ask_a_person)?
+            tooling_cli::run(command, &mut call, out, &mut ask_a_person)?;
+            // A canceled setup answers with what it did, and `setup && build` must not go on.
+            if canceled && let Some(sig) = sim_api::shutdown::signal() {
+                return Err(perf_cli::CheckExit { code: sim_api::shutdown::exit_code(sig), message: "setup was canceled".into() }.into());
+            }
         }
         Cmd::Storage(a) => {
             use std::io::IsTerminal;

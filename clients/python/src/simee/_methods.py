@@ -2695,7 +2695,7 @@ METHOD_HASHES: Dict[str, int] = {
     "reclaim": 0x71bc8da69603ea35,
     "storage_mark": 0x31f502df627db2fb,
     "tooling_setup_plan": 0x5f5cde912a1dd23b,
-    "tooling_xcode": 0xfd2e09740516fa19,
+    "tooling_xcode": 0x35612ca81d3eaa65,
     "tooling_setup": 0x15c40b58aae8f9d7,
     "tooling_policy": 0xb10f3ac58c84c09e,
     "tooling_pin": 0xdfd26c0ff1c4f0cd,

@@ -503,6 +503,16 @@ pub struct ListArgs {
     pub json: bool,
 }
 
+/// Whether the call may get an Xcode: it runs in this process, whose screen its browser opens on and whose Ctrl-C
+/// must end it cleanly.
+pub fn gets_xcode(method: &str, params: &Value) -> bool {
+    match method {
+        "tooling_xcode" => params["action"] == "install",
+        "tooling_setup" => params["platform"] != "android",
+        _ => false,
+    }
+}
+
 pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     match command {
         ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
@@ -1481,8 +1491,15 @@ fn print_install(r: &Value, out: &mut dyn Write) -> Result<()> {
         if let Some(why) = r["fallback_reason"].as_str() {
             writeln!(out, "        simee's own reader doesn't read it: {why}")?;
         }
+        if r["release_checked"] == false {
+            let list = "`simee tooling xcode list --refresh`";
+            writeln!(
+                out,
+                "warning: the build isn't in the releases this host knows, so it may be a release candidate: {list} fetches them"
+            )?;
+        }
         if let Some(dir) = r["leftover"].as_str() {
-            writeln!(out, "warning: {dir} couldn't be removed; the next install removes it")?;
+            writeln!(out, "warning: {dir} couldn't be removed: delete it, or the next install tries again")?;
         }
     }
     if let Some(dir) = r["simee_pin"].as_str() {
@@ -2788,6 +2805,14 @@ mod tests {
                 assert_eq!(out, "Xcode 27.2 isn't installed yet (needs download): repeat this call\n");
             }
         }
+    }
+
+    #[test]
+    fn what_may_get_an_xcode_runs_in_this_process() {
+        assert!(gets_xcode("tooling_xcode", &json!({"action": "install", "version": "27.2", "xip": null})));
+        assert!(gets_xcode("tooling_setup", &json!({"xcode": "27.2"})));
+        assert!(!gets_xcode("tooling_setup", &json!({"platform": "android"})));
+        assert!(!gets_xcode("tooling_setup_plan", &json!({"xcode": "27.2"})) && !gets_xcode("tooling_xcode", &json!({"action": "list"})));
     }
 
     #[test]

@@ -8194,6 +8194,9 @@
               "pinned": {
                 "type": "boolean"
               },
+              "release_checked": {
+                "type": "boolean"
+              },
               "sha256": {
                 "type": "string"
               },
