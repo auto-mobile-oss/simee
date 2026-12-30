@@ -2412,6 +2412,7 @@ dependencies = [
  "simee-emu-proto",
  "simee-netshape",
  "simee-winpipe",
+ "tungstenite",
 ]
 
 [[package]]

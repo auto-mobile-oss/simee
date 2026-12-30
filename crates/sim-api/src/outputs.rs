@@ -1692,7 +1692,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "prototype_run",
-        r#"{id: string, status: "done"|"step_failed", ok: boolean, steps: [{step: string, ok: boolean, clock_ms: number, event?: object, screen?: object, error?: string}],
+        r#"{id: string, status: "done"|"step_failed", ok: boolean, steps: [{step: string, ok: boolean, clock_ms: number, event?: object, screen?: object, screenshot?: object, images_missing?: [string], error?: string}], browser?: string,
             screen: {shown: boolean, clock_ms: number, state: object, data: any, stacks: object, pages: object,
             nodes: [{type: string, id?: string, testTag?: string, text?: string, conditional?: boolean}]}, error?: string}"#,
     ),
