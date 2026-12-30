@@ -309,7 +309,7 @@ fn suits(s: &CpuState) -> bool {
         && s.dr[7] & DR7_ENABLED == 0
         && !s.blocked.after_sti
         && !s.blocked.after_mov_ss
-        && s.code_size() == CodeSize::Bits64
+        && (s.code_size() == CodeSize::Bits64 || s.code_size() == CodeSize::Bits32 && s.cpl() == 3 && s.code_mode().has(CodeMode::FLAT))
 }
 
 /// Where the block at RIP comes from.
@@ -789,11 +789,12 @@ impl Vcpu<'_> {
     /// For an instruction at RIP that goes on in the next page: where, that page's number, where it is in the host, and its first bytes.
     /// `None` for another one, and where the fetch fails or isn't from RAM: that is the interpreter's.
     fn beyond(&mut self, code: Code<'_>, key: &Key, len: usize) -> Option<(Key, PageId, u64, [u8; MAX_LEN])> {
+        let mode = if key.mode.size() == CodeSize::Bits32 { Mode::Bits32 } else { Mode::Bits64 };
         let mut bytes = [0; MAX_LEN];
         let first = bytes.get_mut(..len).filter(|_| len < MAX_LEN)?;
         // The guest's CPU fetches from the next page only if it has to, and so does this. The bytes are read again once they are watched.
         if !self.bus.memory.read(key.frame + (key.pc & (PAGE - 1)), first)
-            || !matches!(emu_x86dec::decode(code.inner.decodes, Mode::Bits64, first, key.pc), Err(Fault::NeedMore))
+            || !matches!(emu_x86dec::decode(code.inner.decodes, mode, first, key.pc), Err(Fault::NeedMore))
         {
             return None;
         }

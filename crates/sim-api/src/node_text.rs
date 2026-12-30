@@ -51,6 +51,11 @@ pub trait Editor {
     fn observe(&mut self) -> Result<Value, String>;
     /// A tap at a screen pixel.
     fn tap(&mut self, x: i32, y: i32) -> Result<(), String>;
+    /// Whether a screen reader takes that tap, by the last read: it would only select the field.
+    fn reader_takes_taps(&mut self) -> Result<bool, String>;
+    /// `act click` on a node of the last read, which presses it with a screen reader on, while it still shows
+    /// `expect` (`act`'s): that call's answer.
+    fn click(&mut self, window: i64, key: &str, expect: &Value) -> Result<Value, String>;
     /// Key reports, in order.
     fn keys(&mut self, keys: &[KeyEvent]) -> Result<(), String>;
     /// Selects the focused field's text and deletes it, as `type`'s `clear` does.
@@ -109,6 +114,10 @@ pub fn edit(ed: &mut dyn Editor, req: &Request) -> Result<Value, String> {
             }
         }
     }
+    // What a screen reader's press checks that the node still shows, as a tap for an element does.
+    let mut shows = req.expect.clone().unwrap_or_default();
+    shows.extend(["label", "identifier"].map(|k| (k.to_owned(), node.get(k).cloned().unwrap_or(Value::Null))));
+    let shows = Value::Object(shows);
     let field = Field::from_node(node)?;
     let plan = nt::plan(req.edit, &field, &req.text)?;
     // Where the field is read: a tap can move it in the tree.
@@ -118,7 +127,7 @@ pub fn edit(ed: &mut dyn Editor, req: &Request) -> Result<Value, String> {
     let mut sent = false;
     for step in &plan.steps {
         let done = match step {
-            Step::Focus => focus(ed, &field, &mut here),
+            Step::Focus => focus(ed, &field, &shows, &mut here),
             Step::Empty => {
                 sent = true;
                 empty(ed, &here)
@@ -180,8 +189,21 @@ pub fn edit(ed: &mut dyn Editor, req: &Request) -> Result<Value, String> {
     Ok(out)
 }
 
-/// Taps the field until it takes the keyboard's focus; `here` follows it if it moved in the tree.
-fn focus(ed: &mut dyn Editor, field: &Field, here: &mut Request) -> Result<(), String> {
+/// Taps the field until it takes the keyboard's focus; `here` follows it if it moved in the tree. With VoiceOver on it is
+/// pressed VoiceOver's way, once (#6161).
+fn focus(ed: &mut dyn Editor, field: &Field, shows: &Value, here: &mut Request) -> Result<(), String> {
+    if ed.reader_takes_taps()? {
+        crate::reader_press::pressed_ios(&ed.click(here.window, &here.key, shows)?)?;
+        let deadline = ed.now() + FOCUS_WAIT;
+        let (window, key, _) = wait_for(ed, here, deadline, |f| f.focused)?.ok_or_else(|| {
+            let ms = FOCUS_WAIT.as_millis();
+            format!(
+                "VoiceOver is on: the field was pressed once, but it didn't take the keyboard's focus within {ms} ms; nothing was typed"
+            )
+        })?;
+        (here.window, here.key) = (window, key);
+        return Ok(());
+    }
     // A tap can land before the page or view takes touches (seen on iOS 26.5 with a web page just
     // loaded): a field that didn't take the focus is tapped once more.
     for _ in 0..FOCUS_TAPS {

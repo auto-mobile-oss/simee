@@ -245,7 +245,7 @@ use std::cell::Cell;
 use alu::{Decoded, Effect, Kind, Raw, Shape};
 use emit::Asm;
 use emu_x86cpu::{CodeMode, CodeSize};
-use emu_x86dec::{Fault, MAX_LEN, Mode, Model, Op, Reader};
+use emu_x86dec::{Fault, MAX_LEN, Mode, Model, Op, Reader, Reg};
 use flags::Flags;
 use flow::OutOfLine;
 use group::Plan;
@@ -442,7 +442,8 @@ fn generate_any(
 ) -> Result<(), Interpret> {
     let alone = key.mode.has(CodeMode::ALONE);
     let key = &Key { mode: key.mode.own(), ..*key };
-    if key.mode.size() != CodeSize::Bits64 || key.mode.has(CodeMode::ALIGN) {
+    let compat = key.mode.size() == CodeSize::Bits32;
+    if !translates(key) {
         return Err(Interpret);
     }
     let mut kept = KEPT.take();
@@ -457,7 +458,8 @@ fn generate_any(
     let unknown = decode(host, model, key, code, most, &mut kept.block);
     let Kept { block, cold, mut plan } = kept;
     plan.clear();
-    if !alone && beyond.is_none() {
+    // Groups are for 64-bit code alone: their covered accesses add in 64 bits.
+    if !alone && beyond.is_none() && !compat {
         plan.make(&block);
     }
     if block.is_empty() || beyond.is_some() && block[0].insn.len() <= source.len() {
@@ -474,7 +476,7 @@ fn generate_any(
     counts.instructions += block.len() as u64;
     let mut g = Gen {
         host,
-        asm: Asm { code: &mut out.code, moves: moves.filter(|m| !m.pinned) },
+        asm: Asm { code: &mut out.code, moves: moves.filter(|m| !m.pinned), compat },
         exits: &mut out.exits,
         points: &mut out.points,
         counts,
@@ -539,6 +541,23 @@ thread_local! {
     static KEPT: Cell<Kept> = const { Cell::new(Kept { block: Vec::new(), cold: Vec::new(), plan: Plan::NONE }) };
 }
 
+/// The last 64 KiB below 4 GiB are never a program's, and from there a 32-bit address would wrap.
+const COMPAT_END: u64 = 0xffff_0000;
+
+/// Whether there are blocks for this key's mode: 64-bit code, and a program's 32-bit code with flat segments (#6113).
+fn translates(key: &Key) -> bool {
+    !key.mode.has(CodeMode::ALIGN)
+        && match key.mode.size() {
+            CodeSize::Bits64 => true,
+            CodeSize::Bits32 => key.mode.cpl() == 3 && key.mode.has(CodeMode::FLAT) && key.pc < COMPAT_END,
+            CodeSize::Bits16 => false,
+        }
+}
+
+fn mode_of(key: &Key) -> Mode {
+    if key.mode.size() == CodeSize::Bits32 { Mode::Bits32 } else { Mode::Bits64 }
+}
+
 /// Whether the last `left` bytes of `source`, which no instruction is in, begin one that goes on in the next page.
 #[cold]
 fn goes_on(model: &Model, key: &Key, source: &[u8], left: usize) -> bool {
@@ -546,7 +565,7 @@ fn goes_on(model: &Model, key: &Key, source: &[u8], left: usize) -> bool {
     let last = &source[source.len() - left..];
     end.is_multiple_of(emu_x86math::PAGE)
         && left < MAX_LEN
-        && matches!(emu_x86dec::decode(model, Mode::Bits64, last, end.wrapping_sub(left as u64)), Err(Fault::NeedMore))
+        && matches!(emu_x86dec::decode(model, mode_of(key), last, end.wrapping_sub(left as u64)), Err(Fault::NeedMore))
 }
 
 /// Leaves the block's instructions in `block`, `most` at the most, and says whether it ends before one that is the interpreter's. One that
@@ -554,7 +573,8 @@ fn goes_on(model: &Model, key: &Key, source: &[u8], left: usize) -> bool {
 fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], most: usize, block: &mut Vec<Decoded>) -> bool {
     block.clear();
     let mut left = source.len();
-    let mut reader = Reader::new(model, source, key.pc);
+    let mut reader = Reader::of(model, mode_of(key), source, key.pc);
+    let compat = key.mode.size() == CodeSize::Bits32;
     let mut unknown = false;
     while left > 0 && block.len() < most {
         unknown = true;
@@ -562,9 +582,13 @@ fn decode(host: HostCpu, model: &Model, key: &Key, source: &[u8], most: usize, b
             unknown = !goes_on(model, key, source, left);
             break;
         };
-        let raw = Raw::new(&insn);
+        let raw = Raw::of(&insn, compat);
         let shape = if vector::is_one(&insn, &raw) { vector::shape(key.mode, &insn, &raw) } else { Shape::new(&insn, &raw) };
         let Some(shape) = shape else { break };
+        // A store through CS is #GP in 32-bit code, whose segments count (SDM 3A 5.5): the interpreter raises it.
+        if compat && shape.memory.is_some_and(|(_, access)| access.write) && insn.mem().is_some_and(|m| m.seg == Reg::CS) {
+            break;
+        }
         let counts = matches!(shape.kind, Kind::Counter { .. });
         if counts && (!host.tsc || key.mode.has(CodeMode::NO_TSC)) || key.mode.cpl() != 0 && shape.privileged() {
             break;

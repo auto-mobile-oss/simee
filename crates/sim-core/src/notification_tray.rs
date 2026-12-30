@@ -238,6 +238,8 @@ pub fn shade_button<'a>(row: &'a Node, label: &str) -> Option<&'a Node> {
 pub struct TrayRow {
     pub window: i64,
     pub key: String,
+    /// All that the row says, which names it where a key may be another row's by now.
+    pub label: String,
     pub bounds: Bounds,
     /// The app's name as the row shows it, often in capitals; none on a banner that leaves it out.
     pub app: Option<String>,
@@ -327,6 +329,7 @@ fn tray_row(window: i64, cell: &Node) -> Option<TrayRow> {
     Some(TrayRow {
         window,
         key: cell.key.clone(),
+        label: label.to_owned(),
         bounds: cell.bounds?,
         app: (words.len() > 1).then(|| words[0].to_owned()),
         title,
@@ -334,6 +337,18 @@ fn tray_row(window: i64, cell: &Node) -> Option<TrayRow> {
         time: words.last().map(|w| (*w).to_owned()),
         stacked: words.len() > 2,
     })
+}
+
+/// Where Notification Center's clock shows, clear of the rows: an element that a press does nothing to.
+pub fn clock(frame: &ObserveFrame) -> Option<Bounds> {
+    let views = frame.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(Node::walk);
+    let view = views.into_iter().find(|n| has_id(n, "lockscreen-date-view"))?;
+    let rows = laid_rows(frame);
+    let clear = |b: &Bounds| {
+        let y = b.y + b.height / 2;
+        b.width > 0 && b.height > 0 && b.y >= 0 && !rows.iter().any(|r| (r.bounds.y..r.bounds.y + r.bounds.height).contains(&y))
+    };
+    view.walk().into_iter().filter(|n| n.role == Role::Text && says(n).next().is_some()).filter_map(|n| n.bounds).rfind(clear)
 }
 
 /// The buttons a swipe drew out beside `row`, left to right: as high as it is, from its top. iOS
