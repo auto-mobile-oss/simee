@@ -3484,6 +3484,7 @@ dependencies = [
  "simee-emu-proto",
  "simee-netshape",
  "simee-winpipe",
+ "tungstenite",
 ]
 
 [[package]]
@@ -4293,8 +4294,6 @@ dependencies = [
 name = "simee-whep-tests"
 version = "0.7.1"
 dependencies = [
- "base64 0.23.1",
- "rustix",
  "serde_json",
  "simee-android",
  "simee-api",
@@ -4302,7 +4301,6 @@ dependencies = [
  "simee-mcp",
  "simee-prototype",
  "simee-rtc",
- "tungstenite",
 ]
 
 [[package]]

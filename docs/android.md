@@ -3599,15 +3599,23 @@ and compared in the host's and the guest's pictures (`scripts/android-decode-che
 
 They were at `sys.boot_completed` after 13 to 35 seconds. No process crashed but the decoder below.
 
-Without KVM, on simee's own CPU, API 29 doesn't boot and API 30 is very slow. One first boot each on a GitHub runner, 2026-12-29
-([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
+Without KVM, on simee's own CPU, API 29 doesn't finish booting and API 30 is very slow. One first boot each on a GitHub runner,
+2026-12-29 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
 
 | Image | Boot |
 |---|---|
 | API 36 `ai-glasses` | 62 s |
 | API 33 `google_apis` | 94 s |
 | API 30 `default` | 730 s, and about 50 s since [#6113](https://github.com/auto-mobile-oss/simee/issues/6113) (below) |
-| API 29 `google_apis` | none in 1,500 s: its kernel uses an instruction that CPU doesn't offer ([#6112](https://github.com/auto-mobile-oss/simee/issues/6112)) |
+| API 29 `google_apis` | none in 1,500 s: its kernel used PCLMULQDQ, which that CPU didn't offer yet |
+
+**API 29 is refused without KVM** (#6112). With PCLMULQDQ offered its kernel runs, but Android never finishes: it has a 64-bit
+and a 32-bit zygote, and `system_server` dies when the 32-bit one doesn't answer, which restarts both. simee's own CPU
+translated 64-bit code only then, and interpreted the rest. On 2026-12-30, `default` and `google_apis` restarted this way for 1,500 s
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52794330172)). With the 64-bit zygote held back until the 32-bit
+one listened, that took 145 and 172 s and they still didn't boot
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52801024108)). `emu` says this at once instead of booting;
+`EMU_X86_CPU=soft` tries anyway.
 
 API 30's time went to 32-bit code (its `dex2oat32` and second zygote), which this CPU interpreted: 1,827 of the 2,074 vCPU seconds
 a first boot didn't halt. It translates a program's 32-bit code since #6113. Three first boots each, in turns on one hosted runner

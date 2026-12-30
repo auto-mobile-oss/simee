@@ -186,7 +186,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "backend_id" | "room" if method == "prototype" => Str,
         "definition" | "frame" if method == "prototype" => Doc,
         // A device frame's id.
-        "frame" if method == "prototype_export" => Str,
+        "frame" if matches!(method, "prototype_export" | "prototype_run") => Str,
         "revision" if method == "prototype_export" => Int,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
