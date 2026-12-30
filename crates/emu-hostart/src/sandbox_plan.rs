@@ -147,7 +147,14 @@ impl Plan {
             }
         }
         if let Some(loader) = loader.as_deref() {
-            for library in renderer_libraries(loader, inputs, canceled) {
+            // What the app's own OpenGL and the framework's native library, which the runtime opens itself, need of the system.
+            for library in listed_libraries(loader, inputs, &OPENGL, OPENGL[1], canceled).into_iter().chain(listed_libraries(
+                loader,
+                inputs,
+                &[FRAMEWORK_NATIVE],
+                FRAMEWORK_NATIVE,
+                canceled,
+            )) {
                 plan.allow_if_there(&library, fs::READ_FILE);
             }
         }
@@ -240,14 +247,24 @@ fn libraries(loader: &Path, program: &Path, env: &[(OsString, OsString)], cancel
     Ok(parse_list(&text))
 }
 
-/// The libraries the renderer's own three need, when a read folder holds it: what `ld.so --list` finds for each. A listing
-/// that fails, or a library it doesn't find, gives fewer files and never an error: the run goes on without OpenGL.
-fn renderer_libraries(loader: &Path, inputs: &Inputs<'_>, canceled: &(dyn Fn() -> bool + Sync)) -> Vec<PathBuf> {
-    let Some(folder) = inputs.reads.iter().find(|dir| dir.join(OPENGL[1]).is_file()) else {
+/// layoutlib's library, which `System.load` opens in the runtime: it needs `libdl`, `libpthread` and `librt` of the system, which the
+/// runtime's own program doesn't.
+const FRAMEWORK_NATIVE: &str = "libandroid_runtime.so";
+
+/// The libraries `names` need, when a read folder holds `marker`: what `ld.so --list` finds for each. A listing that fails, or a
+/// library it doesn't find, gives fewer files and never an error: the run goes on without them.
+fn listed_libraries(
+    loader: &Path,
+    inputs: &Inputs<'_>,
+    names: &[&str],
+    marker: &str,
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> Vec<PathBuf> {
+    let Some(folder) = inputs.reads.iter().find(|dir| dir.join(marker).is_file()) else {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for name in OPENGL {
+    for name in names {
         let mut command = std::process::Command::new(loader);
         command.arg("--list").arg(folder.join(name)).env_clear().envs(inputs.env.iter().map(|(k, v)| (k, v)));
         let Ok(seen) = launch::supervise(&mut command, Leftovers::Kill, LISTING, 64 << 10, &|_| {}, canceled) else { continue };

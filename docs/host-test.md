@@ -17,7 +17,7 @@ simee host-test --project ondevice/android --module :protoviewer --jobs 2
 ```
 
 `--install` fetches the pinned runtime the first time (below). An Android module also needs a
-system image: API 36 arm64-v8a on a Mac, and on Linux API 35 x86_64 in the SDK (`emu -provision 35 -tag default -abi x86_64`). `simee host-test` exits
+system image: API 36, arm64-v8a on a Mac and x86_64 on Linux, in the SDK (`emu -provision 36 -tag default -abi x86_64`). `simee host-test` exits
 non-zero unless every test ran and passed. The method is `host_test` (`simee call host_test '{...}'`,
 and an MCP tool in the `host` toolset, a task there), Android only, and names no device.
 
@@ -208,41 +208,41 @@ own deadline. The default is the host's physical cores, and 1 when `filter` name
 share the module's directory, so tests that write the same file there, or take the same port, need
 `jobs: 1` (Gradle runs one process unless the build says otherwise).
 
-**The runtime.** R8's prebuilt host ART of Android 15 (`art-15.0.0-beta2`, a glibc x86-64
-`dalvikvm64` with libcore, ICU and its boot image), pinned in `emu-sdk`'s `hostart.rs` by URL, size
-and SHA-256. `install: true` fetches it through `emu-sdk`'s verified download (resumable, deleted on
-a size or hash mismatch, never unpacked unverified), keeps only the 92 MB a run loads of the 979 MB
-archive under `<sdk>/simee/host-art/art-15.0.0-beta2/`, and deletes the archive. It is never fetched
-at build time, and a run with no `install` and no runtime says how to get one.
+**The runtime.** simee's own build of Android 16's host ART (`dalvikvm64` with libcore, ICU, the time zone data and
+simee's own natives, a glibc x86-64 build on Linux), pinned in `emu-sdk`'s `hostart.rs` by URL, size and SHA-256.
+`install: true` fetches it through `emu-sdk`'s verified download (resumable, deleted on a size or hash mismatch, never
+unpacked unverified), keeps the archive's files under `<sdk>/simee/host-art/<release>/`, and deletes the archive. It is never fetched at build time, and a run with
+no `install` and no runtime says how to get one (34 MB downloaded, 87 MB on disk).
 
 **Starting from the dex** (#4718). Two passes over every byte of the dex took a large part of each process's
 start, and simee spares ART both. The jars it makes or reads out of an image hold their dex stored on a multiple of 4,
-the only place ART maps one from; any other is copied into memory first. The Mac runtime's boot jar comes compressed, so a
+the only place ART maps one from; any other is copied into memory first. Both runtimes' boot jar comes compressed, so a
 copy like that is made once, under `<sdk>/simee/host-art/boot/<release>/` (about 11 MB). And beside each jar of the
 call's own dex simee writes a `.dm` file holding a vdex (`sim_core::vdex`), which tells ART not to check the file's checksum and structure
 again. It says of every class that it isn't verified, so ART verifies each one when it is first used, as it does without the file. `tests`
 and `classpath` files a caller names get none. A framework an older simee read out
 of its image with unaligned jars is read out again, once. The libraries aren't compiled ahead with `dex2oat` (#4718, closed): ART ignores compiled code once a
-jar before it on the classpath has changed, which every edit of a test does, it exists on Linux only, and it is no gain everywhere
+jar before it on the classpath has changed, which every edit of a test does, and it is no gain everywhere
 (rough runs in [benchmarks-pending.md](benchmarks-pending.md)).
 
 **The framework.** `framework: true` boots with a system image's `android.*` on the boot
 classpath: the 40-odd boot jars read out of the image in process (`emu-ext4`; the SDK's
-`system-images/android-35/*/x86_64`, on a Mac `android-36/*/arm64-v8a`, or `system_image`) and cached per
-image build, with layoutlib's host `libandroid_runtime` of the same Android release (15.0.1, on a Mac 16.0.1; fetched the same way, 75 MB) for the natives, the image's
+`system-images/android-36/*/x86_64`, on a Mac `android-36/*/arm64-v8a`, or `system_image`) and cached per
+image build, with layoutlib's host `libandroid_runtime` of the same Android release (16.0.1; fetched the same way, 76 MB) for the natives, the image's
 `build.prop` as system properties, layoutlib's fonts, and a main `Looper`. That is the matched set
 the research found runnable ([research/host-art.md](research/host-art.md) section 9): `Uri`,
 `Bundle`, `Parcel` and `Bitmap` run in the end-to-end test; `Binder`, `SurfaceControl` and the
-window system do not exist on host ART yet. On a Mac layoutlib's library has no natives for `Parcel`,
-`MessageQueue`, `Binder` and a few more: simee's own, in the runtime's
-archive, are loaded after it. A runtime takes the framework of its own Android release only, so any
+window system do not exist on host ART yet. layoutlib's library has no natives for `Binder`, `Trace`, `Process`
+and the Perfetto classes on either host, and on a Mac none for `Parcel` and `MessageQueue` either: simee's own, in the runtime's
+archive, are loaded after it, on Linux too, where they answer for `Parcel` and `MessageQueue` as on a Mac
+(layoutlib's Linux library has those two, which the profile doesn't ask it to register). A runtime takes the framework of its own Android release only, so any
 other `api` is refused with why.
 
 **Hosts.** Two have a runtime (`sim_core::host_art::Build`; the gate is `emu_hostart::support()`):
 
 | Host | Runtime | `framework: true` |
 |---|---|---|
-| Linux x86_64 | R8's prebuilt host ART of Android 15, about 92 MB of a 979 MB archive | yes, with an API 35 image |
+| Linux x86_64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 34 MB archive, 87 MB on disk, with `dex2oat` for [host_app's boot image](host-app.md#boot-image) | yes, with an API 36 image |
 | macOS arm64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 29 MB archive, 68 MB on disk | yes, with an API 36 image |
 
 simee's own is built, checked and published by [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art),

@@ -6,7 +6,7 @@
 //! `SIMEE_E2E_HOST_TEST=1`. Needs Linux x86_64, a JDK, `gradle` on the PATH (or the fixture's own
 //! `gradlew`), an Android SDK in `ANDROID_HOME` with build-tools and `platforms;android-35`, and the
 //! network the first time (the pinned runtime, `--install`, into that SDK's `simee/host-art`). The
-//! framework test also needs `system-images;android-35;default;x86_64`.
+//! framework test also needs `system-images;android-36;default;x86_64`.
 //!
 //! ```text
 //! SIMEE_E2E_HOST_TEST=1 ANDROID_HOME=~/Android/Sdk cargo nextest run -p simee --test e2e_host_test --run-ignored all
@@ -272,7 +272,7 @@ fn nested_classes_and_classes_of_two_junits_lose_no_test() {
 }
 
 #[test]
-#[ignore = "needs SIMEE_E2E_HOST_TEST=1, a JDK, Gradle, an Android SDK with an API 35 x86_64 image and the network"]
+#[ignore = "needs SIMEE_E2E_HOST_TEST=1, a JDK, Gradle, an Android SDK with an API 36 x86_64 image and the network"]
 fn tests_that_touch_the_framework_run_with_the_system_image() {
     if !enabled() {
         return eprintln!("skipped: set SIMEE_E2E_HOST_TEST=1");

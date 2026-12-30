@@ -354,7 +354,7 @@ mod boot_image {
     use super::{Host, Path, Ready, WorkDir, app, cache};
 
     fn store(host: &Host) -> Result<Store, String> {
-        Store::at(cache(host).join("boot-image")).map_err(|e| e.to_string())
+        Store::at(cache(host).join("boot-image"), host.support()?.isa).map_err(|e| e.to_string())
     }
 
     /// Has `ready` start from its image, if there is one.
