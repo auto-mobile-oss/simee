@@ -3709,6 +3709,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-a64cpu"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64walk",
+]
+
+[[package]]
 name = "simee-emu-a64dec"
 version = "0.7.1"
 dependencies = [
@@ -3718,6 +3725,23 @@ dependencies = [
  "yaxpeax-arch",
  "yaxpeax-arm",
  "zip",
+]
+
+[[package]]
+name = "simee-emu-a64diff"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64interp",
+]
+
+[[package]]
+name = "simee-emu-a64interp"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64cpu",
+ "simee-emu-a64dec",
+ "simee-emu-a64walk",
+ "simee-emu-gicv3",
 ]
 
 [[package]]

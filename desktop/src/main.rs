@@ -34,7 +34,7 @@
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, quit-save, quit-save-light, quit-save-failed,
-//! hud, hud-android, hud-3d, overlays,
+//! lower-memory, hud, hud-android, hud-3d, overlays,
 //! overlays-android, overlays-android-light, overlays-android-os,
 //! overlays-loupe, overlays-loupe-light,
 //! `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
@@ -117,6 +117,7 @@ mod link_control;
 mod list;
 mod logs;
 mod look;
+mod lower_memory;
 mod mark;
 mod menubar;
 mod mocks;
@@ -204,6 +205,8 @@ pub enum Action {
     Boot(String),
     /// Boot these devices now: admitted, or the user chose to on the admission sheet.
     BootNow(Vec<String>),
+    /// Boot this device with the answer picked to [`lower_memory`]'s question.
+    BootAnswered(String, String),
     Shutdown,
     /// Stop the stock emulator running this AVD and boot it with simee (asked first).
     RestartWithSimee(String),
@@ -456,6 +459,8 @@ pub struct State {
     pub shortcuts: shortcuts::Ui,
     /// The check before a boot and its warning sheet ([`admission`]).
     pub admission: admission::Gate,
+    /// The question before a second Android device on a host without KVM ([`lower_memory`]).
+    pub lower_memory: lower_memory::Ui,
     /// Who holds the selected device's lease ([`lease_notice`]).
     pub lease: lease_notice::Watch,
     /// The selected device's foreground app ([`device_header`], #3443).
@@ -1017,6 +1022,7 @@ fn init() -> State {
         settings_ui: settings_window::Main::default(),
         shortcuts: shortcuts::Ui::default(),
         admission: admission::Gate::default(),
+        lower_memory: lower_memory::Ui::default(),
         lease: lease_notice::Watch::default(),
         foreground: device_header::Watch::default(),
         ripple: ripple::Ripples::default(),
@@ -1683,7 +1689,8 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
                 s.selected = Some(udid);
             }
             Action::Boot(udid) if s.booter.is_some() => boot_device(s, &udid),
-            Action::BootNow(udids) if s.booter.is_some() => boot(s, &udids),
+            Action::BootNow(udids) if s.booter.is_some() => boot(s, &udids, lower_memory::ASK),
+            Action::BootAnswered(udid, answer) if s.booter.is_some() => boot(s, &[udid], &answer),
             _ => {}
         }
         return;
@@ -1715,7 +1722,8 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
             s.connect();
         }
         Action::Boot(udid) => boot_device(s, &udid),
-        Action::BootNow(udids) => boot(s, &udids),
+        Action::BootNow(udids) => boot(s, &udids, lower_memory::ASK),
+        Action::BootAnswered(udid, answer) => boot(s, &[udid], &answer),
         Action::Shutdown => {
             if let Some(live) = s.live.take() {
                 // Off the UI thread: the CarPlay hook ahead of the shutdown can take ~30 s, so the
@@ -2020,6 +2028,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.rescan();
         changed = true;
     }
+    changed |= lower_memory::poll(s);
     if let Some(scan) = s.scan.scanner.as_ref().and_then(scan::Scanner::take) {
         changed |= s.apply_scan(scan);
     }
@@ -2167,15 +2176,16 @@ fn boot_device(s: &mut State, udid: &str) {
         return;
     }
     let admitted = admission::ask(s, &info);
-    boot(s, &admitted);
+    boot(s, &admitted, lower_memory::ASK);
 }
 
-/// Boots the listed devices, past admission already, each as its own job ([`jobs`]).
-fn boot(s: &mut State, udids: &[String]) {
+/// Boots the listed devices, past admission already, each as its own job ([`jobs`]), with this answer
+/// to [`lower_memory`]'s question ([`lower_memory::ASK`]: none yet).
+fn boot(s: &mut State, udids: &[String], lower_memory: &str) {
     let Some(booter) = s.booter.clone() else { return };
     for udid in udids {
         let Some(info) = s.devices.iter().find(|d| &d.udid == udid).cloned() else { continue };
-        let Some(work) = booter(&info) else { continue };
+        let Some(work) = booter(&info, lower_memory) else { continue };
         if s.run_job(udid, jobs::BOOTING, work) {
             // Booting again: the scan's state is the one shown, not a stop's.
             s.stopping.forget(udid);
@@ -2190,27 +2200,27 @@ pub(crate) fn connect_android(s: &mut State) {
         return;
     }
     s.android_backend = Some(sim_android::Android::from_env());
-    s.booter = Some(live_booter(s.android_backend.clone()));
+    s.booter = Some(live_booter(s.android_backend.clone(), s.api, s.lower_memory.inbox.clone()));
 }
 
-/// What boots a device in the live window: the simulator service for iOS, the emulator for an AVD.
-fn live_booter(android: Option<sim_android::Android>) -> jobs::Booter {
-    Arc::new(move |info: &DeviceInfo| -> Option<jobs::Work> {
+/// What boots a device in the live window: the simulator service for iOS, the API's `boot` for an AVD,
+/// whose question about memory goes to `questions` ([`lower_memory`]).
+pub(crate) fn live_booter(android: Option<sim_android::Android>, call: admission::Call, questions: lower_memory::Inbox) -> jobs::Booter {
+    Arc::new(move |info: &DeviceInfo, lower_memory: &str| -> Option<jobs::Work> {
         let udid = info.udid.clone();
         match info.platform {
             Platform::Ios => Some(Box::new(move || device::boot(&udid))),
             Platform::Android => {
                 let backend = android.clone()?;
-                // With audio: a person is watching this one (tools and farms boot silent), and
-                // with emu's Metal renderer when the settings ask (#1642).
+                let (questions, lower_memory) = (questions.clone(), lower_memory.to_owned());
                 Some(Box::new(move || {
-                    // Not while a canceled call is shutting it down.
-                    backend
-                        .device(&udid)?
-                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| {
-                            sim_api::refuse_undone(Platform::Android, &udid)
-                        })
-                        .map(drop)
+                    // emu's Metal renderer when the settings ask (#1642), for a launch only: one started
+                    // elsewhere since the last scan keeps its own, and the API refuses to change it.
+                    let gpu = match android::boot_gpu() {
+                        Some(gpu) if backend.device(&udid)?.running.is_none() => Some(gpu),
+                        _ => None,
+                    };
+                    lower_memory::boot(call, &udid, &lower_memory, gpu, &questions)
                 }))
             }
         }
@@ -2748,6 +2758,7 @@ scene_sets![
     list::SCENES,
     logs::SCENES,
     look::SCENES,
+    lower_memory::SCENES,
     nav_pane::SCENES,
     new_device::SCENES,
     overlays::SCENES,
@@ -5165,7 +5176,7 @@ mod tests {
     impl FakeBoots {
         fn booter(&self) -> jobs::Booter {
             let me = self.clone();
-            Arc::new(move |info: &DeviceInfo| -> Option<jobs::Work> {
+            Arc::new(move |info: &DeviceInfo, _: &str| -> Option<jobs::Work> {
                 let (tx, rx) = std::sync::mpsc::channel();
                 me.gates.lock().expect("gates").push((info.udid.clone(), tx));
                 me.booted.lock().expect("booted").push(info.udid.clone());

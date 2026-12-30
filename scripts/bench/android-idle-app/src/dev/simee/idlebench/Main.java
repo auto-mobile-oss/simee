@@ -39,6 +39,20 @@ public class Main extends Activity {
         halves.addView(text, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         halves.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(halves);
+        // android-insets.py: a screen that never stops moving, started with `--ez spin true`.
+        if (getIntent().getBooleanExtra("spin", false)) {
+            spin(text);
+        }
+    }
+
+    private void spin(View text) {
+        Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
+            @Override
+            public void doFrame(long now) {
+                text.setTranslationX(SystemClock.uptimeMillis() % MOVES_MS / 4f);
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        });
     }
 
     private void move(View text) {

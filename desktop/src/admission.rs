@@ -362,14 +362,16 @@ fn show_resources(s: &mut State) {
 
 // ----- view -------------------------------------------------------------------------------------
 
-/// The window's root: the window with its screenshot previews, and the sheet over both.
+/// The window's root: the window with its screenshot previews, and over both the sheet or the question about a boot's memory
+/// ([`crate::lower_memory`]).
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = crate::lease_notice::over(crate::shot_preview::view(s, cx), s);
     // Windows' focus rectangle (#2021), for the look the view just began.
     crate::host_look::apply_focus_visual(cx);
+    // One at a time: a boot waiting on admission has not been asked about its memory.
     match &s.admission.sheet {
         Some(sheet) => root.child(scrim(sheet, tok::theme(s.dark))),
-        None => root,
+        None => root.children(crate::lower_memory::view(s)),
     }
 }
 

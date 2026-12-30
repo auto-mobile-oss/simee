@@ -107,7 +107,7 @@ See docs/api.md "Device leases and ordering".
 **A broker session (`session-open`, `session-close`, `sessions`).** `simee session-open '{"platform":"android"}'` gives a ready
 device and prints its `session` and `owner`; run the commands that use it with `--owner session:<id>`. The session is
 released, and its device reset, 2 minutes after the last of them ends, never during one. `--idle-s 1800` waits longer,
-60 minutes at most. `session-token <id> --tools-disabled tap` makes a narrower MCP token for a session opened with `mcp` (docs/mcp-safety.md).
+60 minutes at most. `--profile` boots a simulator with another launchd profile than its golden's (`none`: a plain boot). `session-token <id> --tools-disabled tap` makes a narrower MCP token for a session opened with `mcp` (docs/mcp-safety.md).
 `session-close <id>` ends it at once (docs/design/session-broker.md "When a session is released").
 
 ## Android
@@ -266,16 +266,18 @@ simee tooling stage --platform ios ios:24B8118 --yes   # a simulator runtime, na
 simee tooling stage --platform ios ios:17.5 --cache /Volumes/farm/runtimes --yes   # a release, via the shared cache or Apple's catalog
 simee tooling stage --platform ios ios:24B8118 --cache s3://farm-cache/runtimes --yes   # from a bucket, read with this host's credentials
 simee tooling stage --platform ios ios:24B8118 --cache s3://farm-cache/runtimes --cache-write --yes   # and stored there when it wasn't
+simee tooling stage --platform ios ios:23E244 --source installed --cache /Volumes/farm/runtimes   # from the runtime this Mac has; no download
 simee tooling apply --platform ios --no-prewarm        # add staged runtimes, skip the dyld cache build
 ```
 
 `--platform` defaults to `android` (SDK packages). With `ios`, `items` are runtime builds
 (`ios:24B8118`, `tvos:24K122`); with none, `stage` takes every SDK pairing that is missing a runtime and
-`apply` every staged one. `--source auto|catalog|xcodebuild|cache` picks where a runtime comes from (default `auto`: the `--cache`
+`apply` every staged one. `--source auto|catalog|xcodebuild|cache|installed` picks where a runtime comes from (default `auto`: the `--cache`
 or `SIMEE_RUNTIME_CACHE` cache, then Apple's public catalog once the Xcode license is accepted, then `xcodebuild`); a cache is a
 directory a stage also fills, a read-only https mirror, or a bucket, `s3://bucket/prefix`, which a stage fills only with `--cache-write` ([farm.md](farm.md#a-shared-runtime-cache)). `--os ios` (repeat it, or `--os ios,tvos`) stages only those
 simulator OSes' pairings, and `list`, `check` and `setup` take it too; `SIMEE_APPLE_OSES=ios` sets it for the host ([farm.md](farm.md#only-the-oses-a-host-serves)). With some Xcode versions the `xcodebuild` fallback installs the runtime
-directly instead of only downloading it: that item is `installed` and needs no `apply`. `--no-prewarm` (iOS apply only) skips the dyld shared cache build the add
+directly instead of only downloading it: that item is `installed` and needs no `apply`, and a cache the stage fills gets a copy of the installed image. `--source installed` stores the image of a
+runtime this Mac already has in the cache and does nothing else. `--no-prewarm` (iOS apply only) skips the dyld shared cache build the add
 normally runs, as the API's `prewarm: false`. See `tooling_stage` and `tooling_apply` in
 [docs/api.md](api.md).
 

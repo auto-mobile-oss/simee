@@ -525,6 +525,8 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
             "version": r.version,
             "platform": r.os.map(AppleOs::as_str),
             "image_id": r.image_id,
+            "image_kind": r.kind,
+            "image_path": r.path,
             "state": r.state,
             "devices": on.len(),
             "referenced_by": referenced_by,
@@ -1293,6 +1295,8 @@ mod tests {
             supported_architectures: vec![],
             mount_path: None,
             parent_mount_path: None,
+            kind: None,
+            path: None,
         }
     }
 

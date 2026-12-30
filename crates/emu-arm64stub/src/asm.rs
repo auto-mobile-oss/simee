@@ -2,10 +2,12 @@
 //! (`elf.rs`), so it addresses nothing outside itself but the stub's region. It reads no memory a guest can write to
 //! decide what to do, except in the signal handler, whose thread has the same filter as the guest code it serves.
 //!
-//! Three parts: the first thread sets the region up, removes every other mapping and starts one thread for each vCPU;
-//! it then becomes the mapper, which keeps everything in registers and reads requests from a page the stub can't
-//! write; each vCPU thread installs the guest filter and raises a trap, and from then on runs what the supervisor
-//! puts in its mailbox.
+//! Three kinds of thread. The first thread takes its descriptors from the supervisor's socket, sets the region up,
+//! removes every other mapping, installs the forker's filter and starts one thread for each vCPU and the mapper; it
+//! then stays as the forker, which makes a copy of the process for each message on the socket. The mapper keeps
+//! everything in registers and reads requests from a page the stub can't write. Each vCPU thread installs the guest
+//! filter and raises a trap, and from then on runs what the supervisor puts in its mailbox. A forked stub starts at
+//! the forker and goes the same way from there.
 //!
 //! The payloads at the end are guest code the tests and the cost lab load into guest memory.
 
@@ -23,27 +25,20 @@ simee_stub_start:
     adr x19, simee_stub_start
     add x20, x19, #{REQUEST_PAGES}, lsl #12
     add x21, x19, #{MAILBOX_PAGES}, lsl #12
-    // The channel is standard input: nothing else is known before the request page is mapped.
-    mov x0, x20
-    mov x1, #{SHARED_LEN}
-    mov x2, #1
-    mov x3, #0x11
-    mov x4, #0
+    add x26, x19, #{FORK_PAGES}, lsl #12
+    mov x0, x26
+    mov x1, #0x1000
+    mov x2, #3
+    mov x3, #0x32
+    mov x4, #-1
     mov x5, #0
     mov x8, #222
     svc #0
-    cmp x0, x20
+    cmp x0, x26
     b.ne 99f
-    mov x0, x21
-    mov x1, #{SHARED_LEN}
-    mov x2, #3
-    mov x3, #0x11
-    mov x4, #0
-    mov x5, #{SHARED_LEN}
-    mov x8, #222
-    svc #0
-    cmp x0, x21
-    b.ne 99f
+    // Guest RAM, the acknowledgement and the channel: nothing is known before the request page is mapped.
+    bl .Lsimee_receive
+    bl .Lsimee_map_channel
     ldr x22, [x20, #{VCPUS}]
     mov x23, #0
 1:  cmp x23, x22
@@ -61,11 +56,8 @@ simee_stub_start:
     tbnz x0, #63, 99f
     add x23, x23, #1
     b 1b
-2:  mov x0, #0
-    mov x8, #57
-    svc #0
     // Remove every mapping but the region: the stack the kernel made, the vDSO and its data.
-    mov x0, #0
+2:  mov x0, #0
     mov x1, x19
     mov x8, #215
     svc #0
@@ -101,12 +93,30 @@ simee_stub_start:
     mov x8, #167
     svc #0
     cbnz x0, 99f
+    // Signals reach guest threads only: a fault in the forker or the mapper kills the process.
+    mov x0, #0
+    add x1, x20, #{ALL_SIGNALS}
+    mov x2, #0
+    mov x3, #8
+    mov x8, #135
+    svc #0
+    cbnz x0, 99f
+    mov x0, #1
+    mov x1, #0
+    add x2, x20, #{FORKER_PROG}
+    mov x8, #277
+    svc #0
+    cbnz x0, 99f
+
+    // The threads of a stub: from here a new stub and a forked one are the same.
+.Lsimee_threads:
+    ldr x22, [x20, #{VCPUS}]
     mov x23, #0
 5:  cmp x23, x22
     b.hs 7f
-    // CLONE_VM | FS | FILES | SIGHAND | THREAD | SYSVSEM. No stack: the new thread uses none until a signal.
-    movz x0, #0x0f00
-    movk x0, #0x5, lsl #16
+    // No stack: the new thread uses none until a signal.
+    movz x0, #({THREAD_FLAGS} & 0xffff)
+    movk x0, #({THREAD_FLAGS} >> 16), lsl #16
     mov x1, #0
     mov x2, #0
     mov x3, #0
@@ -118,7 +128,14 @@ simee_stub_start:
     add x23, x23, #1
     b 5b
     // A vCPU thread.
-6:  mov x1, #24
+6:  mov x0, #2
+    add x1, x20, #{NO_SIGNALS}
+    mov x2, #0
+    mov x3, #8
+    mov x8, #135
+    svc #0
+    cbnz x0, 99f
+    mov x1, #24
     add x0, x20, #{SIGSTACKS}
     madd x0, x23, x1, x0
     mov x1, #0
@@ -137,14 +154,131 @@ simee_stub_start:
     cbnz x0, 99f
     brk #0x51
     b 99f
-    // The mapper.
-7:  mov x0, #0
-    add x1, x20, #{ALL_SIGNALS}
+7:  movz x0, #({THREAD_FLAGS} & 0xffff)
+    movk x0, #({THREAD_FLAGS} >> 16), lsl #16
+    mov x1, #0
     mov x2, #0
-    mov x3, #8
-    mov x8, #135
+    mov x3, #0
+    mov x4, #0
+    mov x8, #220
+    svc #0
+    cbz x0, .Lsimee_mapper
+    tbnz x0, #63, 99f
+
+    // The forker: a copy of the process for each message.
+.Lsimee_forker:
+    bl .Lsimee_receive
+    mov x0, #{FORK_FLAGS}
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #220
+    svc #0
+    cbz x0, .Lsimee_child
+    tbz x0, #63, 8f
+    // No process: the supervisor hears it where it waits for the new one.
+    mov x0, #{NEW_ACK}
+    add x1, x20, #{ACK_FAIL}
+    mov x2, #8
+    mov x8, #64
+    svc #0
+8:  mov x0, #{NEW_CHANNEL}
+    mov x8, #57
+    svc #0
+    mov x0, #{NEW_ACK}
+    mov x8, #57
+    svc #0
+    mov x0, #{NEW_CONTROL}
+    mov x8, #57
+    svc #0
+    b .Lsimee_forker
+
+    // The new process: its own channel, acknowledgement and socket in place of the parent's.
+.Lsimee_child:
+    mov x0, #1
+    mov x1, #9
+    mov x8, #167
     svc #0
     cbnz x0, 99f
+    mov x0, #{NEW_ACK}
+    mov x1, #{ACK_FD}
+    mov x2, #0
+    mov x8, #24
+    svc #0
+    cmp x0, #{ACK_FD}
+    b.ne 99f
+    mov x0, #{NEW_CONTROL}
+    mov x1, #{CONTROL_FD}
+    mov x2, #0
+    mov x8, #24
+    svc #0
+    cmp x0, #{CONTROL_FD}
+    b.ne 99f
+    bl .Lsimee_map_channel
+    mov x0, #{NEW_ACK}
+    mov x8, #57
+    svc #0
+    mov x0, #{NEW_CONTROL}
+    mov x8, #57
+    svc #0
+    mov x8, #178
+    svc #0
+    str w0, [x21, #{PID}]
+    b .Lsimee_threads
+
+    // Receives three descriptors. The message is written from registers each time; the kernel reads it as the call
+    // starts, and a guest thread that changes it before that changes only where its own process's memory is written.
+.Lsimee_receive:
+    stp xzr, xzr, [x26]
+    add x1, x26, #64
+    mov x2, #1
+    stp x1, x2, [x26, #16]
+    add x1, x26, #128
+    mov x2, #32
+    stp x1, x2, [x26, #32]
+    str xzr, [x26, #48]
+    add x1, x26, #96
+    mov x2, #1
+    stp x1, x2, [x26, #64]
+    mov x0, #{CONTROL_FD}
+    mov x1, x26
+    mov x2, #0
+    mov x8, #212
+    svc #0
+    cmp x0, #1
+    b.ne 99f
+    ret
+
+    // Maps the request page and the mailboxes from the channel that just arrived, and closes it.
+.Lsimee_map_channel:
+    mov x0, x20
+    mov x1, #{SHARED_LEN}
+    mov x2, #1
+    mov x3, #0x11
+    mov x4, #{NEW_CHANNEL}
+    mov x5, #0
+    mov x8, #222
+    svc #0
+    cmp x0, x20
+    b.ne 99f
+    mov x0, x21
+    mov x1, #{SHARED_LEN}
+    mov x2, #3
+    mov x3, #0x11
+    mov x4, #{NEW_CHANNEL}
+    mov x5, #{SHARED_LEN}
+    mov x8, #222
+    svc #0
+    cmp x0, x21
+    b.ne 99f
+    mov x0, #{NEW_CHANNEL}
+    mov x8, #57
+    svc #0
+    cbnz x0, 99f
+    ret
+
+.Lsimee_mapper:
     mov x0, #1
     mov x1, #0
     add x2, x20, #{MAPPER_PROG}
@@ -178,14 +312,14 @@ simee_stub_start:
     ldr x1, [x20, #{LEN}]
     ldr x2, [x20, #{PROT}]
     mov x3, #0x11
-    ldr x4, [x20, #{RAM_FD}]
+    mov x4, #{RAM_FD}
     ldr x5, [x20, #{OFFSET}]
     svc #0
     add x1, x20, #{ACK_OK}
     cmn x0, #4095
     b.lo 13f
     add x1, x20, #{ACK_FAIL}
-13: ldr x0, [x20, #{ACK_FD}]
+13: mov x0, #{ACK_FD}
     mov x2, #8
     mov x8, #64
     svc #0
@@ -221,14 +355,54 @@ simee_stub_handler:
     b.ne 1b
     mrs x6, tpidr_el0
     str x6, [x4]
-    // The FP and SIMD record comes first in the context's reserved space. An SVE record after it is left as it is:
-    // switching guest threads on a host with SVE needs it too (docs/design/arm64-translator.md "Open").
+    // The FP and SIMD record comes first in the context's reserved space, and is all of the vector state a thread
+    // keeps. Any record after it (SVE, SME) is noted if it holds registers and then cut off, so that the return below
+    // restores from the first alone and the kernel clears the rest: nothing of the thread that was here reaches the
+    // next one.
     add x3, x19, #464
     ldr w6, [x3]
     movz w7, #0x8001
     movk w7, #0x4650, lsl #16
     cmp w6, w7
     b.ne 99b
+    mov w9, #0
+    add x4, x3, #528
+    add x5, x3, #4096
+20: cmp x4, x5
+    b.hs 23f
+    ldr w6, [x4]
+    ldr w7, [x4, #4]
+    cbz w6, 23f
+    // Records that don't fit go elsewhere, and only live vector registers are that big.
+    movz w8, #0x5401
+    movk w8, #0x4558, lsl #16
+    cmp w6, w8
+    b.eq 22f
+    movz w8, #0x4501
+    movk w8, #0x5356, lsl #16
+    cmp w6, w8
+    b.eq 21f
+    movz w8, #0x6345
+    movk w8, #0x5436, lsl #16
+    cmp w6, w8
+    b.ne 24f
+    // SVE and ZA records longer than their 16 byte header hold registers.
+21: cmp w7, #16
+    b.ls 24f
+22: mov w9, #1
+24: cmp w7, #8
+    b.lo 23f
+    add x4, x4, w7, uxtw
+    b 20b
+23: str xzr, [x3, #528]
+    str w9, [x20, #{SVE}]
+    // Registers a guest isn't told of that the frame doesn't carry: TPIDR2_EL0 and FPMR.
+    ldr x6, [x13, #{FEATURES}]
+    tbz x6, #0, 25f
+    msr s3_3_c13_c0_5, xzr
+25: tbz x6, #1, 26f
+    msr s3_3_c4_c4_2, xzr
+26:
     ldr x6, [x3, #8]
     str x6, [x20, #{FPSR}]
     add x3, x3, #16
@@ -369,6 +543,57 @@ simee_guest_touch:
     .hidden simee_guest_spin
 simee_guest_spin:
     b simee_guest_spin
+    // Sign x17 with the key of this process and the modifier in x16, then report.
+    .global simee_guest_sign
+    .hidden simee_guest_sign
+simee_guest_sign:
+    hint #8
+    svc #0
+    // Load V0 to V31 from x0 and FPSR from x1, then trap.
+    .global simee_guest_vectors_load
+    .hidden simee_guest_vectors_load
+simee_guest_vectors_load:
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    ldr q\n, [x0, #(\n*16)]
+    .endr
+    msr fpsr, x1
+    brk #1
+    // Store V0 to V31 at x0 and FPSR in x1, then trap.
+    .global simee_guest_vectors_store
+    .hidden simee_guest_vectors_store
+simee_guest_vectors_store:
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    str q\n, [x0, #(\n*16)]
+    .endr
+    mrs x1, fpsr
+    brk #2
+    .arch_extension sve
+    // Fill every SVE register, predicate and the first-fault register, then trap (a system call would discard them).
+    .global simee_guest_sve_fill
+    .hidden simee_guest_sve_fill
+simee_guest_sve_fill:
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+    ptrue p\n\().b
+    .endr
+    wrffr p0.b
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    dup z\n\().b, #0x5a
+    .endr
+    brk #3
+    // Store the predicates and then the first-fault register at x0, the SVE registers at x1, then trap.
+    .global simee_guest_sve_store
+    .hidden simee_guest_sve_store
+simee_guest_sve_store:
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+    str p\n, [x0, #\n, mul vl]
+    .endr
+    rdffr p0.b
+    str p0, [x0, #16, mul vl]
+    .irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    str z\n, [x1, #\n, mul vl]
+    .endr
+    brk #4
+    .arch_extension nosve
     .global simee_guest_end
     .hidden simee_guest_end
 simee_guest_end:
@@ -377,6 +602,15 @@ simee_guest_end:
     REQUEST_PAGES = const layout::REQUEST >> 12,
     MAILBOX_PAGES = const layout::MAILBOXES >> 12,
     STACK_PAGES = const layout::STACKS >> 12,
+    FORK_PAGES = const layout::FORK_PAGE >> 12,
+    CONTROL_FD = const layout::fd::CONTROL,
+    RAM_FD = const layout::fd::RAM,
+    ACK_FD = const layout::fd::ACK,
+    NEW_CHANNEL = const layout::fd::NEW_CHANNEL,
+    NEW_ACK = const layout::fd::NEW_ACK,
+    NEW_CONTROL = const layout::fd::NEW_CONTROL,
+    THREAD_FLAGS = const layout::CLONE_THREAD_FLAGS,
+    FORK_FLAGS = const layout::CLONE_FORK_FLAGS,
     GAP_PAGES = const layout::STACK_GAP >> 12,
     SHARED_LEN = const layout::SHARED_LEN,
     STACK_LEN = const layout::STACK_LEN,
@@ -386,8 +620,8 @@ simee_guest_end:
     VCPUS = const request::VCPUS,
     TASK_TOP = const request::TASK_TOP,
     SPIN = const request::SPIN,
-    RAM_FD = const request::RAM_FD,
-    ACK_FD = const request::ACK_FD,
+    FEATURES = const request::FEATURES,
+    NO_SIGNALS = const request::NO_SIGNALS,
     MAPPER_SEQ = const request::MAPPER_SEQ,
     OP = const request::OP,
     ADDR = const request::ADDR,
@@ -400,6 +634,7 @@ simee_guest_end:
     SIGACTION = const request::SIGACTION,
     GUEST_PROG = const request::GUEST_PROG,
     MAPPER_PROG = const request::MAPPER_PROG,
+    FORKER_PROG = const request::FORKER_PROG,
     SIGSTACKS = const request::SIGSTACKS,
     TID = const mailbox::TID,
     SLEEPING = const mailbox::SLEEPING,
@@ -411,6 +646,8 @@ simee_guest_end:
     REGS = const mailbox::REGS,
     FPSR = const mailbox::FPSR,
     VREGS = const mailbox::VREGS,
+    PID = const mailbox::PID,
+    SVE = const mailbox::SVE,
 );
 
 macro_rules! labels {
@@ -437,6 +674,11 @@ labels!(
     simee_guest_calls,
     simee_guest_touch,
     simee_guest_spin,
+    simee_guest_sign,
+    simee_guest_vectors_load,
+    simee_guest_vectors_store,
+    simee_guest_sve_fill,
+    simee_guest_sve_store,
     simee_guest_end
 );
 
@@ -490,6 +732,11 @@ pub enum Payload {
     Calls,
     Touch,
     Spin,
+    Sign,
+    VectorsLoad,
+    VectorsStore,
+    SveFill,
+    SveStore,
 }
 
 /// The payloads' code, and where one starts in it.
@@ -505,5 +752,10 @@ pub fn payload(p: Payload) -> u64 {
         Payload::Calls => offset!(simee_guest_start, simee_guest_calls),
         Payload::Touch => offset!(simee_guest_start, simee_guest_touch),
         Payload::Spin => offset!(simee_guest_start, simee_guest_spin),
+        Payload::Sign => offset!(simee_guest_start, simee_guest_sign),
+        Payload::VectorsLoad => offset!(simee_guest_start, simee_guest_vectors_load),
+        Payload::VectorsStore => offset!(simee_guest_start, simee_guest_vectors_store),
+        Payload::SveFill => offset!(simee_guest_start, simee_guest_sve_fill),
+        Payload::SveStore => offset!(simee_guest_start, simee_guest_sve_store),
     }
 }
