@@ -17,7 +17,7 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sim_apple_tooling::apple_tooling::stage::{self as rt, Item};
 use sim_apple_tooling::runtime_catalog::{self as rc, Arch, Catalog, ContentType, Delivery, Selector};
 use sim_apple_tooling::runtime_fetch::{self as rf, Cache, Entry, Fetch};
@@ -61,13 +61,15 @@ pub enum Miss {
     Absent(String),
     /// It tried and broke (bad digest, short download, network): nothing was kept.
     Failed(String),
+    /// Its image isn't the one its manifest names: another size or SHA-256.
+    Damaged(String),
     Canceled,
 }
 
 impl Miss {
     pub fn reason(&self) -> String {
         match self {
-            Miss::Absent(r) | Miss::Failed(r) => r.clone(),
+            Miss::Absent(r) | Miss::Failed(r) | Miss::Damaged(r) => r.clone(),
             Miss::Canceled => "canceled".into(),
         }
     }
@@ -222,15 +224,13 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
         return Err(if call_canceled() { Miss::Canceled } else { Miss::Failed(format!("the cache entry {key}: {e}")) });
     }
     // The copy is checked, not the cache's file: what is staged is what was verified.
-    if let Err(e) = rf::verify(&part, entry.bytes, Some(&entry.sha256), canceled) {
+    if let Err(unverified) = rf::check(&part, entry.bytes, Some(&entry.sha256), canceled) {
         let _ = std::fs::remove_file(&part);
+        let miss = if matches!(unverified, rf::Unverified::Differs(_)) { Miss::Damaged } else { Miss::Failed };
+        let e = unverified.reason();
         // A directory's entry is filled again by this stage; a bucket's stays as it is.
         let next = if bucket { "; it isn't used, and stays in the bucket until someone replaces it there" } else { "" };
-        return Err(if call_canceled() {
-            Miss::Canceled
-        } else {
-            Miss::Failed(format!("the cache entry {key} failed verification: {e}{next}"))
-        });
+        return Err(if call_canceled() { Miss::Canceled } else { miss(format!("the cache entry {key} failed verification: {e}{next}")) });
     }
     finish(&part, dir, &entry.name).map_err(Miss::Failed)?;
     let url = bucket.then(|| format!("{}/{key}/{}", cache.describe(), entry.name));
@@ -290,20 +290,39 @@ fn finish(part: &Path, dir: &Path, name: &str) -> Result<(), String> {
     std::fs::rename(part, &dest).map_err(|e| format!("{}: {e}", dest.display()))
 }
 
-/// Offers the staged image to a writable cache; the note says what happened, `None` when there is
-/// nothing to say (no cache, or a read-only mirror or bucket, which only a person fills).
-pub fn offer_to_cache(v: &AppleChangeView, cache: Option<&Cache>, item: &Item, image: &Path, staged: &Staged) -> Option<serde_json::Value> {
-    let Some(Cache::Dir(base)) = cache else { return None };
-    if staged.source == "cache" {
-        return None;
+/// Stores the staged `image` in `cache`, a directory or a bucket, and says what happened. The stage is good either
+/// way. `refused`: when this runtime was staged, the cache's own image for it failed its check.
+pub fn fill_cache(v: &AppleChangeView, cache: &Cache, item: &Item, image: &Path, entry: &Entry, refused: bool) -> Value {
+    let (os, build, id) = (item.os.as_str(), item.build.as_str(), item.id());
+    let not_stored = |why: String| json!({"stored": false, "reason": why});
+    match cache {
+        Cache::Dir(base) => {
+            let need = tooling_apply::runtime_space_needed(Some(entry.bytes));
+            if let Err(why) = tooling_apply::check_runtime_space((v.free)(base), need, "copy into the cache", &id) {
+                return not_stored(why);
+            }
+            match rf::store(base, os, build, image, entry) {
+                Ok(()) => json!({"stored": true, "dir": base.join(rf::entry_dir(os, build))}),
+                Err(e) => not_stored(e),
+            }
+        }
+        Cache::S3 { .. } => {
+            let Some(scratch) = image.parent() else { return not_stored(format!("{} has no folder", image.display())) };
+            let step = |n| call_step("storing", n, entry.bytes, format!("{id}: into the bucket"));
+            step(0);
+            let fill = rf::Fill { os, build, image, entry, scratch };
+            match v.native.fetch.store(cache, &fill, &call_canceled, &step) {
+                // The same manifest, and an image of the right size, which is all `store` looks at.
+                Ok(s) if s.was_there && refused => not_stored(format!(
+                    "the bucket's image for this build failed its check when this runtime was staged, and simee doesn't replace an entry: \
+                     unless someone has replaced it since, remove {}/{}/ there to have this one stored",
+                    cache.describe(),
+                    rf::entry_dir(os, build)
+                )),
+                Ok(s) => json!({"stored": true, "object": s.object, "was_there": s.was_there}),
+                Err(e) => not_stored(e),
+            }
+        }
+        Cache::Url { .. } => not_stored("an https mirror is read only".into()),
     }
-    let entry = Entry { name: staged.name.clone(), bytes: staged.bytes, sha256: staged.sha256.clone() };
-    let need = tooling_apply::runtime_space_needed(Some(entry.bytes));
-    if let Err(why) = tooling_apply::check_runtime_space((v.free)(base), need, "copy into the cache", &item.id()) {
-        return Some(json!({"stored": false, "reason": why}));
-    }
-    Some(match rf::store(base, item.os.as_str(), &item.build, image, &entry) {
-        Ok(()) => json!({"stored": true, "dir": base.join(rf::entry_dir(item.os.as_str(), &item.build))}),
-        Err(e) => json!({"stored": false, "reason": e}),
-    })
 }
