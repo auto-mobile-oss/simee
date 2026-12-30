@@ -85,8 +85,8 @@ pub enum Engine {
     Interpret,
 }
 
-/// The CPU to offer an Android guest on this host. With the SHA and AES instructions where the host has them: a first boot
-/// takes half the instructions then. And with RDRAND and RDSEED where it has those: init waits for random numbers otherwise.
+/// The CPU to offer an Android guest on this host. With the SHA, AES and PCLMULQDQ instructions where the host has them: a first
+/// boot takes half the instructions then. And with RDRAND and RDSEED where it has those: init waits for random numbers otherwise.
 pub fn host_model(physical_bits: u8) -> CpuModel {
     with_hosts_instructions(CpuModel::android(physical_bits, Some(tsc_hz())))
 }
@@ -266,7 +266,7 @@ impl Machine {
             return Err(unavailable("simee's own x86-64 CPU has 1 to 255 vCPUs"));
         }
         if model.sha_aes && !emu_x86run::sha_aes() {
-            return Err(unavailable("the CPU model has SHA and AES instructions, and this host's CPU doesn't"));
+            return Err(unavailable("the CPU model has SHA, AES and PCLMULQDQ instructions, and this host's CPU lacks one"));
         }
         if model.rdrand && !emu_x86run::has_rdrand() || model.rdseed && !emu_x86run::has_rdseed() {
             return Err(unavailable("the CPU model has RDRAND or RDSEED, and this host's CPU doesn't"));

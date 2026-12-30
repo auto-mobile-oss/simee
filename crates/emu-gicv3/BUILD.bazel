@@ -5,5 +5,5 @@ exports_files(["Cargo.toml"])
 
 simee_library(
     name = "simee-emu-gicv3",
-    crate_name = "simee_emu_gicv3",
+    crate_name = "emu_gicv3",
 )

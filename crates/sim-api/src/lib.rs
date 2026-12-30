@@ -95,6 +95,7 @@ mod camera_host;
 mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
 pub(crate) use sim_api_core::bounded;
+pub use sim_api_core::browser;
 mod call_log;
 mod call_spans;
 mod call_trace;
