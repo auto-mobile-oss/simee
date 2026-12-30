@@ -6502,14 +6502,35 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
-        Cmd::Tooling { command } if command.installs_xcode() => {
-            // As `HostTest`: a Ctrl-C ends the call, which stops `xip` (in a group of its own) and removes
-            // the gigabytes it had written.
-            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
-            let ran = tooling_cli::run(command, &mut |method, params| transport.call_here(method, params), out, &mut ask_a_person);
-            ended_by(ran, sim_api::shutdown::signal(), err)?;
+        Cmd::Tooling { command } => {
+            use std::io::IsTerminal;
+            // An Xcode takes minutes: a person watching sees what it waits for.
+            let watched = std::io::stderr().is_terminal();
+            let status = std::rc::Rc::new(std::cell::RefCell::new(std::io::stderr())) as tooling_cli::Status;
+            let (mut signals, mut canceled) = (false, false);
+            let mut call = |method: &str, params: Value| {
+                if !tooling_cli::gets_xcode(method, &params) {
+                    return transport.call(method, params);
+                }
+                // As `HostTest`: a Ctrl-C ends the call, which stops the wait for the browser, `xip` or setup's step
+                // (in groups of their own) and removes the gigabytes an install had written. From here only: at the
+                // question before it, a Ctrl-C ends the command as ever.
+                if !signals {
+                    sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+                    signals = true;
+                }
+                let here = || transport.call_here(method, params);
+                let r = if watched { tooling_cli::told(&status, here) } else { here() }?;
+                canceled |= r["stopped"] == "cancelled";
+                Ok(r)
+            };
+            let ran = tooling_cli::run(command, &mut call, out, &mut ask_a_person);
+            ended_by(ran, if signals { sim_api::shutdown::signal() } else { None }, err)?;
+            // A canceled setup answers with what it did, and `setup && build` must not go on.
+            if canceled && let Some(sig) = sim_api::shutdown::signal() {
+                return Err(perf_cli::CheckExit { code: sim_api::shutdown::exit_code(sig), message: "setup was canceled".into() }.into());
+            }
         }
-        Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
         Cmd::Storage(a) => {
             use std::io::IsTerminal;
             // Progress only for a person watching: never with --json, never into a pipe or file.

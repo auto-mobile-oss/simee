@@ -87,6 +87,8 @@ pub fn create(mut params: Value, extras: Extras, call: Call, err: &mut dyn Write
                 runtimes: vec![os.to_owned()],
                 select: false,
                 try_sudo: false,
+                backend: None,
+                xip_sha256: None,
                 platform: None,
                 api: None,
                 tag: None,
@@ -95,7 +97,7 @@ pub fn create(mut params: Value, extras: Extras, call: Call, err: &mut dyn Write
                 plan_token: None,
                 json: false,
             };
-            // Never answered for the user, `--yes` or not: setup can install Homebrew and Xcode and
+            // Never answered for the user, `--yes` or not: setup can install an Xcode and
             // accept Apple's license, so a person sees its plan and says yes (`tooling setup` has no --yes).
             let mut person = |q: &str| match ask(q)? {
                 None => anyhow::bail!(

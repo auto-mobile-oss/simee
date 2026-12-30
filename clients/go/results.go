@@ -8765,14 +8765,22 @@ type ToolingSetupPlanResultLicensesItem struct {
 // ToolingSetupPlanResultStepsItem is part of a result.
 type ToolingSetupPlanResultStepsItem struct {
 	// Nil is null or absent: both mean no value.
-	Accepts  *string        `json:"accepts,omitzero"`
-	Action   map[string]any `json:"action,omitzero"`
-	Command  *string        `json:"command,omitzero"`
-	Elevated *bool          `json:"elevated,omitzero"`
-	ID       string         `json:"id"`
-	Installs []string       `json:"installs,omitzero"`
-	Sudo     *bool          `json:"sudo,omitzero"`
-	What     string         `json:"what"`
+	Accepts  *string                                  `json:"accepts,omitzero"`
+	Action   map[string]any                           `json:"action,omitzero"`
+	Command  *string                                  `json:"command,omitzero"`
+	Download *ToolingSetupPlanResultStepsItemDownload `json:"download,omitzero"`
+	Elevated *bool                                    `json:"elevated,omitzero"`
+	ID       string                                   `json:"id"`
+	Installs []string                                 `json:"installs,omitzero"`
+	Sudo     *bool                                    `json:"sudo,omitzero"`
+	What     string                                   `json:"what"`
+}
+
+// ToolingSetupPlanResultStepsItemDownload is part of a result.
+type ToolingSetupPlanResultStepsItemDownload struct {
+	File          string  `json:"file"`
+	RequiresMacos *string `json:"requires_macos"`
+	URL           string  `json:"url"`
 }
 
 // ToolingSetupPlanResultTarget is part of a result.
@@ -8799,6 +8807,7 @@ type ToolingSetupResult struct {
 	LicensesAccepted []ToolingSetupResultLicensesAcceptedItem `json:"licenses_accepted,omitzero"`
 	Log              *string                                  `json:"log,omitzero"`
 	NeedsAdmin       *ToolingSetupResultNeedsAdmin            `json:"needs_admin,omitzero"`
+	NeedsDownload    *ToolingSetupResultNeedsDownload         `json:"needs_download,omitzero"`
 	Next             *string                                  `json:"next,omitzero"`
 	Note             *string                                  `json:"note,omitzero"`
 	Notes            []string                                 `json:"notes,omitzero"`
@@ -8838,11 +8847,25 @@ type ToolingSetupResultNeedsAdminLicense struct {
 	Name      string  `json:"name"`
 }
 
+// ToolingSetupResultNeedsDownload is part of a result.
+type ToolingSetupResultNeedsDownload struct {
+	Action        ToolingSetupResultNeedsDownloadAction `json:"action"`
+	File          string                                `json:"file"`
+	Folder        string                                `json:"folder"`
+	Next          string                                `json:"next"`
+	OpenedBrowser bool                                  `json:"opened_browser"`
+	Reason        ToolingSetupResultNeedsDownloadReason `json:"reason"`
+	Status        ToolingSetupResultNeedsDownloadStatus `json:"status"`
+	URL           string                                `json:"url"`
+	Version       string                                `json:"version"`
+}
+
 // ToolingSetupResultResultsItem is part of a result.
 type ToolingSetupResultResultsItem struct {
 	Command    *string                             `json:"command,omitzero"`
 	Exit       *string                             `json:"exit,omitzero"`
 	ID         *string                             `json:"id,omitzero"`
+	Note       *string                             `json:"note,omitzero"`
 	OutputTail *string                             `json:"output_tail,omitzero"`
 	Reason     *string                             `json:"reason,omitzero"`
 	Status     ToolingSetupResultResultsItemStatus `json:"status"`
@@ -8946,24 +8969,28 @@ type ToolingXcodeResult4License struct {
 
 // ToolingXcodeResult5 is part of a result.
 type ToolingXcodeResult5 struct {
-	Action          ToolingXcodeResult5Action     `json:"action"`
-	App             string                        `json:"app"`
-	BackendUsed     *Backend                      `json:"backend_used,omitzero"`
-	Build           *string                       `json:"build,omitzero"`
-	FallbackReason  *string                       `json:"fallback_reason,omitzero"`
-	FirstLaunchDone *bool                         `json:"first_launch_done"`
-	Leftover        *string                       `json:"leftover,omitzero"`
-	LicenseAccepted *bool                         `json:"license_accepted"`
-	NeedsRoot       *bool                         `json:"needs_root"`
-	Next            string                        `json:"next"`
-	PinError        *string                       `json:"pin_error,omitzero"`
-	Pinned          *bool                         `json:"pinned,omitzero"`
-	ReleaseChecked  *bool                         `json:"release_checked,omitzero"`
-	Sha256          *string                       `json:"sha256,omitzero"`
-	Signature       *ToolingXcodeResult5Signature `json:"signature,omitzero"`
+	Action          ToolingXcodeResult5Action       `json:"action"`
+	App             string                          `json:"app"`
+	BackendUsed     *Backend                        `json:"backend_used,omitzero"`
+	Build           *string                         `json:"build,omitzero"`
+	FallbackReason  *string                         `json:"fallback_reason,omitzero"`
+	FirstLaunchDone *bool                           `json:"first_launch_done"`
+	InstalledBy     *ToolingXcodeResult5InstalledBy `json:"installed_by,omitzero"`
+	Leftover        *string                         `json:"leftover,omitzero"`
+	LicenseAccepted *bool                           `json:"license_accepted"`
+	NeedsRoot       *bool                           `json:"needs_root"`
+	Next            string                          `json:"next"`
+	Note            *string                         `json:"note,omitzero"`
+	OpenedBrowser   *bool                           `json:"opened_browser,omitzero"`
+	PinError        *string                         `json:"pin_error,omitzero"`
+	Pinned          *bool                           `json:"pinned,omitzero"`
+	ReleaseChecked  *bool                           `json:"release_checked,omitzero"`
+	Sha256          *string                         `json:"sha256,omitzero"`
+	Signature       *ToolingXcodeResult5Signature   `json:"signature,omitzero"`
 	// Nil is null or absent: both mean no value.
 	SimeePin *string                   `json:"simee_pin,omitzero"`
 	Status   ToolingXcodeResult5Status `json:"status"`
+	URL      *string                   `json:"url,omitzero"`
 	Version  string                    `json:"version"`
 	Xip      *string                   `json:"xip,omitzero"`
 	XipBytes *int64                    `json:"xip_bytes,omitzero"`
@@ -8973,6 +9000,28 @@ type ToolingXcodeResult5 struct {
 type ToolingXcodeResult5Signature struct {
 	Chain  []string `json:"chain"`
 	Status string   `json:"status"`
+}
+
+// ToolingXcodeResult6 is part of a result.
+type ToolingXcodeResult6 struct {
+	Action        ToolingXcodeResult6Action `json:"action"`
+	File          string                    `json:"file"`
+	Folder        string                    `json:"folder"`
+	Next          string                    `json:"next"`
+	OpenedBrowser bool                      `json:"opened_browser"`
+	Reason        ToolingXcodeResult6Reason `json:"reason"`
+	Status        ToolingXcodeResult6Status `json:"status"`
+	URL           string                    `json:"url"`
+	Version       string                    `json:"version"`
+}
+
+// ToolingXcodeResult7 is part of a result.
+type ToolingXcodeResult7 struct {
+	Action  ToolingXcodeResult7Action `json:"action"`
+	Command string                    `json:"command"`
+	Next    string                    `json:"next"`
+	Status  ToolingXcodeResult7Status `json:"status"`
+	Version string                    `json:"version"`
 }
 
 // ToolingXcodeResultInUse is part of a result.

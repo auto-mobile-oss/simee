@@ -354,7 +354,7 @@ fn off_reason(f: &Floor, host: &Host, so_far: &[Status]) -> Option<String> {
             Some(app) => format!(
                 "no Xcode is selected (the Command Line Tools have no simulator): `simee tooling xcode {app}` or `sudo xcode-select -s {app}`"
             ),
-            None => "no Xcode with a simulator is installed: `simee tooling setup` installs and prepares one through xcodes".to_owned(),
+            None => "no Xcode with a simulator is installed: `simee tooling setup` gets one through your browser and prepares it".to_owned(),
         }),
         "android" if host.hv_support == Some(false) => {
             Some("kern.hv_support is 0: this Mac can't run Hypervisor.framework guests".to_owned())
@@ -602,7 +602,7 @@ mod tests {
         let no_xcode = Host { xcode: None, ..host((26, 0, 0)) };
         assert_eq!(on(&evaluate(&no_xcode)), ["android", "granule_4k"]);
         let s = evaluate(&no_xcode);
-        assert!(s[0].reason.contains("`simee tooling setup` installs"), "{}", s[0].reason);
+        assert!(s[0].reason.contains("`simee tooling setup` gets one"), "{}", s[0].reason);
         let clt = Host { installed_xcode: Some("/Applications/Xcode-27.2.0.app".into()), ..no_xcode };
         let s = evaluate(&clt);
         assert!(
