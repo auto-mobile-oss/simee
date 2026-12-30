@@ -32,7 +32,9 @@ jobs:
       - name: Binder, user namespaces and pasta
         run: |
           sudo apt-get update -q
-          scripts/ci/apt-install.sh "linux-modules-extra-$(uname -r)" passt uidmap
+          scripts/ci/apt-install.sh passt uidmap
+          # In the runner's own modules on some images, in a package of its own on others.
+          modinfo binder_linux >/dev/null 2>&1 || scripts/ci/apt-install.sh "linux-modules-extra-$(uname -r)"
           sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
           grep binder /proc/filesystems
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
