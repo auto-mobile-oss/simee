@@ -157,6 +157,10 @@
 // "Force RTL layout direction" does, this hands the configuration its own locales again:
 //   {"v","op":"direction"}
 // Replies {"ok":true,"rtl":<the direction in force after>}. A failure is "direction: <exception>".
+// With "locales" (BCP 47 tags, commas between) the configuration takes those instead, as Settings'
+// language list does: open apps stay and lay themselves out again. "store" says the user chose
+// them, which has the framework keep them (`system_locales`, `persist.sys.locale`).
+//   {"v","op":"direction","locales":"fr-FR,en-US","store":true}
 //
 // And `notification_post`'s channel and action buttons (#2471), which `cmd notification post` has
 // no option for:
@@ -560,7 +564,7 @@ public final class SimeeSettings {
             return AudioFocus.run(req);
         }
         if (op.equals("direction")) {
-            return Direction.apply();
+            return Direction.apply(req);
         }
         if (op.equals("capture")) {
             return Capture.run(req);
@@ -699,7 +703,7 @@ public final class SimeeSettings {
     }
 
     static final class Direction {
-        static JSONObject apply() throws Exception {
+        static JSONObject apply(JSONObject req) throws Exception {
             try {
                 Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
                 Method read = method(am, "getConfiguration", 0);
@@ -707,7 +711,11 @@ public final class SimeeSettings {
                 // Nothing but the locales, whose setter takes the direction from them and the property.
                 Configuration change = new Configuration();
                 Configuration.class.getMethod("unset").invoke(change);
-                change.setLocales(now.getLocales());
+                String locales = req.optString("locales", "");
+                change.setLocales(locales.isEmpty() ? now.getLocales() : android.os.LocaleList.forLanguageTags(locales));
+                if (req.optBoolean("store", false)) {
+                    Configuration.class.getField("userSetLocale").setBoolean(change, true);
+                }
                 // API 31 names the caller too.
                 Method update = method(am, "updatePersistentConfigurationWithAttribution", 3);
                 if (update != null) {

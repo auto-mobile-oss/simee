@@ -1489,7 +1489,8 @@ Ending a feed closes its connection to the reader; on Android the UiAutomation s
 running, and holding the device's one UiAutomation connection, until `observe_stop` (or a reboot)
 stops it, so `uiautomator dump` and instrumentation tests can't connect meanwhile.
 
-A framework restart (`locale` restarts it; so does `am restart`) ends the framework that server's
+A framework restart (`locale` with `backend: stock`, or where the guest agent can't change the
+language, restarts it; so does `am restart`) ends the framework that server's
 UiAutomation connection is to, and the process, started from the shell, would otherwise outlive it
 and read nothing (#4524). The server holds a binder death notification on a system_server service
 and exits at once when it fires (a healthy read pays nothing). A read that finds no window checks
