@@ -465,6 +465,8 @@ const NEVER: &[&str] = &[
     "host_app",
     // A Gradle module's or dex files' tests, on this host (#4486).
     "host_test",
+    // Its installs, calls of their own, unpark each of its `devices` (#5475).
+    "android_test",
     // A project's app, built on this host (#4784).
     "build_app",
     // The host's tools, disks, pools, sessions and plan records: none takes a `device`, so `booted` would

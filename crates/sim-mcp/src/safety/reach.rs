@@ -93,7 +93,8 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "requirement_resolve" => Reach::Filtered,
         "streams" | "camera_links" | "traces" | "perf_metrics" | "perf_records" | "perf_baselines" | "mem_artifacts" | "highlight"
         | "gym_check" | "scene_describe" | "scene_render" | "device_finish" | "environment" => Reach::MustName,
-        "boot_many" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare" | "apk_check" => Reach::Named,
+        "boot_many" | "android_test" | "scene_set" | "scene_play" | "scene_record" | "screenshot_compare" | "screen_compare"
+        | "apk_check" => Reach::Named,
         "farm_ceiling" | "perf_retention" | "shutdown_all" => Reach::HostWide,
         "create" | "import" => Reach::Makes,
         "storage" | "reclaim" | "tooling_cleanup" | "tooling_images" | "tooling_inventory" | "errors" | "devtools" | "doctor" | "ready" => {

@@ -1,0 +1,13 @@
+load("//bazel/android:defs.bzl", "android_app_module")
+
+# The app that scripts/android-test-check.sh runs `android_test` on (#5475); its androidTest APK is suite/.
+android_app_module(
+    package = "dev.jasonpearson.automobile.androidtestfixture",
+    application_id = "dev.jasonpearson.automobile.androidtestfixture",
+)
+
+filegroup(
+    name = "total",
+    srcs = ["src/main/kotlin/dev/jasonpearson/automobile/androidtestfixture/Total.kt"],
+    visibility = ["//ondevice/android/android-test-fixture:__subpackages__"],
+)

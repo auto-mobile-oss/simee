@@ -266,6 +266,7 @@
                 .accessibilityLabel("Position")
                 .accessibilityIdentifier("\(tag)/seek")
                 if !captions.isEmpty { captionsButton }
+                if slot.video.pictureInPicture, media.hasPictureInPicture { smallWindowButton }
                 if let fullscreen { fullscreenButton(fullscreen) }
             }
             .padding(.trailing, 12)
@@ -282,6 +283,14 @@
             }
             .accessibilityLabel(full ? "Exit full screen" : "Full screen")
             .accessibilityIdentifier("\(tag)/fullscreen")
+        }
+
+        private var smallWindowButton: some View {
+            Button { media.startPictureInPicture(slot) } label: {
+                Image(systemName: "pip.enter").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Picture in picture")
+            .accessibilityIdentifier("\(tag)/pictureInPicture")
         }
 
         /// Goes through the caption tracks and off.

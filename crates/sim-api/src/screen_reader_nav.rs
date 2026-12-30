@@ -13,21 +13,21 @@
 //!   (a plain UIKit button or switch does) gets the double tap when the caller named no way and a read after the
 //!   refusal shows the element as it was, so one call activates once; the answer names the way that ran.
 //!
-//! Native only: gestures through emu's display socket or the simulator's HID port, reads through
-//! the observe reader. The stock tools have no path: simctl sends no input, and nothing shows that
-//! events adb's `input` injects reach TalkBack.
+//! Native: gestures through emu's display socket or the simulator's HID port, reads through the observe reader. Stock
+//! on Android is the guest's `uinput` command, whose answer can't say where the focus went (`talkback_stock.rs`,
+//! #5993); iOS has none: simctl sends no touches and reads no accessibility.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_a11y::act::Act;
 use sim_a11y::ios_act::IosAct;
-use sim_a11y::ios_press;
 use sim_a11y::screen_reader::{self as sr, Gesture, Nav, Stop, Toward};
 use sim_a11y::wire::ObserveFrame;
 use sim_a11y::{Bounds, Role};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
+use sim_core::selector;
 
 use crate::observe::{Reader, code, coded};
 use crate::params::{opt_u64, str_param};
@@ -45,14 +45,13 @@ const DOUBLE_TAP: Duration = Duration::from_millis(300);
 const TAP_HOLD_MS: u64 = 30;
 /// From the tap that puts VoiceOver's focus on an element to the double tap: closer, the three read as
 /// one gesture.
-#[cfg(any(target_os = "macos", test))]
 const SELECT_GAP: Duration = Duration::from_millis(500);
 /// Between the double tap's taps.
 const TAP_GAP: Duration = Duration::from_millis(60);
 /// A one-finger swipe's length in time: a slower one explores by touch instead.
 const FLICK_MS: u64 = 120;
 /// A scroll's.
-const SCROLL_MS: u64 = 300;
+pub(crate) const SCROLL_MS: u64 = 300;
 
 /// How an action is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,8 +117,16 @@ fn request(platform: Platform, p: &Value) -> Result<Request, String> {
 
 /// What `screen_reader_nav` refuses for its parameters alone.
 pub(crate) fn early(platform: Platform, p: &Value) -> Result<(), String> {
-    request(platform, p).map(drop)
+    request(platform, p)?;
+    if platform == Platform::Ios && str_param(p, "backend") == Some("stock") {
+        return Err(coded(code::UNSUPPORTED, NO_STOCK));
+    }
+    Ok(())
 }
+
+/// Why `backend: stock` can't move VoiceOver.
+const NO_STOCK: &str = "screen_reader_nav has no stock path on iOS: simctl has no touch input and no accessibility readback; \
+                        use backend native or auto";
 
 /// What an accessibility action came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +146,6 @@ trait Remote {
     /// have read as meant.
     fn gesture(&mut self, gesture: Gesture, size: (f64, f64), at: (f64, f64)) -> Result<Option<String>, String>;
     /// One tap at `at`, which moves VoiceOver's focus to what is there.
-    #[cfg(any(target_os = "macos", test))]
     fn tap(&mut self, at: (f64, f64)) -> Result<(), String>;
     /// Performs `action` on the node `key` of `window`.
     fn act(&mut self, window: i64, key: &str, action: &str) -> Result<Acted, String>;
@@ -199,7 +205,7 @@ fn size(frame: &ObserveFrame) -> Result<(f64, f64), String> {
 fn send(remote: &mut dyn Remote, reader: sr::Reader, gesture: Gesture, seen: &Seen) -> Result<Option<String>, String> {
     let (w, h) = size(&seen.frame)?;
     let mut at = (w / 2.0, h / 2.0);
-    if (reader, gesture) == (sr::Reader::VoiceOver, Gesture::DoubleTap) {
+    if reader == sr::Reader::VoiceOver && matches!(gesture, Gesture::DoubleTap | Gesture::DoubleTapHold { .. }) {
         let (_, n) = sr::focused(&seen.frame).ok_or("no element has VoiceOver's focus to activate: move it with next or first")?;
         at = n
             .bounds
@@ -215,12 +221,13 @@ fn send(remote: &mut dyn Remote, reader: sr::Reader, gesture: Gesture, seen: &Se
     remote.gesture(gesture, (w, h), at)
 }
 
-/// A node as a read showed it when the app refused an action on it: what a later read must still show
-/// before a double tap. A key is a place among siblings, so a row put in above makes it another's; and a
+/// A node as a read showed it when the app refused an action on it (or when a selector found it): what a later read must
+/// still show before a double tap. A key is a place among siblings, so a row put in above makes it another's; and a
 /// refused action can run all the same and show late.
-struct Refused<'a> {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Refused {
     window: i64,
-    key: &'a str,
+    key: String,
     look: Look,
     /// iOS: the element's identity.
     element: Option<String>,
@@ -250,22 +257,26 @@ fn look(frame: &ObserveFrame, window: i64, key: &str) -> Option<Look> {
     })
 }
 
-impl<'a> Refused<'a> {
-    fn of(frame: &ObserveFrame, window: i64, key: &'a str, element: Option<&str>) -> Result<Self, String> {
+impl Refused {
+    pub(crate) fn of(frame: &ObserveFrame, window: i64, key: &str, element: Option<&str>) -> Result<Self, String> {
         let look = look(frame, window, key).ok_or("the read after the refusal doesn't show the element")?;
-        Ok(Self { window, key, look, element: element.map(str::to_owned) })
+        Ok(Self { window, key: key.to_owned(), look, element: element.map(str::to_owned) })
     }
 
     /// [`Refused::of`] from what the reader kept of the read after the refusal (`IosActed::refused_in`).
     #[cfg(any(target_os = "macos", test))]
-    fn kept(refused_in: Option<&(Value, Option<String>)>, window: i64, key: &'a str) -> Result<Self, String> {
+    fn kept(refused_in: Option<&(Value, Option<String>)>, window: i64, key: &str) -> Result<Self, String> {
         let (frame, element) = refused_in.ok_or("the read after the refusal wasn't kept")?;
         Self::of(&ObserveFrame::from_value(frame)?, window, key, element.as_deref())
     }
 
     /// A point of it nothing covers in `seen`, `activation` first when the app gave one.
     fn point(&self, seen: &Seen, activation: Option<(f64, f64)>) -> Result<(i32, i32), String> {
-        ios_press::press_point_at(&seen.frame, self.window, self.key, activation)
+        if seen.frame.platform == Platform::Ios.as_str() {
+            return sim_a11y::ios_press::press_point_at(&seen.frame, self.window, &self.key, activation);
+        }
+        let (x, y) = selector::press_point(&seen.frame, self.window, &self.key)?;
+        Ok((i32::try_from(x).map_err(|e| e.to_string())?, i32::try_from(y).map_err(|e| e.to_string())?))
     }
 
     fn focused(&self, seen: &Seen) -> bool {
@@ -274,19 +285,24 @@ impl<'a> Refused<'a> {
 
     /// Whether `seen` shows the element as it was; else why it can't be pressed.
     fn unchanged(&self, seen: &Seen) -> Result<(), String> {
-        if look(&seen.frame, self.window, self.key).as_ref() == Some(&self.look) {
+        if look(&seen.frame, self.window, &self.key).as_ref() == Some(&self.look) {
             return Ok(());
         }
         Err("the element changed or moved after the app refused the action (it may have run anyway): observe again".into())
     }
 
-    /// [`Refused::unchanged`], and VoiceOver's focus is on it. Where its window has another of its role
+    /// What it is that no gesture was sent, because of `why`, by the `last` read.
+    fn left(&self, last: Option<&Seen>, why: String) -> Pressed {
+        if last.is_some_and(|seen| self.unchanged(seen).is_ok()) { Pressed::Nothing(why) } else { Pressed::Unsure(why) }
+    }
+
+    /// [`Refused::unchanged`], and the reader's focus is on it. Where its window has another of its role
     /// and label (each row's "Delete"), its identity must be the same too; alone it doesn't count, since
     /// an app may rebuild an element that looks the same.
     fn still(&self, seen: &Seen) -> Result<(), String> {
         self.unchanged(seen)?;
         if !self.focused(seen) {
-            return Err("VoiceOver's focus left the element".into());
+            return Err("the reader's focus left the element".into());
         }
         let element = seen.stop.as_ref().and_then(sr::Stop::element);
         let twins = seen.frame.windows.iter().filter(|w| w.id == self.window).flat_map(|w| w.root.iter()).flat_map(|r| r.walk());
@@ -298,71 +314,92 @@ impl<'a> Refused<'a> {
 }
 
 /// What [`press`] did.
-#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pressed {
-    /// The double tap was sent, there.
+    /// The gesture was sent, there.
     Sent((i32, i32)),
-    /// Nothing was pressed, and why. VoiceOver's focus may have moved.
+    /// Nothing was pressed, and why: a read showed the node as it was. The reader's focus may have moved.
     Nothing(String),
+    /// The gesture wasn't sent, and why, but the node changed since or can't be read: an action the app refused may have
+    /// run all the same.
+    Unsure(String),
 }
 
-/// Presses `node` as VoiceOver's user does (#6046): a tap puts VoiceOver's focus on it when that is
-/// elsewhere (iOS has no accessibility action for it), then a double tap. The focus comes first because a
-/// double tap is for the element that has it: VoiceOver presses under the finger only when that one
-/// refuses. Each lands on a point of the node nothing covers in the read right before it, while that
-/// read shows the node as it was; `at` is the point the app gave for it, when it isn't the center. An
-/// error means a touch was sent that may have pressed something.
-#[cfg(any(target_os = "macos", test))]
-fn press(remote: &mut dyn Remote, node: &Refused<'_>, at: (i32, i32)) -> Result<Pressed, String> {
+/// Presses `node` as `reader`'s user does (#6046, #6066): its focus goes on the node when it is elsewhere, then
+/// `gesture`, a double tap whose second tap may be held. TalkBack's focus moves with an accessibility action, VoiceOver's
+/// with a tap (iOS has no action for it). The focus comes first because a double tap is for the element that has
+/// it: VoiceOver presses under the finger only when that one refuses. Each touch lands on a point of the node nothing
+/// covers in the read right before it, while that read shows the node as it was; `at` is the point the app gave for
+/// it, when it isn't the center. An error means a touch was sent that may have pressed something.
+fn press(remote: &mut dyn Remote, reader: sr::Reader, node: &Refused, at: Option<(i32, i32)>, gesture: Gesture) -> Result<Pressed, String> {
+    let title = reader.title();
     let part = |at: i32, from: i32, length: i32| f64::from(at - from) / f64::from((length - 1).max(1));
-    let activation = node.look.bounds.map(|b| (part(at.0, b.x, b.width), part(at.1, b.y, b.height)));
+    let activation = at.zip(node.look.bounds).map(|((x, y), b)| (part(x, b.x, b.width), part(y, b.y, b.height)));
     let point = |s: &Seen| node.point(s, activation);
     let spot = |(x, y): (i32, i32)| (f64::from(x), f64::from(y));
+    let nothing = |last: Option<&Seen>, why: String| Ok(node.left(last, why));
     let first = match see(remote) {
         Ok(first) => first,
-        Err(why) => return Ok(Pressed::Nothing(why)),
+        Err(why) => return nothing(None, why),
     };
     let ready = |s: &Seen| node.still(s).and_then(|()| Ok((size(&s.frame)?, point(s)?)));
     let aimed = if node.focused(&first) {
         ready(&first)
     } else {
-        // A focus on an element the read left out moves with a tap too.
+        // A focus on an element the read left out moves too.
         let unread = first.unread.as_deref().filter(|why| *why != sr::LEFT_OUT);
         let clear = match unread {
-            Some(why) => Err(format!("VoiceOver's focus can't be read: {why}")),
+            Some(why) => Err(format!("{title}'s focus can't be read: {why}")),
             None => node.unchanged(&first).and_then(|()| point(&first)),
         };
         let select = match clear {
             Ok(at) => at,
-            Err(why) => return Ok(Pressed::Nothing(why)),
+            Err(why) => return nothing(Some(&first), why),
         };
-        remote.tap(spot(select))?;
-        remote.wait(SELECT_GAP);
-        let selecting = |why: String| format!("after the tap that puts VoiceOver's focus on the element, {why}");
-        let (now, reached) = until(remote, |s| node.focused(s)).map_err(selecting)?;
-        // Without a move of the focus, the app may have had the tap: VoiceOver not ready, or gone.
-        if !sr::went(first.stop.as_ref(), now.stop.as_ref(), false) {
-            let why = now.unread.map(|e| format!(": {e}")).unwrap_or_default();
-            return Err(selecting(format!("the focus didn't move within {} s{why}", WITHIN.as_secs())));
+        // An action that moves the focus presses nothing, whatever comes of it; a tap may have reached the app.
+        let taps = reader == sr::Reader::VoiceOver;
+        let selecting = |last: Option<&Seen>, why: String| {
+            let how = if taps { "tap" } else { "action" };
+            let why = format!("after the {how} that puts {title}'s focus on the element, {why}");
+            if taps { Err(why) } else { nothing(last, why) }
+        };
+        if taps {
+            remote.tap(spot(select))?;
+            remote.wait(SELECT_GAP);
+        } else {
+            match remote.act(node.window, &node.key, "accessibility_focus") {
+                Ok(Acted::Accepted) => {}
+                Ok(_) => return nothing(Some(&first), format!("{title}'s focus can't be put on the element")),
+                Err(why) => return nothing(Some(&first), why),
+            }
         }
-        let aimed = if reached { ready(&now) } else { Err("VoiceOver's focus went to another element".into()) };
+        let (now, reached) = match until(remote, |s| node.focused(s)) {
+            Ok(read) => read,
+            Err(why) => return selecting(None, why),
+        };
+        // Without a move of the focus, the app may have had the tap: the reader not ready, or gone.
+        if !sr::went(first.stop.as_ref(), now.stop.as_ref(), false) {
+            let why = now.unread.as_ref().map(|e| format!(": {e}")).unwrap_or_default();
+            return selecting(Some(&now), format!("the focus didn't move within {} s{why}", WITHIN.as_secs()));
+        }
+        let aimed = if reached { ready(&now) } else { Err(format!("{title}'s focus went to another element")) };
         match aimed {
-            Err(why) if now.signature != first.signature => return Err(selecting(format!("the screen changed: {why}"))),
+            Err(why) if now.signature != first.signature => return selecting(Some(&now), format!("the screen changed: {why}")),
+            Err(why) => return nothing(Some(&now), why),
             aimed => aimed,
         }
     };
     let (size, at) = match aimed {
         Ok(aimed) => aimed,
-        Err(why) => return Ok(Pressed::Nothing(why)),
+        Err(why) => return nothing(Some(&first), why),
     };
-    match remote.gesture(Gesture::DoubleTap, size, spot(at))? {
+    match remote.gesture(gesture, size, spot(at))? {
         Some(slow) => Err(slow),
         None => Ok(Pressed::Sent(at)),
     }
 }
 
-/// [`press`] on the simulator `udid`, for the node `key` of `window` that `refused_in`
+/// [`press`] on the simulator `udid` with `gesture`, for the node `key` of `window` that `refused_in`
 /// (`IosActed::refused_in`) shows.
 #[cfg(target_os = "macos")]
 pub(crate) fn press_ios(
@@ -372,10 +409,30 @@ pub(crate) fn press_ios(
     (window, key): (i64, &str),
     refused_in: Option<&(Value, Option<String>)>,
     at: (i32, i32),
+    gesture: Gesture,
 ) -> Result<Pressed, String> {
+    let mut device = Device { udid, set: None, reader, input: Input::Ios(ios), began: Instant::now() };
     match Refused::kept(refused_in, window, key) {
-        Ok(node) => press(&mut Device { udid, set: None, reader, input: Input::Ios(ios), began: Instant::now() }, &node, at),
-        Err(why) => Ok(Pressed::Nothing(why)),
+        Ok(node) => press(&mut device, sr::Reader::VoiceOver, &node, Some(at), gesture),
+        Err(why) => Ok(Pressed::Unsure(why)),
+    }
+}
+
+/// [`press`] on the Android device `udid`, which has simee's touch input: TalkBack's double tap on `node`, whose click
+/// action the app refused. A refused long press (`held`) has no second way: the node is only looked at again.
+pub(crate) fn press_android(s: &mut crate::Session, udid: &str, node: &Refused, held: bool) -> Result<Pressed, String> {
+    let reader = s.observe.reader(Platform::Android);
+    let mut device = Device { udid, set: None, reader, input: Input::Android(&mut s.android), began: Instant::now() };
+    if held {
+        return Ok(held_again(&mut device, node));
+    }
+    press(&mut device, sr::Reader::TalkBack, node, None, Gesture::DoubleTap)
+}
+
+fn held_again(remote: &mut dyn Remote, node: &Refused) -> Pressed {
+    match see(remote) {
+        Ok(seen) => node.left(Some(&seen), "it has no other way to be held".into()),
+        Err(why) => node.left(None, why),
     }
 }
 
@@ -559,6 +616,11 @@ fn calls(gesture: Gesture, (w, h): (f64, f64), at: (f64, f64)) -> Vec<(&'static 
             )]
         }
         Gesture::DoubleTap => vec![one_tap(at); 2],
+        Gesture::DoubleTapHold { ms } => {
+            let mut held = one_tap(at);
+            held.1["hold_ms"] = json!(ms);
+            vec![one_tap(at), held]
+        }
         Gesture::TopTap { fingers } => {
             vec![("multi_touch", json!({"action": "tap", "fingers": fingers, "x": px(w / 2.0), "y": px(h / 4.0)}))]
         }
@@ -638,7 +700,6 @@ impl Remote for Device<'_> {
         Ok(note)
     }
 
-    #[cfg(any(target_os = "macos", test))]
     fn tap(&mut self, at: (f64, f64)) -> Result<(), String> {
         let (method, p) = one_tap(at);
         self.touch(method, p)
@@ -683,8 +744,19 @@ fn off(reader: sr::Reader) -> String {
     )
 }
 
+/// The gesture `req` makes; `None` for an accessibility action.
+fn gesture_of(req: &Request) -> Option<Gesture> {
+    sr::gesture(req.reader, req.nav).filter(|_| req.via == Via::Gesture)
+}
+
+/// Whether the native path needs emu's display socket: an accessibility action makes no touch.
+fn needs_display_input(platform: Platform, gesture: Option<Gesture>) -> bool {
+    platform == Platform::Android && gesture.is_some()
+}
+
 /// Runs `screen_reader_nav` on the `platform` device `udid` (resolved by the dispatcher).
 pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &Value) -> Result<Value, String> {
+    early(platform, p)?;
     let req = request(platform, p)?;
     let runs = match platform {
         Platform::Ios => {
@@ -712,17 +784,41 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &V
     if !runs {
         return Err(off(req.reader));
     }
-    let mut device = Device {
-        udid,
-        set: p.get("set").filter(|v| !v.is_null()).cloned(),
-        reader: s.observe.reader(platform),
-        input: match platform {
-            Platform::Android => Input::Android(&mut s.android),
-            Platform::Ios => Input::Ios(&mut s.ios),
-        },
-        began: Instant::now(),
-    };
-    run(&mut device, &req)
+    let gesture = gesture_of(&req);
+    crate::backend::run(
+        "screen_reader_nav",
+        platform,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut crate::Session| {
+                let android = needs_display_input(platform, gesture).then(|| s.android.backend().clone());
+                android.map_or(Ok(()), |a| a.device(udid)?.check_display_input())
+            },
+            |s: &mut crate::Session, ()| {
+                let mut device = Device {
+                    udid,
+                    set: p.get("set").filter(|v| !v.is_null()).cloned(),
+                    reader: s.observe.reader(platform),
+                    input: match platform {
+                        Platform::Android => Input::Android(&mut s.android),
+                        Platform::Ios => Input::Ios(&mut s.ios),
+                    },
+                    began: Instant::now(),
+                };
+                run(&mut device, &req)
+            },
+        ),
+        (
+            |s: &mut crate::Session| {
+                let swipe = crate::talkback_stock::check(gesture, req.nav.as_str())?;
+                let android = s.android.backend().clone();
+                Ok((android.device(udid)?.adb(&android)?, swipe))
+            },
+            |_: &mut crate::Session, (adb, swipe)| crate::talkback_stock::run(&adb, swipe, req.nav.as_str(), req.count),
+        ),
+    )
 }
 
 #[cfg(test)]

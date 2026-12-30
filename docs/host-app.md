@@ -90,6 +90,13 @@ send them out. With `--no-sandbox` it has your network: run only apps you trust 
   `ld.so --list` names, glibc's), `/etc/ld.so.cache` for the loader, `/dev/urandom` for random numbers,
   `/sys/devices/system/cpu` for the processors ART may use, and its own `/proc/PID` for its memory map and its threads.
   Another process's `/proc/PID`, with its memory and environment, is not there to read.
+- **With simee's Android renderer installed, also the system libraries ANGLE links, as files** (owner's decision, 29 December 2026,
+  [#5841](https://github.com/auto-mobile-oss/simee/issues/5841)): the files `ld.so --list` names for the renderer's `libEGL.so`,
+  `libGLESv2.so` and `libvk_swiftshader.so` (`libX11.so.6`, `libXext.so.6`, `libxcb.so.1` and through them `libXau`, `libXdmcp`, `libbsd` and
+  `libmd`, besides glibc's), each read-only, by its real path. ANGLE's `libGLESv2.so` needs them listed in its dynamic section, and the
+  loader opens them before anything runs, though the headless mode uses none. Nothing else is opened for it: no folder of the system, no
+  X server and no socket, no network, no write, and the filter is the same. One the loader can't find is left out: the app then has no OpenGL
+  and the log says why. Without the renderer's folder in a run, the rules are what they were. A Mac's profile is unchanged.
 - What the filter refuses (with `EPERM`) besides all of `socket` (Java code that opens a datagram socket gets one that
   nothing reaches, made of a pair of the process's own; sending fails as without a network): connecting, binding and accepting on an inherited
   socket, and a pair of sockets that isn't of streams or sequenced packets (a datagram socket can send to any socket it
@@ -173,17 +180,14 @@ OpenGL (`updateTexImage`) work on a Mac and on Linux x86_64 through one set of m
 - **ANGLE is the host's own library, loaded with `dlopen` in the app's process** and not by the loader of the app's libraries, so
   its thread-local variables, its use of glibc and its own `dlopen` of SwiftShader (from the folder, through the ICD file there) are
   the system's, beside the loader whose thread pointer stays glibc's.
-- **In the sandbox this needs the system's X11 libraries, and a run there has not been tried.** ANGLE's `libGLESv2.so` links
-  `libX11.so.6`, `libXext.so.6` and `libxcb.so.1` (and through them `libXau`, `libXdmcp`, `libbsd` and `libmd`), which the headless mode doesn't
-  use and the dynamic loader needs before anything runs. They are system files outside what the sandbox lets the app read (the renderer's
-  folder is read; the system's libraries are those `ld.so --list` names for the program). A run on a kernel with Landlock should find that
-  `libGLESv2.so` isn't opened (the log says why, and the app then ends with the name of the first EGL function it calls, as without a renderer);
-  it was seen only that way round, with the files readable. Allowing those reads, or another ANGLE without them, is a decision about the sandbox
-  and was not made here ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). The system call filter, tried alone around ANGLE and
+- **In the sandbox it works, with the system's X11 libraries readable as files.** ANGLE's `libGLESv2.so` links `libX11.so.6`, `libXext.so.6` and
+  `libxcb.so.1` (and through them `libXau`, `libXdmcp`, `libbsd` and `libmd`), which the headless mode doesn't use and the dynamic loader needs
+  before anything runs. The sandbox lets the app's process read those files, exactly those that `ld.so --list` names for the renderer's three
+  libraries, and nothing else ([The sandbox](#the-sandbox) says what is and isn't opened). The system call filter, tried alone around ANGLE and
   SwiftShader drawing off screen, refused nothing they asked for. The Vulkan loader inside also looks in `/usr/share/vulkan`, `/etc/vulkan` and
-  `/sys/class/drm`, which the sandbox would refuse and the loader takes as a folder with nothing in it.
-- **Its three tests (`e2e_host_app`) run unconfined on Linux, and only with a renderer.** Without one they say `not run:`, and so do they in the CI job
-  that requires the sandbox (`SIMEE_REQUIRE_SANDBOX`): that job fails a test that says `skipped:`, and in the sandbox they would fail for the reason above.
+  `/sys/class/drm`, which the sandbox refuses and the loader takes as a folder with nothing in it.
+- **Its three tests (`e2e_host_app`) run in the sandbox, wherever the renderer is installed.** Without one they say `not run:`. The CI job
+  `host-app` installs it with `emu -provision-renderer` (`scripts/ci/host-app.sh`), so there they run confined.
 
 ## Keys
 
@@ -279,7 +283,7 @@ on the network and a native library that doesn't load here always make a run ine
   and on Linux x86_64, as Flutter apps do ([OpenGL ES](#opengl-es)). The renderer's ANGLE and SwiftShader draw it on the CPU, so the app reaches no
   GPU, and a heavy scene is slower than on a phone. Java's own OpenGL classes (`GLES10` to `GLES32`, `EGL14`, `GLSurfaceView`) use the same one.
   There is no Vulkan ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). Without the renderer the phone says it has no OpenGL. On
-  Linux in the sandbox it isn't there yet: [what the sandbox refuses](#opengl-es).
+  Linux the sandbox lets the app read the X11 libraries ANGLE links ([OpenGL ES](#opengl-es)).
 - All of an app runs in one process. A service that its manifest puts in another (`android:process`) runs in it too. If it can't be made
   there, as a browser's page processes can't, the app goes on as if that process had died, and the service is listed as `outside`.
   A browser can then show its home page, and no web page.
@@ -330,7 +334,7 @@ Apple silicon (Android 16 runtime) the same day. An empty cell means there is no
 | `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | not run: the test is compiled for a Mac only | #5814 |
 | A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
 | The APK's native libraries | load (arm64-v8a), with simee's own loader | load (x86_64), with simee's own loader; windows, loopers, assets and bitmaps as on a Mac. Tried on 2026-12-29 with `--no-sandbox` (that kernel had no Landlock): the 15 tests of `e2e_host_app` pass | #5573 |
-| OpenGL ES and EGL for an app: its library, Java's classes with `GLSurfaceView` and a `TextureView`, `SurfaceTexture` pictures (`e2e_host_app`, three tests, with simee's renderer) | pass | pass, the same lines as the Mac's (the Android 16 emulator's), tried on 2026-12-29 with `--no-sandbox` on a kernel with no Landlock; in the sandbox not tried, and the system's X11 libraries that ANGLE links are not readable there ([OpenGL ES](#opengl-es)) | #5841 |
+| OpenGL ES and EGL for an app: its library, Java's classes with `GLSurfaceView` and a `TextureView`, `SurfaceTexture` pictures (`e2e_host_app`, three tests, with simee's renderer) | pass | pass, the same lines as the Mac's (the Android 16 emulator's), tried on 2026-12-29 with `--no-sandbox` on a kernel with no Landlock; in the sandbox in the `host-app` CI job ([OpenGL ES](#opengl-es)) | #5841 |
 | Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |
 | Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |
 

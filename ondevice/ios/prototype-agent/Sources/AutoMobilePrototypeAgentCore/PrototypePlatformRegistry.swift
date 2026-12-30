@@ -252,10 +252,12 @@ public final class PrototypePlatformRegistry {
     }
 
     /// Give the media players what the spec declares; `fresh` is a show, not a change of what is shown.
-    /// Returns whether `/platform/media` changed.
+    /// With `startsOver` no player keeps its position. Returns whether `/platform/media` changed.
     @discardableResult
-    func configureMedia(for spec: PrototypeSpec?, fresh: Bool = true) -> Bool {
-        if let media = modules["media"] as? PrototypeMediaModule { return media.configure(spec, fresh: fresh) }
+    func configureMedia(for spec: PrototypeSpec?, fresh: Bool = true, startsOver: Bool = false) -> Bool {
+        if let media = modules["media"] as? PrototypeMediaModule {
+            return media.configure(spec, fresh: fresh, startsOver: startsOver)
+        }
         return (modules["media"] as? PrototypeFakeMediaModule)?
             .configure(prototypeId: spec?.id, media: spec?.media, data: spec?.data) ?? false
     }
@@ -311,7 +313,7 @@ public final class PrototypePlatformRegistry {
             (module as? PrototypeNotificationsModule)?.capabilities ?? [module.capability]
         } + modules.values.flatMap { ($0 as? PrototypeInjectedMediaModule)?.otherCapabilities ?? [] }
             + (modules["media"] is PrototypeFakeMediaModule ? [PrototypeFakeMediaModule.queueCapability] : [])
-            + (modules["media"] is PrototypeMediaModule ? [PrototypeMediaModule.fullscreenCapability] : [])
+            + ((modules["media"] as? PrototypeMediaModule)?.moreCapabilities ?? [])
         return Set(moduleCapabilities + simulation).sorted()
     }
 
@@ -390,7 +392,8 @@ public final class PrototypePlatformRegistry {
         secureStorage: (any PrototypeSecureValueStore)? = nil,
         share: (any PrototypeShareSheet)? = nil,
         notifications: (any NotificationCenterClient)? = nil,
-        webView: PrototypeWebViewModule? = nil
+        webView: PrototypeWebViewModule? = nil,
+        media: PrototypeMediaModule? = nil
     )
         -> PrototypePlatformRegistry
     {
@@ -414,6 +417,7 @@ public final class PrototypePlatformRegistry {
         }
         if let notifications { modules.append(PrototypeNotificationsModule(client: notifications)) }
         if let webView { modules.append(webView) }
+        if let media { modules.append(media) }
         return PrototypePlatformRegistry(modules: modules, bundle: bundle)
     }
 

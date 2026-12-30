@@ -8,6 +8,7 @@
 //! output is the same either way.
 
 mod a11y_cli;
+mod android_test_cli;
 mod autostart;
 mod build_app_cli;
 mod create_cli;
@@ -2719,6 +2720,10 @@ enum Cmd {
     /// unit test task (`--project`, `--module`). Prints each test that didn't pass and `am instrument`'s
     /// summary; exits non-zero unless every test ran and passed.
     HostTest(host_test_cli::HostTestArgs),
+    /// An androidTest suite (an app APK and its test APK) on one or more running devices at once: each takes
+    /// the next class when it is free. Prints each test that didn't pass and `am instrument`'s summary;
+    /// exits non-zero unless every test ran and passed.
+    AndroidTest(android_test_cli::AndroidTestArgs),
     /// Builds a project's app with Xcode (`--scheme`), Gradle (`--module`, `--variant`) or Bazel
     /// (`--target`) and prints the artifact's path, for `simee install`. A failed build prints its
     /// first errors and exits non-zero.
@@ -6458,6 +6463,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
             host_test_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
         }
+        Cmd::AndroidTest(a) => {
+            // As `HostTest`: a Ctrl-C ends the call, which stops the app on each device.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            android_test_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
+        }
         Cmd::BuildApp(a) => {
             // As `HostTest`: the build is in a group of its own, which a Ctrl-C reaches only through this call.
             sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
@@ -7880,10 +7890,13 @@ struct PrototypeMore {
     /// save: ask the launcher for a home-screen shortcut too.
     #[arg(long)]
     pin: bool,
+    /// show: start over when the prototype is on screen already, instead of keeping its pages and videos' positions.
+    #[arg(long)]
+    reset: bool,
 }
 
 impl PrototypeMore {
-    fn params(&self) -> Result<[(&'static str, Value); 9]> {
+    fn params(&self) -> Result<[(&'static str, Value); 10]> {
         let read = |name: &str, v: &Option<String>| -> Result<Value> {
             v.as_deref().map_or(Ok(Value::Null), |t| serde_json::from_str(t).with_context(|| format!("--{name} isn't JSON")))
         };
@@ -7897,6 +7910,7 @@ impl PrototypeMore {
             ("label", json!(self.label)),
             ("icon", json!(self.icon)),
             ("pin", json!(self.pin.then_some(true))),
+            ("reset", json!(self.reset.then_some(true))),
         ])
     }
 }

@@ -11,6 +11,8 @@ exports_files([
 filegroup(
     name = "apks",
     srcs = [
+        "//ondevice/android/android-test-fixture",
+        "//ondevice/android/android-test-fixture/suite",
         "//ondevice/android/automotive-fixture",
         "//ondevice/android/control-proxy",
         "//ondevice/android/glasses-fixture",
