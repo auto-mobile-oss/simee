@@ -2059,23 +2059,42 @@ fn type_with_clear_replaces_the_text_while_the_reader_runs() {
     call("button", json!({"device": avd, "button": "home"})).expect("home");
 }
 
-/// An app opens at once after `locale` changes the language (#4866), which restarts the framework.
+/// An app opens at once after `locale` changes the language (#4866), and one that is open keeps running: the
+/// guest agent changes it as Settings does, with no framework restart (#5160).
 ///
 /// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all launch_works_right_after`
 #[test]
-#[ignore = "restarts the framework twice; needs a running AVD with root (google_apis)"]
+#[ignore = "changes the device's language twice; needs a running AVD"]
 fn launch_works_right_after_a_language_change() {
     use serde_json::json;
     let Some(avd) = avd() else { return };
     let mut session = sim_api::Session::default();
     let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    let android = sim_android::Android::from_env();
+    let adb = android.device(&avd).and_then(|d| d.adb(&android)).expect("adb");
+    let pid = || {
+        let out = Command::new(&adb.adb).args(["-s", &adb.serial, "shell", "pidof com.android.settings"]).output().expect("adb shell");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
     // Read as the list of languages, set as one.
     let before = call("locale", json!({"device": avd, "setting": "language"})).expect("read")["value"][0].clone();
-    for value in [json!("de-DE"), before] {
-        let set = call("locale", json!({"device": avd, "setting": "language", "value": value})).expect("set the language");
+    // `backend: stock` restarts the framework as simee did before, and both come to the same languages.
+    let mut german = Vec::new();
+    for (value, backend) in [(json!("de-DE"), "auto"), (before.clone(), "auto"), (json!("de-DE"), "stock"), (before, "auto")] {
+        call("launch", json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+        let running = pid();
+        assert!(!running.trim().is_empty(), "Settings runs");
+        let set =
+            call("locale", json!({"device": avd, "setting": "language", "value": value, "backend": backend})).expect("set the language");
+        assert_eq!(set["restarted"], backend == "stock", "{set}");
+        assert_eq!(pid() == running, backend != "stock", "Settings keeps running unless the framework restarts: {set}");
+        if value == "de-DE" {
+            german.push(set["value"].clone());
+        }
         let opened = call("launch", json!({"device": avd, "bundle_id": "com.android.settings"}));
         assert!(opened.is_ok(), "launch right after {set}: {opened:?}");
     }
+    assert_eq!(german, [json!(["de-DE"]), json!(["de-DE"])], "native and stock agree");
     call("terminate", json!({"device": avd, "bundle_id": "com.android.settings"})).ok();
 }
 

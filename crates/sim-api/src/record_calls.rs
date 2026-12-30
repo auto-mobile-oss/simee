@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,12 +17,13 @@ use sim_core::a11y::wire::ObserveFrame;
 use sim_core::platform::Platform;
 use sim_plan::plan::PlanPlatform;
 use sim_plan::recorder::Recorder;
+use sim_plan::screens::Screens;
 use sim_plan::touches::Done;
 
 use crate::catalog::{Effect, Group};
 use crate::methods::Session;
 use crate::params::str_param;
-use crate::plan_run::wall_ms;
+use crate::plan_run::{screens, wall_ms};
 use crate::record_touches::{Desk, Follow, Reads};
 
 pub(crate) fn is_method(method: &str) -> bool {
@@ -37,6 +39,8 @@ struct Live {
     called: Option<Instant>,
     began: Instant,
     started_ms: u64,
+    /// The folder the screen after each step goes to, and what it holds (#5476).
+    screens: Option<(PathBuf, Screens)>,
 }
 
 static TABLE: Mutex<BTreeMap<String, Live>> = Mutex::new(BTreeMap::new());
@@ -107,14 +111,37 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
 }
 
 /// The call [`before`] was asked about ended; one that failed is no step.
-pub(crate) fn after(pending: Option<Pending>, method: &str, p: &Value, ok: bool) {
+pub(crate) fn after(s: &mut Session, pending: Option<Pending>, method: &str, p: &Value, ok: bool) {
     let Some(pending) = pending else { return };
     let empty = Map::new();
+    let mut kept = None;
     if let Some(live) = table().get_mut(&pending.device) {
         live.calling = live.calling.saturating_sub(1);
         live.called = Some(Instant::now());
         if ok {
+            let had = live.recorder.steps();
             live.recorder.note(method, p.as_object().unwrap_or(&empty), pending.screen);
+            // The screens leave the table for the reads, which take seconds.
+            if live.recorder.steps() > had {
+                kept = live.screens.take().zip(live.recorder.last_tool()).map(|(k, tool)| (k, live.recorder.steps(), tool));
+            }
+        }
+    }
+    let Some(((dir, mut screens), step, tool)) = kept else { return };
+    let said = screens::keep_call(&dir, &mut screens, step, tool, |method, mut args| {
+        for key in ["device", "platform", "set"] {
+            if let Some(v) = p.get(key) {
+                args[key] = v.clone();
+            }
+        }
+        crate::methods::dispatch(s, method, &args)
+    });
+    if let Some(live) = table().get_mut(&pending.device) {
+        live.screens = Some((dir, screens));
+        match said {
+            Ok(None) => {}
+            Ok(Some(w)) => live.recorder.left_out(w),
+            Err(e) => live.recorder.left_out(format!("the screen after step {step} was not kept: {e}")),
         }
     }
 }
@@ -151,6 +178,7 @@ impl Desk for Table {
 
 /// What the call asks for, checked before anything is looked up.
 pub(crate) fn parse(p: &Value) -> Result<(&str, Option<&str>, bool), String> {
+    let asked = screens::dir_of(p)?;
     let action = str_param(p, "action").ok_or("missing `action`: begin, status or end")?;
     if !matches!(action, "begin" | "status" | "end") {
         return Err(format!("`action` is begin, status or end, not `{action}`"));
@@ -162,6 +190,12 @@ pub(crate) fn parse(p: &Value) -> Result<(&str, Option<&str>, bool), String> {
     let touches = crate::params::opt_bool(p, "touches")?.unwrap_or(false);
     if touches && action != "begin" {
         return Err("`touches` goes with `begin`".into());
+    }
+    if asked.is_some() && action != "begin" {
+        return Err("`screens` goes with `begin`".into());
+    }
+    if asked.is_some() && touches {
+        return Err("`screens` keeps the screen after a call, not after a touch: leave out `touches`, or write the screens with `plan_run` afterwards".into());
     }
     Ok((action, name, touches))
 }
@@ -188,7 +222,8 @@ fn plan_platform(s: &mut Session, p: &Value, platform: Platform) -> PlanPlatform
 fn state(device: &str, live: &Live) -> Value {
     json!({"device": device, "recording": true, "name": live.recorder.name(), "started_ms": live.started_ms,
         "duration_ms": live.began.elapsed().as_millis() as u64, "calls": live.recorder.calls(), "steps": live.recorder.steps(),
-        "warnings": live.recorder.warnings(), "touches": live.follow.is_some()})
+        "warnings": live.recorder.warnings(), "touches": live.follow.is_some(),
+        "screens": live.screens.as_ref().map(|(dir, s)| json!({"dir": dir, "written": s.steps.len()}))})
 }
 
 pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
@@ -210,7 +245,12 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
                 out["already_active"] = json!(true);
                 return Ok(out);
             }
+            let screens = match screens::dir_of(p)? {
+                Some(dir) => Some((dir.clone(), screens::begin(&dir, platform.as_str())?)),
+                None => None,
+            };
             let live = Live {
+                screens,
                 recorder: Recorder::new(name.map(str::to_owned), platform),
                 follow: None,
                 calling: 0,

@@ -344,6 +344,46 @@ simee plan-run <another device> login.yaml
 them. Their `coordinateSpace` is `absolute` (Android's pixels, iOS's points, the default), `normalized`
 (0 to 1) or `percent`.
 
+## Checking the screen after each step (#5476)
+
+A replay can also check that each step leaves the screen the recording saw, so a recording can stand as a regression test:
+
+```
+simee record-calls <device> begin --name login --screens login.screens
+simee tap <device> --on "Sign in"
+simee record-calls <device> end -o login.yaml
+simee plan-run <device> login.yaml --screens login.screens         # exit 0, 1 or 4
+simee plan-run <device> login.yaml --write-screens login.screens   # accept what the app shows now
+```
+
+`--write-screens` makes the folder for any plan, recorded or written by hand, and changes it only when the plan passes.
+In the API they are `screens` (the folder's absolute path) and `screens_mode: check|write` of `plan_run`, and `screens` of `record_calls`.
+
+- **What is compared** is the elements on screen, by role, id, text, value, check mark and whether they are enabled, and which windows are open. Not
+  compared: pixels, positions, order, the status and navigation bars and the keyboard. A screen of another size can show more rows of a list, so check on
+  the kind of device you recorded on.
+- **How long.** After a step the check reads the screen until it is the recorded one, 5 s at most. A step that names an element still waits as it did.
+- **What fails.** The first step whose screen differs ends the run `failed`. `error` says what was expected and what was there. The record has
+  `diverged_step` (from 1), and the step's `divergence` has `missing`, `unexpected`, `changed`, and the pictures `expected_screenshot` and `found_screenshot`.
+- **Exit codes** of `simee plan-run`: 4 when a screen differs, 1 when a step couldn't run or its screen couldn't be read, 0 when the plan passed.
+- **Text that changes on its own.** Add rules to `ignore` in the folder's `screens.json`; writing the screens again keeps them. Every key of a rule has to
+  match. The element must still be there, unless the rule has `element: true`:
+
+  ```json
+  "ignore": [
+    {"id": "com.example:id/clock"},
+    {"text": "\\d+ minutes ago"},
+    {"id": "com.example:id/banner", "element": true}
+  ]
+  ```
+
+  `text` is a regular expression for the whole text. A screen that never holds still while it is written is named in `warnings`.
+- **A plan edited since** is refused before anything is sent when a step's tool isn't the recorded one.
+- **Secrets.** The values of `secretParameters` are `[redacted]` on both sides, and a plan that has some keeps no pictures. A recording by `record-calls`
+  knows no secrets: its folder has what the screen showed.
+- **Not covered:** the steps inside a `criticalSection`, a directory of plans (run each with its own folder), and what a person touches
+  (`--touches`; write the screens with `plan-run` afterwards).
+
 ## Conditions, included plans and requirements (#4117)
 
 Three keys let one plan cover a phone and a tablet and keep its login steps in one place. `sim-plan`

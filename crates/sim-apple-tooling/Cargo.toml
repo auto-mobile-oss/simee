@@ -22,6 +22,8 @@ testing = []
 [dependencies]
 # `xcode_pkg` and `xip`: the xar table of contents is zlib.
 flate2.workspace = true
+# `runtime_fetch::sigv4`: signed requests to an S3 cache.
+hmac.workspace = true
 # `xip`: the pbzx chunks are xz streams. Only its tests encode, but a feature named on a dev-dependency alone
 # builds the crate twice (docs/build.md "Feature unification").
 lzma-rust2 = { workspace = true, features = ["encoder"] }
@@ -38,6 +40,8 @@ toml_edit.workspace = true
 # `xip`: O_NOFOLLOW when writing through a hard link.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+# `runtime_fetch::aws_credentials`: ending the AWS CLI's process group.
+rustix.workspace = true
 
 [dev-dependencies]
 crc32fast.workspace = true

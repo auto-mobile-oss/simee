@@ -10,13 +10,15 @@ const FRAME: &str = r#"{"wire": 1, "frame": "observe", "platform": "android", "e
         {"key": "b", "role": "list", "identifier": "list", "bounds": {"x": 0, "y": 1000, "width": 600, "height": 900}, "children": []}]}}]}"#;
 
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     calls: Vec<(String, Value)>,
     /// Cancel this run when `tap` is called.
     cancel_on_tap: Option<String>,
     fail_tap: bool,
     /// What `observe` answers, when a test needs another screen than [`FRAME`].
     frame: Option<String>,
+    /// How many reads answer `frame`; every one when unset.
+    frame_reads: Option<usize>,
     /// Cancel this run through another process's file on the Nth `observe`.
     file_cancel_on_observe: Option<(String, PathBuf, usize)>,
     observes: usize,
@@ -68,8 +70,13 @@ impl Dispatch for Fake {
                 if self.fail_observe_when_canceled && bound.is_some_and(|b| (b.canceled)()) {
                     return Err("canceled while the UI server was starting".into());
                 }
-                Ok(serde_json::from_str(self.frame.as_deref().unwrap_or(FRAME)).expect("frame"))
+                let shown = self.frame.as_deref().filter(|_| self.frame_reads.is_none_or(|n| self.observes <= n));
+                Ok(serde_json::from_str(shown.unwrap_or(FRAME)).expect("frame"))
             }
+            "screenshot" => match args["path"].as_str() {
+                Some(path) => std::fs::write(path, b"png").map(|()| json!({"path": path})).map_err(|e| e.to_string()),
+                None => Err("fake: screenshot without a path".into()),
+            },
             "unused_observe" => Ok(serde_json::from_str(FRAME).expect("frame")),
             "button" | "swipe" | "scroll" | "highlight" | "vehicle" => Ok(json!({})),
             other => Err(format!("fake: no method {other}")),
@@ -81,6 +88,23 @@ impl Dispatch for Fake {
     }
 }
 
+impl Fake {
+    /// Shows [`FRAME`] with `label` on its button.
+    pub(super) fn show(&mut self, label: &str) {
+        self.frame = Some(FRAME.replace("Settings", label));
+    }
+
+    /// The same for the first `n` reads; [`FRAME`] after them.
+    pub(super) fn show_until(&mut self, label: &str, n: usize) {
+        self.show(label);
+        self.frame_reads = Some(n);
+    }
+
+    pub(super) fn called(&self, method: &str) -> bool {
+        self.calls.iter().any(|(m, _)| m == method)
+    }
+}
+
 fn request(run: &str, yaml: &str) -> Request {
     parse_request(&json!({"plan": yaml, "run": run})).expect("request")
 }
@@ -89,7 +113,7 @@ fn go(f: &mut Fake, state: &Path, run: &str, yaml: &str) -> Value {
     execute(f, state, None, "A1", &json!({"device": "A1"}), None, request(run, yaml)).expect("run")
 }
 
-fn dir(tag: &str) -> crate::PrivateStateDir {
+pub(super) fn dir(tag: &str) -> crate::PrivateStateDir {
     crate::private_state_dir(tag).expect("state dir")
 }
 

@@ -8,7 +8,7 @@
 //!   (what the framework reads its configuration from at start, and `persist.sys.locale` too when the
 //!   shell can be root), put in force by restarting the framework with `am restart` (`setprop
 //!   ctl.restart zygote` as root when `am restart` is refused): slow, and every app stops, so it runs
-//!   only when the configuration in force (`am get-config`) isn't what was asked for, and the result
+//!   only where simee's guest agent can't change the configuration ([`android::locales_request`]) and when the configuration in force (`am get-config`) isn't what was asked for, and the result
 //!   says what it cost. One app's language is `cmd locale set-app-locales` (API 33+), applied at
 //!   once. The time zone is `cmd alarm set-timezone` (API 29+), read back from
 //!   `persist.sys.timezone`; reset puts back the zone the emulator gave the guest at boot (the host's,
@@ -415,6 +415,12 @@ pub mod android {
     /// locales again, and the layout direction with them.
     pub fn direction_request() -> serde_json::Value {
         serde_json::json!({"op": "direction"})
+    }
+
+    /// What asks simee's guest agent to put `tags` in force as the device's locales, as Settings'
+    /// language list does; `store` has the framework keep them as the user's choice.
+    pub fn locales_request(tags: &[String], store: bool) -> serde_json::Value {
+        serde_json::json!({"op": "direction", "locales": tags.join(","), "store": store})
     }
 
     /// The developer option's name, both as a global setting and as the property the framework reads.

@@ -14,6 +14,9 @@ simee_library(
         "//crates/sim-core:testdata",
     ],
     test_skip = [
+        "runtime_fetch::s3::tests::over_http::",
+        "runtime_fetch::tests::a_mirror_and_a_fake_are_read_through_get_from",
+        "runtime_fetch::tests::a_mirrors_redirect_is_followed_only_to_https",
         "runtime_fetch::tests::curl_downloads_from_a_local_server_and_bounds_the_size",
         "runtime_fetch::tests::curl_resumes_a_partial_file",
         "runtime_fetch::tests::fetch_text_reads_a_bounded_document",

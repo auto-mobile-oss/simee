@@ -16,7 +16,7 @@ use sim_core::host_app::Step;
 use sim_core::host_art;
 use sim_core::host_test::Ending;
 
-use crate::app::{self, BASE, Host, Limits};
+use crate::app::{self, BASE, Host, Limits, More};
 use crate::image::{Made, Store};
 use crate::{Error, Result, boot_profile, mapped};
 
@@ -116,7 +116,7 @@ fn record(host: &Host<'_>, stubs: &Path, apk: &Path, work: &Path) -> Result<Path
         code: None,
         limits: Limits { timeout: TIMEOUT, output: 16 << 10, on_start: &|_| {} },
     };
-    let out = app::run_with(&request, &host_art::record_app_profile(&profile), true)?;
+    let out = app::run_with(&request, &More { options: &host_art::record_app_profile(&profile), record_app: true, ..More::default() })?;
     let size = std::fs::metadata(&profile).map_err(Error::io(&profile))?.len();
     if out.ending != Ending::Completed || size == 0 {
         let said = String::from_utf8_lossy(&out.output);

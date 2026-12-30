@@ -74,6 +74,7 @@ import dev.jasonpearson.automobile.ctrlproxy.storage.StorageSubscriptionManager
 import dev.jasonpearson.automobile.protocol.DirectoryPrototypeMediaFiles
 import dev.jasonpearson.automobile.protocol.ErrorResponse
 import dev.jasonpearson.automobile.protocol.GlobalActionResult
+import dev.jasonpearson.automobile.protocol.PrototypeAssetContract
 import dev.jasonpearson.automobile.protocol.PrototypeMediaUploadReceiver
 import dev.jasonpearson.automobile.protocol.WebSocketMessageHandler
 import dev.jasonpearson.automobile.protocol.WebSocketResponse
@@ -265,7 +266,10 @@ class CtrlProxy : AccessibilityService() {
           override suspend fun <T> around(block: suspend () -> T): T =
             prototypeForeground.around(block)
         },
-        media = { id -> prototypeMediaUploadController.uri(id) },
+        media = { id ->
+          if (PrototypeAssetContract.isMediaId(id)) prototypeDeviceMedia.playableUri(id)
+          else prototypeMediaUploadController.uri(id)
+        },
       ),
     )
   }

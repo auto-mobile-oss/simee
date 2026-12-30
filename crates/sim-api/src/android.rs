@@ -3576,6 +3576,8 @@ mod tests {
                         | "stand_ins"
                         | "display_profile"
                         | "screen_lock"
+                        // Reads the configuration with `am get-config`, which the fake adb lacks: `android_locale.rs` drives both paths.
+                        | "locale"
                         | "haptics"
                         // Runs `keystore_cli_v2` in the guest, which the shared fake lacks: `android_keystore.rs` drives both paths.
                         | "keystore"

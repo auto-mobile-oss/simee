@@ -62,9 +62,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "doctor",
-        "",
+        "platform?(android|ios)",
         "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it \
-         removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
+         removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode (the one in use, and `installed`: each Xcode's license_accepted, first_launch_done and needs_root, null where it can't be told), hypervisor (hv_support on a Mac; on Linux kvm \
          {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or \
          off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
          (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
@@ -73,7 +73,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each \
          one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
-         counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
+         counts the findings by status, and its `ready` is whether none is a fail. `platform` judges the host for that platform alone (#6024): \
+         `features` and `findings` leave the other's out, the host's own (disk, drives, volumes) stay, and `summary.platform` says what was \
+         judged (`android`, `ios`, or `all`). `simee doctor` renders it",
     ),
     (
         "devices_usage",
@@ -137,7 +139,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fetching older ones (never an archive); `refresh` fetches all, `offline` none; `unknown` is never up to date, `stale` \
          says the manifests are old. iOS (macOS; `apple` unless platform is ios): each Xcode and each OS's newest runtime against \
          what `xcodes` lists (when installed and not offline), and every SDK's runtime pairing (`missing` when its build isn't \
-         installed)",
+         installed and no runtime of its major.minor serves it; a download `fix` only for a build Apple's catalog lists, which is asked \
+         unless offline). `xcodes` says of each installed Xcode whether its license is accepted, its first launch done and `needs_root`",
     ),
     (
         "tooling_sdk",
@@ -202,12 +205,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          downloaded. A complete stage is reused and a partial download resumes. Per item \
          `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
          fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names \
-         simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download), \
+         simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download, `skipped` when Apple's catalog doesn't list the build), \
          each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once \
          the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
          through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
          its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
-         filled by a stage, or a read-only https mirror; nothing is installed. Each result says its `source`. Xcode itself isn't \
+         filled by a stage, or a read-only https mirror or bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment or its AWS CLI; \
+         the item names the `object`; docs/farm.md). simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
+         runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, no cache entry, a line in \
+         `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`. Each result says its `source`. Xcode itself isn't \
          staged: it needs an Apple ID, which simee never handles",
     ),
     (
@@ -303,7 +309,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_setup_plan",
-        "platform?(ios|android), xcode?, runtimes?, select?, api?, tag?",
+        "platform?(ios|android), xcode?, runtimes?, select?, try_sudo?, api?, tag?",
         "Plan a guided setup. `platform: android` (#3671; every host): the SDK packages the host lacks (platform-tools, the system \
          image `api` (default 36) and `tag` (default google_apis) for this host's ABI, and simee's renderer off Windows), each as a \
          `tooling_install` step; on Windows the Windows Hypervisor Platform's state from `doctor`'s probe (`whpx`: `enabled`, \
@@ -314,7 +320,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Apple's. Apple (`platform: ios`, the default; #1357; macOS only): reads what the host has (Homebrew, `xcodes` and `aria2c` with their versions and \
          what each is for; every Xcode with its license and first-launch state and the runtimes its SDKs are paired with; the \
          `xcode-select` path) and returns the exact commands that would run, in order, in `steps` (`id`, `what`, `command`, `sudo`, \
-         `installs`, `accepts`), every license they accept by name in `licenses` (the Xcode and Apple SDKs Agreement, with its version \
+         `installs`, `accepts`; no `command` for one left to an administrator, unless `try_sudo`), every license they accept by name in `licenses` (the Xcode and Apple SDKs Agreement, with its version \
          when known), `notes` and a `plan_token`. Installs, accepts and runs nothing; it saves the plan under its token in \
          `<state dir>/tooling/setup/plans/` (0700; the newest 20, none older than a day), which a run checks its token against. `xcode` names a release to set up (`26.4`; installed with \
          `xcodes install --experimental-unxip --no-superuser`, aria2 when present); without it, the Xcode simee uses, or the newest \
@@ -327,12 +333,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_xcode",
-        "developer_dir?, unpin?, action?(list|remove), version?, refresh?, prerelease?, limit?, dry_run?",
-        "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only). `action: list` (#3662) answers the installed Xcodes (`removable`, and `blocked_by` naming each reason) and the releases Apple has published, read from xcodereleases.com's `data.json` (`source`; cached for a day under the state dir, `refresh` fetches again, `origin` says cache, network or stale cache; final releases unless `prerelease`, newest `limit` (20)); a failed fetch leaves `available_error`. `action: remove` moves the installed Xcode named by `version` or `developer_dir` to the Trash (`dry_run` only checks) and refuses, naming each source at once, the Xcode in use, simee's pin, one a project's `.xcode-version` or `.simee/tooling.toml` pins, and one a booted device runs from. Without `action`: with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
+        "developer_dir?, unpin?, action?(list|remove), version?, refresh?, prerelease?, limit?, dry_run?, prepare?, select?",
+        "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only). `prepare: plan` (#6016) reads what of the Xcode's setup needs root (the one simee uses, or the installed release `version` names): its license (`license`: the agreement's name, `license_id`, where its text is, `accepted`), `first_launch_done`, with `select` also `xcode-select`, `needs_root` and `script`, a shell script an administrator reads and runs once as root; as root it takes only an Xcode in `/Applications`, so for one elsewhere `script` is null and `next` says why; it is safe to repeat and accepts the agreement only when run with `--accept-license`. simee runs none of it. `action: list` (#3662) answers the installed Xcodes (`removable`, and `blocked_by` naming each reason) and the releases Apple has published, read from xcodereleases.com's `data.json` (`source`; cached for a day under the state dir, `refresh` fetches again, `origin` says cache, network or stale cache; final releases unless `prerelease`, newest `limit` (20)); a failed fetch leaves `available_error`. `action: remove` moves the installed Xcode named by `version` or `developer_dir` to the Trash (`dry_run` only checks) and refuses, naming each source at once, the Xcode in use, simee's pin, one a project's `.xcode-version` or `.simee/tooling.toml` pins, and one a booted device runs from. Without `action`: with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
     ),
     (
         "tooling_setup",
-        "platform?(ios|android), xcode?, runtimes?, select?, api?, tag?, accept_android_sdk_license?, plan_token",
+        "platform?(ios|android), xcode?, runtimes?, select?, try_sudo?, api?, tag?, accept_android_sdk_license?, plan_token",
         "Run a reviewed guided-setup plan. `platform: android` (#3671): the steps in order, the downloads through `tooling_install` \
          with the token as their confirmation; the elevated step shows one UAC prompt (simee never elevates silently; a declined \
          prompt stops with `declined`), and on Windows the run ends with `status: needs_restart` (simee never restarts the machine): \
@@ -344,7 +350,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the \
          reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order without prompts (`HOMEBREW_NO_ASK=1` \
          where `HOMEBREW_ASK` is set); one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with \
-         `needs_terminal` and the command to type in your terminal, then repeat the call with the same token. simee never handles an \
+         `needs_terminal` and the command to type in your terminal, then repeat the call with the same token. A user who can't use sudo \
+         (not root, not in the `admin` group; #6016) never tries it: the run ends with `status: needs_admin`, and `needs_admin` has the \
+         `script` and the commands with which an administrator copies it to a file only root can change (`copy`), reads that copy (`read`) and \
+         runs it once (`run`), which accepts the license it names (all null, with the reason, for an Xcode outside `/Applications`: the script takes none there); the same call then goes on without sudo. `try_sudo: true` tries `sudo -n` \
+         even so, for a user an administrator gave a sudo rule. simee never handles an \
          Apple ID: when xcodes has no session the run stops with `needs_sign_in` (run `xcodes signin` in your terminal). One run at \
          a time: a second while one runs is refused. Each step runs in its own process group; a cancelled call sends it SIGINT, then \
          SIGTERM and SIGKILL 5 s apart. Per step `status`: `done`, `already_done`, `needs_terminal`, `needs_sign_in`, `failed`, \
@@ -1396,7 +1406,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_run",
-        "device, plan, params?, screenshots?(on_failure|never), exact?, run?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
+        "device, plan, params?, screenshots?(on_failure|never), screens?, screens_mode?(check|write), exact?, run?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
         "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it \
          (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
          plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \
@@ -1410,7 +1420,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no \
          promotion to a clickable owner; each key of a selector must hold (`text` with `contentDescription` or `textAny`); a selector with `container`, `sibling`, `index`, `selectionStrategy: unique` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
          `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` \
-         names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
+         names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. `screens` (#5476), the absolute path of a folder `record_calls` or \
+         `screens_mode: write` made, compares what each step left on the screen with it, element by element (role, id, text, value, check mark), and waits up to 5 s for it: the first \
+         that differs fails the run, `diverged_step` its number and the step's `divergence` what is missing, unexpected or changed, with a picture of both. The folder's `ignore` rules leave out what \
+         changes on its own. `screens_mode: write` writes the folder anew when the plan passes, its rules kept. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
          attempts, duration_ms, calls, error?, capture_file?}]}. Kept under `<state dir>/broker/plans/<run>/`; each step's duration is the series \
          `plan.<run>.step_ms` in the perf store. A `swipeOn` or `scroll` step with `lookFor` swipes until the element shows (#4461), the same on Android and iOS: it \
@@ -1462,7 +1475,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "record_calls",
-        "device, action(begin|status|end), name?; Android: touches?; iOS: set?",
+        "device, action(begin|status|end), name?, screens?; Android: touches?; iOS: set?",
         "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device \
          that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an \
          element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the \
@@ -1471,7 +1484,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps. Android: `begin` with \
          touches: true also keeps what a person does on the device's own screen (#2521, AutoMobile's `recordDeviceGestures`): taps, double and long taps, swipes, pinches, the \
          navigation bar and the volume and power keys, read from its input events. A tap keeps the selector of what it landed on when an id, text or description names it alone, else \
-         its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only",
+         its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only. `begin` with \
+         `screens`, a new folder's absolute path, also keeps what each recorded call left on the screen (#5476), so `plan_run {screens}` fails where a replay shows something else; \
+         each call then takes about a second longer, and what the screen showed is in the folder as it was",
     ),
     (
         "plan_cancel",
@@ -2523,7 +2538,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "locale",
-        "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; iOS: set?",
+        "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; Android: backend?(auto|native|stock); iOS: set?",
         "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas \
          between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an \
          IANA name), forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's) or clock (hour_cycle: 12 or 24; null: the region's own), each \
@@ -2531,8 +2546,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device \
          launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to \
          pick each up. Android over adb: language and locale both set the system locales (`settings put system \
-         system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) \
-         only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
+         system_locales`), put in force by simee's guest agent as Settings does (native: open apps keep running and show their screens again; \
+         `terminate` an app that must start afresh in the new language) or by restarting the framework (backend stock, and auto where the agent can't: `am restart`, every app stops; restarted and restart_ms say so); `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
          puts back the host's zone the emulator gave at boot), `debug.force_rtl` (put in force at once by simee's guest agent, as Developer options does; \
          without the agent by restarting the framework, and `warning` says when neither could be done)",
     ),
@@ -2715,7 +2730,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: \
          set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor \
          with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a \
-         device in another language); read through simee's UI server while observe holds UiAutomation (#2114); up to timeout_s (180); returns {enrolled, finger_id, \
+         device in another language); read through simee's UI server, or a `uiautomator dump` when it can't run (#2114); up to timeout_s (180); returns {enrolled, finger_id, \
          enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already \
          counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id \
          Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers \
@@ -3169,8 +3184,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          default), disappears, can be tapped (clickable) or has the input focus (focused; without selector, anything), shows \
          exactly text (text_equals; without selector, anywhere), the number of matches stops changing (count_stable), or the \
          whole screen does (stable). selector is an object as tap takes it (text, elementId, className, container, ...). quiet_ms: \
-         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0). \
-         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
+         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0); \
+         a text that changes with nearly every read (a stopwatch) is left out once it changed three times, and volatile_nodes says how many. \
+         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?, volatile_nodes?}; after timeout_ms from the first read (5000, at most \
          60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
     // An app's screens and the ways between them, from its accessibility tree (#4035).
@@ -8112,7 +8128,7 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let _entered = crate::record_calls::enter();
     let recorded = crate::record_calls::before(s, method, p);
     let outcome = around(s, method, p);
-    crate::record_calls::after(recorded, method, p, outcome.is_ok());
+    crate::record_calls::after(s, recorded, method, p, outcome.is_ok());
     outcome
 }
 

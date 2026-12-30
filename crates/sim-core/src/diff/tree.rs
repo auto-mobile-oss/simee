@@ -201,7 +201,7 @@ fn non_empty(s: &Option<String>) -> Option<&str> {
 }
 
 /// The identifier a person's tooling would use: iOS's `identifier`, else Android's `resource-id`.
-pub(super) fn ident(n: &Node) -> Option<&str> {
+pub fn ident(n: &Node) -> Option<&str> {
     non_empty(&n.identifier).or_else(|| n.native.get("resource-id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
 }
 

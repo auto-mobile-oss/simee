@@ -161,13 +161,6 @@ fn busy(port: u16) -> bool {
     TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).is_err()
 }
 
-/// Whether `xcodebuild` (of the Xcode at `dir`) passes `args`; `None` when it can't be run.
-fn xcodebuild_passes(dir: &str, args: &[&str]) -> Option<bool> {
-    let mut cmd = Command::new(Path::new(dir).join("usr/bin/xcodebuild"));
-    cmd.env("DEVELOPER_DIR", dir).args(args);
-    bounded::passes(cmd, bounded::PROBE)
-}
-
 fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>) {
     let choice = emu_avd::SdkChoice::from_env();
     let env = emu_avd::Env::from_env();
@@ -208,8 +201,14 @@ fn jdk() -> core::JdkReport {
     }
 }
 
-/// Everything `doctor` returns.
-pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, String> {
+/// The feature matrix's rows, of one platform when `scope` names it.
+fn features(host: &support::Host, scope: Option<sim_core::platform::Platform>) -> Vec<support::Status> {
+    support::evaluate(host).into_iter().filter(|f| scope.is_none_or(|s| s.as_str() == f.platform)).collect()
+}
+
+/// Everything `doctor` returns. `platform` judges the host for that platform's devices alone (#6024).
+pub(crate) fn call(_: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
+    let scope = crate::params::opt_platform(p)?;
     let m = sim_host::machine();
     let (dev, reason, tried) = developer_dir();
     let xc = dev.as_ref().and_then(|(d, _)| xcode(d));
@@ -234,10 +233,14 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         // An emu codesign couldn't read counts as unsigned: it can't be shown to be entitled.
         emu_entitled: emu.as_ref().map(|_| emu_entitled.unwrap_or(false)),
     };
+    // Each installed Xcode asked once, all at the same time; none for Android's devices alone.
+    let first_runs = (scope != Some(sim_core::platform::Platform::Android))
+        .then(|| crate::tooling::apple::first_runs(dev.as_ref().map(|(d, _)| d.as_str())));
+    let first_run = |dir: &str| first_runs.iter().flatten().find(|x| x.dir == dir);
     let apple = match (&dev, os) {
         (Some((dir, _)), HostOs::MacOs) if xc.is_some() => Some(core::Apple {
-            license_accepted: xcodebuild_passes(dir, &["-license", "check"]),
-            first_launch_done: xcodebuild_passes(dir, &["-checkFirstLaunchStatus"]),
+            license_accepted: first_run(dir).and_then(|x| x.license_accepted),
+            first_launch_done: first_run(dir).and_then(|x| x.first_launch_done),
             core_simulator: sim_apple_tooling::xcode_host::api_host().core_simulator,
             xcode_core_simulator: xcode_core_simulator(dir),
             prebuilt_helpers: sim_apple_tooling::prebuilt::count(),
@@ -269,12 +272,20 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         directories.iter().filter_map(|r| Some((r.name, sim_core::mounts::missing(Path::new(r.path.as_deref()?))?))).collect();
     let mut findings = core::findings(&facts);
     findings.retain(|f| !away.iter().any(|(_, m)| f.finding.contains(&m.dir.display().to_string())));
-    findings.extend(away.iter().map(|(name, m)| sim_core::mounts::finding(name, m)));
+    findings
+        .extend(away.iter().filter(|(name, _)| core::directory_counts(name, scope)).map(|(name, m)| sim_core::mounts::finding(name, m)));
     let mut volumes = volumes();
     for (_, v) in volumes.iter_mut().filter(|(uses, v)| uses.contains(&Use::Avd) && v.clones == Some(false)) {
         v.largest_device = emu_avd::volume::largest_device(&emu_avd::Env::from_env().avd_home);
     }
-    findings.extend(volumes.iter().flat_map(|(uses, v)| uses.iter().flat_map(|u| sim_core::volume::findings(*u, v))));
+    findings.extend(
+        volumes
+            .iter()
+            .flat_map(|(uses, v)| uses.iter().filter(|u| core::use_counts(**u, scope)).flat_map(|u| sim_core::volume::findings(*u, v))),
+    );
+    if let Some(scope) = scope {
+        findings = core::scoped(findings, scope);
+    }
     let health = sim_host::global().report(sim_host::Thresholds::default());
     let health = serde_json::to_value(health).ok();
     Ok(json!({
@@ -289,6 +300,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             "selected_by": dev.as_ref().map(|d| d.1),
             "reason": reason,
             "tried": tried,
+            "installed": first_runs.map(|r| r.iter().map(crate::tooling::apple::FirstRun::json).collect::<Vec<_>>()),
         },
         "hypervisor": {
             "hv_support": m.hv_support,
@@ -306,7 +318,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             "reason": h["verdict"]["reason"],
         })),
         "encoder": core::encoder_report(os, sim_encode::available()),
-        "features": support::evaluate(&host),
+        "features": features(&host, scope),
         "floors": support::FLOORS,
         "directories": directories,
         "volumes": volumes.iter().map(|(uses, v)| {
@@ -315,7 +327,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             row
         }).collect::<Vec<_>>(),
         "findings": findings,
-        "summary": core::summary(&findings),
+        "summary": core::summary(&findings, scope),
     }))
 }
 
@@ -390,6 +402,7 @@ fn avds_left(home: &Path, usual: &Path) -> Option<(String, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim_core::platform::Platform;
 
     #[test]
     fn the_entitlement_must_be_true() {
@@ -464,6 +477,19 @@ mod tests {
             assert!(crate::METHODS.iter().any(|(m, ..)| *m == method), "{method}");
             assert_eq!(crate::schema::check_params(method, &params), Ok(()), "{method} {params}");
         }
+    }
+
+    /// On a made-up host: nothing of this one is asked.
+    #[test]
+    fn a_platform_scopes_the_features() {
+        let host = support::Host::default();
+        for scope in [Platform::Ios, Platform::Android] {
+            let rows = features(&host, Some(scope));
+            assert!(!rows.is_empty() && rows.iter().all(|f| f.platform == scope.as_str()), "{scope:?}");
+        }
+        assert_eq!(features(&host, None).len(), support::FLOORS.len());
+        // Refused before anything is read.
+        assert!(call(&mut crate::methods::Session::default(), &json!({"platform": "windows"})).is_err());
     }
 
     /// The method on this host: the report holds every part, and each warning or failure a fix.

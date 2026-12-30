@@ -1,0 +1,230 @@
+{
+ "about": "The host of issue 6022, trimmed to iOS. The 26.6 pairing is simctl's own; the 27.1 SDK build is made up (the issue doesn't give it).",
+ "xcodes": [
+  {
+   "app": "/Applications/Xcode-26.6.0.app",
+   "version": "26.6.0",
+   "build": "17F113",
+   "matches": {
+    "iphoneos26.5": {
+     "chosenRuntimeBuild": "23F81a",
+     "defaultBuild": "23F81a",
+     "platform": "com.apple.platform.iphoneos",
+     "sdkBuild": "23F81a",
+     "sdkVersion": "26.5.1"
+    }
+   }
+  },
+  {
+   "app": "/Applications/Xcode-27.1.0.app",
+   "version": "27.1.0",
+   "build": "27A9275",
+   "matches": {
+    "iphoneos27.1": {
+     "chosenRuntimeBuild": "24A9275",
+     "defaultBuild": "24A9275",
+     "platform": "com.apple.platform.iphoneos",
+     "sdkBuild": "24A9275",
+     "sdkVersion": "27.1"
+    }
+   }
+  }
+ ],
+ "runtime_list": {
+  "00000000-0000-4000-8000-000000000001": {
+   "build": "23F77",
+   "deletable": true,
+   "identifier": "00000000-0000-4000-8000-000000000001",
+   "platformIdentifier": "com.apple.platform.iphonesimulator",
+   "runtimeIdentifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+   "sizeBytes": 8000000000,
+   "state": "Ready",
+   "supportedArchitectures": [
+    "arm64"
+   ],
+   "version": "26.5"
+  },
+  "00000000-0000-4000-8000-000000000002": {
+   "build": "24A434",
+   "deletable": true,
+   "identifier": "00000000-0000-4000-8000-000000000002",
+   "platformIdentifier": "com.apple.platform.iphonesimulator",
+   "runtimeIdentifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+   "sizeBytes": 8000000000,
+   "state": "Ready",
+   "supportedArchitectures": [
+    "arm64"
+   ],
+   "version": "27.0"
+  },
+  "00000000-0000-4000-8000-000000000003": {
+   "build": "24A94425",
+   "deletable": true,
+   "identifier": "00000000-0000-4000-8000-000000000003",
+   "platformIdentifier": "com.apple.platform.iphonesimulator",
+   "runtimeIdentifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+   "sizeBytes": 8000000000,
+   "state": "Ready",
+   "supportedArchitectures": [
+    "arm64"
+   ],
+   "version": "27.1"
+  },
+  "00000000-0000-4000-8000-000000000004": {
+   "build": "24B5084k",
+   "deletable": true,
+   "identifier": "00000000-0000-4000-8000-000000000004",
+   "platformIdentifier": "com.apple.platform.iphonesimulator",
+   "runtimeIdentifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+   "sizeBytes": 8000000000,
+   "state": "Ready",
+   "supportedArchitectures": [
+    "arm64"
+   ],
+   "version": "27.2"
+  }
+ },
+ "list_runtimes": {
+  "runtimes": [
+   {
+    "buildversion": "23F77",
+    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+    "version": "26.5",
+    "supportedDeviceTypes": [
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17e"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16e"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Plus"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max"
+     }
+    ]
+   },
+   {
+    "buildversion": "24A434",
+    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+    "version": "27.0",
+    "supportedDeviceTypes": [
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17e"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16e"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Plus"
+     }
+    ]
+   },
+   {
+    "buildversion": "24A94425",
+    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+    "version": "27.1",
+    "supportedDeviceTypes": [
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+     }
+    ]
+   },
+   {
+    "buildversion": "24B5084k",
+    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+    "version": "27.2",
+    "supportedDeviceTypes": [
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17e"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16e"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+     },
+     {
+      "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Plus"
+     }
+    ]
+   }
+  ]
+ }
+}

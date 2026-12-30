@@ -8,7 +8,8 @@ fun Any.get(field: String): Any? = field(javaClass, field).get(this)
 fun Any.set(field: String, value: Any?) = field(javaClass, field).set(this, value)
 
 fun field(c: Class<*>, name: String): java.lang.reflect.Field =
-  generateSequence<Class<*>>(c) { it.superclass }.firstNotNullOf { k -> k.declaredFields.firstOrNull { it.name == name } }.apply { isAccessible = true }
+  // Not by a look through `declaredFields`, which makes one of these for each field of the class, every time.
+  generateSequence<Class<*>>(c) { it.superclass }.firstNotNullOf { runCatching { it.getDeclaredField(name) }.getOrNull() }.apply { isAccessible = true }
 
 fun method(c: Class<*>, name: String, args: Int): Method =
   generateSequence<Class<*>>(c) { it.superclass }

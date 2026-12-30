@@ -1,7 +1,8 @@
 //! A local HTTP server for tests of the runtime download (feature `testing`): serves fixed
-//! bodies by path on 127.0.0.1, honors `Range`, and counts the requests it saw.
+//! bodies by path on 127.0.0.1, honors `Range`, keeps the requests it saw with their headers, and
+//! answers a path's next requests as a test says: a status, a redirect, a transfer cut short.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,12 +12,36 @@ type Files = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 /// Paths whose next answer stops after so many bytes of the body it announced.
 type Cuts = Arc<Mutex<HashMap<String, usize>>>;
 
+/// The next answers of a path, as written.
+type Answers = Arc<Mutex<HashMap<String, VecDeque<Vec<u8>>>>>;
+
+/// A request as it came.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub path: String,
+    headers: Vec<(String, String)>,
+}
+
+impl Seen {
+    /// The header `name` (lower case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+}
+
+/// What the connections share.
+#[derive(Clone, Default)]
+struct Shared {
+    log: Arc<Mutex<Vec<Seen>>>,
+    files: Files,
+    cuts: Cuts,
+    answers: Answers,
+}
+
 /// A running server; it stops when dropped.
 pub struct Server {
     pub base: String,
-    log: Arc<Mutex<Vec<String>>>,
-    files: Files,
-    cuts: Cuts,
+    shared: Shared,
     stop: Arc<AtomicBool>,
 }
 
@@ -26,11 +51,9 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
         listener.set_nonblocking(true).expect("nonblocking");
-        let files: Files = Arc::new(Mutex::new(files.into_iter().collect()));
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let shared = Shared { files: Arc::new(Mutex::new(files.into_iter().collect())), ..Shared::default() };
         let stop = Arc::new(AtomicBool::new(false));
-        let cuts = Cuts::default();
-        let (l, s, served, cut) = (log.clone(), stop.clone(), files.clone(), cuts.clone());
+        let (s, served) = (stop.clone(), shared.clone());
         std::thread::spawn(move || {
             while !s.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -39,24 +62,31 @@ impl Server {
                         // a nonblocking read before the request arrives looks like a hang-up, and
                         // the client gets an empty reply.
                         conn.set_nonblocking(false).expect("blocking");
-                        let (files, cuts, log) = (served.clone(), cut.clone(), l.clone());
-                        std::thread::spawn(move || serve(conn, &files, &cuts, &log));
+                        let shared = served.clone();
+                        std::thread::spawn(move || serve(conn, &shared));
                     }
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
                 }
             }
         });
-        Server { base, log, files, cuts, stop }
+        Server { base, shared, stop }
     }
 
     /// Serves `body` at `path` from now on.
     pub fn set(&self, path: &str, body: Vec<u8>) {
-        self.files.lock().expect("files").insert(path.to_owned(), body);
+        self.shared.files.lock().expect("files").insert(path.to_owned(), body);
     }
 
     /// Drops the connection of the next request for `path` after `bytes` of its body.
     pub fn cut(&self, path: &str, bytes: usize) {
-        self.cuts.lock().expect("cuts").insert(path.to_owned(), bytes);
+        self.shared.cuts.lock().expect("cuts").insert(path.to_owned(), bytes);
+    }
+
+    /// Answers a request for `path` with this once, before its file; several answer in turn.
+    pub fn answer(&self, path: &str, status: u16, headers: &[(&str, &str)], body: &str) {
+        let headers: String = headers.iter().map(|(n, v)| format!("{n}: {v}\r\n")).collect();
+        let answer = format!("HTTP/1.1 {status} Said\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}", body.len());
+        self.shared.answers.lock().expect("answers").entry(path.to_owned()).or_default().push_back(answer.into_bytes());
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -65,7 +95,12 @@ impl Server {
 
     /// The paths requested so far, in order.
     pub fn requests(&self) -> Vec<String> {
-        self.log.lock().expect("log").clone()
+        self.seen().into_iter().map(|r| r.path).collect()
+    }
+
+    /// The requests so far, in order.
+    pub fn seen(&self) -> Vec<Seen> {
+        self.shared.log.lock().expect("log").clone()
     }
 }
 
@@ -75,7 +110,7 @@ impl Drop for Server {
     }
 }
 
-fn serve(conn: TcpStream, files: &Files, cuts: &Cuts, log: &Mutex<Vec<String>>) {
+fn serve(conn: TcpStream, shared: &Shared) {
     let mut reader = BufReader::new(conn.try_clone().expect("clone"));
     let mut line = String::new();
     if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -83,6 +118,7 @@ fn serve(conn: TcpStream, files: &Files, cuts: &Cuts, log: &Mutex<Vec<String>>) 
     }
     let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
     let mut from = 0usize;
+    let mut headers = Vec::new();
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
@@ -91,10 +127,18 @@ fn serve(conn: TcpStream, files: &Files, cuts: &Cuts, log: &Mutex<Vec<String>>) 
         if let Some(r) = h.to_ascii_lowercase().strip_prefix("range: bytes=") {
             from = r.trim().trim_end_matches('-').parse().unwrap_or(0);
         }
+        if let Some((n, v)) = h.split_once(':') {
+            headers.push((n.to_ascii_lowercase(), v.trim().to_owned()));
+        }
     }
-    log.lock().expect("log").push(path.clone());
+    shared.log.lock().expect("log").push(Seen { path: path.clone(), headers });
     let mut out = conn;
-    let body = files.lock().expect("files").get(path.split('?').next().unwrap_or(&path)).cloned();
+    let answer = shared.answers.lock().expect("answers").get_mut(&path).and_then(VecDeque::pop_front);
+    if let Some(answer) = answer {
+        let _ = out.write_all(&answer);
+        return;
+    }
+    let body = shared.files.lock().expect("files").get(path.split('?').next().unwrap_or(&path)).cloned();
     let Some(body) = body else {
         let _ = out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
@@ -107,6 +151,6 @@ fn serve(conn: TcpStream, files: &Files, cuts: &Cuts, log: &Mutex<Vec<String>>) 
     };
     let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len() - from);
     let _ = out.write_all(head.as_bytes());
-    let end = cuts.lock().expect("cuts").remove(&path).map_or(body.len(), |n| (from + n).min(body.len()));
+    let end = shared.cuts.lock().expect("cuts").remove(&path).map_or(body.len(), |n| (from + n).min(body.len()));
     let _ = out.write_all(&body[from..end]);
 }
