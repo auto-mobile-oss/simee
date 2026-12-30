@@ -116,6 +116,24 @@ proves nothing about the code that runs.
   says what its doc comment says, and state a whole-loop property (like `rounds_spec`) where the
   caller loops.
 
+## Concurrency models
+
+The proofs are about one thread. Where two threads or processes meet, a model tries the schedules instead (#2285).
+
+| Model | Tool | Covers | Run |
+|---|---|---|---|
+| `crates/sim-seqlock/tests/ring.rs` | [loom](https://github.com/tokio-rs/loom), every schedule | One slot of the frame ring: a read that the reader accepts holds one whole frame. The model calls the steps in `simee_seqlock` that the display server (`apps/emu`'s `Ring::publish`) and the client (`sim-android`'s `Ring::read_into`) call, so it can't drift from their fences | `scripts/check-loom.sh` |
+
+One writer publishes frames 1 and 2 while the reader asks for each. The data bytes are relaxed atomic words, because
+loom can't model a racy copy of memory. The script then builds the model without the writer's fence, and without the
+reader's, and expects a torn frame each time. `.github/workflows/models.yml` runs it when either side changes.
+
+A failure prints loom's trace, and the same code always explores the same schedules, so running the command again
+replays it, with no device.
+
+Without a model so far: vCPU start and stop, the machine's timer threads, WHPX partition setup and the restore of a
+vhost ring. Each needs its locks and atomics behind a shim first.
+
 ## Next targets
 
 Ranked by what a wrong answer costs and how much a guest or peer controls the input (epic #4376).

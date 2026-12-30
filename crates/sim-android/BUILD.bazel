@@ -17,6 +17,7 @@ simee_library(
         "//crates/sim-core:simee-core",
         "//crates/sim-host:simee-host",
         "//crates/sim-hostclock:simee-hostclock",
+        "//crates/sim-seqlock:simee-seqlock",
         "//crates/sim-trace:simee-trace",
     ],
     test_data = [

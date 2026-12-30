@@ -62,6 +62,7 @@
 - `check-rustdoc-fresh.py`: fails a CI job that uses `tinkworks/ci-setup` and runs `cargo doc` without an `rm -rf target/doc` step before the first one and after the last: rustdoc merges each crate into the restored doc directory, 200 s against 23 s on an empty one (#3309, docs/build.md "rustdoc's restored output")
 - `check-broker-lease.sh` (tlala over every `docs/specs/BrokerLease` config, each with its expected exit code: a passing config passes, a seeded-gap config still fails; not in PR CI, #2792, #5163)
 - `check-imports.sh` (fails when a release `emu` or `simee` strongly imports a symbol newer than macOS 11.0 (CoreAudio imports must be weak))
+- `check-loom.sh` (the loom model of the frame ring's seqlock: every schedule passes, and without the writer's or the reader's fences it must fail; `models.yml` runs it, #2285)
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
 - `check-merge.sh` (pre-push checks `check.sh` can't see from the branch alone: every workspace's lockfile resolves offline, and the branch merged with a moved `origin/main` still builds)
 - `check-new-crates.sh` (lists publishable workspace crates crates.io has never heard of and stops with the steps (a first version is published by hand), #1430; `--strict` also fails when the index can't be asked)

@@ -1,0 +1,24 @@
+[package]
+name = "simee-seqlock"
+description = "The frame ring's seqlock protocol (begin a write, end it, the reader's two fences) in one place, so the writer, the reader and a loom model of them share one set of memory orderings."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["seqlock", "concurrency"]
+categories = ["concurrency"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+# Only under `RUSTFLAGS="--cfg loom"`: the schedule-exploring model in tests/ring.rs. A normal
+# build compiles std's atomics and no loom.
+[target.'cfg(loom)'.dependencies]
+loom.workspace = true
+
+[lints]
+workspace = true
