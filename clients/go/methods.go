@@ -52,12 +52,14 @@ var ErrorCodes = []ErrorCode{
 
 // HelpParams is what Client.Help takes.
 type HelpParams struct {
-	Errors *bool `json:"errors,omitzero"`
+	Errors *bool   `json:"errors,omitzero"`
+	Full   *bool   `json:"full,omitzero"`
+	Method *string `json:"method,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// Help calls `help`: List methods with the platforms each supports. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry Platforms: Android, iOS.
+// Help calls `help`: List methods with the platforms each supports and the first sentence of each description. `method` answers that method's whole entry (parameters, description, backends, physical devices), `full: true` every method's. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry Platforms: Android, iOS.
 func (c *Client) Help(ctx context.Context, params HelpParams) (result json.RawMessage, err error) {
 	err = c.do(ctx, "help", params, params.Extra, false, &result)
 	return result, err
