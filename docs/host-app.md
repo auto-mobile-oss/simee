@@ -242,12 +242,17 @@ connections are your computer's; the answer has `network: true`. `--no-network` 
   `android.permission.INTERNET` gets no socket, and plain HTTP is refused where the app's own settings refuse it, as on a phone.
 - HTTPS works from Java and Kotlin, and certificates are checked as on a phone: the app trusts the system image's own certificates and what its
   `networkSecurityConfig` says. There are no certificates a user added.
+- `dns` (`--dns` as JSON) gives the run its own names: `{"hosts": {"api.example.com": "127.0.0.1"}}` answers a name before anyone is
+  asked, for a server of your own under its real name, and `"servers": ["127.0.0.1:5353"]` are asked for every other name in place of
+  your computer's resolver (port 53 unless said, UDP, and TCP for an answer that is cut off). Java's and Kotlin's lookups,
+  `DnsResolver` and native libraries' `getaddrinfo` all go by it. A certificate is still checked against the name asked for.
 - An app's own native libraries have the same network: their sockets and name lookups are your computer's, an app without the
   permission gets no socket, and the system's certificates are at the paths a phone has them (`/system/etc/security/cacerts` and
   `/apex/com.android.conscrypt/cacerts`), for a library with its own TLS. On a Mac they see `lo` alone in `getifaddrs`, and
   `android_res_nquery`, the NDK's raw DNS question, finds no network.
 - A `WebView` still loads nothing.
-- The network never changes, and `PendingIntent`s that wait for one aren't sent.
+- The network never changes: a `PendingIntent` that asks or listens for one is sent once, at once, when the Wi-Fi is what was
+  asked for, and never otherwise.
 
 ## What stood in for the system
 
@@ -407,7 +412,8 @@ processes, and the app ends with its call (#5838 is about one that stays).
 
 ### The sandbox on iOS
 
-The app, the runtime's shader compiler and the process that serves the GPU are each confined, and there is no switch for it: `--no-sandbox` is
+The app, the runtime's shader compiler, the process that serves the GPU and, with `--network`, the runtime's `trustd`, which checks certificates,
+are each confined, and there is no switch for it: `--no-sandbox` is
 refused. Of your files the app reads and writes only its run's folder, which is its home and is gone afterwards. It has no network unless you give
 `--network`, and it can't start or signal another program. The run ends with simee, also when simee is killed; a folder that stays behind then goes
 with the next run.
@@ -428,8 +434,10 @@ wherever a link or an `#include` of the app leads.
 
 - Web views, the on-screen keyboard, share sheets, document and photo pickers, notifications, Face ID and StoreKit need processes that
   aren't there. They answer "not available here" and are listed in `stood_in` as `outside`. `text` types straight into the field.
-- HTTPS fails even with `--network` (`NSURLErrorDomain` -1202), since the process that checks certificates isn't there. Plain HTTP
-  works, tried with a server on 127.0.0.1. An app that keeps App Transport Security on refuses plain HTTP itself.
+- HTTPS needs `--network`. The runtime's own `trustd` then checks certificates, as on a simulator: an expired, self-signed or
+  wrong-name certificate fails (`NSURLErrorDomain` -1202). No certificate you added to a device is there. Plain HTTP works too, but an app
+  that keeps App Transport Security on refuses it itself.
+- The keychain. Its calls fail; with `--network` they answer `errSecUnimplemented` (-4).
 - One screen: light theme, portrait, one window.
 - An `observe` or `screenshot` as the very first step may miss an element that the app names late, a moment after iOS's accessibility libraries
   are loaded. A `tap` on a text waits up to a second for it.

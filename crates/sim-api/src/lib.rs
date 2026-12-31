@@ -17,8 +17,16 @@
 //! connection. Device methods need the iOS backend, which exists on
 //! macOS hosts; elsewhere they fail with a clear reason.
 
-mod a11y;
-mod a11y_audit;
+// The modules of `simee-api-base`, below this crate (#2633), under their old paths.
+// Only the iOS backend waits on the mark.
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use sim_api_base::pointer_mark;
+pub(crate) use sim_api_base::{
+    a11y, a11y_audit, app_state, audio_permission, build_app, call_spans, call_trace, contrast, device_queue, devtools, drives, ime_typing,
+    in_set, install_guard, ios_failures, ios_hang, ios_logs, ios_memory, manufacturer_profile, mcp_front, memtools, mic_source, places,
+    shrink, startup, swipe_edge, synthesize, ui_symbols, wear, work_dir,
+};
+pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
 mod act_around;
 mod add_files;
 mod android;
@@ -75,8 +83,6 @@ mod app_list;
 // The in-app shim (#2948): only the iOS backend launches with it; its environment is tested everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;
-mod app_state;
-mod audio_permission;
 mod audio_wait;
 mod awake;
 pub mod backend;
@@ -85,7 +91,6 @@ mod by_selector;
 mod integrity;
 mod ui_state;
 mod wait_for;
-mod work_dir;
 pub(crate) use sim_api_camera as camera;
 // Host tooling and storage, below the table (#3425).
 pub use sim_api_tooling::tooling::stores_runtime;
@@ -97,34 +102,26 @@ mod camera_tests;
 pub(crate) use sim_api_core::bounded;
 pub use sim_api_core::browser;
 mod call_log;
-mod call_spans;
-mod call_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod compare;
 mod content_seed;
-mod contrast;
 mod db;
-mod devtools;
 mod doctor;
-mod drives;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
 #[cfg(all(test, unix))]
 mod error_codes_tests;
-mod in_set;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 pub use pool_timer::run_pools;
 mod device_incidents;
-mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
-mod build_app;
 mod demo_list;
 mod demo_render;
 mod device_reset;
@@ -140,15 +137,12 @@ mod gym_check;
 mod highlight;
 mod host_app;
 mod host_app_ios;
-pub mod host_codecs;
 mod host_test;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
 mod idle;
-mod ime_typing;
 mod inspect;
 mod install_check;
-mod install_guard;
 #[cfg(target_os = "macos")]
 mod ios;
 /// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
@@ -162,7 +156,6 @@ mod kill_profile;
 mod last_action;
 mod lease;
 mod left;
-mod places;
 mod plan_run;
 mod plan_runs;
 mod plan_suite;
@@ -181,13 +174,6 @@ mod sdk_request;
 mod session_broker;
 mod share_sheet;
 mod talkback_stock;
-// Which iOS methods connect to the simulator service: test lists every host checks (#1612).
-mod ios_failures;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod ios_logs;
-// Reads the main thread through macOS's libproc; its watcher and its tests build on every host.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod ios_hang;
 // `app_links` on iOS (#3052): swcd's database; only the macOS glue calls it outside tests.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_links;
@@ -204,14 +190,9 @@ mod launchctl_slot;
 pub(crate) use sim_api_core::launchd_env;
 mod links;
 mod lower_memory;
-mod manufacturer_profile;
-mod mcp_front;
 mod mem_artifacts;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod memtools;
 mod methods;
 pub mod metrics;
-mod mic_source;
 mod perf_query;
 mod perf_watch;
 #[cfg(test)]
@@ -237,8 +218,6 @@ mod park;
 mod part_of_screen;
 mod perf;
 pub mod physical;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod pointer_mark;
 pub mod prefs;
 pub(crate) use sim_api_core::procgroup;
 pub(crate) use sim_api_core::progress;
@@ -257,11 +236,7 @@ mod scene_view;
 mod schema;
 mod screen_reader_nav;
 pub mod sdk_arm;
-pub mod sdk_arm_ios;
 pub mod sdk_events;
-pub mod sdk_host;
-pub mod settle;
-mod shrink;
 // `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
 pub mod shutdown;
 mod shutdown_all;
@@ -270,7 +245,6 @@ mod shutdown_tests;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod signposts;
 mod sleep_hold;
-mod startup;
 // A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -282,11 +256,12 @@ pub(crate) use sim_api_stream as stream;
 mod stream_host;
 #[cfg(test)]
 mod stream_tests;
-mod swipe_edge;
 mod system_alert;
 mod system_alert_ios;
 mod system_alert_policy;
 mod table_hash;
+#[cfg(test)]
+mod table_rows_tests;
 mod tasks;
 /// What the Tear models (`tear/`) reach private code by.
 #[cfg(feature = "tear")]
@@ -299,20 +274,14 @@ use sim_api_record::transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use transcode::tear as tear_transcode;
-mod synthesize;
 mod transcribe;
 pub(crate) use sim_api_core::transport;
 #[cfg(unix)]
 pub use sim_api_core::transport::hung_up;
-mod wear;
 // The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod nav_reader;
 mod navigation;
-// Only the iOS backend measures; the files and the runner are tested on every host.
-mod ios_memory;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod ui_symbols;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

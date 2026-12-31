@@ -3005,7 +3005,8 @@ encoded and the WHIP session is connected (the shape below; the values are place
 ## Recordings (`record_*`, `recordings`, `recording`, `recording_delete`)
 
 `record_start` records a device's screen (#1040, epic #1031; the design is
-[design/record-playback.md](design/record-playback.md)). A recording is one directory,
+[design/record-playback.md](design/record-playback.md); what a program that reads the files needs to know is in
+[recording-format.md](recording-format.md)). A recording is one directory,
 `recordings/<device>/<id>/`, under the performance store's directory (`$SIMEE_PERF_DIR`, else `$SIMEE_STATE_DIR/perf`, else `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows)), `<id>` being `rec-<UTC yyyymmddThhmmss>-<4 hex>`:
 
 ```text

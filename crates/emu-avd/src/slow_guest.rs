@@ -24,10 +24,19 @@ pub const MULTIPLIER_ENV: &str = "EMU_TIMEOUT_MULTIPLIER";
 /// How many times longer an emulated CPU gets: a 5 s input timeout becomes 50 s.
 pub const TIMEOUT_MULTIPLIER: u32 = 10;
 
+/// The same for a CPU that runs one instruction at a time (arm64's `EMU_ARM_CPU=interpreter`): at 10, the system
+/// server's watchdog (60 s, so 10 minutes) killed it in the middle of its first boot (#6233).
+pub const INTERPRETER_TIMEOUT_MULTIPLIER: u32 = 50;
+
+/// [`multiplier`] for a guest whose CPU is interpreted.
+pub fn interpreted(var: Option<&str>) -> Result<u32, String> {
+    if var.is_none() { Ok(INTERPRETER_TIMEOUT_MULTIPLIER) } else { multiplier(var, true) }
+}
+
 const PROPERTY: &str = "ro.hw_timeout_multiplier";
 
 /// The files init reads properties from after the ramdisk's, as paths in their partitions.
-const LATER_PROPS: [(&str, &[&str]); 8] = [
+pub(crate) const LATER_PROPS: [(&str, &[&str]); 8] = [
     ("system", &["/system/build.prop"]),
     ("system_ext", &["/build.prop", "/etc/build.prop"]),
     ("system_dlkm", &["/etc/build.prop"]),
@@ -143,25 +152,25 @@ fn lines(props: &[u8]) -> std::io::Result<Vec<(u64, u32)>> {
 }
 
 /// A partition's filesystem, to read.
-enum Fs<'a> {
+pub(crate) enum Fs<'a> {
     Ext4(emu_ext4::read::Reader<'a>),
     Erofs(emu_ext4::erofs::Editor<'a>),
 }
 
 impl<'a> Fs<'a> {
-    fn open(file: &'a File, base: u64, len: u64) -> std::io::Result<Fs<'a>> {
+    pub(crate) fn open(file: &'a File, base: u64, len: u64) -> std::io::Result<Fs<'a>> {
         if emu_ext4::erofs::is_erofs(file, base)? {
             return emu_ext4::erofs::Editor::open(file, base, len, 0..0).map(Fs::Erofs);
         }
         emu_ext4::read::Reader::open(file, base, len).map(Fs::Ext4)
     }
-    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
         match self {
             Fs::Ext4(fs) => fs.read(path),
             Fs::Erofs(fs) => fs.read(path),
         }
     }
-    fn byte_runs(&self, path: &str, at: u64, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
+    pub(crate) fn byte_runs(&self, path: &str, at: u64, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
         match self {
             Fs::Ext4(fs) => fs.byte_runs(path, at, len),
             Fs::Erofs(fs) => fs.byte_runs(path, at, len),
@@ -189,6 +198,9 @@ mod tests {
     fn the_variable_overrides_the_multiplier_within_bounds() {
         assert_eq!(multiplier(None, true), Ok(TIMEOUT_MULTIPLIER));
         assert_eq!(multiplier(None, false), Ok(1));
+        assert_eq!(interpreted(None), Ok(INTERPRETER_TIMEOUT_MULTIPLIER));
+        assert_eq!(interpreted(Some("3")), Ok(3));
+        assert!(interpreted(Some("0")).is_err());
         for emulated in [true, false] {
             assert_eq!(multiplier(Some("1"), emulated), Ok(1));
             assert_eq!(multiplier(Some("3"), emulated), Ok(3), "asked for, it holds on every CPU");

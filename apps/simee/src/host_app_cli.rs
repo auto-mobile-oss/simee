@@ -49,6 +49,9 @@ pub struct HostAppArgs {
     /// Android: keep the phone in flight mode, though `--no-sandbox` would put it on Wi-Fi.
     #[arg(long, conflicts_with = "network")]
     pub no_network: bool,
+    /// Android, on a network: the run's own names, as JSON: `{"hosts": {"NAME": "ADDRESS"}, "servers": ["ADDRESS:PORT"]}`.
+    #[arg(long)]
+    pub dns: Option<String>,
     /// How long the run may take (default 120).
     #[arg(long)]
     pub timeout_s: Option<u64>,
@@ -103,6 +106,9 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
     }
     if let Some(r) = &a.runtime {
         p["runtime"] = json!(r);
+    }
+    if let Some(dns) = &a.dns {
+        p["dns"] = serde_json::from_str(dns).context("--dns is JSON")?;
     }
     if let Some(s) = a.timeout_s {
         p["timeout_s"] = json!(s);
@@ -190,6 +196,7 @@ mod tests {
             strict: false,
             no_sandbox: false,
             no_network: false,
+            dns: None,
             timeout_s: None,
             install: false,
             system_image: None,

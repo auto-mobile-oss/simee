@@ -490,6 +490,36 @@ fn an_import_from_a_file_places_wall_times_and_leaves_the_file() {
     assert_eq!(files(&dir), ["agent.idx", "agent.jsonl"], "a refused import leaves nothing");
 }
 
+/// Rows of every kind, live and imported, have what docs/recording-format.md's tables name and nothing else.
+#[test]
+fn every_field_of_a_row_is_the_formats() {
+    let call = json!({"kind": "call", "title": "tap", "id": "c", "parent": "s", "body": "b", "ok": false, "args": {"password": SECRET},
+        "result": [1], "error": "e", "data": {"n": 1}, "secret": ["/args/password"]});
+    let with = |extra: Value| {
+        let mut row = call.clone();
+        row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        row
+    };
+    let rig = Rig::new();
+    let (id, dir) = rig.finished();
+    let rows = json!([
+        {"kind": "span", "title": "step", "id": "s", "open": true, "t_ns": 1},
+        {"kind": "text", "role": "assistant", "body": "hi", "t_ns": 2},
+        {"kind": "log", "level": "info", "source": "app", "body": "b", "t_ns": 3},
+        {"kind": "point", "title": "p", "t_ns": 4},
+        {"kind": "end", "id": "s", "ok": true, "t_ns": 5},
+        with(json!({"t_ns": 9_500_000_000u64, "d_ns": 7})),
+    ]);
+    rig.call(IMPORT, json!({"id": id, "track": "agent", "label": "Agent", "color": "#a0b1c2", "rows": rows})).unwrap();
+    crate::format_tests::check(&dir);
+    assert_eq!(crate::format_tests::check_file(&dir, "client/agent.jsonl"), crate::format_tests::client_fields());
+
+    let (id, dir) = rig.start("native");
+    rig.call(APPEND, json!({"id": id, "track": "agent", "rows": [with(json!({"open": true}))]})).unwrap();
+    crate::format_tests::check_file(&dir, "client/agent.jsonl");
+    crate::format_tests::check_file(&dir, crate::format_tests::MANIFEST);
+}
+
 #[test]
 fn an_import_again_changes_nothing_and_other_rows_need_replace() {
     let rig = Rig::new();

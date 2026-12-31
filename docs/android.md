@@ -1302,9 +1302,37 @@ emu -avd phone -accel off   # simee's own CPU even where KVM is usable (-accel o
   fills. Against 256, apps open sooner with 512, three in turn in 0.82 and 0.85 of the time, and `emu` takes some 440 MiB more
   ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52695589319), two hosted runners): set 256 where several
   devices share a host. `emu -code-cache-mb N` sets it for one start and wins; `simee boot --lower-memory yes` is 256. A value out of range ends the start. On KVM nothing reads it.
+- **The Java heap starts larger on simee's own CPU** ([#4837](https://github.com/auto-mobile-oss/simee/issues/4837)): see
+  [A larger Java heap](#a-larger-java-heap-on-simees-own-cpu). `EMU_GUEST_HEAP=stock` keeps the image's values.
 - **A host that can run neither** gets an error with both reasons, before anything starts. simee's own CPU needs a host CPU with
   SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT and CMPXCHG16B, and a system that lets a process run code from a memory file.
   [install.md](install.md#hosts-that-cant-run-android) has the fix for each.
+
+### A larger Java heap on simee's own CPU
+
+On simee's own CPU emu changes three of the image's Java heap properties, in memory:
+
+| Property | Images' value (API 36 `default`) | On simee's own CPU |
+| --- | --- | --- |
+| `dalvik.vm.heapstartsize` | `8m` | `32m` |
+| `dalvik.vm.heapminfree` | `512k` | `8m` |
+| `dalvik.vm.heapmaxfree` | `8m` | `32m` |
+
+- **The garbage collector runs on another schedule than on a stock image.** ART collects less often while an app's heap is small, and an
+  app's heap may hold more memory that it doesn't use. A test of allocation, GC timing or memory use sees that. `EMU_GUEST_HEAP=stock`
+  boots with the image's values.
+- **Only this CPU.** A guest on KVM, Hypervisor.framework, the Windows Hypervisor Platform or in a container, and `-unmodified-image`,
+  keep the image's values.
+- **What was measured: synthetic Java loads, not apps.** Four loads (maps, sorting, arithmetic, garbage) on the API 36 `default`
+  image took 0.72 and 0.64 of the time with the image's values, as the geometric mean on two hosted runners
+  ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52770843714), [run](https://github.com/auto-mobile-oss/simee/actions/runs/52809544719)).
+  Scroll frame times of two apps, cold starts and `emu`'s memory showed no change outside the runs' noise. Those runs set the properties
+  with `setprop` after the boot and restarted the framework; emu sets them as the guest boots.
+- **How.** The values go into the ramdisk's `build.prop`, which init loads first, and the image's own lines in `vendor`'s `build.prop` are
+  made comments over the system disk's copy in memory. The image files aren't written. The start says which values it used
+  (`emu: Java heap: ...`), and `-dry-run` shows them.
+- **Android 12 and later.** init of API 30 and older doesn't read the ramdisk's properties: those keep their own values, and emu says so.
+  If a property file can't be changed, all three stay as the image has them.
 
 ### Limits of simee's own CPU
 
@@ -1455,6 +1483,7 @@ time out, which put an "isn't responding" dialog over the screen. Every framewor
 them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER` (1 to 100) sets the multiplier on any CPU, KVM and
 Hypervisor.framework included, where the image's own holds otherwise; `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are.
 A real hang takes as much longer to be reported.
+simee's own arm64 CPU (`EMU_ARM_CPU=interpreter`) is far slower, and gets 50.
 
 The number goes into the ramdisk's `build.prop`, which `init` reads before the partitions' own, so a partition that sets the property
 too wins. The API 37.2 images do (#5297): `/vendor/build.prop` says 3 in every one of them, x86_64 and arm64; the images looked at of
@@ -1593,16 +1622,47 @@ benchmark scripts take another `emu` with `--emu` or `BENCH_EMU`, v0.6.0's too, 
 
 ## Container backend (Linux with binder and no KVM)
 
-In progress ([#210](https://github.com/auto-mobile-oss/simee/issues/210)): Android's userspace in a
-container on the host's kernel, as Redroid does, for hosts that have binder and no usable KVM. The
-research, environment matrix and the cited Redroid numbers are in
-[research/container-backend.md](research/container-backend.md). What `crates/emu-container` has
-so far, and what it doesn't:
+Experimental ([#210](https://github.com/auto-mobile-oss/simee/issues/210)): Android 15's own programs in a
+container on the host's kernel, as Redroid does, with no virtual machine. It is for hosts that have binder and no
+usable KVM, and runs as an unprivileged user.
+
+```sh
+emu -backend container -accel-check                  # what this host lacks for it, each with its fix
+emu -create-avd phone -backend container             # an AVD for it; needs no system image
+emu -avd phone -backend container -container-pull    # the first time: downloads the image (about 730 MB)
+emu -avd phone -backend container
+```
+
+The AVD is one of API 35 for the host's architecture, and its system image needn't be installed. The container runs simee's pinned image, an AOSP build of Android 15
+without Google Play services, and not the AVD's system image; the AVD gives the name, the screen and a place for the
+device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is `emulator-<console port>` to adb, which
+needs the host's key, is among the running instances, and has a console that answers `avd name|id|status`, `event`
+(keys, text and the wheel), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
+of its own. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
+`cpu.max`); without them it has no limit, whatever the AVD says, and Android sees the host's memory and processors either way.
+`-dry-run` prints what a boot would run, what it would download first and what the host lacks.
+AutoMobile's harness drives it on both architectures (`.github/workflows/container-launch.yml`, weekly): what fails there is
+the missing hardware and the image's video encoder, listed in `scripts/ci/x86-harness-expected.tsv`.
+**Not yet:** app firewall and data usage rules, and choosing it without being asked.
+
+**The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A
+program of simee's in the container (`crates/emu-container/native/SimeeScreen.java`) mirrors the main display and copies
+each frame into a file it shares with emu, so nothing is encoded; it runs its mirror only while a client takes frames. It
+also injects the clients' touches (several fingers too), keys and wheel. It starts when Android has booted, so the
+boot itself isn't shown.
+
+**Graphics** are drawn on the CPU by a Vulkan driver inside the guest: the image's SwiftShader, or with `-gpu lavapipe`
+simee's own build of Mesa's lavapipe for Android, which `-container-pull` downloads (about 21 MB, pinned by
+`crates/emu-sdk/guest-lavapipe-pin.txt`) into `<sdk>/simee/guest-lavapipe`. SwiftShader is the default: with
+lavapipe, Android's compositor took about 690 MB instead of 95 MB in CI. The host's GPU isn't used yet.
+
+The research, environment matrix and the cited Redroid numbers are in
+[research/container-backend.md](research/container-backend.md). How it works:
 
 - **Selection.** Owner decision 2026-11-27: with no `-backend`, KVM first; the container only on
   a host without usable KVM that has what it needs; then software mode, which that crate calls `tcg`. `-backend
   kvm|container|tcg` forces one, and a forced backend that can't run is an error naming why, never a
-  fallback. The container is considered only for a guest of the host's own architecture.
+  fallback. That is `select.rs`; `emu` has only `-backend container` so far. The container is considered only for a guest of the host's own architecture.
 - **Host probe.** Required: Linux, binder (binderfs in `/proc/filesystems` that, test-mounted in a
   throwaway user namespace, holds `binder`, `hwbinder` and `vndbinder`: a plain `modprobe
   binder_linux` gives an empty one), memfd, the unified cgroup hierarchy, user namespaces (also for
@@ -1689,6 +1749,10 @@ so far, and what it doesn't:
   buffers stop at the user's own, and a raised priority or real time is accepted and ignored. Every
   other call goes on to the kernel. The supervisor is no security boundary: it can do nothing that the
   container's root can't, and the user namespace is what holds.
+- **Control group (`cgroup.rs`).** init starts no service without a control group that belongs to the
+  container's root, so the container starts in a systemd scope of its own with `Delegate=yes`, handed to
+  container root: the user's systemd for a user (a host without login sessions needs
+  `loginctl enable-linger`), the host's for root. A host without systemd can't run the container.
 - **Verified:** the plan, the script, the probe and the selection against fake hosts; and on a Linux
   VM without binder, as root and as an unprivileged user, a real user namespace with the id maps,
   the overlay, `/dev`, devpts, `/proc` and its masks, `/sys` read-only throughout, and the pivot:
@@ -1703,16 +1767,11 @@ so far, and what it doesn't:
   the host reaches a listener in the guest over the pair, and the listener is gone when the
   container stops. Killing the launcher takes the whole container tree with it, as root and as an
   unprivileged user (it failed before `pivot` set the signal again: `/init` outlived `unshare`).
-- **Not verified:** a boot. No binder host has run this launcher, so whether Redroid's `/init`
-  starts unprivileged in this namespace set (as a subordinate id, with `eth0` configured by the
-  uplink), and how long it takes, are open; so is whether `ro.adb.secure=1` as an init argument
-  overrides the image's `ro.adb.secure=0` and whether adbd reads the seeded key under the image's
-  SELinux labels. pasta and slirp4netns were not run end to end (no `/dev/net/tun` on the VM):
-  their command lines are asserted as data and pasta's accepted the flags and printed the one
-  loopback rule. It is not wired into `emu` yet, so nothing boots through it; there is no display,
-  input or console for it, no cgroup limits, and no `docs/benchmarks.md` row (nothing measured). `SIMEE_E2E_CONTAINER=1 cargo
-  nextest run -p simee-emu-container` runs the namespace tests against the host's kernel;
-  `cargo run -p simee-emu-container --example probe` prints what a host offers.
+- **Booted on hosted runners:** `container-launch.yml`'s `boot` jobs boot it as an unprivileged user on Ubuntu 24.04, x86-64 and
+  arm64, from directories closed to other users, and check adb, the network, the home screen, Settings, the console
+  and that nothing is left after `kill`. No boot time or memory is published: nothing was measured on a quiet host.
+  slirp4netns was not run end to end. `SIMEE_E2E_CONTAINER=1 cargo nextest run -p simee-emu-container` runs the namespace tests
+  against the host's kernel.
 
 ### Does a Hive VM qualify? A probe, 2026-12-10
 

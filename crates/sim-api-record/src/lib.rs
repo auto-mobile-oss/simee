@@ -30,6 +30,8 @@ pub mod audio;
 mod client_tracks;
 #[cfg(test)]
 mod client_tracks_tests;
+#[cfg(test)]
+mod corpus_tests;
 mod decoder;
 #[cfg(test)]
 mod decoder_tests;
@@ -48,6 +50,8 @@ mod export_plan_tests;
 mod export_tests;
 mod export_webm;
 mod feed;
+#[cfg(test)]
+mod format_tests;
 mod frame;
 mod host;
 mod live;

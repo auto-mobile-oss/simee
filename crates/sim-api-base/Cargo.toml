@@ -1,0 +1,58 @@
+[package]
+name = "simee-api-base"
+description = "simee's method modules that name neither the method table, a session nor a platform backend: parsers, runners and file stores below the API crate."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["ios", "android", "simulator", "emulator", "automation"]
+categories = ["development-tools::testing", "simulation"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/tests"]
+
+[lib]
+doctest = false
+
+[features]
+# The per-device call queue's steps for the Tear models (`tear/`); `simee-api`'s `tear` turns it on.
+tear = []
+# What `simee-api`'s tests use of this crate's test seams.
+testing = []
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sim-core.workspace = true
+# The argument helpers, call progress and the launchd environment.
+sim-api-core.workspace = true
+sim-a11y.workspace = true
+sim-android.workspace = true
+sim-apple-tooling.workspace = true
+sim-audio.workspace = true
+sim-camera.workspace = true
+sim-coresim.workspace = true
+sim-debug.workspace = true
+sim-host.workspace = true
+sim-hostclock.workspace = true
+sim-trace.workspace = true
+emu-avd.workspace = true
+# `build_app`: the child process's launch, its leftovers and its lock.
+emu-hostart.workspace = true
+# `type {mode: "ime"}` compares what a field took with what was sent, in one spelling of its accents.
+unicode-normalization.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# `work_dir`: whose a run's directory is.
+rustix.workspace = true
+
+[dev-dependencies]
+sim-core = { workspace = true, features = ["testing"] }
+sim-api-core = { workspace = true, features = ["testing"] }
+sim-android = { workspace = true, features = ["testing"] }
+emu-avd = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

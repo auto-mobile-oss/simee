@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 use super::camera::{self, Camera};
 use super::frame::{self, Placement, Shot, Subject};
+use super::glasses::Glasses;
 use super::pick::{Pick, Solid, Target};
-use super::raster::{self, Look};
+use super::raster::{self, Look, Second};
 use super::{CameraPose, Turn};
 use crate::body::{self, Body, Detail, Display, Face, Finish, Mesh, Source, Surface};
 use sim_core::frame::{Frame, Frame16};
@@ -112,8 +113,19 @@ pub fn solve_with(a: &Ask, camera: Camera, turn: camera::Turn) -> Result<Solved,
         None => b.screens.iter().find(|s| s.face == Face::Front).or(b.screens.first()).map(|s| s.px).ok_or("the body has no screen")?,
     };
     let placement = frame::place(b, shown, Rotation::Deg0).ok_or_else(|| format!("{} has no screen to show a frame on", b.name))?;
+    Ok(solve_placed(a, placement, a.hinge.unwrap_or(placement.hinge), shown, camera, turn))
+}
+
+/// [`solve_with`] for a body whose two screens each show a picture: `g` says which display is live
+/// and the hinge's angle, and `a.shown` and `a.hinge` aren't read.
+pub fn solve_glasses(a: &Ask, g: &Glasses, camera: Camera, turn: camera::Turn) -> Result<Solved, String> {
+    let shown = g.shown(&a.body).ok_or_else(|| format!("{} has no {} screen", a.body.name, display_name(g.live.display)))?;
+    Ok(solve_placed(a, g.live, g.hinge, shown, camera, turn))
+}
+
+fn solve_placed(a: &Ask, placement: Placement, hinge: f32, shown: (u32, u32), camera: Camera, turn: camera::Turn) -> Solved {
+    let b = &a.body;
     let mesh = body::cached_mesh_at(b, Detail::High);
-    let hinge = a.hinge.unwrap_or(placement.hinge);
     let s = Subject { body: b, mesh: &mesh, placement, hinge };
     let size = (a.size.0 as f32, a.size.1 as f32);
     let aspect = shown.0 as f32 / shown.1.max(1) as f32;
@@ -127,7 +139,7 @@ pub fn solve_with(a: &Ask, camera: Camera, turn: camera::Turn) -> Result<Solved,
     } else {
         Vec::new()
     };
-    Ok(Solved { mesh: mesh.clone(), placement, hinge, flat, shot, lens })
+    Solved { mesh, placement, hinge, flat, shot, lens }
 }
 
 pub fn display_name(d: Display) -> &'static str {
@@ -252,22 +264,57 @@ pub fn render(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool) ->
 /// [`render`] with `ss` samples a pixel along each axis (1 to `raster::MAX_SUPERSAMPLE`; none is
 /// `raster::DEFAULT_SUPERSAMPLE`).
 pub fn render_with(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool, ss: Option<u32>) -> Frame {
-    let (look, shots) = look_of(a, s, screen, transparent);
+    let (look, shots) = look_of(a, s, screen, None, transparent);
     raster::render_with(&s.mesh, shots, a.size, &look, ss)
 }
 
 /// [`render_with`] at 16 bits per channel.
 pub fn render_deep(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool, ss: Option<u32>) -> Frame16 {
-    let (look, shots) = look_of(a, s, screen, transparent);
+    let (look, shots) = look_of(a, s, screen, None, transparent);
     raster::render_deep(&s.mesh, shots, a.size, &look, ss)
 }
 
-fn look_of<'a>(a: &Ask, s: &'a Solved, screen: Option<&'a Frame>, transparent: bool) -> (Look<'a>, &'a [Shot]) {
+/// [`render_with`] of a body solved by [`solve_glasses`]: the live screen shows `live` and the other
+/// one its last picture, `other`, as lit as `g` says; without a picture a screen is dark glass.
+pub fn render_glasses(
+    a: &Ask,
+    s: &Solved,
+    g: &Glasses,
+    live: Option<&Frame>,
+    other: Option<&Frame>,
+    transparent: bool,
+    ss: Option<u32>,
+) -> Frame {
+    let (look, shots) = look_of(a, s, live, second(g, other), transparent);
+    raster::render_with(&s.mesh, shots, a.size, &look, ss)
+}
+
+/// [`render_glasses`] at 16 bits per channel.
+pub fn render_glasses_deep(
+    a: &Ask,
+    s: &Solved,
+    g: &Glasses,
+    live: Option<&Frame>,
+    other: Option<&Frame>,
+    transparent: bool,
+    ss: Option<u32>,
+) -> Frame16 {
+    let (look, shots) = look_of(a, s, live, second(g, other), transparent);
+    raster::render_deep(&s.mesh, shots, a.size, &look, ss)
+}
+
+fn second<'a>(g: &Glasses, picture: Option<&'a Frame>) -> Option<Second<'a>> {
+    let (o, picture) = g.other.zip(picture)?;
+    Some(Second { display: o.display, quarters: o.quarters, light: o.light, picture })
+}
+
+fn look_of<'a>(a: &Ask, s: &'a Solved, screen: Option<&'a Frame>, other: Option<Second<'a>>, transparent: bool) -> (Look<'a>, &'a [Shot]) {
     let look = Look {
         finish: a.finish,
         live: s.placement.display,
         quarters: s.placement.quarters,
         screen,
+        other,
         background: (!transparent).then_some(raster::STAGE),
     };
     (look, if s.lens.is_empty() { std::slice::from_ref(&s.shot) } else { &s.lens[..] })

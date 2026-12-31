@@ -376,14 +376,50 @@ fn server() -> String {
     url
 }
 
+/// `openssl` serving HTTPS on 127.0.0.1 with a certificate that signs itself, until it is dropped.
+struct SelfSigned {
+    url: String,
+    server: std::process::Child,
+    _dir: sim_core::scratch::Scratch,
+}
+
+impl Drop for SelfSigned {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+fn self_signed() -> SelfSigned {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-tls");
+    let made = std::process::Command::new("/usr/bin/openssl")
+        .current_dir(&dir)
+        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1"])
+        .args(["-keyout", "key.pem", "-out", "cert.pem"])
+        .output()
+        .expect("openssl");
+    assert!(made.status.success(), "{made:?}");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a port").local_addr().expect("its address").port();
+    let server = std::process::Command::new("/usr/bin/openssl")
+        .current_dir(&dir)
+        .args(["s_server", "-www", "-key", "key.pem", "-cert", "cert.pem", "-accept", &port.to_string()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("openssl s_server");
+    SelfSigned { url: format!("https://127.0.0.1:{port}/"), server, _dir: dir }
+}
+
 /// The sandbox around an app on the real runtime: what `crates/sim-hostapp`'s tests see of the launcher, from UIKit.
 #[test]
 #[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
 fn an_app_reaches_nothing_outside_its_folder() {
+    let untrusted = self_signed();
     let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-tries");
     let root = std::fs::canonicalize(&dir).expect("a real path");
-    let mut urls = vec![server()];
-    // Another address to try with the network on, such as an https one: not asked for unless named.
+    let mut urls = vec![server(), untrusted.url.clone()];
+    // An https server with a good certificate, such as https://example.com/: not asked for unless named.
     urls.extend(std::env::var("SIMEE_E2E_HOST_APP_IOS_URL"));
     let app = tries(&root, &urls);
     for (version, _) in WALKED {
@@ -398,6 +434,12 @@ fn an_app_reaches_nothing_outside_its_folder() {
             }
             assert!(said.contains("home: yes"), "{said}");
             assert_eq!(said.contains("http answered 204"), network, "iOS {version}: {said}");
+            // trustd refuses a certificate nobody signed, as on a simulator (-1202); with no network nothing is connected.
+            assert_eq!(said.contains("https failed -1202"), network, "iOS {version}: {said}");
+            // A server with a certificate that is good is answered, when one is named.
+            if std::env::var_os("SIMEE_E2E_HOST_APP_IOS_URL").is_some() {
+                assert_eq!(said.contains("https answered 200"), network, "iOS {version}: {said}");
+            }
         }
     }
     assert!(!root.join("outside").exists());

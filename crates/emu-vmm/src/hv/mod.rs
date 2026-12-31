@@ -81,15 +81,28 @@ pub use x86::{map_memory, map_pages, unmap_memory};
 use std::sync::Arc;
 
 /// Maps host memory that isn't the guest's RAM (a GPU blob's) at `ipa` of the running guest. Callable from any thread.
-/// The hypervisor keeps no owner: the caller has `host`'s memory stay until [`unmap_memory`].
+/// The hypervisor keeps no owner, so the caller has `host`'s memory stay until [`unmap_memory`]; simee's own CPU keeps it.
 #[cfg(hv)]
 pub fn map_memory(host: Arc<dyn emu_hvf::HostMemory>, ipa: u64) -> anyhow::Result<()> {
-    map_pages(host.range(), ipa)
+    match soft_arm::running() {
+        soft_arm::Running::Yes(machine) => machine.map(host, ipa),
+        soft_arm::Running::Ended => anyhow::bail!("simee's own CPU has stopped"),
+        soft_arm::Running::Never => in_hypervisor(host.range(), ipa),
+    }
 }
 
 /// [`map_memory`] for pages without an owner: the renderer's own, which it may free while they are mapped.
 #[cfg(hv)]
 pub fn map_pages(host: HostRange, ipa: u64) -> anyhow::Result<()> {
+    match soft_arm::running() {
+        soft_arm::Running::Yes(_) => anyhow::bail!("simee's own CPU maps only memory it can keep, not the renderer's pages"),
+        soft_arm::Running::Ended => anyhow::bail!("simee's own CPU has stopped"),
+        soft_arm::Running::Never => in_hypervisor(host, ipa),
+    }
+}
+
+#[cfg(hv)]
+fn in_hypervisor(host: HostRange, ipa: u64) -> anyhow::Result<()> {
     let call = if cfg!(hv_kvm) { "KVM memory slot" } else { "hv_vm_map" };
     map_raw(host, ipa).map_err(|e| anyhow::anyhow!("{call}: {e}"))
 }
@@ -97,7 +110,12 @@ pub fn map_pages(host: HostRange, ipa: u64) -> anyhow::Result<()> {
 /// Takes away what [`map_memory`] or [`map_pages`] mapped.
 #[cfg(hv)]
 pub fn unmap_memory(ipa: u64, len: usize) -> anyhow::Result<()> {
-    Ok(unmap_raw(ipa, len)?)
+    match soft_arm::running() {
+        soft_arm::Running::Yes(machine) => machine.unmap(ipa, len),
+        // What was mapped into it went with it.
+        soft_arm::Running::Ended => Ok(()),
+        soft_arm::Running::Never => Ok(unmap_raw(ipa, len)?),
+    }
 }
 
 /// A guest store the hypervisor may complete in the kernel: `value` (4 bytes) to `addr`, or any

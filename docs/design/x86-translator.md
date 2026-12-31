@@ -154,7 +154,7 @@ Three kinds of operand, chosen when the block is translated:
 | Kind | When | Cost over native |
 |---|---|---|
 | **Group** | several accesses in a block off one unchanged register, at constant distances inside 512 bytes | one check, then nothing measurable for each |
-| **Stack** | the base is rsp: a third of all accesses hit it (measured) | one kept entry at a fixed place in GS: 2 cycles on a dependent load |
+| **Stack** | the base is rsp, less than 4 KiB from it: a third of all accesses hit it (measured) | one kept entry at a fixed place in GS: 2 cycles on a dependent load |
 | **Table** | everything else | the check above |
 
 - A group's rules are below, in "One check for several accesses".
@@ -352,8 +352,11 @@ address share its code, as everything forked from zygote does. Virtual too, so R
 
 **An instruction that goes on in the next page** is a block of its own, of its first page. Nobody watches the second page for it or tells
 it of a new mapping there. It looks each time it runs: the next page has to have the number it had, in the area's table, and the
-instruction's bytes there, read from RAM, have to be the same. If not, the interpreter runs it this time. The page keeps its number as
-long as the block is there, as a block's own page does. When those bytes have changed for good, the instruction stays the interpreter's
+instruction's bytes there, read from RAM, have to be the same. If not, the interpreter runs it this time, and first puts the next page's
+number back in the table. Another page in the same place (16 MiB away, say) or the same page under another mode takes it, and jumps to a
+page that was put aside still work, so nothing else need bring it back: without this, one `mov` in a guest kernel was interpreted every
+time, 15 % of all a load had interpreted. The page keeps its number as long as the block is there, as a block's own page does. When those
+bytes have changed for good, the instruction stays the interpreter's
 until the block goes, with its first page or by eviction. Such instructions are few in the code and
 many in its time: a boot to completed ran 12 to 15 million (interpreted instructions with and without these blocks, 1 and 4 vCPUs).
 Such a block is never copied (section 4): at another address of its page another page may come next.

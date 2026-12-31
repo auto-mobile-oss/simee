@@ -27,6 +27,8 @@ use crate::{Download, Error, Host, Result, Revision, Sdk, TempDir, io, replace_d
 const PIN: &str = include_str!("../renderer-pin.txt");
 /// The text of `lavapipe-pin.txt`.
 const LAVAPIPE_PIN: &str = include_str!("../lavapipe-pin.txt");
+/// The text of `guest-lavapipe-pin.txt`.
+const GUEST_LAVAPIPE_PIN: &str = include_str!("../guest-lavapipe-pin.txt");
 /// Where the gfxstream fork's releases are served from.
 pub const RELEASES_URL: &str = "https://github.com/auto-mobile-oss/gfxstream/releases/download/";
 /// Where the Mesa fork's lavapipe releases are served from.
@@ -45,6 +47,8 @@ pub const LAVAPIPE_HISTORY_PACKAGE: &str = "simee;lavapipe";
 /// Where lavapipe's files sit in an overlay's `lib64`; `gfxstream` reads `lvp_icd.json` here.
 pub const LVP_LIBRARY: &str = "vulkan/libvulkan_lvp.so";
 pub const LVP_ICD: &str = "vulkan/lvp_icd.json";
+/// Android's lavapipe in an install of [`Sdk::install_guest_lavapipe`].
+pub const GUEST_LVP_LIBRARY: &str = "lib64/hw/vulkan.lvp.so";
 /// SwiftShader's loader manifest, relative to `lib64`.
 pub const SWIFTSHADER_ICD: &str = "vulkan/vk_swiftshader_icd.json";
 /// Installs kept: the newest and the one before it, which a running emu may still load from.
@@ -199,6 +203,21 @@ pub fn parse_lavapipe_pin(text: &str) -> Result<LavapipePin> {
 /// The lavapipe pin compiled in.
 pub fn lavapipe_pin() -> Result<LavapipePin> {
     parse_lavapipe_pin(LAVAPIPE_PIN)
+}
+
+/// The pin of the lavapipe that runs inside a container's Android (#210).
+pub fn guest_lavapipe_pin() -> Result<LavapipePin> {
+    parse_lavapipe_pin(GUEST_LAVAPIPE_PIN)
+}
+
+/// The installed [`GUEST_LVP_LIBRARY`] of `pin`, if it is there: `<sdk>/simee/guest-lavapipe/<release>/…`.
+pub fn guest_lavapipe(sdk_root: &Path, pin: &LavapipePin) -> Option<PathBuf> {
+    let library = guest_lavapipe_dir(sdk_root, &pin.release).join(GUEST_LVP_LIBRARY);
+    library.is_file().then_some(library)
+}
+
+fn guest_lavapipe_dir(sdk_root: &Path, release: &str) -> PathBuf {
+    sdk_root.join("simee/guest-lavapipe").join(release)
 }
 
 /// The pin compiled in.
@@ -564,6 +583,32 @@ impl Sdk {
         }
         let top = single_dir(&unpacked).ok_or_else(|| Error::Layout(part.clone(), 0))?;
         Ok((top, part))
+    }
+
+    /// Installs `pin`'s archive for `host` from under `base` and returns its driver ([`guest_lavapipe`]), checked
+    /// against the pin like the renderer's. One that is there is kept: only a checked archive is ever put there.
+    pub fn install_guest_lavapipe(&self, pin: &LavapipePin, host: Host, base: &str) -> Result<PathBuf> {
+        let asset = pin.asset_for(host).ok_or_else(|| Error::NoArchive(format!("Android's lavapipe {}", pin.release), host.to_string()))?;
+        let _lock = self.lock_package("simee;guest-lavapipe")?;
+        if let Some(library) = guest_lavapipe(&self.root, pin) {
+            return Ok(library);
+        }
+        let dl = self.downloads();
+        std::fs::create_dir_all(&dl).map_err(io(&dl))?;
+        let tmp = TempDir(dl.join(format!("unpack-{}", stage::unique())));
+        let (top, part) = self.fetch_release_archive(&pin.release, asset, base, &tmp.0)?;
+        let driver = top.join(GUEST_LVP_LIBRARY);
+        if !driver.is_file() {
+            let _ = std::fs::remove_file(&part);
+            return Err(Error::NoRenderer(part, GUEST_LVP_LIBRARY));
+        }
+        // Android's processes are other users, whatever umask tar ran with.
+        #[cfg(unix)]
+        std::fs::set_permissions(&driver, std::os::unix::fs::PermissionsExt::from_mode(0o644)).map_err(io(&driver))?;
+        let dest = guest_lavapipe_dir(&self.root, &pin.release);
+        replace_dir(&top, &dest, &dl)?;
+        let _ = std::fs::remove_file(part);
+        Ok(dest.join(GUEST_LVP_LIBRARY))
     }
 
     /// Installs `pin`'s archive for `host` from under `base` ([`download`]): fetched (resuming a
@@ -970,6 +1015,38 @@ mod tests {
 
         fn read(path: PathBuf) -> Vec<u8> {
             std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        }
+
+        #[test]
+        fn a_containers_lavapipe_is_checked_readable_to_android_and_kept() {
+            if !have_tools("a_containers_lavapipe_is_checked_readable_to_android_and_kept", &["tar", "gzip", "curl"]) {
+                return;
+            }
+            let work = scratch("lvp-guest");
+            let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
+            sdk.quiet = true;
+            let top = work.join("android-lavapipe-1-android-x86_64");
+            std::fs::create_dir_all(top.join("lib64/hw")).expect("mkdir");
+            let packed = top.join(GUEST_LVP_LIBRARY);
+            std::fs::write(&packed, b"android's lavapipe").expect("driver");
+            std::fs::set_permissions(&packed, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("chmod");
+            let tar = work.join("android-lavapipe-1-android-x86_64.tar.gz");
+            pack(&work, &top, &tar);
+            let size = std::fs::metadata(&tar).expect("stat").len();
+            let base = serve(&work.join("srv"), "android-lavapipe-1", &tar);
+            let wrong = lvp_pin("android-lavapipe-1", &tar, size, &"0".repeat(64));
+            sdk.install_guest_lavapipe(&wrong, LINUX_X64, &base).expect_err("not the pinned archive");
+            assert_eq!(guest_lavapipe(sdk.root(), &wrong), None);
+
+            let pin = lvp_pin("android-lavapipe-1", &tar, size, &crate::tracing::sha256_file(&tar).expect("sha"));
+            let driver = sdk.install_guest_lavapipe(&pin, LINUX_X64, &base).expect("install");
+            assert_eq!(read(driver.clone()), b"android's lavapipe");
+            let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&driver).expect("stat").permissions());
+            assert_eq!(mode & 0o777, 0o644);
+            assert_eq!(guest_lavapipe(sdk.root(), &pin), Some(driver.clone()));
+            std::fs::remove_dir_all(work.join("srv")).expect("rm");
+            assert_eq!(sdk.install_guest_lavapipe(&pin, LINUX_X64, &base).expect("kept"), driver, "without a download");
+            let _ = std::fs::remove_dir_all(work);
         }
 
         /// A fresh install lays lavapipe over Google's copy in the overlay, beside the backend, with
