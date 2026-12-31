@@ -3,7 +3,6 @@ use sim_api_android::android_car_prepare::testing::{bundle, statuses};
 
 /// The install goes through `backend::run` and the fake adb: stock ran `install-multiple` with
 /// the picked files, and the answer says so.
-#[cfg(unix)]
 #[test]
 fn the_install_runs_through_the_backend_seam() {
     use sim_android::testing::{fake_adb, fake_emulator};

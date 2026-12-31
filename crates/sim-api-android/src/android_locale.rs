@@ -122,7 +122,7 @@ impl Shell for OnDevice<'_> {
     }
 }
 
-/// [`apply`], with `invalidate` called once as soon as the framework restart has been issued and
+/// `apply`, with `invalidate` called once as soon as the framework restart has been issued and
 /// accepted, before the wait for the new locales, so a call that then fails (a restart that came
 /// back with the wrong locales ended the framework too) has invalidated as much as one that
 /// succeeds. A restart that is refused invalidates nothing.

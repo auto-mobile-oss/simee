@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 mod car;
+#[cfg(unix)]
 mod car_prepare;
 #[cfg(unix)]
 mod clipboard;
