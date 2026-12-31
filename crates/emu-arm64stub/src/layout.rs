@@ -54,6 +54,9 @@ pub const CLONE_FORK_FLAGS: u64 = 0x8011;
 /// Bits of the request page's [`request::FEATURES`]: registers a guest is not told of, which the handler clears.
 pub const FEATURE_SME: u64 = 1;
 pub const FEATURE_FPMR: u64 = 2;
+/// The stub turns its pointer authentication keys off, so that `PACIASP` and the rest do nothing
+/// (`stub::Config::no_pac`).
+pub const FEATURE_NO_PAC: u64 = 4;
 
 /// Offsets in the request page.
 pub mod request {

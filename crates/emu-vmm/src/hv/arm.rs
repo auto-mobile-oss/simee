@@ -55,7 +55,7 @@ impl Hypervisor {
         Ok(match cpu {
             Cpu::Native => Hypervisor::Native(Arc::new(native::Hypervisor::new(cpus)?)),
             Cpu::Interpreter => {
-                let hv = Arc::new(soft_arm::Hypervisor::new());
+                let hv = Arc::new(soft_arm::Hypervisor::with(soft_arm::native_options()?));
                 hv.host_memory_goes_here();
                 Hypervisor::Soft(hv)
             }
@@ -72,6 +72,14 @@ impl Hypervisor {
         match self {
             Hypervisor::Native(hv) => hv.granule_kib(),
             Hypervisor::Soft(_) => 4,
+        }
+    }
+
+    /// The guest's main RAM, as the CPU that runs it needs it.
+    pub fn guest_ram(&self, base: u64, len: u64) -> Result<Arc<GuestRam>> {
+        match self {
+            Hypervisor::Native(_) => Ok(Arc::new(GuestRam::new(base, len)?)),
+            Hypervisor::Soft(hv) => hv.guest_ram(base, len),
         }
     }
 

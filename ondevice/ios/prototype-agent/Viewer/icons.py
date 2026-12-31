@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes the viewer template's plain icons into an .app: `icons.py APP`. A prototype's own app replaces them."""
+"""Writes plain icons into an .app: `icons.py APP [NAME]`, the viewer template's unless NAME says another.
+A prototype's own app replaces the template's."""
 
 import struct
 import sys
@@ -17,11 +18,13 @@ def png(size: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
 
 
+PREFIX = sys.argv[2] if len(sys.argv) > 2 else "PrototypeViewerIcon"
+
 for name, side in (
     ("60x60@2x", 120),
     ("60x60@3x", 180),
     ("76x76@2x~ipad", 152),
     ("83.5x83.5@2x~ipad", 167),
 ):
-    with open(f"{sys.argv[1]}/PrototypeViewerIcon{name}.png", "wb") as f:
+    with open(f"{sys.argv[1]}/{PREFIX}{name}.png", "wb") as f:
         f.write(png(side))

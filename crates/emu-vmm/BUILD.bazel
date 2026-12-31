@@ -10,6 +10,7 @@ simee_library(
     deps = [
         "//crates/emu-a64cpu:simee-emu-a64cpu",
         "//crates/emu-a64interp:simee-emu-a64interp",
+        "//crates/emu-a64walk:simee-emu-a64walk",
         "//crates/emu-diskmath:simee-emu-diskmath",
         "//crates/emu-fdt:simee-emu-fdt",
         "//crates/emu-gfxstream:simee-emu-gfxstream",

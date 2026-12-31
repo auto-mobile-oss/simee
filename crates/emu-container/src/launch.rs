@@ -463,6 +463,10 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     steps.push(Step::Mkdir(ueventd.parent().expect("the file has a directory").to_path_buf()));
     steps.push(Step::Write { path: ueventd, content: format!("{own}\nuevent_socket_rcvbuf_size 64K\n"), mode: 0o644 });
 
+    let codecs = at(CODECS_RC);
+    steps.push(Step::Mkdir(codecs.parent().expect("the file has a directory").to_path_buf()));
+    steps.push(Step::Write { path: codecs, content: CODECS.into(), mode: 0o644 });
+
     if let Some(driver) = &spec.vulkan {
         // The user's own file: container root is another user and can only read it.
         steps.push(Step::Mount(Mount {
@@ -499,9 +503,14 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     // Optional nodes: only what this host has.
     let mut optional = vec!["fuse", "ion"];
     if spec.gpu == GpuMode::Host {
-        optional.push("dri");
+        // A GPU takes only the kernel's own buffers.
+        optional.extend(["dri", "dma_heap"]);
+    } else {
+        // Only host root may open the host's heap. Android's video codecs need one: the supervisor hands out shared memory
+        // for this file's (`emu_supervisor`).
+        steps.push(Step::Mkdir(at("dev/dma_heap")));
+        steps.push(Step::Write { path: at("dev/dma_heap/system"), content: String::new(), mode: 0o444 });
     }
-    optional.push("dma_heap");
     for node in optional {
         let host = format!("/dev/{node}");
         if !view.exists(&host) {
@@ -640,6 +649,14 @@ const PROC_MASKED_FILES: [&str; 6] = ["kcore", "keys", "latency_stats", "timer_l
 const PROC_MASKED_DIRS: [&str; 2] = ["acpi", "scsi"];
 /// Paths under `/proc` that stay visible but can't be written.
 const PROC_READ_ONLY: [&str; 5] = ["bus", "fs", "irq", "sys", "sysrq-trigger"];
+
+/// Redroid turns Android's codecs off (0) unless it finds a DMA-BUF heap that is a device. These are its settings with
+/// one: Android's own default, and an encoder's input surface made by the framework, as no codec service makes one.
+const CODECS_RC: &str = "vendor/etc/init/simee-codecs.rc";
+const CODECS: &str = "on property:debug.stagefright.ccodec=0
+    setprop debug.stagefright.c2inputsurface -1
+    setprop debug.stagefright.ccodec 4
+";
 
 /// Where the guest's `ueventd` reads the vendor's settings. Android asks for a 16 MB socket buffer
 /// there, more than `net.core.rmem_max` lets anyone but the host's root have, and `ueventd` aborts
@@ -1342,7 +1359,6 @@ mod tests {
                 "bind /dev/random -> /dev/random",
                 "bind /dev/urandom -> /dev/urandom",
                 "bind /dev/tty -> /dev/tty",
-                "rbind /dev/dma_heap -> /dev/dma_heap",
                 "devpts /dev/pts",
                 "tmpfs /dev/shm",
                 "binder /dev/binderfs",
@@ -1473,6 +1489,12 @@ mod tests {
     }
 
     #[test]
+    fn androids_codecs_stay_on() {
+        let p = plan_of(&spec(), &host());
+        assert!(p.steps.contains(&Step::Write { path: p.root.join(CODECS_RC), content: CODECS.into(), mode: 0o644 }));
+    }
+
+    #[test]
     fn the_screens_file_is_the_guests_only_when_there_is_one() {
         let file = PathBuf::from("/home/u/avd/simee/screen");
         let p = plan_of(&Spec { screen: Some(file.clone()), ..spec() }, &host());
@@ -1517,12 +1539,14 @@ mod tests {
         }
         let rich = bare.path("/dev/fuse").path("/dev/ion").path("/dev/dri");
         let p = plan_of(&spec(), &rich);
-        assert!(bound(&p, "fuse") && bound(&p, "ion") && bound(&p, "dma_heap"));
+        assert!(bound(&p, "fuse") && bound(&p, "ion"));
+        assert!(!bound(&p, "dma_heap"), "a stand-in, whatever the host has");
+        assert!(p.steps.contains(&Step::Write { path: p.root.join("dev/dma_heap/system"), content: String::new(), mode: 0o444 }));
         assert!(!bound(&p, "dri"), "the render node is for GPU mode host only");
         let mut host_gpu = spec();
         host_gpu.gpu = GpuMode::Host;
         let p = plan_of(&host_gpu, &rich);
-        assert!(bound(&p, "dri"));
+        assert!(bound(&p, "dri") && bound(&p, "dma_heap"));
         // A directory is bound recursively; a node is bound onto a file.
         let dri = p
             .steps

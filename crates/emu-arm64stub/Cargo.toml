@@ -1,14 +1,16 @@
 [package]
 name = "simee-emu-arm64stub"
-description = "Running arm64 guest user code natively without KVM: the stub process, its seccomp filters and the supervisor's side (a gate, simee#6234)."
+description = "Running arm64 guest user code natively without KVM: the stub process, its seccomp filters and the supervisor's side (simee#6234)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+readme = "../../README.md"
+keywords = ["android", "emulator", "arm64", "seccomp"]
+categories = ["emulators", "virtualization"]
 include = ["/Cargo.toml", "/LICENSE", "/src"]
-publish = false
 
 [lib]
 doctest = false

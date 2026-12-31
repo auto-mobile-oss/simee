@@ -13,6 +13,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAudioRecorderMod
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBiometricModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBleModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCastModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCommerceModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLocationModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
@@ -25,18 +26,21 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeShareModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.androidPrototypeBluetoothPermission
 import dev.jasonpearson.automobile.ctrlproxy.prototype.androidPrototypePermissionSources
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeShaderCapabilities
+import dev.jasonpearson.automobile.protocol.PrototypeOAuth
 import dev.jasonpearson.automobile.prototype.PrototypePlatform
 import dev.jasonpearson.automobile.prototype.video.media3.Media3PrototypeVideoEngine
 
 /**
- * The platform modules the disposable shell registers (#14184), and its template's own. The caller owns the result and
- * closes its modules once the renderer detaches. Biometric prompts and permission requests need the
- * hosting activity. What `audioRecorder` records goes into [media], and `media` plays it from there.
+ * The platform modules the disposable shell registers (#14184), and its template's own. The caller
+ * owns the result and closes its modules once the renderer detaches. Biometric prompts and
+ * permission requests need the hosting activity. What `audioRecorder` records goes into [media],
+ * and `media` plays it from there.
  */
 @OptIn(InternalAutoMobilePrototypeApi::class)
 internal fun appShellPlatform(
   activity: ComponentActivity,
   media: AppShellMedia = AppShellMedia.of(activity),
+  oauth: AppShellOAuth? = null,
 ): PrototypePlatform {
   // An Activity shows one permission dialog at a time, whichever module asks.
   val prompts = PrototypePromptSlot()
@@ -46,9 +50,11 @@ internal fun appShellPlatform(
       (PrototypeRuntimePermission.BLUETOOTH to bluetooth)
   return PrototypePlatform(
     listOf(
-      PrototypeAuthModule.keystoreBacked(activity),
+      PrototypeAuthModule.keystoreBacked(activity, oauth),
       PrototypeCommerceModule.keystoreBacked(activity),
-      PrototypeLocationModule(AndroidLocationSource(activity, AndroidLocationPrompt(activity, prompts))),
+      PrototypeLocationModule(
+        AndroidLocationSource(activity, AndroidLocationPrompt(activity, prompts)),
+      ),
       PrototypeBiometricModule(AndroidBiometricSource(activity)),
       PrototypeNotificationsModule(AndroidNotificationSource(activity), takesPushes = true),
       PrototypePermissionsModule(permissions),
@@ -58,6 +64,8 @@ internal fun appShellPlatform(
         appShellMediaFiles(activity.assets, media),
         pictureInPicture = AndroidPictureInPicture(activity),
       ),
+      // The simulated route only (#4091).
+      PrototypeCastModule(),
       PrototypeAudioRecorderModule(
         AndroidPrototypeMicrophone(activity.applicationContext),
         media.recordings,
@@ -94,6 +102,9 @@ val APP_SHELL_UNWIRED_CAPABILITIES: Set<String> =
 /** The deep-link gate the shell advertises because its manifest filter and activity route links. */
 const val APP_SHELL_LINKS_CAPABILITY: String = "prototype_links_v1"
 
+/** Real OAuth, which the shell's activity, Custom Tab and audience-bound transport provide. */
+const val APP_SHELL_OAUTH_CAPABILITY: String = PrototypeOAuth.CAPABILITY
+
 /**
  * What the packaged template's `capabilities.json` advertises to the host: the renderer's own
  * capabilities (core platform, clipboard, device and storage included) plus each registered
@@ -107,5 +118,5 @@ const val APP_SHELL_LINKS_CAPABILITY: String = "prototype_links_v1"
 fun appShellTemplateCapabilities(platform: PrototypePlatform): Set<String> =
   (platform.capabilities -
       prototypeShaderCapabilities(Int.MAX_VALUE) -
-      APP_SHELL_UNWIRED_CAPABILITIES + APP_SHELL_LINKS_CAPABILITY)
+      APP_SHELL_UNWIRED_CAPABILITIES + APP_SHELL_LINKS_CAPABILITY + APP_SHELL_OAUTH_CAPABILITY)
     .toSortedSet()

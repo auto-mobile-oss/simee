@@ -21,9 +21,12 @@ enum PrototypeAuthSession {
     struct Provider: Equatable, Sendable {
         let accounts: [Account]
         let ttlMs: Int
+        /// A real provider, which iOS can't sign in with yet (#4094).
+        let isOAuth: Bool
 
         init(block: JSONValue) {
             let fields = block.objectFields ?? [:]
+            isOAuth = fields["provider"] == .string("oauth")
             if case let .array(listed)? = fields["accounts"] {
                 accounts = listed.compactMap { account in
                     guard let account = account.objectFields, let id = account["id"]?.stringValue else { return nil }

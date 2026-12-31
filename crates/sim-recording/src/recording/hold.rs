@@ -41,7 +41,7 @@ use sim_core::serve_log;
 
 use super::files::{lock_present, open_own, superseded_dirs};
 use super::manifest::Extra;
-use super::store::{MANIFEST, RecordingStore, read_manifest};
+use super::store::{MANIFEST, RecordingStore, read_manifest, read_settled};
 
 /// The holds, in the recording's directory.
 pub const HOLDS: &str = "hold.json";
@@ -348,7 +348,7 @@ fn clear(dir: &Path, now: u64, at: &dyn Fn(Step)) -> io::Result<Cleared> {
 
 /// Whether a [`clear`] at `now` would change something, read without the lock.
 fn has_leftovers(dir: &Path, now: u64) -> bool {
-    let Ok(m) = read_manifest(dir) else { return false };
+    let Ok(m) = read_settled(dir) else { return false };
     let stale = match read(dir) {
         Ok(holds) => {
             let live = m.state.is_live();
@@ -446,7 +446,7 @@ impl RecordingStore {
 
     fn holds_at(&self, device: &str, id: &str, now: u64) -> io::Result<Holds> {
         let dir = self.dir(device, id)?;
-        read_manifest(&dir)?;
+        read_settled(&dir)?;
         let mut holds = read(&dir)?;
         let (over, active) = holds.active.into_iter().partition(|h| h.is_over(now));
         holds.active = active;

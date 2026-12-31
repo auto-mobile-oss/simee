@@ -30,6 +30,7 @@ pub mod manufacturer_profile;
 pub mod mcp_front;
 pub mod memtools;
 pub mod mic_source;
+pub mod parity;
 pub mod places;
 pub mod pointer_mark;
 pub mod sdk_arm_ios;
