@@ -9,6 +9,8 @@ on:
       - .github/workflows/container-launch.yml
       - scripts/ci/container-boot.sh
       - scripts/ci/container-display.py
+      - scripts/ci/container-gpu.sh
+      - crates/emu-sdk/guest-lavapipe-pin.txt
       - apps/emu/src/container*.rs
       - crates/emu-container/**
       - crates/emu-supervisor/**

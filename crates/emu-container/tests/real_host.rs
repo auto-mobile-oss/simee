@@ -107,6 +107,7 @@ fn plan_in(dir: &Path, rootfs: PathBuf) -> (Plan, IdMap, bool) {
         adb_port: free_port(),
         adb_auth: AdbAuth::Disabled,
         screen: None,
+        vulkan: None,
     };
     match launch::plan(&spec, &FsView, idmap.clone(), helper()) {
         Ok(p) => (p, idmap, true),

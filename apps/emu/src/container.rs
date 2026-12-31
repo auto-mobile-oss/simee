@@ -80,6 +80,29 @@ fn images(sdk_root: Option<&Path>) -> Result<PathBuf> {
         .join("simee/container"))
 }
 
+/// Whether the guest draws with lavapipe instead of its image's SwiftShader: only when `-gpu` or, without it, the AVD
+/// names lavapipe. A container has software drivers alone, so every other mode is SwiftShader.
+fn wants_lavapipe(flag: Option<&str>, config: Option<&str>) -> bool {
+    flag.or(config).is_some_and(|mode| matches!(mode, "lavapipe" | "swangle" | "angle_indirect"))
+}
+
+/// simee's lavapipe for Android, installed now when `fetch` allows it and it isn't there.
+fn lavapipe(sdk_root: Option<&Path>, fetch: image::Fetch) -> Result<PathBuf> {
+    let root = sdk_root.context("-gpu lavapipe keeps its driver in the Android SDK's directory, and there is none (set ANDROID_HOME)")?;
+    let pin = emu_sdk::fork::guest_lavapipe_pin()?;
+    if let Some(driver) = emu_sdk::fork::guest_lavapipe(root, &pin) {
+        return Ok(driver);
+    }
+    if fetch == image::Fetch::Denied {
+        anyhow::bail!(
+            "Android's lavapipe isn't installed and downloading is off: pass -container-pull to fetch {} (about 21 MB)",
+            pin.release
+        );
+    }
+    let sdk = emu_sdk::Sdk::new(root.to_path_buf())?;
+    Ok(sdk.install_guest_lavapipe(&pin, emu_sdk::renderer::host(), &emu_sdk::fork::lavapipe_base_url())?)
+}
+
 /// Why this AVD can't be what the container runs.
 fn refuse(avd: &emu_avd::Avd) -> Result<()> {
     let (android, api) = ANDROID;
@@ -144,6 +167,11 @@ pub fn boot(
     let arch = std::env::consts::ARCH;
     let cache = images(avd.sdk_root.as_deref())?;
     let fetch = if opts.container_pull { image::Fetch::Allowed } else { image::Fetch::Denied };
+    if opts.gpu.as_deref() == Some("host") {
+        eprintln!("emu: a container has no host GPU yet: it draws in software");
+    }
+    let vulkan =
+        wants_lavapipe(opts.gpu.as_deref(), avd.get("hw.gpu.mode")).then(|| lavapipe(avd.sdk_root.as_deref(), fetch)).transpose()?;
     let at = Instant::now();
     let paths =
         emu_container::ensure_image(&ImageRequest { cache: &cache, android: ANDROID.0, arch, fetch, idmap: &idmap, helper: &helper })?;
@@ -163,6 +191,7 @@ pub fn boot(
         adb_port,
         adb_auth: AdbAuth::host_keys(&keys)?,
         screen: Some(screen.file().to_owned()),
+        vulkan,
     };
     if opts.wipe_data {
         launch::remove_tree(&idmap, Some(&helper), &spec.dir)?;
@@ -273,6 +302,23 @@ mod tests {
         for args in [vec![], vec!["-avd".to_owned(), HELPER.to_owned()], vec!["-help".to_owned()]] {
             assert!(helper(&args).is_none(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn only_a_named_lavapipe_replaces_the_images_driver() {
+        for (flag, config, want) in [
+            (None, None, false),
+            (None, Some("auto"), false),
+            (None, Some("lavapipe"), true),
+            (Some("lavapipe"), Some("host"), true),
+            (Some("swiftshader_indirect"), Some("lavapipe"), false),
+            (Some("host"), None, false),
+        ] {
+            assert_eq!(wants_lavapipe(flag, config), want, "{flag:?} {config:?}");
+        }
+        let empty = std::env::temp_dir().join(format!("emu-no-lavapipe-{}", std::process::id()));
+        let refused = lavapipe(Some(&empty), image::Fetch::Denied).expect_err("nothing there").to_string();
+        assert!(refused.contains("-container-pull") && refused.contains("android-lavapipe-"), "{refused}");
     }
 
     #[test]

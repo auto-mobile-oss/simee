@@ -111,4 +111,5 @@ first=$(sed -n "s/^$USER:\([0-9]*\):.*/\1/p" /etc/subuid | head -1)
 left=$(ps -eo uid=,pid=,ppid=,stat=,args= | awk -v a="$first" '$1 >= a && $1 < a + 65536 && $4 !~ /^Z/')
 [ -z "$left" ] || { echo "$left" && echo "::error::processes of the container are left" && exit 1; }
 pid=''
+scripts/ci/container-gpu.sh "$out"
 echo "ANDROID WORKS IN THE CONTAINER"
