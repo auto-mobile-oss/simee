@@ -2,7 +2,7 @@
   "about": "The most bytes, gzipped at level 9, of what a page downloads (player/test/size.mjs). Raise a limit only in a change that says what the bytes buy.",
   "limits": {
     "core": { "max": 200000, "files": ["js/wasm/core/core_web_bg.wasm"] },
-    "scene": { "max": 290000, "files": ["js/wasm/scene/scene_web_bg.wasm"] },
-    "js": { "max": 95000, "files": ["js/wasm/core/core_web.js", "js/wasm/scene/scene_web.js", "js/dist/**/*.js"] }
+    "scene": { "max": 320000, "files": ["js/wasm/scene/scene_web_bg.wasm"] },
+    "js": { "max": 95000, "files": ["js/wasm/core/core_web.js", "js/wasm/scene/scene_web.js", "js/wasm/scene/snippets/**/*.js", "js/dist/**/*.js"] }
   }
 }

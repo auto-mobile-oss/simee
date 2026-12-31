@@ -1365,7 +1365,7 @@ name = "simee-player-scene-web"
 version = "0.0.0"
 dependencies = [
  "js-sys",
- "rune-gpu",
+ "serde_json",
  "simee-body",
  "simee-core",
  "simee-scene",

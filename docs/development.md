@@ -132,6 +132,9 @@ player/build.sh                                # both wasm modules, the JavaScri
 node --test 'player/test/*.test.mjs'           # needs no package and no build
 node --test 'player/test/built/*.test.mjs'     # after a build
 CHROME_BIN=$(scripts/chrome-fetch.sh) node player/test/webgpu.mjs   # can this Chrome draw with WebGPU?
+# The 3D module on that Chrome's software WebGPU, built with what the test needs
+SCENE_CHECKS=$(player/build.sh --checks | tail -n 1) CHROME_BIN=$(scripts/chrome-fetch.sh) \
+  node --test 'player/scene-web/tests/browser/*.test.mjs'
 ```
 
 npm packages come from registry.npmjs.org alone, at exact versions with their hashes in `player/js/package-lock.json`, and

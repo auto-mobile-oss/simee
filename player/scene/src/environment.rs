@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use sim_body::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Resolved};
+use sim_body::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Report, Resolved};
 
 use super::wgpu;
 
@@ -395,6 +395,20 @@ pub fn hud_sample(r: &Resolved) -> (String, bool) {
         };
         (line, ok)
     })
+}
+
+/// What the frames metered lately cost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Costs {
+    /// The time from one frame of a continuous run to the next.
+    pub frames: Option<Report>,
+    /// The time the CPU took to encode one.
+    pub cpu: Option<Report>,
+}
+
+/// The meter's [`Costs`]: of every scene this process (or page) draws, since they share it.
+pub fn costs() -> Costs {
+    meter(|m| Costs { frames: m.frames.report(), cpu: m.cpu.report() })
 }
 
 /// What the scene draws this frame: the packed uniform and the stage's color, or none.
