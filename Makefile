@@ -13,6 +13,7 @@ lint:
 fmt:
 	cargo fmt --all
 	cd desktop && cargo fmt
+	cd player && cargo fmt
 
 ci: fmt lint test ## what CI runs, locally
 

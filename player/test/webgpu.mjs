@@ -1,0 +1,60 @@
+// Whether this machine's headless Chrome can draw with WebGPU, on a graphics card or in software: opens webgpu.html with
+// each set of flags below and says what came back. `node player/test/webgpu.mjs` always exits 0, since the answer is what
+// it is for; with `--require` it exits 1 unless one set worked. In GitHub Actions the answer is also a notice and a
+// table in the job's summary.
+import { appendFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { launch } from "./chrome.mjs";
+import { serve } from "./server.mjs";
+
+const SETS = [
+  ["no flags", []],
+  ["SwiftShader for WebGPU", ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"]],
+  [
+    "SwiftShader for all graphics",
+    ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+  ],
+];
+
+/** The page's answer as { works, said }. */
+export function judge(answer) {
+  if (answer.failed) return { works: false, said: `failed: ${answer.failed}` };
+  if (answer.missing) return { works: false, said: `no ${answer.missing}` };
+  const { adapter, inside, outside } = answer;
+  const name = [adapter.vendor, adapter.architecture, adapter.model, adapter.description].filter(Boolean).join(" ") || "unnamed adapter";
+  const works = String(inside) === "255,0,0,255" && String(outside) === "0,0,255,255";
+  const drew = works ? "drew the triangle" : `drew the wrong colors (inside ${inside}, outside ${outside})`;
+  return { works, said: `${drew} on ${name}${adapter.fallback ? " (fallback adapter)" : ""}` };
+}
+
+async function attempt(flags, url) {
+  let chrome;
+  try {
+    chrome = await launch(flags);
+    return { version: chrome.version, ...judge(await chrome.read(`${url}/webgpu.html`, "window.answer")) };
+  } catch (e) {
+    return { works: false, said: `not known: ${e.message}` };
+  } finally {
+    await chrome?.close();
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const server = await serve(import.meta.dirname);
+  const rows = [];
+  for (const [name, flags] of SETS) rows.push({ name, flags, ...(await attempt(flags, server.url)) });
+  await server.close();
+  const first = rows.find((r) => r.works);
+  const version = rows.find((r) => r.version)?.version ?? "Chrome";
+  const verdict = first
+    ? `WebGPU works in ${version} here with ${first.name}: ${first.said}`
+    : `WebGPU isn't shown to work in ${version} here`;
+  const cell = (s) => s.replaceAll("|", "\\|").replaceAll(/\s*\n\s*/g, " ").slice(0, 600);
+  const table = ["| flags | works | what happened |", "|---|---|---|"]
+    .concat(rows.map((r) => `| ${r.name}: \`${r.flags.join(" ") || "-"}\` | ${r.works ? "yes" : "no"} | ${cell(r.said)} |`))
+    .join("\n");
+  console.log(`${verdict}\n\n${table}`);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### WebGPU in headless Chrome\n\n${verdict}\n\n${table}\n\n`);
+  if (process.env.GITHUB_ACTIONS) console.log(`::notice title=WebGPU in headless Chrome::${verdict}`);
+  if (!first && process.argv.includes("--require")) process.exitCode = 1;
+}

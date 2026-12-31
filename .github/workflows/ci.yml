@@ -2063,7 +2063,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           # A diff that can't be read (no first parent) counts as a change.
-          if changed=$(git diff-tree -r --no-renames --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock tear/Cargo.lock website/Cargo.lock) && [ -z "$changed" ]; then
+          if changed=$(git diff-tree -r --no-renames --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock player/Cargo.lock tear/Cargo.lock website/Cargo.lock) && [ -z "$changed" ]; then
             echo "changed=false" >>"$GITHUB_OUTPUT"
           else
             echo "changed=true" >>"$GITHUB_OUTPUT"
@@ -2092,7 +2092,7 @@ jobs:
           tools: lock-rules
       - if: steps.mek-lock-rules.outputs.result == 'none'
         run: |
-          lock-rules --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
+          lock-rules --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock player/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
           lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock --github
       # The verdict (https://github.com/kaeawc/ci-verdict, #4116): red for a job that failed or was
       # canceled, and for one `runner-scope`'s plan (scripts/ci/ci-plan.sh) wanted that was skipped or

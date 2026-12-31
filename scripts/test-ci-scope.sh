@@ -53,6 +53,10 @@ cases = [
     ("ondevice/android/auto-mobile-sdk/src/debug/kotlin/dev/jasonpearson/automobile/sdk/DebugInspectorAccess.kt", {"ondevice"}),  # source alone: no `linux` (#4008)
     ("desktop/src/a11y_audit.rs", {"desktop", "desktop_mac"}),
     ("desktop/src/empty_state.rs", {"desktop", "desktop_mac", "linux"}),  # no `linux`: the gate skips clippy and the tests for it
+    ("player/core-web/src/lib.rs", set()),  # player.yml builds it
+    ("player/js/src/index.ts", set()),
+    ("player/Cargo.lock", set()),
+    ("player/scene/src/lib.rs", {"desktop", "desktop_mac"}),  # the scene the desktop draws
     ("website/src/main.rs", set()),  # nor `lint` or `linux`: a separate workspace
     ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
     ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),

@@ -9,7 +9,7 @@
 #
 #   repo    the repository rules, scope and map checks
 #   clients the Python and Go clients: tests and lints
-#   fmt     rustfmt over the workspace, desktop/ and tear/
+#   fmt     rustfmt over the workspace, desktop/, tear/ and player/
 #   locks   `cargo metadata --locked` over the other workspaces (desktop/ fetches a git dependency,
 #           so it mostly waits on the network)
 #   lint    scripts/lint.sh --require: shellcheck, shfmt, typos, actionlint, yamllint, provenance
@@ -75,11 +75,13 @@ steps=(
   # tear/ is built by no pull request job (its models run nightly); these two are its checks here
   # (#3778, #4064).
   'fmt|rustfmt tear|rustfmt --check --edition 2024 tear/src/main.rs'
+  'fmt|rustfmt player|rustfmt --check --edition 2024 player/core-web/src/lib.rs player/scene/src/lib.rs player/scene-web/src/lib.rs'
   # desktop/Cargo.lock and website/Cargo.lock still match the root crates they link (#1636): the pull
   # request check for them on every change, which `cargo xtask check` on Windows leaves to this job
-  # (windows.yml). tear/Cargo.lock too.
+  # (windows.yml). player/Cargo.lock and tear/Cargo.lock too.
   'locks|desktop lockfile|cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml > /dev/null'
   'locks|website lockfile|cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null'
+  'locks|player lockfile|cargo metadata --locked --format-version 1 --manifest-path player/Cargo.toml > /dev/null'
   'locks|tear lockfile|cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml > /dev/null'
 )
 

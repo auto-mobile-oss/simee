@@ -24,6 +24,7 @@ const { rust, desktop, ondevice, reach } = await plan({
     "docs/design/**",
     "docs/reference/**",
     "docs/research/**",
+    "player/**",
     "tear/**",
     "verify/**",
     "website/**",
@@ -213,10 +214,10 @@ for (const i of longestFirst) {
 await Promise.all([
   // Needs no machine, so its check comes first: `mek-route` reads any check as the sign that mek is at work.
   repoRules({ report: "repo-rules" }),
-  // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in all four lock files, and
+  // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in every lock file, and
   // desktop/Cargo.lock stays in step with the root one (`lock-rules stale`) when a lockfile changed.
   lockRules({
-    second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
+    second: ["desktop/Cargo.lock", "player/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
   ...jobs,
@@ -256,9 +257,10 @@ await Promise.all([
       { function: "textLint", report: "checks-text", tools: ["typos"] },
       { function: "shellLint", report: "checks-shell", tools: ["shellcheck", "shfmt", "actionlint", "yamllint"] },
       { function: "format", report: "checks-fmt" },
-      { function: "format", report: "checks-fmt-files", files: ["desktop/src/main.rs", "tear/src/main.rs"] },
+      { function: "format", report: "checks-fmt-files", files: ["desktop/src/main.rs", "tear/src/main.rs", "player/core-web/src/lib.rs", "player/scene/src/lib.rs", "player/scene-web/src/lib.rs"] },
       { function: "check", report: "checks-lock-desktop", locked: true, workspace: "desktop" },
       { function: "check", report: "checks-lock-website", locked: true, workspace: "website" },
+      { function: "check", report: "checks-lock-player", locked: true, workspace: "player" },
       { function: "check", report: "checks-lock-tear", locked: true, workspace: "tear" },
       { function: "pythonTest", report: "checks-python-tests", paths: ["clients/python/tests"] },
       { function: "pythonLint", report: "checks-python-lint", workspace: "clients/python" },

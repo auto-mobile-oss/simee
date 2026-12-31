@@ -47,6 +47,8 @@ before=(
   'scripts/go-client.sh --require'
   'scripts/python-client.sh --require'
   'python3 -I scripts/check-package-files.py'
+  'rustfmt --check --edition 2024 player/core-web/src/lib.rs player/scene/src/lib.rs player/scene-web/src/lib.rs'
+  'cargo metadata --locked --format-version 1 --manifest-path player/Cargo.toml > /dev/null'
   'bash scripts/host-art/test-dex-names.sh'
   'crates/sim-android/native/build.sh --check'
 )
@@ -74,7 +76,7 @@ host_job=$(block checks-host)
 check "checks-host runs the lanes mek has no function for, and the links" "$(grep -q 'run: bash scripts/ci/checks.sh repo dex$' <<<"$host_job" && grep -q 'uses: lycheeverse/lychee-action@' <<<"$host_job" && echo ok)"
 # A new step in a lane mek answers must be one mek runs too: these are what the `checks-*` reports and `script-tests` cover.
 mek_steps=$(bash "$script" --list | awk -F'\t' '$1 != "repo" && $1 != "dex" { print $2 }' | sort | paste -sd, -)
-check "the lanes checks-host leaves out hold only what mek runs ($mek_steps)" "$([ "$mek_steps" = "cargo fmt,desktop lockfile,go client,lint.sh,python client lint,python client tests,rustfmt desktop,rustfmt tear,script tests,tear lockfile,website lockfile" ] && echo ok)"
+check "the lanes checks-host leaves out hold only what mek runs ($mek_steps)" "$([ "$mek_steps" = "cargo fmt,desktop lockfile,go client,lint.sh,player lockfile,python client lint,python client tests,rustfmt desktop,rustfmt player,rustfmt tear,script tests,tear lockfile,website lockfile" ] && echo ok)"
 okneeds=$(sed -n '/^  ci-ok:/,$p' "$ci" | grep -m1 '^    needs:')
 check "ci-ok waits for both jobs" "$([[ $okneeds == *'checks-host, checks, script-tests'* ]] && echo ok)"
 
