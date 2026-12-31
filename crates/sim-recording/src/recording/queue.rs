@@ -117,12 +117,30 @@ pub fn used(usage: &[Usage]) -> u64 {
     usage.iter().map(|u| u.bytes).sum()
 }
 
+/// `1 recording`, `3 recordings`.
+fn recordings(n: usize) -> String {
+    format!("{n} recording{}", if n == 1 { "" } else { "s" })
+}
+
 /// Whether a new take or save may start with `usage` on disk (after pruning what may go): the
 /// refusal says the numbers and what to do.
 pub fn admit(usage: &[Usage], limits: &Limits) -> Result<(), String> {
     let total = used(usage);
     if total >= limits.quota {
-        return Err(format!("quota: {} of {}; delete a recording or raise {QUOTA_VAR}", format_size(total), format_size(limits.quota)));
+        let held: Vec<u64> = usage.iter().map(|u| u.held_bytes).filter(|&b| b > 0).collect();
+        // Space that would be free by now, so the holds are why.
+        let holds = if held.is_empty() {
+            String::new()
+        } else {
+            let bytes = format_size(held.iter().sum());
+            let verb = if held.len() == 1 { "is" } else { "are" };
+            format!(
+                " ({bytes} of it only because {} {verb} held for a copy: a release or the end of a hold frees it)",
+                recordings(held.len())
+            )
+        };
+        let (total, quota) = (format_size(total), format_size(limits.quota));
+        return Err(format!("quota: {total} of {quota}{holds}; delete a recording or raise {QUOTA_VAR}"));
     }
     let waiting = backlog(usage);
     if waiting.recordings > 0 && waiting.bytes >= limits.backlog {
@@ -184,7 +202,18 @@ mod tests {
     use crate::recording::State;
 
     fn usage(id: &str, bytes: u64, state: State, video: Option<VideoState>) -> Usage {
-        Usage { device: "d".into(), id: id.into(), bytes, state: Some(state), keep: true, video, transcode_off: false, empty: false }
+        Usage {
+            device: "d".into(),
+            id: id.into(),
+            bytes,
+            state: Some(state),
+            keep: true,
+            video,
+            transcode_off: false,
+            empty: false,
+            holds: Vec::new(),
+            held_bytes: 0,
+        }
     }
 
     struct Tmp(std::path::PathBuf);

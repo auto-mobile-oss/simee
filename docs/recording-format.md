@@ -52,6 +52,9 @@ sizes and checksums, to tell a program that copies a recording what it can take 
 copy it: its lines are simee's own, and a line counts only with the checks simee makes of the files as they are now. A
 recording without it, or with a damaged one, is as good as any. A copy needs neither file.
 
+`hold.json` says which programs are copying the recording now, and a directory called `.gone-` and more is about to be
+deleted. Both are simee's own too.
+
 ## Time
 
 Every time in a recording is in nanoseconds from the recording's start, unless its name says otherwise: `t` in a track's

@@ -206,9 +206,22 @@ fn video_is_final(m: &Manifest) -> bool {
         })
 }
 
-/// Whether the WebM holds what `audio/` did: the directory is going, or a crash left it.
+/// A transcode's warning that the WebM is without the sound, which is still in `audio/`.
+const AUDIO_KEPT: &str = "audio_kept:";
+
+/// Whether the WebM holds what `audio/` did: the directory is going, or a hold or a crash left it.
 fn audio_is_superseded(m: &Manifest) -> bool {
-    is_webm(m) && m.audio.as_ref().is_none_or(|a| a.state != VideoState::Segments)
+    is_webm(m) && m.audio.as_ref().is_none_or(|a| a.state != VideoState::Segments) && !m.warnings.iter().any(|w| w.starts_with(AUDIO_KEPT))
+}
+
+/// The directories of the recording at `dir` that its WebM took the place of. None while the WebM isn't
+/// there: they are then all that is left of the video.
+pub(super) fn superseded_dirs(dir: &Path, m: &Manifest) -> Vec<&'static str> {
+    let is_dir = |name: &&str| fs::symlink_metadata(dir.join(name)).is_ok_and(|f| f.is_dir());
+    if m.state.is_live() || !is_webm(m) || !fs::symlink_metadata(dir.join(WEBM)).is_ok_and(|f| f.is_file() && f.len() > 0) {
+        return Vec::new();
+    }
+    [Some("video"), audio_is_superseded(m).then_some("audio")].into_iter().flatten().filter(is_dir).collect()
 }
 
 fn is_webm(m: &Manifest) -> bool {
@@ -303,7 +316,7 @@ impl Walk {
 }
 
 /// Opens the file at `path` in `dir` when it is a regular one reached through no link.
-fn open_own(dir: &Path, path: &str) -> io::Result<File> {
+pub(super) fn open_own(dir: &Path, path: &str) -> io::Result<File> {
     let refused = || io::Error::new(io::ErrorKind::InvalidInput, format!("{path:?} isn't a file of the recording"));
     if !valid_relative_path(path) {
         return Err(refused());
@@ -478,7 +491,7 @@ impl Journal {
 
 /// The lock every line is written under. A recording being deleted loses its manifest before its
 /// directory: it is `NotFound`, and gets no new file that would keep it.
-fn lock_present(dir: &Path) -> io::Result<File> {
+pub(super) fn lock_present(dir: &Path) -> io::Result<File> {
     let lock = open_lock(dir, false)?;
     fs::metadata(dir.join(MANIFEST))?;
     Ok(lock)
