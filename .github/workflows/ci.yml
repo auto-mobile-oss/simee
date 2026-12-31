@@ -2092,11 +2092,22 @@ jobs:
           tools: lock-rules
       - if: steps.mek-lock-rules.outputs.result == 'none'
         run: |
-          # A lock file this pull request adds has nothing on main to be compared with, and lock-rules stops at one.
+          # A lock file this pull request adds has nothing on main to be compared with, and lock-rules stops at one. So it is
+          # compared with an empty one, in a repository made for that: the rules see each crate in it as added.
           git rev-parse --verify --quiet 'HEAD^1^{commit}' # without it every lock file would look new
           locks=()
           for lock in Cargo.lock desktop/Cargo.lock player/Cargo.lock tear/Cargo.lock website/Cargo.lock; do
-            if git cat-file -e "HEAD^1:$lock"; then locks+=(--lock "$lock"); else echo "::notice::$lock is new: not judged here"; fi
+            if git cat-file -e "HEAD^1:$lock"; then locks+=(--lock "$lock"); continue; fi
+            echo "::notice::$lock is new: compared with an empty lock file, not with main"
+            empty=$(mktemp -d)
+            git init -q "$empty"
+            mkdir -p "$empty/$(dirname "$lock")"
+            echo 'version = 4' >"$empty/$lock"
+            git -C "$empty" add "$lock"
+            git -C "$empty" -c user.name=ci -c user.email=ci@localhost commit -q -m empty
+            cp "$lock" "$empty/$lock"
+            (cd "$empty" && lock-rules --lock "$lock" --warn duplicate --warn source --github)
+            lock-rules stale --lock "$lock" --with Cargo.lock --github
           done
           lock-rules --base HEAD^1 "${locks[@]}" --warn duplicate --warn source --github
           lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock --github
