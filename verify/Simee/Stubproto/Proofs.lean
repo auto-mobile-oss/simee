@@ -59,8 +59,7 @@ theorem thread_id_spec (word : U32) :
     · have h1 : word.val < 2147483648 := by scalar_tac
       have hc := UScalar.hcast_inBounds_spec .I32 word (by scalar_tac)
       simp only [lift, WP.spec_ok] at hc
-      show WP.spec (ok (some (UScalar.hcast .I32 word))) _
-      rw [WP.spec_ok]
+      simp only [lift, bind_ok, WP.spec_ok]
       exact ⟨hc, by omega, h1⟩
 
 /-- A forked stub's process number is a positive `i32` other than its parent's. -/
@@ -91,7 +90,8 @@ theorem acknowledged_spec (read : I64) (value : U64) :
       simp [h8] at h
     simp [this]
   · rename_i h
-    have : read = 8#i64 := by simpa using h
+    have h8 : read.val = 8 := by simpa using h
+    have : read = 8#i64 := IScalar.eq_of_val_eq (by rw [h8]; rfl)
     subst this
     simp
 
@@ -118,8 +118,7 @@ theorem status_as_u32 (status : I32) :
 
 theorem is_stop_spec (status : I32) : is_stop status ⦃ r => r = true ↔ Stops status ⦄ := by
   unfold is_stop Stops
-  show WP.spec (ok (decide ((IScalar.hcast .U32 status &&& 255#u32) = 127#u32))) _
-  rw [WP.spec_ok, decide_eq_true_eq]
+  simp only [lift, bind_ok, WP.spec_ok, decide_eq_true_eq]
   have h : (IScalar.hcast .U32 status &&& 255#u32).val = status.bv.toNat % 256 := by
     rw [UScalar.val_and, status_as_u32]
     exact Nat.and_two_pow_sub_one_eq_mod _ 8
@@ -138,8 +137,6 @@ theorem stop_signal_spec (status : I32) :
   have hlt : status.bv.toNat / 256 % 256 < 256 := Nat.mod_lt _ (by decide)
   have hc := UScalar.hcast_inBounds_spec .I32 (i1 &&& 255#u32) (by rw [h2]; scalar_tac)
   simp only [lift, WP.spec_ok] at hc
-  show WP.spec (ok (UScalar.hcast .I32 (i1 &&& 255#u32))) _
-  rw [WP.spec_ok]
   exact ⟨by rw [hc, h2], hlt⟩
 
 theorem stop_event_spec (status : I32) : stop_event status ⦃ r => r.val = eventOf status ⦄ := by
@@ -383,8 +380,7 @@ theorem read_slot {n : Usize} (a : Array U64 n) (i : Usize) (h : i.val < a.val.l
   | ret r =>
     rw [x] at hs
     have hr : r = a.val[i.val] := by simpa using hs
-    rw [hr]
-    simp [h]
+    rw [hr, getElem!_pos a.val i.val h]
   | vis e k => rw [x] at hs; simp at hs
   | div => rw [x] at hs; simp at hs
 
@@ -408,8 +404,8 @@ theorem trapped_spec (signal : I32) (info : Array U64 16#usize) (general : Array
   by_cases h : signal = 31#i32
   all_goals
     simp only [h, ↓reduceIte, i1, i2, i3, g31, g32, g33, lift, bind_tc_ok, bind_ok, bind_assoc_eq, WP.spec_ok]
-    simp [UScalar.cast_val_eq, UScalar.hcast]
-  all_goals rfl
+    and_intros
+    all_goals first | rfl | trivial | simp [UScalar.cast_val_eq]
 
 /-- What `PSTATE_USER` is. -/
 theorem pstate_user : PSTATE_USER ⦃ m => m.bv = 4076870656#64 ⦄ := by
@@ -429,7 +425,7 @@ theorem el0_pstate_spec (pstate : U64) :
   refine ⟨trivial, ?_, ?_⟩
   · rw [BitVec.and_assoc]
     have : (4076870656#64 &&& 1023#64 : BitVec 64) = 0#64 := by decide
-    rw [this, BitVec.and_zero]
+    simp [this]
   · rw [BitVec.and_assoc, BitVec.and_self]
 
 /-- SVE state is held exactly when bit 32 of the header's second word is set. -/
@@ -442,8 +438,8 @@ theorem holds_sve_spec (header : U64) :
     rw [UScalar.val_and, hi]
     rw [Nat.shiftRight_eq_div_pow]
     exact Nat.and_one_is_mod _
-  show WP.spec (ok ((i &&& 1#u64) != 0#u64)) _
-  rw [WP.spec_ok, bne_iff_ne, ne_eq, UScalar.eq_equiv, h]
+  simp only [bind_ok, WP.spec_ok]
+  rw [bne_iff_ne, ne_eq, UScalar.eq_equiv, h]
   have : (0#u64 : U64).val = 0 := by rfl
   rw [this]
   omega
