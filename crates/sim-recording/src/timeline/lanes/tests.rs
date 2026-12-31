@@ -380,3 +380,74 @@ fn the_device_lane_has_a_bar_for_each_movement_of_the_hinge_and_a_dot_for_each_o
     assert_eq!(states(r#"{"t":3000000,"angle":0.0}"#), []);
     assert_eq!(states(""), []);
 }
+
+/// A small generator of numbers below `n`, the same each run.
+fn numbers() -> impl FnMut(u64) -> u64 {
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    move |n| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    }
+}
+
+/// Spans are counted by where they begin and end; walking each one's columns gives the same bars.
+#[test]
+fn bars_are_what_walking_every_column_of_every_span_gives() {
+    let mut below = numbers();
+    for round in 0..40 {
+        let mut d = Data::default();
+        for _ in 0..below(120) {
+            let (t, len) = (below(10 * S), below(4) * below(3 * S));
+            let status = [Some(200), Some(302), Some(404), Some(503), None, Some(100)][below(6) as usize];
+            d.push_flow(&flow(t, t + len, status));
+            d.push_event(&event(t, Some(len), "app", if below(3) == 0 { "crash" } else { "x" }, Some(below(4) > 0)));
+        }
+        d.finish();
+        let mut v = View::new(10 * S, 1.0 + below(300) as f32);
+        v.zoom([1.0, 3.0, 1e4][round % 3], below(300) as f32);
+
+        let mut cells = vec![vec![None; v.columns()]; FLOW_ROWS];
+        for (f, row) in d.flows.items.iter().zip(&d.flow_rows).filter(|(f, _)| f.t < v.t1 && f.end >= v.t0) {
+            if f.end == v.t0 && f.end > f.t {
+                continue;
+            }
+            let last = if f.end > f.t { f.end - 1 } else { f.t };
+            cells[usize::from(*row)][v.clamp_column(f.t)..=v.clamp_column(last)].iter_mut().for_each(|c| worst(c, f.tone));
+        }
+        let mut want = Vec::new();
+        cells.iter().enumerate().for_each(|(row, cells)| runs(cells, row as u8, true, true, &mut want));
+        assert_eq!(flows(&v, &d), want, "{v:?}");
+
+        let mut bars = vec![None; v.columns()];
+        for i in d.app.items.iter().filter(|i| i.end > i.t && i.t < v.t1 && i.end > v.t0) {
+            bars[v.clamp_column(i.t)..=v.clamp_column(i.end - 1)].iter_mut().for_each(|c| worst(c, i.tone));
+        }
+        let mut want = Vec::new();
+        runs(&bars, 0, true, true, &mut want);
+        let got: Vec<_> = marks(&v, &d.app).into_iter().filter(|g| g.bar).collect();
+        assert_eq!(got, want, "{v:?}");
+    }
+}
+
+#[test]
+fn every_tone_is_at_its_own_number() {
+    assert!(Tone::ALL.iter().enumerate().all(|(i, t)| *t as usize == i));
+    assert!(Tone::ALL.is_sorted());
+}
+
+/// The quick division of [`View::column_of`] is the exact one, on spans too long for it as well.
+#[test]
+fn a_columns_number_is_exact_for_any_span() {
+    let mut below = numbers();
+    for duration in [1, 7, 1_000, 10 * S, u64::MAX / 3, u64::MAX] {
+        let v = View::new(duration, 1.0 + below(4_000) as f32);
+        for _ in 0..200 {
+            let t = below(duration);
+            let want = u128::from(t) * v.columns() as u128 / u128::from(duration);
+            assert_eq!(v.column_of(t), Some(want as usize), "{t} of {duration}");
+        }
+        assert_eq!(v.column_of(duration), None);
+    }
+}

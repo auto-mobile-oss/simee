@@ -8,7 +8,8 @@
 //! - The lane functions ([`marks`], [`flows`], [`signposts`], [`logs`], [`spark`], [`attachments`]) turn a view
 //!   and the data into a bounded number of primitives per column, so drawing costs the width, not
 //!   the row count. Logs are counted with two binary searches per column edge; events, flows and
-//!   samples visit only the rows that overlap the view.
+//!   samples visit only the rows that overlap the view, a span once however many columns it covers.
+//!   [`super::list`] makes them the shapes a painter draws.
 //! - [`hit`] says what is under the pointer (the hover's tooltip and a double-click's target),
 //!   [`press`] what a click or a drag does, [`ruler`] where the time axis' labels go, and
 //!   [`layout`] where each shown lane sits.
@@ -158,7 +159,12 @@ impl View {
 
     /// The column `t` is drawn in, when it is on screen.
     pub fn column_of(&self, t: u64) -> Option<usize> {
-        (t >= self.t0 && t < self.t1).then(|| (u128::from(t - self.t0) * self.columns() as u128 / u128::from(self.span())) as usize)
+        let (dt, cols) = (t.checked_sub(self.t0)?, self.columns() as u64);
+        // Asked twice for each row on screen, and 128-bit division is slow in WebAssembly.
+        (t < self.t1).then(|| match dt.checked_mul(cols) {
+            Some(n) => (n / self.span()) as usize,
+            None => (u128::from(dt) * u128::from(cols) / u128::from(self.span())) as usize,
+        })
     }
 
     /// The column of `t` clamped to the view.
@@ -245,6 +251,9 @@ pub enum Tone {
 }
 
 impl Tone {
+    /// Every tone, mildest first, each at its own number.
+    pub const ALL: [Tone; 7] = [Tone::Plain, Tone::Ok, Tone::Redirect, Tone::ClientError, Tone::ServerError, Tone::Failed, Tone::Crash];
+
     /// A flow's tone by its status.
     pub fn of_status(status: Option<u16>) -> Tone {
         match status {
@@ -538,7 +547,7 @@ fn runs(cells: &[Option<(Tone, u32)>], row: u8, bar: bool, merge: bool, out: &mu
         match out.last_mut() {
             Some(g) if merge && g.bar == bar && g.row == row && g.tone == tone && g.c1 + 1 == c => {
                 g.c1 = c;
-                g.count += count;
+                g.count = g.count.saturating_add(count);
             }
             _ => out.push(Glyph { c0: c, c1: c, row, tone, count, bar }),
         }
@@ -552,26 +561,56 @@ fn worst(cell: &mut Option<(Tone, u32)>, tone: Tone) {
     });
 }
 
+/// Which spans cover each column: a span adds one where it begins and takes it away after its end,
+/// by tone, so it costs the same however wide it is.
+struct Cover {
+    /// One more than the columns, for the ends in the last one.
+    steps: Vec<[i64; Tone::ALL.len()]>,
+}
+
+impl Cover {
+    fn new(cols: usize) -> Cover {
+        Cover { steps: vec![[0; Tone::ALL.len()]; cols + 1] }
+    }
+
+    /// A span over columns `c0..=c1`.
+    fn add(&mut self, c0: usize, c1: usize, tone: Tone) {
+        self.steps[c0][tone as usize] += 1;
+        self.steps[c1 + 1][tone as usize] -= 1;
+    }
+
+    /// Each column's worst tone and how many spans cover it.
+    fn cells(&self) -> Vec<Option<(Tone, u32)>> {
+        let mut open = [0i64; Tone::ALL.len()];
+        self.steps[..self.steps.len() - 1]
+            .iter()
+            .map(|step| {
+                open.iter_mut().zip(step).for_each(|(n, d)| *n += d);
+                let worst = open.iter().rposition(|&n| n > 0)?;
+                Some((Tone::ALL[worst], u32::try_from(open.iter().sum::<i64>()).unwrap_or(u32::MAX)))
+            })
+            .collect()
+    }
+}
+
 /// An event lane: a dot per column with instants in it, and bars where spans (a swipe) cover
 /// columns, adjacent ones of one tone run together. At most two glyphs a column.
 pub fn marks(view: &View, items: &Items) -> Vec<Glyph> {
     let cols = view.columns();
     let mut dots = vec![None; cols];
-    let mut bars = vec![None; cols];
+    let mut bars = Cover::new(cols);
     for i in &items.items[items.around(view.t0, view.t1)] {
         if i.end > i.t {
             if i.end <= view.t0 {
                 continue;
             }
-            for cell in &mut bars[view.clamp_column(i.t)..=view.clamp_column(i.end - 1)] {
-                worst(cell, i.tone);
-            }
+            bars.add(view.clamp_column(i.t), view.clamp_column(i.end - 1), i.tone);
         } else if let Some(c) = view.column_of(i.t) {
             worst(&mut dots[c], i.tone);
         }
     }
     let mut out = Vec::new();
-    runs(&bars, 0, true, true, &mut out);
+    runs(&bars.cells(), 0, true, true, &mut out);
     runs(&dots, 0, false, false, &mut out);
     out
 }
@@ -590,7 +629,7 @@ pub fn signposts(view: &View, data: &Data) -> Vec<Glyph> {
 /// A lane of spans packed into `rows`.
 fn spans(view: &View, items: &Items, rows: &[u8]) -> Vec<Glyph> {
     let cols = view.columns();
-    let mut cells = vec![vec![None; cols]; FLOW_ROWS];
+    let mut covers: [Cover; FLOW_ROWS] = std::array::from_fn(|_| Cover::new(cols));
     let range = items.around(view.t0, view.t1);
     for (i, f) in items.items[range.clone()].iter().enumerate() {
         if f.end < view.t0 || (f.end == view.t0 && f.end > f.t) {
@@ -598,13 +637,11 @@ fn spans(view: &View, items: &Items, rows: &[u8]) -> Vec<Glyph> {
         }
         let row = usize::from(rows.get(range.start + i).copied().unwrap_or(0)).min(FLOW_ROWS - 1);
         let last = if f.end > f.t { f.end - 1 } else { f.t };
-        for cell in &mut cells[row][view.clamp_column(f.t)..=view.clamp_column(last)] {
-            worst(cell, f.tone);
-        }
+        covers[row].add(view.clamp_column(f.t), view.clamp_column(last), f.tone);
     }
     let mut out = Vec::new();
-    for (row, cells) in cells.iter().enumerate() {
-        runs(cells, row as u8, true, true, &mut out);
+    for (row, cover) in covers.iter().enumerate() {
+        runs(&cover.cells(), row as u8, true, true, &mut out);
     }
     out
 }

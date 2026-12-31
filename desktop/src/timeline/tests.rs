@@ -286,7 +286,7 @@ fn fake(calls: &mut Vec<Value>, method: &str, p: &Value) -> Result<Value, String
 #[test]
 fn read_pages_every_track_into_the_lanes() {
     let mut calls = Vec::new();
-    let (manifest, data) = read(&mut |m: &str, p: &Value| fake(&mut calls, m, p), "r1").unwrap();
+    let (manifest, data) = read(&mut |m: &str, p: &Value| fake(&mut calls, m, p), |_| Ok(None), "r1").unwrap();
     assert_eq!(manifest.span.t1_ns, 100);
     assert_eq!((data.input.len(), data.logs.len(), data.log_errors, data.flows.len()), (1, 5, vec![30], 1));
     assert_eq!(data.perf["cpu.pct"], [(0, 12.0)]);
@@ -296,6 +296,57 @@ fn read_pages_every_track_into_the_lanes() {
     assert_eq!(logs.len(), 3, "three pages of two");
     assert!(logs.iter().all(|p| p["source"] == "logcat" && p["limit"] == 1000));
     assert_eq!(logs[2]["cursor"], "4");
+}
+
+/// #6293: the device lane has the hinge's movements and the screen's changes, as the web player's.
+#[test]
+fn the_device_lane_has_the_hinge_and_the_screens() {
+    let states = |_: &Manifest| {
+        let rows = r#"{"t":0,"angle":0.0,"display":"outer","posture":"closed","screen":"on"}
+{"t":20,"angle":0.0,"display":"outer","moving":true,"posture":"closed","screen":"on"}
+{"t":60,"angle":180.0,"display":"inner","posture":"open","screen":"on"}
+{"t":80,"angle":180.0,"display":"inner","posture":"open","screen":"off"}"#;
+        Ok(Some(DeviceStates::parse(rows.as_bytes())))
+    };
+    let api = &mut |m: &str, p: &Value| fake(&mut Vec::new(), m, p);
+    let (_, data) = read(api, states, "r1").unwrap();
+    let rows: Vec<_> = data.device.items.iter().map(|i| (i.t, i.end, i.text.as_str())).collect();
+    assert_eq!(rows, [(20, 60, "hinge 0° → 180°, open"), (60, 60, "inner screen shows"), (80, 80, "screen off")]);
+    // They are drawn: a bar and dots.
+    let mut tl = Timeline::new("r1", 100, data, 600.0);
+    let bars = |tl: &Timeline| {
+        let mut list = List::default();
+        list.draw(&tl.view, &tl.data, &laid_out(tl, &[]), &theme());
+        list.shapes.iter().filter(|s| matches!(s.role(), Role::Bar(Track::Device, _) | Role::Dot(Track::Device, _))).count()
+    };
+    assert_eq!(bars(&tl), 3);
+    // One that can't be read leaves the other lanes.
+    let (_, data) = read(api, |_| Err("damaged".into()), "r1").unwrap();
+    assert_eq!((data.device.len(), data.input.len()), (0, 1));
+    tl.data = Arc::new(data);
+    assert_eq!(bars(&tl), 0);
+}
+
+/// Playing and hovering redraw what lies over the lanes, never the lanes.
+#[test]
+fn a_moving_playhead_or_pointer_doesnt_draw_the_lanes_again() {
+    let mut rt = window();
+    let drawn = || DRAWN.with(std::cell::Cell::get);
+    let before = drawn();
+    assert!(before > 0);
+    let (x, y) = point(&rt, 10 * S, Some(Track::Logs));
+    for i in 0..30u8 {
+        rt.update(|h, _| h.cursor.seek(u64::from(i) * S));
+        rt.pointer_move(x + f32::from(i), y);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(drawn(), before);
+    rt.update(|h, _| {
+        h.tl.view.zoom(2.0, 100.0);
+        h.tl.changed();
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(drawn() > before, "another span does");
 }
 
 #[test]
@@ -309,7 +360,7 @@ fn a_read_whose_cursor_doesnt_move_ends() {
             _ => Ok(json!({"rows": [], "next_cursor": "same"})),
         }
     };
-    assert!(read(&mut call, "r1").is_ok());
+    assert!(read(&mut call, |_| Ok(None), "r1").is_ok());
 }
 
 #[test]

@@ -775,7 +775,7 @@ canvas into **playback mode**:
   `cpu.pct`, `mem.footprint` as sparklines); attachments (ranges; double-click opens the file with
   `perf_record_open`); markers. Dragging selects a range; click or drag on any lane moves the
   cursor; the wheel zooms.
-  **Built** (#1066, `desktop/src/timeline.rs` over `sim_recording::timeline::lanes`): under the
+  **Built** (#1066, `desktop/src/timeline.rs` over `sim_recording::timeline::list`): under the
   transport, the session holding it beside its cursor. A drag on a lane selects a range and a drag
   on the ruler moves the cursor (a click anywhere moves it); the wheel zooms about the pointer and
   pans sideways. The filmstrip is a placeholder band until the player makes thumbnails. The lanes
