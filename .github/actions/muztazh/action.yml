@@ -1,0 +1,27 @@
+name: Crates through muztazh
+description: >-
+  cargo downloads this job's crates through muztazh.com, tinkworks' cache of the public registries, which gives out a new
+  version only after 3 days. The job needs `id-token: write`: with it `muztazh setup` gets a token of the job's own, good
+  for 6 hours, and leaves it to the next steps in MUZTAZH_TOKEN. Without a token, as in a pull request from a fork, and
+  while muztazh is down, cargo stays on crates.io. For jobs on Linux that keep no crates and no `target`: cargo
+  compiles every crate again when they come from another registry than the saved ones.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MUZTAZH_URL: https://muztazh.com
+        VERSION: 0.1.1
+        X86_64_SHA256: 01a01b6550db93b54f296bfd918124a0bd7c8772f08aef92cd2e9ca1d3d07411
+        AARCH64_SHA256: c339cf140a3cf12feaeb18b1b5fe7b51c40dfcf1129f4c06a55d88524f9c4987
+      run: |
+        arch=$(uname -m)
+        want=$X86_64_SHA256
+        [ "$arch" = x86_64 ] || want=$AARCH64_SHA256
+        name="muztazh-$arch-unknown-linux-musl-v$VERSION.tar.gz"
+        if scripts/ci/fetch-verified.sh "https://github.com/tinkworks/muztazh/releases/download/v$VERSION/$name" "$want" "$RUNNER_TEMP/$name"; then
+          mkdir -p "$RUNNER_TEMP/muztazh"
+          tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/muztazh" muztazh
+          "$RUNNER_TEMP/muztazh/muztazh" setup cargo && exit 0
+        fi
+        echo "::warning title=muztazh::it couldn't be set up, so cargo asks crates.io. The log says why"
