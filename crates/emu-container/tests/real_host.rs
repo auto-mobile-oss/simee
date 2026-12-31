@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use simee_emu_container::launch::{self, AdbAuth, Display, GpuMode, Helper, IdMap, Plan, Spec, Step};
+use simee_emu_container::net::{NetPlan, Uplink};
 use simee_emu_container::probe::{FsView, HostView, probe};
 
 fn enabled() -> bool {
@@ -106,6 +107,7 @@ fn plan_in(dir: &Path, rootfs: PathBuf) -> (Plan, IdMap, bool) {
         props: vec![],
         adb_port: free_port(),
         adb_auth: AdbAuth::Disabled,
+        nat: false,
         screen: None,
         vulkan: None,
         // The launch itself fails when the host doesn't set them.
@@ -343,22 +345,34 @@ fn listeners_on(port: u16) -> Vec<String> {
 
 #[test]
 fn real_host_the_container_has_its_own_network_and_adb_only_on_loopback() {
+    own_network("net", false);
+}
+
+#[test]
+fn real_host_simees_own_network_is_a_device_the_launcher_holds() {
+    own_network("nat", true);
+}
+
+/// `nat`: the network is simee's own, whatever the host has.
+fn own_network(tag: &str, nat: bool) {
     if !enabled() {
         return;
     }
-    let tmp = tmp("net");
+    let tmp = tmp(tag);
     let rootfs = tmp.join("rootfs");
     let sh = shell_rootfs(&rootfs);
-    let (p, _, net) = plan_in(&tmp, rootfs);
-    if !net {
+    let (mut p, _, net) = plan_in(&tmp, rootfs);
+    if nat {
+        p.net = NetPlan { uplink: Uplink::Nat, veth: None, reservation: None, ..p.net.clone() };
+    } else if !net {
         return;
     }
     let p = if probe(&FsView).get(simee_emu_container::probe::Feature::Binder).is_some_and(|c| c.ok()) { p } else { without_binder(&p) };
     let port = p.net.adb_port;
     p.prepare_host().expect("state dir");
     // Print the guest's interfaces, then stay up so the host side can be looked at.
-    let script = "echo started; while read -r l; do echo NET $l; done < /proc/net/dev; echo NETDONE; exec sleep 60";
-    let (mut child, net) =
+    let script = "echo started; while read -r l; do echo NET $l; done < /proc/net/dev; while read -r l; do echo ROUTE $l; done < /proc/net/route; echo NETDONE; exec sleep 60";
+    let (mut child, mut net) =
         launch::spawn_container(&p, &p.script_with(&[sh, "-c".into(), script.into()]), run_dir(&p), Stdio::piped(), Stdio::piped())
             .expect("spawn with its network");
     let mut out = std::io::BufReader::new(child.stdout.take().expect("stdout"));
@@ -386,6 +400,20 @@ fn real_host_the_container_has_its_own_network_and_adb_only_on_loopback() {
     let ifaces: Vec<&str> =
         guest.iter().filter_map(|l| l.strip_prefix("NET ")).filter_map(|l| l.split_once(':')).map(|(name, _)| name.trim()).collect();
     assert_eq!(ifaces, ["lo", "eth0"], "the guest sees its own interfaces and none of the host's");
+
+    // simee's: a default route through 10.0.2.2, and frames the guest sends come out of the launcher's end.
+    let tap = net.net.take_tap();
+    assert_eq!(tap.is_some(), nat);
+    if let Some(tap) = tap {
+        assert!(guest.iter().any(|l| l.starts_with("ROUTE eth0 00000000 0202000A ")), "{guest:?}");
+        let mut frame = [0; 2000];
+        // Nothing asked the guest to send, so there may be none: only an error is wrong.
+        match rustix::io::read(&tap, &mut frame) {
+            Ok(n) => assert!(n >= 14, "a frame of {n} bytes"),
+            Err(e) => assert_eq!(e, rustix::io::Errno::AGAIN),
+        }
+        assert!(net.net.healthy(), "the helper stays for adb");
+    }
 
     // On the host, the adb port listens on loopback and nowhere else.
     let host = listeners_on(port);

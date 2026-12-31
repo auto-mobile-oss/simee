@@ -167,6 +167,7 @@ recordings/<device>/<id>/
   device_state.jsonl       how the device was held: one full state per change (below)
   device_state.idx
   attachments/<file>       a Perfetto trace, an xctrace bundle, an hprof; one entry each in the manifest
+  files.jsonl              which files are sealed, with sizes and checksums; not part of a copy
 ```
 
 - **Why one directory, plain files.** The owner asked for it, a crash leaves every file readable
@@ -178,7 +179,7 @@ recordings/<device>/<id>/
   is an *export*) and over the perf store's Gorilla blocks (numeric series only).
   `perf/samples.jsonl` is a copy, not a replacement: the perf store keeps its own retention, and a
   recording must outlive it.
-- **Device state** (`device_state.jsonl`, #6295; read from Android foldables; not yet from iOS, nor in a stock take). Each line is the whole
+- **Device state** (`device_state.jsonl`, #6295; read from Android foldables and the iPhone Duo; not in a stock take). Each line is the whole
   state, so one row answers "how was it at `t`":
   `{"t":1100000000,"angle":9.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}`.
   - `angle` is the hinge in degrees, 0 closed and 180 flat. `posture` is `closed`, `half_open`,
@@ -207,6 +208,17 @@ recordings/<device>/<id>/
   "src": "api|desktop|display|guest|mcp", "args": {...}, "ok"?: bool}`. `d` is the call's span,
   so a `swipe` is a range. `guest` is a change the device made itself: Android's `EMUO` rotation
   records, read by a display connection the owner holds while it records the device (#1344). `args` are raw locally and redacted on export ([section 8](#8-redaction)).
+- **Copying a recording** (#6298, `sim_recording::recording::files`): `files.jsonl` gets a line for each
+  file that is written and won't change: a sound segment as it closes, an attachment, the tracks and logs
+  after the stop, the video once in its final form (`video.webm`, or the segments where no transcode will
+  come), and the manifest last. A WebM whose sound couldn't be read is final as it is, and gets a new
+  version if a later try gets the sound in. While it records, the tracks and logs are listed with the length that won't
+  change, so a copy only ever adds to them. `perf/samples.jsonl` can be copied too, but the stop may replace
+  it to fill its gaps: copy it again when it is sealed. So can the manifest, and a copy cut short that has
+  it opens as `partial` with its device and clock. A file that is replaced (a client's track imported again)
+  gets a new `version`: what was copied of the old one is dropped, not added to. A file the host can't read
+  is named as `unreadable` and not waited for: the rest is complete without it. The files are raw: they hold typed text, URLs and
+  headers that only an export redacts.
 - **Log line**: `{"t": ns, "src_t"?: ns, "lvl": "E", "tag": "...", "pid": 1, "msg": "..."}`.
   `src_t` is the source's own stamp, kept so a mapping can be redone.
 - **Flow line**: `{"t": ns, "end": ns, "method", "url", "status", "bytes_in", "bytes_out",
@@ -841,7 +853,7 @@ Then:
 | Logs | each `msg` through `redact_text` (`password=`, `token:`, `Bearer ...`); lines that match nothing are untouched |
 | Network | the HAR rules (`sim-netshape/har.rs`): credential headers and secret query values `[redacted]`; bodies dropped (sizes kept) unless the export asks for `bodies`; `bodies` or `reveal` are `Danger` as `network_har` is |
 | Perf | none: numbers |
-| Attachments | a Perfetto or xctrace file can hold command lines, paths and strings. Exported only with `reveal`; otherwise omitted, and the bundle's manifest lists what was left out |
+| Attachments | a Perfetto or xctrace file can hold command lines, paths and strings. Exported only with `reveal`; otherwise omitted, and the bundle's manifest lists what was left out, with why |
 | Video and audio | **not redacted**. Pixels cannot be masked after the fact without knowing where the secrets are. An export sets `warnings: ["video_unredacted"]`, and the export's answer says so. Masking rectangles (drawn by the user, or taken from secure text fields in the accessibility tree) are a follow-up; they apply in the transcode's filter graph and are out of this epic's scope |
 
 The export also writes `redaction: {state: "redacted", rules: <version>}` and the list of tracks

@@ -63,9 +63,11 @@ undefined on the CPU offered is HLT, LDRAA, LDRAB, LDLAR and STLLR. This counts 
 MRS and MSR words name: that needs a boot.
 
 Floating point is computed in integers (`float.rs`), after the Arm ARM's pseudocode, so it doesn't depend on the host.
-`emu-a64diff` compares every vector operation, shape and size the decoder knows with an Apple CPU, from the same V
-registers, `FPCR`, `FPSR`, flags and memory, and they match bit for bit. SM3 and SM4, which that CPU lacks, are tested
-with their standards' examples. `FEAT_AFP`, `FEAT_EBF16` and trapped floating point exceptions aren't there.
+`emu-a64diff` compares the instructions EL0 may run with the host's CPU: general and vector ones by random words of
+every operation, shape and size the decoder knows, with registers, `FPCR`, `FPSR`, flags and memory, and exclusives,
+branches, PC-relative and system instructions in their own sequences. A night's run is on a Linux arm64 runner and a
+Mac (`a64-diff-nightly.yml`, [what it leaves out](../../crates/emu-a64diff/MAP.md)). SM3 and SM4, which Apple's CPUs
+lack, are also tested with their standards' examples. `FEAT_AFP`, `FEAT_EBF16` and trapped floating point exceptions aren't there.
 
 Not built:
 

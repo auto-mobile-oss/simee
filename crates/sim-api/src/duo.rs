@@ -527,7 +527,7 @@ fn springboard(device: &Device) -> Option<Springboard> {
 /// Where the device's hinge rests as simee last left it, kept beside the display tool
 /// ([`duo::kept_pose`]); every fold and turn of any simee process updates it.
 fn poses_path() -> PathBuf {
-    sim_netshape::cache_dir().join("duo-poses")
+    sim_netshape::cache_dir().join(duo::POSES_FILE)
 }
 
 /// The kept angle and the Unix second it was written.

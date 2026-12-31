@@ -24,6 +24,7 @@ use super::logs::STOP_WAIT;
 use crate::stream::Target;
 
 mod android;
+mod ios;
 
 /// A running reader of a device's state.
 pub struct Source {
@@ -36,14 +37,15 @@ pub struct Source {
 }
 
 /// What starts the reader of a device's state. It returns at once: connecting is its thread's work.
-/// `None` for a device that says nothing of its state, whose recordings then have no such track.
+/// `None` for a device that says nothing of its state, whose recordings then have no such track; one that
+/// takes connecting to find that out pushes nothing.
 pub type Sources = dyn Fn(&Target, Readings) -> Result<Option<Source>, String> + Send + Sync;
 
 /// The host's: each platform's reader is a module of its own.
 pub(super) fn host_sources(target: &Target, into: Readings) -> Result<Option<Source>, String> {
     match target.platform {
         Platform::Android => android::source(target, into),
-        Platform::Ios => Ok(None),
+        Platform::Ios => ios::source(target, into),
     }
 }
 
@@ -69,6 +71,10 @@ struct Staged {
     stale: Vec<(i64, i64)>,
     /// The recording has ended: what comes now isn't its.
     closed: bool,
+    /// Why the source has said nothing yet, where it should have.
+    unread: Option<String>,
+    /// It has said something.
+    heard: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -89,6 +95,7 @@ impl Readings {
     pub fn push(&self, mono_ns: u64, state: State) {
         let mut staged = lock(&self.staged);
         if !staged.closed {
+            staged.heard = true;
             staged.rows.push(self.t(mono_ns), state);
         }
     }
@@ -97,8 +104,15 @@ impl Readings {
     pub fn gap(&self, mono_ns: u64) {
         let mut staged = lock(&self.staged);
         if !staged.closed {
+            staged.heard = true;
             staged.rows.gap(self.t(mono_ns));
         }
+    }
+
+    /// Why nothing is read yet: a recording that ends or is saved before the first [`Readings::push`] or
+    /// [`Readings::gap`] warns of it. `None` where there is nothing to read.
+    pub fn unread(&self, why: Option<String>) {
+        lock(&self.staged).unread = why;
     }
 
     /// What was read since the last [`Readings::push`] and isn't clear yet, instead of what was given
@@ -155,10 +169,12 @@ impl Readings {
         let staged = lock(&self.staged);
         let late = staged.rows.late(from, until);
         let stale = staged.stale.iter().any(|s| s.0 <= until && s.1 >= from);
+        let unread = staged.unread.as_ref().filter(|_| !staged.heard);
         let gap = gap.then(|| gap_warning("device_state"));
+        let none = unread.map(|why| format!("error: device state: {why}"));
         let late = (late > 0).then(|| format!("late:device_state ({late} readings left out)"));
         let stale = stale.then(|| "stale:device_state (for a time the device didn't say its screen's state)".to_owned());
-        gap.into_iter().chain(late).chain(stale).collect()
+        gap.into_iter().chain(none).chain(late).chain(stale).collect()
     }
 }
 
