@@ -394,6 +394,10 @@ The TLB and jump caches are emptied by every `TLBI` and by a change of `TCR_EL1`
 A guest that writes code must run `IC` before the new code runs, so only `IC` matters: `IC IVAU` of a page that has
 blocks, or `IC IALLU`, empties the whole code cache. No write is watched. `CTR_EL0` must keep `DIC` clear.
 
+Between a store and the `DSB` that completes its `IC`, a vCPU may run the old instruction or the new, and here it can
+run the new one and then the old: the interpreter reads RAM, a block made earlier doesn't. A guest, a test's included,
+may rely on the new code only once the writer's `DSB` has returned and the runner has made an `ISB`.
+
 ### Interrupts
 
 Each block takes its length from a budget and leaves when it isn't covered, so a run returns within its budget, to

@@ -368,8 +368,11 @@ fn another_vcpus_tlb_loses_what_a_broadcast_invalidation_takes() {
     assert_eq!(run_two_over(&data, &first, &second), b"xyyA");
 }
 
-/// The second vCPU calls a function that returns `x`, and then until it returns `y`. The first
-/// writes over it and says so with `IC IVAU`, which translated code hears of from no CPU.
+/// The second vCPU calls a function that returns `x`. The first writes over it, says so with
+/// `IC IVAU`, which translated code hears of from no CPU, and after the `DSB` that completes it
+/// says it is done: from then the function has to return `y`. Before then either may run, and on
+/// the second vCPU the interpreter may run the new one while translated code still runs the old,
+/// so it must not look (#6428).
 #[test]
 fn another_vcpus_translated_code_loses_what_ic_ivau_takes() {
     let data = [
@@ -388,6 +391,7 @@ fn another_vcpus_translated_code_loses_what_ic_ivau_takes() {
         0xd50b_752a, // ic ivau, x10
         0xd503_3b9f, // dsb ish
         0xd280_0f23, // mov x3, #'y'
+        0xb900_04a3, // str w3, [x5, #4]: done
     ];
     let on = [0xd280_0843 /* mov x3, #'B' */];
     let first = [&TRANSLATE[..], &on, &CPU_ON, &AWAIT, &change, &AWAIT, &END].concat();
@@ -400,9 +404,11 @@ fn another_vcpus_translated_code_loses_what_ic_ivau_takes() {
         0xd2a8_0005, // movz x5, #0x4000, lsl #16
         0xf282_0005, // movk x5, #0x1000
         0xb900_00a9, // str w9, [x5]
-        0xd63f_00c0, // blr x6
-        0x7101_e4ff, // cmp w7, #'y'
+        0xb940_04a8, // ldr w8, [x5, #4]
+        0x7101_e51f, // cmp w8, #'y'
         0x54ff_ffc1, // b.ne .-8
+        0xd503_3fdf, // isb
+        0xd63f_00c0, // blr x6
         0x3900_0027, // strb w7, [x1]
         // Again, as above: from the block made of the function's first instruction.
         0xd63f_00c0, // blr x6
