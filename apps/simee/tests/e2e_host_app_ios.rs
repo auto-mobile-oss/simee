@@ -273,6 +273,7 @@ const TRIES: &str = r#"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <fcntl.h>
+#import <netdb.h>
 #import <signal.h>
 #import <spawn.h>
 #import <unistd.h>
@@ -304,6 +305,9 @@ static void could(NSString *what, BOOL yes) { say([NSString stringWithFormat:@"%
   errno = posix_spawn(&p, args[0], 0, 0, args, none);
   could(@"start", !errno);
   could(@"signal", !kill(getppid(), 0));
+  struct addrinfo *found = NULL;
+  int gai = getaddrinfo([info[@"Mac"] UTF8String], "80", NULL, &found);
+  say([NSString stringWithFormat:@"name: %s", gai ? gai_strerror(gai) : "yes"]);
   for (NSString *url in info[@"Urls"])
     [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url]
                                completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
@@ -332,12 +336,15 @@ fn tries(dir: &Path, urls: &[String]) -> String {
     std::fs::write(dir.join("tries.m"), TRIES).expect("source");
     std::fs::write(dir.join("secret"), "x").expect("a file outside");
     let urls: String = urls.iter().map(|u| format!("<string>{u}</string>")).collect();
+    // This Mac's own Bonjour name, which /etc/hosts hasn't got: only mDNSResponder answers it.
+    let name = Command::new("/usr/sbin/scutil").args(["--get", "LocalHostName"]).output().expect("scutil");
+    let mac = format!("{}.local", String::from_utf8_lossy(&name.stdout).trim());
     let info = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.simee.tries</string>
 <key>CFBundleExecutable</key><string>Tries</string><key>CFBundlePackageType</key><string>APPL</string><key>UILaunchScreen</key><dict/>
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
-<key>Secret</key><string>{0}/secret</string><key>Outside</key><string>{0}/outside</string><key>Urls</key><array>{urls}</array></dict></plist>"#,
+<key>Secret</key><string>{0}/secret</string><key>Outside</key><string>{0}/outside</string><key>Mac</key><string>{mac}</string><key>Urls</key><array>{urls}</array></dict></plist>"#,
         dir.display()
     );
     std::fs::write(app.join("Info.plist"), info).expect("its plist");
@@ -434,6 +441,7 @@ fn an_app_reaches_nothing_outside_its_folder() {
             }
             assert!(said.contains("home: yes"), "{said}");
             assert_eq!(said.contains("http answered 204"), network, "iOS {version}: {said}");
+            assert_eq!(said.contains("name: yes"), network, "iOS {version}: {said}");
             // trustd refuses a certificate nobody signed, as on a simulator (-1202); with no network nothing is connected.
             assert_eq!(said.contains("https failed -1202"), network, "iOS {version}: {said}");
             // A server with a certificate that is good is answered, when one is named.
@@ -466,6 +474,7 @@ fn without_the_sandbox_an_app_is_you_and_certificates_are_still_checked() {
                 assert!(said.contains(&format!("{what}: yes")), "iOS {version}: {said}");
             }
             assert_eq!(said.contains("http answered 204"), network, "iOS {version}: {said}");
+            assert_eq!(said.contains("name: yes"), network, "iOS {version}: {said}");
             assert_eq!(said.contains("https failed -1202"), network, "iOS {version}: {said}");
             let _ = std::fs::remove_file(root.join("outside"));
         }
