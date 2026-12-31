@@ -222,14 +222,7 @@ fn word_at(vcpu: usize, word: u64) -> u64 {
 impl Stub {
     /// `Stub::spawn`'s `started` (stub.rs:538-581). `None` if the stub was refused, after it was dropped.
     fn spawn(generation: i32, bad: Option<u32>) -> Result<Option<Stub>, Failure> {
-        let tracee = || Tracee {
-            state: In::Running,
-            news: None,
-            handed: None,
-            reaped: false,
-            kick_pending: false,
-            doomed: false,
-        };
+        let tracee = || Tracee { state: In::Running, news: None, handed: None, reaped: false, kick_pending: false, doomed: false };
         let mut stub = Stub {
             vcpus: [Vcpu::default(); VCPUS],
             kernel: std::array::from_fn(|_| tracee()),
