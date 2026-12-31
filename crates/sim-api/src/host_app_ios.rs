@@ -38,7 +38,7 @@ struct Request {
 }
 
 /// Android's own parameters, and why an iOS app has none of them.
-const NOT_HERE: [(&str, &str); 7] = [
+const NOT_HERE: [(&str, &str); 8] = [
     ("activity", "an iOS app has one way in"),
     ("grant", "host_app can't give an iOS app a permission yet"),
     ("animations", "host_app can't turn an iOS app's animations off yet"),
@@ -46,6 +46,7 @@ const NOT_HERE: [(&str, &str); 7] = [
     ("install", "the iOS runtime is Xcode's to install: Settings, Components"),
     ("system_image", "`runtime` names the iOS version"),
     ("dns", "host_app can't answer an iOS app's names yet"),
+    ("network_shape", "host_app doesn't shape an iOS app's network yet (issue 6178)"),
 ];
 
 impl Request {

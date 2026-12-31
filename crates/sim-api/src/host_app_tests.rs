@@ -253,3 +253,65 @@ fn a_png_with_no_path_comes_inline() {
     let v = step_json(&root, 1, &req, &done).expect("json");
     assert!(v["screenshot"]["png"].is_string() && v["screenshot"]["width"] == json!(host_app::WIDTH), "{v}");
 }
+
+#[test]
+fn network_shape_takes_a_network_that_is_there_or_gone_and_refuses_the_rest_by_name() {
+    let parse = |p: Value| Request::parse(&p).map(|r| r.shape);
+    let online = |shape: Value| parse(json!({"apk": "/a", "sandbox": false, "network_shape": shape}));
+    assert_eq!(parse(json!({"apk": "/a", "sandbox": false})), Ok(None));
+    assert_eq!(online(json!({"preset": "offline"})), Ok(Some(true)));
+    assert_eq!(online(json!({"offline": true})), Ok(Some(true)));
+    for there in [json!({}), json!({"preset": "none"}), json!({"preset": "offline", "offline": false}), json!({"latency_ms": 0, "rules": [], "fail": {"kind": "none"}})] {
+        assert_eq!(online(there.clone()), Ok(Some(false)), "{there}");
+    }
+    for (shape, why) in [
+        (json!("offline"), "is an object"),
+        (json!({"preset": "3g"}), "preset `3g`: host_app doesn't shape `latency_ms`, `down_kbps`, `up_kbps` yet"),
+        (json!({"preset": "lossy"}), "`loss_pct` yet"),
+        (json!({"latency_ms": 500}), "doesn't shape `latency_ms` yet"),
+        (json!({"down_kbps": 256}), "doesn't shape `down_kbps` yet"),
+        (json!({"up_kbps": 1}), "doesn't shape `up_kbps` yet"),
+        (json!({"loss_pct": 5}), "doesn't shape `loss_pct` yet"),
+        (json!({"rules": [{"pattern": "a.test"}]}), "doesn't shape `rules` yet"),
+        (json!({"fail": {"kind": "dns"}}), "doesn't shape `fail` yet"),
+        (json!({"bundle_id": "a.b"}), "takes no `bundle_id`"),
+        (json!({"proxy": false}), "takes no `proxy`"),
+        (json!({"preset": "5g"}), "unknown preset `5g`"),
+        (json!({"preset": 3}), "is a preset's name"),
+        (json!({"offline": "yes"}), "is true or false"),
+        // The method's own checks, with its words.
+        (json!({"loss_pct": 200}), "`loss_pct` 200 is out of range"),
+        (json!({"latency_ms": -1}), "whole number of 0 or more"),
+        (json!({"fail": {"kind": "slow"}}), "bad `fail`"),
+    ] {
+        let e = online(shape.clone()).expect_err("refused");
+        assert!(e.contains(why), "{shape}: {e}");
+    }
+    // Both the parameter and the step are for a run with a network.
+    for p in [
+        json!({"apk": "/a", "network_shape": {"preset": "none"}}),
+        json!({"apk": "/a", "sandbox": false, "network": false, "network_shape": {"preset": "offline"}}),
+        json!({"apk": "/a", "steps": ["network offline"]}),
+    ] {
+        assert!(parse(p).expect_err("refused").contains("needs a network"));
+    }
+    let steps = |line: &str| parse(json!({"apk": "/a", "sandbox": false, "steps": ["observe", line]}));
+    assert_eq!(steps("network offline"), Ok(None));
+    for (line, why) in [("network edge", "preset `edge`"), ("network latency_ms=800", "`latency_ms` yet"), ("network wifi6", "unknown preset")] {
+        let e = steps(line).expect_err(line);
+        assert!(e.contains(why) && e.contains(line), "{line}: {e}");
+    }
+}
+
+#[test]
+fn each_step_of_a_shaped_run_says_the_network_after_it() {
+    let (_dir, root, _app) = fixture();
+    let script = format!(
+        r#"{{ echo '{STARTED}'; for i in 1 2 3; do echo '{{"event":"step","ok":true}}'; done; echo '{{"event":"done"}}'; }} >> "$R""#
+    );
+    let p = json!({"apk": "/a.apk", "sandbox": false, "steps": ["observe", "network offline", "back"]});
+    let v = answer(&root, &script, p);
+    assert_eq!(v["steps"][0].get("network"), None, "{v}");
+    assert_eq!(v["steps"][1]["network"]["profile"]["offline"], true, "{v}");
+    assert_eq!(v["steps"][2]["network"]["profile"]["offline"], true, "{v}");
+}

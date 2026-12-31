@@ -251,8 +251,39 @@ connections are your computer's; the answer has `network: true`. `--no-network` 
   `/apex/com.android.conscrypt/cacerts`), for a library with its own TLS. On a Mac they see `lo` alone in `getifaddrs`, and
   `android_res_nquery`, the NDK's raw DNS question, finds no network.
 - A `WebView` still loads nothing.
-- The network never changes: a `PendingIntent` that asks or listens for one is sent once, at once, when the Wi-Fi is what was
-  asked for, and never otherwise.
+- A `PendingIntent` that asks or listens for a network is sent once, when the Wi-Fi is what was asked for, and never otherwise.
+
+### Taking it away and giving it back
+
+`network_shape` (`--network-shape` as JSON) says what network the run starts with, and a `network` step changes it for the steps after
+it (#6177):
+
+```
+simee host-app app.apk --no-sandbox --step 'network offline' --step 'tap Refresh' --step 'network online' --step 'tap Refresh'
+```
+
+So far the network is there or gone, and nothing in between:
+
+| Works | Refused by name, not shaped yet |
+|---|---|
+| `network offline`, `network online`, `network none`; `network offline=true` or `=false`; `network_shape: {preset: "offline"}` or `"none"`, and `{offline: true}` | `latency_ms`, `down_kbps`, `up_kbps`, `loss_pct`, `rules`, `fail` (but `{kind: "none"}`), and the presets `3g`, `edge`, `lte`, `lossy` and `very-bad` |
+
+Values are checked as the `network_shape` method checks them, before anything runs, and a run without a network (in the sandbox, or with
+`network: false`) refuses both. A step of a run that shapes has `network: {profile}`, the profile in force after it.
+
+Gone is flight mode. The default network and every other callback that had it get `onLost`; `getActiveNetwork()` is null; the flight-mode
+setting reads 1, Wi-Fi reads off, and `AIRPLANE_MODE_CHANGED`, `CONNECTIVITY_ACTION` and Wi-Fi's broadcasts reach the receivers the app
+registered. The TCP and connected UDP sockets already open are ended, new connections and datagrams fail as unreachable and no name
+resolves, from `java.net`, `java.nio` and the app's own native libraries. Back, the callbacks get `onAvailable` and capabilities with
+`VALIDATED` for a new `Network`.
+
+Where this differs from a phone, or from an emulator under `network_shape {offline: true}` (not yet compared with one):
+
+- 127.0.0.1 is your computer, so it is cut off with the rest, a server the app runs on itself included.
+- A connection held open ends with an error (`Software caused connection abort`) on a `java.net` socket. On `java.nio`, a TLS
+  connection and a native library's socket, a read sees the end of the stream and a write fails with a broken pipe.
+- A datagram still arrives on a socket that was open and connected to nobody.
+- A `ContentObserver` on the flight-mode setting isn't called, and `android_res_nquery` finds no network either way.
 
 ## What stood in for the system
 

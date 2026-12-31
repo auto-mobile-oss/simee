@@ -137,6 +137,12 @@ class Broadcasts(private val app: App, private val permissions: Permissions, pri
     return 0
   }
 
+  /** One of the system's own, to who registered for it here. */
+  @Synchronized
+  fun announce(intent: Intent) {
+    for (to in listening.filter { meets(it.filter, intent, null) }) give(to.receiver, intent, 0, null, null, false, false)
+  }
+
   /** The sticky ones it is for reach the receiver at once, and the first is the answer. */
   @Synchronized
   private fun register(receiver: IIntentReceiver?, filter: IntentFilter, permission: String?): Intent? {

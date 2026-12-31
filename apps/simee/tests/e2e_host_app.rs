@@ -1431,3 +1431,113 @@ fn a_bundle_is_one_app() {
     let library = if cfg!(target_os = "macos") { "LIBRARY: 42" } else { "LIBRARY: not loaded" };
     assert!(texts.iter().any(|t| t == library), "{v:#}");
 }
+
+/// A server on 127.0.0.1 that answers every line of a connection with "got " before it, and keeps the connection.
+fn keeping_echo() -> u16 {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = tcp.local_addr().expect("bound").port();
+    let udp = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("the same port");
+    std::thread::spawn(move || {
+        let mut b = [0; 64];
+        while let Ok((n, from)) = udp.recv_from(&mut b) {
+            let _ = udp.send_to(&[b"got ", &b[..n]].concat(), from);
+        }
+    });
+    std::thread::spawn(move || {
+        for one in tcp.incoming().flatten() {
+            std::thread::spawn(move || {
+                for line in BufReader::new(&one).lines() {
+                    let Ok(line) = line else { break };
+                    let _ = (&one).write_all(format!("got {line}\n").as_bytes());
+                }
+            });
+        }
+    });
+    port
+}
+
+/// The lines of the fixture's screen at step `i`.
+fn said_at(v: &Value, i: usize) -> Vec<String> {
+    let texts = v["steps"][i]["texts"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    texts.filter(|t| t.starts_with("SHAPING")).flat_map(str::lines).map(str::to_owned).collect()
+}
+
+/// The network goes and comes back between two steps (#6177), for Java, Kotlin and the app's own library, against a
+/// server on this host.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's build tools"]
+fn the_network_goes_and_comes_back() {
+    let Some(_) = sdk() else { return };
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-shaping");
+    let at = keeping_echo();
+    std::fs::write(dir.join("port"), at.to_string()).expect("written");
+    let apk = dir.join("app.apk");
+    let files = [
+        ("classes.dex", fixture().join("Broadcasts.dex")),
+        ("assets/port", dir.join("port")),
+        ("lib/arm64-v8a/libnetwork.so", fixture().join("libnetwork.so")),
+        ("lib/x86_64/libnetwork.so", fixture().join("libnetwork.x86_64.so")),
+    ];
+    pack(&fixture().join("AndroidManifest.xml"), &files, &apk).expect("an APK");
+    let dns = json!({"hosts": {"api.simee.invalid": "127.0.0.1"}}).to_string();
+    let run = |more: &[&str], steps: &[&str]| {
+        let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+        simee.arg("host-app").arg(&apk).args(["--activity", "simee.fixture.broadcasts.Shaping", "--json", "--no-sandbox", "--dns", &dns]);
+        simee.args(more);
+        for step in steps {
+            simee.args(["--step", step]);
+        }
+        let out = simee.output().expect("simee runs");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        assert!(out.status.success(), "{v:#}");
+        v
+    };
+    let steps = ["tap State", "tap Open", "tap Ask", "network offline", "tap Rest", "tap State", "tap Ask", "network online", "tap State", "tap Ask"];
+    let v = run(&[], &steps);
+    let lines = said_at(&v, steps.len() - 1);
+    // What each step added to the screen.
+    let added = |i: usize| said_at(&v, i)[if i == 0 { 1 } else { said_at(&v, i - 1).len() }..].to_vec();
+    let has = |i: usize, want: &str| assert!(added(i).iter().any(|l| l.contains(want)), "step {i} lacks {want:?}: {:#?}\n{lines:#?}", added(i));
+    has(0, "state active true, info true, validated true, flight 0, sticky gone false");
+    for want in ["held java got java", "held nio got nio", "held lib got lib"] {
+        has(1, want);
+    }
+    let online = ["ask java got a", "ask nio connected", "ask udp sent", "ask name 127.0.0.1", "ask lib tcp got lib; udp got lib; name 0"];
+    for want in online {
+        has(2, want);
+    }
+    for want in ["callback lost", "broadcast flight true"] {
+        has(3, want);
+    }
+    // Every connection held open is over: java.net's with an error, the others' at their end.
+    for want in ["rest java SocketException", "rest nio -1", "rest lib end"] {
+        has(4, want);
+    }
+    has(5, "state active false, info null, validated null, flight 1, sticky gone true");
+    for want in ["ask java ConnectException", "ask nio ConnectException", "ask udp ", "ask nio udp ConnectException", "ask name UnknownHostException", "ask lib tcp errno 101; udp errno 101; name 7"] {
+        has(6, want);
+    }
+    assert!(!added(6).iter().any(|l| l == "ask udp sent"), "{:#?}", added(6));
+    for want in ["callback available", "callback validated true", "broadcast flight false"] {
+        has(7, want);
+    }
+    has(8, "state active true, info true, validated true, flight 0, sticky gone false");
+    for want in online {
+        has(9, want);
+    }
+    let profile = |i: usize| v["steps"][i]["network"]["profile"]["offline"].clone();
+    assert_eq!((profile(2), profile(3), profile(6), profile(7)), (Value::Null, json!(true), json!(true), json!(false)), "{v:#}");
+
+    // Started with the network gone, and given back.
+    let v = run(&["--network-shape", r#"{"preset": "offline"}"#], &["tap State", "tap Ask", "network online", "tap State", "tap Ask"]);
+    let lines = said_at(&v, 4);
+    assert!(lines.iter().any(|l| l == "state active false, info null, validated null, flight 1, sticky gone true"), "{lines:#?}");
+    for want in ["ask java ConnectException", "callback available", "state active true, info true, validated true, flight 0, sticky gone false", "ask java got a"] {
+        assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+    }
+    let lost = lines.iter().position(|l| l == "callback available");
+    let asked = lines.iter().position(|l| l.starts_with("ask java ConnectException"));
+    assert!(asked < lost, "no network was given at the start: {lines:#?}");
+    assert_eq!(v["steps"][0]["network"]["profile"]["offline"], true);
+}
