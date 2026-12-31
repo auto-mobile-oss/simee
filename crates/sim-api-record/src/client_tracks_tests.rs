@@ -359,6 +359,20 @@ fn a_call_waits_for_who_holds_the_manifest() {
     assert_eq!(titles(&dir, "steps").len(), 2);
 }
 
+/// A delete that is halfway: the manifest is gone, its lock isn't yet.
+#[test]
+fn a_call_fails_at_once_when_the_manifest_is_gone() {
+    let rig = Rig::new();
+    let (id, dir) = rig.start("stock");
+    let ask = json!({"id": id, "track": "steps", "rows": [point("x")]});
+    rig.call(APPEND, ask.clone()).unwrap();
+    std::fs::remove_file(dir.join("manifest.json")).unwrap();
+    let (rec, (said, answer)) = (rig.rec.clone(), std::sync::mpsc::channel());
+    std::thread::spawn(move || said.send(rec.call(APPEND, &ask, &mut pixel)));
+    let answer = answer.recv_timeout(Duration::from_secs(20)).expect("the call doesn't wait for itself");
+    assert!(answer.unwrap_err().contains("weren't written"));
+}
+
 /// A write that failed after some of its bytes: they are cut off, and the track goes on whole.
 #[test]
 fn what_a_failed_write_left_is_cut_off() {

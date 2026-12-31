@@ -1624,6 +1624,23 @@ mod owners {
         rec.stop_all();
     }
 
+    /// #6298: a client's hold keeps a recording from the quota and from `recording_delete`, and both say so.
+    #[test]
+    fn a_held_recording_is_not_deleted_and_the_quota_says_why_there_is_no_room() {
+        let rig = Rig::new();
+        let rec = limited(&rig, Limits { quota: 2_048, backlog: 1 << 30 });
+        let id = seed(&rig, 3_072, false, VideoState::Webm, 1_795_000_000);
+        let hold = rig.rec.store.hold("pixel", &id, None, Some("web player")).unwrap();
+        let err = rec.call("record_start", &json!({}), &mut devices).unwrap_err();
+        assert!(err.starts_with("quota: ") && err.contains("because 1 recording is held for a copy"), "{err}");
+        let err = rec.call("recording_delete", &json!({"id": id}), &mut devices).unwrap_err();
+        assert!(err.contains(&hold.id) && err.contains("(web player)") && err.contains("release the hold"), "{err}");
+        assert!(exists(&rig, &id));
+        rig.rec.store.release("pixel", &id, &hold.id).unwrap();
+        rec.call("recording_delete", &json!({"id": id}), &mut devices).unwrap();
+        assert!(!exists(&rig, &id));
+    }
+
     #[test]
     fn a_take_over_quota_with_nothing_to_prune_is_refused_naming_the_numbers_and_leaves_nothing() {
         let rig = Rig::new();

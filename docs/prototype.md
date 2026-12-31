@@ -157,7 +157,7 @@ says which it was in `template.name`. `scripts/ondevice-build.sh android` builds
 
 | Template | APK | For |
 | --- | --- | --- |
-| `base` | `prototype-app-shell-base-debug.apk`, 5,503,433 B | every spec without a map. It links no HTTP client |
+| `base` | `prototype-app-shell-base-debug.apk`, 5,503,433 B | every spec without a map. It links no HTTP library; only a spec that [signs in with a real provider](#signing-in-with-a-real-provider) gets a transport |
 | `map` | `prototype-app-shell-map-debug.apk`, 23,834,837 B | a spec with a `map` (#4684): the same shell with MapLibre, whose HTTP client refuses every request ("The `map` node on Android" below) |
 
 Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, compressed, is 17.9 MB of the
@@ -182,7 +182,8 @@ serving the call, then the newest of `prototype-template/` beside simee or one d
 It is refused, with nothing written, when:
 
 - the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders; a map, when
-  `--template` names `base`). A value from an event (`{"event": "/reply"}`), `upsertData` and `maxItems` work without the
+  `--template` names `base`). A spec that [signs in with a real provider](#signing-in-with-a-real-provider) may make
+  `request` actions. A value from an event (`{"event": "/reply"}`), `upsertData` and `maxItems` work without the
   realtime module; channels don't;
 - `requires.background` names work that needs a foreground service;
 - an asset is a shader;
@@ -415,6 +416,7 @@ device. It works the same way on Android and on iOS simulators:
 | `event: battery.changed`, `power.changed`, `audio.changed`, `connectivity.changed` with some of the module's values | `/platform/<module>` shows them, over the device's own, and the handler runs |
 | `event: location.updated` with `latitude` and `longitude` (and any of the fix's other fields) | `/platform/location` shows the fix, `location.request` answers with it, permission or not; the event carries only `accuracyM` and `approximate`, as a real one does |
 | `event: ble.adapter` with `state` and `peripherals` | the `ble.*` calls answer from those peripherals ("Bluetooth Low Energy" below) |
+| `event: cast.routesChanged`, `cast.session*`, `cast.remoteVolume` | the simulated cast route ("Casting" below) |
 | any of these with `data: {}` | back to the device's own readings |
 | `event: sensors.shake`, `biometric.attemptFailed` with `data: {}` | the handler runs |
 | `event: auth.sessionExpired` with `data: {}` | the fake sign-in ends as if its time were up, and the handler runs; refused when nobody is signed in |
@@ -687,6 +689,37 @@ so `connection` is never `connecting`, and a link the host turns off with the ad
   read, write, a notification, unsubscribe, disconnect, a lost link and Bluetooth turned off. Not on a
   physical device, nor on API 31 to 35.
 
+## Casting
+
+A spec with `cast` and `media` in `requires.platform` can draw a `castButton` for a player. There is no
+Google Cast or AirPlay sender yet ([#4091](https://github.com/auto-mobile-oss/simee/issues/4091)): the
+module has the simulated route alone, on both platforms, so a real TV is never found or contacted.
+
+Until a host describes a route the button is disabled, `/platform/cast/state` is `unavailable` and every
+`cast.*` call answers `unavailable` (`hardware_unavailable`):
+
+```json
+{"action": "simulate", "id": "tv", "event": "cast.routesChanged", "data": {"state": "notConnected", "routeCount": 1}}
+```
+
+- A press connects the button's player to "Simulated TV": `cast.sessionStarting`, then half a second later
+  `cast.sessionStarted`. `protocol` is `googleCast` on Android and `airplay` on iOS. A button whose
+  `protocols` leave this platform's out draws nothing.
+- While it is connected the player runs on a stand-in receiver, which is a clock: `media.play`, `pause`,
+  `seek` and the player's state work as usual, with no picture or sound and nothing fetched.
+- A press while connected, or `cast.disconnect`, ends the session (`cast.sessionEnded`) and the player goes
+  on from that position on this device. `cast.stop` ends it and leaves the player paused.
+  `cast.setVolume` answers `cast.remoteVolume`.
+- Only a player whose source is an `http(s)` URL can be cast; an `asset` or a `sample` gives
+  `cast.sessionFailed` with `media_not_castable`.
+- A host can also drive a session with `cast.sessionStarting`, `sessionStarted`, `sessionEnded`,
+  `sessionFailed` and `remoteVolume`, with a real event's data. One that can't follow from the state is
+  refused. There is no `{}` reset; the next `show` starts again.
+
+CtrlProxy's overlay, saved prototypes, stamped apps and the iOS agent have the module. ProtoViewer does
+not, on either platform: it has no media players. A stamped app plays no media from a URL itself, so there
+a cast player plays only on the stand-in receiver.
+
 ## Asking for location
 
 - **What asks.** A call the prototype makes, never opening or importing one: `permissions.request` with the name
@@ -714,7 +747,11 @@ so `connection` is never `connecting`, and a link the host turns off with the ad
 ## ProtoViewer
 
 ProtoViewer (`ondevice/android/protoviewer`) opens prototypes other people send, so it has three rules a
-developer tool wouldn't need (#4065). They are Android only so far: iOS waits for its app (#4052).
+developer tool wouldn't need (#4065). They are Android only so far.
+
+On iOS, `scripts/ondevice-build.sh ios:protoviewer` builds AutoMobile's ProtoViewer as a simulator app
+(#4052): it imports and opens saved prototypes, with none of the three rules below, no media, camera or
+recording, and no agent or server inside (`ondevice/ios/UPSTREAM.md`). simee doesn't push to it yet.
 
 - **Terms before the first share.** The first Share shows a dialog that links to the terms of use; Accept
   and share records the accepted version (`TERMS_VERSION`) and shares, and later shares don't ask. Cancel
@@ -770,7 +807,74 @@ iOS prototype agent. ProtoViewer and an embedded prototype view don't have it. O
 app signed without an application identifier can't use the Keychain: there the agent doesn't advertise
 `prototype_platform_auth_v1`, and refuses the spec with the reason.
 
-Real identity providers are not planned here.
+A real provider is the next section.
+
+## Signing in with a real provider
+
+An `auth` block with `"provider": "oauth"` signs in by OAuth 2.0 authorization code with PKCE (`S256`), as a
+public client with no secret (#4094). It works only in an Android app made with `prototype_stamp`:
+
+```json
+"requires": {"platform": ["auth"]},
+"auth": {
+  "provider": "oauth",
+  "clientId": "my-app",
+  "authorizationEndpoint": "https://id.example.com/authorize",
+  "tokenEndpoint": "https://id.example.com/token",
+  "scopes": ["orders:read"],
+  "tokenAudience": ["https://api.example.com"],
+  "sessionTtlSeconds": 3600
+}
+```
+
+| Field | |
+| --- | --- |
+| `authorizationEndpoint`, `tokenEndpoint` | `https` URLs without a query. `http` is accepted for `127.0.0.1` and `localhost` only |
+| `clientId` | the client the server knows. There is no `clientSecret`: an app can't keep one |
+| `scopes` | optional, up to 16 |
+| `tokenAudience` | 1 to 8 origins, written without a path: the only places the token is sent |
+| `accounts` | not allowed: the server says who signs in |
+
+Register `amp-<id>://oauth/callback` as the redirect URI, with the scheme `prototype_stamp` gives the app ("Links" in
+"As an Android app of its own"). That URL is the sign-in's own: it is never one of the spec's `links`.
+
+- **Signing in.** `auth.signIn` opens the authorization page in a Custom Tab of the device's browser; `style` is
+  ignored. The app exchanges the code for a token and answers `{signedIn: true}`, written to `into` (`/data/session`
+  without one). `/platform/auth` is `{signedIn: true}`: there is no `userId`, so ask an API of yours who signed in.
+  Closing the page, or `error=access_denied`, is `cancelled`; a device with no browser is `unavailable`; anything
+  else the server or the network does is `platform_error`, with a message that quotes nothing they sent. A redirect
+  with another `state` is ignored.
+- **The session.** The token is kept as the fake one is, and ends after the server's `expires_in`, or after
+  `sessionTtlSeconds` when that is sooner (3600 seconds when neither says). A refresh token is not kept: when the
+  session ends, `auth.sessionExpired` runs and the user signs in again. An update of the app that names other
+  endpoints, another client or another audience starts signed out. `auth.signOut` forgets the token; it doesn't
+  revoke it at the server. A sign-in doesn't outlive the app's process, so if Android ends the app while the page is
+  open, tap sign in again.
+- **Requests.** The app has one transport, for `request` actions to a `tokenAudience` origin, whether or not they say
+  `via: "device"`. Signed in, each carries `Authorization: Bearer <token>`, which replaces one the spec wrote. A
+  request anywhere else fails with `blocked_destination`, signed in or not. Redirects are not followed, so the token
+  reaches no other origin; a response is read up to 256 KiB, and a token the server sends back in it is replaced by
+  `<redacted>` (one sent back encoded in another way is not recognized). Uploads, channels and remote images are still
+  refused at stamping. `webView` and other nodes never get the token.
+- **What never holds the token:** state, `/data`, events, `inspect`, logs and errors. `status` reports the module's
+  mode as `real`.
+- **Cleartext.** A stamped app's network security configuration permits `http` to `127.0.0.1` and `localhost` and to
+  no other host.
+
+Only the stamped app's shell has the browser step and the transport, and it advertises
+`prototype_platform_auth_oauth_v1`. Everything else refuses such a spec by that name: CtrlProxy, an embedded
+prototype view, ProtoViewer (which has no `auth` module at all) and the iOS agent and viewer. **iOS has no real
+sign-in yet.** `simulate` can fail a real sign-in (`cancelled`, `unavailable`) and can't make one succeed. Google,
+Apple and passkeys are not built in: a server of yours that offers them behind this flow is the way to them.
+
+To try it against a server on your computer, `scripts/oauth-test-server.py` is one: client id `simee-test`, endpoints
+`/authorize` and `/token`, and `/me` for a request with the token.
+
+```bash
+python3 -I scripts/oauth-test-server.py &                 # listens on http://127.0.0.1:8765
+simee prototype-stamp spec.json -o app.apk && simee install <avd> app.apk
+adb -s emulator-5554 reverse tcp:8765 tcp:8765            # the device's loopback is the computer's
+```
 
 ## Selling with the built-in fake store
 
@@ -1118,6 +1222,7 @@ The contract walk is complete; what is missing is the semantic modules AutoMobil
 (file names are AutoMobile's, by the corpus groups they decide):
 
 - media: `videoPlayer` plays one file ("The `videoPlayer` node" above); queues and the built-in samples don't play yet
+- casting: the simulated route only ("Casting" above); no Google Cast or AirPlay sender
 - strict policy: secure storage and the library boundary are ported (`policy.rs`: 20 `secure-storage-*`, 27 `strict-library-*`, 5 `share-secure-*`, `custom-shader-library`, plus 8 `realtime-review-secure-*`, 2 `realtime-review-host-*` and 2 `request-upload-secure-*`); the library's sensitive-sink taint (`sensitive_sinks.rs`, the 42 `library-sensitive/` fixtures) and sensitive platform modules (`platform.rs`, the 7 `library-modules/` fixtures) are too, the request action rules (`request_checks.rs`: URLs, forbidden and line-broken headers, bodies, `into`, `append`, keyed writes, data actions, generated values, reserved names) and the `storage.keys` cross references are ported, and the rest of `strict-*` (style polish, motion) belongs to the groups below
 - the capability gate table is ported (`gates.rs`, `platform_gates.rs`: AutoMobile's 73 gates in its order, then the 40 it generates from `platformModules`; the refusal names the gate capabilities sorted, then the declared ones; 138 fixtures: 115 `strict-gate-*`, 12 `realtime-*`, 4 `routes-*`, 2 `request-upload-*`, 2 `glass-*`, `share-no-capability`, `adaptive-unsupported` and `custom-shader-without-capability`); the preflight-only capabilities (anchors, chromeless fullscreen, dead taps, the large budget) are not gates and are not computed
 - platform calls are ported (`platform.rs`: the call table, declared modules, permissions and background modes, arguments, the share, `links.open` and `permissions.request` argument rules, `into`, user gestures, and the strict policy's share and map marker asset inventory; 217 fixtures: 93 `platform-*`, 43 `share-*`, 27 `notify-*`, 18 `open-*`, 12 `gesture-*` and 24 others); the platform root blocks are ported too (`platform_blocks.rs`, in AutoMobile's `ROOT_BLOCK_CHECKS` order: realtime channels with their URL, header, protocol, callback, `statusKey`, reconnect and route rules, the auth, commerce, location, sensors and notifications blocks, media players and queues, `videoPlayer`, `map`, `webView`, captions, `castButton`, `cameraPreview` and `requires`; 126 fixtures: 54 `realtime-*`, 32 `media-*`, 13 `webview-*`, 7 `camera-*`, 5 `map-*` and 15 others); so are the other platform uses (`platform.rs`, AutoMobile's `useError` in scan order: `platform.on` handlers against the module's events and the sensors block, `{platform}` reads and `{platform:/...}` placeholders against each module's state keys (realtime channels, media players, notification channels), `equals`/`notEquals` against the union of a key's per-platform values, `{event}` scope, the commerce catalog, camera preview and webView call rules, and reserved emit names; 53 fixtures: 32 `platform-*`, 5 `notify-*`, 3 `media-*`, 3 `sensors-*`, 2 `commerce-*`, 2 `realtime-*`, 2 `webview-*` and 4 others); the realtime, notifications and media call rules are too (`realtime.rs`, `notify.rs`, `media.rs`, slotted into `module_call_error`; the timer and chat scroll rules are `timers.rs` and `chat_scroll.rs`); the auth call rules are not

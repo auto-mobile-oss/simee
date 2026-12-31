@@ -3,9 +3,10 @@
 //! Everything read from a mailbox is hostile. Nothing here indexes, allocates or addresses by it without a check, and
 //! every wait has a limit.
 
+use std::arch::asm;
 use std::fs::File;
 use std::io::{self, Write as _};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd as _, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
@@ -58,6 +59,12 @@ struct Shared {
     at: *mut u8,
     len: usize,
 }
+
+// SAFETY: a mapping is the process's, not a thread's. Its words are reached through atomics, and its other bytes only
+// by copies, of memory that stub processes write at any time anyway.
+unsafe impl Send for Shared {}
+// SAFETY: as above.
+unsafe impl Sync for Shared {}
 
 impl Shared {
     fn new(fd: RawFd, len: usize) -> io::Result<Self> {
@@ -162,6 +169,39 @@ impl Ram {
         self.map.len == 0
     }
 
+    /// The memory file, for another mapping of it.
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+
+    /// Makes the instructions at `offset` what a stub fetches, after the supervisor or a device
+    /// wrote them: the data cache is cleaned and the instruction cache invalidated by this
+    /// mapping's addresses. Panics outside the RAM.
+    pub fn sync_code(&self, offset: u64, len: u64) {
+        let start = self.map.at(offset, len).addr();
+        let ctr: u64;
+        // SAFETY: a register user code may read.
+        unsafe { asm!("mrs {0}, ctr_el0", out(reg) ctr, options(nostack, nomem)) };
+        let lines = |line: usize| (start & !(line - 1)..start + len as usize).step_by(line);
+        // IDC: the data cache needs no cleaning; DIC: the instruction cache no invalidation.
+        if ctr & (1 << 28) == 0 {
+            for at in lines(4 << ((ctr >> 16) & 15)) {
+                // SAFETY: cleaning a line of a live mapping of ours changes no contents.
+                unsafe { asm!("dc cvau, {0}", in(reg) at, options(nostack)) };
+            }
+        }
+        // SAFETY: a barrier.
+        unsafe { asm!("dsb ish", options(nostack)) };
+        if ctr & (1 << 29) == 0 {
+            for at in lines(4 << (ctr & 15)) {
+                // SAFETY: as above, for the instruction cache.
+                unsafe { asm!("ic ivau, {0}", in(reg) at, options(nostack)) };
+            }
+        }
+        // SAFETY: barriers.
+        unsafe { asm!("dsb ish", "isb", options(nostack)) };
+    }
+
     /// Panics outside the RAM: offsets are the supervisor's own.
     pub fn write(&self, offset: u64, data: &[u8]) {
         self.map.write(offset, data);
@@ -178,11 +218,15 @@ pub struct Config {
     pub base: u64,
     /// Loads of a word before sleeping, on both sides: `u64::MAX` spins, 0 sleeps at once.
     pub spin: u64,
+    /// The stub's threads run with their pointer authentication keys off: for a guest that is told
+    /// of no pointer authentication, whose signed returns must then be no-ops. Its `fork` needs no
+    /// [`Stub::fork`] then, as no key is left to keep.
+    pub no_pac: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { vcpus: 1, base: layout::BASE_HIGH, spin: 20_000 }
+        Self { vcpus: 1, base: layout::BASE_HIGH, spin: 20_000, no_pac: false }
     }
 }
 
@@ -295,7 +339,7 @@ impl Link {
 
 /// Writes the request page: the stub's constants and its filters.
 fn fill(channel: &Shared, config: Config, task_top: u64) {
-    let Config { vcpus, base, spin } = config;
+    let Config { vcpus, base, spin, no_pac } = config;
     let at = base + layout::REQUEST;
     let put = |offset: u64, value: u64| channel.word(offset).store(value, Ordering::Relaxed);
     // SAFETY: a plain query.
@@ -304,7 +348,10 @@ fn fill(channel: &Shared, config: Config, task_top: u64) {
     put(request::VCPUS, vcpus);
     put(request::TASK_TOP, task_top);
     put(request::SPIN, spin);
-    put(request::FEATURES, feature(23, layout::FEATURE_SME) | feature(48, layout::FEATURE_FPMR));
+    // SAFETY: a plain query. HWCAP_PACA: without it there is no key to turn off.
+    let paca = unsafe { libc::getauxval(libc::AT_HWCAP) } & (1 << 30) != 0;
+    let pac_off = if no_pac && paca { layout::FEATURE_NO_PAC } else { 0 };
+    put(request::FEATURES, feature(23, layout::FEATURE_SME) | feature(48, layout::FEATURE_FPMR) | pac_off);
     put(request::ACK_OK, 1);
     put(request::ACK_FAIL, 1 << 32);
     put(request::ALL_SIGNALS, u64::MAX);
@@ -357,6 +404,28 @@ fn send(socket: &OwnedFd, fds: [RawFd; 3]) -> io::Result<()> {
         std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(header).cast::<RawFd>(), 3);
         check(libc::sendmsg(socket.as_raw_fd(), &message, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) as _).map(drop)
     }
+}
+
+/// `SIGUSR1` to a stub's thread ([`Stub::thread`]).
+pub fn kick(pid: u32, tid: i32) -> io::Result<()> {
+    // SAFETY: integers only. `tgkill` reaches `tid` only while it is a thread of `pid`.
+    check(unsafe { libc::syscall(libc::SYS_tgkill, pid as i32, tid, libc::SIGUSR1) }).map(drop)
+}
+
+/// `CNTVCT_EL0`, the counter a stub's guest code reads with no trap.
+pub fn counter() -> u64 {
+    let value;
+    // SAFETY: a register user code may read. The barrier keeps it in program order.
+    unsafe { asm!("isb", "mrs {0}, cntvct_el0", out(reg) value, options(nostack)) };
+    value
+}
+
+/// `CNTFRQ_EL0`: [`counter`]'s ticks a second.
+pub fn counter_frequency() -> u64 {
+    let value;
+    // SAFETY: a register user code may read.
+    unsafe { asm!("mrs {0}, cntfrq_el0", out(reg) value, options(nostack, nomem)) };
+    value
 }
 
 pub struct Stub {
@@ -529,7 +598,8 @@ impl Stub {
                 let sleeping = self.channel.word32(at + mailbox::SLEEPING);
                 sleeping.store(1, Ordering::SeqCst);
                 fence(Ordering::SeqCst);
-                futex_wait(self.channel.word32(at + mailbox::EVENT), seen, Duration::from_millis(5));
+                let left = limit.saturating_sub(start.elapsed()).min(Duration::from_millis(5));
+                futex_wait(self.channel.word32(at + mailbox::EVENT), seen, left);
                 self.channel.word32(at + mailbox::SLEEPING).store(0, Ordering::SeqCst);
                 if self.channel.word32(at + mailbox::EVENT).load(Ordering::Acquire) != seen {
                     continue;
@@ -655,12 +725,16 @@ impl Stub {
         self.mapper(op, addr, len, prot, 0)
     }
 
+    /// The process and thread of a vCPU, for [`kick`] from another thread while this value lives.
+    pub fn thread(&self, vcpu: usize) -> (u32, i32) {
+        (self.pid(), self.vcpus[vcpu].tid)
+    }
+
     /// Interrupts a running thread: its next event is `SIGUSR1`. A guest can block the signal (with a forged signal
     /// frame); [`Stub::unblock`] then undoes that.
     pub fn kick(&mut self, vcpu: usize) -> io::Result<()> {
-        let tid = self.vcpus[vcpu].tid;
-        // SAFETY: integers only.
-        check(unsafe { libc::syscall(libc::SYS_tgkill, self.pid() as i32, tid, libc::SIGUSR1) }).map(drop)
+        let (pid, tid) = self.thread(vcpu);
+        kick(pid, tid)
     }
 
     /// Clears a thread's signal mask with `ptrace`, which no mask stops, and lets it go.

@@ -115,3 +115,41 @@ fn a_real_kernel_goes_where_its_header_asks() {
     assert_eq!(kernel_end(0x100_0000, 0x180_0000, 2 << 30), Some(0x280_0000));
     assert_eq!(initrd_addr(0x12_3456, 0x280_0000, 0x7fff_ffff, 2 << 30), Some(0x7fed_c000));
 }
+
+#[test]
+fn a_stub_page_is_a_ram_page_in_a_window_and_never_the_stubs_region() {
+    let ram = split(0x4000_0000, 0x10_0000, 0x1_0000_0000, 0x10_0000).expect("split");
+    let base = 1u64 << 40;
+    let windows = Windows { low_top: base - 0x20_0000, high_bottom: base + (1 << 32), high_top: (1 << 48) - 0x20_0000 };
+    let edges = [
+        0,
+        1,
+        PAGE,
+        0x4000_0000,
+        0x400f_f000,
+        0x4010_0000,
+        0x1_0000_0000,
+        0x1_000f_f000,
+        0x1_0010_0000,
+        windows.low_top,
+        windows.low_top + PAGE,
+        base,
+        base + (1 << 32) - PAGE,
+        windows.high_bottom,
+        windows.high_top,
+        windows.high_top + PAGE,
+        u64::MAX - PAGE + 1,
+        u64::MAX,
+    ];
+    let mut accepted = 0;
+    for va in edges {
+        for pa in edges {
+            let Some(off) = stub_page(ram, windows, va, pa) else { continue };
+            accepted += 1;
+            assert!(va % PAGE == 0 && (va <= windows.low_top || (va >= windows.high_bottom && va <= windows.high_top)));
+            assert_eq!(off, pa - ram.base);
+            assert_eq!(ram_offset(ram, pa, PAGE), Some(off));
+        }
+    }
+    assert!(accepted > 0);
+}

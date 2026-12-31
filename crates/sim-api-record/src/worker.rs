@@ -19,11 +19,12 @@ fn store() -> Result<RecordingStore, String> {
 }
 
 /// What a long-lived front end does at startup: when recordings wait for the transcode (`segments`,
-/// or `transcoding` from a crash; never `transcode_off`; or a WebM whose audio a transcode kept, #1904), a worker thread drains them if no
-/// process holds the lock. Never waits.
+/// or `transcoding` from a crash; never `transcode_off`; or a WebM whose audio a transcode kept, #1904),
+/// or an ended hold or a crash left something to remove (#6298), a worker thread sees to it if no process
+/// holds the lock. Never waits.
 pub fn startup_scan() {
     let Ok(store) = store() else { return };
-    if crate::transcode::has_work(&store).unwrap_or(false) {
+    if crate::transcode::has_work(&store).unwrap_or(false) || store.needs_sweep().unwrap_or(false) {
         crate::transcode::kick(store.root().to_owned());
     }
 }

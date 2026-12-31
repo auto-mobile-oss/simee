@@ -15,7 +15,9 @@
 //! its predecessor left behind (killed without a shutdown) stops that group first. A host with no
 //! usable ffmpeg marks what is queued `transcode_off` with `transcode_off:<install hint>`, so it
 //! doesn't wait forever and doesn't count against the backlog. The WebM and its directory entry
-//! are fsynced before the manifest says `webm`, and `video/` goes only after that.
+//! are fsynced before the manifest says `webm`, and `video/` goes only after that: at once, or once no
+//! client holds the recording ([`sim_recording::recording::hold`]). Each worker begins with a sweep of what
+//! an ended hold or a crash left.
 //!
 //! Audio a job kept after an I/O failure (`audio_kept:`: the WebM committed, `audio/` left) is
 //! retried by `retry_audio` on a worker's next pass (#1904): the video is copied, not
@@ -479,6 +481,7 @@ impl From<String> for Stop {
 /// Runs every pending job, one at a time, until none is left; `Ok(0)` when another process holds
 /// the host lock. Stops with the error when the host can't transcode at all (no ffmpeg).
 pub(crate) fn drain(store: &RecordingStore, env: &Env) -> Result<usize, String> {
+    let _ = store.sweep();
     drain_with(store, env, &|| {})
 }
 
@@ -597,6 +600,7 @@ fn work(root: &Path) {
 /// holding it runs the queue, so nothing is marked then. A WebM whose sound was kept is final as it is,
 /// and its manifest is made to say so when a retry was cut off.
 pub(crate) fn mark_unavailable(store: &RecordingStore, why: &str) -> io::Result<usize> {
+    let _ = store.sweep();
     let Some(_lock) = host_lock(store.root())? else { return Ok(0) };
     let mut marked = 0;
     for m in store.list(None)?.into_iter().filter(is_pending) {
@@ -842,11 +846,8 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
                 })
                 .map_err(|e| e.to_string())?;
             // The manifest says `webm` (and the WebM is durable, see `encode`) before the segments
-            // go: a crash between leaves both.
-            let _ = fs::remove_dir_all(dir.join("video"));
-            if matches!(fate, AudioFate::Muxed(_) | AudioFate::Dropped(_)) {
-                let _ = fs::remove_dir_all(dir.join(pcm::DIR));
-            }
+            // go: a crash between leaves both, for the next worker's sweep, and so does a client's hold.
+            let _ = store.clear_superseded(device, id);
             Ok(Outcome::Committed)
         }
         Err(Stop::Interrupted(reason)) => {
@@ -915,7 +916,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
                     }
                 })
                 .map_err(|e| e.to_string())?;
-            let _ = fs::remove_dir_all(dir.join(pcm::DIR));
+            let _ = store.clear_superseded(device, id);
             Ok(Outcome::Committed)
         }
         Err(Stop::Interrupted(reason)) => Ok(Outcome::Interrupted(reason)),

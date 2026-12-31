@@ -3555,7 +3555,7 @@ mod tests {
     /// out to [`BACKEND_SHARDS`] tests that nextest runs side by side: every method is in exactly one.
     fn every_declared_android_method_says_which_backend_ran(shard: usize) {
         let (mut s, root, _adb, _emulator, agent) = agent_session(&format!("backends{shard}"));
-        for (method, platform, native, stock) in crate::backend::DECLARED.iter().skip(shard).step_by(BACKEND_SHARDS) {
+        for (method, platform, native, stock) in crate::backend::rows().collect::<Vec<_>>().iter().skip(shard).step_by(BACKEND_SHARDS) {
             // `app_ops` and `notification_policy` (#2472), and `tasks`' dump (#2483): the agent runs
             // their service commands on the fake guest; every other method's agent ops answer from
             // its own tables.

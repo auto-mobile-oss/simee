@@ -16,10 +16,12 @@ answers and ends the process. Calls side by side are separate processes.
 | `steps` | as on Android: `observe`, `screenshot [PATH]`, `tap`, `hold`, `swipe`, `text`. X,Y are the screenshot's pixels, as in `tap` and `observe` on a simulator. `back` is refused: iOS has no such button |
 | `runtime` | the iOS version, such as `26.5` (default: the newest installed one that is on the list below) |
 | `force` | run on a version that isn't on the list |
-| `network` | the app may use the network (default: no) |
+| `network` | the app may use the network (default: no; yes with `sandbox: false`) |
+| `dns` | the run's own names, on a network: `{hosts?, servers?}`, as on Android. `native/dns.c`, injected into the app, answers them |
+| `sandbox` | `false` runs the run's processes unconfined, as this user |
 | `timeout_s` | as on Android |
 
-`activity`, `strict`, `install` and `system_image` are Android's, and an iOS call that gives one is refused; so is `sandbox: false`. The answer
+`activity`, `strict`, `install` and `system_image` are Android's, and an iOS call that gives one is refused. The answer
 has Android's shape, with `platform`, `bundle_id`, `pid` and `sandboxed`. `exact` is always false. A feature that needs another
 process is listed in `stood_in` as `outside`, with the words "not available here".
 
@@ -42,7 +44,9 @@ on the list is refused before a process starts, unless `force`.
 
 ## The sandbox
 
-Always on, and nothing lifts it: `sandbox: false` is refused, and `force` is about the iOS version alone. A run is three confined
+On unless the caller says `sandbox: false`; `force` is about the iOS version alone. The launcher is told by its MODE argument
+(`sim_core::host_app_ios::launch_mode`), not by anything in the app or the environment: `open` confines nothing, `offline` only takes the
+network away. Everything below is about a sandboxed run. A run is three confined
 programs, four with the network, each with a profile of its own (`sim_core::host_app_ios::profiles`):
 
 | Program | What it may do |

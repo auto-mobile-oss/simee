@@ -14,10 +14,11 @@
   - `attach.rs` (what `recording_attach` and the perf window decide: an attachment's kind and checked name, a perf record's range on the recording clock, filling a sample gap from the store, #1045);
   - `client.rs` (tracks a client adds, #6296: the row kinds, `check` with its limits and the secrets taken out before anything is written, live order and open spans in `Ledger`, `arrange` for an import, `Batches` for a repeated call, `join` for a reader, `overlapping` for a cut to a range; no file I/O);
   - `device_state.rs` (the device-state track, #6295: hinge angle, posture, lit screen, rotation; `Coalescer` makes rows of a source's readings, `DeviceStates::at` says how the device was at a time, with the angle drawn between rows while the hinge moves);
-  - `queue.rs` (the host's transcode queue as the directories, `transcode.lock`, the quota and backlog limits and their refusals, #1064)
+  - `queue.rs` (the host's transcode queue as the directories, `transcode.lock`, the quota and backlog limits and their refusals, #1064, and what of it only holds keep, #6298)
   - and `feed.rs` (the bounded drop-oldest queue behind `record_feed`);
   - `files.rs` (which files of a recording a client may copy, #6298: the journal `files.jsonl`, what each listed file promises, and `settle`, which seals what a finished or crashed recording has left; tests in `files/tests.rs`);
   - `har.rs` (a recording's flows as HAR 1.2, #1069: wall times through the clock snapshots, `range` clipping; redaction is the caller's);
+  - `hold.rs` (a client's hold on a recording it copies, #6298: `hold.json`, its length and label, what it stops, the removal under `manifest.lock` of what a WebM replaced, and the sweep after an ended hold or a crash; tests in `hold/tests.rs`);
   - `host_text.rs` (another program's words as a manifest may hold them, #6294: `mask` takes out host paths, home folders and the user's name, and names a recording's own files from its directory);
   - the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`;
   - every rewrite of an existing manifest goes through `update` under `manifest.lock` (`create` and `recover` write under it too, `delete` and `prune` re-check under it);

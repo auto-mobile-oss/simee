@@ -289,6 +289,8 @@ fn through_the_cache(dir: &Path, version: &str, changes: &[(&str, &str)]) -> (Ve
         app: &check_app(&bundle, version).expect("an app"),
         steps: &[],
         network: false,
+        dns: None,
+        sandbox: true,
         work: &work,
         shader_cache: &shaders,
         timeout: Duration::from_secs(120),

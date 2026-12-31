@@ -102,6 +102,16 @@ sleep 3
 shot settings
 python3 -I scripts/ci/container-display.py "$s" "$avd/simee/display.sock"
 python3 -I scripts/ci/container-net.py "$s"
+# Android's own recorder, whose encoder takes its buffers from the supervisor's heap.
+ash screenrecord --time-limit 4 /data/local/tmp/r.mp4 >"$out/record.txt" &
+recorder=$!
+sleep 1
+ash input keyevent HOME
+sleep 1
+ash am start -a android.settings.SETTINGS >/dev/null
+wait "$recorder" || true
+timeout 30 adb -s "$s" pull /data/local/tmp/r.mp4 "$out/r.mp4" >/dev/null 2>&1 || true
+python3 -I scripts/ci/container-record.py "$out/r.mp4" || { cat "$out/record.txt" && exit 1; }
 crashed=$(timeout 30 adb -s "$s" logcat -d -b crash | grep -E 'FATAL EXCEPTION|Fatal signal' || true)
 [ -z "$crashed" ] || echo "::warning::crashes in the log: $(echo "$crashed" | head -3 | tr '\n' ' ')"
 

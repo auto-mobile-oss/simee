@@ -558,6 +558,8 @@
                 PrototypeMapView(node: node, model: model)
             case "videoPlayer":
                 PrototypeVideoPlayerView(node: node, model: model)
+            case "castButton":
+                PrototypeCastButtonView(node: node, model: model)
             case "webView":
                 if let module = model.platformRegistry.modules["webview"] as? PrototypeWebViewModule {
                     PrototypeWebViewView(node: node, url: interpolated(node.webViewURL), module: module, model: model)
