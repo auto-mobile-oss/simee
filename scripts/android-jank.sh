@@ -72,7 +72,8 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 c1=$(cpu); t1=$(now)
 stats=$(adb_out shell dumpsys gfxinfo "$pkg") || exit 1
-printf '%s\n' "$stats" | grep -q 'Total frames rendered' || fail "no 'Total frames rendered' in gfxinfo of $pkg on $serial"
+# Not through a pipe: `grep -q` leaves at the first match, and with pipefail a printf still writing then fails the check.
+grep -q 'Total frames rendered' <<<"$stats" || fail "no 'Total frames rendered' in gfxinfo of $pkg on $serial"
 field() { printf '%s\n' "$stats" | grep -m1 "$1" | sed -E "s/.*$1:? *//; s/ms.*//; s/ .*//"; }
 janky=$(printf '%s\n' "$stats" | grep -m1 'Janky frames:' | sed -E 's/.*\(([0-9.]+)%\).*/\1/')
 cpu_pct=$( [ -n "$pid" ] && awk -v a="$c0" -v b="$c1" -v t0="$t0" -v t1="$t1" 'BEGIN { printf "%.0f", (b - a) * 100 / (t1 - t0) }')
