@@ -1,15 +1,17 @@
 //! The timeline of an open recording (#1066; docs/design/record-playback.md section 7,
-//! "Timeline"): one lane per track under the playback screen's transport, drawn from
-//! `sim_recording::timeline::lanes`.
+//! "Timeline"): one lane per track under the playback screen's transport, painted from
+//! `sim_recording::timeline::list`, the shapes the web player paints too; the colors are chosen here
+//! ([`color`]).
 //!
 //! - **Lanes**, top to bottom: the video (a filmstrip's place until the player supplies
-//!   thumbnails), input (taps as dots, swipes as bars), device events, app events and crashes,
+//!   thumbnails), input (taps as dots, swipes as bars), device events with
+//!   the hinge's movements and screen changes, app events and crashes,
 //!   network flows (bars colored by status, overlapping flows in rows), logs (density, errors as
 //!   ticks), signposts (an iOS collection's intervals in rows; shown when the recording has one), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`),
 //!   attachments (bars) and markers. Pressing a lane's name hides it; the hidden ones are chips
 //!   under the lanes that show them again ([`crate::registry::Prefs`]' `timeline_hidden`).
 //! - **Data** is read once on a thread of its own from `recording` and `recording_events` pages
-//!   ([`read`]); drawing then costs the width, not the row count: each lane is a bounded number of
+//!   ([`read`]), the device's states from the recording's file; drawing then costs the width, not the row count: each lane is a bounded number of
 //!   primitives per pixel column for the span on screen, and the lanes are one memoized canvas
 //!   that a hover or a cursor move doesn't rebuild.
 //! - **Gestures.** The pointer's item is named in a tooltip. A click on a lane moves the cursor
@@ -29,15 +31,30 @@ use rune::{Color, Drag, El, LineCap, Phase, Shape, Tx, Waker, canvas, col, el, m
 use serde_json::{Value, json};
 use sim_api::Session;
 use sim_recording::recording::Manifest;
+use sim_recording::recording::device_state::DeviceStates;
 use sim_recording::recording::events::{Event, Flow, Sample};
 use sim_recording::recording::perfetto_export::Signpost;
-use sim_recording::timeline::lanes::{self, Data, Glyph, Hit, Lane, Press, RULER_H, Target, Tone, View};
+use sim_recording::timeline::lanes::{self, Data, Hit, Lane, Press, RULER_H, Target, Tone, View};
+use sim_recording::timeline::list::{self, List, Over, Role};
 use sim_recording::timeline::{Cursor, Track};
 
 use crate::State;
 
 /// How the timeline reaches the API: `sim_api::call_method`, or a stand-in in tests.
 pub type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
+
+/// How the timeline gets the device-state track, which `recording_events` hasn't got: from the
+/// recording's file ([`states`]), or a stand-in in tests.
+pub type States = fn(&Manifest) -> Result<Option<DeviceStates>, String>;
+
+/// The device-state track of a recording on this host.
+fn states(manifest: &Manifest) -> Result<Option<DeviceStates>, String> {
+    if manifest.tracks.device_state.is_none() {
+        return Ok(None);
+    }
+    let (dir, manifest) = sim_api::open_recording(&manifest.id)?;
+    sim_recording::playback::read_device_states(&dir, &manifest.tracks)
+}
 
 pub const KEY: &str = "timeline";
 pub const LANES_KEY: &str = "timeline-lanes";
@@ -72,7 +89,15 @@ pub struct Hover {
     pub y: f32,
 }
 
-type Loaded = Arc<Mutex<Option<Result<(Manifest, Data), String>>>>;
+type Loaded = Arc<Mutex<Option<Result<Tracks, String>>>>;
+
+/// What [`read`] finds.
+pub struct Tracks {
+    pub manifest: Manifest,
+    pub data: Data,
+    /// Why a part of it is missing.
+    pub missing: Option<String>,
+}
 
 /// One open recording's timeline: what is on screen and what it draws.
 pub struct Timeline {
@@ -82,7 +107,7 @@ pub struct Timeline {
     /// Bumped when the data or the view changes: the lanes' memo key.
     pub generation: u64,
     pub hover: Option<Hover>,
-    /// Why the tracks can't be read, or that they are being read.
+    /// Why the tracks or some of them can't be read, or that they are being read.
     pub status: Option<String>,
     loaded: Loaded,
 }
@@ -108,7 +133,7 @@ impl Timeline {
         let (slot, id) = (tl.loaded.clone(), id.to_owned());
         let spawned = std::thread::Builder::new().name("simee-timeline-read".into()).spawn(move || {
             let mut session = Session::default();
-            let out = read(&mut |method: &str, p: &Value| call(&mut session, method, p), &id);
+            let out = read(&mut |method: &str, p: &Value| call(&mut session, method, p), states, &id);
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(out);
             if let Some(w) = waker {
                 w();
@@ -124,11 +149,11 @@ impl Timeline {
     pub fn poll(&mut self) -> bool {
         let Some(out) = self.loaded.lock().unwrap_or_else(PoisonError::into_inner).take() else { return false };
         match out {
-            Ok((manifest, data)) => {
+            Ok(Tracks { manifest, data, missing }) => {
                 let width = self.view.width();
                 self.view = View::new(manifest.span.t1_ns.max(self.view.duration_ns()), width);
                 self.data = Arc::new(data);
-                self.status = None;
+                self.status = missing;
             }
             Err(e) => self.status = Some(format!("Can't read the recording's tracks: {}", e.lines().next().unwrap_or(&e))),
         }
@@ -142,7 +167,7 @@ impl Timeline {
 }
 
 /// Reads a recording's manifest and every track's pages into the lanes' data.
-pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, id: &str) -> Result<(Manifest, Data), String> {
+pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, states: States, id: &str) -> Result<Tracks, String> {
     let manifest: Manifest = serde_json::from_value(call("recording", &json!({"id": id}))?).map_err(|e| e.to_string())?;
     let mut data = Data::default();
     for a in &manifest.attachments {
@@ -155,6 +180,20 @@ pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, id: &st
             }
             true
         })?;
+    }
+    // A track that can't be read leaves its rows out, not the whole timeline, and says so.
+    let mut missing = None;
+    match states(&manifest) {
+        Ok(None) => {}
+        Ok(Some(states)) => {
+            // A line that isn't a row is skipped; the manifest says how many there were.
+            let (rows, count) = (states.rows().len() as u64, manifest.tracks.device_state.as_ref().map_or(0, |t| t.count));
+            if rows < count {
+                missing = Some(format!("Can't read the device's states: {rows} of {count} rows are readable"));
+            }
+            data.push_device_states(&states);
+        }
+        Err(e) => missing = Some(format!("Can't read the device's states: {}", e.lines().next().unwrap_or(&e))),
     }
     for log in &manifest.tracks.logs {
         pages(call, id, "logs", Some(&log.source), None, &mut |row| {
@@ -188,7 +227,7 @@ pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, id: &st
         });
     }
     data.finish();
-    Ok((manifest, data))
+    Ok(Tracks { manifest, data, missing })
 }
 
 /// Every page of one track, oldest first, the rows matching `q` when it is given (the API's
@@ -267,124 +306,73 @@ fn lane_color(track: Track) -> Color {
     }
 }
 
-/// The lanes `tl` shows with `hidden` left out: the signposts lane only when the recording has a
-/// collection, which is an iOS one and rare.
+/// The lanes `tl` shows with `hidden` left out.
 pub fn laid_out(tl: &Timeline, hidden: &[Track]) -> Vec<Lane> {
-    let mut out = hidden.to_vec();
-    if tl.data.signposts.is_empty() {
-        out.push(Track::Signposts);
+    lanes::layout_of(&tl.data, hidden, GAP)
+}
+
+/// The list's sizes here.
+fn theme() -> list::Theme {
+    list::Theme { gap: GAP, ..Default::default() }
+}
+
+/// A shape's color.
+fn color(role: Role, t: Theme) -> Color {
+    let marked = |track, tone| if tone == Tone::Plain { lane_color(track) } else { tone_color(tone) };
+    match role {
+        Role::Ruler => t.separator,
+        Role::Tick | Role::Video => t.separator.alpha(0.35),
+        Role::Divider => t.separator.alpha(0.5),
+        Role::Label | Role::AttachmentName => t.text_secondary,
+        Role::Dot(track, tone) => marked(track, tone),
+        Role::Bar(track, tone) => marked(track, tone).alpha(0.85),
+        Role::Lines => t.text_secondary.alpha(0.55),
+        Role::Error => tone_color(Tone::Failed),
+        Role::Spread(i) => tok::accent(i, true).alpha(0.5),
+        Role::Metric(i) => tok::accent(i, true),
+        Role::Attachment => lane_color(Track::Attachments).alpha(0.45),
+        Role::AttachmentStart => lane_color(Track::Attachments),
+        Role::Range => tok::accent(0, true).alpha(0.16),
+        Role::Pointer => t.text_secondary.alpha(0.6),
+        Role::Playhead => tok::accent(0, true),
     }
-    lanes::layout(&out, GAP)
 }
 
-/// The lanes' height under the ruler.
-fn lanes_h(layout: &[Lane]) -> f32 {
-    layout.last().map_or(0.0, |l| l.y + l.h)
-}
-
-/// Draws one event lane's glyphs.
-fn glyphs(mut shape: Shape, glyphs: &[Glyph], top: f32, row_h: f32, track: Track) -> Shape {
-    for g in glyphs {
-        let y = top + f32::from(g.row) * row_h;
-        let color = if g.tone == Tone::Plain { lane_color(track) } else { tone_color(g.tone) };
-        if g.bar {
-            let w = (g.c1 - g.c0 + 1) as f32;
-            shape = shape.rect([g.c0 as f32, y + row_h * 0.25, w, (row_h * 0.5).max(2.0)], color.alpha(0.85));
-        } else {
-            let x = g.c0 as f32 + 0.5;
-            let r = if g.count > 1 { 3.5 } else { 2.5 };
-            shape = shape.line([x, y + row_h / 2.0], [x, y + row_h / 2.0], r * 2.0, LineCap::Round, color);
-        }
+/// The list's shapes but its texts, which are elements of their own.
+fn paint(list: &List, t: Theme) -> Shape {
+    let [w, h] = list.size;
+    let mut shape = Shape::with_capacity(list.shapes.len()).view_box(w, h);
+    for s in &list.shapes {
+        let color = color(s.role(), t);
+        shape = match s {
+            list::Shape::Rect { at, .. } => shape.rect(*at, color),
+            list::Shape::Line { from, to, width, .. } => shape.line(*from, *to, *width, LineCap::Butt, color),
+            list::Shape::Mark { from, to, width, .. } => shape.line(*from, *to, *width, LineCap::Round, color),
+            list::Shape::Path { points, width, .. } => shape.stroke(&list.points[points.clone()], *width, color),
+            list::Shape::Text { .. } => shape,
+        };
     }
     shape
 }
 
-/// The lanes as one canvas: the ruler's ticks, each shown lane's marks and the lane rules. What
-/// moves with the pointer or the cursor is drawn over it apart ([`marks_over`]).
+#[cfg(test)]
+thread_local! {
+    /// How often this thread drew the lanes.
+    static DRAWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The lanes as one canvas, with the ruler's labels. What moves with the pointer or the cursor is
+/// drawn over it apart ([`marks_over`]).
 fn lanes_canvas(tl: &Timeline, layout: &[Lane], t: Theme) -> El {
-    let v = &tl.view;
-    let w = v.columns() as f32;
-    let h = RULER_H + lanes_h(layout);
-    let mut shape = Shape::new().view_box(w, h);
-    let (ticks, _) = lanes::ruler(v);
-    for (x, _) in &ticks {
-        shape = shape.line([*x, RULER_H - 5.0], [*x, h], 1.0, LineCap::Butt, t.separator.alpha(0.35));
-    }
-    shape = shape.line([0.0, RULER_H - 0.5], [w, RULER_H - 0.5], 1.0, LineCap::Butt, t.separator);
-    let d = &tl.data;
-    for lane in layout {
-        let top = RULER_H + lane.y;
-        if lane.y > 0.0 {
-            shape = shape.line([0.0, top - GAP / 2.0], [w, top - GAP / 2.0], 1.0, LineCap::Butt, t.separator.alpha(0.5));
-        }
-        shape = match lane.track {
-            // The filmstrip's place: a band the player's thumbnails will fill.
-            Track::Video => shape.rect([0.0, top + 3.0, w, lane.h - 6.0], t.separator.alpha(0.35)),
-            Track::Input | Track::Device | Track::App | Track::Markers => {
-                let items = d.items(lane.track).map(|i| lanes::marks(v, i)).unwrap_or_default();
-                glyphs(shape, &items, top, lane.h, lane.track)
-            }
-            Track::Network => glyphs(shape, &lanes::flows(v, d), top, lane.h / lanes::FLOW_ROWS as f32, Track::Network),
-            Track::Signposts => glyphs(shape, &lanes::signposts(v, d), top, lane.h / lanes::FLOW_ROWS as f32, Track::Signposts),
-            Track::Logs => {
-                let density = lanes::logs(v, d);
-                for c in 0..density.counts.len() {
-                    let level = density.level(c);
-                    if level > 0.0 {
-                        let bh = (lane.h - 2.0) * level;
-                        shape = shape.rect([c as f32, top + lane.h - 1.0 - bh, 1.0, bh], t.text_secondary.alpha(0.55));
-                    }
-                    if density.errors[c] > 0 {
-                        shape =
-                            shape.line([c as f32 + 0.5, top], [c as f32 + 0.5, top + lane.h], 1.0, LineCap::Butt, tone_color(Tone::Failed));
-                    }
-                }
-                shape
-            }
-            Track::Perf => {
-                let row_h = lane.h / lanes::PERF_METRICS.len() as f32;
-                for (i, metric) in lanes::PERF_METRICS.iter().enumerate() {
-                    let sp = lanes::spark(v, d, metric);
-                    let (y0, ih) = (top + i as f32 * row_h + 1.5, row_h - 3.0);
-                    let y = |f: f32| y0 + ih * (1.0 - f);
-                    let color = tok::accent(i, true);
-                    let mut line = Vec::new();
-                    for (c, col) in sp.cols.iter().enumerate() {
-                        let Some([lo, hi, last]) = *col else { continue };
-                        let x = c as f32 + 0.5;
-                        if hi > lo {
-                            shape = shape.line([x, y(lo)], [x, y(hi)], 1.0, LineCap::Butt, color.alpha(0.5));
-                        }
-                        line.push([x, y(last)]);
-                    }
-                    shape = match line.len() {
-                        0 => shape,
-                        1 => shape.line(line[0], line[0], 3.0, LineCap::Round, color),
-                        _ => shape.stroke(line, 1.5, color),
-                    };
-                }
-                shape
-            }
-            Track::Attachments => {
-                for b in lanes::attachments(v, d) {
-                    let bw = (b.c1 - b.c0 + 1) as f32;
-                    shape = shape.rect([b.c0 as f32, top + 3.0, bw, lane.h - 6.0], lane_color(Track::Attachments).alpha(0.45));
-                    shape = shape.line(
-                        [b.c0 as f32 + 0.5, top + 3.0],
-                        [b.c0 as f32 + 0.5, top + lane.h - 3.0],
-                        1.0,
-                        LineCap::Butt,
-                        lane_color(Track::Attachments),
-                    );
-                }
-                shape
-            }
-        };
-    }
-    let mut out = el().size(w, h).radius(radius::SM).fill(t.hover).child(canvas(shape).size(w, h).inert());
-    for (x, label) in ticks {
-        if x + 2.0 < w - 24.0 {
-            out = out.child(text(label).font(type_::LABEL).color(t.text_secondary).absolute(x + 3.0, 0.0).inert());
+    #[cfg(test)]
+    DRAWN.with(|n| n.set(n.get() + 1));
+    let mut list = List::default();
+    list.draw(&tl.view, &tl.data, layout, &theme());
+    let [w, h] = list.size;
+    let mut out = el().size(w, h).radius(radius::SM).fill(t.hover).child(canvas(paint(&list, t)).size(w, h).inert());
+    for s in list.shapes {
+        if let list::Shape::Text { at: [x, y, ..], text: label, role } = s {
+            out = out.child(text(label).font(type_::LABEL).color(color(role, t)).absolute(x, y).inert());
         }
     }
     out
@@ -392,25 +380,11 @@ fn lanes_canvas(tl: &Timeline, layout: &[Lane], t: Theme) -> El {
 
 /// What the pointer and the cursor put over the lanes: the selected range, the hover line and
 /// the playhead.
-fn marks_over(tl: &Timeline, cursor: &Cursor, h: f32, t: Theme) -> Shape {
-    let v = &tl.view;
-    let w = v.columns() as f32;
-    let mut shape = Shape::new().view_box(w, h);
-    if let Some((a, b)) = cursor.range {
-        let (x0, x1) = (v.x_of(a).clamp(0.0, w), v.x_of(b).clamp(0.0, w));
-        if x1 > x0 {
-            shape = shape.rect([x0, 0.0, (x1 - x0).max(1.0), h], tok::accent(0, true).alpha(0.16));
-        }
-    }
-    if let Some(hv) = &tl.hover {
-        shape = shape.line([hv.x, 0.0], [hv.x, h], 1.0, LineCap::Butt, t.text_secondary.alpha(0.6));
-    }
-    let x = v.x_of(cursor.t_ns);
-    if (0.0..=w).contains(&x) {
-        shape = shape.line([x, 0.0], [x, h], 1.5, LineCap::Butt, tok::accent(0, true));
-        shape = shape.line([x, 2.0], [x, RULER_H - 4.0], 6.0, LineCap::Round, tok::accent(0, true));
-    }
-    shape
+fn marks_over(tl: &Timeline, cursor: &Cursor, layout: &[Lane], t: Theme) -> Shape {
+    let mut list = List::default();
+    let over = Over { t_ns: cursor.t_ns, range: cursor.range, pointer: tl.hover.as_ref().map(|hv| hv.x) };
+    list.draw_over(&tl.view, &over, layout, &theme());
+    paint(&list, t)
 }
 
 /// The pointer at `(x, y)` in the lanes' points: the item under it, if it is over a lane.
@@ -472,7 +446,7 @@ impl Names {
 /// [`view`] with the host's lane names.
 pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: Theme, dark: bool, hooks: Hooks<S>, names: Names) -> El {
     let layout = laid_out(tl, hidden);
-    let h = RULER_H + lanes_h(&layout);
+    let h = list::height(&layout, &theme());
     let w = tl.view.columns() as f32;
     let hidden_bits: u16 = hidden.iter().fold(0, |b, t| b | 1 << Track::ALL.iter().position(|a| a == t).unwrap_or(0));
     let key = (tl.id.clone(), tl.generation, tl.view.t0(), tl.view.t1(), w.to_bits(), dark, hidden_bits);
@@ -486,7 +460,7 @@ pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], 
         .size(w, h)
         .radius(radius::SM)
         .child(base)
-        .child(canvas(marks_over(tl, cursor, h, t)).size(w, h).absolute(0.0, 0.0).inert())
+        .child(canvas(marks_over(tl, cursor, &layout, t)).size(w, h).absolute(0.0, 0.0).inert())
         .on_drag(move |s: &mut S, d: &mut Drag, _: &mut Tx| on_drag(s, d, &hidden_list, hooks))
         .on_pointer_move_local(move |s: &mut S, p: rune::PointerEvent, _: &mut Tx| {
             if let Some((tl, _)) = (hooks.at)(s) {
@@ -588,7 +562,7 @@ pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], 
     )));
     if names.chips && !hidden.is_empty() {
         let mut chips = row().w_full().gap(6.0).pl(LABEL_W).child(text("Hidden:".to_owned()).font(type_::LABEL).color(t.text_secondary));
-        for &track in hidden.iter().filter(|&&t| t != Track::Signposts || !tl.data.signposts.is_empty()) {
+        for &track in hidden.iter().filter(|&&t| tl.data.has_lane(t)) {
             chips = chips.child(
                 text(format!("+ {}", (names.label)(track)))
                     .key(hidden_key(track))

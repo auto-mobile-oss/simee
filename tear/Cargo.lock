@@ -2647,12 +2647,33 @@ name = "simee-emu-a64dec"
 version = "0.7.1"
 
 [[package]]
+name = "simee-emu-a64gen"
+version = "0.7.1"
+dependencies = [
+ "simee-emu-a64cpu",
+ "simee-emu-a64dec",
+]
+
+[[package]]
 name = "simee-emu-a64interp"
 version = "0.7.1"
 dependencies = [
  "simee-emu-a64cpu",
  "simee-emu-a64dec",
  "simee-emu-a64walk",
+]
+
+[[package]]
+name = "simee-emu-a64run"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "simee-emu-a64cpu",
+ "simee-emu-a64gen",
+ "simee-emu-a64interp",
+ "simee-emu-a64walk",
+ "simee-emu-hvf",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2852,6 +2873,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-shootdown"
+version = "0.7.1"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "simee-emu-sparse"
 version = "0.7.1"
 dependencies = [
@@ -2889,6 +2917,7 @@ dependencies = [
  "simee-core",
  "simee-emu-a64cpu",
  "simee-emu-a64interp",
+ "simee-emu-a64run",
  "simee-emu-a64walk",
  "simee-emu-arm64stub",
  "simee-emu-diskmath",
@@ -2905,6 +2934,7 @@ dependencies = [
  "simee-emu-pipeframe",
  "simee-emu-proto",
  "simee-emu-rammap",
+ "simee-emu-shootdown",
  "simee-emu-sparse",
  "simee-emu-ticks",
  "simee-emu-virtq",
@@ -3173,6 +3203,7 @@ dependencies = [
  "simee-emu-libset",
  "simee-emu-proto",
  "simee-emu-sparse",
+ "simee-emu-stubproto",
  "simee-emu-vmm",
  "simee-emu-x86cache",
  "simee-emu-x86cpu",

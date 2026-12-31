@@ -1,6 +1,11 @@
 //! What a stopped guest thread costs through the stub, and through `ptrace` instead: nanoseconds for one trapped system
 //! call or one page fault, the median, least and greatest of 9 rounds. arm64 Linux only;
 //! `.github/workflows/arm64-stub-gate.yml` runs it (docs/research/arm64-translator.md).
+//!
+//! `stub_costs trap <unpinned|one|two>` is one sample for `scripts/bench/arm64-trap.sh`: a trapped call and a page fault
+//! through the stub at its default spin, with the supervisor and the stub's threads left to the host's scheduler, on
+//! one processor, or on two. It uses the crate's public API only, so that the script can build this file against an
+//! older crate too.
 
 #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
 fn main() {
@@ -35,11 +40,58 @@ mod lab {
         (ram, stub)
     }
 
+    /// Which processors the supervisor and the stub's threads may use.
+    #[derive(Clone, Copy)]
+    struct Placement {
+        supervisor: usize,
+        stub: usize,
+    }
+
+    fn set_affinity(tid: i32, set: &libc::cpu_set_t) {
+        // SAFETY: a set in a local of the size given; `tid` is a thread of ours or of our stub's.
+        assert_eq!(unsafe { libc::sched_setaffinity(tid, size_of_val(set), set) }, 0, "affinity of {tid}");
+    }
+
+    fn affinity() -> libc::cpu_set_t {
+        // SAFETY: a set of this thread, in a local of the size given.
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            assert_eq!(libc::sched_getaffinity(0, size_of_val(&set), &mut set), 0);
+            set
+        }
+    }
+
+    fn only(cpu: usize) -> libc::cpu_set_t {
+        // SAFETY: a zeroed set, then one processor the host said this thread may use.
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(cpu, &mut set);
+            set
+        }
+    }
+
+    /// Puts this thread and every thread of the stub where `at` says.
+    fn place(stub: &Stub, at: Option<Placement>) {
+        let Some(at) = at else { return };
+        set_affinity(0, &only(at.supervisor));
+        let pid = stub.thread(0).0;
+        for task in std::fs::read_dir(format!("/proc/{pid}/task")).expect("the stub's threads") {
+            let tid = task.expect("a thread").file_name().to_string_lossy().parse().expect("a thread's number");
+            set_affinity(tid, &only(at.stub));
+        }
+    }
+
     fn calls(spin: u64, n: u64, forked: bool) -> f64 {
+        calls_at(spin, n, forked, None)
+    }
+
+    fn calls_at(spin: u64, n: u64, forked: bool, at: Option<Placement>) -> f64 {
         let (_ram, mut stub) = guest(spin, 1 << 20);
         if forked {
             stub = stub.fork().expect("fork");
         }
+        place(&stub, at);
+        let mut trapped = 0;
         let mut regs = Regs { pc: CODE + asm::payload(Payload::Calls), ..Regs::default() };
         (regs.x[19], regs.x[20]) = (n, ANSWER);
         let start = Instant::now();
@@ -51,16 +103,24 @@ mod lab {
                 assert_eq!(e.regs.x[19], 0, "an answer was lost");
                 break;
             }
+            trapped += 1;
             let mut regs = e.regs;
             regs.x[0] = ANSWER;
             stub.resume(0, &regs);
         }
-        start.elapsed().as_nanos() as f64 / n as f64
+        let ns = start.elapsed().as_nanos() as f64 / n as f64;
+        assert_eq!(trapped, n, "not every call was trapped");
+        ns
     }
 
     fn faults(spin: u64, pages: u64) -> f64 {
+        faults_at(spin, pages, None)
+    }
+
+    fn faults_at(spin: u64, pages: u64, at: Option<Placement>) -> f64 {
         let page = page_size();
         let (_ram, mut stub) = guest(spin, (pages + 16) * page);
+        place(&stub, at);
         let mut regs = Regs { pc: CODE + asm::payload(Payload::Touch), ..Regs::default() };
         (regs.x[0], regs.x[19], regs.x[21]) = (TOUCH, pages, page);
         let start = Instant::now();
@@ -147,6 +207,32 @@ mod lab {
         ns as f64 / f64::from(N)
     }
 
+    /// The median of 5 batches, each in a new stub, after one that isn't counted.
+    fn sample(mut batch: impl FnMut() -> f64) -> f64 {
+        batch();
+        let mut v: Vec<f64> = (0..5).map(|_| batch()).collect();
+        v.sort_by(f64::total_cmp);
+        v[2]
+    }
+
+    fn trap(placement: &str) {
+        let all = affinity();
+        // SAFETY: reads a set this thread has.
+        let mut allowed = (0..libc::CPU_SETSIZE as usize).filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &all) });
+        let first = allowed.next().expect("a processor");
+        let at = match placement {
+            "unpinned" => None,
+            "one" => Some(Placement { supervisor: first, stub: first }),
+            "two" => Some(Placement { supervisor: first, stub: allowed.next().expect("a second processor") }),
+            other => panic!("no placement {other}"),
+        };
+        let spin = Config::default().spin;
+        println!("call_ns\t{:.0}", sample(|| calls_at(spin, 20_000, false, at)));
+        set_affinity(0, &all);
+        println!("fault_ns\t{:.0}", sample(|| faults_at(spin, 4000, at)));
+        set_affinity(0, &all);
+    }
+
     fn report(name: &str, mut arm: impl FnMut() -> f64) {
         arm();
         let mut v: Vec<f64> = (0..ROUNDS).map(|_| arm()).collect();
@@ -169,6 +255,12 @@ mod lab {
     }
 
     pub fn main() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let [mode, placement] = args.as_slice()
+            && mode == "trap"
+        {
+            return trap(placement);
+        }
         println!("# page size {}", page_size());
         println!("arm\tmedian_ns\tmin_ns\tmax_ns");
         for (how, spin, n) in [("spinning", u64::MAX, 50_000), ("spinning, then asleep", 20_000, 50_000), ("asleep", 0, 10_000)] {

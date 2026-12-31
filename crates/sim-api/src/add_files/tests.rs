@@ -256,7 +256,7 @@ fn ios_data(tag: &str) -> (sim_core::scratch::Scratch, PathBuf) {
         let dir = data.join("Containers/Shared/AppGroup").join(uuid);
         std::fs::create_dir_all(dir.join(docs::IOS_STORAGE_DIR)).expect("group dir");
         let meta = encode(&Plist::Dict(vec![("MCMMetadataIdentifier".into(), Plist::String(id.into()))])).expect("plist");
-        std::fs::write(dir.join(crate::db::METADATA), meta).expect("metadata");
+        std::fs::write(dir.join(crate::containers::METADATA), meta).expect("metadata");
     }
     let storage = data.join("Containers/Shared/AppGroup/22222222-BBBB").join(docs::IOS_STORAGE_DIR);
     (data, storage)

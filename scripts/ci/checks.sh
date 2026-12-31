@@ -7,9 +7,9 @@
 #   scripts/ci/checks.sh [LANE...]    # the named lanes, or all of them
 #   scripts/ci/checks.sh --list
 #
-#   repo    the repository rules, scope and map checks
+#   repo    the repository rules, scope and map checks, and the TLA+ specs
 #   clients the Python and Go clients: tests and lints
-#   fmt     rustfmt over the workspace, desktop/ and tear/
+#   fmt     rustfmt over the workspace, desktop/, tear/ and player/
 #   locks   `cargo metadata --locked` over the other workspaces (desktop/ fetches a git dependency,
 #           so it mostly waits on the network)
 #   lint    scripts/lint.sh --require: shellcheck, shfmt, typos, actionlint, yamllint, provenance
@@ -60,10 +60,16 @@ steps=(
   'repo|check-package-files|python3 -I scripts/check-package-files.py'
   'repo|check-porting-map|python3 scripts/check-porting-map.py'
   'repo|check-fixture-provenance|python3 -I scripts/check-fixture-provenance.py'
+  # The web player's npm packages: pinned, from npm's registry, with hashes and no install script (player/test/packages.mjs). Here
+  # because player.yml isn't a required check; nothing is installed. Needs Node 22.18, which every hosted image has as its default.
+  'repo|player package tests|node --test '"'"'player/test/*.test.mjs'"'"
   # In this lane, not `lint`'s: mek answers for that one and doesn't run this.
   'repo|cmd enum format|scripts/lint.sh --require cmd-enum'
   # The translator nightly's planted mistakes still apply to the code they change (#4838); builds nothing.
   'repo|x86 planted mistakes apply|scripts/x86-coherence-mistakes.sh --check'
+  # Every config in docs/specs with its expected result (scripts/check-specs.sh, #2286): here, and so in `ci-ok`, a
+  # few seconds with the pinned tlala's download. In this lane because mek has no function for it.
+  'repo|check-specs|scripts/check-specs.sh'
   # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
   'clients|python client tests|python3 -I -m unittest discover -s clients/python/tests'
   # Its ruff, formatting and mypy, from its uv.lock.
@@ -75,11 +81,13 @@ steps=(
   # tear/ is built by no pull request job (its models run nightly); these two are its checks here
   # (#3778, #4064).
   'fmt|rustfmt tear|rustfmt --check --edition 2024 tear/src/main.rs'
+  'fmt|rustfmt player|rustfmt --check --edition 2024 player/core-web/src/lib.rs player/scene/src/lib.rs player/scene-web/src/lib.rs'
   # desktop/Cargo.lock and website/Cargo.lock still match the root crates they link (#1636): the pull
   # request check for them on every change, which `cargo xtask check` on Windows leaves to this job
-  # (windows.yml). tear/Cargo.lock too.
+  # (windows.yml). player/Cargo.lock and tear/Cargo.lock too.
   'locks|desktop lockfile|cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml > /dev/null'
   'locks|website lockfile|cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null'
+  'locks|player lockfile|cargo metadata --locked --format-version 1 --manifest-path player/Cargo.toml > /dev/null'
   'locks|tear lockfile|cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml > /dev/null'
 )
 

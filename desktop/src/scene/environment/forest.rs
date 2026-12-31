@@ -1,12 +1,7 @@
 //! Forest hike (#1381) in the 3D view: the canopy's slot of the uniform for
-//! `environment_forest.wgsl`, the shade-and-sunfleck readout, and the scenes.
-
-use std::time::Instant;
+//! `environment_forest.wgsl`, the shade-and-sunfleck readout, and the scenes' settings.
 
 use sim_body::environment::{Quality, Resolved, Settings};
-
-use super::scene_with;
-use crate::State;
 
 /// The shared block's tag under a canopy (environment_forest.wgsl's `FOREST_KIND`).
 pub const KIND: u32 = 2;
@@ -28,30 +23,8 @@ pub fn readout(r: &Resolved, seconds: f32) -> Option<String> {
     Some(format!("contrast {shade:.1}:1 in shade · {fleck:.1}:1 in a sunfleck"))
 }
 
-/// `--scene forest`: a hike at midday under the leaves, a sunfleck across the screen's lower half
-/// (the pattern's time 0) and its top in shade.
-pub fn forest_scene(s: &mut State) {
-    scene_with(s, forest(|_| {}));
-}
-
-/// The same at quality low (one layer of leaves, hard edges), for the cost's comparison.
-pub fn forest_low_scene(s: &mut State) {
-    scene_with(s, forest(|v| v.quality = Some(Quality::Low)));
-}
-
-/// The same under full cloud: no sun through the gaps, so no flecks, and dimmer leaves.
-pub fn forest_overcast_scene(s: &mut State) {
-    scene_with(s, forest(|v| v.cloud_cover = Some(1.0)));
-}
-
-/// The walk running at the quality the governor holds: the flecks sweep down the screen
-/// (`--frames`).
-pub fn forest_walking_scene(s: &mut State) {
-    scene_with(s, forest(|v| v.quality = None));
-    s.scene.envfx.started = Some(Instant::now());
-}
-
-pub(super) fn forest(f: impl FnOnce(&mut Settings)) -> Settings {
+/// A hike at quality high, but for what `f` changes.
+pub fn forest(f: impl FnOnce(&mut Settings)) -> Settings {
     let mut v = Settings { name: "forest".into(), quality: Some(Quality::High), ..Settings::default() };
     f(&mut v);
     v
@@ -59,7 +32,7 @@ pub(super) fn forest(f: impl FnOnce(&mut Settings)) -> Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{contrast_text, pack as pack_all, stage};
+    use super::super::{DARK, contrast_text, pack_on_dark as pack_all, stage};
     use super::*;
 
     fn resolved(s: Settings) -> Resolved {
@@ -84,23 +57,7 @@ mod tests {
         let line = contrast_text(&r, 0.0).expect("a forest has a readout");
         assert!(line.contains("in shade") && line.contains("in a sunfleck"), "{line}");
         // The stage under the leaves is green, not the open sky's blue.
-        let st = stage(&r);
+        let st = stage(&r, DARK);
         assert!(st[1] > st[0] && st[1] > st[2], "{st:?}");
-    }
-
-    #[test]
-    fn the_forest_scenes_pin_the_quality_and_the_walk_runs() {
-        let mut s = crate::init();
-        forest_scene(&mut s);
-        let r = s.scene.envfx.resolved().expect("on");
-        assert_eq!((r.name, r.quality), ("forest", Some(Quality::High)));
-        assert!(s.scene.envfx.readout.as_deref().is_some_and(|l| l.contains("sunfleck")));
-        forest_low_scene(&mut s);
-        assert_eq!(s.scene.envfx.resolved().and_then(|r| r.quality), Some(Quality::Low));
-        forest_overcast_scene(&mut s);
-        assert_eq!(s.scene.envfx.resolved().map(|r| r.sun_lux), Some(0.0));
-        assert!(s.scene.envfx.readout.as_deref().is_some_and(|l| l.ends_with("no sun through the leaves")), "{:?}", s.scene.envfx.readout);
-        forest_walking_scene(&mut s);
-        assert!(s.scene.envfx.started.is_some() && s.scene.envfx.resolved().is_some_and(|r| r.quality.is_none()));
     }
 }

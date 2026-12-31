@@ -336,7 +336,7 @@ pub(crate) fn reset_ios(data: &Path, bundle_id: &str, terminate: impl Fn(&str)) 
 /// install gives it. No container is nothing to clear.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn clear_ios_data(data: &Path, bundle_id: &str) -> Result<(), String> {
-    let Some(container) = crate::db::find_container(&data.join("Containers/Data/Application"), bundle_id) else { return Ok(()) };
+    let Some(container) = crate::containers::find_container(&data.join("Containers/Data/Application"), bundle_id) else { return Ok(()) };
     let entries = |dir: &Path| -> Result<Vec<std::fs::DirEntry>, String> {
         Ok(std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten().collect())
     };

@@ -134,11 +134,53 @@ pub struct Mark {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Gestures {
     items: Vec<Gesture>,
-    /// The longest any gesture is down.
-    longest: i64,
+    /// When the last of a stretch of gestures lifts, as a binary tree in one row: node `n` has the
+    /// children `2n` and `2n + 1`, and the second half are the gestures themselves.
+    ends: Vec<i64>,
 }
 
 impl Gestures {
+    /// `items` by start time.
+    fn new(items: Vec<Gesture>) -> Gestures {
+        if items.is_empty() {
+            return Gestures::default();
+        }
+        let leaves = items.len().next_power_of_two();
+        let mut ends = vec![i64::MIN; 2 * leaves];
+        for (end, g) in ends[leaves..].iter_mut().zip(&items) {
+            *end = g.t_ns.saturating_add(g.d_ns);
+        }
+        for n in (1..leaves).rev() {
+            ends[n] = ends[2 * n].max(ends[2 * n + 1]);
+        }
+        Gestures { items, ends }
+    }
+
+    /// The latest [`MAX_MARKS`] of the first `n` gestures that lift when `live` says so, the latest
+    /// first. A stretch whose last end isn't `live` is passed over whole: one gesture that never
+    /// ends doesn't make every later look walk the track.
+    fn latest(&self, n: usize, live: impl Fn(i64) -> bool) -> Vec<&Gesture> {
+        let leaves = self.ends.len() / 2;
+        let mut out = Vec::new();
+        // Nodes to look at with the first gesture under each, the latest on top.
+        let mut stack = vec![(1, 0, leaves)];
+        while let Some((node, first, len)) = stack.pop() {
+            if first >= n || !self.ends.get(node).is_some_and(|&end| live(end)) {
+                continue;
+            }
+            if len > 1 {
+                stack.push((2 * node, first, len / 2));
+                stack.push((2 * node + 1, first + len / 2, len / 2));
+            } else if let Some(g) = self.items.get(first) {
+                out.push(g);
+                if out.len() == MAX_MARKS {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -151,14 +193,13 @@ impl Gestures {
         &self.items
     }
 
-    /// What is on the screen at `t_ns`: a binary search on the start time bounds the walk to the
-    /// gestures that began within the longest span and the fade before it. The latest [`MAX_MARKS`] of them.
+    /// What is on the screen at `t_ns`: the latest [`MAX_MARKS`] gestures that began by then and
+    /// haven't faded.
     pub fn marks(&self, style: &Style, t_ns: i64) -> Vec<Mark> {
         let fade = i64::from(style.fade_ms) * 1_000_000;
-        let first = self.items.partition_point(|g| g.t_ns < t_ns.saturating_sub(fade).saturating_sub(self.longest));
-        let last = self.items.partition_point(|g| g.t_ns <= t_ns);
-        let live = self.items[first..last.max(first)].iter().filter(|g| t_ns.saturating_sub(g.t_ns.saturating_add(g.d_ns)) < fade);
-        let mut marks: Vec<Mark> = live.rev().take(MAX_MARKS).map(|g| mark(g, style, t_ns, fade)).collect();
+        let begun = self.items.partition_point(|g| g.t_ns <= t_ns);
+        let live = self.latest(begun, |end| t_ns.saturating_sub(end) < fade);
+        let mut marks: Vec<Mark> = live.into_iter().map(|g| mark(g, style, t_ns, fade)).collect();
         marks.reverse();
         marks
     }
@@ -196,8 +237,7 @@ impl Touches {
         let mut items = self.items;
         items.extend(raw_touches(self.raw));
         items.sort_by_key(|g| g.t_ns);
-        let longest = items.iter().map(|g| g.d_ns).max().unwrap_or(0);
-        Gestures { items, longest }
+        Gestures::new(items)
     }
 }
 
@@ -507,6 +547,33 @@ mod tests {
             let t = t * MS;
             let walk = g.as_slice().iter().filter(|x| x.t_ns <= t && t - (x.t_ns + x.d_ns) < fade).count();
             assert_eq!(g.marks(&s, t).len(), walk, "at {t}");
+        }
+    }
+
+    /// The tree finds what walking the whole track finds, with gestures that never end among them.
+    #[test]
+    fn the_marks_are_what_walking_every_gesture_gives() {
+        let mut x = 7u64;
+        let mut below = |n: u64| {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (x >> 33) % n
+        };
+        let style = Style::default();
+        let fade = i64::from(style.fade_ms) * 1_000_000;
+        for n in [0, 1, 2, 3, 100, 1_000] {
+            let mut touches = Touches::default();
+            for _ in 0..n {
+                let hold = [0, 0, 700, 5_000, i64::MAX][below(5) as usize];
+                touches.push(&input(below(60_000) as i64, "tap", json!({"x": 1, "y": 2, "hold_ms": hold}), None));
+            }
+            let g = touches.finish();
+            for _ in 0..200 {
+                let t = below(70_000) as i64 * 1_000_000 - 1_000_000_000;
+                let live = g.items.iter().filter(|g| g.t_ns <= t && t.saturating_sub(g.t_ns.saturating_add(g.d_ns)) < fade);
+                let mut want: Vec<Mark> = live.rev().take(MAX_MARKS).map(|g| mark(g, &style, t, fade)).collect();
+                want.reverse();
+                assert_eq!(g.marks(&style, t), want, "{n} gestures at {t}");
+            }
         }
     }
 }

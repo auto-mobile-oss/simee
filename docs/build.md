@@ -313,7 +313,7 @@ version), and after checkout:
   manifest, `Cargo.lock`, `.cargo/` or `rust-toolchain.toml` (which can rename units and leave the
   old ones behind), or a removed or renamed target root (`lib.rs`, `main.rs`, `build.rs`,
   `src/bin/`, `tests/`, `examples/`, `benches/`), whose stale binary `cargo llvm-cov report` would
-  still read as an object. `desktop/`, `website/` and `tear/` changes don't count.
+  still read as an object. `desktop/`, `website/`, `player/` and `tear/` changes don't count.
 
 Limits (until 2026-12-23, see the next section): rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
 manifests, `Cargo.lock`) changes, about 38 of main's 630 commits in the week to 2026-12-08, so the
@@ -898,10 +898,10 @@ ci.yml runs each lane once between the two jobs and has no check step of its own
 | lane (job) | steps |
 |---|---|
 | `lint` (`checks`) | `scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint` |
-| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160) |
+| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160), the web player's `node --test` (added later, #6293) |
 | `clients` (`checks`; steps of `repo` before) | the Python client's `unittest`, `python-client.sh --require` and `go-client.sh --require` (added later, #4126) |
-| `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs` and `tear/src/main.rs` |
-| `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/` and `tear/` |
+| `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs`, `tear/src/main.rs` and `player/`'s crates |
+| `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/`, `player/` and `tear/` |
 | `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once |
 | `dex` (`script-tests`) | `host-art/test-dex-names.sh`, which mek's machines can't run |
 

@@ -1,8 +1,9 @@
 //! Environment effects in the 3D view (#1378): the glass over the live screen lit by the device's
-//! environment (`sim_body::environment`, set with the API's `environment`). This module reads the
-//! saved settings, keeps the frame-time meter and quality governor, packs what the shader wants
-//! (`environment.wgsl`, appended to scene.wgsl) and draws the frame-time HUD. Each preset's own
-//! part (its uniform block, readout and scenes) is its module here. The scene's own
+//! environment (`sim_body::environment`). This module packs what the shader wants of a resolved one
+//! (`environment.wgsl`, appended to scene.wgsl), and keeps the frame-time meter, the quality governor
+//! and the frame log's lines. Everything it is given is plain data: which environment lights the
+//! window, its clock, the HUD and the headless scenes are `envfx`'s. Each preset's own part (its
+//! uniform block and readout) is its module here. The scene's own
 //! files change by a few lines: the frame uniform grows by [`VEC4`] and the screen's branch calls
 //! the glass.
 //!
@@ -13,33 +14,20 @@
 //! is what it was.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
 
-use rune::tok::{radius, type_};
-use rune::wgpu;
-use rune::{Color, El, Tx, col, text};
-use sim_api::EnvironmentStore as Store;
-use sim_body::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Resolved, Settings};
+use sim_body::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Resolved};
 
-use crate::State;
+use super::wgpu;
 
-// One module per environment preset (#1766): its block of the uniform, its readout and its
-// `--scene`s. Its shading is `environment_<preset>.wgsl`.
+// One module per environment preset that packs a block of its own (#1766): the block, its readout
+// and the settings its scenes pin. Its shading is `environment_<preset>.wgsl`.
 pub mod city;
-pub mod daylight;
 pub mod forest;
 pub mod highway;
 pub mod jog;
-pub mod sunlight;
-pub use daylight::{coated_scene, glare_scene, low_scene, medium_scene, moving_scene, rain_scene, scene};
-pub use forest::{forest_low_scene, forest_overcast_scene, forest_scene, forest_walking_scene};
-pub use highway::{highway_day_scene, highway_mount_scene, highway_night_scene, highway_rain_scene};
-pub use jog::{
-    jogging_low_scene, jogging_moving_scene, jogging_scene, jogging_shade_scene, jogging_watch_scene, jogging_watch_swing_scene,
-};
-pub use sunlight::{sunlight_golden_scene, sunlight_noon_scene, sunlight_overcast_scene};
 
 /// The glass's own vec4s at the start of the environment's part of the frame uniform (`fr.env` in
 /// scene.wgsl), which every environment shares.
@@ -70,74 +58,9 @@ fn block(u: &mut [f32], kind: u32, vec4: usize) -> impl FnMut(usize, [f32; 4]) +
     }
 }
 
-/// How often the settings file is looked at.
-const CHECK: f64 = 0.5;
-/// The HUD samples this often.
-const HUD_EVERY: f64 = 1.0;
-/// Points from the stage's left and bottom edges (the foldable's hinge controls' own inset).
-const HUD_INSET: f32 = super::HINGE_INSET;
-/// The element's key.
-pub const HUD_KEY: &str = "env-hud";
 /// A display's own refresh rounds a frame's interval up: a frame is over budget past the 60 fps
 /// budget with this much slack.
 const SLACK: f32 = 1.1;
-
-/// The window's environment: what the device's saved settings resolve to.
-#[derive(Debug, Default)]
-pub struct Live {
-    /// The device the settings were read for, and the file's time then.
-    device: Option<String>,
-    stamp: Option<SystemTime>,
-    checked: f64,
-    resolved: Option<Resolved>,
-    /// A headless scene's or test's environment: the file is never read.
-    fixed: bool,
-    /// The HUD's text, as last sampled, and whether the tail was inside the budget then (so the
-    /// element's build reads two fields and takes no lock).
-    hud: Option<String>,
-    /// The screen's contrast under the glare, as last sampled (environments that care).
-    readout: Option<String>,
-    hud_ok: bool,
-    hud_at: f64,
-    /// Seconds the pose motion has been running.
-    pub started: Option<Instant>,
-    /// A headless scene's moment of the motion, drawn instead of the running clock's.
-    pinned_at: Option<f32>,
-    /// The window's reduced-motion setting as the view last read it (`Cx::is_reduced_motion`;
-    /// the view holds only `&State`, so it is an atomic it can set).
-    reduced: AtomicBool,
-    /// While reduced motion is on, the moment the motion stands still at, as a pause holds one.
-    still_at: Option<f32>,
-}
-
-impl Live {
-    pub fn resolved(&self) -> Option<&Resolved> {
-        self.resolved.as_ref()
-    }
-
-    /// Sets the HUD's words (a headless scene's or a test's), as a sample would.
-    pub fn set_hud(&mut self, text: &str) {
-        self.hud = Some(text.to_owned());
-        self.hud_ok = true;
-    }
-
-    /// Pins these settings for a headless scene.
-    pub fn fix(&mut self, settings: &Settings) {
-        self.resolved = settings.resolve().ok().flatten();
-        self.fixed = true;
-        self.pinned_at = None;
-    }
-
-    /// A scripted capture's moment (`--scene-script`, #2153): the motion drawn `seconds` into the
-    /// capture clock, and the quality pinned (the settings' own, else high) so the governor, which
-    /// follows frame times, never changes a frame.
-    pub fn pin(&mut self, seconds: f32) {
-        self.pinned_at = Some(seconds);
-        if let Some(r) = self.resolved.as_mut() {
-            r.quality.get_or_insert(Quality::High);
-        }
-    }
-}
 
 /// The frame times of the scene's draws and the governor choosing a quality from them.
 struct Meter {
@@ -263,7 +186,7 @@ pub fn ask_frame() {
     meter(|m| m.cadence.ask());
 }
 
-/// The main window drew a frame no scene of it was lit in (`gpu::metered`): a request made
+/// The main window drew a frame no scene of it was lit in (`windows::metered`): a request made
 /// meanwhile, and the last metered frame, no longer say anything about the next one (#1520).
 pub fn unmetered() {
     meter(|m| m.cadence.rest());
@@ -276,7 +199,7 @@ pub fn frame_begin() -> Instant {
 }
 
 /// [`frame_begin`] at `now`: the clock is the caller's, so a test runs frames on a clock it steps.
-fn frame_begin_at(now: Instant) -> Instant {
+pub fn frame_begin_at(now: Instant) -> Instant {
     meter(|m| m.begin(now));
     now
 }
@@ -284,13 +207,13 @@ fn frame_begin_at(now: Instant) -> Instant {
 /// What a metered frame was, for the governor and the frame log.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metering {
-    /// Some scene on the frame is lit (the window's own 3D view or any split pane: `gpu::metered`),
+    /// Some scene on the frame is lit (the window's own 3D view or any split pane: `windows::metered`),
     /// so the governor is fed the frame's cost, whether or not the window's own device is lit
     /// (#1460). False for the frame log's unlit baseline (#1384), which feeds nothing, and when
-    /// every lit scene pins its quality (`gpu::pinned`, #1520): then none draws the governor's
+    /// every lit scene pins its quality (`windows::pinned`, #1520): then none draws the governor's
     /// choice, and a step would only drop GPU samples that measured the pinned quality.
     pub govern: bool,
-    /// The window's own environment's quality and whether it is pinned ([`drawn`]), when it has one.
+    /// The window's own environment's quality and whether it is pinned, when it has one.
     pub drawn: Option<(Quality, bool)>,
 }
 
@@ -302,7 +225,7 @@ pub fn frame_end(began: Instant, metering: Metering) {
 }
 
 /// [`frame_end`] at `now`, on the caller's clock like [`frame_begin_at`].
-fn frame_end_at(began: Instant, now: Instant, metering: Metering) {
+pub fn frame_end_at(began: Instant, now: Instant, metering: Metering) {
     let cpu = now.saturating_duration_since(began).as_secs_f32() * 1000.0;
     let (row, step) = meter(|m| {
         // A frame lit only by a split pane draws at the governor's quality: the log says so.
@@ -324,12 +247,7 @@ fn frame_end_at(began: Instant, now: Instant, metering: Metering) {
     });
 }
 
-/// The quality the state's environment draws at and whether it is pinned; none with no environment.
-pub fn drawn(s: &State) -> Option<(Quality, bool)> {
-    s.scene.envfx.resolved.as_ref().map(|r| (quality(r), r.quality.is_some()))
-}
-
-/// The frame log (#1384): `SIMEE_FRAME_LOG=<file>` writes a JSON line for every metered frame
+/// The frame log (#1384, `SIMEE_FRAME_LOG`, which the window opens: [`set_log`]): a JSON line for every metered frame
 /// of the 3D view and one for every step the governor takes, for `scripts/bench/environment.sh`
 /// and for reading a live window's governor after the fact. Frames are metered while an
 /// environment is on, and with the log on also without one (the studio's glass, for the
@@ -337,33 +255,15 @@ pub fn drawn(s: &State) -> Option<(Quality, bool)> {
 struct Log {
     out: Box<dyn Write + Send>,
     frame: u64,
+    failed: fn(&std::io::Error),
 }
 
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
-static LOG_OPENED: OnceLock<bool> = OnceLock::new();
 
-/// Opens `SIMEE_FRAME_LOG` the first time it is asked; whether a log is being written.
-pub fn logging() -> bool {
-    *LOG_OPENED.get_or_init(|| open_log(std::env::var_os("SIMEE_FRAME_LOG")))
-}
-
-/// Opens the log at `path` (none or empty: no log); whether one is being written.
-fn open_log(path: Option<std::ffi::OsString>) -> bool {
-    let Some(path) = path.filter(|p| !p.is_empty()) else { return false };
-    match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        Ok(f) => {
-            set_log(Box::new(std::io::LineWriter::new(f)));
-            true
-        }
-        Err(e) => {
-            dlog!("simee: SIMEE_FRAME_LOG={}: {e}; no frame log", path.to_string_lossy());
-            false
-        }
-    }
-}
-
-fn set_log(out: Box<dyn Write + Send>) {
-    *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Log { out, frame: 0 });
+/// Writes the frame log to `out` from here on, or closes it with none. A write that fails closes it
+/// and is told to `failed`, once.
+pub fn set_log(out: Option<Box<dyn Write + Send>>, failed: fn(&std::io::Error)) {
+    *LOG.lock().unwrap_or_else(|e| e.into_inner()) = out.map(|out| Log { out, frame: 0, failed });
 }
 
 /// Writes the line(s) `line` makes of the frame's index, when a log is open, and counts a frame
@@ -376,7 +276,7 @@ fn log(frame: bool, line: impl FnOnce(u64) -> String) {
     text.push('\n');
     l.frame += u64::from(frame);
     if let Err(e) = l.out.write_all(text.as_bytes()) {
-        dlog!("simee: frame log: {e}; closed");
+        (l.failed)(&e);
         *guard = None;
     }
 }
@@ -456,7 +356,7 @@ pub fn quality(r: &Resolved) -> Quality {
 /// The readability line for an environment that has one: the night city's screen against its
 /// street (#1380), or sunlight's contrast ratio under the glare at the pose it holds `seconds` in,
 /// against WCAG's 4.5:1 for body text and 3:1 for large.
-fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
+pub fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
     if let Some(c) = &r.city {
         return Some(city::readout(r, c));
     }
@@ -487,7 +387,7 @@ fn verdict(c: f32) -> &'static str {
 
 /// The HUD's words: the frame time, its tail, the rate and the quality, then the CPU time; and
 /// whether the tail is inside the budget.
-fn hud_sample(r: &Resolved) -> (String, bool) {
+pub fn hud_sample(r: &Resolved) -> (String, bool) {
     meter(|m| {
         let q = r.quality.unwrap_or_else(|| m.governor.quality());
         let pin = if r.quality.is_some() { " (pinned)" } else { "" };
@@ -501,95 +401,6 @@ fn hud_sample(r: &Resolved) -> (String, bool) {
         };
         (line, ok)
     })
-}
-
-/// Reads the selected device's saved settings when they change, keeps the HUD's text and asks for
-/// frames while the pose moves. Returns whether the window needs a redraw.
-pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
-    if !s.scene.envfx.fixed && t - s.scene.envfx.checked >= CHECK {
-        s.scene.envfx.checked = t;
-        let device = s.selected.clone();
-        let store = crate::state_dir::get().map(|d| Store::at(d.join("environment")));
-        let stamp = device.as_deref().zip(store.as_ref()).and_then(|(d, st)| st.modified(d));
-        if device != s.scene.envfx.device || stamp != s.scene.envfx.stamp {
-            let settings = device.as_deref().zip(store.as_ref()).and_then(|(d, st)| st.read(d).ok().flatten());
-            // A runner's hold follows the device when the settings don't name one: a watch on the wrist.
-            let form = crate::scene::body_for(s).map_or(sim_core::form_factor::FormFactor::Phone, |b| b.form_factor);
-            let resolved = settings.and_then(|v| v.resolve_as(form).ok().flatten());
-            // Looking at another device, or a file that holds the same thing, changes nothing drawn.
-            changed = resolved != s.scene.envfx.resolved;
-            // A new environment, one on or off, or another device starts the governor over.
-            if changed || device != s.scene.envfx.device {
-                reset_meter();
-                s.scene.envfx.hud_at = f64::NEG_INFINITY;
-            }
-            if changed {
-                s.scene.envfx.started = resolved.as_ref().map(|r| resumed_from(s.scene.envfx.resolved.as_ref(), r));
-                s.scene.envfx.still_at = s.scene.envfx.still_at.map(|_| clock(s));
-            }
-            s.scene.envfx.readout = resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
-            s.scene.envfx.resolved = resolved;
-            (s.scene.envfx.device, s.scene.envfx.stamp) = (device, stamp);
-        }
-    }
-    hold_for_reduced_motion(s);
-    changed |= sample(s, t);
-    if showing(s) {
-        // The sway moves the light over the glass, not the UI: a timer frame redraws the scene
-        // (the compositor always draws) and the tree is not rebuilt, so `changed` stays as it was.
-        if running(s) {
-            tx.wake_after(Duration::ZERO);
-            ask_frame();
-        }
-        tx.wake_after(Duration::from_secs_f64(HUD_EVERY));
-    }
-    changed
-}
-
-/// When the motion of `new` began: now, or for a paused motion that runs again, as long ago as
-/// the moment it was paused at, so it carries on from there rather than starting over.
-fn resumed_from(old: Option<&Resolved>, new: &Resolved) -> Instant {
-    let now = Instant::now();
-    let paused = old.and_then(|o| o.motion.frozen.filter(|_| o.name == new.name));
-    match paused {
-        Some(t) if new.motion.moves() => now.checked_sub(Duration::from_secs_f32(t)).unwrap_or(now),
-        _ => now,
-    }
-}
-
-fn showing(s: &State) -> bool {
-    s.scene.view3d.on && s.scene.view3d.supported && s.scene.envfx.resolved.is_some()
-}
-
-/// The HUD's sampling, apart from the window's wake-ups: whether the view needs a rebuild (a
-/// swaying pose alone does not: it redraws the scene without one).
-fn sample(s: &mut State, t: f64) -> bool {
-    let mut changed = false;
-    if showing(s) {
-        if t - s.scene.envfx.hud_at >= HUD_EVERY {
-            s.scene.envfx.hud_at = t;
-            let (text, ok) = match s.scene.envfx.resolved.as_ref().map(hud_sample) {
-                Some((text, ok)) => (Some(text), ok),
-                None => (None, true),
-            };
-            let seconds = elapsed(s);
-            changed |= text != s.scene.envfx.hud || ok != s.scene.envfx.hud_ok;
-            s.scene.envfx.hud = text;
-            s.scene.envfx.hud_ok = ok;
-            // A held pose never changes the readout: it is built when the settings change (in
-            // `poll`) and kept across the view being off, and only a moving pose rebuilds it, so
-            // the steady case allocates nothing here.
-            if running(s) {
-                let readout = s.scene.envfx.resolved.as_ref().and_then(|r| contrast_text(r, seconds));
-                changed |= readout != s.scene.envfx.readout;
-                s.scene.envfx.readout = readout;
-            }
-        }
-    } else if s.scene.envfx.hud.take().is_some() {
-        changed = true;
-    }
-    changed
 }
 
 /// What the scene draws this frame: the packed uniform and the stage's color, or none.
@@ -636,50 +447,9 @@ impl Draw {
 #[cfg(test)]
 const BACKDROP_TAPS: [u32; 3] = [1, 6, 12];
 
-/// Seconds the pose motion has run, as the state's clock says: a headless scene's pinned moment, or
-/// under reduced motion the moment it stands still at.
-pub fn elapsed(s: &State) -> f32 {
-    s.scene.envfx.pinned_at.or(s.scene.envfx.still_at).unwrap_or_else(|| clock(s))
-}
-
-/// Seconds since the motion started, whatever holds it.
-fn clock(s: &State) -> f32 {
-    s.scene.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32())
-}
-
-/// The view tells the environment whether the window asks for reduced motion.
-pub fn note_reduced_motion(s: &State, on: bool) {
-    s.scene.envfx.reduced.store(on, Ordering::Relaxed);
-    s.split.envs.note_reduced_motion(on);
-}
-
-/// Reduced motion holds every environment's motion (a hand's sway, a walk, a run) still where it
-/// is, as a pause does, and lets it carry on from there when it is turned off.
-fn hold_for_reduced_motion(s: &mut State) {
-    match (s.scene.envfx.reduced.load(Ordering::Relaxed), s.scene.envfx.still_at) {
-        (true, None) => s.scene.envfx.still_at = Some(clock(s)),
-        (false, Some(t)) => {
-            let now = Instant::now();
-            s.scene.envfx.started = Some(now.checked_sub(Duration::from_secs_f32(t)).unwrap_or(now));
-            s.scene.envfx.still_at = None;
-        }
-        _ => {}
-    }
-}
-
-/// Whether the motion is running: it moves, and neither a pause nor reduced motion holds it.
-fn running(s: &State) -> bool {
-    s.scene.envfx.still_at.is_none() && s.scene.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves())
-}
-
-/// The environment the state draws now (`seconds` of pose motion into it).
-pub fn draw_of(s: &State) -> Option<Draw> {
-    let r = s.scene.envfx.resolved.as_ref()?;
-    Some(pack(r, quality(r), elapsed(s)))
-}
-
-/// The uniform for `r` at `seconds`, drawn at `quality` (see environment.wgsl for the layout).
-pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
+/// The uniform for `r` at `seconds`, drawn at `quality` (see environment.wgsl for the layout), over a stage that is
+/// `bg` (linear) with no environment.
+pub fn pack(r: &Resolved, quality: Quality, seconds: f32, bg: [f32; 3]) -> Draw {
     let mut u = [0.0f32; VEC4 * 4];
     let mut put = |i: usize, v: [f32; 4]| u[i * 4..i * 4 + 4].copy_from_slice(&v);
     let rgb = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
@@ -712,7 +482,7 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     forest::pack(r, &mut u);
     highway::pack(r, t, &mut u);
     jog::pack(r, seconds, &mut u);
-    Draw { uniform: u, stage: stage(r), pinned: r.quality.is_some() }
+    Draw { uniform: u, stage: stage(r, bg), pinned: r.quality.is_some() }
 }
 
 /// The phone camera the backdrop is seen through (#1530): portrait mode on a phone's 2x lens (52
@@ -748,194 +518,39 @@ fn backdrop_fov() -> f32 {
 }
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
-/// from blowing the window out (a quarter of the way from the window's dark to the sky).
-pub fn stage(r: &Resolved) -> [f32; 3] {
+/// from blowing the window out (a quarter of the way from the window's dark, `bg`, to the sky).
+pub fn stage(r: &Resolved, bg: [f32; 3]) -> [f32; 3] {
     if let Some(c) = &r.city {
-        return city::stage(r, c);
+        return city::stage(r, c, bg);
     }
     let expose = |nits: f32| 1.0 - (-nits / 4000.0).exp();
     let sky = [0, 1, 2].map(|i| expose(0.5 * (r.horizon[i] + r.zenith[i])));
-    let base = super::background();
-    let b = [base.r, base.g, base.b];
-    [0, 1, 2].map(|i| b[i] + 0.45 * (sky[i] - b[i]))
+    [0, 1, 2].map(|i| bg[i] + 0.45 * (sky[i] - bg[i]))
 }
 
-/// The least the caption gets beside the record bar: narrower, it stacks above the bar instead.
-const HUD_MIN_BESIDE: f32 = 160.0;
-/// The record bar's height (its button and padding) and the gap between it and a stacked caption.
-const BAR_HEIGHT: f32 = 40.0;
-const STACK_GAP: f32 = 6.0;
+/// A dark stage for the tests, as the window's is.
+#[cfg(test)]
+pub const DARK: [f32; 3] = [0.012; 3];
 
-/// How the HUD sits against the record bar at the stage's bottom center (#1504): its widest, and
-/// whether it stacks above the bar. It stays left of the bar while that leaves it room; on a
-/// narrower stage it takes the stage's width above the bar. Its lines wrap and clip within it.
-/// `room` is the stage's width.
-pub fn hud_layout(room: Option<f32>) -> (f32, bool) {
-    let Some(r) = room else { return (f32::MAX, false) };
-    let beside = r / 2.0 - crate::record::bar_max_width() / 2.0 - HUD_INSET - 8.0;
-    if beside >= HUD_MIN_BESIDE { (beside, false) } else { ((r - 2.0 * HUD_INSET).max(40.0), true) }
+/// [`pack`] over the [`DARK`] stage.
+#[cfg(test)]
+pub fn pack_on_dark(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
+    pack(r, quality, seconds, DARK)
 }
 
-/// The frame-time HUD over the stage's bottom-left corner, while an environment is on in the 3D
-/// view: inert, in words and a color that read over any stage.
-pub fn hud(s: &State, room: Option<f32>) -> Option<El> {
-    let line = s.scene.envfx.hud.as_ref()?;
-    let r = s.scene.envfx.resolved.as_ref()?;
-    let (max_w, stacked) = hud_layout(room);
-    let bottom = super::hud_bottom(s);
-    let bottom = if stacked { crate::record::INSET.max(bottom) + BAR_HEIGHT + STACK_GAP } else { bottom };
-    let tone = if s.scene.envfx.hud_ok { Color::WHITE } else { rune::oklch(0.80, 0.17, 70.0) };
-    Some(
-        col()
-            .key(HUD_KEY)
-            .label(format!("Environment {}: {line}", r.name))
-            .pin(Some(HUD_INSET), None, None, Some(bottom))
-            .inert()
-            .max_w(max_w)
-            .clip_rounded(radius::SM)
-            .px(8.0)
-            .py(4.0)
-            .gap(1.0)
-            .radius(radius::SM)
-            .fill(Color::BLACK.alpha(0.55))
-            .child(text(r.describe()).key("env-hud-scene").font(type_::MONO_CAPTION).color(Color::WHITE).wrap())
-            .child(text(line.clone()).key("env-hud-times").font(type_::MONO_CAPTION).color(tone).wrap())
-            .children(
-                s.scene
-                    .envfx
-                    .readout
-                    .as_ref()
-                    .map(|c| text(c.clone()).key("env-hud-contrast").font(type_::MONO_CAPTION).color(Color::WHITE).wrap()),
-            ),
-    )
+/// The meter, the governor and the frame log are process-wide: tests that touch them take turns.
+#[cfg(test)]
+pub fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
-
-/// `--scene environment-bench` (#1384, `scripts/bench/environment.sh`): the environment
-/// `SIMEE_ENVIRONMENT` holds (the API's saved settings as JSON, `{"name": "daylight",
-/// "quality": "low"}`, or `off`; unset, daylight at the governor's quality) on
-/// `SIMEE_BENCH_DEVICES` phones (1 to 9; default 1), each lit by it, in the 3D view at 3/4, the
-/// focused phone's pose motion running. A setting it can't take ends the run with exit status 2,
-/// so a bench never measures something it didn't ask for.
-pub fn bench_scene(s: &mut State) {
-    let settings = std::env::var("SIMEE_ENVIRONMENT")
-        .ok()
-        .map_or(Ok(Settings { name: "daylight".into(), ..Settings::default() }), |v| bench_settings(&v));
-    let devices = std::env::var("SIMEE_BENCH_DEVICES").ok().map_or(Ok(1), |v| bench_devices(&v));
-    let (settings, devices) = match (settings, devices) {
-        (Ok(v), Ok(n)) => (v, n),
-        (Err(e), _) | (_, Err(e)) => {
-            dlog!("simee-desktop: environment-bench: {e}");
-            std::process::exit(2);
-        }
-    };
-    crate::demo(s);
-    s.scene.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
-    s.scene.view3d.view = super::View::new(super::Preset::ThreeQuarter);
-    crate::split_view::bench_panes(s, devices);
-    s.scene.envfx.fix(&settings);
-    // Each split pane is lit by its own device's environment (#1460): the same one on every phone.
-    let others: Vec<String> = s.devices.iter().filter(|d| d.udid.starts_with("bench-")).map(|d| d.udid.clone()).collect();
-    for udid in others {
-        super::pane_env::fix(s, &udid, &settings);
-    }
-    s.scene.envfx.readout = s.scene.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
-    s.scene.envfx.started = s.scene.envfx.resolved.is_some().then(Instant::now);
-}
-
-/// `SIMEE_ENVIRONMENT`'s settings: `off`, or the saved settings' JSON, checked as the API checks
-/// them. A key the settings don't have is an error (a misspelt `quality` would otherwise measure
-/// the governor's choice under a pinned label).
-fn bench_settings(text: &str) -> Result<Settings, String> {
-    let text = text.trim();
-    if text.is_empty() || text == sim_body::environment::OFF {
-        return Ok(Settings { name: sim_body::environment::OFF.into(), ..Settings::default() });
-    }
-    let given: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("SIMEE_ENVIRONMENT is not JSON: {e}"))?;
-    let settings: Settings = serde_json::from_value(given.clone()).map_err(|e| format!("SIMEE_ENVIRONMENT: {e}"))?;
-    let known = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
-    if let (Some(given), Some(known)) = (given.as_object(), known.as_object())
-        && let Some(key) = given.keys().find(|k| !known.contains_key(*k) && !given[*k].is_null())
-    {
-        return Err(format!("SIMEE_ENVIRONMENT: unknown key `{key}`"));
-    }
-    settings.check()?;
-    Ok(settings)
-}
-
-/// `SIMEE_BENCH_DEVICES`: how many phones the bench draws, 1 to 9.
-fn bench_devices(text: &str) -> Result<usize, String> {
-    match text.trim().parse::<usize>() {
-        Ok(n @ 1..=9) => Ok(n),
-        _ => Err(format!("SIMEE_BENCH_DEVICES is 1 to 9, not `{text}`")),
-    }
-}
-
-fn scene_with(s: &mut State, settings: Settings) {
-    scene_on(s, crate::demo, settings);
-}
-
-fn scene_on(s: &mut State, select: fn(&mut State), settings: Settings) {
-    select(s);
-    s.scene.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
-    s.scene.view3d.view = super::View::new(super::Preset::ThreeQuarter);
-    s.scene.envfx.fix(&settings);
-    s.scene.envfx.set_hud("still · snapshot");
-    s.scene.envfx.readout = s.scene.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
-    s.scene.envfx.started = None;
-}
-
-/// The environment scenes over the 3D view's glass (#1378): direct sunlight (#1379), night city lights (#1380), a forest hike (#1381), a highway drive (#1382) and jogging on a trail (#1383).
-pub static SCENES: &[crate::Scene] = &[
-    ("environment", scene),
-    ("environment-bench", bench_scene),
-    ("environment-coated", coated_scene),
-    ("environment-glare", glare_scene),
-    ("environment-low", low_scene),
-    ("environment-medium", medium_scene),
-    ("environment-moving", moving_scene),
-    ("environment-rain", rain_scene),
-    ("forest", forest_scene),
-    ("forest-low", forest_low_scene),
-    ("forest-overcast", forest_overcast_scene),
-    ("forest-walking", forest_walking_scene),
-    ("highway-day", highway_day_scene),
-    ("highway-mount", highway_mount_scene),
-    ("highway-night", highway_night_scene),
-    ("highway-rain", highway_rain_scene),
-    ("jogging", jogging_scene),
-    ("jogging-low", jogging_low_scene),
-    ("jogging-moving", jogging_moving_scene),
-    ("jogging-shade", jogging_shade_scene),
-    ("jogging-watch", jogging_watch_scene),
-    ("jogging-watch-swing", jogging_watch_swing_scene),
-    ("night-city", city::night_city_scene),
-    ("night-city-dim", city::night_city_dim_scene),
-    ("night-city-low", city::night_city_low_scene),
-    ("night-city-street", city::night_city_street_scene),
-    ("sunlight-golden", sunlight_golden_scene),
-    ("sunlight-noon", sunlight_noon_scene),
-    ("sunlight-overcast", sunlight_overcast_scene),
-];
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn open_log_writes_to_the_named_file() {
-        assert!(!open_log(None));
-        assert!(!open_log(Some("".into())));
-        let path = std::env::temp_dir().join(format!("simee-frame-log-{}.jsonl", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        assert!(open_log(Some(path.clone().into_os_string())));
-        log(true, |n| format!("{{\"frame\":{n}}}"));
-        *LOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let text = std::fs::read_to_string(&path).expect("the log file exists");
-        let _ = std::fs::remove_file(&path);
-        assert!(text.contains("\"frame\":0"), "{text}");
-    }
-
     use super::jog::jogging;
     use super::*;
-    use sim_body::environment::{Coating, Hold, Weather};
+    use sim_body::environment::{Coating, Hold, Settings, Weather};
+    use std::time::Duration;
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
@@ -957,7 +572,7 @@ mod tests {
     /// the ones counted here.
     #[test]
     fn each_quality_level_does_more_backdrop_work_in_every_environment() {
-        let wgsl = crate::scene::gpu::SCENE_WGSL;
+        let wgsl = super::super::gpu::SCENE_WGSL;
         for (prefix, counts) in [("BACKDROP_TAPS", BACKDROP_TAPS), ("JOG_TAPS", jog::TAPS), ("CITY_BACKDROP_FIELDS", city::BACKDROP_FIELDS)]
         {
             for (level, n) in ["LOW", "MEDIUM", "HIGH"].iter().zip(counts) {
@@ -977,7 +592,7 @@ mod tests {
         let mut kinds = std::collections::BTreeSet::new();
         for (name, settings) in scenes {
             let r = resolved(settings);
-            let [low, medium, high] = [Quality::Low, Quality::Medium, Quality::High].map(|q| pack(&r, q, 1.0));
+            let [low, medium, high] = [Quality::Low, Quality::Medium, Quality::High].map(|q| pack_on_dark(&r, q, 1.0));
             kinds.insert((low.kind(), low.carried(), low.backdrop_work()));
             let work = [&low, &medium, &high].map(Draw::backdrop_work);
             assert!(work[0] < work[1] && work[1] < work[2], "{name}: backdrop work at low, medium, high {work:?}");
@@ -998,7 +613,7 @@ mod tests {
         assert!((0.4..0.55).contains(&focus), "focus {focus} m");
         let fov = format!("const BACKDROP_FOV: f32 = {:.2};", backdrop_fov());
         assert!(super::super::gpu::SCENE_WGSL.contains(&fov), "environment.wgsl should say {fov}");
-        let d = pack(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), Quality::Low, 0.0);
+        let d = pack_on_dark(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), Quality::Low, 0.0);
         assert_eq!(d.uniform[1], blur, "env[0].y carries the blur");
     }
 
@@ -1023,7 +638,7 @@ mod tests {
             // block and the forest's canopy at any hour.
             for hours in [3.0, 16.5, 22.0] {
                 let r = resolved(Settings { name: p.name.into(), time_of_day: Some(hours), ..Settings::default() });
-                let d = pack(&r, Quality::High, 3.0);
+                let d = pack_on_dark(&r, Quality::High, 3.0);
                 assert_eq!(d.carried(), p.name == "jogging", "{}: only a runner draws the trail", p.name);
                 assert_eq!(d.kind(), own.map_or(0, |(_, k, _)| *k), "{} at {hours} tags the block as its own", p.name);
                 let len = own.map_or(0, |(.., n)| *n);
@@ -1036,7 +651,7 @@ mod tests {
                 assert_eq!(d.uniform[KIND_AT * 4 + 1..KIND_AT * 4 + 4], [0.0; 3], "the tag's yzw stay zero");
             }
         }
-        let wgsl = crate::scene::gpu::SCENE_WGSL;
+        let wgsl = super::super::gpu::SCENE_WGSL;
         for (name, kind, wgsl_const) in [
             ("city", city::KIND, "CITY_KIND"),
             ("forest", forest::KIND, "FOREST_KIND"),
@@ -1047,25 +662,6 @@ mod tests {
         }
         assert!(wgsl.contains(&format!("env: array<vec4f, {GLASS_VEC4}>,")), "scene.wgsl's env array is the glass's");
         assert!(wgsl.contains(&format!("env_extra: array<vec4f, {EXTRA_VEC4}>,")), "scene.wgsl's shared block is EXTRA_VEC4 long");
-    }
-
-    /// #1384: the bench takes the saved settings' JSON or `off`, and refuses what it can't measure
-    /// as asked rather than measuring something else.
-    #[test]
-    fn the_bench_scene_takes_settings_and_refuses_a_misspelt_key() {
-        let low = bench_settings(r#"{"name": "daylight", "quality": "low"}"#).expect("ok");
-        assert_eq!((low.name.as_str(), low.quality), ("daylight", Some(Quality::Low)));
-        assert!(bench_settings("off").expect("off").is_off());
-        assert!(bench_settings("").expect("off").is_off());
-        let rain = bench_settings(r#"{"name": "daylight", "weather": "rain", "quality": null}"#).expect("ok");
-        assert_eq!((rain.weather, rain.quality), (Some(Weather::Rain), None));
-        let typo = bench_settings(r#"{"name": "daylight", "render_quality": "low"}"#).expect_err("unknown key");
-        assert!(typo.contains("render_quality"), "{typo}");
-        assert!(bench_settings(r#"{"name": "moonlight"}"#).expect_err("unknown").contains("daylight"));
-        assert!(bench_settings(r#"{"name": "daylight", "time_of_day": 30}"#).is_err());
-        assert!(bench_settings("{nope").expect_err("not json").contains("not JSON"));
-        assert_eq!(bench_devices("4"), Ok(4));
-        assert!(bench_devices("0").is_err() && bench_devices("10").is_err() && bench_devices("x").is_err());
     }
 
     /// #1384: the frame log's lines say what the bench reads: the frame's times, the quality it
@@ -1099,7 +695,7 @@ mod tests {
         // the log): a run that saw one measured a governor that started over, so it runs again.
         for _ in 0..50 {
             let sink = Sink::default();
-            set_log(Box::new(sink.clone()));
+            set_log(Some(Box::new(sink.clone())), |_| {});
             reset_meter();
             // 16 ms frames of 3 ms CPU on a stepped clock (#1512), each with 30 ms of GPU time.
             let mut clock = Clock::new();
@@ -1109,7 +705,7 @@ mod tests {
                 gpu_sample(30.0, epoch());
                 frame_end_at(began, clock.advance(3), AUTO);
             }
-            *LOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            set_log(None, |_| {});
             let text = String::from_utf8(sink.0.lock().unwrap_or_else(|e| e.into_inner()).clone()).expect("utf-8");
             let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).expect("a JSON line")).collect();
             if lines.iter().filter(|l| l.get("reset").is_some()).count() > 1 {
@@ -1123,6 +719,40 @@ mod tests {
             return;
         }
         panic!("the meter was reset during every attempt");
+    }
+
+    /// A log whose write fails is closed and says so once, rather than on every frame.
+    #[test]
+    fn a_frame_log_that_cannot_be_written_closes_and_says_so_once() {
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let _turn = serial();
+        set_log(Some(Box::new(Full)), |_| {
+            SAID.fetch_add(1, Ordering::Relaxed);
+        });
+        for _ in 0..3 {
+            log(true, |n| format!("{n}"));
+        }
+        assert_eq!(SAID.load(Ordering::Relaxed), 1);
+    }
+
+    /// The stage's color is the caller's, tinted by the sky.
+    #[test]
+    fn the_stage_starts_from_the_color_it_is_given() {
+        let r = resolved(Settings { name: "daylight".into(), ..Settings::default() });
+        let [dark, light] = [[0.0; 3], [1.0; 3]].map(|bg| pack(&r, Quality::High, 0.0, bg));
+        assert_eq!(dark.uniform, light.uniform, "only the stage differs");
+        for (d, l) in dark.stage.iter().zip(light.stage) {
+            assert!((l - d - 0.55).abs() < 1e-5, "{:?} {:?}", dark.stage, light.stage);
+        }
     }
 
     /// #1460 with #1384: a frame whose only lit scene is a split pane beside an unlit stage still
@@ -1161,20 +791,20 @@ mod tests {
     #[test]
     fn the_uniform_is_what_the_shader_reads() {
         let r = resolved(Settings { name: "daylight".into(), time_of_day: Some(12.0), ..Settings::default() });
-        let d = pack(&r, Quality::High, 0.0);
+        let d = pack_on_dark(&r, Quality::High, 0.0);
         assert_eq!(d.uniform.len(), VEC4 * 4);
         assert_eq!(d.uniform[..4], [1.0, backdrop_blur(), 2.0, 0.0], "on, the backdrop's blur, quality high, time 0");
         let sun = &d.uniform[4..8];
         assert!((sun[..3].iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-4 && sun[3] > 90_000.0, "{sun:?}");
         assert_eq!((d.uniform[15], d.uniform[19], d.uniform[23]), (0.04, 0.02, r.screen_nits), "F0, roughness, the screen");
         // The pose is a rotation: its columns are unit vectors, and the hand holds the phone leaned back.
-        let moving = pack(&r, Quality::Low, 0.0);
+        let moving = pack_on_dark(&r, Quality::Low, 0.0);
         let col0 = &moving.uniform[24..27];
         assert!((col0.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-4);
         assert!(moving.uniform[29] > 0.2, "leaned back: the normal's up part, {}", moving.uniform[29]);
         assert_eq!(moving.uniform[2], 0.0, "quality low");
         // The pose is a rotation that changes with time.
-        let later = pack(&r, Quality::Low, 1.7);
+        let later = pack_on_dark(&r, Quality::Low, 1.7);
         assert_ne!(later.uniform[24..36], moving.uniform[24..36]);
     }
 
@@ -1186,29 +816,54 @@ mod tests {
             coating: Some(Coating::AntiReflective),
             ..Settings::default()
         });
-        let d = pack(&r, Quality::Medium, 0.0);
+        let d = pack_on_dark(&r, Quality::Medium, 0.0);
         assert_eq!((d.uniform[11], d.uniform[15]), (1.0, 0.01), "rain, F0");
         assert_eq!(d.uniform[52], 1.0, "wet");
         assert!(d.uniform[8..11] != [0.0; 3], "the sun's color");
     }
 
     #[test]
+    fn sunlight_reaches_the_uniform_and_the_readout_follows_the_glare() {
+        let on = |f: &dyn Fn(&mut Settings)| {
+            let mut v = Settings { name: "sunlight".into(), time_of_day: Some(12.0), quality: Some(Quality::High), ..Settings::default() };
+            f(&mut v);
+            resolved(v)
+        };
+        let glint = on(&|v| v.tilt = Some(35.0));
+        let d = pack_on_dark(&glint, Quality::High, 0.0);
+        assert_eq!(d.uniform[52..56], [0.0, 1.0, 1.0, 1.0], "wet, intensity, no lenses");
+        // A held device is steady: the pose at any time is the same, so the view needn't redraw.
+        assert!(!glint.motion.moves());
+        assert_eq!(pack_on_dark(&glint, Quality::High, 9.0).uniform[24..36], d.uniform[24..36]);
+        // Polarized lenses: less reflected light, and Malus's share of the screen's own.
+        let lens = on(&|v| (v.polarized, v.roll) = (Some(true), Some(45.0)));
+        let l = pack_on_dark(&lens, Quality::High, 0.0);
+        assert!(
+            (l.uniform[54] - sim_body::environment::POLARIZED_GLARE).abs() < 1e-6 && (l.uniform[55] - 0.5).abs() < 1e-3,
+            "{:?}",
+            &l.uniform[52..56]
+        );
+        let washed = contrast_text(&glint, 0.0).expect("sunlight has a readout");
+        assert!(washed.contains("washed out"), "{washed}");
+        // Under full cloud the same tilt reflects a flat sky: a dim screen is only fit for large text, a bright one reads.
+        let gray = |b: f32| {
+            contrast_text(&on(&|v| (v.tilt, v.cloud_cover, v.brightness) = (Some(35.0), Some(1.0), Some(b))), 0.0).expect("readout")
+        };
+        assert!(gray(0.5).contains("large text only"), "{}", gray(0.5));
+        assert!(gray(1.0).contains("readable"), "{}", gray(1.0));
+        assert_eq!(contrast_text(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), 0.0), None);
+    }
+
+    #[test]
     fn the_stage_follows_the_sky_and_stays_a_color() {
-        let day = stage(&resolved(Settings { name: "daylight".into(), time_of_day: Some(12.0), ..Settings::default() }));
-        let night = stage(&resolved(Settings { name: "daylight".into(), time_of_day: Some(0.5), ..Settings::default() }));
+        let day = stage(&resolved(Settings { name: "daylight".into(), time_of_day: Some(12.0), ..Settings::default() }), DARK);
+        let night = stage(&resolved(Settings { name: "daylight".into(), time_of_day: Some(0.5), ..Settings::default() }), DARK);
         assert!(day.iter().sum::<f32>() > night.iter().sum::<f32>());
         assert!(day.iter().chain(&night).all(|c| (0.0..=1.0).contains(c)), "{day:?} {night:?}");
     }
 
     /// A frame drawn at the governor's quality (the quality named isn't what it governs on).
     const AUTO: Metering = Metering { govern: true, drawn: Some((Quality::High, false)) };
-
-    /// The meter, the governor and the `Live` poll are process-wide: tests that touch them take turns.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
-        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
-    }
 
     /// #1440: at 60 Hz the frame interval is 16.7 ms however light the frame is, so a governor
     /// fed intervals could never see headroom. Fed render times it steps back up; a frame that
@@ -1268,78 +923,6 @@ mod tests {
         reset_meter();
         assert_eq!(quality(&auto), Quality::High);
         assert!(meter(|m| m.frames.report().is_none() && m.cpu.report().is_none()), "the times go too");
-    }
-
-    /// #1440: the hand's sway moves the light, not the UI: a poll while it runs asks to be woken
-    /// again, and reports a change only when the HUD's words do.
-    #[test]
-    fn a_swaying_environment_does_not_ask_for_a_rebuild_every_poll() {
-        let _turn = serial();
-        reset_meter();
-        let mut s = crate::init();
-        s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-        s.scene.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
-        assert!(s.scene.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
-        let mut tx = Tx::default();
-        assert!(poll(&mut s, 10.0, &mut tx), "the first sample puts words in the HUD");
-        let mut rebuilds = 0;
-        for i in 1..=120 {
-            rebuilds += usize::from(poll(&mut s, 10.0 + f64::from(i) / 60.0, &mut tx));
-        }
-        assert!(rebuilds <= 2, "two seconds of sway, {rebuilds} rebuilds");
-    }
-
-    /// #1440: what runs every frame of a swaying scene allocates nothing once warm: the poll
-    /// between the HUD's 1 Hz samples, and metering the frame (begin, a GPU sample, end, the
-    /// governor) with no frame log open. Counted on this thread (`allocation-counter`). Rune hands
-    /// `poll` a new `Tx` each frame, whose wake list allocates when the first wake is asked for:
-    /// that is Rune's, so a frame may cost what the same two wakes cost a bare `Tx`, and no more.
-    #[test]
-    fn a_swaying_frame_allocates_nothing_between_hud_samples() {
-        let _turn = serial();
-        let mut s = crate::init();
-        s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-        s.scene.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
-        const FRAMES: u32 = 50;
-        let wakes = allocation_counter::measure(|| {
-            for _ in 0..FRAMES {
-                let mut tx = Tx::default();
-                tx.wake_after(Duration::ZERO);
-                tx.wake_after(Duration::from_secs_f64(HUD_EVERY));
-            }
-        });
-        // Window tests in other modules reset the shared meter from their polls, and the next frame
-        // then fills a new one's rings: a run that saw the epoch move starts over.
-        for _ in 0..50 {
-            reset_meter();
-            let mut clock = Clock::new();
-            let _ = frame_begin_at(clock.0);
-            // Warm: every ring fills (frame, CPU and GPU times), the HUD takes its sample at t = 10.
-            for _ in 0..sim_body::environment::WINDOW {
-                let began = frame_begin_at(clock.advance(13));
-                gpu_sample(4.0, super::epoch());
-                frame_end_at(began, clock.advance(3), AUTO);
-            }
-            let _ = poll(&mut s, 10.0, &mut Tx::default());
-            let epoch = super::epoch();
-            let counted = allocation_counter::measure(|| {
-                for i in 1..=FRAMES {
-                    let mut tx = Tx::default();
-                    assert!(!poll(&mut s, 10.0 + f64::from(i) / 60.0, &mut tx), "no rebuild between samples");
-                    let began = frame_begin_at(clock.advance(13));
-                    gpu_sample(4.0, super::epoch());
-                    frame_end_at(began, clock.advance(3), AUTO);
-                }
-            });
-            if super::epoch() != epoch {
-                continue;
-            }
-            assert!(running(&s), "the sway runs");
-            assert_eq!(counted.count_total, wakes.count_total, "Rune's wake lists only: {counted:?} vs {wakes:?}");
-            assert_eq!(counted.bytes_total, wakes.bytes_total, "{counted:?} vs {wakes:?}");
-            return;
-        }
-        panic!("the meter was reset under every run");
     }
 
     /// The HUD's tone follows the tail of the frame times it reports.
@@ -1457,78 +1040,6 @@ mod tests {
         assert!(hud_sample(&pinned).0.contains("(pinned)"));
         let auto = resolved(Settings { name: "daylight".into(), ..Settings::default() });
         assert!(!hud_sample(&auto).0.contains("pinned"));
-    }
-
-    /// #1466: the run moves the trail, not the UI: two seconds of it rebuild the tree only as often
-    /// as the HUD's words change (once a second), however many frames it draws.
-    #[test]
-    fn a_run_does_not_ask_for_a_rebuild_every_poll() {
-        let _turn = serial();
-        reset_meter();
-        let mut s = crate::init();
-        s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-        s.scene.envfx.fix(&Settings { name: "jogging".into(), ..Settings::default() });
-        s.scene.envfx.started = Some(Instant::now());
-        assert!(s.scene.envfx.resolved().is_some_and(|r| r.motion.moves()), "the run moves");
-        let mut tx = Tx::default();
-        let _ = poll(&mut s, 10.0, &mut tx);
-        let mut rebuilds = 0;
-        for i in 1..=120 {
-            rebuilds += usize::from(poll(&mut s, 10.0 + f64::from(i) / 60.0, &mut tx));
-        }
-        assert!(rebuilds <= 2, "two seconds of running, {rebuilds} rebuilds");
-    }
-
-    /// Reduced motion holds the run, the forest's walk and the hand's sway still, asks for no
-    /// frames, and lets the motion carry on from where it stood when it is turned off.
-    #[test]
-    fn reduced_motion_holds_every_motion_still() {
-        let _turn = serial();
-        for name in ["jogging", "forest", "daylight"] {
-            let mut s = crate::init();
-            s.scene.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
-            s.scene.envfx.fix(&Settings { name: name.into(), quality: Some(Quality::High), ..Settings::default() });
-            s.scene.envfx.started = Instant::now().checked_sub(Duration::from_secs(2));
-            let mut tx = Tx::default();
-            note_reduced_motion(&s, true);
-            let _ = poll(&mut s, 10.0, &mut tx);
-            assert!(!running(&s), "{name}: held");
-            let first = draw_of(&s).expect("drawn");
-            std::thread::sleep(Duration::from_millis(40));
-            let _ = poll(&mut s, 10.05, &mut tx);
-            assert_eq!(draw_of(&s).expect("drawn"), first, "{name}: the same picture while held");
-            let held = elapsed(&s);
-            assert!((held - 2.0).abs() < 0.5, "{name}: held where it was, {held}");
-            note_reduced_motion(&s, false);
-            let _ = poll(&mut s, 10.1, &mut tx);
-            assert!(running(&s), "{name}: runs again");
-            assert!((elapsed(&s) - held).abs() < 0.1, "{name}: from where it stood");
-        }
-    }
-
-    /// The view passes the window's reduced-motion setting on.
-    #[test]
-    fn the_view_reads_reduced_motion() {
-        let mut s = crate::init();
-        jogging_moving_scene(&mut s);
-        let mut rt = rune::Runtime::new(s, crate::view::view, (1340.0, 870.0), rune::Env::new(true, 2.0));
-        rt.frame(1.0 / 60.0);
-        assert!(!rt.state.scene.envfx.reduced.load(Ordering::Relaxed));
-        rt.set_system_reduced_motion(true);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.scene.envfx.reduced.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn a_paused_run_carries_on_from_its_moment() {
-        let paused = resolved(jogging(Hold::Hand, 4.0, Quality::High));
-        let running =
-            resolved(Settings { name: "jogging".into(), hold: Some(Hold::Hand), quality: Some(Quality::High), ..Settings::default() });
-        let began = resumed_from(Some(&paused), &running);
-        assert!((began.elapsed().as_secs_f32() - 4.0).abs() < 0.5, "{:?}", began.elapsed());
-        assert!(resumed_from(None, &running).elapsed() < Duration::from_millis(500), "a fresh run starts now");
-        let day = resolved(Settings { name: "daylight".into(), ..Settings::default() });
-        assert!(resumed_from(Some(&paused), &day).elapsed() < Duration::from_millis(500), "another place starts over");
     }
 
     /// One frame of a metered run: its CPU time elapses, the samples whose readback arrives now

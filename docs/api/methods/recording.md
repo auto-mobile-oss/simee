@@ -7,4 +7,4 @@
 - **MCP toolsets:** `record`
 - **Parameters:** `id, keep?, label?`
 
-A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)
+A recording's whole manifest (readable while it is written), with files_cursor as record_status has it; keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)

@@ -218,12 +218,14 @@ fn trim(job: &Job<'_>, source: &Path, tmp: &Path, sink: &mut File, offset_ns: u6
         return Ok(extra);
     }
     let status = ffmpeg_status();
-    let ffmpeg::Status::Found(found) = &status else {
-        let ffmpeg::Status::Missing { why } = &status else { unreachable!() };
-        return Err(format!(
-            "unsupported: trimming the WebM needs ffmpeg and {why}; {}. Export without `range` to copy the whole file",
-            ffmpeg::install_hint_for(std::env::consts::OS)
-        ));
+    let found = match &status {
+        ffmpeg::Status::Found(found) => found,
+        ffmpeg::Status::Missing { why } | ffmpeg::Status::Unanswered { why } => {
+            return Err(format!(
+                "unsupported: trimming the WebM needs ffmpeg and {why}; {}. Export without `range` to copy the whole file",
+                ffmpeg::install_hint_for(std::env::consts::OS)
+            ));
+        }
     };
     let mut argv = crate::transcode::priority_wrappers(std::env::consts::OS, |n| sim_core::exe::find(n).is_some()).concat();
     argv.push(found.path.display().to_string());
