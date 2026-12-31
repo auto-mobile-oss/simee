@@ -131,7 +131,7 @@ pub(super) fn passthrough(version: &str) -> [&'static str; 2] {
 pub(super) fn ffmpeg_path(status: &ffmpeg::Status) -> Result<(&Path, &str), String> {
     match status {
         ffmpeg::Status::Found(r) => Ok((r.path.as_path(), r.version.as_str())),
-        ffmpeg::Status::Missing { why } => {
+        ffmpeg::Status::Missing { why } | ffmpeg::Status::Unanswered { why } => {
             Err(format!("unsupported: this build has no H.264 decoder and {why}; {}", ffmpeg::install_hint_for(std::env::consts::OS)))
         }
     }

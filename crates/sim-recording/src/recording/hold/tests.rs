@@ -291,7 +291,7 @@ fn a_held_recording_is_neither_pruned_nor_deleted() {
     let refused = rec.store.delete(DEV, &rec.id).unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::ResourceBusy);
     let text = refused.to_string();
-    assert!(text.contains(&hold.id) && text.contains("(web player) until 20") && text.contains(" UTC"), "{text}");
+    assert!(!text.contains(&hold.id) && text.contains("by `web player` until 20") && text.contains(" UTC"), "{text}");
     assert!(rec.has("video.webm") && rec.has("manifest.json"));
 
     rec.store.release(DEV, &rec.id, &hold.id).unwrap();
