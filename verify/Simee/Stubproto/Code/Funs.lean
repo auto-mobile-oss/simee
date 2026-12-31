@@ -22,37 +22,37 @@ set_option maxRecDepth 2048
 namespace simee.stubproto
 
 /-- [simee_emu_stubproto::VCPUS_MAX]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 29:0-29:29
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 32:0-32:29
     Visibility: public -/
 @[global_simps, irreducible] def VCPUS_MAX : Std.U64 := 8#u64
 
 /-- [simee_emu_stubproto::SHARED_LEN]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 31:0-31:37
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 34:0-34:37
     Visibility: public -/
 @[global_simps, irreducible] def SHARED_LEN : Std.U64 := 65536#u64
 
 /-- [simee_emu_stubproto::MAILBOX_SHIFT]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 33:0-33:34
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 36:0-36:34
     Visibility: public -/
 @[global_simps, irreducible] def MAILBOX_SHIFT : Std.U32 := 12#u32
 
 /-- [simee_emu_stubproto::MAP_MAX]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 35:0-35:35
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 38:0-38:35
     Visibility: public -/
 @[global_simps, irreducible] def MAP_MAX : Std.U64 := 2097152#u64
 
 /-- [simee_emu_stubproto::WINDOW]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 37:0-37:38
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 40:0-40:38
     Visibility: public -/
 @[global_simps, irreducible] def WINDOW : Std.U64 := 4294967296#u64
 
 /-- [simee_emu_stubproto::SIGSYS]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 39:0-39:27
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 42:0-42:27
     Visibility: public -/
 @[global_simps, irreducible] def SIGSYS : Std.I32 := 31#i32
 
 /-- [simee_emu_stubproto::PSTATE_USER]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 41:0-41:89
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 44:0-44:89
     Visibility: public -/
 @[global_simps, irreducible]
 def PSTATE_USER : Result Std.U64 := do
@@ -66,7 +66,7 @@ def PSTATE_USER : Result Std.U64 := do
   ok (i5 ||| i6)
 
 /-- [simee_emu_stubproto::mailbox_at]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 44:0-49:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 47:0-52:1
     Visibility: public -/
 def mailbox_at (vcpu : Std.U64) : Result (Option Std.U64) := do
   if vcpu >= VCPUS_MAX
@@ -76,13 +76,13 @@ def mailbox_at (vcpu : Std.U64) : Result (Option Std.U64) := do
        ok (some i1)
 
 /-- [simee_emu_stubproto::ready]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 52:0-54:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 55:0-57:1
     Visibility: public -/
 def ready (word : Std.U32) : Result Bool := do
   ok (word != 0#u32)
 
 /-- [simee_emu_stubproto::thread_id]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 57:0-62:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 60:0-65:1
     Visibility: public -/
 def thread_id (word : Std.U32) : Result (Option Std.I32) := do
   if word = 0#u32
@@ -94,7 +94,7 @@ def thread_id (word : Std.U32) : Result (Option Std.I32) := do
          ok (some i)
 
 /-- [simee_emu_stubproto::forked_id]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 65:0-70:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 68:0-73:1
     Visibility: public -/
 def forked_id
   (word : Std.U32) (parent : Std.U32) : Result (Option Std.I32) := do
@@ -103,7 +103,7 @@ def forked_id
   else thread_id word
 
 /-- [simee_emu_stubproto::acknowledged]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 74:0-79:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 77:0-82:1
     Visibility: public -/
 def acknowledged
   (read : Std.I64) (value : Std.U64) : Result (Option Bool) := do
@@ -111,8 +111,216 @@ def acknowledged
   then ok none
   else ok (some (value = 1#u64))
 
+/-- [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Requests}::clone]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:9-86:14
+    Visibility: public -/
+def Requests.Insts.CoreCloneClone.clone
+  (self : Requests) : Result Requests := do
+  ok self
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Requests}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:9-86:14 -/
+@[reducible]
+def Requests.Insts.CoreCloneClone : core.clone.Clone Requests := {
+  clone := Requests.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::marker::Copy for simee_emu_stubproto::Requests}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:16-86:20 -/
+@[reducible]
+def Requests.Insts.CoreMarkerCopy : core.marker.Copy Requests := {
+  cloneInst := Requests.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Requests}::fmt]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:22-86:27
+    Visibility: public -/
+def Requests.Insts.CoreFmtDebug.fmt
+  (self : Requests) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | Requests.Open => core.fmt.Formatter.write_str f (toStr "Open")
+  | Requests.Over => core.fmt.Formatter.write_str f (toStr "Over")
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Requests}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:22-86:27 -/
+@[reducible]
+def Requests.Insts.CoreFmtDebug : core.fmt.Debug Requests := {
+  fmt := Requests.Insts.CoreFmtDebug.fmt
+}
+
+/-- [simee_emu_stubproto::{impl core::default::Default for simee_emu_stubproto::Requests}::default]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:29-86:36
+    Visibility: public -/
+def Requests.Insts.CoreDefaultDefault.default : Result Requests := do
+  ok Requests.Open
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::default::Default for simee_emu_stubproto::Requests}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:29-86:36 -/
+@[reducible]
+def Requests.Insts.CoreDefaultDefault : core.default.Default Requests := {
+  default := Requests.Insts.CoreDefaultDefault.default
+}
+
+/-- [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Requests> for simee_emu_stubproto::Requests}::eq]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:38-86:47
+    Visibility: public -/
+def Requests.Insts.CoreCmpPartialEqRequests.eq
+  (self : Requests) (other : Requests) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Requests> for simee_emu_stubproto::Requests}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:38-86:47 -/
+@[reducible]
+def Requests.Insts.CoreCmpPartialEqRequests : core.cmp.PartialEq Requests
+  Requests := {
+  eq := Requests.Insts.CoreCmpPartialEqRequests.eq
+}
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::marker::StructuralPartialEq for simee_emu_stubproto::Requests}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:38-86:47 -/
+@[reducible]
+def Requests.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq Requests := {
+}
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::Requests}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 86:49-86:51 -/
+@[reducible]
+impl_def Requests.Insts.CoreCmpEq : core.cmp.Eq Requests := {
+  partialEqInst := Requests.Insts.CoreCmpPartialEqRequests
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    Requests.Insts.CoreCmpEq
+}
+
+/-- [simee_emu_stubproto::{simee_emu_stubproto::Requests}::may_ask]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 96:4-101:5
+    Visibility: public -/
+def Requests.may_ask (self : Requests) : Result Bool := do
+  match self with
+  | Requests.Open => ok true
+  | Requests.Over => ok false
+
+/-- [simee_emu_stubproto::{simee_emu_stubproto::Requests}::answered]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 105:4-113:5
+    Visibility: public -/
+def Requests.answered
+  (self : Requests) (answer : Option Bool) : Result Requests := do
+  match self with
+  | Requests.Open =>
+    match answer with
+    | none => ok Requests.Over
+    | some _ => ok Requests.Open
+  | Requests.Over => ok Requests.Over
+
+/-- [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::GivenUp}::clone]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:9-117:14
+    Visibility: public -/
+def GivenUp.Insts.CoreCloneClone.clone (self : GivenUp) : Result GivenUp := do
+  ok self
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::GivenUp}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:9-117:14 -/
+@[reducible]
+def GivenUp.Insts.CoreCloneClone : core.clone.Clone GivenUp := {
+  clone := GivenUp.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::marker::Copy for simee_emu_stubproto::GivenUp}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:16-117:20 -/
+@[reducible]
+def GivenUp.Insts.CoreMarkerCopy : core.marker.Copy GivenUp := {
+  cloneInst := GivenUp.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::GivenUp}::fmt]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:22-117:27
+    Visibility: public -/
+def GivenUp.Insts.CoreFmtDebug.fmt
+  (self : GivenUp) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | GivenUp.End __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugI32) __self_0
+    core.fmt.Formatter.debug_struct_field1_finish f (toStr "End") __self_01
+  | GivenUp.NoProcess => core.fmt.Formatter.write_str f (toStr "NoProcess")
+  | GivenUp.Look => core.fmt.Formatter.write_str f (toStr "Look")
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::GivenUp}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:22-117:27 -/
+@[reducible]
+def GivenUp.Insts.CoreFmtDebug : core.fmt.Debug GivenUp := {
+  fmt := GivenUp.Insts.CoreFmtDebug.fmt
+}
+
+/-- [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::GivenUp> for simee_emu_stubproto::GivenUp}::eq]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:29-117:38
+    Visibility: public -/
+def GivenUp.Insts.CoreCmpPartialEqGivenUp.eq
+  (self : GivenUp) (other : GivenUp) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | GivenUp.End __self_0 =>
+      match other with
+      | GivenUp.End __arg1_0 =>
+        lift (core.cmp.impls.PartialEqI32.eq __self_0 __arg1_0)
+      | GivenUp.NoProcess => ok true
+      | GivenUp.Look => ok true
+    | GivenUp.NoProcess => ok true
+    | GivenUp.Look => ok true
+  else ok false
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::GivenUp> for simee_emu_stubproto::GivenUp}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:29-117:38 -/
+@[reducible]
+def GivenUp.Insts.CoreCmpPartialEqGivenUp : core.cmp.PartialEq GivenUp GivenUp
+  := {
+  eq := GivenUp.Insts.CoreCmpPartialEqGivenUp.eq
+}
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::marker::StructuralPartialEq for simee_emu_stubproto::GivenUp}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:29-117:38 -/
+@[reducible]
+def GivenUp.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq GivenUp := {
+}
+
+/-- [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::GivenUp}::assert_fields_are_eq]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:40-117:42
+    Visibility: public -/
+def GivenUp.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : GivenUp) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::GivenUp}]
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 117:40-117:42 -/
+@[reducible]
+def GivenUp.Insts.CoreCmpEq : core.cmp.Eq GivenUp := {
+  partialEqInst := GivenUp.Insts.CoreCmpPartialEqGivenUp
+  assert_fields_are_eq := GivenUp.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [simee_emu_stubproto::given_up]:
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 130:0-141:1
+    Visibility: public -/
+def given_up
+  (word : Std.U32) (parent : Std.U32) (hung_up : Bool) : Result GivenUp := do
+  let o ← forked_id word parent
+  match o with
+  | none => if hung_up
+            then ok GivenUp.NoProcess
+            else ok GivenUp.Look
+  | some pid => ok (GivenUp.End pid)
+
 /-- [simee_emu_stubproto::is_stop]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 82:0-84:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 144:0-146:1
     Visibility: public -/
 def is_stop (status : Std.I32) : Result Bool := do
   let i ← lift (IScalar.hcast .U32 status)
@@ -120,7 +328,7 @@ def is_stop (status : Std.I32) : Result Bool := do
   ok (i1 = 127#u32)
 
 /-- [simee_emu_stubproto::stop_signal]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 87:0-89:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 149:0-151:1
     Visibility: public -/
 def stop_signal (status : Std.I32) : Result Std.I32 := do
   let i ← lift (IScalar.hcast .U32 status)
@@ -129,34 +337,34 @@ def stop_signal (status : Std.I32) : Result Std.I32 := do
   ok (UScalar.hcast .I32 i2)
 
 /-- [simee_emu_stubproto::stop_event]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 92:0-94:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 154:0-156:1
     Visibility: public -/
 def stop_event (status : Std.I32) : Result Std.U32 := do
   let i ← lift (IScalar.hcast .U32 status)
   i >>> 16#i32
 
 /-- [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Report}::clone]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:9-97:14
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:9-159:14
     Visibility: public -/
 def Report.Insts.CoreCloneClone.clone (self : Report) : Result Report := do
   ok self
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Report}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:9-97:14 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:9-159:14 -/
 @[reducible]
 def Report.Insts.CoreCloneClone : core.clone.Clone Report := {
   clone := Report.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::Copy for simee_emu_stubproto::Report}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:16-97:20 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:16-159:20 -/
 @[reducible]
 def Report.Insts.CoreMarkerCopy : core.marker.Copy Report := {
   cloneInst := Report.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Report}::fmt]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:22-97:27
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:22-159:27
     Visibility: public -/
 def Report.Insts.CoreFmtDebug.fmt
   (self : Report) (f : core.fmt.Formatter) :
@@ -170,14 +378,14 @@ def Report.Insts.CoreFmtDebug.fmt
   | Report.Failed => core.fmt.Formatter.write_str f (toStr "Failed")
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Report}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:22-97:27 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:22-159:27 -/
 @[reducible]
 def Report.Insts.CoreFmtDebug : core.fmt.Debug Report := {
   fmt := Report.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Report> for simee_emu_stubproto::Report}::eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:29-97:38
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:29-159:38
     Visibility: public -/
 def Report.Insts.CoreCmpPartialEqReport.eq
   (self : Report) (other : Report) : Result Bool := do
@@ -197,28 +405,28 @@ def Report.Insts.CoreCmpPartialEqReport.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Report> for simee_emu_stubproto::Report}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:29-97:38 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:29-159:38 -/
 @[reducible]
 def Report.Insts.CoreCmpPartialEqReport : core.cmp.PartialEq Report Report := {
   eq := Report.Insts.CoreCmpPartialEqReport.eq
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::StructuralPartialEq for simee_emu_stubproto::Report}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:29-97:38 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:29-159:38 -/
 @[reducible]
 def Report.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Report := {
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::Report}::assert_fields_are_eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:40-97:42
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:40-159:42
     Visibility: public -/
 def Report.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Report) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::Report}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 97:40-97:42 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:40-159:42 -/
 @[reducible]
 def Report.Insts.CoreCmpEq : core.cmp.Eq Report := {
   partialEqInst := Report.Insts.CoreCmpPartialEqReport
@@ -226,7 +434,7 @@ def Report.Insts.CoreCmpEq : core.cmp.Eq Report := {
 }
 
 /-- [simee_emu_stubproto::report]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 108:0-116:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 170:0-178:1
     Visibility: public -/
 def report
   (result : Std.I32) (tid : Std.I32) (status : Std.I32) : Result Report := do
@@ -237,27 +445,27 @@ def report
        else ok Report.Nothing
 
 /-- [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Thread}::clone]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:9-119:14
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:9-181:14
     Visibility: public -/
 def Thread.Insts.CoreCloneClone.clone (self : Thread) : Result Thread := do
   ok self
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Thread}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:9-119:14 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:9-181:14 -/
 @[reducible]
 def Thread.Insts.CoreCloneClone : core.clone.Clone Thread := {
   clone := Thread.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::Copy for simee_emu_stubproto::Thread}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:16-119:20 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:16-181:20 -/
 @[reducible]
 def Thread.Insts.CoreMarkerCopy : core.marker.Copy Thread := {
   cloneInst := Thread.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Thread}::fmt]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:22-119:27
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:22-181:27
     Visibility: public -/
 def Thread.Insts.CoreFmtDebug.fmt
   (self : Thread) (f : core.fmt.Formatter) :
@@ -272,27 +480,27 @@ def Thread.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.debug_struct_field1_finish f (toStr "Unread") __self_01
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Thread}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:22-119:27 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:22-181:27 -/
 @[reducible]
 def Thread.Insts.CoreFmtDebug : core.fmt.Debug Thread := {
   fmt := Thread.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_stubproto::{impl core::default::Default for simee_emu_stubproto::Thread}::default]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:29-119:36
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:29-181:36
     Visibility: public -/
 def Thread.Insts.CoreDefaultDefault.default : Result Thread := do
   ok Thread.Gone
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::default::Default for simee_emu_stubproto::Thread}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:29-119:36 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:29-181:36 -/
 @[reducible]
 def Thread.Insts.CoreDefaultDefault : core.default.Default Thread := {
   default := Thread.Insts.CoreDefaultDefault.default
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Thread> for simee_emu_stubproto::Thread}::eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:38-119:47
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:38-181:47
     Visibility: public -/
 def Thread.Insts.CoreCmpPartialEqThread.eq
   (self : Thread) (other : Thread) : Result Bool := do
@@ -314,28 +522,28 @@ def Thread.Insts.CoreCmpPartialEqThread.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Thread> for simee_emu_stubproto::Thread}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:38-119:47 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:38-181:47 -/
 @[reducible]
 def Thread.Insts.CoreCmpPartialEqThread : core.cmp.PartialEq Thread Thread := {
   eq := Thread.Insts.CoreCmpPartialEqThread.eq
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::StructuralPartialEq for simee_emu_stubproto::Thread}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:38-119:47 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:38-181:47 -/
 @[reducible]
 def Thread.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Thread := {
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::Thread}::assert_fields_are_eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:49-119:51
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:49-181:51
     Visibility: public -/
 def Thread.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Thread) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::Thread}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 119:49-119:51 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 181:49-181:51 -/
 @[reducible]
 def Thread.Insts.CoreCmpEq : core.cmp.Eq Thread := {
   partialEqInst := Thread.Insts.CoreCmpPartialEqThread
@@ -343,27 +551,27 @@ def Thread.Insts.CoreCmpEq : core.cmp.Eq Thread := {
 }
 
 /-- [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Heard}::clone]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:9-133:14
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:9-195:14
     Visibility: public -/
 def Heard.Insts.CoreCloneClone.clone (self : Heard) : Result Heard := do
   ok self
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Heard}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:9-133:14 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:9-195:14 -/
 @[reducible]
 def Heard.Insts.CoreCloneClone : core.clone.Clone Heard := {
   clone := Heard.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::Copy for simee_emu_stubproto::Heard}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:16-133:20 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:16-195:20 -/
 @[reducible]
 def Heard.Insts.CoreMarkerCopy : core.marker.Copy Heard := {
   cloneInst := Heard.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Heard}::fmt]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:22-133:27
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:22-195:27
     Visibility: public -/
 def Heard.Insts.CoreFmtDebug.fmt
   (self : Heard) (f : core.fmt.Formatter) :
@@ -375,14 +583,14 @@ def Heard.Insts.CoreFmtDebug.fmt
     dyn dyn1
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Heard}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:22-133:27 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:22-195:27 -/
 @[reducible]
 def Heard.Insts.CoreFmtDebug : core.fmt.Debug Heard := {
   fmt := Heard.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Heard> for simee_emu_stubproto::Heard}::eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:29-133:38
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:29-195:38
     Visibility: public -/
 def Heard.Insts.CoreCmpPartialEqHeard.eq
   (self : Heard) (other : Heard) : Result Bool := do
@@ -391,28 +599,28 @@ def Heard.Insts.CoreCmpPartialEqHeard.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Heard> for simee_emu_stubproto::Heard}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:29-133:38 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:29-195:38 -/
 @[reducible]
 def Heard.Insts.CoreCmpPartialEqHeard : core.cmp.PartialEq Heard Heard := {
   eq := Heard.Insts.CoreCmpPartialEqHeard.eq
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::StructuralPartialEq for simee_emu_stubproto::Heard}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:29-133:38 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:29-195:38 -/
 @[reducible]
 def Heard.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Heard := {
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::Heard}::assert_fields_are_eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:40-133:42
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:40-195:42
     Visibility: public -/
 def Heard.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Heard) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::Heard}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 133:40-133:42 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 195:40-195:42 -/
 @[reducible]
 def Heard.Insts.CoreCmpEq : core.cmp.Eq Heard := {
   partialEqInst := Heard.Insts.CoreCmpPartialEqHeard
@@ -420,27 +628,27 @@ def Heard.Insts.CoreCmpEq : core.cmp.Eq Heard := {
 }
 
 /-- [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Taken}::clone]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 142:9-142:14
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 204:9-204:14
     Visibility: public -/
 def Taken.Insts.CoreCloneClone.clone (self : Taken) : Result Taken := do
   ok self
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Taken}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 142:9-142:14 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 204:9-204:14 -/
 @[reducible]
 def Taken.Insts.CoreCloneClone : core.clone.Clone Taken := {
   clone := Taken.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::Copy for simee_emu_stubproto::Taken}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 142:16-142:20 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 204:16-204:20 -/
 @[reducible]
 def Taken.Insts.CoreMarkerCopy : core.marker.Copy Taken := {
   cloneInst := Taken.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_stubproto::{simee_emu_stubproto::Thread}::traced]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 151:4-156:5
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 213:4-218:5
     Visibility: public -/
 def Thread.traced (self : Thread) : Result Bool := do
   match self with
@@ -450,7 +658,7 @@ def Thread.traced (self : Thread) : Result Bool := do
   | Thread.Unread _ => ok true
 
 /-- [simee_emu_stubproto::{simee_emu_stubproto::Thread}::seized]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 159:4-164:5
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 221:4-226:5
     Visibility: public -/
 def Thread.seized (self : Thread) : Result Thread := do
   match self with
@@ -460,7 +668,7 @@ def Thread.seized (self : Thread) : Result Thread := do
   | Thread.Unread _ => ok self
 
 /-- [simee_emu_stubproto::{simee_emu_stubproto::Thread}::first_stop]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 168:4-179:5
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 230:4-241:5
     Visibility: public -/
 def Thread.first_stop (self : Thread) (status : Std.I32) : Result Thread := do
   match self with
@@ -474,7 +682,7 @@ def Thread.first_stop (self : Thread) (status : Std.I32) : Result Thread := do
   | Thread.Unread _ => ok self
 
 /-- [simee_emu_stubproto::{simee_emu_stubproto::Thread}::heard]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 182:4-201:5
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 244:4-263:5
     Visibility: public -/
 def Thread.heard (self : Thread) (report1 : Report) : Result Heard := do
   match self with
@@ -526,7 +734,7 @@ def Thread.heard (self : Thread) (report1 : Report) : Result Heard := do
     | Report.Failed => ok { thread := Thread.Gone, go_on := false }
 
 /-- [simee_emu_stubproto::{simee_emu_stubproto::Thread}::take]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 204:4-209:5
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:4-271:5
     Visibility: public -/
 def Thread.take (self : Thread) : Result Taken := do
   match self with
@@ -537,7 +745,7 @@ def Thread.take (self : Thread) : Result Taken := do
     ok { thread := Thread.Stopped, signal := (some signal) }
 
 /-- [simee_emu_stubproto::{simee_emu_stubproto::Thread}::may_resume]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 212:4-217:5
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 274:4-279:5
     Visibility: public -/
 def Thread.may_resume (self : Thread) : Result Bool := do
   match self with
@@ -547,7 +755,7 @@ def Thread.may_resume (self : Thread) : Result Bool := do
   | Thread.Unread _ => ok false
 
 /-- [simee_emu_stubproto::{simee_emu_stubproto::Thread}::resumed]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 220:4-225:5
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 282:4-287:5
     Visibility: public -/
 def Thread.resumed (self : Thread) : Result Thread := do
   match self with
@@ -557,27 +765,27 @@ def Thread.resumed (self : Thread) : Result Thread := do
   | Thread.Unread _ => ok self
 
 /-- [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Trapped}::clone]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:9-229:14
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:9-291:14
     Visibility: public -/
 def Trapped.Insts.CoreCloneClone.clone (self : Trapped) : Result Trapped := do
   ok self
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::Trapped}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:9-229:14 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:9-291:14 -/
 @[reducible]
 def Trapped.Insts.CoreCloneClone : core.clone.Clone Trapped := {
   clone := Trapped.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::Copy for simee_emu_stubproto::Trapped}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:16-229:20 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:16-291:20 -/
 @[reducible]
 def Trapped.Insts.CoreMarkerCopy : core.marker.Copy Trapped := {
   cloneInst := Trapped.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Trapped}::fmt]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:22-229:27
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:22-291:27
     Visibility: public -/
 def Trapped.Insts.CoreFmtDebug.fmt
   (self : Trapped) (f : core.fmt.Formatter) :
@@ -597,14 +805,14 @@ def Trapped.Insts.CoreFmtDebug.fmt
     "Trapped signal code address syscall sp pc pstate") s
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::Trapped}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:22-229:27 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:22-291:27 -/
 @[reducible]
 def Trapped.Insts.CoreFmtDebug : core.fmt.Debug Trapped := {
   fmt := Trapped.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Trapped> for simee_emu_stubproto::Trapped}::eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:29-229:38
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:29-291:38
     Visibility: public -/
 def Trapped.Insts.CoreCmpPartialEqTrapped.eq
   (self : Trapped) (other : Trapped) : Result Bool := do
@@ -628,7 +836,7 @@ def Trapped.Insts.CoreCmpPartialEqTrapped.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::Trapped> for simee_emu_stubproto::Trapped}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:29-229:38 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:29-291:38 -/
 @[reducible]
 def Trapped.Insts.CoreCmpPartialEqTrapped : core.cmp.PartialEq Trapped Trapped
   := {
@@ -636,21 +844,21 @@ def Trapped.Insts.CoreCmpPartialEqTrapped : core.cmp.PartialEq Trapped Trapped
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::StructuralPartialEq for simee_emu_stubproto::Trapped}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:29-229:38 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:29-291:38 -/
 @[reducible]
 def Trapped.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Trapped := {
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::Trapped}::assert_fields_are_eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:40-229:42
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:40-291:42
     Visibility: public -/
 def Trapped.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Trapped) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::Trapped}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 229:40-229:42 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 291:40-291:42 -/
 @[reducible]
 def Trapped.Insts.CoreCmpEq : core.cmp.Eq Trapped := {
   partialEqInst := Trapped.Insts.CoreCmpPartialEqTrapped
@@ -658,7 +866,7 @@ def Trapped.Insts.CoreCmpEq : core.cmp.Eq Trapped := {
 }
 
 /-- [simee_emu_stubproto::trapped]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 246:0-251:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 308:0-313:1
     Visibility: public -/
 def trapped
   (signal : Std.I32) (info : Array Std.U64 16#usize)
@@ -683,14 +891,14 @@ def trapped
   ok { signal, code := i1, address := i2, syscall, sp := i3, pc, pstate := i4 }
 
 /-- [simee_emu_stubproto::el0_pstate]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 255:0-257:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 317:0-319:1
     Visibility: public -/
 def el0_pstate (pstate : Std.U64) : Result Std.U64 := do
   let i ← PSTATE_USER
   ok (pstate &&& i)
 
 /-- [simee_emu_stubproto::holds_sve]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 261:0-263:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 323:0-325:1
     Visibility: public -/
 def holds_sve (header : Std.U64) : Result Bool := do
   let i ← header >>> 32#i32
@@ -698,28 +906,28 @@ def holds_sve (header : Std.U64) : Result Bool := do
   ok (i1 != 0#u64)
 
 /-- [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::VectorStatus}::clone]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:9-266:14
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:9-328:14
     Visibility: public -/
 def VectorStatus.Insts.CoreCloneClone.clone
   (self : VectorStatus) : Result VectorStatus := do
   ok self
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::clone::Clone for simee_emu_stubproto::VectorStatus}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:9-266:14 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:9-328:14 -/
 @[reducible]
 def VectorStatus.Insts.CoreCloneClone : core.clone.Clone VectorStatus := {
   clone := VectorStatus.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::Copy for simee_emu_stubproto::VectorStatus}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:16-266:20 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:16-328:20 -/
 @[reducible]
 def VectorStatus.Insts.CoreMarkerCopy : core.marker.Copy VectorStatus := {
   cloneInst := VectorStatus.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::VectorStatus}::fmt]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:22-266:27
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:22-328:27
     Visibility: public -/
 def VectorStatus.Insts.CoreFmtDebug.fmt
   (self : VectorStatus) (f : core.fmt.Formatter) :
@@ -731,14 +939,14 @@ def VectorStatus.Insts.CoreFmtDebug.fmt
     "VectorStatus fpsr fpcr") dyn dyn1
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::fmt::Debug for simee_emu_stubproto::VectorStatus}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:22-266:27 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:22-328:27 -/
 @[reducible]
 def VectorStatus.Insts.CoreFmtDebug : core.fmt.Debug VectorStatus := {
   fmt := VectorStatus.Insts.CoreFmtDebug.fmt
 }
 
 /-- [simee_emu_stubproto::{impl core::default::Default for simee_emu_stubproto::VectorStatus}::default]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:29-266:36
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:29-328:36
     Visibility: public -/
 def VectorStatus.Insts.CoreDefaultDefault.default : Result VectorStatus := do
   ok
@@ -748,7 +956,7 @@ def VectorStatus.Insts.CoreDefaultDefault.default : Result VectorStatus := do
     }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::default::Default for simee_emu_stubproto::VectorStatus}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:29-266:36 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:29-328:36 -/
 @[reducible]
 def VectorStatus.Insts.CoreDefaultDefault : core.default.Default VectorStatus
   := {
@@ -756,7 +964,7 @@ def VectorStatus.Insts.CoreDefaultDefault : core.default.Default VectorStatus
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::VectorStatus> for simee_emu_stubproto::VectorStatus}::eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:38-266:47
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:38-328:47
     Visibility: public -/
 def VectorStatus.Insts.CoreCmpPartialEqVectorStatus.eq
   (self : VectorStatus) (other : VectorStatus) : Result Bool := do
@@ -765,7 +973,7 @@ def VectorStatus.Insts.CoreCmpPartialEqVectorStatus.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::PartialEq<simee_emu_stubproto::VectorStatus> for simee_emu_stubproto::VectorStatus}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:38-266:47 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:38-328:47 -/
 @[reducible]
 def VectorStatus.Insts.CoreCmpPartialEqVectorStatus : core.cmp.PartialEq
   VectorStatus VectorStatus := {
@@ -773,21 +981,21 @@ def VectorStatus.Insts.CoreCmpPartialEqVectorStatus : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::marker::StructuralPartialEq for simee_emu_stubproto::VectorStatus}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:38-266:47 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:38-328:47 -/
 @[reducible]
 def VectorStatus.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq VectorStatus := {
 }
 
 /-- [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::VectorStatus}::assert_fields_are_eq]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:49-266:51
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:49-328:51
     Visibility: public -/
 def VectorStatus.Insts.CoreCmpEq.assert_fields_are_eq
   (self : VectorStatus) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_stubproto::{impl core::cmp::Eq for simee_emu_stubproto::VectorStatus}]
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 266:49-266:51 -/
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 328:49-328:51 -/
 @[reducible]
 def VectorStatus.Insts.CoreCmpEq : core.cmp.Eq VectorStatus := {
   partialEqInst := VectorStatus.Insts.CoreCmpPartialEqVectorStatus
@@ -795,7 +1003,7 @@ def VectorStatus.Insts.CoreCmpEq : core.cmp.Eq VectorStatus := {
 }
 
 /-- [simee_emu_stubproto::vector_status]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 273:0-275:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 335:0-337:1
     Visibility: public -/
 def vector_status (word : Std.U64) : Result VectorStatus := do
   let i ← lift (UScalar.cast .U32 word)
@@ -804,7 +1012,7 @@ def vector_status (word : Std.U64) : Result VectorStatus := do
   ok { fpsr := i, fpcr := i2 }
 
 /-- [simee_emu_stubproto::vector_word]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 278:0-280:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 340:0-342:1
     Visibility: public -/
 def vector_word (status : VectorStatus) : Result Std.U64 := do
   let i ← lift (UScalar.cast .U64 status.fpsr)
@@ -813,7 +1021,7 @@ def vector_word (status : VectorStatus) : Result Std.U64 := do
   ok (i ||| i2)
 
 /-- [simee_emu_stubproto::mappable]:
-    Source: 'crates/emu-stubproto/src/lib.rs', lines 286:0-297:1
+    Source: 'crates/emu-stubproto/src/lib.rs', lines 348:0-359:1
     Visibility: public -/
 def mappable
   (base : Std.U64) (task_top : Std.U64) (page : Std.U64) (addr : Std.U64)
