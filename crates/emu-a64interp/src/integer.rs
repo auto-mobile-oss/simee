@@ -6,16 +6,19 @@ use emu_a64dec::{Args, Extend, Insn, Op, Reg, Shift};
 use crate::{Done, Ran};
 
 /// The low 32 bits of `value`, or all of it.
+#[inline(always)]
 pub(crate) const fn truncate(sf: bool, value: u64) -> u64 {
     if sf { value } else { value & 0xffff_ffff }
 }
 
+#[inline(always)]
 pub(crate) fn read(cpu: &CpuState, sf: bool, r: Reg) -> u64 {
     let value = if r == Reg::SP { cpu.sp() } else { cpu.x.get(r.index()).copied().unwrap_or(0) };
     truncate(sf, value)
 }
 
 /// A 32-bit write clears the upper half.
+#[inline(always)]
 pub(crate) fn write(cpu: &mut CpuState, sf: bool, r: Reg, value: u64) {
     let value = truncate(sf, value);
     if r == Reg::SP {
@@ -36,6 +39,7 @@ const fn sign_extend(value: u64, width: u32) -> u64 {
 }
 
 /// The sum and NZCV of `x + y + carry` at the width.
+#[inline]
 fn add_with_carry(sf: bool, x: u64, y: u64, carry: bool) -> (u64, u8) {
     let width = if sf { 64 } else { 32 };
     let (x, y) = (truncate(sf, x), truncate(sf, y));
@@ -49,6 +53,7 @@ fn add_with_carry(sf: bool, x: u64, y: u64, carry: bool) -> (u64, u8) {
     (result, (u8::from(n) << 3) | (u8::from(z) << 2) | (u8::from(c) << 1) | u8::from(v))
 }
 
+#[inline]
 fn shifted(sf: bool, value: u64, shift: Shift, amount: u8) -> u64 {
     let width = if sf { 64 } else { 32 };
     let value = truncate(sf, value);
@@ -64,6 +69,7 @@ fn shifted(sf: bool, value: u64, shift: Shift, amount: u8) -> u64 {
 }
 
 /// An index or second source register, extended and shifted left.
+#[inline]
 pub(crate) fn extended(value: u64, extend: Extend, amount: u8) -> u64 {
     let value = match extend {
         Extend::Uxtb => value & 0xff,
@@ -186,6 +192,7 @@ pub(crate) fn execute(cpu: &mut CpuState, insn: &Insn) -> Ran {
 }
 
 /// ADD, SUB and the logical operations, with their flags.
+#[inline]
 fn binary(cpu: &mut CpuState, op: Op, sf: bool, rd: Reg, x: u64, y: u64) -> Result<(), Exception> {
     use Op::*;
     let (value, flags) = match op {
