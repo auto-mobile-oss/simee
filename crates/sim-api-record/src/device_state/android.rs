@@ -64,6 +64,8 @@ const MISSED: Duration = Duration::from_secs(5);
 /// What the guest logs when its screen goes on or off, its lock screen comes or goes, or its display
 /// turns.
 const TAGS: &str = "screen_toggled power_screen_state wm_set_keyguard_shown wm_set_keyguard_occluded configuration_changed";
+/// The one of those that says the display turned, or folded: nothing new where emu says the rotation.
+const TURN_TAG: &str = "configuration_changed";
 /// What it logs when another activity comes to the front. While the lock screen is up that may be one
 /// over it (the camera), or its end, which older guests (API 30) log no other way; else it says nothing
 /// of the screen.
@@ -111,6 +113,7 @@ fn source_on(android: Android, target: &Target, into: Readings, path: Path) -> R
         shared: shared.clone(),
         tell: tell.clone(),
         known: Guest::default(),
+        emulator: None,
         unread: None,
         again: AGAIN,
     };
@@ -250,6 +253,8 @@ struct Follower {
     tell: Sender<Told>,
     /// What it said last.
     known: Guest,
+    /// The emulator that said it: its process and console port.
+    emulator: Option<(i32, u16)>,
     /// Since when a part of it is unread.
     unread: Option<u64>,
     /// How long to wait before asking again for what is unread.
@@ -268,8 +273,14 @@ impl Follower {
         }
     }
 
-    fn adb(&self) -> Result<Adb, String> {
+    fn adb(&mut self) -> Result<Adb, String> {
         let device = self.android.avd_device(&self.device)?;
+        let emulator = device.running.as_ref().map(|r| (r.pid, r.console_port));
+        if emulator.is_some() && emulator != self.emulator {
+            // Another guest: what the last one said isn't true of it.
+            self.known = Guest::default();
+            self.emulator = emulator;
+        }
         let native = self.path == Path::Auto && device.running.as_ref().is_some_and(|r| r.simee);
         if native { device.adb(&self.android) } else { device.adb_stock(&self.android) }
     }
@@ -284,7 +295,11 @@ impl Follower {
         }
         let (line, lines) = channel();
         let (reader, shared) = (log.reader, self.shared.clone());
-        let heed = move |tag: &str| !FRONT_TAGS.contains(&tag) || !shared.unlocked.load(Ordering::SeqCst);
+        let heed = move |tag: &str| match tag {
+            TURN_TAG => !shared.emu_rotates.load(Ordering::SeqCst),
+            t if FRONT_TAGS.contains(&t) => !shared.unlocked.load(Ordering::SeqCst),
+            _ => true,
+        };
         std::thread::Builder::new()
             .name("simee-screen-log".into())
             .spawn(move || arrivals(reader, heed, &line))

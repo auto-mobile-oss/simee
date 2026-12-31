@@ -169,7 +169,7 @@ mod scripted {
             android.create("pixel", IMAGE, Some(kind)).unwrap();
             let script = r#"cd "${0%/*}"
 case "$*" in
-  *"exec-out trap"*"logcat -b events"*) echo "$*" >> logs; exec tail -n +1 -f events;;
+  *"exec-out trap"*"logcat -b events"*) echo "$*" >> logs; echo $$ > log.pid; exec tail -n +1 -f events;;
   *"emu sensor get hinge-angle0"*) cat angle; echo OK;;
   *dumpsys*) if [ -e broken ]; then echo x >> dumps; exit 1; fi; echo x >> dumps; [ -e hung ] && exec sleep 3; cat front;;
   *) exit 1;;
@@ -233,6 +233,12 @@ esac
             });
             let ad = format!("port.serial={port}\nport.adb={}\navd.name=pixel\nemulator=simee\n", port.wrapping_add(1));
             std::fs::write(self.ad(), ad).unwrap();
+        }
+
+        /// The guest's log ends, as it does with the emulator.
+        fn end_log(&self) {
+            let pid = std::fs::read_to_string(self.tool("log.pid")).unwrap();
+            assert!(std::process::Command::new("kill").arg(pid.trim()).status().unwrap().success());
         }
 
         /// The emulator goes away.
@@ -334,8 +340,10 @@ esac
         rig.fold(0.0, true, false);
         wait_for(&into, "the outer screen", |r| r.state.display == Some(Display::Outer));
         wait_until("the guest's log", || rig.count("logs") == 1);
-        let dumps = rig.count("dumps");
-        assert_eq!(dumps, 1, "folding asks the guest nothing");
+        // What a guest logs when it folds; emu says the rotation.
+        rig.log("configuration_changed");
+        std::thread::sleep(CONFIRM);
+        assert_eq!(rig.count("dumps"), 1, "folding asks the guest nothing");
         rig.guest("Asleep", true, 0);
         rig.log("screen_toggled");
         wait_for(&into, "the screen off", |r| r.state.screen == Some(Screen::Off));
@@ -422,6 +430,59 @@ esac
         wait_for(&into, "the screen off", |r| r.state.screen == Some(Screen::Off));
         (source.stop)();
         assert!(into.close(i64::MAX).iter().all(|r| r.state.screen.is_some()), "no row lost the screen");
+    }
+
+    #[test]
+    fn a_new_emulator_is_not_said_to_be_as_the_last_one_was() {
+        let rig = Rig::new(FormFactor::Foldable);
+        rig.fold(180.0, false, false);
+        rig.console.lock().unwrap().unturned = true;
+        rig.guest("Asleep", true, 0);
+        let (into, source) = rig.start(Path::Auto).unwrap();
+        wait_for(&into, "the screen off", |r| r.state.screen == Some(Screen::Off));
+        rig.quit();
+        rig.end_log();
+        wait_for(&into, "the gap", |r| r.state.unknown);
+        // The new guest says how it is turned, and nothing yet of its screen.
+        rig.file(
+            "front",
+            "@@simee-foreground:policy\n@@simee-foreground:power\n@@simee-foreground:displays\n  Display: mDisplayId=0\n\
+             \x20   DisplayRotation\n      mRotation=1 \n@@simee-foreground:end\n",
+        );
+        rig.serve();
+        wait_for(&into, "the turned device", |r| r.state.rotation.is_some_and(|r| r != 0));
+        assert_eq!(so_far(&into).last().unwrap().state.screen, None);
+        rig.guest("Awake", false, 1);
+        wait_for(&into, "the screen on", |r| r.state.screen == Some(Screen::On));
+        (source.stop)();
+    }
+
+    /// The stop then pushes a second gap, at a time that was asked before: it must change nothing.
+    #[test]
+    fn a_stop_while_a_gone_device_is_reached_for_again_warns_of_nothing_late() {
+        for began in [true, false] {
+            let rig = Rig::new(FormFactor::Foldable);
+            if !began {
+                rig.quit();
+            }
+            let (into, source) = rig.start(Path::Auto).unwrap();
+            if began {
+                wait_for(&into, "a reading", |r| r.state.angle.is_some());
+                rig.quit();
+            }
+            wait_for(&into, "the gap", |r| r.state.unknown);
+            // A tick has written it.
+            let written = crate::device_state::lock(&into.staged).rows.settled(i64::MAX);
+            rig.console.lock().unwrap().wedged = true;
+            rig.serve();
+            wait_until("the reader", || !rig.console.lock().unwrap().sessions.is_empty());
+            (source.stop)();
+            let rest = into.close(i64::MAX);
+            assert!(written.last().unwrap().state.unknown && rest.is_empty(), "began {began}: {rest:?}");
+            let warned = into.warnings(true, 0, i64::MAX);
+            assert!(!warned.iter().any(|w| w.starts_with("late")), "began {began}: {warned:?}");
+            rig.quit();
+        }
     }
 
     #[test]
