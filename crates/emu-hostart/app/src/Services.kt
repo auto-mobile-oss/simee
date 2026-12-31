@@ -325,6 +325,7 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
     }
   })
   val running = Running(app, stack, permissions)
+  WiFi.announce = running.broadcasts::announce
   val pending = Pending(app, stack, running)
   return mapOf(
     "package" to app.answers,

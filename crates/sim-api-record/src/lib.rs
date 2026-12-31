@@ -177,8 +177,9 @@ pub use attach::auto_attach;
 pub const UNCOUNTED: &str = "_uncounted";
 
 pub use client_tracks::{CLIENT_TRACK_METHODS, check_once};
-pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, VideoStream, host_codec};
+pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, SHOWN_BEFORE, VideoStream, host_codec};
 pub use events::{as_source, note_input};
+pub use frame::cut_out;
 pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub use ring::RingUsage;
 pub use sim_recording::recording::client::rows_of as client_rows;

@@ -21,6 +21,11 @@ impl Recording {
         let lookup = self.0.lookup.clone();
         self.0.call(method, p, &mut |p, screen| lookup(p, screen))
     }
+
+    /// A recording's directory and manifest, as [`open_recording`] gives them.
+    pub fn open(&self, id: &str) -> Result<(std::path::PathBuf, sim_recording::recording::Manifest), String> {
+        self.0.open(id)
+    }
 }
 
 impl Drop for Recording {

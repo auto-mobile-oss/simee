@@ -51,6 +51,8 @@ struct Request {
     network: bool,
     /// `dns` as the app's process reads it (`host_app::dns`).
     dns: Option<String>,
+    /// `network_shape`, when the call gave one: whether the run starts with its network gone.
+    shape: Option<bool>,
     timeout: Duration,
     install: bool,
     system_image: Option<PathBuf>,
@@ -76,7 +78,21 @@ impl Request {
         if dns.is_some() && !network {
             return Err("`dns` needs a network: with `sandbox: false`, and without `network: false`".into());
         }
+        let shape = match &p["network_shape"] {
+            Value::Null => None,
+            asked => Some(flight_mode(asked)?.unwrap_or(false)),
+        };
+        if shape.is_some() && !network {
+            return Err("`network_shape` needs a network: with `sandbox: false`, and without `network: false`".into());
+        }
         let (lines, steps) = steps_of(p)?;
+        for (line, step) in lines.iter().zip(&steps) {
+            let Step::Network { asked, .. } = step else { continue };
+            flight_mode(asked).map_err(|why| format!("step `{line}`: {why}"))?;
+            if !network {
+                return Err(format!("step `{line}`: it needs a network, with `sandbox: false` and without `network: false`"));
+            }
+        }
         let grant: Vec<String> = match p.get("grant") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(a)) => a.iter().map(permission).collect::<Result<_, _>>()?,
@@ -93,11 +109,54 @@ impl Request {
             sandbox,
             network,
             dns,
+            shape,
             timeout: timeout_of(p)?,
             install: opt_bool(p, "install")?.unwrap_or(false),
             system_image: optional_path(p, "system_image")?,
         })
     }
+}
+
+/// Checks a `network_shape` for a run on host ART (#6177) with that method's own checks, and refuses by name what
+/// this one doesn't shape yet: only a network that is there or gone. Answers whether it is gone, `None` for as it was.
+fn flight_mode(asked: &Value) -> Result<Option<bool>, String> {
+    let Some(fields) = asked.as_object() else {
+        return Err(format!("`network_shape` is an object such as {{\"preset\": \"offline\"}}, not {asked}"));
+    };
+    let given = |name: &str| fields.get(name).filter(|v| !v.is_null());
+    if let Some(name) = fields.keys().find(|k| given(k).is_some() && !host_app::SHAPE_FIELDS.contains(&k.as_str())) {
+        return Err(format!("`network_shape` of host_app takes no `{name}` (fields: {})", host_app::SHAPE_FIELDS.join(", ")));
+    }
+    // The method passes over these in another form.
+    if let Some(v) = given("offline").filter(|v| !v.is_boolean()) {
+        return Err(format!("`offline` is true or false, not {v}"));
+    }
+    if let Some(v) = given("preset").filter(|v| !v.is_string()) {
+        return Err(format!("`preset` is a preset's name, not {v}"));
+    }
+    let profile = crate::params::shape_profile(asked, sim_netshape::Profile::default())?;
+    let fails = crate::params::network_fail(asked)?.is_some_and(|f| f.is_some());
+    let unshaped: Vec<&str> = [
+        ("latency_ms", profile.latency_ms > 0),
+        ("down_kbps", profile.down_kbps > 0),
+        ("up_kbps", profile.up_kbps > 0),
+        ("loss_pct", profile.loss_pct > 0),
+        ("rules", !profile.rules.is_empty()),
+        ("fail", fails),
+    ]
+    .iter()
+    .filter_map(|&(name, asked)| asked.then_some(name))
+    .collect();
+    if !unshaped.is_empty() {
+        let preset = given("preset").and_then(Value::as_str).map(|p| format!("preset `{p}`: ")).unwrap_or_default();
+        return Err(format!(
+            "{preset}host_app doesn't shape `{}` yet (issue 6177): it takes a network that is there or gone, as preset \
+             `offline` or `none`, or `offline`",
+            unshaped.join("`, `")
+        ));
+    }
+    let said = given("offline").is_some() || given("preset").is_some();
+    Ok(said.then_some(profile.offline))
 }
 
 /// The call's steps, as given and read; a path a picture goes to is checked now, not when it is taken.
@@ -341,6 +400,7 @@ impl Staying {
             grant: &[],
             animations: true,
             online: None,
+            offline: false,
             dns: None,
             strict: None,
             live: Some(live),
@@ -508,6 +568,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         grant: &req.grant,
         animations: req.animations,
         online: with.certificates.as_deref(),
+        offline: req.shape == Some(true),
         dns: req.dns.as_deref(),
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
@@ -521,8 +582,17 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
     let report = host_app::parse(&out.results);
     let status = report.status(&out.ending, req.steps.len());
     let mut steps = Vec::new();
+    // Whether the network is gone, once the call shapes it.
+    let mut shaped = req.shape;
     for (i, done) in report.steps.iter().enumerate().take(req.steps.len()) {
-        steps.push(step_json(&dir, i, req, done)?);
+        let mut step = step_json(&dir, i, req, done)?;
+        if let (Step::Network { offline, .. }, true) = (&req.steps[i], done.ok) {
+            shaped = Some(offline.or(shaped).unwrap_or(false));
+        }
+        if let Some(offline) = shaped {
+            step["network"] = json!({"profile": sim_netshape::Profile { offline, ..Default::default() }});
+        }
+        steps.push(step);
     }
     let stood_in = |s: &[StoodIn]| json!(s.iter().map(StoodIn::to_json).collect::<Vec<_>>());
     let mut v = json!({

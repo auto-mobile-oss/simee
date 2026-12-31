@@ -514,6 +514,7 @@ performance sampler ran beside the recording.
 `device_state.jsonl` has the hinge, posture, rotation and screens of a device. Emulators of Android
 foldables and the iPhone Duo have it. A device without a hinge hasn't, nor has a stock take: its video's times aren't
 exactly the recording clock's, so a fold would be placed at the wrong frame.
+`scene_record` and `scene_render` fold the 3D body by it.
 
 - Each row is the whole state until the next row. A field that isn't there isn't known; `moving` and `unknown` are then
   `false`. The first row may come a moment after `t` 0: what was before it isn't known.

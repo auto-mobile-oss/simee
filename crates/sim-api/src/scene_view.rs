@@ -6,6 +6,8 @@
 //! `sim_body::scene::describe`, which places and solves it with the desktop's own camera and casts
 //! a point through the desktop's own picker.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use sim_body::body::Body;
 use sim_body::finish::{self, Choice};
@@ -17,6 +19,7 @@ use sim_core::renderer::{self, Pick, Request};
 
 use crate::methods::Session;
 use crate::params::{need_f64, opt_bool, opt_u64, png_result, str_param};
+use crate::scene_fold::{Shown, Tape};
 
 pub const METHODS: &[&str] = &["scene_describe", "scene_render", "scene_locate", "scene_tap"];
 
@@ -92,23 +95,15 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             Ok(out)
         }
         "scene_render" => {
-            let (screen, frame_error) = if o.frame { screen_frame(s, platform, &device, p) } else { (None, None) };
-            let mut a = ask_of(screen.as_ref().map(|f| (f.width, f.height)));
+            let recording = recording_source(p)?;
+            if recording.is_some() && !o.frame {
+                return Err("`source` is what the screen shows: leave out `frame` false".into());
+            }
             // A moment of the last change: its camera, turn and hinge partway, as the window eases them.
             let moment = at_ms(p)?.map(|ms| scene.at(Some(&device), ms));
-            if let Some(m) = &moment {
-                a.pose = m.pose;
-                a.angles = Some(m.turn);
-                // The call's own angle still wins; else the change's, checked against the body.
-                if o.hinge.is_none()
-                    && let Some(h) = m.hinge
-                {
-                    a.hinge = describe::hinge(&body, Some(f64::from(h))).ok().flatten();
-                }
-            }
-            let solved = describe::solve(&a)?;
+            // Chosen before a picture is read: a process that hands the call on draws nothing itself.
             let needs = sim_core::renderer::Needs {
-                f_number: a.pose.f_number.is_some(),
+                f_number: moment.as_ref().map_or(scene.camera, |m| m.pose).f_number.is_some(),
                 other: if o.transparent {
                     Some("`transparent` isn't drawn on the GPU yet")
                 } else if moment.is_some() {
@@ -121,15 +116,47 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 renderer::Choice::Run { pick, note, .. } => (pick, note),
                 renderer::Choice::HandOff => return crate::scene_renderer::hand_off("scene_render", p),
             };
+            let mut warnings = Vec::new();
+            let mut tape = match &recording {
+                Some((id, _)) => Some(Tape::open(s, id, &device, &body, &mut warnings)?),
+                None => None,
+            };
+            let (screen, frame_error) = match (&recording, &tape) {
+                // A fold's pictures are read once its hinge is known.
+                (Some((_, at_ns)), Some(tape)) if tape.fold.is_none() => (Some(tape.frame(s, *at_ns)?), None),
+                (None, _) if o.frame => screen_frame(s, platform, &device, p),
+                _ => (None, None),
+            };
+            let mut a = ask_of(screen.as_ref().map(|f| (f.width, f.height)));
+            if let Some(m) = &moment {
+                a.pose = m.pose;
+                a.angles = Some(m.turn);
+                // The call's own angle still wins; else the change's, checked against the body.
+                if o.hinge.is_none()
+                    && let Some(h) = m.hinge
+                {
+                    a.hinge = describe::hinge(&body, Some(f64::from(h))).ok().flatten();
+                }
+            }
+            // Only the call's own angle moves a recorded hinge: the one the scene keeps is the device's now.
+            let script = o.hinge.and(hinge);
+            let at_ns = recording.as_ref().map_or(0, |(_, at_ns)| *at_ns);
+            let shown = match tape.as_mut().and_then(|t| t.fold_at(at_ns, script, &crate::progress::call_canceled)) {
+                Some(fold) => fold?,
+                None => Shown::one(screen.map(Arc::new)),
+            };
+            warnings.extend(tape.as_ref().and_then(|t| t.fold.as_ref()?.warning()));
+            a.hinge = shown.glasses.as_ref().map_or(a.hinge, |g| Some(g.hinge));
+            let solved = shown.solve(&a, describe::camera_of(a.pose), a.angles.unwrap_or_else(|| describe::turn_of(a.turn)))?;
             let picture = match pick {
-                Pick::Software => describe::render(&a, &solved, screen.as_ref(), o.transparent),
-                Pick::Gpu => gpu_picture(s, &a, &scene, &device, platform, screen.as_ref())?,
+                Pick::Software => shown.render(&a, &solved, o.transparent, None),
+                Pick::Gpu => gpu_picture(s, &a, &scene, &device, platform, &shown)?,
             };
             let png = sim_core::frame::encode_png(&picture)?;
             let mut out = png_result(picture.width, picture.height, png, p)?;
             out["device"] = json!(device);
             out["body"] = json!(body.id);
-            out["frame"] = json!(screen.is_some());
+            out["frame"] = json!(shown.live.is_some());
             out["renderer"] = json!(pick.name());
             if let Some(n) = note {
                 out["renderer_note"] = json!(n);
@@ -138,6 +165,10 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 out["frame_error"] = json!(e);
             }
             out["scene_revision"] = json!(scene.revision);
+            if recording.is_some() {
+                out["source"] = json!("recording");
+                out["warnings"] = json!(warnings);
+            }
             if let Some(m) = moment {
                 out["progress"] = json!(round4(m.progress));
             }
@@ -190,7 +221,7 @@ fn of_type(method: &str, body: &std::sync::Arc<Body>, o: Options, p: &Value) -> 
     if p.get("device").is_some_and(|v| !v.is_null()) {
         return Err("`body` draws a device type with no device: give `device` or `body`, not both".into());
     }
-    if let Some(key) = ["at_ms", "set"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+    if let Some(key) = ["at_ms", "set", "source"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
         return Err(format!("`{key}` is a device's: `body` draws a device type with no device"));
     }
     let scene = crate::scene::snapshot();
@@ -228,17 +259,17 @@ fn gpu_picture(
     scene: &sim_body::scene::Scene,
     device: &str,
     platform: Platform,
-    screen: Option<&Frame>,
+    shown: &Shown,
 ) -> Result<Frame, String> {
     let renderer = crate::scene_renderer::current().ok_or("the GPU renderer went away")?;
     let rest = if a.body.fold.is_some() { Some(describe::solve(a)?.placement.hinge) } else { None };
-    let mut pose = sim_body::scene::record::Track::new(scene.clone(), device, rest).pose(0.0);
+    let mut pose = sim_body::scene::record::Track::new(scene.clone(), device, rest).pose(0.0, None);
     pose.hinge = a.hinge.or(pose.hinge);
     let on = json!({"device": device, "platform": platform});
     let environment = crate::methods::dispatch(s, "environment", &on).unwrap_or(Value::Null);
     let spec = crate::scene_renderer::TakeSpec { ask: a.clone(), device: device.to_owned(), environment };
     let mut take = renderer.open(&spec).map_err(|e| format!("the GPU renderer couldn't open the picture: {e}"))?;
-    let master = take.frame(&pose, 0.0, screen).map_err(|e| e.to_string())?;
+    let master = take.frame(&pose, 0.0, shown).map_err(|e| e.to_string())?;
     if (master.width, master.height) != a.size {
         return Err(format!("the GPU renderer drew {}x{}, not {}x{}", master.width, master.height, a.size.0, a.size.1));
     }
@@ -249,6 +280,24 @@ fn gpu_picture(
 /// which screen it goes on. None for a device that isn't running, which shows its first screen.
 pub(crate) fn shown(s: &mut Session, on: &Value) -> Option<(u32, u32)> {
     crate::methods::dispatch(s, "screen", on).ok().and_then(|v| size_of(&v))
+}
+
+/// `scene_render`'s `source`: a recording's id, and the time on its clock in nanoseconds.
+fn recording_source(p: &Value) -> Result<Option<(String, u64)>, String> {
+    let o = match p.get("source") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(o)) => o,
+        Some(v) => return Err(format!("`source` is {{\"recording\": <id>, \"at_ms\": 0}}, not {v}")),
+    };
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "recording" | "at_ms")) {
+        return Err(format!("`source` has no `{k}`; it takes `recording` and `at_ms`"));
+    }
+    let id = o.get("recording").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("`source.recording` is a recording's id")?;
+    let at_ms = match o.get("at_ms") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().ok_or("`source.at_ms` must be a whole number of milliseconds")?,
+    };
+    Ok(Some((id.to_owned(), at_ms.saturating_mul(1_000_000))))
 }
 
 /// `scene_render`'s `at_ms`: how long after the scene's last change set off to draw it.
