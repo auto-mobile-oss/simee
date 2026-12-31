@@ -380,6 +380,12 @@ With the boot animation the run to `boot completed` took 51.0 and 55.0 G instruc
 a native boot's interpreted work on memory no stub can have (the renderer's blobs) was 262,000 faults of 20,000 instructions
 each, a tenth of the boot, during that time.
 
+**Four vCPUs** (`-cores 4`, what `soft-arm-boot.yml` boots with since the several-vCPU CPU landed; run 53005662580, six boots each, one
+runner each, same code): without the trim `boot completed` came at 838 to 1176 s, median 1135 s, and vCPU 0 ran 9.3 G
+instructions (median); with it, at 1015 to 1052 s, median 1030 s, and 7.8 G. About 9 % of the time and 16 % of vCPU 0's
+instructions, with a much narrower spread. The single-vCPU phases above were measured before that CPU and are an hour-long boot;
+four vCPUs took the boot to a quarter of an hour (runs 52998913946 and 53005662580 are the first to record it).
+
 Tried and found to change nothing:
 
 - **`pm.dexopt.first-boot` (and `boot-after-ota`, `boot-after-mainline-update`) set to `extract`.** The ART service did use it
