@@ -20,6 +20,7 @@ simee_library(
         "//crates/sim-api-base:simee-api-base",
         "//crates/sim-api-camera:simee-api-camera",
         "//crates/sim-api-core:simee-api-core",
+        "//crates/sim-api-engine:simee-api-engine",
         "//crates/sim-api-record:simee-api-record",
         "//crates/sim-api-stream:simee-api-stream",
         "//crates/sim-api-tooling:simee-api-tooling",
@@ -46,10 +47,8 @@ simee_library(
         "//:simee_api_repo_files",
         "//crates/emu-sdk:testdata",
         "//crates/sim-a11y:testdata",
-        "//crates/sim-android:testdata",
         "//crates/sim-core:testdata",
         "//crates/sim-recording:testdata",
-        "//crates/sim-trace:testdata",
     ],
     test_skip = [
         "demo_list::tests::a_relative_dir_and_no_dir_resolve_from_the_working_directory",
@@ -58,7 +57,4 @@ simee_library(
         "sdk_arm_ios::tests::sdk_arm_ios_disarm_removes_the_file_and_the_listener",
         "host_test::tests::install_fetches_the_pinned_runtime_once_and_runs_on_it",
     ],
-    integration = {
-        "app_shim": "tests/app_shim.rs",
-    },
 )
