@@ -2092,7 +2092,13 @@ jobs:
           tools: lock-rules
       - if: steps.mek-lock-rules.outputs.result == 'none'
         run: |
-          lock-rules --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock player/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
+          # A lock file this pull request adds has nothing on main to be compared with, and lock-rules stops at one.
+          git rev-parse --verify --quiet 'HEAD^1^{commit}' # without it every lock file would look new
+          locks=()
+          for lock in Cargo.lock desktop/Cargo.lock player/Cargo.lock tear/Cargo.lock website/Cargo.lock; do
+            if git cat-file -e "HEAD^1:$lock"; then locks+=(--lock "$lock"); else echo "::notice::$lock is new: not judged here"; fi
+          done
+          lock-rules --base HEAD^1 "${locks[@]}" --warn duplicate --warn source --github
           lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock --github
       # The verdict (https://github.com/kaeawc/ci-verdict, #4116): red for a job that failed or was
       # canceled, and for one `runner-scope`'s plan (scripts/ci/ci-plan.sh) wanted that was skipped or

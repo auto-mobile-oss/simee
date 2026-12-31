@@ -60,6 +60,8 @@ export function problems(manifest, lock, npmrc) {
       out.push(`${at}: a link`);
       continue;
     }
+    // Semver and nothing more: `8.4.6/../../evil` would make an address of its own.
+    if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(p.version ?? "")) out.push(`${at}: "${p.version}" isn't a version`);
     const archive = `${REGISTRY}${name}/-/${name.split("/").at(-1)}-${p.version}.tgz`;
     if (cut < 0 || p.resolved !== archive) out.push(`${at}: from ${p.resolved ?? "nowhere"}, not ${archive}`);
     if (!/^sha512-[A-Za-z0-9+/]{86}==$/.test(p.integrity ?? "")) out.push(`${at}: no sha512 integrity hash`);

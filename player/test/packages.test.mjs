@@ -32,6 +32,14 @@ const breaks = {
   ],
   "another package's archive": [(_, l) => void (l.packages[VITE].resolved = l.packages["node_modules/react"].resolved), /vite: from .*react/],
   "another version's archive": [(_, l) => void (l.packages[VITE].version = "8.0.0"), /vite: from .*, not .*8\.0\.0/],
+  "a version that makes its own address": [
+    (_, l) =>
+      void Object.assign(l.packages[VITE], {
+        version: "8.4.6/../../../evil/-/evil-1.0.0",
+        resolved: "https://registry.npmjs.org/vite/-/vite-8.4.6/../../../evil/-/evil-1.0.0.tgz",
+      }),
+    /vite: ".*evil.*" isn't a version/,
+  ],
   "a git address": [(_, l) => void (l.packages[VITE].resolved = "git+ssh://git@github.com/vitejs/vite.git"), /from git/],
   "a missing hash": [(_, l) => void delete l.packages[VITE].integrity, /no sha512/],
   "a weaker hash": [(_, l) => void (l.packages[VITE].integrity = "sha1-aaaa"), /no sha512/],

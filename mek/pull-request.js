@@ -217,8 +217,9 @@ await Promise.all([
   repoRules({ report: "repo-rules" }),
   // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in every lock file, and
   // desktop/Cargo.lock stays in step with the root one (`lock-rules stale`) when a lockfile changed.
+  // player/Cargo.lock isn't here yet: mek fails a pull request that adds a lock file. ci.yml's step judges it.
   lockRules({
-    second: ["desktop/Cargo.lock", "player/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
+    second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
   ...jobs,
