@@ -75,6 +75,8 @@ mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /dev/shm
 mount -t tmpfs tmpfs /tmp
+# devtmpfs has no /dev/fd, which bash's >(...) needs.
+ln -sfn /proc/self/fd /dev/fd
 ip link set lo up
 export HOME=/root ANDROID_HOME=$dir/sdk ANDROID_SDK_ROOT=$dir/sdk ANDROID_AVD_HOME=$dir/avd
 ls -l /dev/kvm || echo "kvm-android host: no /dev/kvm"
