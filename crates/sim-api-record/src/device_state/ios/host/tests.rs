@@ -75,6 +75,10 @@ impl Duo for Fake {
         false
     }
 
+    fn panels(&self) -> Option<((u32, u32), (u32, u32))> {
+        Some((duo::OUTER_PX, (duo::INNER_PX.1, duo::INNER_PX.0)))
+    }
+
     fn springboard(&self) -> (Option<(i32, u64)>, AtRest) {
         (Some((1, 60)), AtRest { kept: None, lit: Some(180.0) })
     }
@@ -145,6 +149,15 @@ fn a_reader_that_panics_leaves_a_gap_from_then_on_and_a_warning() {
     let (rows, warnings) = recording.finish();
     assert_eq!(unknown(&rows), [false, true]);
     assert_eq!(warnings, ["gap:device_state", "error: device state: its reader failed as it stopped"]);
+}
+
+#[test]
+fn the_two_screens_are_said_as_soon_as_the_device_is_read() {
+    let recording = Recording::start(&Arc::new(Script::default()), QUICK);
+    recording.wait("the first row", |rows| rows.len() == 1);
+    let said: Vec<_> = recording.readings.said_displays().into_iter().map(|d| (d.name, d.width, d.height)).collect();
+    assert_eq!(said, [("outer".to_owned(), 1398, 2034), ("inner".to_owned(), 2853, 2007)]);
+    recording.finish();
 }
 
 #[test]

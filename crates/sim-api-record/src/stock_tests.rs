@@ -197,6 +197,33 @@ fn record_stock_runs_screenrecord_with_the_bitrate_size_and_limit() {
     assert_eq!(started["segment_s"], 180);
 }
 
+/// A foldable's stock take has its two screens. Its video keeps one size through a fold, so which one shows isn't
+/// said, though its shape is the outer one's here.
+#[test]
+fn a_foldables_stock_take_has_its_screens_and_names_no_picture() {
+    let displays = |m: &Value| -> Vec<Value> {
+        let all = m["device"]["displays"].as_array().cloned().unwrap_or_default();
+        all.iter().map(|d| json!([d["name"], d["width"], d["height"]])).collect()
+    };
+    let foldable = |rig: &Rig| {
+        let two = |_: &Target| crate::device_state::two_displays((640, 480), (2208, 1840));
+        *rig.rec.device_displays.write().unwrap() = Arc::new(two);
+    };
+    let want = [json!(["outer", 640, 480]), json!(["inner", 2208, 1840])];
+    let rig = Rig::new();
+    foldable(&rig);
+    let (started, _) = rig.start(json!({"backend": "stock"}));
+    assert_eq!(displays(&rig.call("recording", json!({"id": started["id"]})).unwrap()), want);
+
+    let Some(rig) = with_ffmpeg() else { return };
+    foldable(&rig);
+    let (started, _) = rig.start(json!({"backend": "stock"}));
+    let m = rig.call("record_stop", json!({"id": started["id"]})).unwrap();
+    assert_eq!((displays(&m), &m["video"]["pictures"]), (want.to_vec(), &Value::Null));
+    let shot = rig.call("recording_frame", json!({"id": started["id"], "t_ns": 0, "display": "outer"}));
+    assert!(shot.unwrap_err().contains("doesn't say which screen"));
+}
+
 #[test]
 fn record_stock_chains_the_next_file_when_one_reaches_the_time_limit() {
     let rig = Rig::new();

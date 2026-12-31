@@ -11,7 +11,9 @@
 //! the host's ffmpeg to fragmented MP4 (`-c copy`, no re-encode), whose samples are cut into
 //! segments by the same [`Segmenter`] the native path uses. What differs from the native path:
 //! frame times are the encoder's own (`screenrecord` stamps each frame as the device composed it),
-//! and there is no shared encoder and no network, perf or audio track. A stock take has the lease a native one has
+//! and there is no shared encoder and no network, perf, audio or device-state track. The last because the video's
+//! times aren't the recording clock's: its first frame is put at 0, however long `screenrecord` took to draw it, and the time
+//! between two files is left out, so a fold would be shown at another moment than it happened (#6295). A stock take has the lease a native one has
 //! (`lease_s`, renewed by `record_status {id, lease_token}`, the server's exit ending it) and the logs
 //! track (`logs/<source>.jsonl`, read as a native take's). Like a
 //! native take it is the device's (#4189): `record_mark` and `record_status` find it by id or by
@@ -625,6 +627,7 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
+            displays: self.displays_of(target),
             ..Default::default()
         };
         let (recording, live) = self

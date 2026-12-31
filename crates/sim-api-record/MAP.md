@@ -10,7 +10,7 @@
 - `corpus_tests.rs` (every reading method over the committed recordings of `crates/sim-recording/testdata/recordings/v1/`, #6294: rows, a frame, each export, and a bundle read back)
 - `decoder.rs` (`RecordingDecoder`, the desktop player's persistent decoder (#1054: one frame at a time into a `Codec` kept open, the host's ffmpeg reading IVF or OpenH264; tests in `decoder_tests.rs`, ffmpeg's SKIP unless `SIMEE_REQUIRE_FFMPEG`))
 - `decoder_tests.rs` (The player's persistent decoder: what it feeds a codec and when (a fake codec), and the host's ffmpeg kept running through a ring-saved H.264 recording and a WebM (a real one, or SKIP))
-- `device_state.rs` (how the device is held while it is recorded, #6295: `Sources` starts a platform's reader, which pushes full states into `Readings`; a take's and a ring's track of them)
+- `device_state.rs` (how the device is held while it is recorded, #6295: `Sources` starts a platform's reader, which pushes full states into `Readings`, and the device's two screens (`device.displays`); a take's and a ring's track of them)
 - `device_state/ios.rs` (the iPhone Duo's source: SpringBoard's pose lines, the lit screen, its rotation and the lock, put in time order; other iOS devices have none)
 - `device_state_tests.rs` (the device-state tap with a scripted source, through a take and a ring on fake media)
 - `events.rs` (the events track's source (the dispatcher hook: input, device and app calls on a recorded device become `events.jsonl` rows, `note_input` for direct input, #1041))

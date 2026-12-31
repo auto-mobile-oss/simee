@@ -11,6 +11,8 @@
 //!   track doesn't have it.
 //! - **The display** is the lit screen. While the Duo closes, both are lit until about the sweep's end, and
 //!   the inner one counts until then.
+//! - **Its two screens' pixels** are their framebuffers', which the recorded pictures come from: the device type
+//!   itself names only the outer one's.
 //! - **The rotation** is the lit screen's interface orientation, held through a fold
 //!   ([`Facing`](sim_core::duo::Facing)): the two screens' readings and their swap come up to a second apart.
 //! - **The screen** (on, locked, off) is SpringBoard's lock and blanking states.
@@ -328,6 +330,8 @@ mod host {
         fn folding(&mut self, now: bool);
         /// Whether a turn waits to be believed.
         fn holding(&self) -> bool;
+        /// The outer and the inner screen's pixels, held naturally; `None` while one has no picture yet.
+        fn panels(&self) -> Option<((u32, u32), (u32, u32))>;
         /// SpringBoard's pid and how many seconds it has run, and where the hinge rested at the first look.
         fn springboard(&self) -> (Option<(i32, u64)>, AtRest);
     }
@@ -543,9 +547,14 @@ mod host {
             let rest_by = Instant::now() + self.waits.rest_read;
             let mut fast_until = Instant::now();
             let mut locked_at = Instant::now();
+            let mut panels = None;
             loop {
                 let at = mono_ns();
                 device.look().into_iter().for_each(|change| tracker.add(at, change));
+                if panels.is_none() {
+                    panels = device.panels();
+                    panels.into_iter().for_each(|(outer, inner)| self.into.displays(outer, inner));
+                }
                 if locked_at.elapsed() >= LOOK {
                     locked_at = Instant::now();
                     tracker.add(mono_ns(), Change::Screen(device.screen()));
@@ -680,6 +689,10 @@ mod host {
             self.screens.facing.holding()
         }
 
+        fn panels(&self) -> Option<((u32, u32), (u32, u32))> {
+            autoreleasepool(|| self.screens.panels())
+        }
+
         fn springboard(&self) -> (Option<(i32, u64)>, AtRest) {
             let springboard = springboard(&self.udid);
             let rest = AtRest { kept: springboard.as_ref().and_then(kept), lit: self.screens.rest };
@@ -752,6 +765,14 @@ mod host {
 
         fn of(&self, screen: duo::Screen) -> &sim_coresim::Display {
             if screen == duo::Screen::Inner { &self.inner } else { &self.outer }
+        }
+
+        fn panels(&self) -> Option<((u32, u32), (u32, u32))> {
+            let upright = |display: &sim_coresim::Display| {
+                let stored = display.size().ok()?;
+                Some(duo::stored_turn(&self.device_type_id, stored).turned(stored))
+            };
+            Some((upright(&self.outer)?, upright(&self.inner)?))
         }
 
         /// Whether the hinge moves, or did until a moment ago: a turn read then is a fold's until it lasts.

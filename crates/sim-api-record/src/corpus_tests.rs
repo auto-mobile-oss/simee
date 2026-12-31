@@ -96,6 +96,32 @@ fn a_frame_comes_from_every_recording_that_has_segments() {
     assert_eq!(read, all.iter().filter(|e| e.name != "webm" && e.name != "fold-duo" && e.name != "fold-pixel").count());
 }
 
+/// The fold with no device-state track: its screens' pixels alone say which picture is whose, and
+/// `recording_frame {display}` finds each. The same video from `screenrecord` names none, since that fits both
+/// screens into one size.
+#[test]
+fn a_folds_screens_name_its_pictures_unless_the_platforms_recorder_made_it() {
+    let (rig, all) = corpus();
+    *rig.rec.decode.lock().unwrap() = size_alone;
+    let Entry { dir, m, .. } = all.into_iter().find(|e| e.name == "fold-duo-segments").unwrap();
+    let named = |m: &Manifest| -> Vec<_> {
+        let pictures = sim_recording::playback::segment_pictures(&dir, m).unwrap();
+        pictures.into_iter().map(|p| (p.display, p.width)).collect()
+    };
+    let mut bare = m.clone();
+    bare.tracks.device_state = None;
+    let (outer, inner) = ((Some("outer".to_owned()), 328), (Some("inner".to_owned()), 480));
+    assert_eq!(named(&bare), [outer.clone(), inner, outer]);
+    let frame = |display: &str| rig.call("recording_frame", json!({"id": m.id, "t_ns": 5_000_000_000u64, "display": display}));
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&bare).unwrap()).unwrap();
+    for (display, width) in [("outer", 328), ("inner", 480)] {
+        let out = frame(display).unwrap();
+        assert_eq!((out["display"].as_str(), out["width"].as_u64()), (Some(display), Some(width)), "{out}");
+    }
+    bare.video.as_mut().unwrap().extra.insert("backend".into(), json!("stock"));
+    assert_eq!(named(&bare), [(None, 328), (None, 480), (None, 328)]);
+}
+
 #[test]
 fn every_export_takes_every_recording() {
     let (rig, all) = corpus();

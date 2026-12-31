@@ -179,7 +179,7 @@ recordings/<device>/<id>/
   is an *export*) and over the perf store's Gorilla blocks (numeric series only).
   `perf/samples.jsonl` is a copy, not a replacement: the perf store keeps its own retention, and a
   recording must outlive it.
-- **Device state** (`device_state.jsonl`, #6295; read from Android foldables and the iPhone Duo; not in a stock take). Each line is the whole
+- **Device state** (`device_state.jsonl`, #6295; read from Android foldables and the iPhone Duo). Each line is the whole
   state, so one row answers "how was it at `t`":
   `{"t":1100000000,"angle":9.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}`.
   - `angle` is the hinge in degrees, 0 closed and 180 flat. `posture` is `closed`, `half_open`,
@@ -193,6 +193,10 @@ recordings/<device>/<id>/
   - A row of `{"t":…,"unknown":true}` says the device couldn't be read from there to the next row.
     The recording then warns `gap:device_state`. Where only the screen or the rotation couldn't be read, rows keep
     the last known one and the recording warns `stale:device_state`.
+  - The same source says the device's two screens (`device.displays`), whose shapes name the video's pictures.
+  - A stock take has the screens and no track. `screenrecord`'s first frame is put at 0, however long after the
+    recording's start it was drawn, and the time between two of its files is left out, so the video isn't on
+    the recording clock and nothing measures by how much. It also fits both screens into one size.
   - The first row may come a moment after `t` 0. A ring's save starts with the state in force.
   - In 3D (`sim_body::scene::glasses`) the body's hinge takes the track's angle, and each screen has
     its own picture: the live one its frame at `t`, the other its last one, fading as the hinge
