@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_recording::recording::files::OpenedFile;
 
 use crate::audit::{self, AuditLog, Entry};
 use crate::backend::Backend;
@@ -96,7 +97,7 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
 /// with `reveal: true` (decrypted bodies and credential headers as sent), `recording_events`
 /// with `reveal: true` (a recording's rows unredacted), `recording_export` with `reveal: true`
-/// (the same, written to a file), `network_har` with
+/// (the same, written to a file), `recording_files` with `reveal: true` (its `url` opens them), `network_har` with
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
@@ -122,6 +123,7 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "network_flows",
     "recording_events",
     "recording_export",
+    "recording_files",
     "recording_track_import",
     "network_har",
     "tooling_policy",
@@ -157,6 +159,9 @@ pub fn confirm_sentence(tool: &str) -> String {
         }
         "recording_export" => {
             "with `reveal: true` (typed text, tokens, credential headers and secret query values as recorded, written to the file; a read-only client can't ask for it)"
+        }
+        "recording_files" => {
+            "with `reveal: true` (over HTTP its `url` then opens typed text, tokens and credential headers as recorded; a read-only client can't ask for it)"
         }
         "recording_track_import" => "with `replace: true` (the track of that name is overwritten and can't be brought back)",
         "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
@@ -1545,6 +1550,10 @@ fn what_it_does(
             text("id"),
             text("path")
         ),
+        "recording_files" => format!(
+            "let whoever has the answer's `url` read every file of recording `{}` unredacted for up to an hour: text typed on the device, tokens, passwords, credential headers and attachments as they were recorded",
+            text("id")
+        ),
         "recording_delete" => {
             let held = if args.get("force") == Some(&Value::Bool(true)) { ", even if a program holds it to copy it" } else { "" };
             format!("delete recording `{}` and its files{held}", text("id"))
@@ -1742,6 +1751,10 @@ impl Backend for Forgetting {
     fn video(&self, device: &str) -> Result<Box<dyn crate::backend::Video>, String> {
         self.inner.video(device)
     }
+
+    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
+        self.inner.recording_file(id, path)
+    }
 }
 
 /// The backend the policy shows a client: it refuses what the client may not do and leaves out
@@ -1912,6 +1925,12 @@ impl Backend for Guard {
     fn video(&self, device: &str) -> Result<Box<dyn crate::backend::Video>, String> {
         self.authorize("screenshot", &json!({"device": device}), true)?;
         self.inner.video(device)
+    }
+
+    /// Reading a recording's file is asking what it holds: the policy decides as it would for `recording_files`.
+    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
+        self.authorize("recording_files", &json!({"id": id}), true)?;
+        self.inner.recording_file(id, path)
     }
 
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {

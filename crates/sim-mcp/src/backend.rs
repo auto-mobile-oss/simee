@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
+use sim_recording::recording::files::OpenedFile;
 
 /// One API method call: the method's result, or its error text.
 pub trait Backend: Send + Sync + 'static {
@@ -29,6 +30,12 @@ pub trait Backend: Send + Sync + 'static {
     /// with no encoder says why, and the view polls `screenshot` instead.
     fn video(&self, _device: &str) -> Result<Box<dyn Video>, String> {
         Err("this server has no live video".to_owned())
+    }
+
+    /// The file `path` of the recording `id`, for the recordings' route ([`crate::recording_files`]):
+    /// `None` when there is no such recording, or its listing doesn't have that file now.
+    fn recording_file(&self, _id: &str, _path: &str) -> Result<Option<OpenedFile>, String> {
+        Err("this server has no recordings".to_owned())
     }
 }
 
@@ -104,6 +111,10 @@ impl Backend for ApiBackend {
             let session = slot.get_or_insert_with(|| (self.make)());
             sim_api::video::subscribe(session, device).map(|feed| Box::new(feed) as Box<dyn Video>)
         })
+    }
+
+    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
+        sim_api::open_recording_file(id, path)
     }
 }
 
@@ -264,6 +275,8 @@ pub mod fake {
         /// What [`Backend::video`] opens; none: the default refusal.
         #[allow(clippy::type_complexity)]
         pub video: Mutex<Option<Box<dyn Fn(&str) -> Result<Box<dyn super::Video>, String> + Send>>>,
+        /// Whose files [`Backend::recording_file`] opens; none: the default refusal.
+        pub recordings: Mutex<Option<sim_recording::recording::RecordingStore>>,
     }
 
     impl Fake {
@@ -331,6 +344,12 @@ pub mod fake {
                 Some(open) => open(device),
                 None => Err("this server has no live video".to_owned()),
             }
+        }
+
+        fn recording_file(&self, id: &str, path: &str) -> Result<Option<super::OpenedFile>, String> {
+            let store = self.recordings.lock().expect("recordings").clone().ok_or("this server has no recordings")?;
+            let Some(device) = store.locate(id).map_err(|e| e.to_string())? else { return Ok(None) };
+            store.open_listed(&device, id, path).map_err(|e| e.to_string())
         }
     }
 }

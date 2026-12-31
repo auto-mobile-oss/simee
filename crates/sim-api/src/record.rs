@@ -102,6 +102,12 @@ pub fn open_recording(id: &str) -> Result<(std::path::PathBuf, sim_recording::re
     sim_api_record::open_recording(&HOST, id)
 }
 
+/// One of the files that `recording_files` lists of recording `id`, open: `None` when there is no such
+/// recording or it doesn't list `path` now. While it records, only sealed ones.
+pub fn open_recording_file(id: &str, path: &str) -> Result<Option<sim_recording::recording::files::OpenedFile>, String> {
+    sim_api_record::open_recording_file(&HOST, id, path)
+}
+
 /// Gives this process's recorders what starts a device's log sources for a recording that wants
 /// its logs (`record_start {logs}`, the default), in place of simee's own (Android's `adb logcat`,
 /// iOS's `log stream`; #1043): a host process that reads a device's logs itself hands them over

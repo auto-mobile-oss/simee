@@ -291,7 +291,7 @@ pub use park::sweep_parked;
 pub use perf::{StoreSink, use_perf_dir};
 pub use record::{
     Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, UNCOUNTED, VideoStream, as_source, check_once, client_rows,
-    host_codec, note_input, open_recording, set_log_sources,
+    host_codec, note_input, open_recording, open_recording_file, set_log_sources,
 };
 pub use scene_fold::Shown;
 pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};

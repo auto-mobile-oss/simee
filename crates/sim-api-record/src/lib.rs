@@ -101,6 +101,7 @@ use sim_encode::EncoderConfig;
 use sim_encode::hub::{Hubs, SubscriberConfig, Want};
 use sim_recording::recording::Clock as RecordingClock;
 use sim_recording::recording::feed::gap_warning;
+use sim_recording::recording::files::OpenedFile;
 use sim_recording::recording::queue::{self, Limits};
 use sim_recording::recording::{Device, Origin, OriginKind, RecordingStore, valid_id};
 
@@ -167,6 +168,12 @@ pub fn call<C: stream::Ctx>(host: &'static dyn Host, s: &mut C, method: &str, p:
 /// marked `partial` first, as `recording` does.
 pub fn open_recording(host: &'static dyn Host, id: &str) -> Result<(std::path::PathBuf, sim_recording::recording::Manifest), String> {
     global(host)?.open(id)
+}
+
+/// One of the files that `recording_files` lists of recording `id`, open: `None` when there is no such
+/// recording or it doesn't list `path` now ([`RecordingStore::open_listed`]).
+pub fn open_recording_file(host: &'static dyn Host, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
+    global(host)?.open_file(id, path)
 }
 
 /// Stops every take of this process, finishing its files: for the server's exit.

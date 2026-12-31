@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::error_detail::coded;
+use sim_recording::recording::files::OpenedFile;
 
 use crate::backend::{Backend, Video};
 use crate::keeper::Keeper;
@@ -59,6 +60,11 @@ impl Backend for Bound {
     fn video(&self, device: &str) -> Result<Box<dyn Video>, String> {
         self.live()?;
         self.inner.video(device)
+    }
+
+    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
+        self.live()?;
+        self.inner.recording_file(id, path)
     }
 }
 

@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_api::{CallMethod, McpFront};
 use sim_core::error_detail::coded;
+use sim_recording::recording::files::OpenedFile;
 
 use crate::backend::Backend;
 use crate::http::{bearer, same};
@@ -801,6 +802,10 @@ impl Backend for Scoping {
 
     fn video(&self, device: &str) -> Result<Box<dyn crate::backend::Video>, String> {
         self.inner.video(device)
+    }
+
+    fn recording_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
+        self.inner.recording_file(id, path)
     }
 }
 

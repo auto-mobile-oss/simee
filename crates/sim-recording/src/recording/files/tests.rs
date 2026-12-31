@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -958,4 +959,46 @@ fn a_file_that_cannot_be_read_is_named_and_not_waited_for() {
     assert_eq!(shut.unreadable, ["audio/"]);
     take.settle();
     assert_eq!(paths(&take.files()), paths(&whole));
+}
+
+fn read(opened: OpenedFile) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    opened.file.take(opened.bytes).read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+/// What a server opens for a player is what the listing names, no more of it, and with another tag once
+/// it is another file.
+#[test]
+fn a_listed_file_opens_as_it_is_listed() {
+    let root = Scratch::new("files-open");
+    let mut take = Take::new(root.path());
+    (0..6).for_each(|_| take.step());
+    let open = |take: &Take, path: &str| take.store.open_listed(DEV, &take.id, path).unwrap();
+    // While it records only what is sealed.
+    let sound = "audio/seg-000000.pcm";
+    assert!(matches!(promise(&take.store.files(DEV, &take.id).unwrap(), sound), Promise::Sealed { .. }));
+    assert_eq!(read(open(&take, sound).unwrap()), fs::read(take.dir.join(sound)).unwrap());
+    for path in ["events.jsonl", "manifest.json", "video/init.mp4", "live.lock", "../x", ""] {
+        assert!(open(&take, path).is_none(), "{path}");
+    }
+    take.stop();
+    // Not settled: a track is as long as its whole lines, and the manifest may be replaced.
+    fs::OpenOptions::new().append(true).open(take.dir.join("events.jsonl")).unwrap().write_all(b"{\"t\":").unwrap();
+    let rows = read(open(&take, "events.jsonl").unwrap());
+    assert!(rows.ends_with(b"}\n") && rows.len() as u64 + 5 == fs::metadata(take.dir.join("events.jsonl")).unwrap().len());
+    let before = open(&take, "manifest.json").unwrap();
+    take.store.update(DEV, &take.id, |m| m.label = Some("a longer one".into())).unwrap();
+    let after = open(&take, "manifest.json").unwrap();
+    assert_ne!(before.tag, after.tag);
+    assert_eq!(read(after), fs::read(take.dir.join("manifest.json")).unwrap());
+    assert!(!read(before).windows(12).any(|w| w == b"a longer one"), "the one that was opened");
+    // Sealed: its checksum. One that isn't what its line says is nobody's to read.
+    take.settle();
+    let Promise::Sealed { sha256, .. } = promise(&take.store.files(DEV, &take.id).unwrap(), sound).clone() else { panic!("sealed") };
+    assert_eq!(open(&take, sound).unwrap().tag, sha256);
+    fs::write(take.dir.join(sound), b"cut").unwrap();
+    assert!(open(&take, sound).is_none());
+    fs::remove_dir_all(&take.dir).unwrap();
+    assert!(open(&take, "manifest.json").is_none(), "deleted");
 }

@@ -7,7 +7,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
-use sim_recording::recording::files::{JOURNAL, Listed, Listing, Promise, Superseded};
+use sim_recording::recording::files::{JOURNAL, Listed, Listing, OpenedFile, Promise, Superseded};
 use sim_recording::recording::hold::{DEFAULT_TTL_S, Ended, Hold, MAX_TTL_S};
 use sim_recording::recording::{Manifest, RecordingStore, valid_id};
 
@@ -168,6 +168,15 @@ impl Recorders {
             }
             std::thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
         }
+    }
+
+    /// The file `path` of recording `id`, if it is listed now. It seals nothing: a listing did.
+    pub(super) fn open_file(&self, id: &str, path: &str) -> Result<Option<OpenedFile>, String> {
+        if !valid_id(id) || self.store.locate(id).map_err(|e| e.to_string())?.is_none() {
+            return Ok(None);
+        }
+        let (device, _) = self.read(id)?;
+        self.store.open_listed(&device, id, path).map_err(|e| unlisted(id, &e))
     }
 
     /// Starts a transcode worker when the recording's video waits for one: the take's process may have died, and
