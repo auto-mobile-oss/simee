@@ -160,6 +160,14 @@ fn a_value_in_text_is_masked_to_its_end() {
         (r#"x {"access_key": 5, "token_code": 123456}"#, r#"x {"access_key": "[redacted]", "token_code": "[redacted]"}"#),
         (r#"{"access_key":"hunter2","a":1}"#, r#"{"a":1,"access_key":"[redacted]"}"#),
         (r#"{"https://me:pw@x.test/a":1}"#, r#"{"https://[redacted]@x.test/a":1}"#),
+        (
+            r#"x {"tokenizer_key": "hunter2", "tokenizer_auth": "hunter2", "tokenizer_path": "a/b"}"#,
+            r#"x {"tokenizer_key": "[redacted]", "tokenizer_auth": "[redacted]", "tokenizer_path": "a/b"}"#,
+        ),
+        (r#"{"n":1,"tokenizerKey":"hunter2"}"#, r#"{"n":1,"tokenizerKey":"[redacted]"}"#),
+        (r#"token:"""""-----BEGIN-----END----- a b"#, r#"token:"""""[redacted]"#),
+        (r#"x {"tokenizer_password": "hunter2"}"#, r#"x {"tokenizer_password": "[redacted]"}"#),
+        ("password='two\nlines'", "password='[redacted]\nlines'"),
         ("credential=hunter2 x", "credential=[redacted] x"),
         ("password=\"cut in the mid\nthe next line\nand \"more\"", "password=\"[redacted]\nthe next line\nand \"more\""),
         ("token: [\"cut\nthe next line", "token: [redacted]\nthe next line"),
@@ -200,6 +208,10 @@ fn ordinary_lines_are_kept_as_they_are() {
         "| ----- | ----- | ------ |",
         "fn parse(token_count: usize, tokens: &[Token]) -> Result<(), Error> {",
         "if (usage[\"tokens\"] == 5 && !cookies.isEmpty()) { return tokenizer('a'); }",
+        "case \"password\": return x",
+        "case 'token': break;",
+        r#"{"tokenizer":"bert","n":1}"#,
+        r#"loading {"tokenizer": "bert", "tokenizer_path": "a/b"}"#,
         "at com.example.TokenStore.read(TokenStore.kt:42)",
         r#"done {"max_tokens":4096,"token_count":-1.5e3,"has_credential":false}"#,
         "\\",
@@ -211,51 +223,135 @@ fn ordinary_lines_are_kept_as_they_are() {
     }
 }
 
-/// Text made to be read again and again takes time in proportion to its length: eight times the text takes a
-/// quadratic pass 64 times as long.
+/// Text made to be read again and again is read in proportion to its length: eight times the text takes a quadratic pass
+/// 64 times the steps, and one that reads a line again for each of its quotes 22 times. Each is a part repeated, one part
+/// once, and another repeated.
 #[test]
 fn hostile_text_is_read_in_linear_time() {
-    let parts = [
-        "token",
-        "token:\"",
-        "token:\" ",
-        "token: {\"",
-        "token:[[",
-        "token: [1\n",
-        "\"token:\" ",
-        "\"token\":{",
-        "token\"",
-        "token\"\"\"",
-        "token=\"\"\"a",
-        "cookie: a=",
-        "cookie:a=1;",
-        "cookie: a=' ",
-        "cookie: a=1\n",
-        "\\",
-        "password=\\\"",
-        "[\"",
-        "bearer ",
-        "bearer {\"",
-        "bearer [[",
-        "bearer {1",
-        "token:-----BEGIN",
-        "token:\"-----BEGIN\" ",
+    let texts = [
+        ("token", "", ""),
+        ("token:\"", "", ""),
+        ("token:\" ", "", ""),
+        ("token: {\"", "", ""),
+        ("token:[[", "", ""),
+        ("token: [1\n", "", ""),
+        ("\"token:\" ", "", ""),
+        ("\"token\":{", "", ""),
+        ("token\"", "", ""),
+        ("token\"\"\"", "", ""),
+        ("token=\"\"\"a", "", ""),
+        ("cookie: a=", "", ""),
+        ("cookie:a=1;", "", ""),
+        ("cookie: a=' ", "", ""),
+        ("cookie: a=1\n", "", ""),
+        ("\\", "", ""),
+        ("password=\\\"", "", ""),
+        ("[\"", "", ""),
+        ("bearer ", "", ""),
+        ("bearer {\"", "", ""),
+        ("bearer [[", "", ""),
+        ("bearer {1", "", ""),
+        ("token:-----BEGIN", "", ""),
+        ("token:\"-----BEGIN\" ", "", ""),
+        // Many words in one name, and what follows it.
+        ("token", "", "\""),
+        ("token", "", "\\\""),
+        ("token", "", "\\"),
+        ("token", "", " "),
+        ("token", "\"", " "),
+        ("token", "\"", ":"),
+        ("token", "\"", " :"),
+        ("token", "\":", " "),
+        ("token", "\": 1", "1"),
+        ("tokenizer", "", ""),
+        ("tokenizer", "\": \"a\"", ""),
+        ("tokenizer", "\"", " "),
+        ("bearer", "", " "),
+        // Reads that find nothing.
+        ("cookie:a,", "", ""),
+        ("cookie:a,", "=", ""),
+        ("cookie:a,", "", "a"),
+        ("cookie:a,", "\"", "a"),
+        ("cookie:a,", "", "\\"),
+        ("cookie: ", "", ""),
+        ("cookie:;,", "", ""),
+        ("token:", "", " "),
+        ("token:[ ", "", ""),
+        ("token:[a,", "", "\""),
+        ("token: \"\" ", "", ""),
+        ("token:\"\" ", "\"", " "),
+        ("token:\"-----BEGIN-----END----- ", "", ""),
+        ("token:-----BEGIN-----END----- ", "", "-"),
+        ("password:1,", "", "1"),
+        ("https://a", "", "a"),
+        ("://", "", "@"),
+        // A long tail after what looks like JSON.
+        ("", "token:[[", "\\"),
+        ("", "token:[\"", "\\"),
+        ("", "\"token\":[1,", "\\x"),
+        ("", "token:\"", "\\"),
+        ("", "token:\"", "\n"),
     ];
-    for part in parts {
-        let time = |size: usize| {
-            let text = part.repeat(size / part.len());
-            let quoted = format!("\"{text}\"");
-            let took = || {
-                let began = std::time::Instant::now();
-                assert!(scrub_string(&text).len() <= text.len() * 4, "{part}");
-                assert!(scrub_string(&quoted).len() <= text.len() * 4, "{part}");
-                began.elapsed()
-            };
-            took().min(took()).min(took())
+    let check = |name: &str, build: &dyn Fn(usize) -> String| {
+        let steps = |size: usize| {
+            let text = build(size);
+            STEPS.with(|steps| steps.set(0));
+            for text in [format!("\"{text}\""), text] {
+                assert!(scrub_string(&text).len() <= text.len() * 4, "{name}");
+            }
+            STEPS.with(|steps| steps.get())
         };
-        let (short, long) = (time(64 << 10), time(512 << 10));
-        assert!(long < short * 24 + std::time::Duration::from_millis(20), "{part}: {short:?}, then {long:?}");
+        let (short, long) = (steps(4 << 10), steps(32 << 10));
+        assert!(long <= short * 10 + 1_000, "{name}: {short} steps, then {long}");
+    };
+    for (part, once, tail) in texts {
+        check(&format!("{part:?} {once:?} {tail:?}"), &|size| {
+            let size = if part.is_empty() || tail.is_empty() { size } else { size / 2 };
+            let fill = |part: &str| part.repeat(size / part.len().max(1));
+            format!("{}{once}{}", fill(part), fill(tail))
+        });
     }
+    // Quotes that are never closed, each with one more backslash than the one before, or one quote fewer, and then a long line.
+    let quotes = |size: usize, quote: &dyn Fn(usize, usize) -> String| {
+        let count = size.isqrt();
+        let quotes: String = (count / 2..count).map(|n| quote(n, 2 * count - n)).collect();
+        quotes + &"a".repeat(size / 2)
+    };
+    check("deeper quotes", &|size| quotes(size, &|n, _| format!("token:{}\" ", "\\".repeat(n))));
+    check("deeper runs", &|size| quotes(size, &|n, _| format!("token:{0}\"{0}\"{0}\"-----BEGIN-----END----- ", "\\".repeat(n))));
+    check("shorter runs", &|size| quotes(size, &|_, fewer| format!("token:{}-----BEGIN-----END----- ", "\"".repeat(fewer))));
+}
+
+/// What the steps don't count: the searches for words, quotes and URLs, and the JSON that is parsed. A quadratic pass over
+/// these takes minutes.
+#[test]
+fn long_text_is_masked_in_time() {
+    let size = 512 << 10;
+    let keys: Vec<String> = (0..10_000).map(|n| format!("\"https://a{n}:b@x.test\":1")).collect();
+    let mut texts = vec![format!("{{{}}}", keys.join(","))];
+    for part in ["token", "token\" ", "token:-----BEGIN-----END----- ", "://", "https://a@", "[\"a\",", "\\\"", "{\"a\":"] {
+        texts.push(part.repeat(size / part.len()));
+    }
+    texts.push(format!("https://{}", "@".repeat(size)));
+    texts.push(Value::from(texts.clone()).to_string());
+    let began = std::time::Instant::now();
+    for text in &texts {
+        assert!(!scrub_string(text).is_empty());
+    }
+    assert!(began.elapsed().as_secs() < 25, "{:?}", began.elapsed());
+}
+
+/// Two keys that read the same once masked are still two.
+#[test]
+fn keys_that_mask_to_the_same_text_keep_their_values() {
+    let text = r#"{"https://a:1@x.test":1,"https://b:2@x.test":2,"https://c:3@x.test":3}"#;
+    let mark = "https://[redacted]@x.test";
+    let out: Value = serde_json::from_str(&scrub_string(text)).expect("JSON");
+    assert_eq!(out, json!({mark: 1, format!("{mark} (2)"): 2, format!("{mark} (3)"): 3}));
+    let mut homes = json!({"/Users/ann/k": 1, "/Users/bob/k": 2, "~/k (2)": 3});
+    mask_home_in(&mut homes, &Home::default());
+    let values: std::collections::BTreeSet<_> = homes.as_object().into_iter().flatten().filter_map(|(_, v)| v.as_i64()).collect();
+    assert_eq!(values.into_iter().collect::<Vec<_>>(), [1, 2, 3], "{homes}");
 }
 
 #[test]
