@@ -179,7 +179,7 @@ recordings/<device>/<id>/
   is an *export*) and over the perf store's Gorilla blocks (numeric series only).
   `perf/samples.jsonl` is a copy, not a replacement: the perf store keeps its own retention, and a
   recording must outlive it.
-- **Device state** (`device_state.jsonl`, #6295; read from Android foldables; not yet from iOS, nor in a stock take). Each line is the whole
+- **Device state** (`device_state.jsonl`, #6295; read from Android foldables and the iPhone Duo; not in a stock take). Each line is the whole
   state, so one row answers "how was it at `t`":
   `{"t":1100000000,"angle":9.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}`.
   - `angle` is the hinge in degrees, 0 closed and 180 flat. `posture` is `closed`, `half_open`,
