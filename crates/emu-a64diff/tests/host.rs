@@ -1,10 +1,13 @@
 //! Each instruction runs on the host's CPU and on the interpreter with the same random X0 to X3 and
 //! NZCV, and both have to leave the same. The word the interpreter gets is read from the code the
 //! host runs, so there is no encoding written by hand.
-#![cfg(target_arch = "aarch64")]
+#![cfg(all(target_arch = "aarch64", unix))]
 #![allow(unsafe_code)]
 
-use emu_a64interp::{CpuState, Env, Mmu, Step, step};
+mod common;
+
+use common::{CODE, Guest, Random};
+use emu_a64interp::{CpuState, Mmu, Step, step};
 
 /// X0 to X3 and NZCV in its register position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,61 +53,16 @@ macro_rules! cases {
     }};
 }
 
-/// The word at address 0 and nothing else.
-struct One(u32);
-
-impl Env for One {
-    fn read(&mut self, address: u64, into: &mut [u8]) -> bool {
-        let word = self.0.to_le_bytes();
-        let ok = address == 0 && into.len() == 4;
-        if ok {
-            into.copy_from_slice(&word);
-        }
-        ok
-    }
-    fn write(&mut self, _: u64, _: &[u8]) -> bool {
-        false
-    }
-    fn compare_exchange(&mut self, _: u64, _: u8, _: u128, _: u128) -> Option<bool> {
-        None
-    }
-    fn read_register(&mut self, _: u16) -> Option<u64> {
-        None
-    }
-    fn write_register(&mut self, _: u16, _: u64) -> bool {
-        false
-    }
-}
-
 fn interpret(word: u32, registers: Registers) -> Registers {
     let mut cpu = CpuState::new(0);
+    cpu.pc = CODE;
     cpu.x[..4].copy_from_slice(&registers.x);
     cpu.pstate.nzcv = (registers.nzcv >> 28) as u8;
-    let ran = step(&mut cpu, &mut Mmu::new(), &mut One(word));
+    let mut guest = Guest::new(Vec::new());
+    guest.words = vec![word];
+    let ran = step(&mut cpu, &mut Mmu::new(), &mut guest);
     assert_eq!(ran, Step::Next, "{word:08x}");
     Registers { x: [cpu.x[0], cpu.x[1], cpu.x[2], cpu.x[3]], nzcv: u64::from(cpu.pstate.nzcv) << 28 }
-}
-
-/// SplitMix64, with the values at the edges often.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn value(&mut self) -> u64 {
-        const EDGES: [u64; 8] = [0, 1, u64::MAX, 1 << 63, i64::MAX as u64, 0x8000_0000, 0xffff_ffff, 63];
-        let pick = self.next();
-        match pick % 4 {
-            0 => EDGES[(pick >> 8) as usize % EDGES.len()],
-            _ => self.next(),
-        }
-    }
 }
 
 #[test]
@@ -132,13 +90,14 @@ fn integer_instructions_match_the_host() {
         "crc32b w0, w1, w2" "crc32h w0, w1, w2" "crc32w w0, w1, w2" "crc32x w0, w1, x2"
         "crc32cb w0, w1, w2" "crc32ch w0, w1, w2" "crc32cw w0, w1, w2" "crc32cx w0, w1, x2"
     ];
-    let mut random = Random(0x6230);
+    let (seed, rounds) = common::run_of("integer instructions", 2000);
     for (text, host) in cases {
-        for _ in 0..2000 {
+        let mut random = Random::of(seed, text);
+        for _ in 0..rounds {
             let before = Registers { x: core::array::from_fn(|_| random.value()), nzcv: (random.next() & 15) << 28 };
             let mut after = before;
             let word = host(&mut after);
-            assert_eq!(interpret(word, before), after, "{text} from {before:x?}");
+            assert_eq!(interpret(word, before), after, "{text} from {before:x?}, A64DIFF_SEED={seed} A64DIFF_ROUNDS={rounds}");
         }
     }
 }
