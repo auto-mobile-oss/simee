@@ -590,7 +590,7 @@ pub(super) fn host_ffmpeg() -> Result<PathBuf, String> {
 fn ffmpeg_path(status: &sim_core::ffmpeg::Status) -> Result<PathBuf, String> {
     match status {
         sim_core::ffmpeg::Status::Found(r) => Ok(r.path.clone()),
-        sim_core::ffmpeg::Status::Missing { why } => Err(format!(
+        sim_core::ffmpeg::Status::Missing { why } | sim_core::ffmpeg::Status::Unanswered { why } => Err(format!(
             "the stock recorder needs ffmpeg to cut screenrecord's files into segments, and {why}; {}",
             sim_core::ffmpeg::install_hint_for(std::env::consts::OS)
         )),

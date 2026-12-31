@@ -101,6 +101,15 @@ fn a_dead_takes_files_become_final_without_a_server_and_without_ffmpeg() {
     });
     std::fs::write(take.join("manifest.json"), manifest.to_string()).expect("a manifest");
     std::fs::write(take.join("manifest.lock"), b"").expect("its lock");
+    // Another that waits: this process may only have a short `PATH`, so it says nothing about that one.
+    let other = "rec-20261130T121501-b4e0";
+    let waits = take.with_file_name(other);
+    std::fs::create_dir_all(waits.join("video")).expect("dir");
+    std::fs::write(waits.join("video/seg-000000.m4s"), b"segment").expect("a segment");
+    let mut manifest = manifest;
+    (manifest["id"], manifest["state"]) = (other.into(), "complete".into());
+    std::fs::write(waits.join("manifest.json"), manifest.to_string()).expect("a manifest");
+    std::fs::write(waits.join("manifest.lock"), b"").expect("its lock");
     let files = || {
         let params = serde_json::json!({"id": id, "wait_ms": 2_000}).to_string();
         let out = Command::new(env!("CARGO_BIN_EXE_simee"))
@@ -123,6 +132,8 @@ fn a_dead_takes_files_become_final_without_a_server_and_without_ffmpeg() {
         answer = files();
     }
     let kept = std::fs::read_to_string(take.join("manifest.json")).expect("a manifest");
+    let left = std::fs::read_to_string(waits.join("manifest.json")).expect("a manifest");
     let _ = std::fs::remove_dir_all(&dir);
     assert!(kept.contains("transcode_off:"), "it says why the video stays: {kept}");
+    assert!(!left.contains("transcode_off:"), "the other goes on waiting: {left}");
 }

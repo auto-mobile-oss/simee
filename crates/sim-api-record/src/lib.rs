@@ -627,7 +627,7 @@ impl Recorders {
             stopping: Mutex::default(),
             screens: std::sync::RwLock::new(Arc::new(stock::host_screen)),
             transcode_worker: !hermetic,
-            start_worker: std::sync::RwLock::new(Arc::new(if hermetic { |_: &RecordingStore, _| {} } else { worker::start })),
+            start_worker: std::sync::RwLock::new(Arc::new(if hermetic { |_: &RecordingStore, _: &str, _| {} } else { worker::start })),
             worker_started: Mutex::default(),
             lookup,
             limits,

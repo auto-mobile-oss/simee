@@ -961,9 +961,10 @@ pub fn feed_recording(device: &str, track: &str, mono_ns: u64, line: Value) -> b
     record::feed_line(device, track, mono_ns, line)
 }
 
-/// `simee transcode-worker` (hidden): drains the host's transcode queue in this process.
-pub fn run_transcode_worker() -> Result<i32, String> {
-    record::run_transcode_worker()
+/// `simee transcode-worker` (hidden): drains the host's transcode queue in this process, started for the
+/// recording `id`.
+pub fn run_transcode_worker(id: Option<&str>) -> Result<i32, String> {
+    record::run_transcode_worker(id)
 }
 
 /// This program answers `transcode-worker` with [`run_transcode_worker`]: a call in it that finds a
@@ -972,11 +973,11 @@ pub fn offer_transcode_worker() {
     record::offer_transcode_worker();
 }
 
-/// Starts `exe transcode-worker` detached, at background priority, when recordings wait and no
+/// Starts `exe transcode-worker <id>` detached, at background priority, when recordings wait and no
 /// worker holds the lock: what the foreground `simee record start` does after it stops its take.
 /// Whether a worker was started.
-pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
-    record::spawn_transcode_worker(exe)
+pub fn spawn_transcode_worker(exe: &std::path::Path, id: &str) -> std::io::Result<bool> {
+    record::spawn_transcode_worker(exe, id)
 }
 
 /// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its

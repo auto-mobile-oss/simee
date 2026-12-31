@@ -161,10 +161,23 @@ pub(crate) struct Env {
     pub stop: fn() -> bool,
 }
 
+/// Why the host can't transcode now.
+#[derive(Clone, Debug)]
+pub(crate) struct NoEnv {
+    pub why: String,
+    /// There is an ffmpeg and it didn't answer: it may soon, so what waits goes on waiting.
+    pub unanswered: bool,
+}
+
 impl Env {
     /// The host's ffmpeg (an error with the install hint when it is missing or lacks an encoder).
-    pub(crate) fn host() -> Result<Env, String> {
-        let report = ffmpeg::status().require()?.clone();
+    pub(crate) fn host() -> Result<Env, NoEnv> {
+        Env::of(&ffmpeg::status())
+    }
+
+    pub(crate) fn of(status: &ffmpeg::Status) -> Result<Env, NoEnv> {
+        let unanswered = matches!(status, ffmpeg::Status::Unanswered { .. });
+        let report = status.require().map_err(|why| NoEnv { why, unanswered })?.clone();
         Ok(Env {
             ffmpeg: report,
             wrappers: priority_wrappers(std::env::consts::OS, |n| sim_core::exe::find(n).is_some()),
@@ -583,31 +596,62 @@ fn drain_jobs(
 
 /// What a worker thread of [`Kicker`] does for one recordings root.
 fn work(root: &Path) {
-    let _ = drain_on(&RecordingStore::new(root.to_owned()), Env::host());
+    let _ = drain_on(&RecordingStore::new(root.to_owned()), &|_| true, &Env::host, &second_look);
 }
 
-/// [`drain`] on a host that has what `env` says; where it can't transcode, what waits is marked so
-/// ([`mark_unavailable`]) and the reason is the error.
-pub(crate) fn drain_on(store: &RecordingStore, env: Result<Env, String>) -> Result<usize, String> {
-    match env {
+/// How long after an ffmpeg wasn't found it is looked for again: an upgrade takes the old one away first.
+const SECOND_LOOK: Duration = Duration::from_secs(5);
+
+/// Waits [`SECOND_LOOK`]; `false` at once when simee is shutting down.
+pub(crate) fn second_look() -> bool {
+    let until = Instant::now() + SECOND_LOOK;
+    while Instant::now() < until {
+        if crate::shutdown::shutting_down() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// [`drain`] with the ffmpeg that `look` finds. Where there is none that can transcode, and a second look after
+/// `pause` says so too, those of the waiting recordings that `ours` names are marked so ([`mark_unavailable`]);
+/// one that didn't answer leaves them all waiting. The reason is the error.
+pub(crate) fn drain_on(
+    store: &RecordingStore,
+    ours: &dyn Fn(&Manifest) -> bool,
+    look: &dyn Fn() -> Result<Env, NoEnv>,
+    pause: &dyn Fn() -> bool,
+) -> Result<usize, String> {
+    let first = match look() {
+        Ok(env) => return drain(store, &env),
+        Err(no) => no,
+    };
+    let _ = store.sweep();
+    let waits = |m: &Manifest| (is_pending(m) || is_audio_pending(m)) && ours(m);
+    if first.unanswered || !store.list(None).map_err(|e| e.to_string())?.iter().any(waits) || !pause() {
+        return Err(first.why);
+    }
+    match look() {
         Ok(env) => drain(store, &env),
-        Err(why) => match mark_unavailable(store, &why) {
+        Err(no) if no.unanswered => Err(no.why),
+        Err(NoEnv { why, .. }) => match mark_unavailable(store, ours, &why) {
             Ok(_) => Err(why),
             Err(e) => Err(format!("{why}; the recordings that wait couldn't be marked: {e}")),
         },
     }
 }
 
-/// With no usable ffmpeg, what is queued stays H.264: `transcode_off`, with the reason (the
+/// With no usable ffmpeg, what is queued and `ours` names stays H.264: `transcode_off`, with the reason (the
 /// install hint) in `warnings`, so it isn't pending forever or counted in the backlog. Returns how many.
 /// It takes the host lock (the transcoding process owns what it is encoding); another process
 /// holding it runs the queue, so nothing is marked then. A WebM whose sound was kept is final as it is,
 /// and its manifest is made to say so when a retry was cut off.
-pub(crate) fn mark_unavailable(store: &RecordingStore, why: &str) -> io::Result<usize> {
+pub(crate) fn mark_unavailable(store: &RecordingStore, ours: &dyn Fn(&Manifest) -> bool, why: &str) -> io::Result<usize> {
     let _ = store.sweep();
     let Some(_lock) = host_lock(store.root())? else { return Ok(0) };
     let mut marked = 0;
-    for m in store.list(None)?.into_iter().filter(is_pending) {
+    for m in store.list(None)?.into_iter().filter(|m| is_pending(m) && ours(m)) {
         if crate::has_live_owner(store, &m.device.id, &m.id) {
             continue;
         }
@@ -621,7 +665,7 @@ pub(crate) fn mark_unavailable(store: &RecordingStore, why: &str) -> io::Result<
         let _ = store.settle(&m.device.id, &m.id);
         marked += 1;
     }
-    for m in store.list(None)?.into_iter().filter(is_audio_pending) {
+    for m in store.list(None)?.into_iter().filter(|m| is_audio_pending(m) && ours(m)) {
         let (device, id) = (&m.device.id, &m.id);
         let dir = store.dir(device, id)?;
         let said = m.video.as_ref().map(|v| v.bytes);

@@ -12,8 +12,8 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sim_recording::recording::RecordingStore;
 use sim_recording::recording::queue;
+use sim_recording::recording::{Manifest, RecordingStore};
 
 /// The store a worker of this host drains.
 fn store() -> Result<RecordingStore, String> {
@@ -32,9 +32,11 @@ pub fn startup_scan() {
 }
 
 /// `simee transcode-worker`: drains the queue here, in the foreground; 0 when it ran or another
-/// worker holds the lock. Without a usable ffmpeg what waits stays H.264, and the error says why.
-pub fn run_foreground() -> Result<i32, String> {
-    crate::transcode::drain_on(&store()?, crate::transcode::Env::host())?;
+/// worker holds the lock. On a host without a usable ffmpeg the recording `id`, which it was started for, stays
+/// H.264, and the error says why. The others go on waiting: this process may have a shorter `PATH` than the server.
+pub fn run_foreground(id: Option<&str>) -> Result<i32, String> {
+    let ours = |m: &Manifest| id == Some(m.id.as_str());
+    crate::transcode::drain_on(&store()?, &ours, &crate::transcode::Env::host, &crate::transcode::second_look)?;
     Ok(0)
 }
 
@@ -45,23 +47,23 @@ pub fn offer() {
     OFFERED.store(true, Ordering::Relaxed);
 }
 
-/// Starts a worker for `store`, whose recordings wait: here in a process that is `long_lived`, else
+/// Starts a worker for `store`, whose recording `id` waits: here in a process that is `long_lived`, else
 /// detached. Never waits; with a worker at it already, that one does the work.
-pub(crate) fn start(store: &RecordingStore, long_lived: bool) {
+pub(crate) fn start(store: &RecordingStore, id: &str, long_lived: bool) {
     if long_lived {
         crate::transcode::kick(store.root().to_owned());
     } else if OFFERED.load(Ordering::Relaxed)
         && let Ok(exe) = std::env::current_exe()
     {
         // The next call, or the next start of a server, makes up for a failure.
-        let _ = spawn_detached(&exe);
+        let _ = spawn_detached(&exe, id);
     }
 }
 
-/// Starts `exe transcode-worker` in the background (its own process group, at background
-/// priority) when recordings wait and no worker holds the lock; whether it did. The caller does
-/// not wait for it.
-pub fn spawn_detached(exe: &Path) -> io::Result<bool> {
+/// Starts `exe transcode-worker <id>` in the background (its own process group, at background
+/// priority) when recordings wait and no worker holds the lock; whether it did. The caller, whose
+/// recording is `id`, does not wait for it.
+pub fn spawn_detached(exe: &Path, id: &str) -> io::Result<bool> {
     let store = store().map_err(io::Error::other)?;
     if !crate::transcode::has_work(&store)? {
         return Ok(false);
@@ -70,7 +72,7 @@ pub fn spawn_detached(exe: &Path) -> io::Result<bool> {
     if queue::try_transcode_lock(&store)?.is_none() {
         return Ok(false);
     }
-    spawn(exe, background_wrapper())?;
+    spawn(exe, id, background_wrapper())?;
     Ok(true)
 }
 
@@ -85,7 +87,7 @@ fn background_wrapper() -> Option<(&'static str, &'static [&'static str])> {
     }
 }
 
-fn spawn(exe: &Path, wrapper: Option<(&str, &[&str])>) -> io::Result<()> {
+fn spawn(exe: &Path, id: &str, wrapper: Option<(&str, &[&str])>) -> io::Result<()> {
     use std::process::{Command, Stdio};
     let detached = |c: &mut Command| {
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -98,7 +100,7 @@ fn spawn(exe: &Path, wrapper: Option<(&str, &[&str])>) -> io::Result<()> {
     };
     if let Some((program, args)) = wrapper {
         let mut command = Command::new(program);
-        command.args(args).arg(exe).arg("transcode-worker");
+        command.args(args).arg(exe).args(["transcode-worker", id]);
         detached(&mut command);
         match command.spawn() {
             Ok(_) => return Ok(()),
@@ -108,7 +110,7 @@ fn spawn(exe: &Path, wrapper: Option<(&str, &[&str])>) -> io::Result<()> {
         }
     }
     let mut command = Command::new(exe);
-    command.arg("transcode-worker");
+    command.args(["transcode-worker", id]);
     detached(&mut command);
     command.spawn().map(drop)
 }

@@ -511,16 +511,17 @@ fn a_dead_owners_video_gets_a_transcode_worker_and_becomes_final() {
     let started = Arc::new(Mutex::new(Vec::new()));
     let told = Arc::clone(&started);
     // As a worker on a host without ffmpeg.
-    rig.rec.set_start_worker(Arc::new(move |store, long_lived| {
-        told.lock().unwrap().push(long_lived);
-        assert_eq!(crate::transcode::drain_on(store, Err("no ffmpeg".into())).unwrap_err(), "no ffmpeg");
+    rig.rec.set_start_worker(Arc::new(move |store, id, long_lived| {
+        told.lock().unwrap().push((id.to_owned(), long_lived));
+        let none = || Err(crate::transcode::NoEnv { why: "no ffmpeg".into(), unanswered: false });
+        assert_eq!(crate::transcode::drain_on(store, &|m| m.id == id, &none, &|| true).unwrap_err(), "no ffmpeg");
     }));
     let answer = rig.files(&id, 0);
     assert_eq!((&answer["state"], &answer["final"]), (&json!("partial"), &json!(true)), "{answer}");
     assert_eq!(paths(&answer), ["video/seg-000000.m4s", "manifest.json"]);
     let (_, m) = rig.rec.read(&id).unwrap();
     assert!(m.transcode_off && m.warnings.contains(&"transcode_off:no ffmpeg".to_owned()), "{:?}", m.warnings);
-    assert_eq!(*started.lock().unwrap(), [true]);
+    assert_eq!(*started.lock().unwrap(), [(id, true)]);
 }
 
 #[test]
@@ -530,7 +531,7 @@ fn a_waiting_video_starts_one_worker_not_one_at_every_look() {
     let started = Arc::new(Mutex::new(0));
     let told = Arc::clone(&started);
     // One that finds the queue locked: the video goes on waiting.
-    rig.rec.set_start_worker(Arc::new(move |_, _| *told.lock().unwrap() += 1));
+    rig.rec.set_start_worker(Arc::new(move |_, _, _| *told.lock().unwrap() += 1));
     for _ in 0..3 {
         assert_eq!(rig.files(&id, 0)["final"], json!(false));
     }

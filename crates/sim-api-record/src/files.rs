@@ -24,8 +24,8 @@ const MAX_FILES: usize = 1000;
 /// locked, or that a signal ended, leaves the video waiting.
 const WORKER_AGAIN: Duration = Duration::from_secs(60);
 
-/// Starts a transcode worker for a store, in this process when it is long-lived.
-pub(super) type StartWorker = Arc<dyn Fn(&RecordingStore, bool) + Send + Sync>;
+/// Starts a transcode worker for a recording of a store, in this process when it is long-lived.
+pub(super) type StartWorker = Arc<dyn Fn(&RecordingStore, &str, bool) + Send + Sync>;
 
 /// Seals what the recording `id` of `device` has left, on a thread of its own: the time grows with the
 /// recording's length, and the answer to `record_stop` doesn't wait for it. A process that exits first
@@ -186,7 +186,7 @@ impl Recorders {
             started.insert(m.id.clone(), Instant::now());
         }
         let start = Arc::clone(&self.start_worker.read().unwrap_or_else(PoisonError::into_inner));
-        start(&self.store, self.host.holds_across_calls());
+        start(&self.store, &m.id, self.host.holds_across_calls());
     }
 
     /// What starts a transcode worker, for a test.

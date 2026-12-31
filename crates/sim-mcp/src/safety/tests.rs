@@ -796,6 +796,26 @@ fn copying_a_recording_is_a_read_and_a_forced_delete_says_that_it_may_be_held() 
     }
 }
 
+/// #6298: the question names who holds the recording, so a client limited to some devices isn't asked about one
+/// of another device.
+#[test]
+fn a_limited_client_is_not_told_who_holds_another_devices_recording() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["phone"]}}"#).expect("policy");
+    let safety = Arc::new(Safety::new(policy, None));
+    let ask = |device: &str| {
+        let fake = crate::backend::fake::Fake::default();
+        fake.answer("recording", Ok(json!({"device": {"id": device}})));
+        fake.answer("info", Ok(json!({"device": {"udid": device, "name": device, "state": "Booted"}})));
+        fake.answer("record_status", Ok(json!({"holds": [{"label": "secret project", "ttl_s": 60, "until_unix_ms": null}]})));
+        let verdict = safety.check(&fake, "bot", "recording_delete", &json!({"id": "rec-1"}));
+        (verdict, fake.called("record_status").len())
+    };
+    let (Verdict::Refuse(why), 0) = ask("other") else { panic!("another device's recording isn't asked about, nor its holds read") };
+    assert!(why.starts_with(REFUSED) && !why.contains("secret project"), "{why}");
+    let (Verdict::Confirm(c, _), 1) = ask("phone") else { panic!("its own is") };
+    assert!(c.message.contains("secret project"), "{}", c.message);
+}
+
 /// HTTPS inspection (#182): turning it on (or off) is confirmed for every client, a read-only
 /// client may list flows but not ask for their secrets, and any other client confirms that.
 #[test]

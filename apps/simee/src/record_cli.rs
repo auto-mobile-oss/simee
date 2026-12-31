@@ -25,7 +25,7 @@ pub trait Api {
     fn call_server(&mut self, method: &str, params: Value) -> Result<Value>;
     /// Starts a detached, low-priority transcode worker when recordings wait for one and none runs
     /// (the foreground `start` does this on its way out); whether it did.
-    fn transcode_worker(&mut self) -> Result<bool>;
+    fn transcode_worker(&mut self, id: &str) -> Result<bool>;
     /// Whether a server answers `call`, and why not otherwise.
     fn server(&mut self) -> Result<()>;
 }
@@ -452,7 +452,7 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             let stopped = api.call_here("record_stop", json!({"id": id}))?;
             // The take is finished: its video waits for the transcode, which a detached worker does
             // (one per host) while this command returns.
-            let _ = api.transcode_worker();
+            let _ = api.transcode_worker(&id);
             if json {
                 return print_json(out, &stopped);
             }
@@ -1019,7 +1019,7 @@ mod tests {
             Ok(Fake::answer(method))
         }
 
-        fn transcode_worker(&mut self) -> Result<bool> {
+        fn transcode_worker(&mut self, _: &str) -> Result<bool> {
             self.workers += 1;
             Ok(true)
         }
