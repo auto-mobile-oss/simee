@@ -145,7 +145,7 @@ pub const MANIFEST: &[(&str, &str)] = &[
     ("redaction.state", "`raw`, or `redacted` in a bundle"),
     ("redaction.rules", "The version of the redaction rules"),
     ("redaction.tracks", "The tracks that were redacted"),
-    ("redaction.omitted", "What the bundle left out"),
+    ("redaction.omitted", "What of the recording isn't in the bundle: paths, a directory for all that is in it"),
 ];
 
 pub const EVENT: &[(&str, &str)] = &[
@@ -244,6 +244,7 @@ pub const ELSEWHERE: &[Elsewhere] = &[
         "string",
         "`signposts` when the capture holds the app's signposts; absent otherwise",
     ),
+    elsewhere("manifest.json", "redaction.omitted_why", "map of strings", "Why, for each path in `omitted`: see [The bundle](#the-bundle)"),
     required(elsewhere(SEGMENT, "seq", "u32", "The segment `video/seg-<seq, six digits>.m4s`")),
     required(elsewhere(SEGMENT, "t_ns", "u64", "Its first frame's time")),
     required(elsewhere(SEGMENT, "end_ns", "u64", "Where the next would start")),

@@ -444,7 +444,13 @@
       "path": "redaction.omitted",
       "type": "list of strings",
       "required": false,
-      "about": "What the bundle left out"
+      "about": "What of the recording isn't in the bundle: paths, a directory for all that is in it"
+    },
+    {
+      "path": "redaction.omitted_why",
+      "type": "map of strings",
+      "required": false,
+      "about": "Why, for each path in `omitted`: see [The bundle](#the-bundle)"
     },
     {
       "path": "redaction.rules",
