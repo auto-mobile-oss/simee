@@ -27,6 +27,7 @@ use serde_json::json;
 use sim_core::form_factor::{Kind, Shape};
 use sim_core::frame::Frame;
 use sim_recording::playback::{self, Command, FrameIndex, GopCache, Plan, Rows};
+use sim_recording::recording::Picture;
 use sim_recording::recording::events::Event as Recorded;
 use sim_recording::recording::touch::{self, Gestures, Style};
 use sim_recording::timeline::{Cursor, Dir};
@@ -58,6 +59,8 @@ pub struct Opened {
     pub markers: Vec<u64>,
     /// The input track's taps, long presses and swipes, for the touch indicators (#3006).
     pub touches: Gestures,
+    /// Where the device's picture lies in the video's frame over time (#6295); none when it is all of it.
+    pub pictures: Vec<Picture>,
 }
 
 /// Where a session's frames come from.
@@ -122,6 +125,7 @@ impl Source for ApiSource {
             events,
             markers,
             touches: touch::gestures(&recorded),
+            pictures: video.pictures.clone(),
         })
     }
 
@@ -841,6 +845,8 @@ fn touch_layer(p: &PlaybackSession) -> Option<El> {
     if marks.is_empty() || w == 0 || h == 0 {
         return None;
     }
+    let (left, top, scale) = picture_place(opened, p.shown, (w, h));
+    let on = |at: [f64; 2]| [left + at[0] as f32 * scale, top + at[1] as f32 * scale];
     let [r, g, b] = style.color;
     let base = rune::color::hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or(rune::Color::WHITE);
     let mut shape = rune::Shape::new().view_box(w as f32, h as f32);
@@ -848,22 +854,34 @@ fn touch_layer(p: &PlaybackSession) -> Option<El> {
         let color = base.alpha(m.alpha.clamp(0.0, 1.0));
         let width = (w as f32 * 0.004).max(2.0);
         if m.trail.len() > 1 {
-            shape = shape.stroke(
-                m.trail.iter().map(|q| [q[0] as f32, q[1] as f32]).collect::<Vec<_>>(),
-                width * 2.0,
-                base.alpha(m.alpha * 0.6),
-            );
+            shape = shape.stroke(m.trail.iter().map(|q| on(*q)).collect::<Vec<_>>(), width * 2.0, base.alpha(m.alpha * 0.6));
         }
-        let radius = w as f32 * m.size / 2.0;
+        let radius = (w as f32 - 2.0 * left) * m.size / 2.0;
+        let [x, y] = on(m.at);
         let ring = (0..=RING_POINTS)
             .map(|i| {
                 let a = i as f32 / RING_POINTS as f32 * std::f32::consts::TAU;
-                [m.at[0] as f32 + radius * a.cos(), m.at[1] as f32 + radius * a.sin()]
+                [x + radius * a.cos(), y + radius * a.sin()]
             })
             .collect::<Vec<_>>();
         shape = shape.stroke(ring, width, color);
     }
     Some(rune::canvas(shape).key("playback-touches").role("none").absolute(0.0, 0.0).w_full().h_full().inert())
+}
+
+/// Where the device's picture lies in frame `shown`, `size` pixels large: its left and top there, and its
+/// scale. The whole frame for a recording that says nothing, and for a frame already cut to its picture.
+fn picture_place(opened: &Opened, shown: Option<usize>, size: (u32, u32)) -> (f32, f32, f32) {
+    let t_ns = shown.and_then(|n| opened.index.times().get(n).copied());
+    let picture = t_ns.and_then(|t| playback::picture_at(&opened.pictures, t));
+    match picture.and_then(|p| Some((p.width.max(1), p.rect.as_ref()?))) {
+        Some((width, r)) => {
+            let cut = (r.width, r.height) == size;
+            let (x, y) = if cut { (0, 0) } else { (r.x, r.y) };
+            (x as f32, y as f32, r.width as f32 / width as f32)
+        }
+        None => (0.0, 0.0, 1.0),
+    }
 }
 
 /// Straight pieces a touch ring is drawn as.
@@ -987,6 +1005,7 @@ fn scene_opened(kind: Option<Kind>) -> Opened {
         events: vec![1_200_000_000, 3_400_000_000, 3_400_000_000, 7_800_000_000],
         markers: vec![4_000_000_000, 9_500_000_000],
         touches: Gestures::default(),
+        pictures: Vec::new(),
     }
 }
 
@@ -1031,6 +1050,7 @@ impl Source for LateSource {
             events: Vec::new(),
             markers: Vec::new(),
             touches: Gestures::default(),
+            pictures: Vec::new(),
         })
     }
 
@@ -1113,6 +1133,7 @@ mod tests {
             events: vec![250_000_000, 650_000_000],
             markers: vec![900_000_000],
             touches: Gestures::default(),
+            pictures: Vec::new(),
         }
     }
 
@@ -1326,6 +1347,19 @@ mod tests {
         session.cursor.seek(450_000_000);
         session.touches = None;
         assert!(touch_layer(&session).is_none(), "off from the script");
+    }
+
+    #[test]
+    fn touch_marks_lie_on_the_picture_not_on_the_bars_beside_it() {
+        let rect = |x, y, width, height| Some(sim_recording::recording::Rect { x, y, width, height, ..Default::default() });
+        let picture = |t_ns, width, height, rect| Picture { t_ns, width, height, rect, ..Default::default() };
+        let mut o = opened(10, 5);
+        assert_eq!(picture_place(&o, Some(0), (880, 1280)), (0.0, 0.0, 1.0), "a recording that says nothing");
+        let second = o.index.times()[5];
+        o.pictures = vec![picture(0, 880, 1280, rect(0, 0, 880, 1280)), picture(second, 1280, 880, rect(0, 338, 880, 604))];
+        assert_eq!(picture_place(&o, Some(4), (880, 1280)), (0.0, 0.0, 1.0));
+        assert_eq!(picture_place(&o, Some(5), (880, 1280)), (0.0, 338.0, 0.6875), "turned, and shrunk to fit");
+        assert_eq!(picture_place(&o, Some(5), (880, 604)), (0.0, 0.0, 0.6875), "a frame without its bars");
     }
 
     #[test]
@@ -1605,6 +1639,7 @@ mod tests {
                 events: vec![],
                 markers: vec![],
                 touches: Gestures::default(),
+                pictures: Vec::new(),
             })
         }
 

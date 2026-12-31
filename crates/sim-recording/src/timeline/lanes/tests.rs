@@ -376,5 +376,7 @@ fn the_device_lane_has_a_bar_for_each_movement_of_the_hinge_and_a_dot_for_each_o
 {"t":5000000,"angle":40.0}
 {"t":6000000,"unknown":true}"#;
     assert_eq!(states(gap), [row(0, 1, "hinge 0° → 40°"), row(2, 5, "device state unknown"), row(6, 6, "device state unknown")]);
+    assert_eq!(states(r#"{"t":3000000,"unknown":true}"#), [row(3, 3, "device state unknown")], "never read at all");
+    assert_eq!(states(r#"{"t":3000000,"angle":0.0}"#), []);
     assert_eq!(states(""), []);
 }

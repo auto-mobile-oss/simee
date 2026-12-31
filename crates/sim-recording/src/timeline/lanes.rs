@@ -369,6 +369,12 @@ impl Data {
     /// device was, which isn't a change. Where it couldn't be read is a bar too.
     pub fn push_device_states(&mut self, states: &DeviceStates) {
         let rows = states.rows();
+        let unknown = |start: u64, end: u64| Item { t: start, end, tone: Tone::Plain, text: "device state unknown".into() };
+        if let [only] = rows
+            && only.state.unknown
+        {
+            self.device.push(unknown(ns(only.t), ns(only.t)));
+        }
         // The row the hinge's movement began at.
         let mut began = rows.first().filter(|r| r.state.moving);
         for (i, pair) in rows.windows(2).enumerate() {
@@ -398,7 +404,7 @@ impl Data {
             let last = i + 2 == rows.len();
             if was.unknown || (is.unknown && last) {
                 let start = if was.unknown { ns(before.t) } else { t };
-                self.device.push(Item { t: start, end: t, tone: Tone::Plain, text: "device state unknown".into() });
+                self.device.push(unknown(start, t));
             }
             // A movement is one bar, made where the hinge rests, isn't read any more or the track ends.
             if is.moving && !last {
