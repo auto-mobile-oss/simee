@@ -356,6 +356,9 @@ a branch, or before the first instruction it doesn't translate.
 | Direct branch to another page, `BR`, `BLR`, `RET` | the jump cache of the view: 512 entries of guest and host address, in line |
 | Anything else | back to Rust, with the guest's PC and a reason |
 
+The block a lookup found for a PC, and the page a fetch went to, are remembered until the jump caches are emptied, so
+that leaving translated code for the interpreter doesn't walk the guest's tables again.
+
 A link within a page stays right whatever the mappings do: whoever runs the source runs that page. The jump cache
 is emptied at every invalidation. Patching a `b` while another thread runs it is allowed (Arm ARM B2.2.5), so links
 can be made in a shared cache. To come: cross-page links that compare a page number, as x86-64's do, and host

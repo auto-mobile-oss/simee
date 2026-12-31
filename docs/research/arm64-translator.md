@@ -453,9 +453,79 @@ Where the instructions that no trim reaches go: `/data`'s encryption and `apexd`
 every AVD after the first of an image. Turning encryption or `dm-verity` off would save more, and are security features: not
 done here (#6233's follow-up).
 
+## A boot with the translator (#6235)
+
+`soft-arm-boot.yml`'s `android` job, API 36 `default`, a first boot with empty data to `boot completed`, on shared
+`ubuntu-24.04-arm` runners (2026-12-31, so not publishable numbers). The boots of one job ran one after another on one
+runner, each on a new AVD; compare within a job, since runners differ by 40 % from round to round. Both orders were run
+where two figures are given. No boot crashed or hung.
+
+As merged (#6391), with the boot animation still on (runs 53001068937, 53001072798):
+
+| vCPUs | native user code | interpreted, s | translated, s |
+|---|---|---|---|
+| 4 | off | 1036, 1426 | 530, 801 |
+| 4 | on | 1166, 1166 | 916, 950 |
+| 1 | off | 7030 | 2751 |
+| 1 | on | 1466 | 635 |
+
+Two changes came from those boots. Both rounds below have the boot animation off (#6417).
+
+**`IC IVAU` dropped the whole code cache.** Each vCPU emptied it 4,100 to 6,100 times a boot, for one page each time,
+made 38 to 64 million blocks and spent 52 to 73 s making them (run 53003281695). It now drops that page's blocks
+(run 53039738914):
+
+| vCPUs | native user code | interpreted, s | translated, whole cache, s | translated, one page, s |
+|---|---|---|---|---|
+| 4 | off | 915, 911 | 620, 600 | 596, 560 |
+| 4 | on | 1036, 1016 | 966, 920 | 851, 856 |
+| 1 | on (run 53039747165) | 1711 | 1141 | 1025 |
+
+**Looking a block up cost more than running it.** A host profile (`perf`, `cpu-clock`, system wide) had
+`Translator::find`, the guest page walk under it and the hash of its block map at about 29 % of all host samples, over half
+of what wasn't idle, and translated code at about 4 %. The walk is made again after every interpreted instruction.
+What a lookup found is now remembered until the jump caches are emptied (run 53046605360):
+
+| vCPUs | native user code | interpreted, s | translated without it, s | translated with it, s |
+|---|---|---|---|---|
+| 4 | off | 1306, 1291 | 891, 901 | 450, 490 |
+| 4 | on | 996, 1011 | 865, 921 | 571, 621 |
+
+On the kernel's boot alone (`scripts/soft-arm-boot.sh`, no Android) the translator runs 408 to 420 million instructions
+a busy second, against 45 interpreted; it ran 251 to 277 before the second change.
+
+**Native user code makes a translated boot of 4 vCPUs slower**, in all three rounds. With it on, vCPU 0 spends about 88 s
+reading its stubs' mappings again after invalidations and 73 s waiting at `DSB` for other vCPUs (10 s with it off). On 1
+vCPU, which has neither cost between vCPUs, it is much faster (635 against 2751 s).
+
+### What is left to the interpreter
+
+vCPU 0 of a 4 vCPU boot with both changes (run 53046605360, the first order):
+
+| | native user code off | on |
+|---|---|---|
+| Instructions translated / interpreted | 16.1 G / 0.97 G | 7.5 G / 0.76 G |
+| Interpreted that are floating point or SIMD | 764 M | 626 M |
+| Loads (mostly after a TLB miss) | 131 M | 70 M |
+| TLB misses | 159 M | 84 M |
+| Other exits to the interpreter | 93 M | 14 M |
+| TLB emptied: `TTBR` and like writes, own `TLBI`, another's | 1.35 M, 0.41 M, 0.17 M | 1.33 M, 0.38 M, 0.19 M |
+| Making blocks | 14 s of 258 busy | 5 s of 410 busy |
+
+Next, by size:
+
+1. **Translate floating point and SIMD.** Four of five interpreted instructions, each an exit, a step and a lookup.
+2. **Keep the TLB and jump caches across a change of address space**, tagged by ASID. 1.3 million of the 2 million
+   flushes are register writes, and each makes the next accesses miss.
+3. **Native user code on several vCPUs**: invalidate by ASID instead of looking through every stub
+   (the boot profile's item 3, #6388).
+
+A boot in seconds is out of the translator's reach: a 4 vCPU first boot is some 70 G guest instructions, and each vCPU is
+idle for a quarter to a half of it. What an app's code pays after boot wasn't measured here.
+
 ## Not measured
 
-- The translated kernel's slowdown (there is no translator yet).
+- A translated boot's effect on apps: nothing ran after `boot completed`.
 - How often the guest changes mappings (`mmap`, `munmap`, `mprotect` and the kernel's own).
 - A software TLB's cost for stores and independent loads on arm64.
 - Any host with 16 KiB or 64 KiB pages, or 39-bit addresses.
