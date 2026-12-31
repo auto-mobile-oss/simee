@@ -101,6 +101,9 @@ minutes, the package manager was ready at 77 and the activity manager at 117; th
 timeouts, killed the system server. No first boot at 50 times has finished yet. System UI still got one "isn't
 responding" report, and `adb` commands take from seconds to minutes.
 
+On GitHub's `ubuntu-24.04-arm` the first boot reaches `sys.boot_completed` on 1, 2 and 4 vCPUs, interpreted and with
+native user code, and 4 was the quickest of these (single runs; [benchmarks-pending.md](../benchmarks-pending.md)).
+
 **Missed graphics pings.** The renderer's render thread says it is going to sleep and doesn't look at its ring
 again, so a guest that wrote to the ring just before, having read that the thread was awake, sends no ping. The
 guest's waiting thread is real-time: it spins, then sleeps a microsecond at a time, which is less than this CPU takes
