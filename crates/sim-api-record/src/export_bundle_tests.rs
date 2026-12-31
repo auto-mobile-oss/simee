@@ -239,12 +239,203 @@ fn litter(out: &Path, keep: &[&str]) -> Vec<String> {
 fn a_failed_export_leaves_nothing_at_its_path() {
     let rig = Rig::new();
     let (id, dir) = fixture(&rig);
-    // An attachment the manifest names whose file is gone: a revealed bundle can't be whole.
-    std::fs::remove_file(dir.join("attachments/app.perfetto-trace")).unwrap();
+    // An attachment outside the recording is refused, whatever the manifest says.
+    rig.rec.store.update("pixel", &id, |m| m.attachments[0].path = "../app.perfetto-trace".into()).unwrap();
+    assert!(dir.join("attachments/app.perfetto-trace").is_file());
     let out = rig.root.join("out.tar");
     let err = export(&rig, &id, &out, json!({"reveal": true})).unwrap_err();
     assert!(err.contains("app.perfetto-trace"), "{err}");
     assert!(!out.exists() && litter(&out, &[]).is_empty(), "{:?}", litter(&out, &[]));
+}
+
+/// Unpacks the bundle at `out` into a store of its own.
+fn unpack(out: &Path, id: &str) -> (Rig, PathBuf) {
+    let rig = Rig::new();
+    let dir = rig.rec.store.dir("pixel", id).unwrap();
+    for (name, data) in files(out, id) {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+    (rig, dir)
+}
+
+fn manifest_in(out: &Path, id: &str) -> Manifest {
+    serde_json::from_slice(file(&files(out, id), "manifest.json")).unwrap()
+}
+
+/// #6294: what can't be read isn't what the recording hasn't got. A link to itself can't be read by anyone, root included.
+#[cfg(unix)]
+#[test]
+fn a_part_that_cannot_be_read_fails_the_export_and_is_not_said_to_be_missing() {
+    for part in ["audio", "video", "video.webm", "events.jsonl", "device_state.jsonl"] {
+        let rig = Rig::new();
+        let (id, dir) = fixture(&rig);
+        let path = dir.join(part);
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path).unwrap();
+        } else if path.exists() {
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        let out = rig.root.join("out.tar");
+        let err = export(&rig, &id, &out, json!({})).expect_err(part);
+        assert!(err.contains(part), "{part}: {err}");
+        assert!(!out.exists(), "{part}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_without_read_permission_fails_the_export() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for part in ["audio", "video", "notes"] {
+        let rig = Rig::new();
+        let (id, dir) = fixture(&rig);
+        std::fs::create_dir_all(dir.join(part)).unwrap();
+        std::fs::write(dir.join(part).join("index.jsonl"), "{}\n").unwrap();
+        let mode = |bits| std::fs::set_permissions(dir.join(part), std::fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o000);
+        let root = std::fs::read_dir(dir.join(part)).is_ok();
+        let result = export(&rig, &id, &rig.root.join("out.tar"), json!({}));
+        mode(0o755);
+        // Root reads it all the same.
+        assert!(root || result.as_ref().is_err_and(|e| e.contains(part)), "{part}: {result:?}");
+    }
+}
+
+/// #6294: a bundle of an unpacked bundle still says what the first one left out, and why.
+#[test]
+fn a_second_export_keeps_what_the_first_left_out() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    std::fs::write(dir.join("notes.txt"), "x").unwrap();
+    let out = rig.root.join("out.tar");
+    export(&rig, &id, &out, json!({})).unwrap();
+    let first = manifest_in(&out, &id).redaction;
+    assert_eq!(first.omitted, ["attachments/app.perfetto-trace", "notes.txt"]);
+    assert_eq!(first.extra["omitted_why"], json!({"attachments/app.perfetto-trace": "not_redactable", "notes.txt": "unknown"}));
+
+    let (away, dir) = unpack(&out, &id);
+    let again = away.root.join("again.tar");
+    for reveal in [false, true] {
+        let answer = export(&away, &id, &again, json!({"reveal": reveal})).unwrap();
+        let second = manifest_in(&again, &id).redaction;
+        assert_eq!((&second.omitted, &second.extra), (&first.omitted, &first.extra));
+        assert_eq!((&answer["omitted"], &answer["omitted_why"]), (&json!(first.omitted), &first.extra["omitted_why"]));
+    }
+
+    // With something new left out, both are said.
+    std::fs::write(dir.join("more.txt"), "x").unwrap();
+    export(&away, &id, &again, json!({})).unwrap();
+    let both = manifest_in(&again, &id).redaction;
+    assert_eq!(both.omitted, ["more.txt", "attachments/app.perfetto-trace", "notes.txt"]);
+    assert_eq!(both.extra["omitted_why"].as_object().unwrap().len(), 3);
+    std::fs::remove_file(dir.join("more.txt")).unwrap();
+
+    // What is in the bundle after all isn't left out, and no reason stays behind.
+    let say = |omitted: &[&str], why: Option<Value>| {
+        let mut m = Manifest::parse(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        m.redaction.omitted = omitted.iter().map(|o| (*o).to_owned()).collect();
+        m.redaction.extra.clear();
+        m.redaction.extra.extend(why.map(|w| ("omitted_why".to_owned(), w)));
+        std::fs::write(dir.join("manifest.json"), m.to_bytes().unwrap()).unwrap();
+        export(&away, &id, &again, json!({})).unwrap();
+        manifest_in(&again, &id).redaction
+    };
+    let none = say(&["events.jsonl", "video"], Some(json!({"events.jsonl": "missing", "video": "missing"})));
+    assert!(none.omitted.is_empty() && none.extra.is_empty(), "{none:?}");
+    // An older simee gave no reasons: none is made up.
+    let old = say(&["attachments/a.hprof"], None);
+    assert!(old.omitted == ["attachments/a.hprof"] && old.extra.is_empty(), "{old:?}");
+}
+
+/// #6294: sound that the manifest doesn't name is named in the bundle's, and one that can't be told is warned of.
+#[test]
+fn a_webm_that_cannot_be_read_as_one_is_warned_of_as_sound() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    std::fs::remove_dir_all(dir.join("video")).unwrap();
+    std::fs::write(dir.join("video.webm"), b"webm-bytes").unwrap();
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({})).unwrap();
+    assert!(answer["warnings"].as_array().unwrap().contains(&json!("audio_unredacted")), "{answer}");
+    let m = manifest_in(&out, &id);
+    assert_eq!((m.video.unwrap().state, m.audio), (VideoState::Webm, None));
+}
+
+/// #6294: a lost attachment is named, and the others are still exported.
+#[test]
+fn a_revealed_bundle_names_an_attachment_that_was_lost() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    std::fs::write(dir.join("attachments/b.hprof"), b"heap").unwrap();
+    let b = Attachment { name: "b.hprof".into(), path: "attachments/b.hprof".into(), kind: "hprof".into(), ..Default::default() };
+    rig.rec.store.update("pixel", &id, |m| m.attachments.push(b.clone())).unwrap();
+    std::fs::remove_file(dir.join("attachments/app.perfetto-trace")).unwrap();
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({"reveal": true})).unwrap();
+    assert_eq!(answer["omitted_why"], json!({"attachments/app.perfetto-trace": "missing"}));
+    assert_eq!(file(&files(&out, &id), "attachments/b.hprof"), b"heap");
+    let m = manifest_in(&out, &id);
+    assert_eq!(m.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["b.hprof"]);
+}
+
+/// #6294: only simee's own files of the video and the sound are taken, and what their index names and isn't there is said.
+#[test]
+fn other_files_beside_the_video_and_the_sound_stay_out_and_lost_segments_are_named() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    std::fs::create_dir_all(dir.join("audio")).unwrap();
+    std::fs::write(dir.join("audio/seg-000000.pcm"), [0u8; 8]).unwrap();
+    std::fs::write(dir.join("audio/notes.txt"), "a stray secret").unwrap();
+    std::fs::write(dir.join("video/notes.txt"), "a stray secret").unwrap();
+    let lines = "{\"seq\":0,\"t_ns\":0}\n{\"seq\":1,\"t_ns\":1,\"init\":\"init-000001.mp4\"}\n{\"seq\":2,\"t_";
+    std::fs::write(dir.join("video/index.jsonl"), lines).unwrap();
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({"reveal": true})).unwrap();
+    assert!(!contains(&std::fs::read(&out).unwrap(), "a stray secret"));
+    let want = json!({
+        "audio/index.jsonl": "missing", "audio/notes.txt": "unknown", "video/init-000001.mp4": "missing",
+        "video/notes.txt": "unknown", "video/seg-000001.m4s": "missing",
+    });
+    assert_eq!(answer["omitted_why"], want);
+
+    // The sound's index names a segment that was lost; then only the other file is left.
+    std::fs::write(dir.join("audio/index.jsonl"), "{\"seq\":0,\"t_ns\":0,\"samples\":2}\n{\"seq\":1,\"t_ns\":1,\"samples\":2}\n").unwrap();
+    let answer = export(&rig, &id, &out, json!({})).unwrap();
+    assert_eq!(answer["omitted_why"]["audio/seg-000001.pcm"], "missing");
+    std::fs::remove_file(dir.join("audio/index.jsonl")).unwrap();
+    std::fs::remove_file(dir.join("audio/seg-000000.pcm")).unwrap();
+    let pcm = Audio { state: VideoState::Segments, codec: "pcm".into(), ..Default::default() };
+    rig.rec.store.update("pixel", &id, |m| m.audio = Some(pcm.clone())).unwrap();
+    let why = &export(&rig, &id, &out, json!({})).unwrap()["omitted_why"];
+    assert_eq!((&why["audio/index.jsonl"], &why["audio/notes.txt"], &why["audio"]), (&json!("missing"), &json!("unknown"), &Value::Null));
+    assert_eq!(manifest_in(&out, &id).audio, None);
+}
+
+/// #6294: a newer simee's track may name a file the bundle has, and bodies aren't in a bundle.
+#[test]
+fn a_file_that_is_in_the_bundle_is_not_left_out_and_bodies_are() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    std::fs::create_dir_all(dir.join("network/bodies")).unwrap();
+    std::fs::write(dir.join("network/bodies/1"), "body").unwrap();
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            m.tracks.extra.insert("summary".into(), json!({"file": "events.jsonl", "lines": 5}));
+            m.tracks.extra.insert("more".into(), json!([{"file": "events.jsonl"}, {"file": "more.jsonl"}]));
+            m.tracks.network.as_mut().unwrap().bodies = true;
+        })
+        .unwrap();
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({"reveal": true})).unwrap();
+    assert_eq!(answer["omitted_why"], json!({"more.jsonl": "missing", "network/bodies": "unsupported"}));
+    let m = manifest_in(&out, &id);
+    assert_eq!(m.tracks.extra["summary"], json!({"file": "events.jsonl", "lines": 5}));
+    assert_eq!(m.tracks.extra["more"], json!([{"file": "events.jsonl"}]));
+    assert!(!m.tracks.network.unwrap().bodies);
 }
 
 #[test]

@@ -195,13 +195,18 @@ fn more_kinds(rig: &Rig, all: &mut Vec<Entry>) {
         std::fs::create_dir_all(dir.join("notes/more")).unwrap();
         std::fs::write(dir.join("notes/more/a.txt"), "whoever put it here").unwrap();
     });
-    // Rebuilt from its files, which `recover` finds without a manifest.
+    // Killed before the manifest knew of its video.
+    make("video-unsaid", "segments", "a009", &|_, m| m.video = None);
+    // Rebuilt from their files, which `recover` finds without a manifest. The WebM has sound, and a rebuilt manifest
+    // doesn't say so.
     make("rebuilt", "fold-duo-segments", "a008", &|_, _| {});
-    let e = all.last_mut().unwrap();
-    std::fs::remove_file(e.dir.join("manifest.json")).unwrap();
-    rig.rec.store.recover(&e.m.device.id).unwrap();
-    e.m = rig.rec.store.open(&e.m.device.id, &e.m.id).unwrap().manifest;
-    assert_eq!(e.m.warnings[0], "manifest_rebuilt");
+    make("rebuilt-webm", "webm", "a010", &|_, _| {});
+    for e in all.iter_mut().filter(|e| e.name.starts_with("rebuilt")) {
+        std::fs::remove_file(e.dir.join("manifest.json")).unwrap();
+        rig.rec.store.recover(&e.m.device.id).unwrap();
+        e.m = rig.rec.store.open(&e.m.device.id, &e.m.id).unwrap().manifest;
+        assert_eq!(e.m.warnings[0], "manifest_rebuilt");
+    }
 }
 
 /// Every file below `dir`, by its path in it.
@@ -270,6 +275,20 @@ fn a_bundle_and_its_directory_agree() {
         for file in named_files(&read) {
             assert!(after.contains(&file), "{at}: the manifest names {file}, which isn't in {after:?}");
         }
+        // And what is there is named, the video and the sound too.
+        let form = |state: Option<VideoState>| state.map(|s| s == VideoState::Webm);
+        let (video, audio) = (form(read.video.as_ref().map(|v| v.state)), form(read.audio.as_ref().map(|a| a.state)));
+        for file in &after {
+            let named = match file.split('/').next().unwrap() {
+                "manifest.json" => true,
+                "video.webm" => video == Some(true),
+                "video" => video == Some(false),
+                "audio" => audio == Some(false),
+                "attachments" => read.attachments.iter().any(|a| *file == a.path || file.starts_with(&format!("{}/", a.path))),
+                _ => named_files(&read).contains(file),
+            };
+            assert!(named, "{at}: nothing names {file}");
+        }
         // What isn't there is named, once, with why, and is really not there.
         let reasons = &read.redaction.extra.get("omitted_why").cloned().unwrap_or(json!({}));
         let omitted = &read.redaction.omitted;
@@ -315,10 +334,10 @@ fn a_bundle_and_its_directory_agree() {
         for file in after.iter().filter(|f| ["video", "audio", "attachments"].iter().any(|d| f.starts_with(d))) {
             assert!(std::fs::read(dir.join(file)).unwrap() == std::fs::read(new.join(file)).unwrap(), "{at}: {file}");
         }
-        assert_eq!(read.video.is_some(), m.video.is_some() && name != "lost", "{at}");
+        assert_eq!(read.video.is_some(), name == "video-unsaid" || m.video.is_some() && name != "lost", "{at}");
         if let Some(video) = &read.video {
             let index = |dir: &Path, v| sim_recording::playback::read_index(dir, v).unwrap().times().to_vec();
-            let said = m.video.as_ref().unwrap();
+            let said = m.video.as_ref().unwrap_or(video);
             let (old, new) = (index(dir, said), index(&new, video));
             // With both forms there, the reader takes the segments, whose times aren't cut to the WebM's milliseconds.
             let close = if omitted.iter().any(|o| o == "video") { 1_000_000 } else { 1 };
@@ -343,6 +362,16 @@ fn a_bundle_and_its_directory_agree() {
             m.tracks.events.iter_mut().for_each(|t| t.count = 0);
             m.tracks.logs.iter_mut().for_each(|t| t.count = 0);
             m.tracks.network.iter_mut().for_each(|t| t.count = 0);
+            // What the bundle found and the recording's manifest didn't say.
+            if name == "audio-unsaid" || name == "rebuilt-webm" {
+                m.audio = None;
+            }
+            if name == "partial" || name == "audio-unsaid" {
+                m.tracks.perf = None;
+            }
+            if name == "video-unsaid" {
+                m.video = None;
+            }
             if name == "lost" {
                 (m.video, m.audio, m.tracks.perf) = Default::default();
             }
@@ -355,6 +384,10 @@ fn a_bundle_and_its_directory_agree() {
         match name.as_str() {
             "audio-pcm" | "audio-kept" | "audio-unsaid" => {
                 assert!(after.contains("audio/seg-000000.pcm"), "{at}");
+                assert!(answer["warnings"].as_array().unwrap().contains(&json!("audio_unredacted")), "{answer}");
+            }
+            "rebuilt-webm" => {
+                assert_eq!(read.audio.as_ref().map(|a| (a.state, a.codec.as_str())), Some((VideoState::Webm, "opus")), "{at}");
                 assert!(answer["warnings"].as_array().unwrap().contains(&json!("audio_unredacted")), "{answer}");
             }
             "audio-both" => assert_eq!(why("audio"), Some("duplicate")),
@@ -374,4 +407,16 @@ fn a_bundle_and_its_directory_agree() {
             _ => {}
         }
     }
+}
+
+/// A rebuilt manifest doesn't say that its WebM has sound: the export looks, names it, and warns that nothing redacted it.
+#[test]
+fn a_rebuilt_webm_recording_exports_with_its_sound_named_and_warned_of() {
+    let (rig, mut all) = corpus();
+    more_kinds(&rig, &mut all);
+    let Entry { m, .. } = all.iter().find(|e| e.name == "rebuilt-webm").unwrap();
+    assert!(m.audio.is_none() && m.video.is_some());
+    let tar = rig.root.join("out.tar");
+    let answer = rig.call("recording_export", json!({"id": m.id, "format": "bundle", "path": tar.to_str()})).unwrap();
+    assert!(answer["warnings"].as_array().unwrap().contains(&json!("audio_unredacted")), "{answer}");
 }
