@@ -80,8 +80,8 @@ export interface LaneInfo {
   place: { y: number; height: number } | null;
 }
 
-/** A stretch of the video in which one screen was recorded. */
-export interface VideoPart { t0: Ns; t1: Ns; display: Display; width: number; height: number }
+/** A stretch of the video in which one screen was recorded; `display` is null where the recording doesn't say which. */
+export interface VideoPart { t0: Ns; t1: Ns; display: Display | null; width: number; height: number }
 
 export interface SelectedRow {
   track: Track;

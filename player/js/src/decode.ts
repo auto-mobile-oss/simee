@@ -65,8 +65,14 @@ const AHEAD = 6;
 const MOST_KEPT = 24;
 /** A decoder that took all it was fed and gives nothing for this long keeps them; a shorter wait may be a busy machine. */
 const KEEPS_MS = 250;
-/** A seek under way is given up for a newer one, but not when the last picture is this old: a drag shows some all the same. */
+/**
+ * A seek under way is given up for a newer one at once, but not when the last picture is this old: then it goes on until
+ * the newer one's bytes are there, so that a drag shows some picture all the same, and at most this much longer.
+ */
 const PATIENCE_MS = 700;
+const LAST_MS = 2000;
+/** Decoded frames held for later. More come only when a decoder was silent and then gives all at once. */
+const MOST_READY = 7;
 /** How much recording is fetched ahead while playing. */
 const FETCH_AHEAD_NS = 4e9;
 /** A decoder that says nothing for this long is told that no more comes. */
@@ -120,10 +126,16 @@ export class Video {
   #seeking: Promise<void> | null = null;
   /** Gives up the bytes that the seek at work waits for. */
   #giveUp: AbortController | null = null;
+  /** The bytes of the newest seek, fetched beside those. */
+  #newer: AbortController | null = null;
   #playing = false;
   #feeding: Promise<void> | null = null;
   /** How many frames the decoder keeps before it gives one, as far as it has shown. */
   #keeps = 0;
+  /** When the decoder last gave a frame, or was last given one while it had none. */
+  #given = 0;
+  /** It gave more than is held: decoding goes on after the last one that is, from its keyframe. */
+  #dropped = false;
   /** When the last picture came, or the seeks after it began. */
   #pictured = 0;
   #fetching = false;
@@ -163,8 +175,21 @@ export class Video {
       this.#next = { tNs, waiters: [...(this.#next?.waiters ?? []), { done, fail, superseded: false }] };
       if (!this.#seeking) this.#pictured = performance.now();
       if (performance.now() - this.#pictured < PATIENCE_MS) this.#giveUp?.abort();
+      else this.#overtake(tNs);
       this.#startSeeking();
     });
+  }
+
+  /** Ends the wait of the seek at work once a newer one needs no wait of its own, or fails sooner. */
+  #overtake(tNs: Ns) {
+    const old = this.#giveUp;
+    if (!old) return;
+    this.#newer?.abort();
+    const { signal } = (this.#newer = new AbortController());
+    const over = () => {
+      if (!signal.aborted) old.abort();
+    };
+    this.#locate(tNs, signal).then(over, over);
   }
 
   #startSeeking() {
@@ -322,6 +347,7 @@ export class Video {
     const waiting = this.#next?.waiters ?? [];
     this.#next = null;
     this.#giveUp?.abort();
+    this.#newer?.abort();
     for (const w of waiting) w.done({ shown: null, superseded: true });
     this.#notify();
   }
@@ -360,6 +386,13 @@ export class Video {
       if (!Array.isArray(found)) return found;
       await this.#fetch(found, signal);
     }
+  }
+
+  /** The frame of a time, once what it is decoded from can be found too. */
+  async #locate(tNs: Ns, signal: AbortSignal): Promise<Rec | null> {
+    const want = await this.#found((i) => i.frameAt(tNs), signal);
+    if (want) await this.#found((i) => i.keyframeOf(want.chunk, want.index), signal);
+    return want;
   }
 
   async #fetch(needs: Need[], signal?: AbortSignal): Promise<void> {
@@ -409,6 +442,13 @@ export class Video {
   #reset() {
     for (const h of this.#ready) h.frame.close();
     this.#ready = [];
+    this.#rewind();
+  }
+
+  /** Has decoding start anew from a keyframe, for the frames after those that are held. */
+  #rewind() {
+    this.#from = (this.#ready.at(-1)?.order ?? this.#order()) + 1;
+    this.#dropped = false;
     this.#fed.clear();
     this.#last = null;
     this.#flushed = false;
@@ -441,6 +481,7 @@ export class Video {
     this.#check();
     this.#last = r;
     if (r.key) this.#flushed = false;
+    if (this.#fed.size === 0) this.#given = performance.now();
     this.#fed.set(chunk.timestamp, r);
     if (this.#decoder?.state === "configured") this.#decoder.decode(chunk);
   }
@@ -460,11 +501,16 @@ export class Video {
         if (!r || this.#disposed) return frame.close();
         for (const k of this.#fed.keys()) if (k <= frame.timestamp) this.#fed.delete(k);
         this.decoded++;
+        this.#given = performance.now();
         // It was only slow when it has fewer left than it was taken to keep. A flush says nothing: that gives all.
         if (!this.#flushed) this.#keeps = Math.min(this.#keeps, this.#fed.size);
         const large = tooLarge(frame);
         if (large) this.#failed ??= large;
         if (large || r.order < this.#from) frame.close();
+        else if (this.#dropped || this.#ready.length >= MOST_READY) {
+          this.#dropped = true;
+          frame.close();
+        }
         else this.#ready.push({ ...this.#describe(frame, r.tNs), order: r.order, at: performance.now() });
         this.#notify();
       },
@@ -498,7 +544,8 @@ export class Video {
     const old = this.current;
     this.current = h;
     this.#pictured = performance.now();
-    this.#from = h.order + 1;
+    // Frames after it may be held already; a seek back has set this anew.
+    this.#from = Math.max(this.#from, h.order + 1);
     try {
       this.#o.onFrame(h, sought);
     } finally {
@@ -552,13 +599,16 @@ export class Video {
 
   async #seekTo(tNs: Ns): Promise<Shown | null | "superseded"> {
     const giveUp = (this.#giveUp = new AbortController());
+    // A host that never answers holds no newer seek for longer.
+    const late = setInterval(() => this.#next && giveUp.abort(), PATIENCE_MS + LAST_MS);
     let want: Rec | null;
     try {
-      want = await this.#found((i) => i.frameAt(tNs), giveUp.signal);
+      want = await this.#locate(tNs, giveUp.signal);
     } catch (e) {
       if (giveUp.signal.aborted && this.#next) return "superseded";
       throw e;
     } finally {
+      clearInterval(late);
       this.#giveUp = null;
     }
     return want && this.#alone(() => this.#decodeTo(want));
@@ -566,7 +616,7 @@ export class Video {
 
   async #decodeTo(want: Rec): Promise<Shown> {
     this.#check();
-    if (this.#failed) this.#reset();
+    if (this.#failed || this.#dropped) this.#reset();
     if (this.#order() === want.order) return this.current!;
     const key = (await this.#found((i) => i.keyframeOf(want.chunk, want.index))) ?? want;
     // Carrying on is right when the frame is still to come and its keyframe isn't: that one was fed.
@@ -614,11 +664,15 @@ export class Video {
         broke = Math.max(this.#last?.order ?? 0, this.#order());
         this.#reset();
       }
-      if (this.#seeking || this.#ready.length + this.#fed.size >= AHEAD + this.#keeps) {
-        const before = this.decoded;
+      if (this.#dropped && !this.#seeking && this.#ready.length < MOST_READY / 2) this.#rewind();
+      if (this.#seeking || this.#dropped || this.#ready.length + this.#fed.size >= AHEAD + this.#keeps) {
         const starved = !this.#seeking && this.#ready.length === 0 && this.#keeps < MOST_KEPT && !this.#decoder?.decodeQueueSize;
-        await this.#change(starved ? KEEPS_MS : undefined);
-        if (starved && this.decoded === before && !this.#failed) this.#keeps += 4;
+        // `tick` ends a wait in every frame: only the clock says how long the decoder has been silent.
+        const left = this.#given + KEEPS_MS - performance.now();
+        if (starved && left <= 0) {
+          this.#keeps += 4;
+          this.#given = performance.now();
+        } else await this.#change(starved ? left : undefined);
         continue;
       }
       const now = this.#now;

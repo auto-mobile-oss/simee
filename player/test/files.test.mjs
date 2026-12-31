@@ -189,6 +189,19 @@ test("a track from a host that sends less than was asked for is read to its end"
   await refuses(other.files.stream("a.jsonl", 100, () => {}), "fetch");
 });
 
+test("a track from a host that doesn't know its size is read until the host says that there is no more", async () => {
+  const v = bytes(700);
+  const unsized = (_, range) => {
+    if (range.start >= v.length) return new Response(null, { status: 416 });
+    const end = Math.min(range.start + 300, v.length);
+    return new Response(v.slice(range.start, end), { status: 206, headers: { ETag: "x", "Content-Range": `bytes ${range.start}-${end - 1}/*` } });
+  };
+  const { files } = open({ "a.jsonl": v }, { answer: unsized });
+  const got = [];
+  assert.equal(await files.stream("a.jsonl", 100, (start, b) => got.push([start, b.length])), true);
+  assert.deepEqual(got, [[100, 300], [400, 300]]);
+});
+
 test("the manifest and the lists are asked for anew, from a signed address too", async () => {
   const caches = [];
   const ask = async (_, { cache }) => (caches.push(cache), new Response("x"));

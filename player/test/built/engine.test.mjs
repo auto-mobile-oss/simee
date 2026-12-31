@@ -215,6 +215,70 @@ test("a step lands on the start of the frame beside the one shown, one after ano
   }
 });
 
+test("a step goes on from the playhead, not from a picture that a jump, a drag or playing has left", async (t) => {
+  let slow = false;
+  const { p } = await player(t, "fold-duo-segments", { answer: async (file) => void (slow && file.endsWith(".m4s") && (await sleep(400))) });
+  const near = (tNs, what) => assert.ok(Math.abs(p.getState().tNs - tNs) < 7e7, `${what}: ${p.getState().tNs}, not near ${tNs}`);
+  await p.seek(1e9);
+  slow = true;
+  void p.seek(5e9);
+  await sleep(50);
+  await p.step(1);
+  near(5e9, "after a seek");
+  slow = false;
+  await p.seek(1e9);
+  slow = true;
+  void p.step(1);
+  pointer(p, "pointerdown", 250);
+  pointer(p, "pointermove", 255);
+  pointer(p, "pointerup", 255);
+  await until(() => p.getState().tNs > 2e9);
+  const dragged = p.getState().tNs;
+  await p.step(1);
+  near(dragged, "after a drag");
+  slow = false;
+  await p.seek(1e9);
+  const step = p.step(-1);
+  p.key(Object.assign(new Event("keydown", { cancelable: true }), { key: " " }));
+  await step;
+  await until(() => p.getState().tNs > 1.4e9);
+  assert.equal(p.getState().playing, true, "the key had the last word");
+});
+
+test("a video whose manifest doesn't say what it shows has one part, and no screen is guessed", async (t) => {
+  const plain = await player(t, "webm");
+  const { video, lanes, durationNs } = plain.p.getState();
+  const { width, height } = manifest(files("webm")).video;
+  assert.deepEqual([video, lanes[0].count], [[{ t0: 0, t1: durationNs, display: null, width, height }], 1]);
+  const own = files("fold-duo");
+  const m = manifest(own);
+  delete m.video.pictures[1].display;
+  own["manifest.json"] = encoded(m);
+  const { p } = await player(t, "fold-duo", { own });
+  assert.deepEqual(p.getState().video.map((v) => v.display), ["outer", null, "outer"]);
+});
+
+test("a running recording that is looped is looped to its new end, and a range of it stays", async (t) => {
+  // The wait before a live recording is read again.
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (f, ms, ...a) => real(f, ms >= 9000 ? 100 : ms, ...a));
+  for (const range of [null, { t0: 0, t1: 1e9 }]) {
+    const own = files("segments");
+    const whole = manifest(own);
+    const list = own["video/index.jsonl"];
+    own["manifest.json"] = encoded({ ...whole, state: "recording", span: { ...whole.span, t1_ns: 1e9 } });
+    own["video/index.jsonl"] = list.slice(0, list.indexOf(10) + 1);
+    const { p } = await player(t, "segments", { own });
+    const { durationNs } = p.getState();
+    if (range) p.selectRange({ t0: 0, t1: range.t1 / 2 });
+    p.setLoop(true);
+    own["video/index.jsonl"] = list;
+    await until(() => p.getState().durationNs > durationNs);
+    assert.deepEqual(p.getState().range, { t0: 0, t1: range ? range.t1 / 2 : p.getState().durationNs, loop: true });
+    p.dispose();
+  }
+});
+
 test("a lane that isn't drawn can be among those to hide", async (t) => {
   const { p } = await player(t, "webm");
   const drawn = () => p.getState().lanes.filter((l) => l.place).map((l) => l.name);
@@ -240,6 +304,32 @@ test("the arrow keys select the row nearest to the playhead, and go on from it",
   assert.ok(Math.abs(tNs - 1e9) < 3e8, `${track} ${tNs}`);
   press(row === 0 ? "ArrowDown" : "ArrowUp", p.timeline);
   await until(() => p.getState().selected.row === (row === 0 ? 1 : row - 1));
+});
+
+test("past a lane's last row the arrow keys go on in the next lane that is drawn and has rows, down to the last and back", async (t) => {
+  const { p } = await player(t, "webm");
+  p.hideLanes(["logs"]);
+  await until(() => !p.getState().lanes.find((l) => l.name === "logs").place);
+  const lanes = p.getState().lanes.filter((l) => l.place && l.count > 0 && l.name !== "video").sort((a, b) => a.place.y - b.place.y);
+  assert.ok(lanes.length > 3);
+  const walk = async (key) => {
+    const visited = [];
+    for (let n = 0; n < 3000; n++) {
+      const { selected } = p.getState();
+      if (visited.at(-1) !== selected.track) visited.push(selected.track);
+      p.key(Object.assign(new Event("keydown", { cancelable: true }), { key }));
+      await sleep(0);
+      const now = p.getState().selected;
+      if (now.track === selected.track && now.row === selected.row) return visited;
+      // Another lane's row is the nearest to the one that was left.
+      if (now.track !== selected.track) assert.ok(selected.row === (key === "ArrowDown" ? selected.count - 1 : 0));
+    }
+    throw new Error("it never ends");
+  };
+  p.select({ track: lanes[0].name, row: 0 });
+  await until(() => p.getState().selected);
+  assert.deepEqual(await walk("ArrowDown"), lanes.map((l) => l.name));
+  assert.deepEqual(await walk("ArrowUp"), lanes.map((l) => l.name).reverse());
 });
 
 test("a player may be closed by whoever follows it, at every change", async (t) => {

@@ -82,9 +82,10 @@ function checked(path: string): string {
 }
 
 /** `Content-Range`'s first byte and total; undefined without a usable one. */
-function rangeOf(r: Response): { start: number; total: number } | undefined {
-  const m = /^bytes (?:(\d+)-\d+|\*)\/(\d+)$/.exec(r.headers.get("Content-Range") ?? "");
-  return m ? { start: Number(m[1] ?? 0), total: Number(m[2]) } : undefined;
+/** `total` is left out by a host that doesn't know it. */
+function rangeOf(r: Response): { start: number; total?: number } | undefined {
+  const m = /^bytes (?:(\d+)-\d+|\*)\/(\d+|\*)$/.exec(r.headers.get("Content-Range") ?? "");
+  return m ? { start: Number(m[1] ?? 0), total: m[2] === "*" ? undefined : Number(m[2]) } : undefined;
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
@@ -218,8 +219,8 @@ export class Files {
           at += bytes.length;
           tries = 0;
         }
-        // A host may send less than was asked for: the rest is asked for next.
-        if (!part || at >= part.total) return true;
+        // A host may send less than was asked for: the rest is asked for next, until it says that there is none.
+        if (!part || (part.total !== undefined && at >= part.total)) return true;
         if (at === before) throw new Passing("fetch", `${path}: nothing came from byte ${at} on`);
       } catch (e) {
         if (e instanceof PlayerError && e.code === "missing") return false;
@@ -341,23 +342,23 @@ export class Files {
         known.total = known.whole.length;
         return got;
       }
-      const range = rangeOf(r);
-      if (!range || (r.status === 206 && range.start !== start)) {
+      const { start: from, total } = rangeOf(r) ?? {};
+      if (total === undefined || (r.status === 206 && from !== start)) {
         void r.body?.cancel();
         throw unplaced(path);
       }
       const etag = r.headers.get("ETag") ?? undefined;
-      if ((known.total ?? range.total) !== range.total || (known.etag ?? etag) !== etag) {
+      if ((known.total ?? total) !== total || (known.etag ?? etag) !== etag) {
         void r.body?.cancel();
         throw new PlayerError("changed", `${path} changed while it was read`);
       }
-      known.total = range.total;
+      known.total = total;
       known.etag = etag;
       if (r.status === 416) {
         void r.body?.cancel();
         return got;
       }
-      const want = Math.min(n * BLOCK_BYTES, range.total - start);
+      const want = Math.min(n * BLOCK_BYTES, total - start);
       const body = await this.#body(path, r, n * BLOCK_BYTES);
       if (body.length !== want) throw new Passing("fetch", `${path}: ${body.length} bytes came instead of ${want}`);
       for (let i = 0; i * BLOCK_BYTES < body.length; i++) {
