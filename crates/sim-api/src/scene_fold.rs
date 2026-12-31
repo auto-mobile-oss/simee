@@ -29,6 +29,8 @@ use sim_recording::recording::{DeviceDisplay, Manifest, Picture, Video};
 
 use crate::methods::Session;
 
+/// The most frames decoded on the way to the one asked for before the caller is asked whether to go on.
+const SEEK: usize = 16;
 /// Frames held for the next picture: each glass's, and those the search for one went through.
 const HELD: usize = 4;
 /// What a call ended by its caller says.
@@ -98,6 +100,8 @@ pub(crate) struct Fold {
     blank: HashMap<usize, bool>,
     /// The last few frames read, newest last.
     held: Vec<(usize, Arc<Frame>)>,
+    /// How many frames looked at couldn't be decoded, and why the first couldn't.
+    failed: Option<(usize, String)>,
 }
 
 impl Fold {
@@ -126,7 +130,8 @@ impl Fold {
             return Err("the recording's video has no frame".into());
         }
         let (body, dir) = (body.clone(), dir.to_owned());
-        Ok(Some(Fold { body, states, pictures, replay, dir, index, next: None, blank: HashMap::new(), held: Vec::new() }))
+        let (blank, held) = (HashMap::new(), Vec::new());
+        Ok(Some(Fold { body, states, pictures, replay, dir, index, next: None, blank, held, failed: None }))
     }
 
     /// The hinge's angle at `t`, within the body's range: on the line to the next row while it moves,
@@ -171,10 +176,17 @@ impl Fold {
         }
     }
 
-    /// Notes whether each frame from the start of `wanted`'s GOP to it is blank (as many as are looked back
-    /// over), and holds the last that isn't: the one to show.
+    /// What to say of the frames that couldn't be decoded.
+    pub fn warning(&self) -> Option<String> {
+        let (count, why) = self.failed.as_ref()?;
+        Some(format!("{count} frames of the recording's fold couldn't be decoded, so a screen may show an older picture: {why}"))
+    }
+
+    /// Notes whether each frame to `wanted` is blank, from the start of its GOP or the last one noted in it (as many
+    /// as are looked back over), and holds the last that isn't: the one to show.
     fn look(&mut self, wanted: usize, decode: Decode<'_>) -> Result<(), String> {
-        let first = self.index.gop(wanted).start.max(wanted.saturating_sub(MAX_LOOKS));
+        let from = self.index.gop(wanted).start.max(wanted.saturating_sub(MAX_LOOKS));
+        let first = (from..wanted).rev().find(|i| self.blank.contains_key(i)).map_or(from, |noted| noted + 1);
         let (mut seen, mut lit) = (Vec::new(), None);
         let read = self.run(first, wanted, decode, &mut |i, f| {
             let (w, h) = (f.width as usize, f.height as usize);
@@ -191,11 +203,16 @@ impl Fold {
         match read {
             // No decoder, or no one to decode for: no other frame is read either.
             Err(e) if e.starts_with("unsupported") || e == CANCELED => Err(e),
-            // What can't be decoded gives way like a blank one.
-            _ => {
-                for i in first..=wanted {
-                    self.blank.entry(i).or_insert(true);
-                }
+            // What can't be decoded gives way like a blank one, and is said (a damaged frame and a host too
+            // busy to decode it look the same from here).
+            Err(e) => {
+                let unread: Vec<_> = (first..=wanted).filter(|i| !self.blank.contains_key(i)).collect();
+                self.failed.get_or_insert((0, e)).0 += unread.len();
+                self.blank.extend(unread.into_iter().map(|i| (i, true)));
+                Ok(())
+            }
+            Ok(()) => {
+                self.blank.entry(wanted).or_insert(true);
                 Ok(())
             }
         }
@@ -228,7 +245,9 @@ impl Fold {
         // The decoder carries on from where it is, in this GOP.
         let on = self.next.take().filter(|next| (start..=first).contains(next));
         let (mut from, mut fresh) = (on.unwrap_or(start), on.is_none());
-        let mut to = last.min(first + SHOWN_BEFORE);
+        // Each frame from `first` on is handed out; on the way there only as many as the decoder shows of a step.
+        let step = |from: usize| last.min(first.max(from) + SHOWN_BEFORE).min(from + SEEK);
+        let mut to = step(from);
         let (dir, pictures, times) = (&self.dir, &self.pictures, self.index.times());
         loop {
             decode(&self.index, from, to, fresh, &mut |i, f| {
@@ -241,7 +260,7 @@ impl Fold {
                 return Ok(());
             }
             (from, fresh) = (to + 1, false);
-            to = last.min(from + SHOWN_BEFORE);
+            to = step(from);
         }
     }
 }
@@ -331,12 +350,21 @@ impl Tape {
                 Some(d) => d,
                 None => {
                     let video = video.as_ref().ok_or("the recording has no video")?;
-                    decoder.insert(RecordingDecoder::open(&dir, video, host_codec())?)
+                    decoder.insert(open_decoder(&dir, video)?)
                 }
             };
             decoder.decode(index, from, to, fresh, out)
         }))
     }
+}
+
+/// The decoder of the recording in `dir`, `video` being what its manifest said. The transcode may have ended since:
+/// then its files are the ones the manifest names now.
+fn open_decoder(dir: &Path, video: &Video) -> Result<RecordingDecoder, String> {
+    RecordingDecoder::open(dir, video, host_codec()).or_else(|e| {
+        let now = std::fs::read(dir.join("manifest.json")).ok().and_then(|m| Manifest::parse(&m).ok()?.video);
+        RecordingDecoder::open(dir, now.as_ref().ok_or(e)?, host_codec())
+    })
 }
 
 /// Refuses a recording (its `manifest`, as `recording` answers it) of a device other than `device`.

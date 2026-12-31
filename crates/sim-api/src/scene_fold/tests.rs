@@ -247,6 +247,8 @@ fn blank_and_broken_frames_of_a_swap_give_way_to_the_one_before() {
     let mut fold = c.open().unwrap().unwrap();
     let shown = fold.at(5 * S / 2, None, &mut reads(read)).unwrap();
     assert_eq!(color(&shown.other), Some(OUTER), "neither black nor an error");
+    let warning = fold.warning().expect("said");
+    assert!(warning.contains("older picture") && warning.ends_with("a damaged frame"), "{warning}");
     // The next picture of the same time reads nothing.
     fold.at(5 * S / 2, None, &mut reads(|t| panic!("read again at {t}"))).unwrap();
     // A damaged frame that has to be shown is an error, as in any recording.
@@ -288,7 +290,7 @@ fn a_long_black_stretch_is_decoded_once() {
             read(index, from, to, fresh, out)
         })
         .unwrap();
-    assert_eq!(color(&shown.other), Some(OUTER));
+    assert_eq!((color(&shown.other), fold.warning()), (Some(OUTER), None));
     let swap = fold.index.times().partition_point(|t| *t < 1_966_000_000);
     let mut before: Vec<_> = decoded.into_iter().filter(|i| *i < swap).collect();
     let all = before.len();
@@ -296,6 +298,78 @@ fn a_long_black_stretch_is_decoded_once() {
     before.dedup();
     assert_eq!((all, before.len()), (swap, swap), "each frame before the swap once");
     assert!(restarts <= 4, "{restarts} restarts for 2 GOPs before the swap and the live frame's");
+}
+
+/// A take goes through a posture change frame by frame, half of them black, and the decoder with it: no GOP
+/// is decoded again for each of its frames.
+#[test]
+fn a_take_decodes_each_frame_of_a_posture_change_once() {
+    let c = Copy::new("fold-duo");
+    let moving = |s: u64| format!("{{\"t\":{},\"angle\":{}.0,\"moving\":true}}\n", s * S, s * 20);
+    c.rows(&(0..7).map(moving).collect::<String>());
+    for every in [1, 2] {
+        let mut fold = c.open().unwrap().unwrap();
+        let mut read = reads(|t| {
+            let mut f = c.plain(t);
+            if t % S > S / 2 {
+                f.rgba.fill(0);
+            }
+            Ok(f)
+        });
+        let times = fold.index.times().to_vec();
+        let mut decoded = 0;
+        for t in times.iter().step_by(every) {
+            let mut decode = |index: &FrameIndex, from: usize, to: usize, fresh: bool, out: Out<'_>| {
+                decoded += to + 1 - from;
+                read(index, from, to, fresh, out)
+            };
+            fold.at(*t, None, &mut decode).unwrap();
+        }
+        assert!(fold.blank.len() > times.len() / 2, "the change is looked through: {}", fold.blank.len());
+        // At each of the two swaps a GOP may be gone back to.
+        assert!(decoded <= times.len() + 60, "every {every}: {decoded} decodes for {} frames", times.len());
+    }
+}
+
+/// A seek to the end of a GOP asks the caller on the way whether to go on.
+#[test]
+fn a_seek_can_be_given_up_on_the_way() {
+    let c = Copy::new("fold-duo");
+    c.rows("{\"t\":0,\"angle\":0.0}\n");
+    let mut fold = c.open().unwrap().unwrap();
+    let last = fold.index.gop(0).end - 1;
+    let mut asked = 0;
+    let mut decode = |_: &FrameIndex, from: usize, to: usize, _: bool, _: Out<'_>| {
+        asked += 1;
+        assert!(to < last && to - from <= SEEK, "{from}..={to}");
+        if asked == 1 { Ok(()) } else { Err(CANCELED.to_owned()) }
+    };
+    // Only the first step: the second would reach the frame.
+    let t = fold.index.times()[last];
+    let mut stop = |index: &FrameIndex, from: usize, to: usize, fresh: bool, out: Out<'_>| {
+        if to == last { Err(CANCELED.to_owned()) } else { decode(index, from, to, fresh, out) }
+    };
+    assert_eq!(fold.at(t, None, &mut stop).err().as_deref(), Some(CANCELED));
+    assert_eq!(asked, 1, "a step before the one with the frame");
+}
+
+/// The transcode ends between the opening of the recording and its first picture: the segments are gone.
+#[test]
+fn a_transcode_that_ends_before_the_first_picture_is_followed() {
+    if !decodes() {
+        return;
+    }
+    let mut c = Copy::new("fold-duo-segments");
+    let served = c.serve();
+    let mut tape = Tape::open(&mut Session::default(), &c.m.id, &c.m.device.id, &c.body(), &mut Vec::new()).unwrap();
+    let webm = Copy::new("fold-duo");
+    std::fs::copy(webm.dir().join("video.webm"), c.dir().join("video.webm")).unwrap();
+    c.change(|m| m.video = webm.m.video.clone());
+    std::fs::remove_dir_all(c.dir().join("video")).unwrap();
+    let shown = tape.fold_at(5 * S / 2, None, &|| false).unwrap().unwrap();
+    let size = |f: &Option<Arc<Frame>>| f.as_ref().map(|f| (f.width, f.height));
+    assert_eq!((size(&shown.live), size(&shown.other)), (Some((480, 336)), Some((328, 480))), "no bars");
+    drop(served);
 }
 
 #[test]

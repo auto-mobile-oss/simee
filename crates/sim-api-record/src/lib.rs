@@ -8,7 +8,7 @@
 //! `segments`). Takes live in this process's registry (`Recorders`) and a device has one
 //! owner process (`owner`: `owner.lock`, `owner.json`, `owner.sock`; #1064): the process that
 //! starts the first take on a device owns it, and every other process sends `record_start`,
-//! `record_stop`, `record_status`, `record_mark` and `recording_delete` to it. Events and flows
+//! `record_stop`, `record_status`, `record_mark`, `record_track_append` and `recording_delete` to it. Events and flows
 //! from other processes reach it through `record_feed` (`feed`). Files are read and deleted
 //! through [`sim_recording::recording::RecordingStore`]; the host's quota and transcode queue are
 //! [`sim_recording::recording::queue`]'s, drained by `worker`.
@@ -112,11 +112,12 @@ use owner::{Guard, OwnerCache, Role, Server};
 use take::{Setup, Take};
 
 /// The record methods, in the table's order.
-pub const METHODS: [&str; 13] = [
+pub const METHODS: [&str; 15] = [
     "record_start",
     "record_stop",
     "record_status",
     "record_mark",
+    client_tracks::APPEND,
     "record_ring",
     "record_save",
     "recordings",
@@ -124,6 +125,7 @@ pub const METHODS: [&str; 13] = [
     "recording_events",
     "recording_frame",
     "recording_attach",
+    client_tracks::IMPORT,
     "recording_export",
     "recording_delete",
 ];
@@ -135,14 +137,16 @@ pub fn is_method(method: &str) -> bool {
 /// The methods that resolve the device's recorder owner instead of running where they are called
 /// or on a matching server: they never use the server-forwarding handshake (`forward::forwards`).
 /// The file-reading ones (`recordings`, `recording`) stay in the caller.
-pub const OWNER_ROUTED: [&str; 7] =
-    ["record_start", "record_stop", "record_status", "record_mark", "record_ring", "record_save", "recording_delete"];
-
-/// Whether the device's recorder owner runs `method`. `record_track_append` isn't in [`OWNER_ROUTED`] yet: every method
-/// there is in the method table, which gets it next (#6296).
-fn owner_routed(method: &str) -> bool {
-    OWNER_ROUTED.contains(&method) || method == client_tracks::APPEND
-}
+pub const OWNER_ROUTED: [&str; 8] = [
+    "record_start",
+    "record_stop",
+    "record_status",
+    "record_mark",
+    client_tracks::APPEND,
+    "record_ring",
+    "record_save",
+    "recording_delete",
+];
 
 /// The internal call one process sends an owner for what it saw: not in `METHODS`, not in `help`, not a tool.
 pub const FEED: &str = "record_feed";
@@ -167,12 +171,18 @@ pub fn stop_all() {
 }
 
 pub use attach::auto_attach;
-pub use client_tracks::CLIENT_TRACK_METHODS;
+/// A parameter `recording` takes from the MCP server (`true`), which reads the device a recording is
+/// of before each call on it: the client tracks of a running one keep the counts the manifest has,
+/// since a true count reads their files. No schema lists it.
+pub const UNCOUNTED: &str = "_uncounted";
+
+pub use client_tracks::{CLIENT_TRACK_METHODS, check_once};
 pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, SHOWN_BEFORE, VideoStream, host_codec};
 pub use events::{as_source, note_input};
 pub use frame::cut_out;
 pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub use ring::RingUsage;
+pub use sim_recording::recording::client::rows_of as client_rows;
 pub use stock::SHUTDOWN_WAIT;
 pub use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};
 
@@ -766,7 +776,7 @@ impl Recorders {
     /// Runs `method`: here when this process owns the device or no one does (and `record_start`
     /// makes it the owner), else on the owner's socket.
     pub(crate) fn call(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
-        if !owner_routed(method) {
+        if !OWNER_ROUTED.contains(&method) {
             return self.call_local(method, p, lookup);
         }
         let Some(device) = self.device_of(method, p, lookup) else {
@@ -802,8 +812,8 @@ impl Recorders {
     }
 
     /// The device a call names: a recording's by its directory, else the one `device` finds (for
-    /// the methods that take a device: `record_stop` and `recording_delete` name a recording only,
-    /// and never look a device up).
+    /// the methods that take a device: `record_stop`, `record_track_append` and `recording_delete` name a recording
+    /// only, and never look a device up).
     fn device_of(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<String> {
         match opt_id(p) {
             // Called for every row a client has: it isn't looked for among all recordings each time.
@@ -811,7 +821,7 @@ impl Recorders {
             Ok(Some(id)) if method != "record_start" => self.store.locate(id).ok().flatten(),
             // `record_stop {device}` is answered (the newest take stopped, or `already`) where they run.
             Ok(None) if method == "record_stop" => lookup(p, false).ok().map(|t| t.udid),
-            Ok(_) if !matches!(method, "record_stop" | "recording_delete") => lookup(p, false).ok().map(|t| t.udid),
+            Ok(_) if !matches!(method, "record_stop" | client_tracks::APPEND | "recording_delete") => lookup(p, false).ok().map(|t| t.udid),
             _ => None,
         }
     }
@@ -825,7 +835,7 @@ impl Recorders {
             match method {
                 FEED => rec.feed_in(p),
                 owner::IDENTITY => Ok(json!({"build": rec.host.build()})),
-                m if owner_routed(m) => {
+                m if OWNER_ROUTED.contains(&m) => {
                     let mut find = |p: &Value, screen: bool| lookup(p, screen);
                     let owned = rec.device_of(m, p, &mut find).and_then(|device| rec.in_owner(&device, m, p, &mut find));
                     match owned {
@@ -1314,13 +1324,24 @@ impl Recorders {
                 })
                 .map_err(|e| e.to_string())?;
         }
-        // A running one's manifest is behind on these.
-        if manifest.state.is_live()
-            && let Ok(dir) = self.store.dir(&device, id)
-        {
-            client_tracks::recount(&dir, &mut manifest);
+        if p.get(UNCOUNTED) != Some(&Value::Bool(true)) {
+            self.count_rows(&device, &mut manifest);
         }
         serde_json::to_value(manifest).map_err(|e| e.to_string())
+    }
+
+    /// Puts the true counts of the client tracks in the manifest of a running recording, whose file is
+    /// behind on them.
+    fn count_rows(&self, device: &str, m: &mut sim_recording::recording::Manifest) {
+        if !m.state.is_live() || m.tracks.client.is_empty() {
+            return;
+        }
+        let id = m.id.clone();
+        if !self.client_tracks.counts(&id, m)
+            && let Ok(dir) = self.store.dir(device, &id)
+        {
+            client_tracks::recount(&dir, m);
+        }
     }
 
     fn delete(&self, id: &str) -> Result<Value, String> {
@@ -1339,7 +1360,8 @@ impl Recorders {
     /// (its owner died) is first marked `partial`: the files read as far as they go.
     /// [`open_recording`] on these recorders.
     fn open(&self, id: &str) -> Result<(std::path::PathBuf, sim_recording::recording::Manifest), String> {
-        let (device, manifest) = self.read(id)?;
+        let (device, mut manifest) = self.read(id)?;
+        self.count_rows(&device, &mut manifest);
         let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
         Ok((dir, manifest))
     }

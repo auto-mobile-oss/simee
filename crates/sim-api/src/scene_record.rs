@@ -372,15 +372,16 @@ pub(crate) fn record(
             .map_err(|e| format!("`output.codec`: {e}; give `output.frames_dir` with `png_depth` 16 for a master an editor can import"))?;
     }
     let mut warnings = Vec::new();
-    let mut take = Take::new(s, p, platform, device, plan, &source, out.size, stand, &mut warnings)?;
+    let mut take = Take::new(s, p, platform, device, plan, out.size, stand, &mut warnings)?;
     // Software refuses these before anything else of the take is worked out, as it always has.
     if out.renderer == Request::Software
         && let Some(refused) = take.unsupported.first()
     {
         return Err(refused.clone());
     }
-    take.poses = poses_of(&mut take, out.fps, frames)?;
-    let needs = Needs { f_number: take.poses.iter().any(|pose| pose.camera.aperture > 0.0), other: None };
+    // Chosen before a picture is read: the recording moves the hinge, never the camera.
+    let poses = poses_of(&take, out.fps, frames)?;
+    let needs = Needs { f_number: poses.iter().any(|pose| pose.camera.aperture > 0.0), other: None };
     let (pick, note) = match renderer::choose(out.renderer, &scene_renderer::have(), needs)? {
         Choice::Run { pick, note, registered } => {
             // A process with no renderer at all is the CLI's normal state: the note, no warning.
@@ -399,6 +400,8 @@ pub(crate) fn record(
     if out.renderer != Request::Software {
         admit_memory_on(&out, available, pick == Pick::Gpu)?;
     }
+    take.show(s, p, &source, &mut warnings)?;
+    take.poses = poses_of(&take, out.fps, frames)?;
     let supersample = if pick == Pick::Gpu { 1 } else { out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE) };
     let mut answer = json!({
         "device": device, "name": &plan.name, "steps": plan.steps, "frames": frames, "fps": out.fps, "duration_ms": plan.total_ms,
@@ -473,7 +476,10 @@ struct Take {
     ask: Ask,
     device: String,
     platform: Platform,
-    track: Track,
+    /// The scene the take starts from.
+    scene: sim_body::scene::Scene,
+    /// Where a foldable's hinge rests, which its first hinge motion sets off from.
+    rest: Option<f32>,
     /// The plan's edits in time order: milliseconds from the start, and the change.
     edits: Vec<(u64, Edit)>,
     /// A screen picture every frame shows, for `live`.
@@ -497,12 +503,11 @@ impl Take {
         platform: Platform,
         device: &str,
         plan: &timeline::Plan,
-        source: &Source,
         size: (u32, u32),
         stand: Option<&Stand>,
         warnings: &mut Vec<String>,
     ) -> Result<Take, String> {
-        let (body, choice, mut scene) = match stand {
+        let (body, choice, scene) = match stand {
             Some(st) => (st.body.clone(), sim_body::finish::Choice::Default, sim_body::scene::Scene::default()),
             None => (
                 crate::finish::device_body(s, platform, device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?,
@@ -557,41 +562,46 @@ impl Take {
             let steps: Vec<String> = elsewhere.iter().map(usize::to_string).collect();
             warnings.push(format!("steps {} turn or fold another device; a take draws only {device}", steps.join(", ")));
         }
-        let mut ask =
+        let ask =
             Ask { body: body.clone(), finish, pose: scene.camera, turn: scene.turn(device), size, shown: None, hinge: None, angles: None };
-        let on = json!({"device": device, "platform": platform, "set": p.get("set")});
-        let (mut still, mut tape) = (None, None);
+        let device = device.to_owned();
+        Ok(Take { ask, device, platform, scene, rest: None, edits, still: None, tape: None, unsupported, changes, poses: Vec::new() })
+    }
+
+    /// Reads what the screen shows, once the renderer is chosen.
+    fn show(&mut self, s: &mut Session, p: &Value, source: &Source, warnings: &mut Vec<String>) -> Result<(), String> {
+        let Take { ask, device, platform, scene, rest, still, tape, .. } = self;
+        let on = json!({"device": &*device, "platform": &*platform, "set": p.get("set")});
         match source {
             Source::Synthetic => {}
-            Source::Live => match crate::scene_view::screen_frame(s, platform, device, p) {
+            Source::Live => match crate::scene_view::screen_frame(s, *platform, device, p) {
                 (Some(f), _) => {
                     ask.shown = crate::scene_view::shown(s, &on).or(Some((f.width, f.height)));
-                    still = Some(Arc::new(f));
+                    *still = Some(Arc::new(f));
                 }
                 (None, why) => warnings.push(format!("`live` has no screen to show: {}; drawn as dark glass", why.unwrap_or_default())),
             },
             Source::Recording { id, from_ns } => {
-                let recording = Tape::open(s, id, device, &body, warnings)?;
+                let recording = Tape::open(s, id, device, &ask.body, warnings)?;
                 let first = recording.frame(s, *from_ns)?;
                 ask.shown = Some((first.width, first.height));
                 if recording.fold.is_some() {
                     // The angle the scene keeps is the device's now (a hinge drag leaves it): only the script moves a recorded one.
-                    scene.hinges.remove(device);
+                    scene.hinges.remove(&*device);
                 }
-                tape = Some((recording, *from_ns));
+                *tape = Some((recording, *from_ns));
             }
         }
-        // Where a foldable's hinge rests, which its first hinge motion sets off from.
-        let rest = if body.fold.is_some() { Some(describe::solve(&ask)?.placement.hinge) } else { None };
-        let track = Track::new(scene, device, rest);
-        Ok(Take { ask, device: device.to_owned(), platform, track, edits, still, tape, unsupported, changes, poses: Vec::new() })
+        *rest = if ask.body.fold.is_some() { Some(describe::solve(ask)?.placement.hinge) } else { None };
+        Ok(())
     }
 }
 
 /// Every frame's pose, in order: the track is cheap and sequential, the pictures are what take time.
-fn poses_of(take: &mut Take, fps: u32, frames: u64) -> Result<Vec<Pose>, String> {
+fn poses_of(take: &Take, fps: u32, frames: u64) -> Result<Vec<Pose>, String> {
     let mut poses: Vec<Pose> = Vec::with_capacity(frames as usize);
-    let Take { track, edits, tape, .. } = take;
+    let Take { edits, tape, .. } = take;
+    let mut track = Track::new(take.scene.clone(), &take.device, take.rest);
     let recorded = |ms: u64| tape.as_ref().and_then(|(tape, from_ns)| tape.angle(recording_ns(*from_ns, ms)));
     let mut next = 0;
     for i in 0..frames {
@@ -814,6 +824,7 @@ fn render(
     {
         bytes = sink.finish()?;
     }
+    warnings.extend(take.tape.as_ref().and_then(|(tape, _)| tape.fold.as_ref()?.warning()));
     // A stopped take's sink is dropped here: its partial file goes with it.
     if dropped > 0 {
         warnings.push(format!("the encoder dropped {dropped} of {frames} frames"));

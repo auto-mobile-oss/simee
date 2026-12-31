@@ -145,6 +145,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 Some(fold) => fold?,
                 None => Shown::one(screen.map(Arc::new)),
             };
+            warnings.extend(tape.as_ref().and_then(|t| t.fold.as_ref()?.warning()));
             a.hinge = shown.glasses.as_ref().map_or(a.hinge, |g| Some(g.hinge));
             let solved = shown.solve(&a, describe::camera_of(a.pose), a.angles.unwrap_or_else(|| describe::turn_of(a.turn)))?;
             let picture = match pick {

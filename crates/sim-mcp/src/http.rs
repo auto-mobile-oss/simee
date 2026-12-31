@@ -2001,6 +2001,11 @@ impl Exchange<'_> {
                 return false;
             }
         };
+        // Here, not where the server reads it: it gets the message written out again.
+        if let Err((id, error)) = rpc::check_once(text, &incoming) {
+            let body = json!({"jsonrpc": "2.0", "id": id, "error": error.to_json()}).to_string();
+            return write_response(self.stream(), 200, &[], body.as_bytes(), false).is_ok();
+        }
         let (method, params) = match &incoming {
             Incoming::Request { method, params, .. } | Incoming::Notification { method, params } => (method.as_str(), params),
         };

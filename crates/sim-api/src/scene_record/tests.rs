@@ -1177,3 +1177,16 @@ fn a_take_of_a_recorded_fold_ended_mid_batch_keeps_its_frames() {
     }
     std::fs::remove_dir_all(root).ok();
 }
+
+/// A take the renderer can't draw reads nothing of the recording first, like `scene_render`.
+#[test]
+fn a_take_refused_by_its_renderer_reads_no_picture_first() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-choose");
+    let (_r, _log) = Registered::new(Ok(()), None);
+    let output = json!({"frames_dir": root.join("f"), "fps": 10, "width": 160, "height": 100, "renderer": "gpu"});
+    let p = json!({"script": [{"f_number": 1.4}], "output": output, "source": {"recording": "rec-none"}});
+    let e = call_with(&mut s, p).expect_err("refused");
+    assert!(e.contains("depth of field") && !e.contains("rec-none"), "{e}");
+    std::fs::remove_dir_all(root).ok();
+}

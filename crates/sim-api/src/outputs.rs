@@ -813,6 +813,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("record_status", "{...@take} | {ring: string|object, takes: [{...@take}]}"),
     ("record_mark", "{t_ns: integer|null, marked?: [{id: string, t_ns: integer}], ring_t_ns?: integer}"),
     (
+        "record_track_append",
+        "{id: string, track: string, written: integer, moved: integer, redacted_fields: integer, count: integer, bytes: integer, repeated: boolean, warning?: string}",
+    ),
+    (
         "record_ring",
         "{armed: boolean, device: string, seconds?: integer, bytes?: integer, logs?: boolean, fill?: integer, held_ns?: integer, segments?: integer, evicted?: integer, saves?: integer, markers?: integer, owner?: integer, video?: @video, note?: string, error?: string}",
     ),
@@ -833,6 +837,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "recording_attach",
         "{id: string, attached: {name: string, path: string, kind: string, t0_ns: integer, t1_ns: integer, record_id?: string, source?: string}, attachments: [object]}",
+    ),
+    (
+        "recording_track_import",
+        "{id: string, track: string, written: integer, moved: integer, skipped: integer, ambiguous: integer, jumped: integer, redacted_fields: integer, count: integer, bytes: integer, replaced: boolean, unchanged: boolean}",
     ),
     (
         "recording_export",

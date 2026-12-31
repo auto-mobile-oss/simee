@@ -436,6 +436,23 @@ fn recording_attach_takes_a_perf_record_and_no_host_path() {
 }
 
 #[test]
+fn an_import_of_rows_takes_them_in_the_call_and_no_host_path() {
+    let tools = all();
+    let import = tool(&tools, "recording_track_import");
+    assert_eq!(import["inputSchema"]["properties"].get("path"), None);
+    assert!(import["inputSchema"]["properties"].get("rows").is_some());
+    assert_eq!(import["annotations"]["destructiveHint"], true);
+    assert!(import["description"].as_str().is_some_and(|d| d.contains("confirmation with `replace: true`")), "{import}");
+    assert!(!import.to_string().contains("`path`") && !import.to_string().contains("path?"), "{import}");
+    let fake = Fake::default();
+    let args = json!({"id": "r", "track": "t", "path": "/home/me/.ssh/id_ed25519"});
+    let err = run_plain(&fake, "recording_track_import", &args).expect_err("refused");
+    assert!(err.contains("read a file from the host") && err.contains("give the `rows` instead"), "{err}");
+    assert!(!err.contains("ed25519") && !err.contains("record_id"), "{err}");
+    assert!(fake.called("recording_track_import").is_empty(), "never reaches the API");
+}
+
+#[test]
 fn wait_idle_returns_its_still_screen_as_an_image_and_takes_no_host_path() {
     let tools = all();
     let wait = tool(&tools, "wait_idle");
@@ -654,6 +671,7 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
         "record_stop",
         "record_status",
         "record_mark",
+        "record_track_append",
         "record_ring",
         "record_save",
         "recordings",
@@ -661,6 +679,7 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
         "recording_events",
         "recording_frame",
         "recording_attach",
+        "recording_track_import",
         "recording_export",
         "recording_delete",
     ];

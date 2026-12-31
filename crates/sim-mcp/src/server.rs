@@ -242,7 +242,11 @@ impl Server {
         if inner.answer_question(line) {
             return;
         }
-        match rpc::parse(line) {
+        let incoming = rpc::parse(line);
+        if let Ok(Err((id, error))) = incoming.as_ref().map(|i| rpc::check_once(line, i)) {
+            return inner.reply(&id, Err(error), None);
+        }
+        match incoming {
             Err(error) => inner.reply(&Value::Null, Err(error), None),
             Ok(Incoming::Notification { method, params }) => inner.notification(&method, &params),
             Ok(Incoming::Request { id, method, params }) => {

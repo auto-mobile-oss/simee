@@ -316,8 +316,8 @@ pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 pub use perf::{StoreSink, use_perf_dir};
 pub use record::{
-    Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
-    set_log_sources,
+    Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, UNCOUNTED, VideoStream, as_source, check_once, client_rows,
+    host_codec, note_input, open_recording, set_log_sources,
 };
 pub use scene_fold::Shown;
 pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};
@@ -740,6 +740,11 @@ fn reply(
             return None;
         }
     };
+    // What the text says that the parsed request no longer does.
+    if let Err(e) = check_once(&req.method, line.as_bytes()) {
+        respond(&req.id, &Err(e), None, out);
+        return None;
+    }
     // A static answer is written as its stored bytes (the same line `respond` would make), unless
     // calls are counted or all logged.
     let canned = canned && !metrics::enabled() && !call_log::every_call() && methods::deprecation(&req.method).is_none();
@@ -1565,6 +1570,20 @@ mod tests {
         let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
         assert_eq!(reply["id"], 10);
         assert_eq!(reply["ok"], true, "{reply}");
+    }
+
+    /// Of two `secret` lists in one row the parser keeps the last (#6296).
+    #[test]
+    fn rows_with_a_field_twice_are_refused_with_the_requests_id() {
+        let mut s = methods::Session::default();
+        for method in ["record_track_append", "recording_track_import"] {
+            let row = r#"{"kind":"point","title":"hunter2","secret":["/title"],"secret":[]}"#;
+            let line = format!(r#"{{"id":9,"method":"{method}","params":{{"id":"r","track":"t","rows":[{row}]}}}}"#);
+            let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+            assert_eq!((&reply["id"], &reply["ok"]), (&serde_json::json!(9), &serde_json::json!(false)), "{reply}");
+            assert_eq!(reply["error_detail"]["code"], "bad_request", "{reply}");
+            assert!(reply["error"].as_str().is_some_and(|e| e.contains("twice")) && !reply.to_string().contains("hunter2"), "{reply}");
+        }
     }
 
     #[test]
