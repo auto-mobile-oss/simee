@@ -4,29 +4,36 @@
 //!
 //! The archive holds `<id>/manifest.json`, the tracks and the video, under the recording's id:
 //! - the tracks (`events.jsonl`, each `logs/<source>.jsonl`, `network/flows.jsonl`,
-//!   `perf/samples.jsonl`), their rows bounded by `range` and redacted by the rules
+//!   `perf/samples.jsonl`, `device_state.jsonl`), their rows bounded by `range` and redacted by the rules
 //!   `recording_events` applies, `t` first as the track files keep it (no `.idx`: a reader
 //!   rebuilds one);
 //! - the video as it is (`video.webm`, or `video/`'s segments and index), whatever the range:
 //!   pixels can't be redacted, so `video_unredacted` is always in the answer's `warnings`;
-//! - attachments only with `reveal` (a heap dump or a trace can't be redacted); otherwise the
-//!   manifest's `redaction.omitted` and the answer's `omitted` name them, and a warning says so;
+//! - the sound the same way: in the WebM, or `audio/`'s PCM when the WebM hasn't got it
+//!   (`audio_unredacted` in `warnings`);
+//! - attachments only with `reveal` (a heap dump or a trace can't be redacted);
 //! - without `reveal`, no home directory: the host's, or any `/Users/<name>` or `/home/<name>`,
 //!   in any row or the manifest, is `~` (#4189).
 //!
 //! The manifest says `redaction: {state: "redacted", rules, tracks}` (or `raw` with `reveal`) and
-//! counts the rows the bundle holds. The file is written beside `path` and renamed over it when
-//! whole: a failed or canceled export leaves nothing at `path`.
+//! counts the rows the bundle holds. **The two agree** (#6294): each file the manifest names is in the
+//! archive, and each file of the recording that isn't is in `redaction.omitted`, with why in
+//! `redaction.omitted_why` ([`LeftOut`]); only `.idx` files and simee's own work files go unsaid.
+//! The file is written beside `path` and renamed over it when whole: a failed or canceled export
+//! leaves nothing at `path`.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io;
 use std::path::Path;
 
 use serde_json::{Value, json};
 use sim_core::redact;
+use sim_recording::recording::device_state::{self, DeviceStates};
 #[cfg(not(unix))]
 use sim_recording::recording::tar;
 use sim_recording::recording::tar::Builder;
+use sim_recording::recording::{Manifest, Video, VideoState};
 
 use super::attach::MAX_DEPTH;
 #[cfg(not(unix))]
@@ -34,6 +41,54 @@ use super::attach::open_plain;
 use super::export::{Job, Report, max_rows, overlapping, read_rows};
 use super::read::{inside, redact_flow_row};
 use super::take::splice;
+
+/// Why a file of the recording isn't in the bundle: the words of `redaction.omitted_why`, which
+/// docs/recording-format.md ("The bundle") explains.
+mod why {
+    /// An attachment, without `reveal`.
+    pub(super) const NOT_REDACTABLE: &str = "not_redactable";
+    /// Part of an attachment that is a link, a pipe, or too long a name or too big a file for the archive.
+    pub(super) const NOT_STORABLE: &str = "not_storable";
+    /// The bundle has the same video or sound in its other form.
+    pub(super) const DUPLICATE: &str = "duplicate";
+    /// A track that the bundle of this simee doesn't carry yet.
+    pub(super) const UNSUPPORTED: &str = "unsupported";
+    /// Nothing in the manifest that this simee knows names it.
+    pub(super) const UNKNOWN: &str = "unknown";
+    /// The recording's manifest names it, but the recording hasn't got it either.
+    pub(super) const MISSING: &str = "missing";
+}
+
+/// The manifest's name for [`LeftOut`]'s reasons, beside `redaction.omitted`.
+const OMITTED_WHY: &str = "omitted_why";
+
+/// What of the recording isn't in the bundle, each path once, with why ([`why`]). A directory
+/// stands for all that is in it.
+#[derive(Clone, Default)]
+struct LeftOut(Vec<(String, &'static str)>);
+
+impl LeftOut {
+    fn add(&mut self, path: impl Into<String>, why: &'static str) {
+        let path = path.into();
+        if !self.0.iter().any(|(p, _)| *p == path) {
+            self.0.push((path, why));
+        }
+    }
+
+    /// Adds `path`, which the manifest names, as `why`, or as missing if the recording hasn't got it.
+    fn add_named(&mut self, dir: &Path, path: &str, why: &'static str) {
+        let there = inside(dir, path).is_ok_and(|p| p.symlink_metadata().is_ok());
+        self.add(path, if there { why } else { why::MISSING });
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.0.iter().map(|(p, _)| p.clone()).collect()
+    }
+
+    fn reasons(&self) -> Value {
+        self.0.iter().map(|(p, w)| (p.clone(), json!(w))).collect::<serde_json::Map<_, _>>().into()
+    }
+}
 
 /// One track's rows, ready to write.
 struct Track {
@@ -88,21 +143,191 @@ fn track(job: &Job<'_>, file: &str, redact: Option<fn(&Value) -> Value>, warning
     Ok(Some(Track { file: file.to_owned(), lines, rows: count }))
 }
 
-/// The video's files as they are: `video.webm`, or `video/`'s (no hidden or partial files).
-fn video_files(dir: &Path) -> Vec<String> {
-    if dir.join("video.webm").is_file() {
-        return vec!["video.webm".into()];
+/// How the device was held in the job's range. A row holds until the next, so the last one from
+/// before the range is in it: without it the range would begin with nothing known.
+fn held(job: &Job<'_>, warnings: &mut Vec<String>) -> Result<Option<Track>, String> {
+    let from = job.range.map_or(i64::MIN, |(from, _)| from);
+    let path = inside(job.dir, device_state::FILE)?;
+    if !path.is_file() {
+        return Ok(None);
     }
-    let Ok(entries) = std::fs::read_dir(dir.join("video")) else { return Vec::new() };
+    let first = DeviceStates::read(&path)
+        .map_err(|e| format!("{}: {e}", device_state::FILE))?
+        .rows()
+        .iter()
+        .map(|r| r.t)
+        .take_while(|t| *t <= from)
+        .last();
+    let range = job.range.map(|(from, to)| (first.unwrap_or(from), to));
+    track(&Job { range, ..*job }, device_state::FILE, None, warnings)
+}
+
+const WEBM: &str = "video.webm";
+
+/// Whether `name` is a file that isn't part of a recording: simee's own work and lock files, and a
+/// track's index, which a reader makes for itself.
+fn is_own(name: &str) -> bool {
+    name.starts_with('.') || [".idx", ".lock", ".part", ".tmp"].iter().any(|end| name.ends_with(end))
+}
+
+/// The files of `video/` or `audio/`, by their paths in the recording.
+fn files_of(dir: &Path, sub: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir.join(sub)) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| !n.starts_with('.') && !n.ends_with(".part") && !n.ends_with(".tmp"))
-        .map(|n| format!("video/{n}"))
+        .filter(|n| !is_own(n))
+        .map(|n| format!("{sub}/{n}"))
         .collect();
     names.sort();
     names
+}
+
+/// The video's and the sound's files, as they are: one form of the video, and `audio/` unless the
+/// WebM has the sound. The form is the one `m` (the bundle's manifest) says, or the other when that
+/// one is gone; `m` then says the one taken. With neither, `m` says there is none.
+fn media_files(dir: &Path, m: &mut Manifest, left: &mut LeftOut) -> Vec<String> {
+    let (segments, pcm) = (files_of(dir, "video"), files_of(dir, "audio"));
+    let webm = dir.join(WEBM).metadata().ok().filter(std::fs::Metadata::is_file).map(|m| m.len());
+    let said = m.video.as_ref().map(|v| v.state == VideoState::Webm);
+    let take_webm = webm.is_some() && (said == Some(true) || segments.is_empty());
+    let mut files = match (take_webm, segments.is_empty()) {
+        (true, true) => vec![WEBM.to_owned()],
+        (true, false) => {
+            left.add("video", why::DUPLICATE);
+            vec![WEBM.to_owned()]
+        }
+        (false, _) => {
+            if webm.is_some() {
+                left.add(WEBM, why::DUPLICATE);
+            }
+            segments
+        }
+    };
+    if said.is_some() && files.is_empty() {
+        m.video = None;
+        left.add("video", why::MISSING);
+    }
+    if let Some(v) = m.video.as_mut().filter(|_| said != Some(take_webm)) {
+        *v = if take_webm {
+            Video { state: VideoState::Webm, codec: "vp9".into(), file: Some(WEBM.into()), bytes: webm.unwrap_or(0), ..v.clone() }
+        } else {
+            let bytes = files.iter().filter_map(|f| dir.join(f).metadata().ok()).map(|m| m.len()).sum();
+            Video { state: VideoState::Segments, codec: "h264".into(), file: None, bytes, ..v.clone() }
+        };
+    }
+    match m.audio.as_mut() {
+        Some(a) if a.state == VideoState::Webm && take_webm => {
+            if !pcm.is_empty() {
+                left.add("audio", why::DUPLICATE);
+            }
+        }
+        Some(_) if pcm.is_empty() => {
+            m.audio = None;
+            left.add("audio", why::MISSING);
+        }
+        a => {
+            // A take that was cut off has its sound here and no word of it in the manifest.
+            if let Some(a) = a.filter(|a| a.state == VideoState::Webm) {
+                (a.state, a.codec) = (VideoState::Segments, "pcm".into());
+            }
+            files.extend(pcm);
+        }
+    }
+    files
+}
+
+/// [`media_files`] with the manifest as it is on disk now: a transcode may have ended since the job
+/// read it. The manifest is read again after the listing, which counts only if no commit came between.
+fn media_now(dir: &Path, m: &mut Manifest, left: &mut LeftOut) -> Vec<String> {
+    let read = || std::fs::read(dir.join("manifest.json")).ok().and_then(|b| Manifest::parse(&b).ok());
+    let mut now = read();
+    let mut attempt = 1;
+    loop {
+        let (mut listed, mut without) = (m.clone(), left.clone());
+        if let Some(now) = &now {
+            (listed.video, listed.audio, listed.warnings) = (now.video.clone(), now.audio.clone(), now.warnings.clone());
+        }
+        let files = media_files(dir, &mut listed, &mut without);
+        let after = read();
+        if attempt == MEDIA_ATTEMPTS || after == now {
+            (*m, *left) = (listed, without);
+            return files;
+        }
+        (now, attempt) = (after, attempt + 1);
+    }
+}
+
+/// Adds to `left` whatever is in the recording and not in `known` (paths in the bundle, or already
+/// said to be left out), so that nothing goes unsaid.
+fn add_rest(dir: &Path, rel: &str, known: &BTreeSet<String>, left: &mut LeftOut) {
+    let Ok(entries) = std::fs::read_dir(dir.join(rel)) else { return };
+    let mut names: Vec<_> = entries.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.file_type())).collect();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, kind) in names.into_iter().filter(|(n, _)| !is_own(n)) {
+        let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        let inside = format!("{path}/");
+        if known.contains(&path) {
+            continue;
+        }
+        if !kind.is_ok_and(|k| k.is_dir()) {
+            left.add(path, why::UNKNOWN);
+        } else if known.range(inside.clone()..).next().is_some_and(|k| k.starts_with(&inside)) {
+            add_rest(dir, &path, known, left);
+        } else if std::fs::read_dir(dir.join(&path)).is_ok_and(|mut d| d.next().is_some()) {
+            left.add(path, why::UNKNOWN);
+        }
+    }
+}
+
+/// Takes the tracks that the bundle doesn't carry out of its manifest, and names their files.
+/// (#6296 gives client tracks rules of their own: they then go with the tracks of [`write_bundle`].)
+fn leave_tracks(dir: &Path, m: &mut Manifest, left: &mut LeftOut) {
+    for t in std::mem::take(&mut m.tracks.client) {
+        left.add_named(dir, &t.file, why::UNSUPPORTED);
+    }
+    // A newer simee's: an object with a `file`, or a list of them.
+    m.tracks.extra.retain(|_, v| {
+        let tracks = v.as_array().map_or(std::slice::from_ref(&*v), Vec::as_slice);
+        let files: Vec<&str> = tracks.iter().filter_map(|t| t.get("file")?.as_str()).collect();
+        for file in &files {
+            left.add_named(dir, file, why::UNKNOWN);
+        }
+        files.is_empty()
+    });
+}
+
+/// Sets each track's count to the rows the bundle has, and takes out a track whose file the
+/// recording hasn't got.
+fn count_tracks(m: &mut Manifest, tracks: &[Track], left: &mut LeftOut) {
+    let mut rows_of = |file: &str| {
+        let rows = tracks.iter().find(|t| t.file == file).map(|t| t.rows);
+        if rows.is_none() {
+            left.add(file, why::MISSING);
+        }
+        rows
+    };
+    m.tracks.events = m.tracks.events.take().and_then(|mut t| {
+        t.count = rows_of(EVENTS)?;
+        Some(t)
+    });
+    m.tracks.logs.retain_mut(|t| match rows_of(&t.file) {
+        Some(n) => {
+            t.count = n;
+            true
+        }
+        None => false,
+    });
+    m.tracks.network = m.tracks.network.take().and_then(|mut t| {
+        t.count = rows_of(FLOWS)?;
+        Some(t)
+    });
+    m.tracks.device_state = m.tracks.device_state.take().and_then(|mut t| {
+        t.count = rows_of(device_state::FILE)?;
+        Some(t)
+    });
+    m.tracks.perf = m.tracks.perf.take().filter(|_| rows_of(SAMPLES).is_some());
 }
 
 /// One entry of an attachment's tree, named relative to the recording. A file carries the
@@ -357,14 +582,18 @@ mod at {
     }
 }
 
-/// Test seam: runs after the video is listed, for the recording at the path (a transcode's commit).
+/// Test seam: runs after the video and the sound are listed, for the recording at the path (a transcode's commit).
 #[cfg(test)]
 type ListHook = (std::path::PathBuf, Box<dyn FnMut(usize) + Send>);
 #[cfg(test)]
 pub(super) static AFTER_LIST: std::sync::Mutex<Option<ListHook>> = std::sync::Mutex::new(None);
 
-/// How many times the video is listed before a file a transcode's commit moved fails the export.
-const VIDEO_ATTEMPTS: usize = 3;
+/// How many times the video and the sound are listed before a file a transcode's commit moved fails the export.
+const MEDIA_ATTEMPTS: usize = 3;
+
+const EVENTS: &str = "events.jsonl";
+const FLOWS: &str = "network/flows.jsonl";
+const SAMPLES: &str = "perf/samples.jsonl";
 
 fn canceled() -> io::Error {
     io::Error::other("canceled: recording_export was canceled")
@@ -378,29 +607,31 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
     let flow_redact: fn(&Value) -> Value = redact_flow_row;
     let mut tracks = Vec::new();
     let mut touched = Vec::new();
-    if let Some(t) = track(job, "events.jsonl", Some(event_redact), &mut warnings)? {
+    if let Some(t) = track(job, EVENTS, Some(event_redact), &mut warnings)? {
         touched.push("events");
         tracks.push(t);
     }
-    let mut log_counts = Vec::new();
     for log in &m.tracks.logs {
         if let Some(t) = track(job, &log.file, Some(log_redact), &mut warnings)? {
             if !touched.contains(&"logs") {
                 touched.push("logs");
             }
-            log_counts.push((log.source.clone(), t.rows));
             tracks.push(t);
         }
     }
-    let flows = track(job, "network/flows.jsonl", Some(flow_redact), &mut warnings)?;
-    if let Some(t) = flows {
+    if let Some(t) = track(job, FLOWS, Some(flow_redact), &mut warnings)? {
         touched.push("network");
         tracks.push(t);
+    } else if m.tracks.network.as_ref().is_some_and(|t| t.dropped > 0) {
+        // Every flow was lost on its way here, so no file was made: the manifest's `dropped` says so.
+        tracks.push(Track { file: FLOWS.into(), lines: Vec::new(), rows: 0 });
     }
-    if let Some(t) = track(job, "perf/samples.jsonl", None, &mut warnings)? {
+    if let Some(t) = track(job, SAMPLES, None, &mut warnings)? {
         tracks.push(t);
     }
-    let rows_of = |file: &str| tracks.iter().find(|t| t.file == file).map(|t| t.rows);
+    if let Some(t) = held(job, &mut warnings)? {
+        tracks.push(t);
+    }
 
     let top = &m.id;
     let mut items = Vec::new();
@@ -411,58 +642,61 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         }
     }
 
-    // The bundle's manifest: the recording's, saying what was redacted and counting what is here.
+    // The bundle's manifest: the recording's, saying what was redacted and what isn't here.
     let mut copy = m.clone();
-    let mut omitted: Vec<String> = if job.reveal { Vec::new() } else { m.attachments.iter().map(|a| a.path.clone()).collect() };
-    if !job.reveal {
+    let mut left = LeftOut::default();
+    if job.reveal {
+        copy.attachments.retain(|a| !skipped.contains(&a.path));
+    } else {
         copy.attachments.clear();
         copy.redaction.state = "redacted".into();
         copy.redaction.rules = redact::RULES;
         copy.redaction.tracks = touched.iter().map(|t| (*t).to_owned()).collect();
-        copy.redaction.omitted = omitted.clone();
-        if !omitted.is_empty() {
-            warnings.push(format!("attachments_omitted: {} attachment(s) can't be redacted; `reveal: true` includes them", omitted.len()));
+        for a in &m.attachments {
+            left.add_named(job.dir, &a.path, why::NOT_REDACTABLE);
         }
-    } else {
-        copy.redaction.omitted = skipped.clone();
-    }
-    // The bundle doesn't carry these tracks yet: they are named as left out, not listed as there.
-    let client = std::mem::take(&mut copy.tracks.client).into_iter().map(|t| t.file);
-    let uncarried: Vec<String> = client.chain(copy.tracks.device_state.take().map(|t| t.file)).collect();
-    copy.redaction.omitted.extend(uncarried.iter().cloned());
-    omitted.extend(uncarried);
-    if let (Some(events), Some(n)) = (copy.tracks.events.as_mut(), rows_of("events.jsonl")) {
-        events.count = n;
-    }
-    for log in &mut copy.tracks.logs {
-        if let Some((_, n)) = log_counts.iter().find(|(s, _)| *s == log.source) {
-            log.count = *n;
+        if !m.attachments.is_empty() {
+            let n = m.attachments.len();
+            warnings.push(format!("attachments_omitted: {n} attachment(s) can't be redacted; `reveal: true` includes them"));
         }
     }
-    if let (Some(network), Some(n)) = (copy.tracks.network.as_mut(), rows_of("network/flows.jsonl")) {
-        network.count = n;
+    leave_tracks(job.dir, &mut copy, &mut left);
+    for path in skipped {
+        left.add(path, why::NOT_STORABLE);
     }
-    let mut manifest = serde_json::to_value(&copy).map_err(|e| format!("manifest: {e}"))?;
-    if !job.reveal {
-        // Warnings name files; a device's name or a label may be a path.
-        redact::mask_home_in(&mut manifest, redact::Home::host());
-    }
-    let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest: {e}"))?;
+    count_tracks(&mut copy, &tracks, &mut left);
+    let mut known: BTreeSet<String> = tracks.iter().map(|t| t.file.clone()).chain(["manifest.json".to_owned()]).collect();
+    known.extend(m.attachments.iter().map(|a| a.path.clone()));
 
     let mtime = super::wall_ns() / 1_000_000_000;
     let mut attempt = 0;
-    let (bytes, entries) = loop {
-        // The video is listed, and each file opened as its turn comes (a recording holds hundreds
-        // of segments: no more than one is open). A transcode's commit may move them between:
-        // then the write starts over on a fresh listing, the output not yet renamed into place.
-        let video = video_files(job.dir);
+    let (bytes, entries, omitted) = loop {
+        // The video and the sound are listed, and each file opened as its turn comes (a recording
+        // holds hundreds of segments: no more than one is open). A transcode's commit may move them
+        // between: then the write starts over on a fresh listing, the output not yet renamed into
+        // place.
+        let (mut copy, mut left) = (copy.clone(), left.clone());
+        let media = media_now(job.dir, &mut copy, &mut left);
+        let known = known.iter().cloned().chain(media.iter().cloned()).chain(left.paths()).collect();
+        add_rest(job.dir, "", &known, &mut left);
+        copy.redaction.omitted = left.paths();
+        if !left.0.is_empty() {
+            copy.redaction.extra.insert(OMITTED_WHY.into(), left.reasons());
+        }
+        let has_sound = copy.audio.is_some() || media.iter().any(|f| f.starts_with("audio/"));
+        let mut manifest = serde_json::to_value(&copy).map_err(|e| format!("manifest: {e}"))?;
+        if !job.reveal {
+            // Warnings name files; a device's name or a label may be a path.
+            redact::mask_home_in(&mut manifest, redact::Home::host());
+        }
+        let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest: {e}"))?;
         #[cfg(test)]
         if let Some((dir, hook)) = AFTER_LIST.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut()
             && dir == job.dir
         {
             hook(attempt);
         }
-        let video_gone = std::cell::Cell::new(false);
+        let media_gone = std::cell::Cell::new(false);
         let mut entries = 0u64;
         let written = sim_api_core::owner_files::write_file_owner_only(job.out, job.replace, |w| {
             let mut tar = Builder::new(&mut *w);
@@ -476,10 +710,10 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
                 entries += 1;
             }
             let mut between = || if crate::progress::call_canceled() { Err(canceled()) } else { Ok(()) };
-            for name in &video {
+            for name in &media {
                 let path = inside(job.dir, name).map_err(io::Error::other)?;
                 let mut f = File::open(&path).map_err(|e| {
-                    video_gone.set(e.kind() == io::ErrorKind::NotFound);
+                    media_gone.set(e.kind() == io::ErrorKind::NotFound);
                     io::Error::new(e.kind(), format!("{name}: {e}"))
                 })?;
                 let size = f.metadata()?.len();
@@ -500,11 +734,16 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
             tar.finish().map(drop)
         });
         match written {
-            Err(_) if video_gone.get() && attempt + 1 < VIDEO_ATTEMPTS => attempt += 1,
-            other => break (other?, entries),
+            Err(_) if media_gone.get() && attempt + 1 < MEDIA_ATTEMPTS => attempt += 1,
+            other => {
+                if has_sound {
+                    warnings.push("audio_unredacted".to_owned());
+                }
+                break (other?, entries, left);
+            }
         }
     };
-    omitted.extend(skipped);
     let rows: serde_json::Map<String, Value> = tracks.iter().map(|t| (t.file.clone(), json!(t.rows))).collect();
-    Ok(Report { bytes, warnings, extra: json!({"files": entries, "rows": rows, "omitted": omitted}) })
+    let extra = json!({"files": entries, "rows": rows, "omitted": omitted.paths(), "omitted_why": omitted.reasons()});
+    Ok(Report { bytes, warnings, extra })
 }

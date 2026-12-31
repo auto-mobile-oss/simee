@@ -4,12 +4,13 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_core::frame::Frame;
 use sim_recording::recording::tar::entries;
-use sim_recording::recording::{Manifest, VideoState};
+use sim_recording::recording::{ClientTrack, Manifest, VideoState};
 
 use super::read_tests::Rig;
 
@@ -144,6 +145,233 @@ fn a_bundle_of_every_recording_reads_as_a_recording() {
         assert!(dir.is_dir());
         if name == "unknown-fields" {
             assert_eq!(read.extra["future"], m.extra["future"], "a field this version doesn't know goes along");
+        }
+    }
+}
+
+/// The kinds of recording that the corpus hasn't got, made from those it has.
+fn more_kinds(rig: &Rig, all: &mut Vec<Entry>) {
+    let mut make = |name: &str, from: &str, tail: &str, change: &dyn Fn(&Path, &mut Manifest)| {
+        let e = all.iter().find(|e| e.name == from).unwrap();
+        let mut m = e.m.clone();
+        m.id = format!("rec-20261201T090000-{tail}");
+        let dir = rig.rec.store.dir(&m.device.id, &m.id).unwrap();
+        copy(&e.dir, &dir);
+        change(&dir, &mut m);
+        std::fs::write(dir.join("manifest.json"), m.to_bytes().unwrap()).unwrap();
+        all.push(Entry { name: name.into(), dir, m });
+    };
+    let pcm = Path::new(CORPUS).join("audio-pcm");
+    let sound = Manifest::parse(&std::fs::read(pcm.join("manifest.json")).unwrap()).unwrap().audio;
+    // The WebM was made, and its sound couldn't be.
+    make("audio-kept", "both-video-forms", "a001", &|dir, m| {
+        copy(&pcm.join("audio"), &dir.join("audio"));
+        m.audio = sound.clone();
+        m.warnings.push("audio_kept:no Opus encoder".into());
+    });
+    // A crash after the sound went into the WebM and before `audio/` went.
+    make("audio-both", "webm", "a002", &|dir, _| copy(&pcm.join("audio"), &dir.join("audio")));
+    // Killed before the manifest knew of its sound.
+    make("audio-unsaid", "partial", "a003", &|dir, _| copy(&pcm.join("audio"), &dir.join("audio")));
+    make("stock", "segments", "a004", &|dir, m| {
+        m.video.as_mut().unwrap().extra.insert("backend".into(), "stock".into());
+        (m.tracks.network, m.tracks.perf) = (None, None);
+        std::fs::remove_dir_all(dir.join("network")).unwrap();
+        std::fs::remove_dir_all(dir.join("perf")).unwrap();
+    });
+    // The commit's rename is done and its manifest isn't written: the segments are what counts.
+    make("webm-not-said", "both-video-forms", "a005", &|_, m| m.video.as_mut().unwrap().state = VideoState::Segments);
+    make("client", "fold-duo", "a006", &|dir, m| {
+        std::fs::create_dir_all(dir.join("client")).unwrap();
+        std::fs::write(dir.join("client/agent.jsonl"), "{\"t\":1,\"kind\":\"point\",\"title\":\"x\"}\n").unwrap();
+        m.tracks.client = vec![ClientTrack { name: "agent".into(), file: "client/agent.jsonl".into(), count: 1, ..Default::default() }];
+    });
+    // What the manifest names and the recording lost.
+    make("lost", "audio-pcm", "a007", &|dir, m| {
+        for gone in ["audio", "video", "perf", "network"] {
+            std::fs::remove_dir_all(dir.join(gone)).unwrap();
+        }
+        m.tracks.network.as_mut().unwrap().dropped = 3;
+        std::fs::create_dir_all(dir.join("notes/more")).unwrap();
+        std::fs::write(dir.join("notes/more/a.txt"), "whoever put it here").unwrap();
+    });
+    // Rebuilt from its files, which `recover` finds without a manifest.
+    make("rebuilt", "fold-duo-segments", "a008", &|_, _| {});
+    let e = all.last_mut().unwrap();
+    std::fs::remove_file(e.dir.join("manifest.json")).unwrap();
+    rig.rec.store.recover(&e.m.device.id).unwrap();
+    e.m = rig.rec.store.open(&e.m.device.id, &e.m.id).unwrap().manifest;
+    assert_eq!(e.m.warnings[0], "manifest_rebuilt");
+}
+
+/// Every file below `dir`, by its path in it.
+fn files_in(dir: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut todo = vec![dir.to_owned()];
+    while let Some(at) = todo.pop() {
+        for e in std::fs::read_dir(at).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                out.insert(path.strip_prefix(dir).unwrap().to_str().unwrap().replace('\\', "/"));
+            }
+        }
+    }
+    out
+}
+
+/// What docs/recording-format.md says a manifest names: files, and `video/` and `audio/` by their index.
+fn named_files(m: &Manifest) -> Vec<String> {
+    let t = &m.tracks;
+    let mut out: Vec<String> = t.events.iter().map(|t| &t.file).cloned().collect();
+    out.extend(t.logs.iter().map(|t| t.file.clone()));
+    out.extend(t.network.iter().map(|t| t.file.clone()));
+    out.extend(t.perf.iter().map(|t| t.file.clone()));
+    out.extend(t.device_state.iter().map(|t| t.file.clone()));
+    out.extend(t.client.iter().map(|t| t.file.clone()));
+    out.extend(t.extra.values().filter_map(|t| Some(t.get("file")?.as_str()?.to_owned())));
+    out.extend(m.attachments.iter().map(|a| a.path.clone()));
+    let form = |state, webm: &str, dir: &str| if state == VideoState::Webm { webm.to_owned() } else { format!("{dir}/index.jsonl") };
+    out.extend(m.video.iter().map(|v| form(v.state, v.file.as_deref().unwrap_or("no name"), "video")));
+    out.extend(m.audio.iter().map(|a| form(a.state, "video.webm", "audio")));
+    out
+}
+
+/// Every page of a track, as simee's reader answers it.
+fn all_rows(rig: &Rig, id: &str, track: &str, reveal: bool) -> Result<Vec<Value>, String> {
+    let page = rig.call("recording_events", json!({"id": id, "track": track, "limit": 1000, "reveal": reveal}))?;
+    assert!(page["next_cursor"].is_null(), "{page}");
+    Ok(page["rows"].as_array().unwrap().clone())
+}
+
+/// A bundle and its recording agree, for every kind of recording (#6294): what the bundle's manifest names is in it,
+/// what isn't in it is named with why, and simee's own reader finds the same in both.
+#[test]
+fn a_bundle_and_its_directory_agree() {
+    let (rig, mut all) = corpus();
+    more_kinds(&rig, &mut all);
+    for (Entry { name, dir, m }, reveal) in all.iter().flat_map(|e| [(e, false), (e, true)]) {
+        let at = format!("{name}, reveal: {reveal}");
+        // Unpacked into a store of its own.
+        let (away, tar) = (Rig::new(), rig.root.join(format!("{name}-{reveal}.tar")));
+        let ask = json!({"id": m.id, "format": "bundle", "path": tar.to_str(), "reveal": reveal});
+        let answer = rig.call("recording_export", ask).unwrap_or_else(|e| panic!("{at}: {e}"));
+        let new = away.rec.store.dir(&m.device.id, &m.id).unwrap();
+        for (path, data) in entries(&std::fs::read(&tar).unwrap()).unwrap() {
+            let path = new.join(path.strip_prefix(&format!("{}/", m.id)).unwrap());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, data).unwrap();
+        }
+        let read = away.rec.store.open(&m.device.id, &m.id).unwrap().manifest;
+
+        // What it names is there.
+        let (before, after) = (files_in(dir), files_in(&new));
+        for file in named_files(&read) {
+            assert!(after.contains(&file), "{at}: the manifest names {file}, which isn't in {after:?}");
+        }
+        // What isn't there is named, once, with why, and is really not there.
+        let reasons = &read.redaction.extra.get("omitted_why").cloned().unwrap_or(json!({}));
+        let omitted = &read.redaction.omitted;
+        assert_eq!((&answer["omitted"], &answer["omitted_why"]), (&json!(omitted), reasons), "{at}");
+        assert_eq!(reasons.as_object().unwrap().keys().collect::<BTreeSet<_>>(), omitted.iter().collect(), "{at}");
+        let below = |file: &str, path: &str| file == path || file.starts_with(&format!("{path}/"));
+        let own = |file: &str| {
+            let name = file.rsplit('/').next().unwrap();
+            name.starts_with('.') || [".idx", ".lock", ".part"].iter().any(|e| name.ends_with(e)) || file.starts_with("video.tmp/")
+        };
+        for file in before.difference(&after).filter(|f| !own(f)) {
+            assert!(omitted.iter().any(|o| below(file, o)), "{at}: {file} is left out and not said in {omitted:?}");
+        }
+        for path in omitted {
+            assert!(!after.iter().any(|f| below(f, path)), "{at}: {path} is said to be left out");
+            let there = before.iter().any(|f| below(f, path));
+            assert_eq!(reasons[path] == "missing", !there, "{at}: {path}: {}", reasons[path]);
+            let duplicate = reasons[path] == "duplicate";
+            assert!(!duplicate || path.starts_with("video") || path == "audio", "{at}: {path}");
+        }
+        for file in after.difference(&before) {
+            assert_eq!(
+                (name.as_str(), file.as_str()),
+                ("lost", "network/flows.jsonl"),
+                "{at}: only a track whose flows were all lost is new"
+            );
+        }
+        // The bundle is itself in the format.
+        if name != "unknown-fields" {
+            super::format_tests::check(&new);
+        }
+
+        // Simee's reader finds the same rows, frames and sound. What the bundle redacted is what the reader redacts.
+        for track in ["events", "logs", "network", "perf"] {
+            let (old, new) = (all_rows(&rig, &m.id, track, reveal), all_rows(&away, &m.id, track, true));
+            match (old, new) {
+                (Ok(old), Ok(new)) => assert_eq!(old, new, "{at}: {track}"),
+                // Flows that were all lost: the bundle says so with an empty track.
+                (Err(_), Ok(new)) if name == "lost" && track == "network" => assert!(new.is_empty(), "{at}"),
+                (old, new) => assert_eq!(old.is_err(), new.is_err(), "{at}: {track}: {old:?} and {new:?}"),
+            }
+        }
+        for file in after.iter().filter(|f| ["video", "audio", "attachments"].iter().any(|d| f.starts_with(d))) {
+            assert!(std::fs::read(dir.join(file)).unwrap() == std::fs::read(new.join(file)).unwrap(), "{at}: {file}");
+        }
+        assert_eq!(read.video.is_some(), m.video.is_some() && name != "lost", "{at}");
+        if let Some(video) = &read.video {
+            let index = |dir: &Path, v| sim_recording::playback::read_index(dir, v).unwrap().times().to_vec();
+            let said = m.video.as_ref().unwrap();
+            let (old, new) = (index(dir, said), index(&new, video));
+            // With both forms there, the reader takes the segments, whose times aren't cut to the WebM's milliseconds.
+            let close = if omitted.iter().any(|o| o == "video") { 1_000_000 } else { 1 };
+            assert_eq!(old.len(), new.len(), "{at}");
+            assert!(old.iter().zip(&new).all(|(a, b)| a.abs_diff(*b) < close), "{at}: {old:?} and {new:?}");
+        }
+        let sound = |dir: &Path| sim_recording::recording::audio::read_index(dir).unwrap();
+        if !omitted.iter().any(|o| o == "audio") {
+            assert_eq!(sound(dir), sound(&new), "{at}");
+        }
+
+        let held = |dir: &Path| sim_recording::recording::device_state::DeviceStates::read(&dir.join("device_state.jsonl"));
+        assert_eq!(held(dir).ok().map(|s| s.rows().to_vec()), held(&new).ok().map(|s| s.rows().to_vec()), "{at}");
+
+        // The manifests differ in what was left out, and nothing else.
+        let fold = |m: &Manifest| {
+            let mut m = m.clone();
+            m.redaction = Default::default();
+            (m.attachments, m.tracks.client) = Default::default();
+            m.tracks.extra.retain(|_, v| v.get("file").is_none());
+            // A recorder that was killed never counted.
+            m.tracks.events.iter_mut().for_each(|t| t.count = 0);
+            m.tracks.logs.iter_mut().for_each(|t| t.count = 0);
+            m.tracks.network.iter_mut().for_each(|t| t.count = 0);
+            if name == "lost" {
+                (m.video, m.audio, m.tracks.perf) = Default::default();
+            }
+            serde_json::to_value(&m).unwrap()
+        };
+        assert_eq!(fold(m), fold(&read), "{at}");
+        assert_eq!(read.attachments.len(), if reveal { m.attachments.len() } else { 0 }, "{at}");
+
+        let why = |path: &str| reasons.get(path).and_then(Value::as_str);
+        match name.as_str() {
+            "audio-pcm" | "audio-kept" | "audio-unsaid" => {
+                assert!(after.contains("audio/seg-000000.pcm"), "{at}");
+                assert!(answer["warnings"].as_array().unwrap().contains(&json!("audio_unredacted")), "{answer}");
+            }
+            "audio-both" => assert_eq!(why("audio"), Some("duplicate")),
+            "both-video-forms" => assert_eq!(why("video"), Some("duplicate")),
+            "webm-not-said" => assert_eq!(why("video.webm"), Some("duplicate")),
+            "client" => assert_eq!(why("client/agent.jsonl"), Some("unsupported")),
+            "unknown-fields" => assert_eq!(why("future/heart.jsonl"), Some("unknown")),
+            "lost" => {
+                let missing = ["audio", "video", "perf/samples.jsonl"].map(why);
+                assert_eq!((missing, why("notes")), ([Some("missing"); 3], Some("unknown")));
+                assert_eq!(read.tracks.network.as_ref().unwrap().dropped, 3, "{at}");
+            }
+            "fold-duo" if !reveal => assert_eq!(why("attachments/signposts.perfetto-trace"), Some("not_redactable")),
+            "segments" | "webm" | "ring-save" | "stock" | "partial" | "transcoding" | "failed" => {
+                assert!(omitted.is_empty(), "{omitted:?}")
+            }
+            _ => {}
         }
     }
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_recording::recording::tar::entries;
-use sim_recording::recording::{Attachment, Manifest};
+use sim_recording::recording::{Attachment, Audio, Manifest, Video, VideoState};
 
 use super::read_tests::{Rig, event, logs_fixture, ms, write_track};
 
@@ -162,12 +162,31 @@ fn reveal_bundles_the_secrets_and_the_attachments_and_still_warns_of_the_video()
     assert_eq!((m.redaction.state.as_str(), m.attachments.len()), ("raw", 1));
 }
 
-/// #6294: the tracks a bundle doesn't carry yet are named, in its manifest and in the answer.
+/// #6294: a range has the state it begins with, which is from before it.
 #[test]
-fn a_bundle_names_the_client_and_device_state_tracks_it_leaves_out() {
+fn a_range_begins_with_how_the_device_was_held() {
+    use sim_recording::recording::DeviceStateTrack;
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    let held: Vec<Value> = [1, 2, 4, 90].iter().map(|t| json!({"t": ms(*t), "hinge": t})).collect();
+    write_track(&dir.join("device_state.jsonl"), &held);
+    let track = DeviceStateTrack { file: "device_state.jsonl".into(), count: 4, ..Default::default() };
+    rig.rec.store.update("pixel", &id, |m| m.tracks.device_state = Some(track.clone())).unwrap();
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({"range": {"from_ns": ms(3), "to_ns": ms(55)}})).unwrap();
+    let files = files(&out, &id);
+    assert_eq!(rows(file(&files, "device_state.jsonl")), held[1..3]);
+    let m: Manifest = serde_json::from_slice(file(&files, "manifest.json")).unwrap();
+    assert_eq!((m.tracks.device_state.unwrap().count, &answer["rows"]["device_state.jsonl"]), (2, &json!(2)));
+}
+
+/// #6294: the tracks a bundle hasn't got are named, in its manifest and in the answer, with why.
+#[test]
+fn a_bundle_names_the_tracks_it_has_not_got() {
     use sim_recording::recording::{ClientTrack, DeviceStateTrack};
     let rig = Rig::new();
-    let (id, _) = fixture(&rig);
+    let (id, dir) = fixture(&rig);
+    write_track(&dir.join("client/a.jsonl"), &[json!({"t": 1})]);
     rig.rec
         .store
         .update("pixel", &id, |m| {
@@ -180,7 +199,8 @@ fn a_bundle_names_the_client_and_device_state_tracks_it_leaves_out() {
         let answer = export(&rig, &id, &out, json!({"reveal": reveal})).unwrap();
         let files = files(&out, &id);
         let m: Manifest = serde_json::from_slice(file(&files, "manifest.json")).unwrap();
-        for name in ["client/a.jsonl", "device_state.jsonl"] {
+        for (name, why) in [("client/a.jsonl", "unsupported"), ("device_state.jsonl", "missing")] {
+            assert_eq!((&answer["omitted_why"][name], &m.redaction.extra["omitted_why"][name]), (&json!(why), &json!(why)));
             assert!(m.redaction.omitted.iter().any(|o| o == name), "{:?}", m.redaction.omitted);
             assert!(answer["omitted"].as_array().unwrap().iter().any(|o| o == name), "{answer}");
             assert!(files.iter().all(|(n, _)| n != name));
@@ -334,17 +354,40 @@ fn without_reveal_a_directory_attachment_is_only_named_as_omitted() {
 fn a_transcode_commit_between_listing_and_archiving_gives_a_consistent_video_set() {
     let rig = Rig::new();
     let (id, dir) = fixture(&rig);
+    std::fs::create_dir_all(dir.join("audio")).unwrap();
+    std::fs::write(dir.join("audio/index.jsonl"), "{\"seq\":0,\"t_ns\":0,\"samples\":1}\n").unwrap();
+    std::fs::write(dir.join("audio/seg-000000.pcm"), [0u8; 8]).unwrap();
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            m.video = Some(Video { state: VideoState::Segments, codec: "h264".into(), ..Default::default() });
+            m.audio = Some(Audio { state: VideoState::Segments, codec: "pcm".into(), ..Default::default() });
+        })
+        .unwrap();
+    let (store, hook_id) = (rig.rec.store.clone(), id.clone());
     let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (hook_dir, hook_seen) = (dir.clone(), seen.clone());
     let _hook = hook_lock();
-    // After the first listing (video/'s segments) the commit lands: video.webm in, video/ gone.
+    // After the first listing (the segments and the PCM) the commit lands: video.webm in, video/ and audio/ gone.
     *super::export_bundle::AFTER_LIST.lock().unwrap() = Some((
         dir.clone(),
         Box::new(move |attempt| {
             hook_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if attempt == 0 {
                 std::fs::write(hook_dir.join("video.webm"), b"webm-bytes").unwrap();
+                store
+                    .update("pixel", &hook_id, |m| {
+                        m.video = Some(Video {
+                            state: VideoState::Webm,
+                            codec: "vp9".into(),
+                            file: Some("video.webm".into()),
+                            ..Default::default()
+                        });
+                        m.audio = Some(Audio { state: VideoState::Webm, codec: "opus".into(), ..Default::default() });
+                    })
+                    .unwrap();
                 std::fs::remove_dir_all(hook_dir.join("video")).unwrap();
+                std::fs::remove_dir_all(hook_dir.join("audio")).unwrap();
             }
         }),
     ));
@@ -355,6 +398,9 @@ fn a_transcode_commit_between_listing_and_archiving_gives_a_consistent_video_set
     let files = files(&out, &id);
     let video: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).filter(|n| n.starts_with("video")).collect();
     assert_eq!(video, ["video.webm"], "one consistent set, not the moved segments");
+    let m: Manifest = serde_json::from_slice(file(&files, "manifest.json")).unwrap();
+    assert_eq!((m.video.unwrap().state, m.audio.unwrap().state), (VideoState::Webm, VideoState::Webm), "and the manifest says so");
+    assert!(!m.redaction.omitted.iter().any(|o| o == "audio"), "{:?}", m.redaction.omitted);
     assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2, "listed again after the commit");
 }
 
