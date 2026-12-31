@@ -89,7 +89,12 @@ A graphics blob is memory the host mapped, not the hypervisor: the interpreter k
 (`ro.hw_timeout_multiplier`, `emu_avd::slow_guest`): at 10, the system server's watchdog killed it during its first
 boot. How fast it runs: [the research notes](../research/arm64-translator.md#the-interpreters-speed).
 
-RESULT_PARAGRAPH
+How far Android gets (API 36 `google_apis` with `emu -avd` on an M3 Max Mac, 2026-12-30, a `--profile dist` build,
+about 31 million instructions a second beside other work): `sys.boot_completed=1` after 71 minutes, on the second boot
+of its data partition, and the screen is drawn. On the first boot, with empty data, the system server started at 26
+minutes, the package manager was ready at 77 and the activity manager at 117; then the watchdog, at 10 times its
+timeouts, killed the system server. No first boot at 50 times has finished yet. System UI still got one "isn't
+responding" report, and `adb` commands take from seconds to minutes.
 
 `scripts/soft-arm-android.sh <emu> <avd>` boots an AVD on it; `soft-arm-boot.yml` runs both scripts on
 `ubuntu-24.04-arm`.
