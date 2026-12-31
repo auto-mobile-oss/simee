@@ -7197,19 +7197,21 @@ type SceneRecordResult struct {
 
 // SceneRenderResult is part of a result.
 type SceneRenderResult struct {
-	Body          string   `json:"body"`
-	Device        *string  `json:"device"`
-	Frame         bool     `json:"frame"`
-	FrameError    *string  `json:"frame_error,omitzero"`
-	HandedOff     *string  `json:"handed_off,omitzero"`
-	Height        float64  `json:"height"`
-	Path          *string  `json:"path,omitzero"`
-	PNG           *string  `json:"png,omitzero"`
-	Progress      *float64 `json:"progress,omitzero"`
-	Renderer      string   `json:"renderer"`
-	RendererNote  *string  `json:"renderer_note,omitzero"`
-	SceneRevision int64    `json:"scene_revision"`
-	Width         float64  `json:"width"`
+	Body          string                   `json:"body"`
+	Device        *string                  `json:"device"`
+	Frame         bool                     `json:"frame"`
+	FrameError    *string                  `json:"frame_error,omitzero"`
+	HandedOff     *string                  `json:"handed_off,omitzero"`
+	Height        float64                  `json:"height"`
+	Path          *string                  `json:"path,omitzero"`
+	PNG           *string                  `json:"png,omitzero"`
+	Progress      *float64                 `json:"progress,omitzero"`
+	Renderer      string                   `json:"renderer"`
+	RendererNote  *string                  `json:"renderer_note,omitzero"`
+	SceneRevision int64                    `json:"scene_revision"`
+	Source        *SceneRenderResultSource `json:"source,omitzero"`
+	Warnings      []string                 `json:"warnings,omitzero"`
+	Width         float64                  `json:"width"`
 }
 
 // SceneSetResult is part of a result.

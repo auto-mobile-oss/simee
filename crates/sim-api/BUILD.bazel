@@ -47,6 +47,7 @@ simee_library(
         "//crates/sim-a11y:testdata",
         "//crates/sim-android:testdata",
         "//crates/sim-core:testdata",
+        "//crates/sim-recording:testdata",
         "//crates/sim-trace:testdata",
     ],
     test_skip = [

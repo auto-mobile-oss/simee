@@ -358,11 +358,11 @@ mod tests {
         for (at, e) in &steps {
             scene.apply(e).expect("apply");
             apply(&mut v, &scene, Some("D"), *at);
-            take.apply(e, *at).expect("take");
+            take.apply(e, *at, None).expect("take");
         }
         for i in 0..=24 {
             let t = f64::from(i) * 0.05;
-            let p = take.pose(t);
+            let p = take.pose(t, None);
             assert_eq!(p.camera, v.camera.at(t), "camera at {t}");
             assert_eq!(p.turn, Turn { flip: v.flip.at(t), spin: v.spin.at(t) }, "turn at {t}");
             assert_eq!(p.studio, v.studio.at(t), "studio at {t}");

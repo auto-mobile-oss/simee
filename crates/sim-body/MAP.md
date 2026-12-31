@@ -19,7 +19,7 @@
 - `scene/motion.rs` (eased, interruptible motion on a clock: `Motion` and `Lerp`, with the scene's `Ease`)
 - `scene/pointer.rs` (demo interaction math, #3603: a seeded minimum-jerk pointer path with a slight curve, overshoot and settle, Fitts's-law durations, scroll momentum, typing cadence with seeded jitter and optional typos, and each step's published `Target`; no std transcendentals, so it replays the same on every OS and wasm; the script steps are not wired yet, #3605)
 - `scene/post.rs` (CPU references for the scene's post-processing curves, #3003: exposure, ACES tonemap, vignette, lift/gamma/gain, bloom threshold, `.cube` 3D LUTs and linear-light subframe averaging; the GPU passes must agree with them)
-- `scene/record.rs` (the scene on a fixed clock for `scene_record`: a `Track` applies a script's edits at their times and reads the camera, turn and hinge at any frame time)
+- `scene/record.rs` (the scene on a fixed clock for `scene_record`: a `Track` applies a script's edits at their times and reads the camera, turn and hinge at any frame time, over the angle a recording has the hinge at)
 - `scene/rig.rs` (camera-rig math, #3601: a critically damped spring stepped analytically so it is frame-rate independent, seeded handheld noise, a crane's pivot and arm, and a framing solver with a dead zone and rule-of-thirds anchors; the rail constraint and script steps are not here yet)
 - `scene/studio.rs` (the studio light, #2157: key, fill and rim strengths and the key's direction, an edit of them, and the frame uniform's packing)
 - `scene/timeline.rs` (scripted 3D runs, #254: the script format, its planner into timed `scene_set` calls and the built-in demos; `sim-api`'s `scene_play.rs` runs a plan)

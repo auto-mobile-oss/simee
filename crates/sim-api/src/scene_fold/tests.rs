@@ -1,0 +1,296 @@
+#![allow(clippy::unwrap_used)]
+
+use std::path::PathBuf;
+
+use sim_api_record::testing::Recording;
+use sim_core::platform::Platform;
+use sim_core::scratch::Scratch;
+
+use super::*;
+
+const S: u64 = 1_000_000_000;
+const OUTER: [u8; 3] = [220, 30, 30];
+const INNER: [u8; 3] = [30, 60, 220];
+
+/// A copy of a recording of the committed corpus, for a test to change and read.
+pub(crate) struct Copy {
+    root: Scratch,
+    pub m: Manifest,
+}
+
+impl Copy {
+    pub fn new(name: &str) -> Copy {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let (path, new) = (e.as_ref().unwrap().path(), to.join(e.unwrap().file_name()));
+                // Not `fs::copy`: Bazel's files are read-only, and a test writes to the copy.
+                if path.is_dir() { copy(&path, &new) } else { std::fs::write(new, std::fs::read(path).unwrap()).unwrap() }
+            }
+        }
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-recording/testdata/recordings/v1").join(name);
+        let m = Manifest::parse(&std::fs::read(from.join("manifest.json")).unwrap()).unwrap();
+        let c = Copy { root: Scratch::short("sa-fold"), m };
+        copy(&from, &c.dir());
+        c
+    }
+
+    pub fn dir(&self) -> PathBuf {
+        self.root.join("recordings").join(&self.m.device.id).join(&self.m.id)
+    }
+
+    /// Changes the manifest, on disk too.
+    pub fn change(&mut self, change: impl FnOnce(&mut Manifest)) {
+        let before = self.dir();
+        change(&mut self.m);
+        std::fs::create_dir_all(self.dir().parent().unwrap()).unwrap();
+        if before != self.dir() {
+            std::fs::rename(before, self.dir()).unwrap();
+        }
+        std::fs::write(self.dir().join("manifest.json"), serde_json::to_vec(&self.m).unwrap()).unwrap();
+    }
+
+    pub fn rows(&self, rows: &str) {
+        std::fs::write(self.dir().join("device_state.jsonl"), rows).unwrap();
+    }
+
+    pub fn body(&self) -> Arc<Body> {
+        let id = if self.m.device.platform == Some(Platform::Ios) { "iPhone-Duo" } else { "pixel_fold" };
+        sim_body::body::get(id).unwrap()
+    }
+
+    pub fn open(&self) -> Result<Option<Fold>, String> {
+        Fold::open(&self.dir(), &self.m, &self.body())
+    }
+
+    /// Makes this thread's scene methods read this copy until the guard goes.
+    pub fn serve(&self) -> Served {
+        let target = crate::stream::Target {
+            platform: self.m.device.platform.unwrap_or(Platform::Android),
+            udid: self.m.device.id.clone(),
+            name: self.m.device.id.clone(),
+            state: sim_core::device::DeviceState::Booted,
+            avd_dir: None,
+            screen: None,
+            set: None,
+        };
+        let media = Arc::new(crate::stream::HostMedia);
+        let recording = Recording::new(&crate::record::HOST, self.root.join("recordings"), media, target);
+        RECORDINGS.set(Some(recording));
+        Served
+    }
+
+    /// A frame of a plain color for its screen, as `recording_frame` would give it: the last at or before `t`.
+    fn plain(&self, t: u64) -> Frame {
+        let pictures = if self.dir().join("video/index.jsonl").is_file() {
+            segment_pictures(&self.dir(), &self.m).unwrap()
+        } else {
+            self.m.video.as_ref().unwrap().pictures.clone()
+        };
+        let p = picture_at(&pictures, t).unwrap();
+        let [r, g, b] = if p.width < p.height { OUTER } else { INNER };
+        Frame { width: p.width, height: p.height, rgba: [r, g, b, 255].repeat((p.width * p.height) as usize) }
+    }
+}
+
+pub(crate) struct Served;
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        RECORDINGS.set(None);
+    }
+}
+
+fn color(f: &Option<Arc<Frame>>) -> Option<[u8; 3]> {
+    f.as_ref().map(|f| [f.rgba[0], f.rgba[1], f.rgba[2]])
+}
+
+/// The three fold recordings of the corpus: closed, opening, open and closing again, each glass with
+/// its own picture and the hinge where the track has it.
+#[test]
+fn a_recorded_fold_has_its_angle_and_each_screens_picture() {
+    for (name, swaps, angles) in [
+        ("fold-duo", [1_966_333_333, 6_000_333_333], [(1_500_000_000, 45.0), (1_947_777_777, 85.3), (5_063_333_333, 84.3)]),
+        ("fold-duo-segments", [1_966_655_555, 6_000_000_000], [(1_500_000_000, 45.0), (1_947_777_777, 85.3), (5_063_333_333, 84.3)]),
+        ("fold-pixel", [1_400_333_333, 5_700_333_333], [(1_050_000_000, 4.5), (1_400_000_000, 36.0), (1_550_000_000, 49.5)]),
+    ] {
+        let c = Copy::new(name);
+        let mut fold = c.open().unwrap().expect("a fold");
+        let mut at = |t| fold.at(t, None, &mut |t| Ok(c.plain(t))).unwrap();
+        for (t, want) in angles {
+            let hinge = at(t).glasses.unwrap().hinge;
+            assert!((hinge - want).abs() < 0.2, "{name} at {t}: {hinge}, not {want}");
+        }
+        let see = |s: Shown| (s.glasses.unwrap().live.display, color(&s.live), color(&s.other));
+        assert_eq!(see(at(S / 2)), (Display::Outer, Some(OUTER), None), "{name}: the inner screen has shown nothing yet");
+        // The WebM's frame times are whole milliseconds.
+        assert_eq!(see(at(swaps[0] - 2_000_000)).0, Display::Outer, "{name}");
+        assert_eq!(see(at(swaps[0] + 1_000_000)), (Display::Inner, Some(INNER), Some(OUTER)), "{name}");
+        assert_eq!(see(at(4 * S - 1)), (Display::Inner, Some(INNER), Some(OUTER)), "{name}");
+        assert_eq!(see(at(swaps[1] + 1_000_000)), (Display::Outer, Some(OUTER), Some(INNER)), "{name}");
+        assert_eq!((at(0).glasses.unwrap().hinge, at(3_500_000_000).glasses.unwrap().hinge), (0.0, 180.0), "{name}");
+    }
+}
+
+#[test]
+fn a_callers_hinge_wins_and_the_pictures_stay_the_recordings() {
+    let c = Copy::new("fold-pixel");
+    let mut fold = c.open().unwrap().unwrap();
+    let mut at = |script| fold.at(3 * S / 2, script, &mut |t| Ok(c.plain(t))).unwrap();
+    let (own, asked) = (at(None), at(Some(120.0)));
+    assert_eq!((own.glasses.unwrap().hinge, asked.glasses.unwrap().hinge), (45.0, 120.0));
+    assert_eq!((color(&asked.live), color(&asked.other)), (Some(INNER), Some(OUTER)));
+}
+
+#[test]
+fn a_device_that_couldnt_be_read_keeps_its_last_angle() {
+    let c = Copy::new("fold-pixel");
+    c.rows(concat!(
+        "{\"t\":500000000}\n",
+        "{\"t\":1000000000,\"angle\":20.0,\"moving\":true}\n",
+        "{\"t\":2000000000,\"angle\":80.0,\"moving\":true}\n",
+        "{\"t\":3000000000,\"unknown\":true}\n",
+        "{\"t\":4000000000,\"screen\":\"off\"}\n",
+        "{\"t\":5000000000,\"angle\":180.0,\"screen\":\"on\"}\n",
+    ));
+    let mut fold = c.open().unwrap().unwrap();
+    let angles = [0, 500, 1_000, 1_500, 2_500, 3_500, 4_500, 5_500].map(|ms| fold.angle(ms * 1_000_000));
+    let no_line = "80 and not a line to the gap, which has no angle";
+    assert_eq!(angles, [None, None, Some(20.0), Some(50.0), Some(80.0), Some(80.0), Some(80.0), Some(180.0)], "{no_line}");
+    let mut at = |t| fold.at(t, None, &mut |t| Ok(c.plain(t))).unwrap();
+    assert_eq!(at(0).glasses.unwrap().hinge, 0.0, "nothing said yet: shut, as the outer screen rests");
+    let gap = at(3 * S + S / 2);
+    assert_eq!((color(&gap.live), color(&gap.other)), (Some(INNER), Some(OUTER)), "the pictures go on through a gap");
+    let off = at(4 * S + S / 2);
+    assert!(off.live.is_none() && off.other.is_none(), "the screen is off");
+    assert_eq!(off.glasses.unwrap().hinge, 80.0);
+}
+
+#[test]
+fn a_recording_without_the_track_or_the_pictures_has_no_fold() {
+    let without = |change: &dyn Fn(&mut Manifest)| {
+        let mut c = Copy::new("fold-duo");
+        c.change(change);
+        c.open().map(|f| f.is_some())
+    };
+    assert_eq!(without(&|_| {}), Ok(true));
+    assert_eq!(without(&|m| m.tracks.device_state = None), Ok(false));
+    assert_eq!(without(&|m| m.video.as_mut().unwrap().pictures.clear()), Ok(false));
+    assert_eq!(without(&|m| m.video = None), Ok(false));
+    let empty = Copy::new("fold-duo");
+    empty.rows("");
+    assert!(empty.open().unwrap().is_none());
+    let phone = sim_body::body::get("pixel_9").unwrap();
+    assert!(Fold::open(&empty.dir(), &Copy::new("fold-duo").m, &phone).unwrap().is_none(), "one screen");
+    std::fs::remove_file(empty.dir().join("device_state.jsonl")).unwrap();
+    assert!(empty.open().err().unwrap().contains("device_state.jsonl"));
+}
+
+/// Without names in `video.pictures` the picture's shape says the screen, where the recording doesn't
+/// list the device's own; a shape that isn't one screen's says nothing.
+#[test]
+fn a_picture_without_a_name_is_told_by_its_shape_or_not_at_all() {
+    let picture = |t_ns, (width, height), display: Option<&str>| Picture {
+        t_ns,
+        width,
+        height,
+        display: display.map(str::to_owned),
+        ..Picture::default()
+    };
+    let listed = Copy::new("fold-duo").m.device.displays;
+    let (outer, inner, square) = ((328, 480), (480, 336), (400, 400));
+    let duo = sim_body::body::get("iPhone-Duo").unwrap();
+    let is = |of: &[((u32, u32), Option<&str>)], displays: &[DeviceDisplay]| {
+        let pictures: Vec<_> = (0..).zip(of).map(|(t, (size, name))| picture(t, *size, *name)).collect();
+        screens(&pictures, displays, &duo).map(|s| s.into_iter().map(|(_, d)| d).collect::<Vec<_>>())
+    };
+    let both = Some(vec![Display::Outer, Display::Inner]);
+    assert_eq!(is(&[(outer, None), (inner, None)], &[]), both);
+    assert_eq!(is(&[(outer, Some("outer")), (inner, Some("inner"))], &listed), both);
+    assert_eq!(is(&[(outer, Some("outer")), (square, Some("inner"))], &[]), both, "a name is taken as it is");
+    assert_eq!(is(&[(outer, None), (square, None)], &[]), None, "neither screen's shape");
+    assert_eq!(is(&[(outer, Some("outer")), (inner, None)], &listed), None, "it lists the screens and couldn't tell");
+    assert_eq!(is(&[(outer, Some("rear"))], &[]), None, "a name from a newer simee");
+    // The recording as a whole: drawn with its fold, or why not.
+    let mut c = Copy::new("fold-pixel");
+    let unnamed = |m: &mut Manifest| m.video.as_mut().unwrap().pictures.iter_mut().for_each(|p| p.display = None);
+    c.change(unnamed);
+    assert!(c.open().err().unwrap().contains("which of the two screens"));
+    c.change(|m| m.device.displays.clear());
+    let shown = c.open().unwrap().unwrap().at(5 * S / 2, None, &mut |t| Ok(c.plain(t))).unwrap();
+    assert_eq!((color(&shown.live), color(&shown.other)), (Some(INNER), Some(OUTER)));
+}
+
+/// The screens go black as the Duo swaps them: each glass keeps what it showed before.
+#[test]
+fn blank_and_broken_frames_of_a_swap_give_way_to_the_one_before() {
+    let c = Copy::new("fold-duo");
+    let read = |t: u64| {
+        let mut f = c.plain(t);
+        match t {
+            1_700_000_000..1_900_000_000 => f.rgba.fill(0),
+            1_900_000_000..1_966_000_000 => return Err("a damaged frame".into()),
+            _ => {}
+        }
+        Ok(f)
+    };
+    let mut fold = c.open().unwrap().unwrap();
+    let mut asked = Vec::new();
+    let shown = fold
+        .at(5 * S / 2, None, &mut |t| {
+            asked.push(t);
+            read(t)
+        })
+        .unwrap();
+    assert_eq!(color(&shown.other), Some(OUTER), "neither black nor an error");
+    let last = asked.iter().filter(|t| **t < 1_966_000_000).min().unwrap();
+    assert!((1_600_000_000..1_700_000_000).contains(last), "the newest from before the black: {last}");
+    // A verdict is kept: the next picture searches nothing, and reads only what the search pushed out.
+    let mut again = Vec::new();
+    let next = fold.at(5 * S / 2, None, &mut |t| {
+        again.push(t);
+        read(t)
+    });
+    assert_eq!(color(&next.unwrap().other), Some(OUTER));
+    assert!(again.iter().all(|t| *t > 2 * S), "{again:?}");
+    fold.at(5 * S / 2, None, &mut |t| panic!("read again at {t}")).unwrap();
+    // A damaged frame that has to be shown is an error, as in any recording.
+    let e = c.open().unwrap().unwrap().at(S / 2, None, &mut |_| Err("damaged".into())).err();
+    assert_eq!(e.as_deref(), Some("damaged"));
+    let mut reads = 0;
+    let missing = &mut |_: u64| {
+        reads += 1;
+        Err("unsupported: no decoder".to_owned())
+    };
+    assert!(c.open().unwrap().unwrap().at(2 * S, None, missing).err().unwrap().starts_with("unsupported"));
+    assert_eq!(reads, 1, "no frame after the first is tried");
+}
+
+/// Whether the recording's video can be decoded here: a WebM and, without OpenH264, H.264 need the
+/// host's ffmpeg (CI has it and sets `SIMEE_REQUIRE_FFMPEG`).
+pub(crate) fn decodes() -> bool {
+    let status = sim_core::ffmpeg::status();
+    let found = status.require().is_ok();
+    assert!(found || std::env::var_os("SIMEE_REQUIRE_FFMPEG").is_none(), "SIMEE_REQUIRE_FFMPEG is set and there is no ffmpeg");
+    if !found {
+        eprintln!("SKIP: no ffmpeg to decode the recording");
+    }
+    found
+}
+
+/// Each frame asked for is the frame that comes, the first of a segment too.
+#[test]
+fn the_frame_named_is_the_frame_read() {
+    if !decodes() {
+        return;
+    }
+    for name in ["fold-duo", "fold-duo-segments"] {
+        let c = Copy::new(name);
+        let _served = c.serve();
+        let times = c.open().unwrap().unwrap().times;
+        for t in [0, 29, 57, 58, 59, 117, 118, 177, 178, 179, 180].map(|i| times[i]) {
+            let got = call(&mut Session::default(), "recording_frame", &json!({"id": c.m.id, "t_ns": t + TICK_NS})).unwrap();
+            assert_eq!(got["t_ns"].as_u64(), Some(t), "{name}");
+        }
+    }
+}

@@ -228,6 +228,7 @@ mod refuse_early;
 mod relocate;
 mod route;
 pub mod scene;
+mod scene_fold;
 mod scene_layout;
 mod scene_play;
 mod scene_record;
@@ -318,6 +319,7 @@ pub use record::{
     Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
     set_log_sources,
 };
+pub use scene_fold::Shown;
 pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};
 pub use sim_api_camera::device::source_kind;
 pub use sim_camera::device::DeviceKind;
