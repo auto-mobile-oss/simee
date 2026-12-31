@@ -531,6 +531,40 @@ fn record_stock_take_has_the_logs_track() {
     assert!(raw.starts_with("{\"t\":") && raw.contains("boom"), "{raw}");
 }
 
+/// A source that goes on past its stop, and a reaper's tick that comes after it: the file was closed, and is
+/// sealed by then (#6298).
+#[cfg(unix)]
+#[test]
+fn record_stock_logs_take_no_line_after_the_stop() {
+    let rig = Rig::new();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let reader = Mutex::new(Some(reader));
+    rig.rec.set_log_sources(Arc::new(move |_, _| {
+        Ok(vec![LogSource {
+            name: "logcat".into(),
+            clock: "host-wall".into(),
+            format: super::super::logs::Format::Logcat(sim_core::logline::LogcatFormat::Epoch),
+            timebase: None,
+            lines: Box::new(std::io::BufReader::new(reader.lock().unwrap().take().unwrap())),
+            stop: Box::new(|| {}),
+        }])
+    }));
+    let (started, from) = rig.start(json!({"backend": "stock"}));
+    let id = started["id"].as_str().unwrap();
+    let take = rig.rec.stock_take(id).unwrap();
+    let file = rig.rec.store.dir("emulator-5554", id).unwrap().join("logs/logcat.jsonl");
+    take.close_logs();
+    let closed = fs::read(&file).unwrap();
+    std::io::Write::write_all(&mut writer, format!("{}  10  11 E Crash: late\n", super::super::tests::epoch_now()).as_bytes()).unwrap();
+    // Its end: the reader has staged the line by the time it is gone.
+    drop(writer);
+    std::thread::sleep(Duration::from_millis(200));
+    take.tick(from);
+    // What was still buffered is written as the file goes.
+    drop(std::mem::take(&mut *take.logs.lock().unwrap()));
+    assert_eq!(fs::read(&file).unwrap(), closed);
+}
+
 #[cfg(unix)]
 #[test]
 fn record_stock_without_logs_has_no_logs_track() {

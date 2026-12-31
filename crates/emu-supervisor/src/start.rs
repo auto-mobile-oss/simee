@@ -65,7 +65,8 @@ pub fn hand_over() -> Result<(), String> {
     sys::keep_only_stdio().map_err(|e| format!("close_range: {e}"))
 }
 
-fn send(socket: &OwnedFd, fd: &OwnedFd) -> rustix::io::Result<()> {
+/// Sends a byte with `fd` over a Unix socket.
+pub fn send(socket: impl AsFd, fd: &OwnedFd) -> rustix::io::Result<()> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     let fds = [fd.as_fd()];
@@ -74,7 +75,8 @@ fn send(socket: &OwnedFd, fd: &OwnedFd) -> rustix::io::Result<()> {
     Ok(())
 }
 
-fn receive(socket: impl AsFd) -> rustix::io::Result<Option<OwnedFd>> {
+/// Takes a byte and the descriptor that came with it; none when it came alone or the other end is gone.
+pub fn receive(socket: impl AsFd) -> rustix::io::Result<Option<OwnedFd>> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let mut byte = [0];

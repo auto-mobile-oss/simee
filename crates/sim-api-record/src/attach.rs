@@ -17,6 +17,7 @@ use sim_core::perf::record::{self as perf_record, Records};
 use sim_recording::recording::attach::{
     file_name, kind_of_record, overlaps_recording, record_range, resolve_range, unique_name, valid_kind,
 };
+use sim_recording::recording::files::AttachmentSeals;
 use sim_recording::recording::{Attachment, Manifest, RecordingStore};
 
 use super::{Recorders, need_id};
@@ -149,40 +150,50 @@ fn attach(store: &RecordingStore, device: &str, seen: &Manifest, request: Reques
         return Ok((a.clone(), now.manifest.attachments));
     }
     let part = make_part(src, &attachments, record.is_some()).map_err(|e| format!("{}: {e}", src.display()))?;
+    // Its checksums too, before the lock.
+    let seals = part.file_name().and_then(|n| n.to_str()).and_then(|part| AttachmentSeals::read(&attachments, part).ok());
     let explicit = request.name.is_some();
     let placed = std::cell::RefCell::new(None::<PathBuf>);
+    let attach = |m: &mut Manifest| -> Result<Attachment, String> {
+        if let Some(r) = record
+            && let Some(a) = m.attachments.iter().find(|a| a.record_id.as_deref() == Some(r.id.as_str()))
+        {
+            return Ok(a.clone());
+        }
+        // Names taken by the manifest, and by files a failed attach left behind.
+        let mut taken: Vec<String> = m.attachments.iter().map(|a| a.name.clone()).collect();
+        if let Ok(rd) = fs::read_dir(&attachments) {
+            taken.extend(rd.filter_map(|e| e.ok()?.file_name().into_string().ok()));
+        }
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        if explicit && taken.contains(&name.as_str()) {
+            return Err(format!("`{name}` is in this recording's attachments already: pick another `name`"));
+        }
+        let name = unique_name(&taken, &name);
+        let (t0_ns, t1_ns) = resolve_range(request.t0, request.t1, from_record, range_limit(m))?;
+        let dest = attachments.join(&name);
+        fs::rename(&part, &dest).map_err(|e| format!("attachments/{name}: {e}"))?;
+        *placed.borrow_mut() = Some(dest);
+        let a = Attachment {
+            name: name.clone(),
+            path: format!("attachments/{name}"),
+            kind: request.kind.clone(),
+            t0_ns,
+            t1_ns,
+            record_id: record.map(|r| r.id.clone()),
+            extra: record.and_then(|r| r.summary.get(SOURCE)).map(|s| (SOURCE.to_owned(), s.clone())).into_iter().collect(),
+        };
+        m.attachments.push(a.clone());
+        Ok(a)
+    };
     let result = store
-        .update(device, &seen.id, |m| -> Result<Attachment, String> {
-            if let Some(r) = record
-                && let Some(a) = m.attachments.iter().find(|a| a.record_id.as_deref() == Some(r.id.as_str()))
-            {
-                return Ok(a.clone());
-            }
-            // Names taken by the manifest, and by files a failed attach left behind.
-            let mut taken: Vec<String> = m.attachments.iter().map(|a| a.name.clone()).collect();
-            if let Ok(rd) = fs::read_dir(&attachments) {
-                taken.extend(rd.filter_map(|e| e.ok()?.file_name().into_string().ok()));
-            }
-            let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-            if explicit && taken.contains(&name.as_str()) {
-                return Err(format!("`{name}` is in this recording's attachments already: pick another `name`"));
-            }
-            let name = unique_name(&taken, &name);
-            let (t0_ns, t1_ns) = resolve_range(request.t0, request.t1, from_record, range_limit(m))?;
-            let dest = attachments.join(&name);
-            fs::rename(&part, &dest).map_err(|e| format!("attachments/{name}: {e}"))?;
-            *placed.borrow_mut() = Some(dest);
-            let a = Attachment {
-                name: name.clone(),
-                path: format!("attachments/{name}"),
-                kind: request.kind.clone(),
-                t0_ns,
-                t1_ns,
-                record_id: record.map(|r| r.id.clone()),
-                extra: record.and_then(|r| r.summary.get(SOURCE)).map(|s| (SOURCE.to_owned(), s.clone())).into_iter().collect(),
+        .update_sealing(device, &seen.id, |m| {
+            let attached = attach(m);
+            let sealed = match (&attached, placed.borrow().is_some()) {
+                (Ok(a), true) => seals.map(|s| s.named(&a.name)),
+                _ => Some(Vec::new()),
             };
-            m.attachments.push(a.clone());
-            Ok(a)
+            (attached, sealed)
         })
         .map_err(|e| format!("manifest: {e}"))
         .and_then(|r| r);

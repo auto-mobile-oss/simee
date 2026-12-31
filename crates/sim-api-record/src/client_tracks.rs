@@ -30,6 +30,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use sim_recording::recording::client::{self, Batch, Batches, Checked, Ledger, Place, Stamps, Timeline};
+use sim_recording::recording::files::withdraw;
 use sim_recording::recording::track::{TrackWriter, index_path};
 use sim_recording::recording::{ClientTrack, Manifest, RecordingStore, State};
 
@@ -216,6 +217,15 @@ impl Live {
         let tracks = self.of(id);
         let mut tracks = tracks.lock().unwrap_or_else(|p| p.into_inner());
         tracks.entry(track.to_owned()).or_default().fail = Some(part.to_vec());
+    }
+
+    /// Tests: an earlier write left `part` in the track's file and couldn't be cut off.
+    #[cfg(test)]
+    pub(super) fn tear(&self, id: &str, file: &Path, track: &str, part: &[u8]) {
+        let tracks = self.of(id);
+        let mut tracks = tracks.lock().unwrap_or_else(|p| p.into_inner());
+        let left = fs::OpenOptions::new().append(true).open(file).and_then(|mut f| io::Write::write_all(&mut f, part));
+        tracks.entry(track.to_owned()).or_default().torn = left.is_ok();
     }
 
     /// Tests: the recordings kept, and how many of their files are open.
@@ -501,6 +511,10 @@ impl Running<'_> {
     fn write(&self, track: &mut Track, named: &Named, rows: Vec<Checked>) -> Result<Batch, String> {
         let file = client_dir(self.dir)?.join(format!("{}.jsonl", named.name));
         let placed = track.ledger.place(rows, i64::try_from((self.now_ns)()).unwrap_or(i64::MAX))?;
+        if track.torn {
+            // Rows that are about to be cut off may have been listed, and copied, meanwhile.
+            withdraw(self.dir, &client::file(&named.name)).map_err(|e| format!("the rows weren't written: files.jsonl: {e}"))?;
+        }
         track.write(&file, &placed)?;
         Ok(placed)
     }
@@ -612,6 +626,8 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
     let dest = dir.join(format!("{}.jsonl", named.name));
     // Whether a track of that name was there, once this one is in its place.
     let mut placed = None;
+    // Whether the old rows lost their seal, also when they are still there.
+    let mut withdrawn = false;
     let updated = store.update(device, id, |m| -> Result<(bool, bool), String> {
         if m.state.is_live() {
             return Err(still_live(id));
@@ -628,6 +644,11 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
         let entry = named.entry(&mut changed)?;
         entry.count = batch.after.rows;
         entry.redacted_fields = batch.redacted;
+        if fs::symlink_metadata(&dest).is_ok() {
+            // Whoever copied the old rows is told that these are others.
+            withdraw(&recording, &client::file(&named.name)).map_err(|e| format!("files.jsonl: {e}"))?;
+            withdrawn = true;
+        }
         // The old index goes first: a reader does without one, but not with another track's.
         remove_file_if_there(&index_path(&dest))
             .and_then(|()| fs::rename(&part.0, &dest))
@@ -637,6 +658,9 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
         placed = Some(old.is_some());
         Ok((old.is_some(), false))
     });
+    if placed.is_some() || withdrawn {
+        crate::files::settle_soon(store, device, id);
+    }
     let (replaced, unchanged) = match updated {
         Ok(done) => done?,
         Err(e) => {

@@ -13,5 +13,5 @@ Answers the system calls Android needs and a container without host root can't m
 - `serve.rs` (the loop that takes one waiting call at a time and answers it: loop devices, BPF, limits, priorities, socket buffers, timers)
 - `start.rs` (starting the supervisor, passing it the filter's listener, and closing the launcher's descriptors)
 - `status.rs` (thread ids and id maps read from `/proc`; pure)
-- `sys.rs` (the crate's only `unsafe`: `seccomp`, its listener's `ioctl`s, `unshare(CLONE_FS)`, `prlimit`, `close_range`)
+- `sys.rs` (the crate's only `unsafe`: `seccomp`, its listener's `ioctl`s, `unshare(CLONE_FS)`, `prlimit`, `close_range`, and a TAP device for `emu-container`)
 - `table.rs` (BPF maps, programs and attachments kept in memory, with limits on what a container may store; pure)

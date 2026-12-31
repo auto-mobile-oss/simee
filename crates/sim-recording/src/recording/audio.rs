@@ -26,8 +26,10 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::SEGMENT_NS;
+use super::files::{Sealed, hex};
 use sim_core::perf::{private_dir, private_file};
 
 /// The directory of a recording's live audio.
@@ -229,6 +231,9 @@ pub struct Writer {
     dir: PathBuf,
     cutter: Cutter,
     file: Option<(u64, File)>,
+    /// The open segment's bytes so far and their checksum.
+    hash: (u64, Sha256),
+    closed: Vec<Sealed>,
     index: File,
     summary: Summary,
 }
@@ -239,7 +244,15 @@ impl Writer {
         let dir = take_dir.join(DIR);
         private_dir(&dir)?;
         let index = private_file().create(true).append(true).open(take_dir.join(INDEX))?;
-        Ok(Writer { dir, cutter: Cutter::new(origin_mono_ns, rate), file: None, index, summary: Summary::default() })
+        Ok(Writer {
+            dir,
+            cutter: Cutter::new(origin_mono_ns, rate),
+            file: None,
+            hash: Default::default(),
+            closed: Vec::new(),
+            index,
+            summary: Summary::default(),
+        })
     }
 
     pub fn rate(&self) -> u32 {
@@ -259,10 +272,13 @@ impl Writer {
                     if self.file.as_ref().is_none_or(|(open, _)| *open != seq) {
                         let file = private_file().create_new(true).write(true).open(self.dir.join(segment_file(seq)))?;
                         self.file = Some((seq, file));
+                        self.hash = Default::default();
                     }
                     let bytes: Vec<u8> = pcm[range.start * CHANNELS..range.end * CHANNELS].iter().flat_map(|s| s.to_le_bytes()).collect();
                     if let Some((_, file)) = self.file.as_mut() {
                         file.write_all(&bytes)?;
+                        self.hash.0 += bytes.len() as u64;
+                        self.hash.1.update(&bytes);
                     }
                     self.summary.bytes += bytes.len() as u64;
                     self.summary.frames += range.len() as u64;
@@ -282,8 +298,16 @@ impl Writer {
         let mut text = serde_json::to_vec(&line).map_err(io::Error::other)?;
         text.push(b'\n');
         self.index.write_all(&text)?;
+        let (bytes, hash) = std::mem::take(&mut self.hash);
+        let sha256 = hex(&hash.finalize());
+        self.closed.push(Sealed { path: format!("{DIR}/{}", segment_file(line.seq)), bytes, sha256 });
         self.summary.segments += 1;
         Ok(())
+    }
+
+    /// The segments closed since the last call, for the files journal ([`super::files`]).
+    pub fn take_closed(&mut self) -> Vec<Sealed> {
+        std::mem::take(&mut self.closed)
     }
 
     /// Closes the open segment and the index.

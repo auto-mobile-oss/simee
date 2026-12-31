@@ -35,8 +35,6 @@ container	biometricAuth --action match --modality fingerprint	always	does not su
 container	sendSms --phoneNumber 5551234 --message hello	always	'sms' isn't available on a device in a container	no modem in a container (#210)
 container	phoneCall --action call --phoneNumber 5551234	always	'gsm' isn't available on a device in a container	no modem in a container (#210)
 container	phoneCall --action cancel --phoneNumber 5551234	always	'gsm' isn't available on a device in a container	no modem in a container (#210)
-container	setDeviceState --networkCondition {"profile":"3g"}	always	'(gsm|network)' isn't available on a device in a container	no network shaping in a container yet (#210)
-container	setDeviceState --networkCondition {"reset":true}	always	'(gsm|network)' isn't available on a device in a container	no network shaping in a container yet (#210)
 container	videoRecording --action start	always	Encoder failed \(err=-38\)	the container's image has no working video encoder (#210)
 container	videoRecording --action stop	always	No active video recording found	nothing to stop: the recording didn't start
 container	captureAudio --seconds 1	always	audio_capture_unsupported	no gRPC service for a container yet (#210)

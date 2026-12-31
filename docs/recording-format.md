@@ -45,6 +45,11 @@ writes them now. A path in it is relative, with `/` between its parts; refuse on
 simee's own files may also be there: `manifest.lock`, `live.lock`, `.manifest.json.tmp`, `video.webm.part`, `video.tmp/`
 and any other name this page doesn't have. Skip them. They aren't part of the format and may change or go at any time.
 
+`files.jsonl` and `seal.lock` are among them. simee keeps in `files.jsonl` which files are written for good, with their
+sizes and checksums, to tell a program that copies a recording what it can take (#6298). Don't parse it, change it or
+copy it: its lines are simee's own, and a line counts only with the checks simee makes of the files as they are now. A
+recording without it, or with a damaged one, is as good as any. A copy needs neither file.
+
 ## Time
 
 Every time in a recording is in nanoseconds from the recording's start, unless its name says otherwise: `t` in a track's
@@ -169,7 +174,8 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `omitted` | list of strings |  | What the bundle left out |
+| `omitted` | list of strings |  | What of the recording isn't in the bundle: paths, a directory for all that is in it |
+| `omitted_why` | map of strings |  | Why, for each path in `omitted`: see [The bundle](#the-bundle) |
 | `rules` | u32 |  | The version of the redaction rules |
 | `state` | string | yes | `raw`, or `redacted` in a bundle |
 | `tracks` | list of strings |  | The tracks that were redacted |
@@ -524,16 +530,49 @@ How simee handles its versions today, which is no promise for later ones:
 described here, with these differences:
 
 - In `events.jsonl`, `logs/` and `network/flows.jsonl`, typed text, tokens, passwords, cookies and secret URL parameters
-  are replaced, and `redaction` says so: `state` `redacted`, the version of the `rules`, the `tracks`, and in `omitted`
-  what was left out. With `reveal: true` nothing is replaced and `state` stays `raw`.
+  are replaced, and `redaction` says so: `state` `redacted`, the version of the `rules`, and the `tracks`. With
+  `reveal: true` nothing is replaced and `state` stays `raw`.
 - Home folders are `~`, unless `reveal: true`.
-- Attachments are left out, unless `reveal: true`.
-- There are no `.idx` files.
-- `audio/` is left out, also with `reveal: true`, though `audio` in the manifest still says `segments`. So a bundle has
-  sound only when `audio.state` is `webm`: a recording with `audio_kept:` in its `warnings` loses its sound here.
-- When the recording has both forms of the video, only the WebM is in it.
-- Only `events.jsonl`, `logs/`, `network/flows.jsonl` and `perf/samples.jsonl` are in it. `device_state.jsonl` and
-  `client/` are named in `redaction.omitted`, and not in `tracks`; a track that simee doesn't know is still in the
-  manifest, without its file.
-- A range or a very long track leaves lines out, and `count` is what the bundle holds. That lines were cut, and that the
-  video isn't redacted, is in the `warnings` of the export's answer, not in the bundle.
+- It has one form of the video, the one `video.state` says. The sound is in the WebM or in `audio/`, as `audio.state`
+  says. Neither can be redacted.
+- `video`, `audio` and `tracks` in its manifest say what it holds, also where the recording's own manifest didn't: a
+  recording that was cut off, or whose manifest was rebuilt, may have a track, a video or sound that its manifest doesn't
+  name.
+- `network.bodies` is `false`.
+- There are no `.idx` files, and none of simee's own files. Of `video/` and `audio/` it has the index, `init*.mp4`,
+  `seg-*.m4s` and `seg-*.pcm`.
+- A range or a very long track leaves lines out (`device_state.jsonl` keeps the last line from before the range),
+  and `count` is what the bundle holds. That lines were cut, and that the video and the sound aren't redacted, is in the
+  `warnings` of the export's answer, not in the bundle.
+
+### Left out, or missing
+
+What the manifest of a bundle names is in the bundle. A path in `redaction.omitted` isn't, and nothing else in the
+manifest names it. The one exception is a segment that was lost: `video/index.jsonl` or `audio/index.jsonl` still has its
+line, and an index that was lost is in `omitted` while its segments are in the bundle. `redaction.omitted_why` has the
+reason for each path:
+
+| Reason | What it means |
+|---|---|
+| `not_redactable` | An attachment, which may hold secrets. With `reveal: true` it is in |
+| `not_storable` | A part of an attachment that is a link or a pipe, or has too long a name or too many bytes for the tar file |
+| `duplicate` | The same video or sound is in the bundle in its other form. Nothing is lost |
+| `unsupported` | A track that simee doesn't put in a bundle yet: `client/` and `network/bodies/` |
+| `unknown` | A track of a newer simee, or a file that the manifest doesn't name |
+| `missing` | The recording's manifest, or the index of its video or sound, named it, but the recording hadn't got it either: it was lost before the export |
+
+So, for a file you look for:
+
+- **In `omitted` with any reason but `missing`: left out.** The recording has it. Ask whoever made the bundle.
+- **In `omitted` as `missing`: lost.** The recording hasn't got it.
+- **Not in `omitted`, and nothing in the manifest names it:** the recording never had it.
+- **Named in the manifest and not in the tar file:** the tar file is damaged or was changed. Don't take it for a gap in the
+  recording.
+
+A file or directory that is there and can't be read is not `missing`: the export fails.
+
+A bundle that was unpacked and exported again keeps what the first one left out in `omitted`, with its reasons, but for
+what is in the new bundle.
+
+A directory in `omitted` stands for all that is in it. A bundle that has `omitted` and no `omitted_why` was written by an
+older simee: it names attachments, `client/` and `device_state.jsonl` that were left out, but not a missing `audio/`. Exported again by this simee, those paths still have no reason.
