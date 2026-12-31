@@ -270,7 +270,8 @@ Offering SVE would mean switching records of up to 8 KiB, and `ZA` many times th
 A traced thread in a stop sleeps, so each resume wakes it on its CPU. The supervisor spins on `waitpid`, then yields,
 then sleeps between looks; it has nothing to block on with a time limit. `PTRACE_SYSEMU` instead of the filter's trap
 was not taken: at a system call stop arm64 uses `x7` for the direction and restores it over what the tracer wrote. The
-measurements in [research](../research/arm64-translator.md#the-stub) are of the signal handler design and not of this.
+measurements in [research](../research/arm64-translator.md#the-stub) are of the signal handler design; what tracing
+costs beside it is in [research](../research/arm64-translator.md#a-trapped-call-before-and-after-tracing).
 
 ### Tests
 
