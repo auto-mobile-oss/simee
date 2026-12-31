@@ -36,7 +36,8 @@ pub struct Source {
 }
 
 /// What starts the reader of a device's state. It returns at once: connecting is its thread's work.
-/// `None` for a device that says nothing of its state, whose recordings then have no such track.
+/// `None` for a device that says nothing of its state, whose recordings then have no such track; one that
+/// takes connecting to find that out pushes nothing.
 pub type Sources = dyn Fn(&Target, Readings) -> Result<Option<Source>, String> + Send + Sync;
 
 /// The host's: each platform's reader is a module of its own.
@@ -64,6 +65,8 @@ struct Staged {
     rows: Coalescer,
     /// The recording has ended: what comes now isn't its.
     closed: bool,
+    /// The source has a device to read, and has said nothing of it yet.
+    expected: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -84,6 +87,7 @@ impl Readings {
     pub fn push(&self, mono_ns: u64, state: State) {
         let mut staged = lock(&self.staged);
         if !staged.closed {
+            staged.expected = false;
             staged.rows.push(self.t(mono_ns), state);
         }
     }
@@ -92,8 +96,15 @@ impl Readings {
     pub fn gap(&self, mono_ns: u64) {
         let mut staged = lock(&self.staged);
         if !staged.closed {
+            staged.expected = false;
             staged.rows.gap(self.t(mono_ns));
         }
+    }
+
+    /// The device has a state, which reading takes a while: a recording that ends or is saved before the
+    /// first [`Readings::push`] or [`Readings::gap`] warns that it has none.
+    pub fn expect(&self) {
+        lock(&self.staged).expected = true;
     }
 
     /// The device states that its hinge goes from `min` to `max` degrees: angles pushed later are kept
@@ -111,9 +122,13 @@ impl Readings {
 
     /// What to warn of a recording of `from..=until`, `gap` when its rows have one.
     fn warnings(&self, gap: bool, from: i64, until: i64) -> Vec<String> {
-        let late = lock(&self.staged).rows.late(from, until);
+        let (late, expected) = {
+            let staged = lock(&self.staged);
+            (staged.rows.late(from, until), staged.expected)
+        };
         let gap = gap.then(|| gap_warning("device_state"));
-        gap.into_iter().chain((late > 0).then(|| format!("late:device_state ({late} readings left out)"))).collect()
+        let none = expected.then(|| "error: device state: the recording ended before it was read".to_owned());
+        gap.into_iter().chain(none).chain((late > 0).then(|| format!("late:device_state ({late} readings left out)"))).collect()
     }
 }
 

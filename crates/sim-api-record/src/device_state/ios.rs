@@ -226,7 +226,8 @@ mod tracker {
 
 #[cfg(target_os = "macos")]
 mod host {
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::{Child, Command, Stdio};
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant, SystemTime};
@@ -249,10 +250,17 @@ mod host {
     /// How often the screens are while it moves, and for [`MOVED`] after SpringBoard last said so.
     const LOOK_MOVING: Duration = Duration::from_millis(33);
     const MOVED: Duration = Duration::from_secs(2);
-    /// How long `log show` may take to say where the hinge rests before the lit screen decides.
-    const REST_READ: Duration = Duration::from_secs(10);
-    /// How long after losing the device to look for it again.
-    const RETRY: Duration = Duration::from_secs(2);
+
+    /// How long the reader waits; a test's are shorter.
+    #[derive(Clone, Copy)]
+    struct Waits {
+        /// How long `log show` may take to say where the hinge rests before the lit screen decides.
+        rest_read: Duration,
+        /// How long after losing the device to look for it again.
+        retry: Duration,
+    }
+
+    const WAITS: Waits = Waits { rest_read: Duration::from_secs(10), retry: Duration::from_secs(2) };
     /// How long ending the source waits for its thread before it ends the logs that thread reads.
     const STOP_WAIT: Duration = Duration::from_millis(900);
 
@@ -263,69 +271,129 @@ mod host {
         Stop,
     }
 
-    /// The pids of the `log` programs whose output is still open: only those may be signaled, since the pid
-    /// of one that exited may be another process's.
-    type Open = Arc<Mutex<Vec<i32>>>;
+    /// Ends a `log stream` when simee is gone without having ended it (killed, crashed). `log` sees that its
+    /// output is closed only at its next line, and SpringBoard logs no pose while the hinge rests. A shell
+    /// waits on a pipe this process holds: a line there says the log is over, and its end without one that
+    /// simee is.
+    struct Guard(Child);
+
+    impl Guard {
+        fn start(pid: i32) -> std::io::Result<Guard> {
+            use std::os::unix::process::CommandExt;
+            Command::new("/bin/sh")
+                .args(["-c", "read -r over || kill \"$1\"", "simee-log-guard", &pid.to_string()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                // What ends simee's group doesn't end it.
+                .process_group(0)
+                .spawn()
+                .map(Guard)
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if let Some(mut pipe) = self.0.stdin.take() {
+                let _ = pipe.write_all(b"\n");
+            }
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The `log` programs whose output is still open: only those may be signaled, since the pid of one that
+    /// exited may be another process's.
+    type Open = Arc<Mutex<Vec<(i32, Option<Guard>)>>>;
 
     fn end_logs(open: &Open) {
-        for pid in lock(open).iter() {
+        for (pid, _) in lock(open).iter() {
             let _ = procs::terminate(*pid);
         }
     }
 
-    /// `None` unless `target` is an iPhone Duo.
+    /// A `log`'s pid and output.
+    type LogPipe = (i32, Box<dyn Read + Send>);
+
+    /// A booted device whose hinge is read; the tests have one of their own.
+    trait Duo {
+        /// Starts `log` in the device.
+        fn log(&self, args: &[String]) -> Result<LogPipe, String>;
+        /// The screen in use and its rotation, when either changed.
+        fn look(&mut self) -> Option<Change>;
+        /// `None` where the device doesn't say.
+        fn screen(&self) -> Option<Screen>;
+        /// Whether the hinge moves, or did until a moment ago.
+        fn folding(&mut self, now: bool);
+        /// Whether a turn waits to be believed.
+        fn holding(&self) -> bool;
+        /// SpringBoard's pid and how many seconds it has run, and where the hinge rested at the first look.
+        fn springboard(&self) -> (Option<(i32, u64)>, AtRest);
+    }
+
+    /// Reaches the device: `None` for one that doesn't fold.
+    type Reach = Box<dyn FnMut() -> Result<Option<Box<dyn Duo>>, String> + Send>;
+
+    /// Reads `target` if it is an iPhone Duo; of another nothing is ever pushed.
     pub fn source(target: &Target, into: Readings) -> Result<Option<Source>, String> {
         let (udid, set) = (target.udid.clone(), target.set.clone());
-        let folds = autoreleasepool(|| {
-            let context = Context::open(set.as_deref())?;
-            Ok(duo::folds(&context.device(&udid)?.info().device_type_id))
-        });
-        if !folds.map_err(|e: sim_coresim::Error| e.to_string())? {
-            return Ok(None);
-        }
-        into.hinge_range(duo::CLOSED, duo::OPEN);
+        start(into, Box::new(move || Simulator::reach(&udid, set.as_deref())), WAITS).map(Some)
+    }
+
+    fn start(into: Readings, reach: Reach, waits: Waits) -> Result<Source, String> {
         let (say, heard) = channel();
         let (done, ended) = channel::<()>();
         let open = Open::default();
-        let failed = into.clone();
-        let mut reader = Reader { udid, set, into, say: say.clone(), heard, open: open.clone(), logs: 0 };
-        std::thread::Builder::new()
+        let mut reader = Reader { reach, waits, began: mono_ns(), into, say: say.clone(), heard, open: open.clone(), logs: 0 };
+        let thread = std::thread::Builder::new()
             .name("simee-record-duo".into())
             .spawn(move || {
+                // Dropped when the thread is over, however it ends.
+                let _done = done;
+                let _fell = Fell(reader.into.clone());
                 reader.run();
-                let _ = done.send(());
             })
             .map_err(|e| format!("the reader's thread: {e}"))?;
         let stop = move || {
             let _ = say.send(Heard::Stop);
-            let over = ended.recv_timeout(STOP_WAIT).or_else(|e| match e {
-                RecvTimeoutError::Timeout => {
-                    // Stuck in a call to the simulator service: its log at least ends now. The recording
-                    // doesn't wait for the rest, and warns.
-                    end_logs(&open);
-                    ended.recv().map_err(|_| RecvTimeoutError::Disconnected)
-                }
-                e => Err(e),
-            });
-            if over.is_err() {
-                // The thread panicked: what it read last is no longer known to hold.
-                failed.gap(mono_ns());
+            if ended.recv_timeout(STOP_WAIT) == Err(RecvTimeoutError::Timeout) {
+                // Stuck in a call to the simulator service: its log at least ends now. The recording
+                // doesn't wait for the rest, and warns.
+                end_logs(&open);
+            }
+            if let Err(panic) = thread.join() {
+                // The recording warns of it.
+                std::panic::resume_unwind(panic);
             }
         };
-        Ok(Some(Source { name: "pose_log".into(), stop: Box::new(stop) }))
+        Ok(Source { name: "pose_log".into(), stop: Box::new(stop) })
+    }
+
+    /// Says when the reader's thread panics that nothing is known from then on.
+    struct Fell(Readings);
+
+    impl Drop for Fell {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.gap(mono_ns());
+            }
+        }
     }
 
     /// Why reading the device ended.
     #[derive(PartialEq)]
     enum Over {
         Stopped,
+        /// It has no hinge.
+        Rigid,
         /// The device shut down, or its log ended.
         Lost,
     }
 
     struct Reader {
-        udid: String,
-        set: Option<String>,
+        reach: Reach,
+        waits: Waits,
+        /// When the recording asked for the state: what the first look finds held then.
+        began: u64,
         into: Readings,
         say: Sender<Heard>,
         heard: Receiver<Heard>,
@@ -342,7 +410,7 @@ mod host {
 
     impl Drop for Log {
         fn drop(&mut self) {
-            if lock(&self.open).contains(&self.pid) {
+            if lock(&self.open).iter().any(|(pid, _)| *pid == self.pid) {
                 let _ = procs::terminate(self.pid);
             }
         }
@@ -352,8 +420,9 @@ mod host {
         fn run(&mut self) {
             let mut lost = false;
             loop {
-                let read = self.read();
-                if matches!(read, Ok(Over::Stopped)) {
+                let began = if lost { None } else { Some(self.began) };
+                let read = self.read(began);
+                if matches!(read, Ok(Over::Stopped | Over::Rigid)) {
                     return;
                 }
                 // One gap until the device answers again, however often it is tried.
@@ -361,7 +430,7 @@ mod host {
                     self.into.gap(mono_ns());
                 }
                 lost = true;
-                let again = Instant::now() + RETRY;
+                let again = Instant::now() + self.waits.retry;
                 loop {
                     match self.heard.recv_timeout(again.saturating_duration_since(Instant::now())) {
                         Ok(Heard::Stop) => return,
@@ -373,12 +442,13 @@ mod host {
         }
 
         /// Starts `log` in the device with `args`, for SpringBoard's pose lines.
-        fn log(&mut self, device: &Device, args: &[&str]) -> Result<Log, String> {
+        fn log(&mut self, device: &dyn Duo, args: &[&str]) -> Result<Log, String> {
             let args: Vec<String> =
                 args.iter().chain(&["--style", "ndjson", "--predicate", duo::POSE_LOG_PREDICATE]).map(|a| (*a).to_owned()).collect();
-            let (pid, out) = device.exec_stream("log", &args, &[]).map_err(|e| e.to_string())?;
+            let (pid, out) = device.log(&args)?;
             self.logs += 1;
-            lock(&self.open).push(pid);
+            // Without one the log is only left behind by a simee that is killed.
+            lock(&self.open).push((pid, Guard::start(pid).ok()));
             let log = Log { id: self.logs, pid, open: self.open.clone() };
             let (id, say, open) = (log.id, self.say.clone(), self.open.clone());
             std::thread::Builder::new()
@@ -389,7 +459,8 @@ mod host {
                             break;
                         }
                     }
-                    lock(&open).retain(|p| *p != pid);
+                    let over: Vec<_> = lock(&open).extract_if(.., |(p, _)| *p == pid).collect();
+                    drop(over);
                     let _ = say.send(Heard::End(id));
                 })
                 .map_err(|e| format!("the log's thread: {e}"))?;
@@ -397,25 +468,18 @@ mod host {
         }
 
         /// Reads the device until it is lost or the recording ends; an error when it can't be reached.
-        fn read(&mut self) -> Result<Over, String> {
-            let (_context, device, mut screens) = autoreleasepool(|| {
-                let context = Context::open(self.set.as_deref()).map_err(|e| e.to_string())?;
-                let device = context.device(&self.udid).map_err(|e| e.to_string())?;
-                if device.state() != DeviceState::Booted {
-                    return Err("not booted".to_owned());
-                }
-                let screens = Screens::open(&device)?;
-                Ok((context, device, screens))
-            })?;
-            let first = autoreleasepool(|| [screens.look(), Some(Change::Screen(screen(&device)))]);
-            let start = mono_ns();
+        /// What it finds first held since `began`, or holds from now.
+        fn read(&mut self, began: Option<u64>) -> Result<Over, String> {
+            let Some(mut device) = (self.reach)()? else { return Ok(Over::Rigid) };
+            self.into.expect();
+            self.into.hinge_range(duo::CLOSED, duo::OPEN);
+            let first = [device.look(), Some(Change::Screen(device.screen()))];
+            let start = began.unwrap_or_else(mono_ns);
             let mut tracker = Tracker::new(start);
             first.into_iter().flatten().for_each(|change| tracker.add(start, change));
-            let stream = autoreleasepool(|| self.log(&device, &["stream"]))?;
+            let stream = self.log(&*device, &["stream"])?;
             // Where the hinge rests: the past hour of this SpringBoard's log, then all of it.
-            let springboard = springboard(&self.udid);
-            let rest = AtRest { kept: springboard.as_ref().and_then(kept), lit: screens.rest };
-            let springboard = springboard.map(|(key, up_s)| (key.springboard, up_s));
+            let (springboard, rest) = device.springboard();
             let mut windows = Vec::new();
             if let Some((_, up_s)) = springboard {
                 windows.push(duo::rest_window(up_s, 0));
@@ -426,33 +490,31 @@ mod host {
             let mut windows = windows.into_iter();
             // `None` until the stream says it runs, so that no line falls between the two.
             let mut show: Option<Option<Log>> = None;
-            let rest_by = Instant::now() + REST_READ;
+            let rest_by = Instant::now() + self.waits.rest_read;
             let mut fast_until = Instant::now();
             let mut locked_at = Instant::now();
             loop {
-                autoreleasepool(|| {
-                    let at = mono_ns();
-                    screens.look().into_iter().for_each(|change| tracker.add(at, change));
-                    if locked_at.elapsed() >= LOOK {
-                        locked_at = Instant::now();
-                        tracker.add(mono_ns(), Change::Screen(screen(&device)));
-                    }
-                });
+                let at = mono_ns();
+                device.look().into_iter().for_each(|change| tracker.add(at, change));
+                if locked_at.elapsed() >= LOOK {
+                    locked_at = Instant::now();
+                    tracker.add(mono_ns(), Change::Screen(device.screen()));
+                }
                 let moving = Instant::now() < fast_until;
                 if !moving {
-                    screens.folding(false);
+                    device.folding(false);
                 }
-                let look = if moving || screens.facing.holding() { LOOK_MOVING } else { LOOK };
+                let look = if moving || device.holding() { LOOK_MOVING } else { LOOK };
                 let mut over = None;
                 let mut next = self.heard.recv_timeout(look).ok();
                 while let Some(heard) = next {
                     match heard {
                         Heard::Line(id, line) if id == stream.id => {
-                            show.get_or_insert_with(|| self.show(&device, windows.next()));
+                            show.get_or_insert_with(|| self.show(&*device, windows.next()));
                             if let Some((t, _, hinge)) = hinge(&line) {
                                 if moves(&hinge) {
                                     fast_until = Instant::now() + MOVED;
-                                    screens.folding(true);
+                                    device.folding(true);
                                 }
                                 tracker.add(t, Change::Hinge(hinge));
                             }
@@ -470,7 +532,7 @@ mod host {
                         Heard::End(id) if id == stream.id => over = Some(Over::Lost),
                         Heard::End(id) => {
                             if reads(&show, id) {
-                                show = Some(self.show(&device, windows.next()));
+                                show = Some(self.show(&*device, windows.next()));
                             }
                         }
                         Heard::Stop => {
@@ -496,9 +558,9 @@ mod host {
         }
 
         /// `log show` of the past `window`; `None` where there is none left to read or it can't run.
-        fn show(&mut self, device: &Device, window: Option<String>) -> Option<Log> {
+        fn show(&mut self, device: &dyn Duo, window: Option<String>) -> Option<Log> {
             let window = window?;
-            autoreleasepool(|| self.log(device, &["show", "--last", &window]).ok())
+            self.log(device, &["show", "--last", &window]).ok()
         }
     }
 
@@ -516,6 +578,61 @@ mod host {
         // The log's clock counts the host's sleep; the recording's doesn't.
         let t = u64::try_from(ns).ok()?.saturating_sub(sim_hostclock::continuous_offset_ns());
         Some((t, line.pid, HingeLine::parse(&line.msg)?))
+    }
+
+    /// A booted iPhone Duo simulator.
+    struct Simulator {
+        udid: String,
+        device: Device,
+        screens: Screens,
+        /// The device is reached through it.
+        _context: Context,
+    }
+
+    impl Simulator {
+        fn reach(udid: &str, set: Option<&str>) -> Result<Option<Box<dyn Duo>>, String> {
+            autoreleasepool(|| {
+                let context = Context::open(set).map_err(|e| e.to_string())?;
+                let device = context.device(udid).map_err(|e| e.to_string())?;
+                if !duo::folds(&device.info().device_type_id) {
+                    return Ok(None);
+                }
+                if device.state() != DeviceState::Booted {
+                    return Err("not booted".to_owned());
+                }
+                let screens = Screens::open(&device)?;
+                Ok(Some(Box::new(Simulator { udid: udid.to_owned(), device, screens, _context: context }) as Box<dyn Duo>))
+            })
+        }
+    }
+
+    impl Duo for Simulator {
+        fn log(&self, args: &[String]) -> Result<LogPipe, String> {
+            let (pid, out) = autoreleasepool(|| self.device.exec_stream("log", args, &[])).map_err(|e| e.to_string())?;
+            Ok((pid, Box::new(out)))
+        }
+
+        fn look(&mut self) -> Option<Change> {
+            autoreleasepool(|| self.screens.look())
+        }
+
+        fn screen(&self) -> Option<Screen> {
+            autoreleasepool(|| screen(&self.device))
+        }
+
+        fn folding(&mut self, now: bool) {
+            self.screens.folding(now);
+        }
+
+        fn holding(&self) -> bool {
+            self.screens.facing.holding()
+        }
+
+        fn springboard(&self) -> (Option<(i32, u64)>, AtRest) {
+            let springboard = springboard(&self.udid);
+            let rest = AtRest { kept: springboard.as_ref().and_then(kept), lit: self.screens.rest };
+            (springboard.map(|(key, up_s)| (key.springboard, up_s)), rest)
+        }
     }
 
     /// The device's running SpringBoard, as its rest angle is kept, and how many seconds it has run.
@@ -621,6 +738,9 @@ mod host {
             })
         }
     }
+
+    #[cfg(test)]
+    mod tests;
 }
 
 #[cfg(test)]
