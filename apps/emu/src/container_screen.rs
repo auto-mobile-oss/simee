@@ -11,7 +11,7 @@ use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -45,6 +45,8 @@ enum Said<'a> {
     Ready,
     Frame(Frame),
     Note(&'a str),
+    /// What became of a request ([`Screen::ask`]).
+    Answer(&'a str),
 }
 
 /// Reads a line. The guest writes it, so a frame that doesn't fit its slot is none.
@@ -55,6 +57,9 @@ fn said(line: &str, slot_bytes: u64) -> Option<Said<'_>> {
     }
     if let Some(note) = line.strip_prefix("note ") {
         return Some(Said::Note(note));
+    }
+    if let Some(answer) = line.strip_prefix("answer ") {
+        return Some(Said::Answer(answer));
     }
     let mut n = line.strip_prefix("frame ")?.split(' ').map(str::parse::<u64>);
     let mut next = || n.next()?.ok();
@@ -99,6 +104,8 @@ impl Shared {
 #[derive(Default)]
 struct Guest {
     stdin: Option<ChildStdin>,
+    /// Where the answer to a request goes.
+    asking: Option<mpsc::Sender<String>>,
     watchers: usize,
     /// Where the fingers of a gesture are: a lift is at the last place, which its own line doesn't say.
     fingers: Vec<(i32, i32)>,
@@ -176,7 +183,10 @@ impl Screen {
                     told = e;
                 }
             }
-            lock(&self.guest).stdin = None;
+            {
+                let mut guest = lock(&self.guest);
+                (guest.stdin, guest.asking) = (None, None);
+            }
             *lock(&self.shared.latest) = None;
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -209,6 +219,11 @@ impl Screen {
             match said(&line, self.shared.slot_bytes) {
                 Some(Said::Frame(frame)) => self.arrived(frame),
                 Some(Said::Ready) => {}
+                Some(Said::Answer(answer)) => {
+                    if let Some(asking) = lock(&self.guest).asking.take() {
+                        let _ = asking.send(answer.to_owned());
+                    }
+                }
                 Some(Said::Note(note)) => eprintln!("emu: display: {note}"),
                 None => last = line,
             }
@@ -224,6 +239,19 @@ impl Screen {
             self.frames.posted(frame.width, frame.height);
         }
     }
+}
+
+/// Why nothing takes a command yet.
+const STARTING: &str = "the device isn't ready: Android is still starting";
+
+/// The guest program's line for the console's `geo` command.
+fn geo_line(words: &[&str]) -> Result<String, String> {
+    if words == ["clear"] {
+        return Ok("geo clear".into());
+    }
+    let fix = crate::console::geo_fix(words)?;
+    let meters_per_second = fix.speed_knots * 1852.0 / 3600.0;
+    Ok(format!("geo {} {} {} {meters_per_second}", fix.longitude, fix.latitude, fix.altitude))
 }
 
 /// The guest program's lines for the console's `event` command, as a machine's console reads it.
@@ -275,10 +303,38 @@ impl Screen {
         let lines = event_lines(words)?;
         let mut guest = lock(&self.guest);
         if guest.stdin.is_none() {
-            return Err("the device's input isn't ready: Android is still starting".into());
+            return Err(STARTING.into());
         }
         lines.iter().for_each(|line| guest.say(line));
         Ok(())
+    }
+
+    /// The console's `geo` command.
+    pub fn geo(&self, words: &[&str]) -> Result<(), String> {
+        self.ask(&geo_line(words)?)
+    }
+
+    /// A line the guest answers, and why it couldn't when it couldn't. One at a time.
+    fn ask(&self, line: &str) -> Result<(), String> {
+        const LIMIT: Duration = Duration::from_secs(5);
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = lock(&ONE);
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut guest = lock(&self.guest);
+            if guest.stdin.is_none() {
+                return Err(STARTING.into());
+            }
+            guest.asking = Some(tx);
+            guest.say(line);
+        }
+        let answer = rx.recv_timeout(LIMIT);
+        lock(&self.guest).asking = None;
+        match answer.as_deref() {
+            Ok("ok") => Ok(()),
+            Ok(why) => Err(why.into()),
+            Err(_) => Err("the device didn't answer".into()),
+        }
     }
 }
 
@@ -323,6 +379,15 @@ impl Controls for Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_goes_to_the_guest_in_its_units() {
+        assert_eq!(geo_line(&["fix", "-122.084", "37.422"]), Ok("geo -122.084 37.422 0 0".into()));
+        assert_eq!(geo_line(&["fix", "1", "2", "30", "8", "3600"]), Ok("geo 1 2 30 1852".into()));
+        assert_eq!(geo_line(&["clear"]), Ok("geo clear".into()));
+        assert!(geo_line(&["fix", "200", "2"]).expect_err("no such place").contains("longitude"));
+        assert_eq!(said("answer it said no", 64), Some(Said::Answer("it said no")));
+    }
 
     #[test]
     fn the_consoles_events_are_the_guests_keys() {

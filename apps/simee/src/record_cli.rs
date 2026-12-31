@@ -293,6 +293,9 @@ pub struct FrameArgs {
     /// Where to write the PNG (default `<id>-<t_ns>.png` here).
     #[arg(short, long)]
     out: Option<std::path::PathBuf>,
+    /// The last frame this screen of a foldable showed at or before the time.
+    #[arg(long, value_parser = ["outer", "inner"])]
+    display: Option<String>,
     /// The longest side, in pixels.
     #[arg(long)]
     max_size: Option<u32>,
@@ -547,7 +550,7 @@ fn events(args: EventsArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()
 
 /// `simee recording frame`: the PNG goes to a file (an absolute path: the server writes it).
 fn frame(args: FrameArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
-    let FrameArgs { id, t_ns, out: path, max_size, json } = args;
+    let FrameArgs { id, t_ns, out: path, display, max_size, json } = args;
     let path = match path {
         Some(p) => p,
         None => std::path::PathBuf::from(format!("{id}-{t_ns}.png")),
@@ -557,11 +560,16 @@ fn frame(args: FrameArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> 
     if let Some(max_size) = max_size {
         params["max_size"] = json!(max_size);
     }
+    if let Some(display) = display {
+        params["display"] = json!(display);
+    }
     let r = api.call("recording_frame", params)?;
     if json {
         return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
     }
-    writeln!(out, "{} (the frame at {} ns of {} ns asked, from {})", path.display(), number(&r["t_ns"]) as u64, t_ns, text(&r["source"]))?;
+    let screen = r["display"].as_str().map(|d| format!(", the {d} screen")).unwrap_or_default();
+    let shown = number(&r["t_ns"]) as u64;
+    writeln!(out, "{} (the frame at {shown} ns of {t_ns} ns asked, from {}{screen})", path.display(), text(&r["source"]))?;
     Ok(())
 }
 
@@ -821,7 +829,9 @@ mod tests {
                     json!({"id": "rec-1", "track": "steps", "written": 3, "moved": 0, "skipped": 2, "ambiguous": 0, "jumped": 1, "redacted_fields": 0, "count": 3, "bytes": 90, "replaced": false, "unchanged": false})
                 }
                 "recording_export" => json!({"bytes": 321, "redacted": true, "warnings": [], "entries": 2}),
-                "recording_frame" => json!({"t_ns": 1_900_000_000u64, "requested_t_ns": 1_950_000_000u64, "source": "segments"}),
+                "recording_frame" => {
+                    json!({"t_ns": 1_900_000_000u64, "requested_t_ns": 1_950_000_000u64, "source": "segments", "display": "inner"})
+                }
                 "recording_delete" => json!({"deleted": "rec-1"}),
                 _ => Value::Null,
             }
@@ -1031,12 +1041,22 @@ mod tests {
         );
         let mut out = Vec::new();
         let png = std::env::temp_dir().join("f.png");
-        let args = FrameArgs { id: "rec-1".into(), t_ns: 1_950_000_000, out: Some(png.clone()), max_size: Some(400), json: false };
+        let args = FrameArgs {
+            id: "rec-1".into(),
+            t_ns: 1_950_000_000,
+            out: Some(png.clone()),
+            display: Some("inner".into()),
+            max_size: Some(400),
+            json: false,
+        };
         recording(RecordingCmd::Frame(args), &mut api, &mut out).unwrap();
-        assert_eq!(api.calls[1].2, json!({"id": "rec-1", "t_ns": 1_950_000_000u64, "path": png.to_string_lossy(), "max_size": 400}));
+        assert_eq!(
+            api.calls[1].2,
+            json!({"id": "rec-1", "t_ns": 1_950_000_000u64, "path": png.to_string_lossy(), "max_size": 400, "display": "inner"})
+        );
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            format!("{} (the frame at 1900000000 ns of 1950000000 ns asked, from segments)\n", png.display())
+            format!("{} (the frame at 1900000000 ns of 1950000000 ns asked, from segments, the inner screen)\n", png.display())
         );
     }
 

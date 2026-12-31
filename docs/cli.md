@@ -411,7 +411,7 @@ simee recording show <id>                      # the manifest, as JSON
 simee recording keep <id> [--unpin]            # pin against pruning, or not
 simee recording events <id> --track events|logs|network|perf|signposts [--source S] [--from-ns N] [--to-ns N] [-q TEXT] [--limit N] [--cursor C] [--reverse] [--reveal]
                                                   # a page of rows, one JSON object a line, then `more: --cursor C`; redacted unless --reveal
-simee recording frame <id> <t_ns> [-o out.png] [--max-size N]   # the screen at or before that time (nanoseconds on the recording clock)
+simee recording frame <id> <t_ns> [-o out.png] [--display outer|inner] [--max-size N]   # the screen at or before that time (nanoseconds on the recording clock)
 simee recording export <id> --format har|perfetto|automobile_plan|webm|mp4|bundle [-o out] [--from-ns N] [--to-ns N] [--reveal]
                                                   # the flows as HAR, the timeline as a Perfetto trace for ui.perfetto.dev, the input as an AutoMobile plan, the video as a WebM (a range is a keyframe-aligned copy; never redacted) or as one H.264 MP4 any player opens, or a bundle: a tar of the manifest, the tracks and the video, attachments only with --reveal; redacted unless --reveal; a recording still running is refused
 simee recording rm <id>                        # delete (a running one is refused)

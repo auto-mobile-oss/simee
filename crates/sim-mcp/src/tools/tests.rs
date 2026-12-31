@@ -410,10 +410,14 @@ fn recording_frame_returns_its_frame_as_an_image_and_takes_no_host_path() {
     let err = run_plain(&fake, "recording_frame", &json!({"id": "r", "t_ns": 0, "path": "/home/me/.zshrc"})).expect_err("refused");
     assert!(err.contains("`path` isn't available through MCP"), "{err}");
     assert!(fake.called("recording_frame").is_empty(), "never reaches the API");
-    let shown = json!({"width": 2, "height": 1, "png": "iVBOR", "t_ns": 5, "requested_t_ns": 7, "source": "webm"});
+    let shown = json!({"width": 2, "height": 1, "png": "iVBOR", "t_ns": 5, "requested_t_ns": 7, "source": "webm", "display": "inner"});
     let out = result("recording_frame", Ok(shown), Era::Modern);
     assert_eq!(out["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
-    assert_eq!(out["structuredContent"], json!({"width": 2, "height": 1, "t_ns": 5, "requested_t_ns": 7, "source": "webm"}));
+    assert_eq!(
+        out["structuredContent"],
+        json!({"width": 2, "height": 1, "t_ns": 5, "requested_t_ns": 7, "source": "webm", "display": "inner"})
+    );
+    assert_eq!(frame["outputSchema"]["properties"]["display"]["type"], "string");
 }
 
 #[test]

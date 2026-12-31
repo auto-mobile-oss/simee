@@ -17,7 +17,8 @@ use sim_core::perf::{private_dir, private_file};
 use sim_encode::annexb::{self, NAL_PPS, NAL_SPS};
 use sim_encode::stream::AccessUnit;
 use sim_recording::fmp4::{self, Fmp4Muxer, Sample};
-use sim_recording::recording::{SEGMENT_NS, ring};
+use sim_recording::playback::segment_pictures;
+use sim_recording::recording::{Manifest, SEGMENT_NS, ring};
 
 /// A segment is cut at the first IDR once it holds this much: two 1 s GOPs, less what jitter in
 /// their timestamps can take off.
@@ -371,6 +372,16 @@ pub(super) fn write_saved(take_dir: &Path, segments: &[ring::Segment], base_ns: 
     }
     index.flush().map_err(io("index.jsonl"))?;
     Ok(saved)
+}
+
+/// Says in the manifest of a recording that ended which screen and size each part of its `video/` has
+/// (#6295), from its segments and its device-state track. Left out when they can't be read: every reader of
+/// the segments, the transcode too, works it out again.
+pub(super) fn name_pictures(take_dir: &Path, m: &mut Manifest) {
+    let pictures = segment_pictures(take_dir, m).unwrap_or_default();
+    if let Some(v) = m.video.as_mut() {
+        v.pictures = pictures;
+    }
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
