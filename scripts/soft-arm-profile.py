@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""What a sampled boot on simee's arm64 interpreter ran (docs/research/arm64-boot-profile.md).
+
+    scripts/soft-arm-profile.py <dir> [--top N]
+
+<dir> holds what scripts/soft-arm-android.sh leaves under EMU_ARM_SAMPLE: samples, kallsyms,
+modules and android.log. Shares are given by instructions (samples) and by host time (the time
+each sampled instruction took, less the clock's own cost).
+"""
+
+import argparse
+import bisect
+import collections
+import json
+import pathlib
+import re
+
+# The first of these that matches a name anywhere in the stack, from the leaf up, is the sample's
+# activity. Order matters: what a caller is for comes after what the leaf is plainly doing.
+ACTIVITIES = [
+    ("page clearing and copying", r"^(__pi_)?(clear_page|copy_page|clear_highpage|copy_highpage)|^__pi_memset|^__memset|^memset"),
+    ("memcpy and user copies", r"^(__pi_)?mem(cpy|move|cmp|chr)|^__arch_(copy|clear)|copy_(from|to)_(iter|user)|^str(n?cmp|len|nlen|scpy)"),
+    ("verity and hashing", r"verity|sha(1|256|512)|crc32|dm_bufio|fsverity"),
+    ("decompression", r"lz4|z_erofs|zstd|inflate|LZ4|decompress"),
+    ("disk and block", r"virtio_?blk|virtblk|blk_|bio_|submit_bio|dm_|scsi|^bdev"),
+    ("filesystems", r"erofs|ext4|f2fs|jbd2|vfs_|filemap|path_(openat|lookup)|do_sys_open|lookup_|d_alloc|__d_|readdir|fuse|sysfs|kernfs|proc_"),
+    ("page faults", r"do_mem_abort|do_page_fault|handle_mm_fault|do_translation_fault|do_anonymous|filemap_map|do_fault|wp_page"),
+    ("mmap, fork, exec and exit", r"do_mmap|vm_mmap|mprotect|munmap|copy_process|kernel_clone|do_exit|do_execve|load_elf|unmap_|zap_|free_pgtables|dup_mm|madvise|do_vmi"),
+    ("memory allocation and reclaim", r"alloc_pages|free_pages|kmem_cache|kmalloc|kfree|slab|vmalloc|rmqueue|shrink_|kswapd|lru_|compaction|khugepaged"),
+    ("locking and RCU", r"_raw_spin|spin_lock|mutex|rwsem|futex|rcu|percpu_(down|up)"),
+    ("scheduler and idle", r"schedule|pick_next|enqueue_|dequeue_|try_to_wake|load_balance|update_(curr|load|rq)|cpuidle|do_idle|context_switch|__switch_to"),
+    ("timers and clock", r"hrtimer|arch_timer|tick_|timekeep|ktime|run_timer|delay"),
+    ("interrupts and softirq", r"irq|gic_|softirq|tasklet|ipi_"),
+    ("binder", r"binder"),
+    ("networking and sockets", r"sock|unix_|netlink|tcp_|udp_|skb|vsock"),
+    ("BPF, SELinux, audit and seccomp", r"bpf|selinux|avc_|security_|audit|seccomp"),
+    ("module loading", r"load_module|finit_module|apply_relocat|module_"),
+    ("tracing, printing and console", r"trace_|ftrace|printk|vsnprintf|console|pl011|uart|hvc_|tty"),
+    ("graphics and input drivers", r"drm_|virtio_gpu|goldfish|dma_buf|input_"),
+    ("system call entry and return", r"el0|ret_to_user|invoke_syscall|do_el|el1|kernel_entry|^vectors|ret_to_kernel"),
+]
+
+
+class Symbols:
+    def __init__(self, text):
+        rows = []
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) < 3 or parts[1] not in "tTwW":
+                continue
+            address = int(parts[0], 16)
+            module = parts[3].strip("[]") if len(parts) > 3 else "vmlinux"
+            if address and not parts[2].startswith("$"):
+                rows.append((address, parts[2], module))
+        rows.sort()
+        self.addresses = [r[0] for r in rows]
+        self.rows = rows
+        named = {name: address for address, name, module in rows if module == "vmlinux"}
+        self.end = max((a for a, _, m in rows if m == "vmlinux"), default=0)
+        self.start = named.get("_stext", named.get("_text", 0))
+
+    def look(self, address):
+        i = bisect.bisect_right(self.addresses, address) - 1
+        if i < 0 or address - self.addresses[i] > 1 << 20:
+            return ("[no symbol]", "?")
+        _, name, module = self.rows[i]
+        # A compiler's clones are the function they came from.
+        return (re.sub(r"\.(llvm|cfi_jt|constprop|isra|part|cold)\b.*$", "", name), module)
+
+
+def activity(names):
+    for name in names:
+        for title, pattern in ACTIVITIES:
+            if re.search(pattern, name):
+                return title
+    return "other kernel"
+
+
+def read(path):
+    """The run's settings and its 30 s windows: (end seconds, instructions, samples)."""
+    settings, windows, samples = {}, [], []
+    with open(path, encoding="ascii", errors="replace") as file:
+        for line in file:
+            parts = line.split()
+            if not parts:
+                continue
+            if parts[0] == "#":
+                settings[parts[1]] = float(parts[2])
+            elif parts[0] == "B" and len(parts) == 3:
+                windows.append((float(parts[1]), int(parts[2]), samples))
+                samples = []
+            elif parts[0] == "S" and len(parts) >= 9:
+                samples.append(
+                    (int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4]), parts[5], int(parts[6], 16),
+                     [int(a, 16) for a in parts[7:]])
+                )
+    return settings, windows
+
+
+def phases(log, end):
+    """(name, from, to) by the guest's own times of its services' starts."""
+    marks = []
+    for name, service in (("zygote", "zygote"), ("surfaceflinger", "surfaceflinger"), ("boot animation", "bootanim")):
+        found = re.search(r"\[\s*([\d.]+)\][^\n]*starting service '%s'" % service, log)
+        if found:
+            marks.append((name, float(found.group(1))))
+    done = re.search(r"boot completed in ([\d.]+)s", log)
+    if done:
+        end = float(done.group(1))
+    names = ["kernel and init"] + ["from " + n for n, _ in marks]
+    times = [0.0] + [t for _, t in marks] + [end]
+    return [(names[i], times[i], times[i + 1]) for i in range(len(names))], end
+
+
+class Totals:
+    def __init__(self, clock):
+        self.clock = clock
+        self.count = 0
+        self.ns = 0.0
+        self.by = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0.0]))
+
+    def add(self, keys, count, ns):
+        ns = ns - count * self.clock
+        self.count += count
+        self.ns += ns
+        for table, key in keys:
+            row = self.by[table][key]
+            row[0] += count
+            row[1] += ns
+
+    def table(self, name, top=None):
+        rows = sorted(self.by[name].items(), key=lambda kv: -kv[1][1])
+        print(f"\n{name}\n{'time':>7} {'instr':>7} {'ns/instr':>9}")
+        for key, (count, ns) in rows[:top]:
+            print(f"{100 * ns / self.ns:6.2f}% {100 * count / self.count:6.2f}% {ns / count:9.1f}  {key}")
+
+
+def system_name(word):
+    """The register or operation of an MRS, MSR or SYS word, by its fields."""
+    op0, op1, crn, crm, op2 = (word >> 19) & 3, (word >> 16) & 7, (word >> 12) & 15, (word >> 8) & 15, (word >> 5) & 7
+    kind = "mrs" if word & (1 << 21) else ("msr" if op0 >= 2 else "sys")
+    return f"{kind} S{op0}_{op1}_C{crn}_C{crm}_{op2}"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("dir", type=pathlib.Path)
+    parser.add_argument("--top", type=int, default=40)
+    args = parser.parse_args()
+    symbols = Symbols((args.dir / "kallsyms").read_text(errors="replace"))
+    log = (args.dir / "android.log").read_text(errors="replace")
+    settings, windows = read(args.dir / "samples")
+    spans, end = phases(log, windows[-1][0] if windows else 0.0)
+    clock = settings.get("clock_ns", 0.0)
+    boot = Totals(clock)
+    phase = {name: Totals(clock) for name, _, _ in spans}
+    pcs = collections.Counter()
+    previous, instructions = 0.0, 0
+    for seconds, so_far, samples in windows:
+        middle = (previous + seconds) / 2
+        previous = seconds
+        if middle > end:
+            continue
+        instructions = so_far
+        current = next((name for name, a, b in spans if a <= middle < b), spans[-1][0])
+        for count, ns, el, burst, kind, word, addresses in samples:
+            pc, lr, callers = addresses[0], addresses[1], addresses[2:]
+            keys = [("instruction class", kind if el == 1 else "EL0 " + kind)]
+            if el == 0:
+                where = "EL0 after a fault on memory no stub maps" if burst else "EL0, single instructions (svc, the guest's faults)"
+                keys += [("level", where), ("activity", where), ("module", "[user code]")]
+            else:
+                name, module = symbols.look(pc)
+                # The link register names a leaf's caller, which the frame chain skips.
+                stack = [name] + [symbols.look(a - 4)[0] for a in callers]
+                what = activity(stack)
+                keys += [("level", "EL1"), ("activity", what), ("module", module), ("function", f"{name} [{module}]")]
+                for above in {f for f in stack}:
+                    keys.append(("function with its callees", above))
+                if kind in ("system-register", "cache-tlb-at"):
+                    keys.append(("system instructions", f"{system_name(word)} in {name}"))
+                if kind in ("atomic-ordered", "barrier", "pstate", "eret", "hint", "exception-call"):
+                    keys.append(("helper instructions", f"{kind} in {name}"))
+                pcs[pc] += count
+            boot.add(keys, count, ns)
+            phase[current].add(keys, count, ns)
+    every = settings.get("every", 16384)
+    print(f"boot: {end:.0f} s, {instructions / 1e9:.1f} billion instructions interpreted, {boot.count} samples (one in {every:.0f})")
+    print(f"time in the sampled steps, scaled: {boot.ns * every / 1e9:.0f} s; mean {boot.ns / boot.count:.1f} ns an instruction")
+    print(f"symbols: {len(symbols.rows)}; clock cost taken off each sample: {clock:.1f} ns")
+    boot.table("level")
+    boot.table("instruction class")
+    boot.table("activity")
+    boot.table("module", args.top)
+    boot.table("function", args.top)
+    boot.table("function with its callees", args.top)
+    boot.table("system instructions", 25)
+    boot.table("helper instructions", 25)
+    ordered = sorted(pcs.values(), reverse=True)
+    total, running, out = sum(ordered), 0, {}
+    for i, count in enumerate(ordered, 1):
+        running += count
+        for share in (0.5, 0.9, 0.99):
+            if share not in out and running >= share * total:
+                out[share] = i
+    print(f"\nEL1 addresses sampled: {len(ordered)}; that hold 50, 90, 99 % of EL1 samples: {json.dumps(list(out.values()))}")
+    for name, a, b in spans:
+        totals = phase[name]
+        if not totals.count:
+            continue
+        print(f"\n==== phase: {name}, {a:.0f} to {b:.0f} s, {100 * totals.count / boot.count:.1f} % of instructions")
+        totals.table("level")
+        totals.table("activity", 12)
+        totals.table("function", 15)
+
+
+if __name__ == "__main__":
+    main()
