@@ -270,6 +270,56 @@ cargo test --release -p simee-emu-a64interp --test ips -- --ignored --nocapture 
 scripts/a64-ips-compare.sh origin/main 9                                          # before and after
 ```
 
+### Build settings: PGO and fat LTO
+
+What a profile and fat LTO add to `--profile dist` (thin LTO) with no change to the code. `arm-interpreter-build.yml`
+builds the four variants and alternates them on one hosted `ubuntu-24.04-arm` runner, 3 rounds. These are shared
+VMs, so none of this is a publishable benchmark. The profile is `scripts/release/pgo-arm.sh`'s: one boot of API 36
+`default`'s arm64 kernel and ramdisk, 1 vCPU, interpreted, to the reboot for want of disks. Two measures, medians:
+
+- **User code:** host CPU time for a unit (2 million rounds of arithmetic over 1 MiB) of
+  [guest-bench.c](arm64-translator/guest-bench.c) as the kernel's `/init`. The training did not run this program.
+- **Kernel boot:** wall time of the same boot the profile was trained on, so it flatters the profile.
+
+Measured on 2026-12-31. The first build is `a5bca4b88` (main at `d6c403881`, before the faster interpreter of #6393),
+run 52966396430, compared on a Neoverse-N2. The second, the one to go by, is `13ec44e4d` (main at `d00f60063` merged
+in), run 53039177238, compared on a Neoverse-V3. The runners differ, so the two builds' times don't compare with each
+other; the ratios within a run do.
+
+| build | `a5bca4b88` user code, ms a unit | `a5bca4b88` boot, s | `13ec44e4d` user code, ms a unit | `13ec44e4d` boot, s | `13ec44e4d` `emu`, bytes |
+|---|---|---|---|---|---|
+| thin LTO (what ships) | 681 | 28.2 | 373 | 18.9 | 8,592,176 |
+| fat LTO | 780 | 30.4 | 375 | 18.9 | 8,002,296 |
+| thin LTO with a profile | 569 | 24.3 | 273 | 16.8 | 8,133,424 |
+| fat LTO with a profile | 566 | 24.1 | 274 | 16.8 | 7,674,616 |
+
+- **A profile** took 27% off the user code's CPU time and 11% off the boot on the current build (17% and 14% on the
+  older one). The compiler used all of it: no counts lost among the 613 functions that ran. A repeat of the current
+  build (run 53041869009, `ea76d407a`, the same code) gave 29% and 16%.
+- **Fat LTO** bought nothing. On the current build it is within 1% of thin, with a profile or without (in the repeat,
+  2% slower without one and within 1% with one); on the older build, without a profile, it was 15% slower in user code
+  and 8% in the boot.
+- **Not wired into the release.** The gain is only for `EMU_ARM_CPU=interpreter`, which is asked for by name; the
+  arm64 Linux `emu` that ships runs KVM by default. The compiler optimizes what a training run never ran as cold, and
+  this training runs no disk, network, graphics or adb, and not KVM. What that costs the KVM path was not measured. A
+  training boot of all of Android, as `pgo.sh` does for x86-64, is not a small addition while an interpreted first boot
+  takes many minutes. Worth doing when the interpreter runs without being asked for, with that training and a
+  measurement of the KVM path beside it.
+- **Cost.** On the current build's run the thin job with a profile took 488 s, the one without 220 s.
+- **BOLT** was not tried: the hosted runner has no `llvm-bolt`.
+
+To reproduce one variant and compare it, on an arm64 Linux host with the image (`arm-interpreter-build.yml` does all four):
+
+```bash
+scripts/release/pgo-arm.sh plain                # PGO_LTO=fat for the fat variants
+scripts/release/pgo-arm.sh counters
+scripts/release/pgo-arm.sh train <image-dir>
+scripts/release/pgo-arm.sh build
+out=target/pgo-arm-thin
+scripts/soft-arm-build-bench.sh <image-dir> 3 plain=$out/plain/aarch64-unknown-linux-gnu/dist/examples/boot_kernel \
+  profile=$out/use/aarch64-unknown-linux-gnu/dist/examples/boot_kernel
+```
+
 ## Native user code on the board
 
 `EMU_ARM_NATIVE=1` ([design](../design/arm64-translator.md#native-user-code)): the guest's EL0 runs in stubs, its
