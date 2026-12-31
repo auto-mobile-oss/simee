@@ -9,9 +9,14 @@
 //!   of what the WebM replaced. A transcode under a hold runs and commits; `video/` and `audio/` stay until
 //!   [`RecordingStore::clear_superseded`] finds no hold: at the release, or at the next
 //!   [`RecordingStore::sweep`] (every prune and every start of the transcode worker).
+//! - **What it doesn't stop:** a newer version of a file in the old one's place, which the listing gives another
+//!   [`version`](super::files::Listed::version): the WebM when a retry gets its sound in, and a client's track that
+//!   is imported again.
 //! - **Its time** is wall time. On a recording that is still being made it counts from the end, so a long take
 //!   doesn't outlive it. A start in the future means that the clock was set back: the hold then starts now, so it
 //!   never lasts longer than its length from when it is looked at. One that ended stays ended.
+//! - **A full disk** stops no release, since a release may be what makes room: where
+//!   no new `hold.json` can be written, one byte of the old one is changed in place.
 //! - **Races.** `hold.json` changes only under `manifest.lock`, and whoever removes something looks at the
 //!   holds under the same hold of that lock as it takes the files away. So a hold that was granted either finds
 //!   everything there, or a recording whose manifest already names the WebM. What is removed is first renamed
@@ -30,12 +35,13 @@ use serde::{Deserialize, Serialize};
 
 use sim_core::cert::datetime_ms;
 use sim_core::entropy;
-use sim_core::perf::replace_file;
+use sim_core::hostfs::FileExt;
+use sim_core::perf::{private_file, replace_file};
 use sim_core::serve_log;
 
 use super::files::{lock_present, open_own, superseded_dirs};
 use super::manifest::Extra;
-use super::store::{RecordingStore, read_manifest};
+use super::store::{MANIFEST, RecordingStore, read_manifest};
 
 /// The holds, in the recording's directory.
 pub const HOLDS: &str = "hold.json";
@@ -53,6 +59,8 @@ const MAX_ENDED: usize = 16;
 const MAX_FILE: u64 = 256 * 1024;
 /// What a directory is called between being taken out of the recording and being deleted.
 const GONE: &str = ".gone-";
+/// What [`mark_released`] puts in place of an id's first letter; [`new_id`] never begins with it.
+const RELEASED: u8 = b'-';
 
 /// One client's hold on a recording.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +170,12 @@ fn check_label(label: &str) -> io::Result<Option<String>> {
     Ok((!label.is_empty()).then(|| label.to_owned()))
 }
 
+/// When `path` itself (not what a link names) last changed.
+fn modified_ms(path: &Path) -> Option<u64> {
+    let changed = fs::symlink_metadata(path).ok()?.modified().ok()?;
+    Some(changed.duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
+}
+
 /// Stands for the holds of a file that doesn't say them: as long as any of them can last.
 fn unknown(id: String, start_unix_ms: Option<u64>) -> Hold {
     Hold { id, label: Some(format!("{HOLDS} was damaged")), ttl_ms: MAX_TTL_S * 1000, start_unix_ms, extra: Extra::new() }
@@ -171,21 +185,28 @@ fn new_id() -> io::Result<String> {
     Ok(format!("hold-{}", entropy::hex(8)?))
 }
 
-/// `hold.json` as it is, empty when there is none. `InvalidData` when it is damaged.
-fn read(dir: &Path) -> io::Result<Holds> {
-    let damaged = |why: String| io::Error::new(io::ErrorKind::InvalidData, format!("{HOLDS}: {why}"));
+fn damaged(why: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{HOLDS}: {why}"))
+}
+
+/// The bytes of `hold.json`; `None` when there is none.
+fn read_bytes(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     match open_own(dir, HOLDS) {
         Ok(f) => drop(f.take(MAX_FILE + 1).read_to_end(&mut bytes)?),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Holds::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         // A link, or no file at all.
-        Err(e) if e.kind() == io::ErrorKind::InvalidInput => return Err(damaged(e.to_string())),
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => return Err(damaged(e)),
         Err(e) => return Err(e),
     }
-    if bytes.len() as u64 > MAX_FILE {
-        return Err(damaged("too long".into()));
-    }
-    let mut holds: Holds = serde_json::from_slice(&bytes).map_err(|e| damaged(e.to_string()))?;
+    if bytes.len() as u64 > MAX_FILE { Err(damaged("too long")) } else { Ok(Some(bytes)) }
+}
+
+/// `hold.json` as it is, empty when there is none. `InvalidData` when it is damaged.
+fn read(dir: &Path) -> io::Result<Holds> {
+    let Some(bytes) = read_bytes(dir)? else { return Ok(Holds::default()) };
+    let mut holds: Holds = serde_json::from_slice(&bytes).map_err(damaged)?;
+    holds.active.retain(|h| !h.id.as_bytes().starts_with(&[RELEASED]));
     for h in &mut holds.active {
         h.ttl_ms = h.ttl_ms.min(MAX_TTL_S * 1000);
     }
@@ -208,23 +229,40 @@ fn write(dir: &Path, holds: &Holds) -> io::Result<()> {
     }
 }
 
+/// Records the release of the hold `id` in the `hold.json` that is there, for when no new one can be written: one
+/// byte of it changes in place. That takes no new space (but on a file system that never writes in place), and it
+/// can't be cut off half way. [`read`] leaves the hold out from then on, and the next [`write()`] drops it.
+fn mark_released(dir: &Path, id: &str) -> io::Result<()> {
+    let bytes = read_bytes(dir)?.unwrap_or_default();
+    // No label can look like this: its quotes are escaped.
+    let field = format!("\"id\":\"{id}\"");
+    let at = bytes.windows(field.len()).position(|w| w == field.as_bytes()).ok_or(io::ErrorKind::NotFound)?;
+    let file = private_file().write(true).open(dir.join(HOLDS))?;
+    file.write_all_at(&[RELEASED], (at + field.len() - id.len() - 1) as u64)?;
+    file.sync_all()
+}
+
 /// Brings `dir`'s holds up to `now` and returns them: a recording that isn't `live` any more starts the
 /// time of those that waited for its end, a start in the future becomes now, and those that ran out are ended.
-/// The caller holds `manifest.lock`. That the file can't be written changes nothing in the answer.
+/// The caller holds `manifest.lock`. That the file can't be written changes nothing in the answer, nor in the next
+/// one: a time that begins here begins at the last change of a file, not at this look.
 fn refresh(dir: &Path, live: bool, now: u64) -> io::Result<Holds> {
     let (was, mut holds) = match read(dir) {
         Ok(holds) => (Some(holds.clone()), holds),
         // Somebody may be copying: it is held as long as they could have asked for.
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            serve_log::warn("sim_recording", &format!("simee: {}: {e}; the recording is held for 7 days", dir.display()));
-            (None, Holds { active: vec![unknown(new_id()?, None)], ..Holds::default() })
+            serve_log::warn("sim_recording", &format!("simee: {}: {e}; it counts as a hold of 7 days from its last change", dir.display()));
+            let start = if live { None } else { modified_ms(&dir.join(HOLDS)) };
+            (None, Holds { active: vec![unknown(new_id()?, start)], ..Holds::default() })
         }
         Err(e) => return Err(e),
     };
     for h in &mut holds.active {
         h.start_unix_ms = match h.start_unix_ms {
             None if live => None,
-            start => Some(start.map_or(now, |s| s.min(now))),
+            // The manifest that says the recording has ended.
+            None => Some(modified_ms(&dir.join(MANIFEST)).map_or(now, |s| s.min(now))),
+            Some(start) => Some(start.min(now)),
         };
     }
     let (over, active): (Vec<Hold>, Vec<Hold>) = std::mem::take(&mut holds.active).into_iter().partition(|h| h.is_over(now));
@@ -252,10 +290,16 @@ pub(super) fn recording_ended(dir: &Path) {
 
 /// The holds that count at `now`, read without the lock; one that can't be read is held.
 pub(super) fn active(dir: &Path, now: u64) -> Vec<Hold> {
-    match read(dir) {
-        Ok(holds) => holds.active.into_iter().filter(|h| !h.is_over(now)).collect(),
+    let mut holds = match read(dir) {
+        Ok(holds) => holds.active,
+        // As `refresh` counts it.
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            vec![unknown("hold-unknown".into(), modified_ms(&dir.join(HOLDS)).map(|s| s.min(now)))]
+        }
         Err(_) => vec![unknown("hold-unknown".into(), None)],
-    }
+    };
+    holds.retain(|h| !h.is_over(now));
+    holds
 }
 
 /// Whether nobody holds the recording, or why it can't go. The caller holds `manifest.lock` until the
@@ -317,8 +361,9 @@ fn has_leftovers(dir: &Path, now: u64) -> bool {
 
 impl RecordingStore {
     /// Holds the recording for `ttl_s` seconds ([`DEFAULT_TTL_S`] when not said): from now, or from the
-    /// recording's end while it is still being made. Files that are there when this returns stay until
-    /// [`Self::release`] or the end of the hold.
+    /// recording's end while it is still being made. No file that is there when this returns is removed until
+    /// [`Self::release`] or the end of the hold. A newer version can still replace one: the WebM when a retry gets
+    /// its sound in, a client's track that is imported again. The listing then gives it another version.
     pub fn hold(&self, device: &str, id: &str, ttl_s: Option<u64>, label: Option<&str>) -> io::Result<Hold> {
         self.hold_at(device, id, ttl_s, label, now_ms())
     }
@@ -383,7 +428,7 @@ impl RecordingStore {
             holds.active.retain(|h| h.id != hold);
             let released = holds.active.len() < had;
             if released {
-                write(&dir, &holds)?;
+                write(&dir, &holds).or_else(|e| mark_released(&dir, hold).map_err(|_| e))?;
             }
             released
         };
@@ -393,7 +438,7 @@ impl RecordingStore {
     }
 
     /// The recording's holds, without waiting for anybody: those that count now, and the last that ran out.
-    /// `InvalidData` when `hold.json` is damaged: the recording is held until that is made up for.
+    /// `InvalidData` when `hold.json` is damaged: the recording is held for 7 days from the file's last change.
     pub fn holds(&self, device: &str, id: &str) -> io::Result<Holds> {
         self.holds_at(device, id, now_ms())
     }

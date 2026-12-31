@@ -101,6 +101,7 @@ grep -q '^Status: ok' "$out/settings.txt" || { echo "::error::Settings didn't st
 sleep 3
 shot settings
 python3 -I scripts/ci/container-display.py "$s" "$avd/simee/display.sock"
+python3 -I scripts/ci/container-net.py "$s"
 crashed=$(timeout 30 adb -s "$s" logcat -d -b crash | grep -E 'FATAL EXCEPTION|Fatal signal' || true)
 [ -z "$crashed" ] || echo "::warning::crashes in the log: $(echo "$crashed" | head -3 | tr '\n' ' ')"
 

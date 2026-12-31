@@ -138,11 +138,15 @@ it is not requeued.
     hold's id, label and end, unless `force` is true. A transcode runs and commits, but `video/` and `audio/` stay. They go with the last
     release, or once the hold has ended at the next prune or the next start of a transcode worker, which also
     remove what a crash between the commit and the removal left.
+  - A hold keeps files from being removed, not from being replaced by a newer version: the WebM when a retry gets its
+    sound in, a client's track that is imported again. The listing then gives the file another version.
   - A hold and a removal can't cross: both happen under `manifest.lock`, where the files are renamed to a hidden
     `.gone-*` name before they are deleted. A hold that was granted finds all the segments, or a manifest that names the WebM.
   - `hold.json` is apart from the manifest, whose sealed bytes a hold must not change. Its times are wall time: set
     back, the clock doesn't make a hold longer than its length from then on; set forward, it ends holds early. A damaged
-    file counts as one hold of 7 days.
+    file counts as one hold of 7 days from its last change. On a full disk a release changes one byte of the file in place.
+  - A take whose process died has ended: `storage` and `reclaim` mark a held one `partial`, as `recordings` does, so that
+    its holds run out.
   - Held bytes count toward the quota. A take refused for it is told how many bytes only holds keep.
   - An older simee on the same host doesn't know of holds and may prune a held recording.
 - **Backlog bound.** Segments awaiting a transcode count toward the quota and have their own
@@ -195,7 +199,7 @@ recordings/<device>/<id>/
   is an *export*) and over the perf store's Gorilla blocks (numeric series only).
   `perf/samples.jsonl` is a copy, not a replacement: the perf store keeps its own retention, and a
   recording must outlive it.
-- **Device state** (`device_state.jsonl`, #6295; read from Android foldables; not yet from iOS, nor in a stock take). Each line is the whole
+- **Device state** (`device_state.jsonl`, #6295; read from Android foldables and the iPhone Duo; not in a stock take). Each line is the whole
   state, so one row answers "how was it at `t`":
   `{"t":1100000000,"angle":9.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}`.
   - `angle` is the hinge in degrees, 0 closed and 180 flat. `posture` is `closed`, `half_open`,
@@ -868,7 +872,7 @@ Then:
 | Logs | each `msg` through `redact_text` (`password=`, `token:`, `Bearer ...`); lines that match nothing are untouched |
 | Network | the HAR rules (`sim-netshape/har.rs`): credential headers and secret query values `[redacted]`; bodies dropped (sizes kept) unless the export asks for `bodies`; `bodies` or `reveal` are `Danger` as `network_har` is |
 | Perf | none: numbers |
-| Attachments | a Perfetto or xctrace file can hold command lines, paths and strings. Exported only with `reveal`; otherwise omitted, and the bundle's manifest lists what was left out |
+| Attachments | a Perfetto or xctrace file can hold command lines, paths and strings. Exported only with `reveal`; otherwise omitted, and the bundle's manifest lists what was left out, with why |
 | Video and audio | **not redacted**. Pixels cannot be masked after the fact without knowing where the secrets are. An export sets `warnings: ["video_unredacted"]`, and the export's answer says so. Masking rectangles (drawn by the user, or taken from secure text fields in the accessibility tree) are a follow-up; they apply in the transcode's filter graph and are out of this epic's scope |
 
 The export also writes `redaction: {state: "redacted", rules: <version>}` and the list of tracks

@@ -3759,6 +3759,8 @@ dependencies = [
 name = "simee-emu-a64diff"
 version = "0.7.1"
 dependencies = [
+ "libc",
+ "simee-emu-a64cpu",
  "simee-emu-a64dec",
  "simee-emu-a64interp",
 ]

@@ -1230,6 +1230,9 @@ pub fn lit_rest(outer_lit: bool, inner_lit: bool) -> Option<f64> {
     }
 }
 
+/// The file in the network shaper's cache directory that [`poses_with`]'s lines are kept in.
+pub const POSES_FILE: &str = "duo-poses";
+
 /// How many devices' rest angles simee keeps beside the display tool, the least recently used
 /// dropped first.
 pub const KEPT_POSES: usize = 32;
@@ -1310,6 +1313,41 @@ fn end_line(line: &str) -> bool {
 /// What SpringBoard's display tool coordinator logs as a sweep starts: `absoluteSweeping (<from> ->
 /// <to> over <seconds>s, position=<0-1>)`.
 const SWEEPING: &str = "absoluteSweeping (";
+
+/// What the message of one of SpringBoard's pose lines ([`POSE_LOG_PREDICATE`]) says of the hinge.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HingeLine {
+    /// A sweep starts: the hinge goes from one angle to another at an even pace in this many seconds.
+    Sweep { from: f64, to: f64, seconds: f64 },
+    /// The hinge is at `angle`, in the pose SpringBoard calls `state` (`closed+toOpen`, `openFlat`);
+    /// `None` where a stall names none.
+    Pose { angle: f64, state: Option<String> },
+}
+
+impl HingeLine {
+    /// `None` for a line that says no angle of its own time: a request, and an orientation
+    /// deferral's `currentPose`, which is the pose SpringBoard logged last.
+    pub fn parse(message: &str) -> Option<HingeLine> {
+        if let Some((_, sweep)) = message.split_once(SWEEPING) {
+            let (from, rest) = sweep.split_once(" -> ")?;
+            let (to, rest) = rest.split_once(" over ")?;
+            let number = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+            let angle = |s: &str| number(s).map(|a| a.clamp(CLOSED, OPEN));
+            // A sweep of no stated length (or a nonsensical one) is over at once.
+            let seconds = rest.split_once('s').and_then(|(s, _)| number(s)).unwrap_or(0.0).clamp(0.0, MAX_DURATION);
+            return Some(HingeLine::Sweep { from: angle(from)?, to: angle(to)?, seconds });
+        }
+        if message.contains("currentPose:") {
+            return None;
+        }
+        let angle = angle_in(message)?;
+        let state = message.split_once("° (").and_then(|(_, rest)| rest.split_once("): ")).map(|(_, state)| {
+            let end = state.find([' ', '[']).unwrap_or(state.len());
+            state[..end].to_owned()
+        });
+        Some(HingeLine::Pose { angle, state: state.filter(|s| !s.is_empty()) })
+    }
+}
 
 /// The screen SpringBoard's pose lines say the content moved to, for a device that showed `before`
 /// when they started: the primary one of the last display transition that `COMPLETED`
@@ -2355,5 +2393,34 @@ mod tests {
         assert_eq!(rested(book_to_flat, 46142), Some((OPEN, false)));
         assert_eq!(unmoved(OPEN, true, rested(book_to_flat, 46142), Some(OPEN)), (OPEN, "springboard_sweep"));
         assert_eq!(unmoved(OPEN, true, Some((OPEN, true)), Some(OPEN)), (OPEN, "springboard"));
+    }
+
+    #[test]
+    fn a_hinge_line_says_where_a_sweep_goes_or_the_pose_and_its_name() {
+        let pose = |angle, state: &str| Some(HingeLine::Pose { angle, state: Some(state.to_owned()) });
+        let sweep = "SBDisplayToolServiceCoordinator: absoluteSweeping (180.0 -> 0.0 over 0.42s, position=0.00)";
+        assert_eq!(HingeLine::parse(sweep), Some(HingeLine::Sweep { from: 180.0, to: 0.0, seconds: 0.42 }));
+        assert_eq!(
+            HingeLine::parse("DCMPose: 5.7° (0.03 fold:0.00): closed+toOpen (progress:0.00 toSwap:0.01 fromSwap:0.00) [device:Pu]"),
+            pose(5.7, "closed+toOpen")
+        );
+        assert_eq!(
+            HingeLine::parse("COMPLETED:     .cover:aux .inner:pri | 180.0° (1.00 fold:1.00): openFlat [device:Pu]"),
+            pose(180.0, "openFlat")
+        );
+        assert_eq!(HingeLine::parse("Hinge stalled at 70.00°; swap boundary 85"), Some(HingeLine::Pose { angle: 70.0, state: None }));
+        for none in [
+            "SBDisplayToolService: swap request from <BSProcessHandle: 0x1; displaytool:5; valid: YES> (duration=-1.00)",
+            "Updated device orientation update to: portrait (1) (surfaceType: .inner currentPose: 36.4° (0.20 fold:0.18): closed+toOpen [device:Pu])",
+            "absoluteSweeping (oops",
+            "absoluteSweeping (x -> 3.0 over 1s)",
+            "",
+        ] {
+            assert_eq!(HingeLine::parse(none), None, "{none}");
+        }
+        assert_eq!(
+            HingeLine::parse("absoluteSweeping (0.0 -> 900.0 over infs"),
+            Some(HingeLine::Sweep { from: 0.0, to: OPEN, seconds: 0.0 })
+        );
     }
 }

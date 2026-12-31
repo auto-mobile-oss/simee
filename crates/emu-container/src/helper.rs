@@ -32,6 +32,7 @@
 //!   the new pid namespace the parent reads as 0, so that check uses the launcher's control pipe,
 //!   which is stdin and which the launcher keeps open for the container's lifetime: a hung-up
 //!   pipe means the launcher died.
+//! - `netns <pid>`: the container's `eth0` and the way to its adbd, from inside its namespaces ([`crate::tap`]).
 //! - `unpack-apexes <root>`: the image's APEX packages into directories of their own
 //!   ([`crate::apex`]), as root of the container's user namespace.
 //!
@@ -46,6 +47,7 @@ pub enum Request {
     DieWithParent { parent: u32, command: Vec<String> },
     BecomeRoot { parent: u32, supervise: bool, reach: Vec<String>, command: Vec<String> },
     Supervise,
+    Netns { pid: u32 },
     UnpackApexes { root: String },
     Pivot { root: String, init: Vec<String> },
 }
@@ -85,6 +87,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             }
         }
         [cmd] if cmd == "supervise" => Ok(Request::Supervise),
+        [cmd, pid] if cmd == "netns" => Ok(Request::Netns { pid: pid.parse().map_err(|_| format!("netns {pid}: not a pid"))? }),
         [cmd, root] if cmd == "unpack-apexes" && root.starts_with('/') => Ok(Request::UnpackApexes { root: root.clone() }),
         [cmd, root, sep, rest @ ..] if cmd == "pivot" && sep == "--" => {
             if !root.starts_with('/') {
@@ -93,7 +96,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             Ok(Request::Pivot { root: root.clone(), init: split(rest)? })
         }
         _ => {
-            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> [--supervise] [--reach </path>]… -- <command…> | supervise | unpack-apexes </root> | pivot <root> -- <init…>"
+            Err("usage: die-with-parent --parent <pid> -- <command…> | become-root --parent <pid> [--supervise] [--reach </path>]… -- <command…> | supervise | netns <pid> | unpack-apexes </root> | pivot <root> -- <init…>"
                 .into())
         }
     }
@@ -148,6 +151,7 @@ fn run(req: &Request) -> Result<(), String> {
             Ok(()) => std::process::exit(0),
             Err(e) => Err(e),
         },
+        Request::Netns { pid } => crate::tap::serve(*pid).map(|()| std::process::exit(0)),
         Request::UnpackApexes { root } => {
             let n = crate::apex::unpack_all(std::path::Path::new(root))?;
             println!("{n} APEX packages");
@@ -252,6 +256,7 @@ mod tests {
             Ok(Request::BecomeRoot { parent: 42, supervise: true, reach: a("/home/u/a /home/u/b"), command: a("sh --reach x") })
         );
         assert_eq!(parse(&a("supervise")), Ok(Request::Supervise));
+        assert_eq!(parse(&a("netns 7")), Ok(Request::Netns { pid: 7 }));
         assert_eq!(parse(&a("unpack-apexes /r")), Ok(Request::UnpackApexes { root: "/r".into() }));
         assert_eq!(parse(&a("pivot /r -- /init qemu=1")), Ok(Request::Pivot { root: "/r".into(), init: a("/init qemu=1") }));
     }
@@ -278,6 +283,8 @@ mod tests {
             "become-root --parent 1 --reach -- sh",
             "become-root --parent 1 --reach /a --supervise -- sh",
             "supervise --",
+            "netns",
+            "netns x",
             "unpack-apexes",
             "unpack-apexes r",
             "frobnicate",

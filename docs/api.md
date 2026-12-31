@@ -3322,21 +3322,25 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   archive (`sim_recording::recording::tar`) whose files are under `<id>/`: `manifest.json`, the tracks
   (`events.jsonl`, each `logs/<source>.jsonl`, `network/flows.jsonl`, `perf/samples.jsonl`, `t`
   first, no `.idx`: a reader rebuilds one), the video as it is (`video.webm`, or `video/`'s
-  segments and index) and, with `reveal`, `attachments/`. `range` bounds the tracks' rows (the
-  rule `har` and `perfetto` use); the video is whole whatever the range. Events, logs and flows
+  segments and index), how the device was held (`device_state.jsonl`), the sound the WebM hasn't got
+  (`audio/`) and, with `reveal`, `attachments/`. `range` bounds the tracks' rows (the rule `har` and
+  `perfetto` use; `device_state.jsonl` keeps the last row from before it too); the video and the
+  sound are whole whatever the range. Events, logs and flows
   are redacted as `recording_events` redacts them, perf samples are numbers and left as they are,
-  and the video can't be: `warnings` always has `video_unredacted`. Without `reveal` no home
+  and the video and the sound can't be: `warnings` always has `video_unredacted`, and
+  `audio_unredacted` when there is sound. Without `reveal` no home
   directory leaves the host (#4189): the host's own, and any `/Users/<name>`, `/home/<name>` or
   `C:\Users\<name>`, in any row or the manifest, is `~` (what follows it stays), and
   `attachments_omitted` in `warnings` says how many attachments were left out (a heap dump or a
   trace can't be redacted). The manifest is the
   recording's with `redaction: {state: "redacted", rules, tracks, omitted}` (`rules` is
-  `sim_core::redact::RULES`, `tracks` the tracks redacted, `omitted` the attachments left out),
+  `sim_core::redact::RULES`, `tracks` the tracks redacted, `omitted` what of the recording isn't in the
+  bundle, with why in `omitted_why`: [recording-format.md](recording-format.md#the-bundle)),
   the attachments list emptied and each track's `count` the rows the bundle holds; with `reveal`
   its `redaction` stays `raw` and the attachments are in. It is written beside `path` and renamed
   over it when whole, and checks for a cancel between files and between a file's chunks: a
   failed or canceled export leaves nothing at `path` (an earlier file there stays). The answer
-  adds `files`, `rows` (per track file) and `omitted`.
+  adds `files`, `rows` (per track file), `omitted` and `omitted_why`.
 - **AutoMobile plan.** `format: "automobile_plan"` (#1070) turns the `input` events into a plan in the
   shape of AutoMobile's `schemas/test-plan.schema.json` (auto-mobile 0.0.96): `tap` is `tapAt` (held
   500 ms or more, `action: longPress`), `swipe` is `swipeAt` with `durationMs` from the call or its span
