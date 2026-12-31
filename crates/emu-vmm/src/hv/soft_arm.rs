@@ -26,6 +26,7 @@ mod native_el0;
 #[path = "soft_arm/native_unavailable.rs"]
 mod native_el0;
 mod native_options;
+mod sample;
 
 use native_el0::{Native, NativeRam, Ran};
 pub use native_options::{NATIVE_VAR, Options, SPIN_VAR};
@@ -314,6 +315,12 @@ impl Hypervisor {
         let mut due = 0;
         let mut done = Done::default();
         let mut report = start.saturating_add(every);
+        // The instruction count at which to look at the clock, and at which to take a sample
+        // (`sample.rs`; never, without it).
+        let mut sampler = sample::Sampler::from_env();
+        let mut look_at = LOOK_EVERY;
+        let mut sample_at = sampler.as_mut().map_or(u64::MAX, sample::Sampler::interval);
+        let mut event_at = look_at.min(sample_at);
         while !cpus.is_stopping() {
             if board.touched || self.shared.changed.load(Ordering::Relaxed) {
                 board.touched = false;
@@ -352,17 +359,28 @@ impl Hypervisor {
                 done.interrupts += 1;
             }
             done.instructions += 1;
-            if done.instructions % LOOK_EVERY == 0 {
-                let now = board.count();
-                board.touched |= now >= due;
-                if now >= report {
-                    report = now + every;
-                    eprintln!("emu: {}, at pc {:#x} (EL{})", done.line(&clock, now - start), cpu.pc, cpu.pstate.el);
-                    eprintln!("emu: software CPU: interrupts taken by INTID: {}", board.taken_line());
-                    if let Some(native) = &native {
-                        eprintln!("emu: {}", native.line());
+            let mut sampled = None;
+            if done.instructions == event_at {
+                if done.instructions == look_at {
+                    look_at += LOOK_EVERY;
+                    let now = board.count();
+                    board.touched |= now >= due;
+                    if now >= report {
+                        report = now + every;
+                        eprintln!("emu: {}, at pc {:#x} (EL{})", done.line(&clock, now - start), cpu.pc, cpu.pstate.el);
+                        eprintln!("emu: software CPU: interrupts taken by INTID: {}", board.taken_line());
+                        if let Some(native) = &native {
+                            eprintln!("emu: {}", native.line());
+                        }
                     }
                 }
+                if done.instructions == sample_at
+                    && let Some(sampler) = &mut sampler
+                {
+                    sample_at += sampler.interval();
+                    sampled = Some(sampler.before(&mut cpu, &mut mmu, &mut board, interpret > 0));
+                }
+                event_at = look_at.min(sample_at);
             }
             interpret = interpret.saturating_sub(1);
             let came = step(&mut cpu, &mut mmu, &mut board);
@@ -373,6 +391,11 @@ impl Hypervisor {
                 for address in board.code.drain(..) {
                     native.code_changed(address);
                 }
+            }
+            if let Some(before) = sampled
+                && let Some(sampler) = &mut sampler
+            {
+                sampler.after(before, done.instructions);
             }
             match came {
                 Step::Next => {}
@@ -403,6 +426,9 @@ impl Hypervisor {
                     }
                 }
             }
+        }
+        if let Some(sampler) = &mut sampler {
+            sampler.flush(done.instructions);
         }
         eprintln!("emu: {}, stopped at pc {:#x} (EL{})", done.line(&clock, board.count() - start), cpu.pc, cpu.pstate.el);
         if let Some(native) = &native {

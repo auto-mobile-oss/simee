@@ -22,6 +22,7 @@ mod fp;
 mod integer;
 mod memory;
 mod mmu;
+mod probe;
 mod system;
 mod vector;
 mod vector_float;
@@ -32,6 +33,7 @@ use emu_a64dec::{Args, Feature, Insn, Op, Reg};
 pub use emu_a64cpu::{CpuState, Exception, Vector};
 pub use emu_a64walk::tlb::Tlbi;
 pub use mmu::Mmu;
+pub use probe::{class_of, peek};
 
 /// What the CPU reaches outside its registers. Addresses are physical.
 ///
