@@ -94,6 +94,8 @@ pub struct Spec {
     pub sensors: Option<Hal>,
     /// What the guest's radio needs; without it, it has none.
     pub radio: Option<Hal>,
+    /// What takes the guest's sound and gives its apps some to record; without it, it plays to nobody.
+    pub audio: Option<Hal>,
     /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
     pub vulkan: Option<PathBuf>,
     pub limits: Limits,
@@ -128,7 +130,8 @@ struct GuestHal {
     manifest: &'static str,
     /// The features the device has with it.
     features: &'static [&'static str],
-    /// More for init to do.
+    /// When init starts it: an option of its service, and more for init to do.
+    start: &'static str,
     init: &'static str,
 }
 
@@ -152,6 +155,7 @@ const SENSORS: GuestHal = GuestHal {
 </manifest>
 "#,
     features: &[],
+    start: "class hal",
     init: "",
 };
 
@@ -204,9 +208,23 @@ const RADIO: GuestHal = GuestHal {
         "android.hardware.telephony.radio.access",
         "android.hardware.telephony.subscription",
     ],
+    start: "class hal",
     // Android lets its phone app store messages when it picks a default messaging app, and the image has none: without
     // this, the parts of a long message are never put together.
     init: "on property:sys.boot_completed=1\n    exec_background - shell shell -- /system/bin/appops set com.android.phone WRITE_SMS allow\n",
+};
+
+/// The sound, `native/SimeeAudio.java`, built the same way. Not a HAL but a client of the framework's, as the shell user.
+pub static AUDIO_PROGRAM: &[u8] = include_bytes!("../native/SimeeAudio.dex");
+
+const AUDIO: GuestHal = GuestHal {
+    name: "audio",
+    class: "SimeeAudio",
+    user: "shell",
+    manifest: "",
+    features: &["android.hardware.audio.output", "android.hardware.microphone"],
+    start: "disabled",
+    init: "on property:sys.boot_completed=1\n    start simee-audio\n",
 };
 
 impl GuestHal {
@@ -220,16 +238,16 @@ impl GuestHal {
 
     /// The guest's files that declare and start it, with their contents.
     fn files(&self) -> Vec<(String, String)> {
-        let GuestHal { name, class, user, init, .. } = self;
+        let GuestHal { name, class, user, start, init, .. } = self;
         let rc = format!(
-            "service simee-{name} /system/bin/app_process -Xmx16m /system/bin {class} /{}\n    class hal\n    user {user}\n    group {user}\n    setenv CLASSPATH /{}\n{init}",
+            "service simee-{name} /system/bin/app_process -Xmx32m /system/bin {class} /{}\n    {start}\n    user {user}\n    group {user}\n    setenv CLASSPATH /{}\n{init}",
             self.socket(),
             self.program()
         );
-        let mut files = vec![
-            (format!("vendor/etc/vintf/manifest/simee-{name}.xml"), self.manifest.to_owned()),
-            (format!("vendor/etc/init/simee-{name}.rc"), rc),
-        ];
+        let mut files = vec![(format!("vendor/etc/init/simee-{name}.rc"), rc)];
+        if !self.manifest.is_empty() {
+            files.push((format!("vendor/etc/vintf/manifest/simee-{name}.xml"), self.manifest.to_owned()));
+        }
         if !self.features.is_empty() {
             let lines: String = self.features.iter().map(|f| format!("    <feature name=\"{f}\" />\n")).collect();
             files.push((format!("vendor/etc/permissions/simee-{name}.xml"), format!("<permissions>\n{lines}</permissions>\n")));
@@ -447,7 +465,7 @@ pub struct Plan {
     pub rootfs: PathBuf,
     /// [`Spec::screen`].
     pub screen: Option<PathBuf>,
-    /// [`Spec::sensors`] and [`Spec::radio`].
+    /// [`Spec::sensors`], [`Spec::radio`] and [`Spec::audio`].
     pub hals: Vec<Hal>,
     /// [`Spec::vulkan`].
     pub vulkan: Option<PathBuf>,
@@ -516,7 +534,9 @@ impl Spec {
 
     /// The HALs the guest gets.
     fn hals(&self) -> impl Iterator<Item = (GuestHal, &Hal)> {
-        [(SENSORS, &self.sensors), (RADIO, &self.radio)].into_iter().filter_map(|(guest, hal)| Some((guest, hal.as_ref()?)))
+        [(SENSORS, &self.sensors), (RADIO, &self.radio), (AUDIO, &self.audio)]
+            .into_iter()
+            .filter_map(|(guest, hal)| Some((guest, hal.as_ref()?)))
     }
 
     fn validate(&self) -> Result<()> {
@@ -1413,6 +1433,7 @@ mod tests {
             screen: None,
             sensors: None,
             radio: None,
+            audio: None,
             vulkan: None,
             limits: Limits::default(),
         }
@@ -1691,6 +1712,18 @@ mod tests {
         }
         assert!(!script.contains("telephony.data") && !script.contains("simee-sensors"), "{script}");
         assert!(!plan_of(&spec(), &host()).script().contains("telephony"));
+    }
+
+    #[test]
+    fn the_guests_sound_starts_when_android_has_booted() {
+        let audio = Hal { socket: "/home/u/avd/simee/audio.sock".into(), program: "/home/u/avd/simee/audio.dex".into() };
+        let script = plan_of(&Spec { audio: Some(audio), ..spec() }, &host()).script();
+        for part in
+            ["SimeeAudio /dev/simee-audio\n    disabled\n    user shell\n", "on property:sys.boot_completed=1\n    start simee-audio\n"]
+        {
+            assert!(script.contains(part), "{part} in {script}");
+        }
+        assert!(!script.contains("vintf/manifest/simee-audio"), "{script}");
     }
 
     #[test]

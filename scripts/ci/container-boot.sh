@@ -100,10 +100,6 @@ ash am start -W -a android.settings.SETTINGS | tee "$out/settings.txt"
 grep -q '^Status: ok' "$out/settings.txt" || { echo "::error::Settings didn't start" && exit 1; }
 sleep 3
 shot settings
-# TEMPORARY: what audio the image has (#210).
-for what in media.audio_policy media.audio_flinger audio; do ash dumpsys "$what" >"$out/audio-$what.txt" || true; done
-ash 'ls -l /dev/snd /vendor/lib64/hw /vendor/etc; cat /vendor/etc/*audio_policy*.xml /vendor/etc/r_submix*.xml /vendor/etc/primary_audio*.xml' >"$out/audio-config.txt" || true
-ash 'dumpsys package com.android.shell' | grep -iE 'AUDIO' >"$out/audio-shell.txt" || true
 python3 -I scripts/ci/container-display.py "$s" "$avd/simee/display.sock"
 python3 -I scripts/ci/container-net.py "$s"
 # Android's own recorder, whose encoder takes its buffers from the supervisor's heap.
@@ -188,6 +184,27 @@ radio 'Ordered broadcast completed for android.provider.Telephony.SMS_RECEIVED' 
 ash service call isms 5 i32 1 s16 com.android.shell i32 -1 s16 5550100 i32 -1 s16 hello i32 0 i32 0 i32 0 i64 0
 radio 'to \+?5550100: hello' emu sms list
 echo "calls and messages go both ways"
+
+# The sound: emu hears what an app plays, and an app that records hears what emu gives the microphone.
+sound() { ash CLASSPATH=/vendor/etc/simee/audio.dex app_process /system/bin SimeeAudio "$@"; }
+for _ in $(seq 40); do
+  [ "$(emu audio mic tone hz=660 gain=0.5 | tail -1)" = OK ] && break
+  sleep 0.5
+done
+sound record 2000 | tee "$out/recorded.txt"
+emu audio mic status | tee -a "$out/recorded.txt"
+emu audio mic off >/dev/null
+sound record 1000 | tee "$out/silence.txt"
+emu audio capture start "$(realpath "$out")/played.raw" raw
+sleep 1
+sound play 440 2000
+sleep 1
+emu audio capture stop | tee "$out/played.txt"
+python3 -I scripts/ci/container-sound.py "$out" || {
+  ash dumpsys media.audio_policy >"$out/audio-policy.txt"
+  timeout 30 adb -s "$s" logcat -d | grep -iE 'audio|simee|AndroidRuntime' | tail -60
+  exit 1
+}
 
 # The console, with adb's own client: the device's name, and no false OK for hardware that isn't there.
 [ "$(timeout 10 adb -s "$s" emu avd name | tr -d '\r' | head -1)" = box ] || { echo "::error::the console doesn't name the AVD" && exit 1; }
