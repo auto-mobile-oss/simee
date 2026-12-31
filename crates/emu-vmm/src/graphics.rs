@@ -299,7 +299,13 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     let features = |off: &[&str]| renderer_features(spec.virtual_queue, spec.pipe_gles, &spec.image_features, off, extra.as_deref());
     let mut off = spec.features_off.clone();
     let wanted = features(&off);
-    off.extend(without_direct_memory(spec.vulkan_maps, blobs_stay(&wanted), r.tells_blob_size(), || r.enable_direct_memory(&wanted)));
+    off.extend(without_direct_memory(spec.vulkan_maps, blobs_stay(&wanted), r.tells_blob_size(), || {
+        if own_cpu() {
+            // Pages go under the address space device's RAM through the host's hypervisor only.
+            return Err("simee's own CPU runs the guest".to_string());
+        }
+        r.enable_direct_memory(&wanted).map_err(|e| e.to_string())
+    }));
     let features = features(&off);
     // Without GL there's no post callback: fences wake the ticker, and it notices each change of
     // the posted color buffer (a plain load in the renderer). Host composition cycles through
@@ -419,10 +425,20 @@ pub(crate) struct GpuPlace {
     pub(crate) page: u32,
 }
 
+/// Whether simee's own arm64 CPU runs the guest (`EMU_ARM_CPU`), with no hypervisor to map into.
+fn own_cpu() -> bool {
+    #[cfg(hv)]
+    return crate::hv::arm::cpu().is_ok_and(|cpu| cpu == crate::hv::arm::Cpu::Interpreter);
+    #[cfg(not(hv))]
+    false
+}
+
 /// [`blob_flags`] on this host with the driver `ANDROID_EMU_VK_ICD` names, which is set before the
 /// renderer loads (`emu_gfxstream::configure_environment`), and the renderer's `features`.
 fn blob_flags_here(features: &str) -> u64 {
-    let metal = emu_gfxstream::metal_memory(features).is_ok();
+    // simee's own CPU keeps the owner of what it maps, and Metal's pages have none: the renderer
+    // shares its own memory then, as with a driver whose memory isn't Metal's.
+    let metal = !own_cpu() && emu_gfxstream::metal_memory(features).is_ok();
     blob_flags(cfg!(target_os = "macos"), metal, std::env::var_os("ANDROID_EMU_VK_ICD").as_deref())
 }
 

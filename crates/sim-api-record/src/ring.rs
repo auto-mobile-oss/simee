@@ -42,7 +42,7 @@ use sim_recording::recording::{
 
 use super::device_state::{RingStates, Saved};
 use super::logs::{self, LogSource, Tap};
-use super::segments::{Cutter, write_saved};
+use super::segments::{Cutter, name_pictures, write_saved};
 use super::{BITRATE_FLOOR, CANCEL_POLL, CLOCK_SOURCE, MAX_LABEL, Newest, Options, Recorders, TAKE_QUEUE, encoder_config, take};
 use crate::params::{opt_bool, str_param};
 use crate::stream::{Lookup, hub_opener, opt_int};
@@ -761,6 +761,7 @@ impl Recorders {
                     }
                     m.tracks.logs = log_tracks;
                     m.tracks.device_state = device_state;
+                    name_pictures(&dir, m);
                     for note in
                         log_notes.iter().chain(states.iter().flat_map(|s| &s.warnings)).map(|n| crate::transcode::masked(n, Some(&dir)))
                     {

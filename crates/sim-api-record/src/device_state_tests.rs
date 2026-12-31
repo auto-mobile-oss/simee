@@ -199,6 +199,34 @@ fn a_takes_track_is_in_its_manifest_and_it_leaves_no_thread() {
     assert_eq!(lock(&script.readings.staged).rows.finish(i64::MAX), []);
 }
 
+/// The manifest of a recording that ended says which screen its video shows, transcoded or not.
+#[test]
+fn a_takes_and_a_saves_video_name_the_screen_they_show() {
+    let rig = Rig::new();
+    let script = rig.script();
+    let outer = State { display: Some(sim_recording::recording::device_state::Display::Outer), ..hinge(0.0, false) };
+    let shown = |m: &Manifest| -> Vec<_> {
+        m.video.as_ref().unwrap().pictures.iter().map(|p| (p.t_ns, p.display.clone().unwrap(), p.width, p.height)).collect()
+    };
+    let id = rig.start();
+    lock(&script).as_ref().unwrap().at(0, outer.clone());
+    let m = rig.stop(&id);
+    let first = playback_index(&rig.dir(&id), &m)[0];
+    assert_eq!(shown(&m), [(first, "outer".to_owned(), 96, 160)]);
+
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 5}));
+    lock(&script).as_ref().unwrap().at(0, outer);
+    wait_until("a segment", || rig.call("record_ring", json!({"device": "pixel"}))["segments"].as_u64() >= Some(1));
+    let saved = rig.call("record_save", json!({"device": "pixel"}));
+    let m = rig.manifest(saved["id"].as_str().unwrap());
+    assert_eq!(shown(&m), [(0, "outer".to_owned(), 96, 160)]);
+}
+
+/// The frames' times, as a reader gets them from the recording's files.
+fn playback_index(dir: &Path, m: &Manifest) -> Vec<u64> {
+    sim_recording::playback::read_index(dir, m.video.as_ref().unwrap()).unwrap().times().to_vec()
+}
+
 #[test]
 fn a_source_that_hangs_or_panics_as_it_stops_is_a_warning_and_the_take_completes() {
     let rig = Rig::new();
@@ -367,4 +395,36 @@ fn a_ring_keeps_its_window_and_the_row_before_it() {
     assert_eq!(saved.rows, [Row { t: 0, state: hinge(99.0, false) }]);
     drop(ring);
     assert!(lock(&script).as_ref().unwrap().ended.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_save_has_what_the_source_read_and_could_not_place_yet() {
+    let readings = Readings::new(0);
+    let at = |angle| State { angle: Some(angle), ..State::default() };
+    readings.push(0, at(180.0));
+    readings.pending(&[(900 * MS, at(0.0))]);
+    let tap = Tap { readings: readings.clone(), name: "console".into(), stop: Stop::default() };
+    let mut ring = RingStates { tap, rows: Vec::new() };
+    ring.tick(1000 * MS as i64, 5000 * MS as i64);
+    let angles = |s: &Saved| s.rows.iter().map(|r| (r.t / MS as i64, r.state.angle)).collect::<Vec<_>>();
+    assert_eq!(angles(&ring.saved(0, 1000 * MS as i64)), [(0, Some(180.0)), (900, Some(0.0))]);
+    // It turned out to be the start of a ramp: the ring itself holds nothing of the guess.
+    readings.push(900 * MS, State { moving: true, ..at(0.0) });
+    readings.pending(&[]);
+    ring.close(2000 * MS as i64);
+    assert!(ring.rows.last().unwrap().state.moving, "{:?}", ring.rows);
+}
+
+#[test]
+fn a_time_the_state_was_partly_unread_is_warned_of_in_a_recording_of_it_alone() {
+    let readings = Readings::new(0);
+    let warned = |from, until| readings.warnings(false, from, until).iter().any(|w| w.starts_with("stale:device_state"));
+    readings.stale(100);
+    assert!(warned(0, 200) && !warned(0, 50));
+    readings.fresh(None);
+    assert!(!warned(0, 200), "read again at once");
+    readings.stale(300);
+    readings.stale(350);
+    readings.fresh(Some(400));
+    assert!(warned(0, 1000) && warned(350, 360) && !warned(0, 299) && !warned(401, 1000));
 }

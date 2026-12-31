@@ -345,7 +345,7 @@ impl Vcpu<'_> {
         let behind = self.ahead.behind.take() == Some(self.regs.get().rip);
         // Most often it has been here before.
         if first && let Some(left) = self.start_known(code) {
-            return self.go_on(left);
+            return self.go_on(code, left);
         }
         // Its bytes are compared each time.
         if first && let Some(plain) = self.decoded.refused(self.regs.get(), &mut self.bus) {
@@ -384,7 +384,7 @@ impl Vcpu<'_> {
             self.link(code, Link { from, exit, to: block.id() });
         }
         let left = self.start(code, block);
-        self.go_on(left)
+        self.go_on(code, left)
     }
 
     /// Has an exit go straight to its block from now on, or from when there are more of them ([`Cache::link`]), or it was taken often: a
@@ -420,7 +420,7 @@ impl Vcpu<'_> {
     }
 
     /// Sees to what blocks were left for.
-    fn go_on(&mut self, left: Left) -> Result<(), Stop> {
+    fn go_on(&mut self, code: Code<'_>, left: Left) -> Result<(), Stop> {
         if let Some(count) = &mut self.count {
             let (how, why) = match &left {
                 Left::Miss { .. } => ("for an access", Why::Miss),
@@ -445,7 +445,10 @@ impl Vcpu<'_> {
                 self.go_behind(at);
                 done
             }
-            Left::Interpret => self.interpret(),
+            Left::Interpret => {
+                self.renew_beyond(code);
+                self.interpret()
+            }
             Left::NoBlock { from } => {
                 (self.ahead.from, self.ahead.missed) = (from, true);
                 Ok(())
@@ -554,7 +557,11 @@ impl Vcpu<'_> {
             self.ahead.checked.entry(block.id().0).or_default().alone = ALONE;
         }
         match left {
-            Left::Miss { .. } | Left::Interpret => self.interpret(),
+            Left::Interpret => {
+                self.renew_beyond(code);
+                self.interpret()
+            }
+            Left::Miss { .. } => self.interpret(),
             Left::Exception(e) => deliver(self.regs.get_mut(), &mut self.bus, Event::Exception(e)),
             Left::Alone { .. } => self.without_groups(),
             Left::NoBlock { .. } | Left::Request => Ok(()),
@@ -805,6 +812,27 @@ impl Vcpu<'_> {
         self.bus.memory.read(frame, &mut bytes).then_some(())?;
         let next = Key { pc: next, frame, mode: key.mode };
         Some((next, code.translator.cache.page(&next)?, host, bytes))
+    }
+
+    /// A block whose instruction goes on in the next page leaves for the interpreter unless the area has that page's number. Another
+    /// page in the same place, or the same one under another mode, takes it, and nothing else need bring it back: jumps to a page
+    /// that was put aside work. So the number goes back before the interpreter does the instruction.
+    fn renew_beyond(&mut self, code: Code<'_>) {
+        let s = self.regs.get();
+        let (rip, mode) = (s.rip, s.code_mode());
+        let room = (PAGE - (rip & (PAGE - 1))) as usize;
+        if room >= MAX_LEN {
+            return;
+        }
+        let Some(page) = self.bus.code_page(self.regs.get(), rip) else { return };
+        let key = Key { pc: rip, frame: physical(page, rip) & !(PAGE - 1), mode };
+        let Some((next, id, ..)) = self.beyond(code, &key, room) else { return };
+        let Some(page) = self.bus.code_page(self.regs.get(), next.pc) else { return };
+        let s = self.regs.get();
+        let entry = entry(next.pc, current_pcid(s.cr3, s.cr4), page);
+        if let Registers::Area(area) = &mut self.regs {
+            area.set_page(&next, entry, id);
+        }
     }
 
     /// The interpreter's instruction, and then what it changed in the area.
@@ -1573,6 +1601,48 @@ mod tests {
         map_second(&mut cpu, SECOND | 7 | 1 << 63);
         assert_eq!(turns(&mut cpu, 10), None);
         assert_eq!(cpu.regs.get().gpr[0], 0);
+    }
+
+    /// Code 16 MiB from the next page takes that page's place in the area's page numbers, and jumps into the page that was put aside
+    /// still work, so only the block's failed check is left to bring the number back.
+    #[test]
+    fn an_instruction_across_two_pages_is_not_interpreted_for_good_once_another_page_took_the_next_ones_place() {
+        const SECOND: u64 = 0x8_1000;
+        const LOOP: u64 = SECOND - 3;
+        const END: u64 = LOOP + 11;
+        // The second page again, at an address with the same place.
+        const ALIAS: u64 = SECOND + (16 << 20);
+        let mut r = Rig::new(1);
+        r.inner.translator = Some(Translator::new(r.inner.decodes, 1 << 20, 256, 1).expect("a translator"));
+        // add rax, 0x01020304; dec rcx; jnz back to it; hlt
+        assert!(r.inner.memory.write(LOOP, &[0x48, 0x05, 0x04, 0x03, 0x02, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf5, 0xf4]));
+        // nop; hlt
+        assert!(r.inner.memory.write(SECOND + 0x40, &[0x90, 0xf4]));
+        // A 2 MiB page at 16 MiB, over the first one.
+        assert!(r.inner.memory.write(0x3000 + 8 * 8, &0x87u64.to_le_bytes()));
+        let mut cpu = Vcpu::new(&r.inner, 0, &r.devices, kernel());
+        cpu.bus.enter();
+        let translator = r.inner.code().expect("a translator");
+        let turns = |cpu: &mut Vcpu<'_>| {
+            let s = cpu.regs.get_mut();
+            (s.rip, s.gpr[0], s.gpr[1]) = (LOOP, 0, 1000);
+            let before = cpu.bus.counters.interpreted;
+            while cpu.regs.get().rip != END {
+                assert!(cpu.translated(translator).is_ok());
+            }
+            assert_eq!(cpu.regs.get().gpr[0], 1000 * 0x0102_0304);
+            cpu.bus.counters.interpreted - before
+        };
+        let interpreted = turns(&mut cpu);
+        assert!(interpreted < 20, "{interpreted} of 1000 interpreted");
+        for _ in 0..3 {
+            cpu.regs.get_mut().rip = ALIAS + 0x40;
+            while cpu.regs.get().rip == ALIAS + 0x40 {
+                assert!(cpu.translated(translator).is_ok());
+            }
+            let interpreted = turns(&mut cpu);
+            assert!(interpreted < 20, "{interpreted} of 1000 interpreted");
+        }
     }
 
     /// The block does what the interpreter does, wherever the page ends in the instruction, and for the kernel and a process.

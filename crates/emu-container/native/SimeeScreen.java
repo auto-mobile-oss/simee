@@ -7,15 +7,20 @@
 // encoded. After the slots, a little-endian long for each says which frame it holds, 0 while it is written. With nobody watching there is no mirror, so nothing is composed twice.
 //
 // Lines on stdin: `watch`, `unwatch`, `touch down|move|up <x> <y> [<x> <y>...]` in pixels of the upright
-// screen, `key <linux keycode>` (pressed and released), `wheel <clicks>`. Its end ends the program.
-// Lines on stdout: `ready`, `frame <n> <slot> <width> <height>`, `note <what went wrong>`.
+// screen, `key <linux keycode>` (pressed and released), `keydown|keyup <linux keycode>`, `wheel <clicks>`,
+// `geo <longitude> <latitude> <altitude> <meters per second>` and `geo clear`, each answered with a line. Its end ends the program.
+// Lines on stdout: `ready`, `frame <n> <slot> <width> <height>`, `note <what went wrong>`,
+// `answer ok` or `answer <why not>`.
 
 import android.graphics.PixelFormat;
 import android.hardware.display.VirtualDisplay;
+import android.location.Location;
+import android.location.provider.ProviderProperties;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.InputDevice;
@@ -23,6 +28,7 @@ import android.view.InputEvent;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
+import android.view.ViewConfiguration;
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
@@ -35,7 +41,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public final class SimeeScreen {
@@ -71,8 +79,11 @@ public final class SimeeScreen {
         }
         HandlerThread thread = new HandlerThread("screen");
         thread.start();
+        HandlerThread repeats = new HandlerThread("repeats");
+        repeats.start();
         SimeeScreen screen = new SimeeScreen(map, slotBytes, new Handler(thread.getLooper()));
-        Input input = new Input();
+        Input input = new Input(new Handler(repeats.getLooper()));
+        Place place = new Place(new Handler(repeats.getLooper()));
         say("ready");
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
         for (String line; (line = in.readLine()) != null; ) {
@@ -90,6 +101,15 @@ public final class SimeeScreen {
                         break;
                     case "key":
                         input.key(Integer.parseInt(w[1]));
+                        break;
+                    case "keydown":
+                        input.keyDown(Integer.parseInt(w[1]));
+                        break;
+                    case "keyup":
+                        input.keyUp(Integer.parseInt(w[1]));
+                        break;
+                    case "geo":
+                        say("answer " + place.command(w));
                         break;
                     case "wheel":
                         input.wheel(Float.parseFloat(w[1]));
@@ -204,6 +224,86 @@ public final class SimeeScreen {
     }
 
     /** Events the system takes as a user's: injected, as `adb shell input` does, with no process for each. */
+    /**
+     * The GPS: a test provider of Android's location service, which takes one from the shell once that may mock
+     * locations. It gives the place it was told every second, as a receiver does, so an app that asks for a new fix gets one.
+     */
+    private static final class Place implements Runnable {
+        private static final String GPS = "gps", SHELL = "com.android.shell";
+        private static final int EVERY_MS = 1000;
+
+        private final Handler handler;
+        private Object service;
+        private double[] at;
+
+        Place(Handler handler) {
+            this.handler = handler;
+        }
+
+        synchronized String command(String[] w) {
+            try {
+                handler.removeCallbacks(this);
+                if (w[1].equals("clear")) {
+                    if (at != null) call("removeTestProvider", new Class<?>[] {String.class, String.class, String.class}, GPS, SHELL, null);
+                    at = null;
+                    return "ok";
+                }
+                double[] to = new double[4];
+                for (int i = 0; i < to.length; i++) to[i] = Double.parseDouble(w[1 + i]);
+                if (at == null) start();
+                at = to;
+                give();
+                handler.postDelayed(this, EVERY_MS);
+                return "ok";
+            } catch (Exception e) {
+                return cause(e);
+            }
+        }
+
+        private void start() throws Exception {
+            int status = new ProcessBuilder("cmd", "appops", "set", SHELL, "android:mock_location", "allow").start().waitFor();
+            if (status != 0) throw new IOException("the shell may not mock locations (cmd appops ended with " + status + ")");
+            ProviderProperties gps = new ProviderProperties.Builder().setHasSatelliteRequirement(true).setHasAltitudeSupport(true)
+                    .setHasSpeedSupport(true).setHasBearingSupport(true).setAccuracy(ProviderProperties.ACCURACY_FINE)
+                    .setPowerUsage(ProviderProperties.POWER_USAGE_HIGH).build();
+            call("addTestProvider", new Class<?>[] {String.class, ProviderProperties.class, List.class, String.class, String.class},
+                    GPS, gps, Collections.emptyList(), SHELL, null);
+            call("setTestProviderEnabled", new Class<?>[] {String.class, boolean.class, String.class, String.class}, GPS, true, SHELL, null);
+        }
+
+        private void give() throws Exception {
+            Location fix = new Location(GPS);
+            fix.setLongitude(at[0]);
+            fix.setLatitude(at[1]);
+            fix.setAltitude(at[2]);
+            fix.setSpeed((float) at[3]);
+            fix.setBearing(0);
+            fix.setAccuracy(5);
+            fix.setTime(System.currentTimeMillis());
+            fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+            call("setTestProviderLocation", new Class<?>[] {String.class, Location.class, String.class, String.class}, GPS, fix, SHELL, null);
+        }
+
+        @Override
+        public synchronized void run() {
+            if (at == null) return;
+            try {
+                give();
+                handler.postDelayed(this, EVERY_MS);
+            } catch (Exception e) {
+                say("note geo: " + cause(e));
+            }
+        }
+
+        private void call(String method, Class<?>[] types, Object... args) throws Exception {
+            if (service == null) {
+                IBinder binder = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "location");
+                service = Class.forName("android.location.ILocationManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, binder);
+            }
+            Class.forName("android.location.ILocationManager").getMethod(method, types).invoke(service, args);
+        }
+    }
+
     private static final class Input {
         /**
          * What the emulator's keyboard (`qwerty2.kl`, read from Google's API 35 image) makes of a Linux keycode where the
@@ -218,10 +318,14 @@ public final class SimeeScreen {
         private final Object manager;
         private final Method inject;
         private final Map<Integer, Integer> keys = new HashMap<>();
+        private final Handler repeats;
+        /** The keys held down: Linux keycode to its repeats. */
+        private final Map<Integer, Held> held = new HashMap<>();
         private long downTime;
         private int fingers;
 
-        Input() throws Exception {
+        Input(Handler repeats) throws Exception {
+            this.repeats = repeats;
             Class<?> global = Class.forName("android.hardware.input.InputManagerGlobal");
             manager = global.getMethod("getInstance").invoke(null);
             inject = global.getMethod("injectInputEvent", InputEvent.class, int.class);
@@ -290,15 +394,84 @@ public final class SimeeScreen {
             send(MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, fingers, who, where, 0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0));
         }
 
+        /** A key held down. The system repeats a real keyboard's keys and not injected ones, so this does, as it would. */
+        private final class Held implements Runnable {
+            final int linux, code;
+            final long since = SystemClock.uptimeMillis();
+            int repeat;
+
+            Held(int linux, int code) {
+                this.linux = linux;
+                this.code = code;
+            }
+
+            void send(int action) throws Exception {
+                int flags = action == KeyEvent.ACTION_DOWN && repeat == 1 ? KeyEvent.FLAG_LONG_PRESS : 0;
+                Input.this.send(new KeyEvent(since, SystemClock.uptimeMillis(), action, code,
+                        action == KeyEvent.ACTION_DOWN ? repeat : 0, meta(), -1, linux, flags, InputDevice.SOURCE_KEYBOARD));
+            }
+
+            @Override
+            public void run() {
+                synchronized (held) {
+                    if (held.get(linux) != this) return;
+                    repeat++;
+                    try {
+                        send(KeyEvent.ACTION_DOWN);
+                    } catch (Exception e) {
+                        say("note key: " + cause(e));
+                        return;
+                    }
+                    repeats.postDelayed(this, ViewConfiguration.getKeyRepeatDelay());
+                }
+            }
+        }
+
+        /** The modifiers held. */
+        private int meta() {
+            int meta = 0;
+            for (Held key : held.values()) {
+                switch (key.code) {
+                    case KeyEvent.KEYCODE_SHIFT_LEFT: meta |= KeyEvent.META_SHIFT_LEFT_ON; break;
+                    case KeyEvent.KEYCODE_SHIFT_RIGHT: meta |= KeyEvent.META_SHIFT_RIGHT_ON; break;
+                    case KeyEvent.KEYCODE_CTRL_LEFT: meta |= KeyEvent.META_CTRL_LEFT_ON; break;
+                    case KeyEvent.KEYCODE_CTRL_RIGHT: meta |= KeyEvent.META_CTRL_RIGHT_ON; break;
+                    case KeyEvent.KEYCODE_ALT_LEFT: meta |= KeyEvent.META_ALT_LEFT_ON; break;
+                    case KeyEvent.KEYCODE_ALT_RIGHT: meta |= KeyEvent.META_ALT_RIGHT_ON; break;
+                    case KeyEvent.KEYCODE_META_LEFT: meta |= KeyEvent.META_META_LEFT_ON; break;
+                    case KeyEvent.KEYCODE_META_RIGHT: meta |= KeyEvent.META_META_RIGHT_ON; break;
+                    default: break;
+                }
+            }
+            return KeyEvent.normalizeMetaState(meta);
+        }
+
         void key(int linux) throws Exception {
+            keyDown(linux);
+            keyUp(linux);
+        }
+
+        void keyDown(int linux) throws Exception {
             Integer code = keys.get(linux);
             if (code == null) {
                 say("note key: the image has no key " + linux);
                 return;
             }
-            long now = SystemClock.uptimeMillis();
-            for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
-                send(new KeyEvent(now, now, action, code, 0, 0, -1, linux, 0, InputDevice.SOURCE_KEYBOARD));
+            synchronized (held) {
+                if (held.containsKey(linux)) return;
+                Held key = new Held(linux, code);
+                held.put(linux, key);
+                key.send(KeyEvent.ACTION_DOWN);
+                if (!KeyEvent.isModifierKey(code)) repeats.postDelayed(key, ViewConfiguration.getKeyRepeatTimeout());
+            }
+        }
+
+        void keyUp(int linux) throws Exception {
+            synchronized (held) {
+                Held key = held.remove(linux);
+                if (key == null) return;
+                repeats.removeCallbacks(key);
+                key.send(KeyEvent.ACTION_UP);
             }
         }
 

@@ -23,7 +23,7 @@ use sim_recording::recording::{Audio, EventsTrack, NetworkTrack, PerfTrack, Reco
 
 use super::audio::{AudioSource, AudioTap};
 use super::logs::{self, LogSource, Tap};
-use super::segments::Segmenter;
+use super::segments::{Segmenter, name_pictures};
 use crate::transcode::Preset;
 
 /// How long the worker waits for a unit before looking at its stop flag and its clocks.
@@ -883,6 +883,7 @@ impl Take {
                 m.tracks.logs.push(track);
             }
             m.tracks.device_state = device_state;
+            name_pictures(&self.dir, m);
             m.clock.snapshots = snapshots;
             crate::client_tracks::recount(&self.dir, m);
             if let Some((rate, _)) = audio.as_ref().and_then(|a| a.track) {

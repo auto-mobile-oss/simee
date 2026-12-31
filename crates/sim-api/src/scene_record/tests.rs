@@ -568,6 +568,23 @@ fn a_recording_of_another_device_is_refused_and_no_recording_is_an_error() {
     std::fs::remove_dir_all(root).ok();
 }
 
+#[test]
+fn a_recorded_frame_of_another_shape_than_the_glass_keeps_its_own_with_bars_around_it() {
+    let frame = |width: u32, height: u32| Frame { width, height, rgba: [9, 9, 9, 255].repeat((width * height) as usize) };
+    let turned = on_glass(frame(40, 20), (100, 200));
+    assert_eq!((turned.width, turned.height), (40, 80));
+    let lit = |f: &Frame, x: u32, y: u32| f.rgba[((y * f.width + x) * 4) as usize] == 9;
+    assert_eq!((0..80).filter(|&y| lit(&turned, 0, y) && lit(&turned, 39, y)).collect::<Vec<_>>(), (30..50).collect::<Vec<_>>());
+    let open = on_glass(frame(20, 20), (400, 100));
+    assert_eq!(
+        (open.width, open.height, lit(&open, 29, 0), lit(&open, 30, 0), lit(&open, 49, 19), lit(&open, 50, 19)),
+        (80, 20, false, true, true, false)
+    );
+    for same in [(100, 200), (50, 100), (101, 200)] {
+        assert_eq!(on_glass(frame(100, 200), same), frame(100, 200), "{same:?}");
+    }
+}
+
 /// A take's MP4 is written as it is encoded: one keyframe's run at a time, on disk before the
 /// take ends, never the whole stream in memory.
 #[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), feature = "openh264")))]

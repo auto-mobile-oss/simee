@@ -250,6 +250,14 @@ fn timeouts_var() -> Option<String> {
     std::env::var_os(emu_avd::slow_guest::MULTIPLIER_ENV).map(|v| v.to_string_lossy().into_owned())
 }
 
+/// Whether simee's own arm64 CPU runs the guest (`EMU_ARM_CPU=interpreter`), which needs Android's timeouts stretched.
+fn arm_cpu_is_emulated() -> anyhow::Result<bool> {
+    #[cfg(hv)]
+    return Ok(emu_vmm::hv::arm::cpu()? == emu_vmm::hv::arm::Cpu::Interpreter);
+    #[cfg(not(hv))]
+    Ok(false)
+}
+
 /// `EMU_GUEST_HEAP`'s value; what isn't UTF-8 is the boot's to refuse.
 pub fn java_heap_var() -> Option<String> {
     std::env::var_os(emu_avd::java_heap::ENV).map(|v| v.to_string_lossy().into_owned())
@@ -257,6 +265,10 @@ pub fn java_heap_var() -> Option<String> {
 
 /// How many times a boot would stretch Android's timeouts, and when, for `-dry-run`; a value the boot refuses is an error.
 pub fn dry_run_timeouts(opts: &Opts) -> anyhow::Result<(u32, &'static str)> {
+    if arm_cpu_is_emulated()? {
+        let times = emu_avd::slow_guest::interpreted(timeouts_var().as_deref()).map_err(anyhow::Error::msg)?;
+        return Ok((times, ""));
+    }
     timeouts_of(timeouts_var().as_deref(), cfg!(soft), opts.accel)
 }
 
@@ -718,7 +730,13 @@ impl Instance {
     fn config_on(&self, emulated: bool, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
         self.new_disks.watch();
         let mut plan = self.plan(opts);
-        plan.stretch_timeouts(emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?, "");
+        let var = timeouts_var();
+        let times = if arm_cpu_is_emulated()? {
+            emu_avd::slow_guest::interpreted(var.as_deref())
+        } else {
+            emu_avd::slow_guest::multiplier(var.as_deref(), emulated)
+        };
+        plan.stretch_timeouts(times.map_err(anyhow::Error::msg)?, "");
         // Only simee's own x86-64 CPU is emulated: every other guest's heap is the image's.
         if emulated {
             plan.larger_heap(java_heap_var().as_deref()).map_err(anyhow::Error::msg)?;

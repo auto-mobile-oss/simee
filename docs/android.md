@@ -1483,6 +1483,7 @@ time out, which put an "isn't responding" dialog over the screen. Every framewor
 them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER` (1 to 100) sets the multiplier on any CPU, KVM and
 Hypervisor.framework included, where the image's own holds otherwise; `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are.
 A real hang takes as much longer to be reported.
+simee's own arm64 CPU (`EMU_ARM_CPU=interpreter`) is far slower, and gets 50.
 
 The number goes into the ramdisk's `build.prop`, which `init` reads before the partitions' own, so a partition that sets the property
 too wins. The API 37.2 images do (#5297): `/vendor/build.prop` says 3 in every one of them, x86_64 and arm64; the images looked at of
@@ -1635,11 +1636,14 @@ emu -avd phone -backend container
 The AVD is one of API 35 for the host's architecture, and its system image needn't be installed. The container runs simee's pinned image, an AOSP build of Android 15
 without Google Play services, and not the AVD's system image; the AVD gives the name, the screen and a place for the
 device's files (`<avd>/simee/container`, removed by `-wipe-data`). The device is `emulator-<console port>` to adb, which
-needs the host's key, is among the running instances, and has a console that answers `avd`, `ping`, `help` and
-`kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
+needs the host's key, is among the running instances, and has a console that answers `avd name|id|status`, `event`
+(keys, text and the wheel), `geo` (a test provider of Android's location service, so an app that looks sees that the
+fix is a mock), `ping`, `help` and `kill`. Every other console command says it isn't available, as a container has no sensors, modem, battery or camera
 of its own. `-memory` and `-cores` limit what the container takes of the host (its control group's `memory.max` and
 `cpu.max`); without them it has no limit, whatever the AVD says, and Android sees the host's memory and processors either way.
 `-dry-run` prints what a boot would run, what it would download first and what the host lacks.
+AutoMobile's harness drives it on both architectures (`.github/workflows/container-launch.yml`, weekly): what fails there is
+the missing hardware and the image's video encoder, listed in `scripts/ci/x86-harness-expected.tsv`.
 **Not yet:** app firewall and data usage rules, and choosing it without being asked.
 
 **The screen** is on `display.sock`, as a virtual machine's is, for simee's window, `simee` and any other client. A

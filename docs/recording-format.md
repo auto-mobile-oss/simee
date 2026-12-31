@@ -229,16 +229,16 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 | `max_size` | u32 |  | Its longest side |
 | `max_size_requested` | u32 |  | The longest side that was asked for |
 | `offset_ns` | u64 |  | The first frame's `t` |
-| `pictures` | list of objects |  | *Reserved.* The picture's size and screen over time, each until the next |
-| `pictures[].display` | string, or `null` |  | *Reserved.* Which of `device.displays` it shows |
-| `pictures[].height` | u32 | yes | *Reserved.* Its size in the segments |
-| `pictures[].rect` | object, or `null` |  | *Reserved.* Where it lies in the WebM's frame |
-| `pictures[].rect.height` | u32 | yes | *Reserved.* Pixels |
-| `pictures[].rect.width` | u32 | yes | *Reserved.* Pixels |
-| `pictures[].rect.x` | u32 | yes | *Reserved.* Pixels from the left |
-| `pictures[].rect.y` | u32 | yes | *Reserved.* Pixels from the top |
-| `pictures[].t_ns` | u64 | yes | *Reserved.* From when |
-| `pictures[].width` | u32 | yes | *Reserved.* Its size in the segments |
+| `pictures` | list of objects |  | The picture's size and screen over time, each until the next. Absent when the size never changed and the screen isn't known |
+| `pictures[].display` | string, or `null` |  | Which of `device.displays` it shows; absent when that isn't certain |
+| `pictures[].height` | u32 | yes | Its size in the segments |
+| `pictures[].rect` | object, or `null` |  | Where it lies in the WebM's frame, maybe smaller than its size; absent while the video is segments |
+| `pictures[].rect.height` | u32 | yes | Pixels |
+| `pictures[].rect.width` | u32 | yes | Pixels |
+| `pictures[].rect.x` | u32 | yes | Pixels from the left |
+| `pictures[].rect.y` | u32 | yes | Pixels from the top |
+| `pictures[].t_ns` | u64 | yes | Its first frame's `t`, exactly as the file with the video gives it |
+| `pictures[].width` | u32 | yes | Its size in the segments |
 | `shared_encoder` | bool |  | A live stream used the same encoder |
 | `state` | `segments`, `transcoding`, `webm`, `failed` | yes | Which form it has: see "Which video to play" |
 | `tfdt_base_ns` | u64 |  | What to take off a segment's own times to get `t` |
@@ -246,7 +246,7 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 | `transcode.preset` | string |  | `size`, `fast` or `off` |
 | `transcode.seconds` | f64 |  | How long it took |
 | `transcode.tool` | string |  | The program, once it ran |
-| `width` | u32 |  | The first picture's size, pixels; in a ring save, the picture's when the ring began. 0 when it isn't known |
+| `width` | u32 |  | The WebM's frame, pixels. For segments the first picture's size; in a ring save, the picture's when the ring began. 0 when it isn't known |
 <!-- /generated -->
 
 ### `state`
@@ -312,13 +312,28 @@ VP9, and Opus when there is sound. The picture's size is the file's.
 
 - **A frame's time** is its time in the file plus `video.offset_ns`: the file starts at the first frame, which comes a
   little after the recording's start.
-- **Times are rounded to a millisecond**, so a frame can be up to 0.5 ms before or after its time in a track or in
-  `video.pictures`. Compare with that much room, or the wrong picture shows for a frame.
+- **Times are rounded to a millisecond**, so a frame can be up to 0.5 ms before or after its time in a track. Compare with
+  that much room. `video.pictures` needs none: see [The pictures](#the-pictures).
 - **Keyframes are up to 60 frames apart**, which is 2 s at 30 frames a second and longer when the screen was still.
   `video.keyframe_interval_ms` is the segments' and says nothing here. Seek with the file's Cues.
 - **Frames come when the screen changes**, so the time between two varies. Hold a frame until the next.
-- When the picture's size changed, a smaller or larger picture is fitted into the first one's size, centered on black.
-  Once `video.pictures` is written, its `rect` says where the picture lies; without it the whole frame is the picture.
+- When the picture's size changed, each picture is centered on black in one frame. A foldable's frame is as wide and as
+  high as its widest and highest picture, so none is shrunk; a phone that turned keeps its first picture's size, and the
+  turned one is shrunk to fit. A picture is never enlarged.
+
+### The pictures
+
+A device that turns or folds changes the picture's size. `video.pictures` says from when each picture shows, its size, and
+which screen of a foldable it is.
+
+- **A frame belongs to the last picture whose `t_ns` is at or before the frame's own time**, compared exactly: `t_ns` is the
+  time of the picture's first frame as the file with the video gives it. The transcode writes the WebM's times over the
+  segments', so take `t_ns` for the form that `video.state` names.
+- **Crop a WebM's frame to `rect`** to show the picture without its bars. Without `video.pictures` the whole frame is the
+  picture; an older recording of a device that turned has bars that nothing describes.
+- **`display` is left out when it isn't certain.** It is there when `device.displays` has one screen of the picture's shape,
+  or when the video kept one shape and its device-state track says one screen throughout.
+- While a recording runs, `video.pictures` is absent. Take the sizes from the init segments.
 
 ## The sound
 
