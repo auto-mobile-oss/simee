@@ -1155,7 +1155,8 @@ theorem push_spec (b : tlb.Batch) (what : tlb.Tlbi) :
       rw [hav', List.getElem?_set_self (by omega)]
   unfold tlb.Batch.push
   by_cases h1 : b.len = 1#usize
-  · simp only [h1, ite_true, hfirst, Aeneas.Std.bind_ok]
+  · rw [if_pos h1]
+    simp only [hfirst, Aeneas.Std.bind_ok]
     cases hf : first
     case All =>
       simp only [Aeneas.Std.bind_ok, ite_true, spec_ok]
@@ -1166,7 +1167,6 @@ theorem push_spec (b : tlb.Batch) (what : tlb.Tlbi) :
       simp [hfirstv, len32]
     all_goals
       simp only [Aeneas.Std.bind_ok, Bool.false_eq_true, ite_false]
-      rw [← h1]
       cases what
       case All =>
         simp only [Aeneas.Std.bind_ok, ite_true, hall, spec_ok]
