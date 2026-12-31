@@ -76,7 +76,8 @@ Not built:
 - asynchronous SError, and `ISR_EL1`, which `Env` has to answer;
 - a `WFE` event register: `WFE` is only handed to the caller;
 - a store-exclusive compares the bytes with what the load saw, so another vCPU's write of the same value goes unseen;
-- barriers, acquire and release are the host's full fence.
+- barriers, acquire and release are the host's full fence; a store-release has one after it too, so that a later
+  load-acquire stays after it.
 
 ## On the board
 
@@ -84,7 +85,8 @@ Not built:
 (`hv/arm.rs`; `hv/soft_arm.rs`), with `emu-gicv3`'s GIC and timers and PSCI shared with `hv/hvf.rs`. Without the
 variable nothing changes. It is for hosts without a hypervisor; on a Mac it is a fast loop to debug in.
 
-One vCPU: a machine that asks for more gets one. No renderer, guest clock commands, profiler or suspend to RAM.
+One vCPU: a machine that asks for more gets one. No guest clock commands, profiler or suspend to RAM. Every 30 s it
+says how much it has run and which interrupts it took.
 
 A graphics blob is memory the host mapped, not the hypervisor: the interpreter keeps its own map of it
 (`hv/soft_arm.rs`), and Metal memory and the renderer's own pages are off. Android's timeouts are stretched 50 times
@@ -97,6 +99,14 @@ of its data partition, and the screen is drawn. On the first boot, with empty da
 minutes, the package manager was ready at 77 and the activity manager at 117; then the watchdog, at 10 times its
 timeouts, killed the system server. No first boot at 50 times has finished yet. System UI still got one "isn't
 responding" report, and `adb` commands take from seconds to minutes.
+
+**Missed graphics pings.** The renderer's render thread says it is going to sleep and doesn't look at its ring
+again, so a guest that wrote to the ring just before, having read that the thread was awake, sends no ping. The
+guest's waiting thread is real-time: it spins, then sleeps a microsecond at a time, which is less than this CPU takes
+to handle the timer's interrupt. On one vCPU nothing else in the guest then runs again (rcu and workqueue stall
+reports, about 3,000 interrupts a second, all the virtual timer's). Hosted boots ended so about half an hour in, with
+every render thread asleep. So on this CPU the emulator pings every ring every 100 ms (`virtio/gpu.rs`,
+`wake_rings`). The renderer's side is unchanged.
 
 `scripts/soft-arm-android.sh <emu> <avd>` boots an AVD on it; `soft-arm-boot.yml` runs both scripts on
 `ubuntu-24.04-arm`.
