@@ -46,6 +46,7 @@ on:
       - "crates/emu-hvf/**"
       - "scripts/x86-boot-stage.sh"
       - "scripts/ci/fetch-sysimg-file.py"
+      - "scripts/ci/fetch-verified.sh"
       - "scripts/ci/x86-native-boot.sh"
       - "scripts/ci/x86-native-clock.sh"
       - "scripts/ci/x86-native-ends.sh"
@@ -160,6 +161,7 @@ on:
       # What the jobs run.
       - "scripts/x86-boot-stage.sh"
       - "scripts/ci/fetch-sysimg-file.py"
+      - "scripts/ci/fetch-verified.sh"
       - "scripts/ci/x86-native-boot.sh"
       - "scripts/ci/x86-native-clock.sh"
       - "scripts/ci/x86-native-ends.sh"

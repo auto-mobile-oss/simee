@@ -3,7 +3,8 @@ description: >-
   cargo downloads this job's crates through muztazh.com, tinkworks' cache of the public registries, which gives out a new
   version only after 3 days. The job needs `id-token: write`: with it `muztazh setup` gets a token of the job's own, good
   for 6 hours, and leaves it to the next steps in MUZTAZH_TOKEN. Without a token, as in a pull request from a fork, and
-  while muztazh is down, cargo stays on crates.io. For jobs on Linux that keep no crates and no `target`: cargo
+  while muztazh is down, cargo stays on crates.io. A Cargo.lock with a version from the last 3 days fails the job until
+  they are over, or until the version is on muztazh's `let-through` list. For jobs on Linux that keep no crates and no `target`: cargo
   compiles every crate again when they come from another registry than the saved ones.
 runs:
   using: composite
@@ -19,7 +20,7 @@ runs:
         want=$X86_64_SHA256
         [ "$arch" = x86_64 ] || want=$AARCH64_SHA256
         name="muztazh-$arch-unknown-linux-musl-v$VERSION.tar.gz"
-        if scripts/ci/fetch-verified.sh "https://github.com/tinkworks/muztazh/releases/download/v$VERSION/$name" "$want" "$RUNNER_TEMP/$name"; then
+        if timeout 120 scripts/ci/fetch-verified.sh "https://github.com/tinkworks/muztazh/releases/download/v$VERSION/$name" "$want" "$RUNNER_TEMP/$name"; then
           mkdir -p "$RUNNER_TEMP/muztazh"
           tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/muztazh" muztazh
           "$RUNNER_TEMP/muztazh/muztazh" setup cargo && exit 0
