@@ -15,6 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use emu_a64cpu::{CpuState, Vector, sctlr};
 use emu_a64gen::{Gate, Mode, Reason, area};
@@ -27,10 +28,12 @@ mod code;
 #[cfg(not(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos"))))]
 #[path = "elsewhere.rs"]
 mod code;
+mod counts;
 #[cfg(all(test, target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
 use code::{Area, Code};
+use counts::{Class, Counts};
 
 /// The code cache's size. A branch reaches 128 MiB either way, and the cache is emptied when it is
 /// full.
@@ -104,6 +107,7 @@ pub struct Translator {
     /// EL0 is the caller's to run.
     leaves_at_el0: bool,
     stats: Stats,
+    counts: Box<Counts>,
 }
 
 impl Translator {
@@ -126,8 +130,9 @@ impl Translator {
             crc32: has_crc32(),
             leaves_at_el0: false,
             stats: Stats::default(),
+            counts: Box::default(),
         };
-        translator.flush_tlb();
+        translator.empty_tlb();
         Ok(translator)
     }
 
@@ -148,9 +153,19 @@ impl Translator {
         self.stats
     }
 
+    /// What it has left to the interpreter and why it has dropped what it made, in one line.
+    pub fn report(&self) -> String {
+        self.counts.report()
+    }
+
     /// Forgets every translation of an address: the TLB and the jump caches. For an invalidation
     /// of another vCPU's.
     pub fn flush_tlb(&mut self) {
+        self.counts.flushed_asked += 1;
+        self.empty_tlb();
+    }
+
+    fn empty_tlb(&mut self) {
         for view in 0..area::VIEWS {
             for entry in 0..area::JUMPS {
                 self.area.set(area::jump_cache(view) + 16 * entry, area::empty_jump(entry));
@@ -167,6 +182,10 @@ impl Translator {
     pub fn code_changed(&mut self, address: Option<u64>) {
         // Blocks are linked to each other, so one can't go by itself.
         if address.is_none_or(|a| self.pages.contains(&(a & !0xfff))) {
+            match address {
+                Some(_) => self.counts.code_page += 1,
+                None => self.counts.code_all += 1,
+            }
             self.flush_code();
         }
     }
@@ -176,7 +195,7 @@ impl Translator {
         self.pages.clear();
         self.next = self.first;
         self.stats.flushes += 1;
-        self.flush_tlb();
+        self.empty_tlb();
     }
 
     /// Runs up to `budget` instructions on `cpu`, taking `pending` as soon as PSTATE allows. Comes
@@ -206,6 +225,7 @@ impl Translator {
             if outcome == Outcome::Look || ran.instructions >= budget {
                 continue;
             }
+            self.note(cpu);
             let (came, outside) = self.interpret(cpu, mmu, env);
             ran.instructions += 1;
             if came != Step::Next {
@@ -219,13 +239,31 @@ impl Translator {
         ran
     }
 
+    /// Counts the instruction at the PC, which the interpreter is about to run.
+    fn note(&mut self, cpu: &CpuState) {
+        if view(cpu).is_none() || cpu.sys.sctlr & sctlr::M == 0 {
+            self.counts.untranslated_state += 1;
+            return;
+        }
+        let access = Access { reach: Reach::Fetch, unprivileged: cpu.pstate.el == 0 };
+        let Some(physical) = self.walk(cpu, cpu.pc, access) else { return };
+        let mut word = [0; 4];
+        if let Some((ram, offset)) = self.ram(physical, 4)
+            && ram.view.read(offset, &mut word)
+        {
+            let class = Class::of(u32::from_le_bytes(word));
+            self.counts.note(class);
+        }
+    }
+
     /// One instruction on the interpreter, and whether it reached outside the CPU and the RAM.
     fn interpret<E: Env>(&mut self, cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> (Step, bool) {
         let mut watch = Watch { env, ram: &self.ram, outside: false, tlb: false, code: Vec::new() };
         let came = step(cpu, mmu, &mut watch);
         let Watch { outside, tlb, code, .. } = watch;
         if tlb {
-            self.flush_tlb();
+            self.counts.flushed_tlbi += 1;
+            self.empty_tlb();
         }
         for address in code {
             self.code_changed(address);
@@ -240,7 +278,8 @@ impl Translator {
         let registers = [s.tcr, s.ttbr0, s.ttbr1, s.sctlr, s.mair];
         if registers != self.registers {
             self.registers = registers;
-            self.flush_tlb();
+            self.counts.flushed_registers += 1;
+            self.empty_tlb();
         }
     }
 
@@ -280,8 +319,10 @@ impl Translator {
             return None;
         }
         let words: Vec<u32> = bytes[..room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
+        let began = Instant::now();
         let mut made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, self.exit);
         if made.as_ref().is_some_and(|b| self.next + b.code.len() > self.code.words()) {
+            self.counts.code_full += 1;
             self.flush_code();
             made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, self.exit);
         }
@@ -292,6 +333,7 @@ impl Translator {
             self.stats.blocks += 1;
             at
         });
+        self.counts.making_ns += began.elapsed().as_nanos() as u64;
         self.pages.insert(key.page);
         self.blocks.insert(key, at);
         at
@@ -366,10 +408,16 @@ impl Translator {
             0 => return,
             _ => match emu_a64walk::walk(&mut Tables(&self.ram), &translation, va, access) {
                 Walked::Mapped(page) if normal(cpu, page) => emu_a64walk::physical(page, va),
-                _ => return,
+                _ => {
+                    self.counts.unfilled += 1;
+                    return;
+                }
             },
         };
-        let Some((ram, offset)) = self.ram(physical & !0xfff, 0x1000) else { return };
+        let Some((ram, offset)) = ram_at(&self.ram, physical & !0xfff, 0x1000) else {
+            self.counts.unfilled += 1;
+            return;
+        };
         let host = ram.host.wrapping_add(offset);
         let page = va & !0xfff;
         let slot = area::tlb(view, write) + 16 * area::page_index(va);

@@ -43,10 +43,10 @@ if [ -n "$perf_pid" ]; then
   rm -f "$dir/perf.data"
 fi
 # Of each vCPU's running counts, the last.
-grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |native user code: |map blob|$done_line" "$log" |
+grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |native user code: |translator: |map blob|$done_line" "$log" |
   awk '/software CPU: vcpu[0-9]+: interrupts/ { next }
-    match($0, /(software CPU|native user code): vcpu[0-9]+:/) { last[substr($0, RSTART, RLENGTH)] = $0; next }
+    match($0, /(software CPU|native user code|translator): vcpu[0-9]+:/) { last[substr($0, RSTART, RLENGTH)] = $0; next }
     { print }
-    END { for (of in last) print last[of] }' | cut -c1-600
+    END { for (of in last) print last[of] }' | cut -c1-900
 tail -20 "$log" | cut -c1-200
 grep -aq "$done_line" "$log"
