@@ -236,18 +236,12 @@ impl Outputs {
             self.keep(owner, tool, args, path, ours, format!("{tool} image"))
         });
         let Some(link) = link else { return };
-        let before = result["structuredContent"].to_string();
-        let shot = &mut result["structuredContent"];
-        let shot = if FRAMES.contains(&tool) { &mut shot["screenshot"] } else { shot };
-        shot["uri"] = link["uri"].clone();
-        shot["mime_type"] = link["mimeType"].clone();
-        shot["bytes"] = link["size"].clone();
-        // The text says what the structure does.
-        let after = result["structuredContent"].to_string();
-        let text = result["content"].as_array_mut().into_iter().flatten().find(|b| b["text"] == before.as_str());
-        if let Some(text) = text {
-            text["text"] = after.into();
-        }
+        amend(result, |shot| {
+            let shot = if FRAMES.contains(&tool) { &mut shot["screenshot"] } else { shot };
+            shot["uri"] = link["uri"].clone();
+            shot["mime_type"] = link["mimeType"].clone();
+            shot["bytes"] = link["size"].clone();
+        });
     }
 
     /// Writes `bytes` as `name`: in the artifacts of the session `args` names, else here. Says
@@ -367,6 +361,18 @@ impl Outputs {
             "next_offset": (end < size && !bytes.is_empty()).then_some(end)}});
         Ok(content)
     }
+}
+
+/// Changes a tool result's structure, and the text that says the same. Whether there is such a text: that
+/// of a result kept elsewhere says where instead.
+pub fn amend(result: &mut Value, change: impl FnOnce(&mut Value)) -> bool {
+    let before = result["structuredContent"].to_string();
+    change(&mut result["structuredContent"]);
+    let after = result["structuredContent"].to_string();
+    let text = result["content"].as_array_mut().into_iter().flatten().find(|b| b["text"] == before.as_str());
+    let Some(text) = text else { return false };
+    text["text"] = after.into();
+    true
 }
 
 /// How many of `bytes` are whole characters, when they are text: `cut` ones may end inside one.

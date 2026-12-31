@@ -107,15 +107,11 @@ jobs:
       - run: player/build.sh
       - name: The built package loads
         run: node --test 'player/test/built/*.test.mjs'
-
-  # The runner's headless Chrome draws with WebGPU in software (SwiftShader), which the 3D view's browser tests need: a
-  # page asks for an adapter, draws a triangle and reads it back (player/test/webgpu.mjs).
-  webgpu:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: ./.github/actions/chrome
+      # The runner's headless Chrome draws with WebGPU in software (SwiftShader), which the 3D view's browser tests need: a
+      # page asks for an adapter, draws a triangle and reads it back (player/test/webgpu.mjs).
       - run: node player/test/webgpu.mjs --require
+        timeout-minutes: 5
+      - name: The player in Chrome, on the committed recordings
+        run: node --test --test-reporter=spec 'player/test/browser/*.test.mjs'
+        timeout-minutes: 10

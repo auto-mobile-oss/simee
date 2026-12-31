@@ -2,7 +2,7 @@
 // over them the range, the hover line, the playhead and the selected row, painted every frame.
 import { visible } from "./errors.js";
 import type { CoreModule } from "./modules.js";
-import type { Hover, Ns, Theme } from "./types.js";
+import type { Hover, Ns, Theme, VideoPart } from "./types.js";
 
 /** How far a press may move and still be a click. */
 const SLOP = 4;
@@ -18,7 +18,8 @@ interface Hit { lane: string; tNs: Ns; text: string; row: number | null }
 interface Ink { color: string; alpha: number }
 
 export interface LanesHost {
-  scrub(tNs: Ns, phase: "start" | "move" | "end"): void;
+  /** `cancel`: the browser took the pointer for something else, such as scrolling the page. */
+  scrub(tNs: Ns, phase: "start" | "move" | "end" | "cancel"): void;
   pick(hit: { lane: string; tNs: Ns; row: number | null }): void;
   range(a: Ns, b: Ns): void;
   hover(h: Hover | null): void;
@@ -26,9 +27,11 @@ export interface LanesHost {
   invalidate(): void;
   /** The span on screen changed. */
   moved(): void;
+  /** The timeline has its first size, which is when it is in the page. */
+  shown(): void;
 }
 
-export interface SelectedPlace { lane: string; tNs: Ns; endNs: Ns | null }
+export interface SelectedPlace { lane: string; row: number }
 
 const LANE_CHARTS: Record<string, number> = { input: 0, device: 1, app: 2, network: 0, signposts: 3, marker: 4, attachments: 1 };
 
@@ -123,6 +126,25 @@ function layer(): { canvas: HTMLCanvasElement; g: CanvasRenderingContext2D } {
   return { canvas, g: canvas.getContext("2d")! };
 }
 
+/** Tells a video's screens apart, where it has several: the inner one's parts are darker, and each says which it is. */
+export function paintParts(g: CanvasRenderingContext2D, parts: VideoPart[], band: LanePlace, xOf: (tNs: Ns) => number, width: number, t: Theme) {
+  if (new Set(parts.map((p) => p.display)).size < 2) return;
+  for (const { t0, t1, display } of parts) {
+    const [a, b] = [Math.max(0, xOf(t0)), Math.min(width, xOf(t1))];
+    if (b <= a) continue;
+    g.fillStyle = t.mutedForeground;
+    g.globalAlpha = 0.25;
+    if (display === "inner") g.fillRect(a, band.y + 2, b - a, band.height - 4);
+    g.globalAlpha = 1;
+    // A line where the screen changed.
+    g.fillStyle = t.background;
+    if (a > 0) g.fillRect(a, band.y + 2, 1, band.height - 4);
+    g.fillStyle = t.foreground;
+    const name = cut(g, display === "inner" ? "Inner" : "Outer", b - a - 12);
+    if (name.length > 1) g.fillText(name, a + 6, band.y + band.height / 2 + 0.5);
+  }
+}
+
 export class Lanes {
   readonly root = document.createElement("div");
   readonly #host: LanesHost;
@@ -137,6 +159,7 @@ export class Lanes {
   #width = 0;
   #theme: Theme | null = null;
   #inks: Ink[] = [];
+  #parts: VideoPart[] = [];
   #stale = true;
   #pointer: { x: number; y: number } | null = null;
   #hoverStale = false;
@@ -147,24 +170,53 @@ export class Lanes {
     const { root } = this;
     Object.assign(root.style, { position: "relative", width: "100%", overflow: "hidden", touchAction: "pan-y", userSelect: "none" });
     root.style.setProperty("-webkit-user-select", "none");
-    root.setAttribute("role", "img");
-    root.setAttribute("aria-label", "The recording's tracks over time");
+    root.style.outlineOffset = "-2px";
+    // Its keys are the player's: whoever clicks a row goes on from there with them.
+    root.tabIndex = 0;
+    root.setAttribute("role", "group");
+    root.setAttribute("aria-label", "The recording's tracks over time. The down and up arrow keys select a row and go to the next.");
     root.append(this.#under.canvas, this.#over.canvas);
     this.#sizes = new ResizeObserver(([e]) => {
       const width = Math.floor(e.contentRect.width);
       if (width === this.#width || width === 0) return;
+      const first = this.#width === 0;
       this.#width = width;
       this.#model?.timeline.setWidth(width);
       this.changed();
+      if (first) host.shown();
     });
     this.#sizes.observe(root);
     this.#listen();
+    this.#watchScale();
+  }
+
+  /** A page that goes to another display, or is zoomed, has other pixels: the same size is painted anew. */
+  #watchScale() {
+    matchMedia(`(resolution: ${devicePixelRatio || 1}dppx)`).addEventListener("change", () => {
+      this.changed();
+      this.#watchScale();
+    }, { once: true, signal: this.#stop.signal });
   }
 
   open(core: CoreModule, recording: Recording, timeline: Timeline) {
     this.#model = { recording, timeline, ...(JSON.parse(core.names()) as { roles: RoleInfo[]; metrics: string[] }) };
     if (this.#width > 0) timeline.setWidth(this.#width);
     if (this.#theme) this.theme(this.#theme);
+  }
+
+  /** The metrics of the lane `perf` and their colors. */
+  get metrics(): { name: string; color: string }[] {
+    const m = this.#model;
+    return m?.metrics.map((name) => ({ name, color: this.#inks[m.roles.findIndex((r) => r.metric === name)]?.color ?? "" })) ?? [];
+  }
+
+  get ruler(): number {
+    return this.#ruler;
+  }
+
+  set parts(parts: VideoPart[]) {
+    this.#parts = parts;
+    this.changed();
   }
 
   /** Takes where the lanes are now, and gives it. */
@@ -230,6 +282,8 @@ export class Lanes {
       g.lineJoin = "round";
       const drawing = m.timeline.draw(m.recording);
       paint(g, drawing, m.timeline.texts().split("\n"), this.#inks, s);
+      const band = this.#places.find((l) => l.name === "video");
+      if (band && this.#theme) paintParts(g, this.#parts, band, (t) => m.timeline.xOf(t), w, this.#theme);
     }
     if (this.#hoverStale) {
       this.#hoverStale = false;
@@ -241,17 +295,21 @@ export class Lanes {
     paint(g, m.timeline.drawOver(m.recording, this.#pointer?.x), [], this.#inks, s);
   }
 
-  /** The selected row. The core module will say which sub-row of its lane a packed one is in; until then it is the whole lane. */
-  #outline(g: CanvasRenderingContext2D, w: number, { lane, tNs, endNs }: SelectedPlace) {
-    const place = this.#places.find((p) => p.name === lane);
-    const t = this.#model!.timeline;
-    const [x0, x1] = [t.xOf(tNs), t.xOf(endNs ?? tNs)];
-    if (!place || x1 < 0 || x0 > w) return;
+  /** The selected row, in the part of its lane that it is drawn in. */
+  #outline(g: CanvasRenderingContext2D, w: number, { lane, row }: SelectedPlace) {
+    const m = this.#model!;
+    // None in a hidden lane, and for the rows that the timeline doesn't draw.
+    const place = m.timeline.placeOf(m.recording, lane, row);
+    if (!place) return;
+    const [x0, x1, y, height] = place;
+    if (x1 < 0 || x0 > w) return;
     const [a, b] = [Math.max(-8, x0 - 5), Math.min(w + 8, x1 + 5)];
+    // A packed lane's rows are close to each other: there the outline touches them.
+    const inset = Math.min(2, height / 8);
     g.strokeStyle = this.#theme?.foreground ?? "#888888";
     g.lineWidth = 1.5;
     g.beginPath();
-    g.roundRect(a, place.y + 2, b - a, place.height - 4, 5);
+    g.roundRect(a, y + inset, b - a, height - 2 * inset, Math.min(5, height / 3));
     g.stroke();
   }
 
@@ -288,18 +346,19 @@ export class Lanes {
       this.#hoverStale = true;
       host.invalidate();
     };
-    let press: { x: number; kind: "scrub" | "range" | "maybe" } | null = null;
+    let press: { id: number; x: number; kind: "scrub" | "range" | "maybe" } | null = null;
     root.addEventListener("pointerdown", (e) => {
       const t = this.#model?.timeline;
       if (e.button !== 0 || !t || press) return;
       const { x, y } = at(e);
       root.setPointerCapture(e.pointerId);
-      press = { x, kind: e.shiftKey ? "range" : y < this.#ruler ? "scrub" : "maybe" };
+      press = { id: e.pointerId, x, kind: e.shiftKey ? "range" : y < this.#ruler ? "scrub" : "maybe" };
       if (press.kind === "scrub") host.scrub(t.tAt(x), "start");
     }, { signal });
     root.addEventListener("pointermove", (e) => {
       const t = this.#model?.timeline;
-      if (!t) return;
+      // Another finger than the one that drags.
+      if (!t || (press && press.id !== e.pointerId)) return;
       const p = at(e);
       if (press?.kind === "maybe" && Math.abs(p.x - press.x) > SLOP) {
         press.kind = "scrub";
@@ -311,11 +370,13 @@ export class Lanes {
     }, { signal });
     const up = (e: PointerEvent) => {
       const t = this.#model?.timeline;
+      if (press?.id !== e.pointerId) return;
       const was = press;
       press = null;
       if (!was || !t) return;
       const p = at(e);
-      if (was.kind === "scrub") host.scrub(t.tAt(p.x), "end");
+      // Where a cancelled pointer was isn't said.
+      if (was.kind === "scrub") host.scrub(t.tAt(p.x), e.type === "pointerup" ? "end" : "cancel");
       else if (was.kind === "maybe" && e.type === "pointerup") {
         const hit = this.#hit(p.x, p.y);
         if (hit) host.pick(hit);

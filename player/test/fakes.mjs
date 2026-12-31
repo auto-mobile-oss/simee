@@ -8,6 +8,9 @@ export class Codecs {
   auto = true;
   /** Chunks that wait for `release`. */
   waiting = [];
+  /** How many frames the decoder keeps until it is flushed. */
+  keeps = 0;
+  codedWidth = 100;
   /** Fails at a chunk for which this is true. */
   breaks = () => false;
 
@@ -17,6 +20,13 @@ export class Codecs {
 
   get openDecoders() {
     return this.decoders.filter((d) => d.state !== "closed").length;
+  }
+
+  /** Takes the newest open decoder away, as a browser does with one that has nothing to do. */
+  reclaim() {
+    const d = this.decoders.findLast((d) => d.state === "configured");
+    d.close();
+    d.o.error(new Error("Codec reclaimed due to inactivity."));
   }
 
   release(n = Infinity) {
@@ -57,11 +67,14 @@ export class Codecs {
             this.state = "closed";
             return this.o.error(new Error("a damaged frame"));
           }
-          const frame = { timestamp: chunk.timestamp, displayWidth: 100, displayHeight: 200, data: chunk.data, closed: false, close: () => (frame.closed = true) };
+          const frame = { timestamp: chunk.timestamp, displayWidth: 100, displayHeight: 200, codedWidth: all.codedWidth, codedHeight: 200, data: chunk.data, closed: false, close: () => (frame.closed = true) };
           all.frames.push(frame);
           this.o.output(frame);
         };
-        if (all.auto) queueMicrotask(give);
+        if (all.keeps > 0) {
+          all.waiting.push(give);
+          while (all.waiting.length > all.keeps) queueMicrotask(all.waiting.shift());
+        } else if (all.auto) queueMicrotask(give);
         else all.waiting.push(give);
       }
       async flush() {

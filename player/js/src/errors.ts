@@ -6,8 +6,8 @@ type Code = ErrorCode | "changed";
 export class PlayerError extends Error {
   readonly code: Code;
 
-  constructor(code: Code, message: string) {
-    super(message);
+  constructor(code: Code, message: string, cause?: unknown) {
+    super(message, { cause });
     this.name = "PlayerError";
     this.code = code;
   }
@@ -18,12 +18,12 @@ export class PlayerError extends Error {
   }
 }
 
-/** `e` with a code: its own when it is the player's or the core module's, else `code`. */
+/** `e` with a code: its own when it is the player's or the core module's, else `code`. It stays the cause: see `stops`. */
 export function asPlayerError(e: unknown, code: ErrorCode): PlayerError {
   if (e instanceof PlayerError) return e;
   if (!(e instanceof Error)) return new PlayerError(code, String(e));
-  if (e.name === "RecordingError") return new PlayerError((e as Error & { code: Code }).code, e.message);
-  return new PlayerError(code, e.message);
+  if (e.name === "RecordingError") return new PlayerError((e as Error & { code: Code }).code, e.message, e);
+  return new PlayerError(code, e.message, e);
 }
 
 /**

@@ -72,6 +72,7 @@ export class Stage {
         const canvas = document.createElement("canvas");
         Object.assign(canvas.style, { display: "block", flex: "none", borderRadius: "8px", background: "#000000" });
         canvas.setAttribute("role", "img");
+        canvas.setAttribute("aria-label", `${displays.length > 1 ? `The ${name} screen` : "The recorded screen"}: no picture yet`);
         if (own) [canvas.width, canvas.height] = [own.width, own.height].map((n) => Math.max(1, Math.round((n * 100) / Math.max(own.width, own.height))));
         this.#glasses.set(name, { canvas, g: canvas.getContext("2d")!, own });
       }

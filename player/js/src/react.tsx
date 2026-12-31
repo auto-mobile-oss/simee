@@ -1,3 +1,4 @@
+"use client";
 // The React entry. Nothing here draws React anew for a frame: `usePlayerState` follows what changes now and then, and
 // `useTick` gives every frame to a function.
 import { type CSSProperties, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -19,20 +20,23 @@ function useOwn(options: PlayerOptions, make: (o: PlayerOptions) => Player | nul
     latest.current = { options, make };
   });
   const { src, view, camera, theme, muted, volume } = options;
+  // What the player was given so far: a change may come in the same commit as the player.
+  const taken = useRef<{ player: Player | null; view: unknown; camera: unknown; theme: unknown; muted: unknown; volume: unknown }>(null);
   useEffect(() => {
-    const own = latest.current.make(latest.current.options);
+    const { options, make } = latest.current;
+    const own = make(options);
+    taken.current = { player: own, view: options.view, camera: options.camera, theme: options.theme, muted: options.muted, volume: options.volume };
     setPlayer(own);
     return () => {
       own?.dispose();
       setPlayer(null);
     };
   }, [src]);
-  // Not for the options a player was made with: `taken` has those.
-  const taken = useRef<{ player: Player | null; view: unknown; camera: unknown; theme: unknown; muted: unknown; volume: unknown }>(null);
   useEffect(() => {
     const was = taken.current;
-    taken.current = { player, view, camera, theme, muted, volume };
+    // One that was closed already, whose successor is still to come.
     if (!player || was?.player !== player) return;
+    taken.current = { player, view, camera, theme, muted, volume };
     if (view !== was.view) void player.setView(view ?? "3d");
     if (camera !== was.camera) player.setCamera(camera ?? "auto");
     if (theme !== was.theme) player.setTheme(theme ?? null);

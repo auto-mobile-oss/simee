@@ -1,12 +1,16 @@
 // The player in the pinned headless Chrome, bundled as a page would have it, on the committed recordings and under a
 // strict Content-Security-Policy. After player/build.sh:
 //   CHROME_BIN=$(scripts/chrome-fetch.sh) node --test 'player/test/browser/*.test.mjs'
+// With CHROME_FLAGS="--disable-gpu --disable-accelerated-video-decode" a machine with a graphics card runs them in software,
+// as CI's does.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
+import { initSync, Recording, Video } from "../../js/wasm/core/core_web.js";
 import { launch } from "../chrome.mjs";
+import { folder, frames, openVideo } from "../recording.mjs";
 import { serve } from "../server.mjs";
 import { build } from "./build.mjs";
 
@@ -37,13 +41,21 @@ before(async () => {
       return at.startsWith(corpus + path.sep) ? { body: readFileSync(at) } : { status: 404 };
     },
   });
-  chrome = await launch();
+  chrome = await launch(process.env.CHROME_FLAGS?.split(" "));
 }, { timeout: 120_000 });
 after(async () => {
   await chrome?.close();
   await server?.close();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
+
+/** When a recording's frames are, read here without the player. */
+function frameTimes(name) {
+  initSync({ module: readFileSync(new URL("../../js/wasm/core/core_web_bg.wasm", import.meta.url)) });
+  const file = folder(path.join(corpus, name));
+  const recording = new Recording(file("manifest.json"));
+  return Array.from(frames(openVideo({ Video }, recording, file), file), ([, , tNs]) => tNs);
+}
 
 /** Runs `f(page, ...args)` in a page of its own; the page must see no error and no refused style or script. */
 async function inPage(f, args = [], { answers = {}, errors = [], drive } = {}) {
@@ -83,10 +95,12 @@ test("every committed recording opens and shows the frame of each time asked for
       assert.equal(got.state.error, null);
       assert.deepEqual(got.events.map(([type]) => type), ["ready"]);
       assert.ok(got.events[0][1].rows > 0);
+      const frameAt = frameTimes(name);
+      assert.ok(frameAt.length > 30);
       const shift = got.seen[0].on.number - Math.round(got.seen[0].frameTNs / (1e9 / 30));
       for (const { t, frameTNs, superseded, on } of got.seen) {
         assert.equal(superseded, false);
-        assert.ok(frameTNs <= t || t === 0 || frameTNs === got.seen[0].frameTNs, `${frameTNs} for ${t}`);
+        assert.equal(frameTNs, frameAt.findLast((at) => at <= t) ?? frameAt[0], `the frame at ${t}`);
         assert.equal(on.number, Math.round(frameTNs / (1e9 / 30)) + shift, `the picture at ${t}`);
       }
       assert.deepEqual([got.open.decoders, got.open.frames], [0, 0]);
@@ -111,7 +125,8 @@ test("playing goes to the end, with at most 9 frames open, and the time in the s
     return { state: one.p.getState(), ticks, states, numbers: numbers.size, stats: one.p.stats(), most: page.open.most, glasses: one.glasses() };
   });
   assert.equal(got.state.tNs, got.state.durationNs);
-  assert.ok(got.numbers > 60, `${got.numbers} pictures of 195 seen`);
+  // How many is the machine's speed; measure.mjs measures it.
+  assert.ok(got.numbers > 20, `${got.numbers} pictures of 195 seen`);
   assert.ok(got.states < 60, `${got.states} changes of state in ${got.ticks} frames`);
   assert.ok(got.most <= 9, `${got.most} frames open`);
   assert.equal(got.glasses.length, 2);
@@ -168,8 +183,15 @@ test("the keys act in the player, and never in a text field", async () => {
     const { tNs: t = 0 } = await one.p.seek(3e9);
     const frame = async () => (await one.p.seek(one.p.getState().tNs)).frameTNs;
     const from = await frame();
-    out.right = [await press("ArrowRight"), (await frame()) - from];
-    out.left = [await press("ArrowLeft"), (await frame()) - from];
+    // A step ends when its frame is there, however long the decoder takes; a seek before that would end it.
+    const moved = async (key) => {
+      const { tNs } = one.p.getState();
+      const used = await press(key);
+      await one.until((s) => s.tNs !== tNs);
+      return used;
+    };
+    out.right = [await moved("ArrowRight"), (await frame()) - from];
+    out.left = [await moved("ArrowLeft"), (await frame()) - from];
     await press("Home");
     out.home = one.p.getState().tNs;
     await press("End");
@@ -181,6 +203,18 @@ test("the keys act in the player, and never in a text field", async () => {
     await press("Home");
     await press("ArrowRight", one.p.stage, { shiftKey: true });
     out.event = one.p.getState().tNs > 0;
+    // Step by step over the events, those of one time one by one: each is selected, and none twice.
+    out.steps = [];
+    for (let n = 0; n < 200; n++) {
+      const { track, row, tNs } = one.p.getState().selected;
+      out.steps.push([track, row, tNs]);
+      one.p.stage.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true, cancelable: true }));
+      await page.sleep(5);
+      const now = one.p.getState().selected;
+      if (now.track === track && now.row === row) break;
+    }
+    out.events = one.p.getState().lanes.filter((l) => ["input", "device", "app"].includes(l.name)).reduce((n, l) => n + l.count, 0);
+    await press("Escape");
     await press("i");
     await press("End");
     await press("o");
@@ -202,6 +236,9 @@ test("the keys act in the player, and never in a text field", async () => {
   assert.deepEqual(got.left, [true, 0]);
   assert.deepEqual([got.home, got.end, Math.round(got.page * 10), got.rate, got.event, got.range], [0, true, 9, 1.5, true, true]);
   assert.deepEqual(got.escape, [true, null]);
+  assert.equal(got.steps.length, got.events);
+  assert.equal(new Set(got.steps.map(([track, row]) => `${track} ${row}`)).size, got.events);
+  assert.ok(got.steps.every(([, , t], i) => i === 0 || t >= got.steps[i - 1][2]));
   assert.deepEqual([got.space, got.paused, got.field, got.other], [true, true, [false, false], [false, false, false]]);
 });
 
@@ -523,7 +560,47 @@ test("in React the player mounts once under StrictMode, follows its options and 
   assert.ok(got.played.ticks > 25, `${got.played.ticks} ticks`);
   assert.ok(got.played.renders < 30, `${got.played.renders} renders for ${got.played.ticks} frames`);
   assert.equal(got.own.at(-1), false);
+  assert.equal(got.players, 2, "one for each recording");
   assert.deepEqual([got.open.decoders, got.open.frames, got.left], [0, 0, 0]);
+});
+
+test("in React an option that changes while the player is being made isn't lost", async () => {
+  const got = await inPage(async (page) => {
+    const { createElement: h, createRoot, useEffect, useState } = page.react;
+    let player;
+    function Page() {
+      const [muted, setMuted] = useState(false);
+      const [volume, setVolume] = useState(1);
+      // As a theme provider does; the player's own effect ran before it.
+      useEffect(() => (setMuted(true), setVolume(0.5)), []);
+      return h(page.hooks.SimeePlayer, { src: "/r/webm", view: "2d", muted, volume, onPlayer: (p) => (player = p ?? player) });
+    }
+    const root = createRoot(page.host);
+    root.render(h(Page));
+    while (player?.getState().status !== "ready") await page.sleep(10);
+    const { muted, volume } = player.getState();
+    root.unmount();
+    return { muted, volume };
+  });
+  assert.deepEqual(got, { muted: true, volume: 0.5 });
+});
+
+test("after a click on the timeline, the keys of <simee-player> go on from the row", async () => {
+  const got = await inPage(async (page) => {
+    page.player.defineSimeePlayer();
+    page.host.innerHTML = '<simee-player src="/r/webm" view="2d"></simee-player>';
+    const el = page.host.firstChild;
+    while (el.player?.getState().status !== "ready") await page.sleep(10);
+    el.player.timeline.focus();
+    const focused = document.activeElement === el.player.timeline;
+    const press = async (key) => {
+      document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      await page.sleep(100);
+      return el.player.getState().selected?.row ?? null;
+    };
+    return { focused, first: await press("ArrowDown"), next: await press("ArrowDown"), none: await press("Escape") };
+  });
+  assert.deepEqual([got.focused, got.next - got.first, got.none], [true, 1, null]);
 });
 
 test("<simee-player> plays, moves, follows its attributes and has names for assistive technology", async () => {
@@ -552,11 +629,19 @@ test("<simee-player> plays, moves, follows its attributes and has names for assi
     const { muted } = el.player.getState();
     el.setAttribute("src", "/r/fold-duo");
     await until(() => el.player?.getState().displays.length === 2);
+    // Another recording while it is out of the page, for less than it takes to notice.
+    const parent = el.parentElement;
+    const duo = el.player;
+    el.remove();
+    el.setAttribute("src", "/r/segments");
+    parent.append(el);
+    await until(() => el.player?.getState().status === "ready");
+    const other = el.player !== duo && el.player.getState().displays.length === 1;
     el.remove();
     await page.sleep(50);
-    return { kept, names, muted, gone: el.player, open: page.open };
+    return { other, kept, names, muted, gone: el.player, open: page.open };
   });
-  assert.deepEqual([got.kept, got.names, got.muted, got.gone, got.open.decoders, got.open.frames], [true, 0, true, null, 0, 0]);
+  assert.deepEqual([got.other, got.kept, got.names, got.muted, got.gone, got.open.decoders, got.open.frames], [true, true, 0, true, null, 0, 0]);
 });
 
 test("the timeline follows the page's theme", async () => {

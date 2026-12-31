@@ -34,10 +34,11 @@ export function defineSimeePlayer(tag = "simee-player"): void {
     }
 
     attributeChangedCallback(name: string, before: string | null, now: string | null) {
-      if (before === now || !this.isConnected) return;
+      if (before === now) return;
       if (name === "src") {
         this.#close();
-        this.#open();
+        // Out of the page it opens once it is back in.
+        if (this.isConnected) this.#open();
       } else if (name === "muted") this.#player?.setMuted(now !== null);
       else void this.#player?.setView(now === "2d" ? "2d" : "3d");
     }

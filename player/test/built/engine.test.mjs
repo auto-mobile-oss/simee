@@ -1,0 +1,276 @@
+// The engine with the real core module and the committed recordings, in a page that is made up. Run after a build.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { codecs, core, encoded, files, manifest, player, pointer, queries, sleep, until } from "../page.mjs";
+import { frames, openVideo } from "../recording.mjs";
+
+const theme = {
+  dark: false, background: "bg", foreground: "fg", muted: "m", mutedForeground: "mf", border: "b", primary: "p", destructive: "bad",
+  charts: ["c1", "c2", "c3", "c4", "c5"], fontFamily: "x",
+};
+const missing = () => new Response(null, { status: 404 });
+/** When a recording's frames are, read here without the player. */
+function frameTimes(name) {
+  const own = files(name);
+  const recording = new core.Recording(own["manifest.json"]);
+  return Array.from(frames(openVideo(core, recording, (file) => own[file]), (file) => own[file]), ([, , tNs]) => tNs);
+}
+const glass = (p, name) => p.stage.children.find((c) => c.attributes["aria-label"].includes(name));
+
+test("the clock waits for the picture of a seek made while playing, and says so", async (t) => {
+  let slow = false;
+  const { p } = await player(t, "fold-duo-segments", { answer: async (file) => void (slow && file.endsWith(".m4s") && (await sleep(900))) });
+  p.play();
+  await until(() => p.getState().tNs > 0);
+  slow = true;
+  let told = 0;
+  p.subscribe(() => (told += p.getState().buffering ? 1 : 0));
+  let tNs = 0;
+  p.onTick((tick) => (tNs = tick.tNs));
+  const sought = p.seek(2.5e9);
+  await sleep(700);
+  assert.ok(tNs < 2.6e9, `${tNs}`);
+  assert.ok(told > 0);
+  const { frameTNs } = await sought;
+  assert.ok(Math.abs(frameTNs - 2.5e9) < 5e7, `${frameTNs}`);
+  await until(() => tNs > 2.7e9);
+  assert.equal(p.getState().buffering, false);
+});
+
+test("after a jump while playing, the screen that is off has its picture of that time", async (t) => {
+  const { p } = await player(t, "fold-duo");
+  const unfolded = manifest(files("fold-duo")).video.pictures[1].t_ns + 5e8;
+  await p.seek(unfolded);
+  assert.ok(glass(p, "inner").shown);
+  p.play();
+  await sleep(100);
+  await p.seek(0);
+  await until(() => glass(p, "inner").shown === null);
+  assert.match(glass(p, "inner").attributes["aria-label"], /off/);
+});
+
+test("a still that fails is tried again after the next jump", async (t) => {
+  const { p } = await player(t, "fold-duo");
+  const [, unfolded] = manifest(files("fold-duo")).video.pictures;
+  codecs.breaks = () => codecs.decoders.filter((d) => d.state === "configured").length > 1;
+  t.after(() => (codecs.breaks = () => false));
+  await p.seek(unfolded.t_ns + 5e8);
+  await sleep(100);
+  assert.equal(glass(p, "outer").shown, null);
+  codecs.breaks = () => false;
+  await p.seek(unfolded.t_ns + 6e8);
+  await until(() => glass(p, "outer").shown);
+});
+
+test("every seek made while the segments give way to a WebM is answered, and nothing is told", async (t) => {
+  const own = files("both-video-forms");
+  const whole = own["manifest.json"];
+  const { file, ...video } = manifest(own).video;
+  own["manifest.json"] = encoded({ ...manifest(own), video: { ...video, state: "segments", codec: "h264" } });
+  let replaced = false;
+  const answer = async (path) => {
+    if (!replaced) return undefined;
+    if (path === "manifest.json") await sleep(200);
+    return path.startsWith("video/") ? missing() : undefined;
+  };
+  const { p, events } = await player(t, "both-video-forms", { own, answer });
+  [replaced, own["manifest.json"]] = [true, whole];
+  assert.equal(file, "video.webm");
+  const first = p.seek(2.4e9);
+  await sleep(60);
+  const second = await p.seek(2.5e9);
+  await first;
+  assert.ok(second.frameTNs > 2.4e9);
+  assert.deepEqual([events, p.getState().error, p.getState().tNs], [["ready"], null, 2.5e9]);
+});
+
+test("playing goes on after a drag, unless something else is asked for before its picture is there", async (t) => {
+  for (const then of ["nothing", "pause", "drag"]) {
+    let slow = false;
+    const { p } = await player(t, "fold-duo-segments", { answer: async (file) => void (slow && file.endsWith(".m4s") && (await sleep(300))) });
+    p.play();
+    await until(() => p.getState().playing);
+    slow = true;
+    pointer(p, "pointerdown", 300);
+    pointer(p, "pointermove", 400);
+    pointer(p, "pointerup", 560);
+    await sleep(50);
+    if (then === "pause") p.pause();
+    if (then === "drag") {
+      pointer(p, "pointerdown", 100);
+      pointer(p, "pointermove", 110);
+    }
+    if (then === "nothing") await until(() => p.getState().playing);
+    else {
+      await sleep(700);
+      assert.equal(p.getState().playing, false, then);
+    }
+    if (then === "drag") {
+      pointer(p, "pointerup", 120);
+      await until(() => p.getState().playing);
+    }
+  }
+});
+
+test("a pointer that the browser takes away leaves the playhead where it was, and another finger isn't the one that drags", async (t) => {
+  const { p } = await player(t, "fold-duo");
+  await p.seek(3e9);
+  pointer(p, "pointerdown", 500);
+  await until(() => p.getState().tNs > 4e9);
+  pointer(p, "pointercancel", 0, { y: 0 });
+  await until(() => p.getState().tNs === 3e9);
+  pointer(p, "pointerdown", 300);
+  pointer(p, "pointermove", 310);
+  pointer(p, "pointerdown", 20, { id: 2 });
+  pointer(p, "pointermove", 20, { id: 2 });
+  pointer(p, "pointerup", 20, { id: 2 });
+  await sleep(50);
+  assert.ok(p.getState().tNs > 3e9);
+  pointer(p, "pointerup", 330);
+  await until(() => p.getState().tNs > 3.4e9);
+});
+
+test("a video's error goes with the next picture, however it came", async (t) => {
+  let bad = false;
+  const { p, events } = await player(t, "segments", { answer: (file) => (bad && file.endsWith("1.m4s") ? missing() : undefined) });
+  bad = true;
+  await assert.rejects(p.seek(2.5e9), { code: "missing" });
+  await until(() => p.getState().error?.code === "missing");
+  bad = false;
+  await p.seek(2.5e9);
+  assert.deepEqual([p.getState().error, events], [null, ["ready", "missing"]]);
+});
+
+test("a decoder that was taken away while paused is no error", async (t) => {
+  const { p, events } = await player(t, "fold-duo");
+  await p.seek(1e9);
+  codecs.reclaim();
+  p.play();
+  await until(() => p.getState().tNs > 1.3e9);
+  assert.deepEqual([p.getState().playing, events], [true, ["ready"]]);
+});
+
+test("what is asked for before the recording is there is done once it is", async (t) => {
+  const { p } = await player(t, "webm", { wait: false });
+  p.selectRange({ t0: 1e9, t1: 2e9 });
+  p.zoomTimeline(5e8, 2e9);
+  p.hideLanes(["logs"]);
+  p.setRate(2);
+  await until(() => p.getState().status === "ready");
+  const { range, span, lanes, rate } = p.getState();
+  assert.deepEqual([range, span, rate], [{ t0: 1e9, t1: 2e9, loop: false }, { t0: 5e8, t1: 2e9, whole: false }, 2]);
+  assert.equal(lanes.find((l) => l.name === "logs").place, null);
+});
+
+test("the state says what the video shows, how the lanes lie and what the metrics' colors are", async (t) => {
+  const { p } = await player(t, "fold-duo", { theme });
+  const { lanes, video, ruler, laneGap, metrics, durationNs } = p.getState();
+  assert.deepEqual([lanes[0].name, lanes[0].count, lanes[0].place.y], ["video", video.length, ruler]);
+  assert.equal(lanes[1].place.y, ruler + lanes[0].place.height + laneGap);
+  assert.deepEqual(video.map((v) => v.display), ["outer", "inner", "outer"]);
+  assert.deepEqual([video[0].t1, video[1].t1, video[2].t1], [video[1].t0, video[2].t0, durationNs]);
+  assert.deepEqual(metrics.map((m) => m.color), ["c1", "c2", "c3", "c4"]);
+  p.setTheme({ ...theme, charts: ["d"] });
+  assert.deepEqual(new Set(p.getState().metrics.map((m) => m.color)), new Set(["d"]));
+});
+
+test("a page can loop, zoom about the playhead and ask for the row at a time", async (t) => {
+  const { p } = await player(t, "webm");
+  const { durationNs } = p.getState();
+  p.setLoop(true);
+  p.setLoop(true);
+  assert.deepEqual(p.getState().range, { t0: 0, t1: durationNs, loop: true });
+  p.setLoop(false);
+  assert.equal(p.getState().range.loop, false);
+  await p.seek(1e9);
+  p.zoomBy(4);
+  const { t0, t1 } = p.getState().span;
+  assert.ok(t0 <= 1e9 && t1 >= 1e9 && Math.abs(t1 - t0 - durationNs / 4) < 2, `${t0} ${t1}`);
+  const row = p.rowAt("logs", durationNs);
+  assert.equal(row, p.getState().lanes.find((l) => l.name === "logs").count - 1);
+  assert.deepEqual([p.rowAt("client:none", 1e9), p.rowAt("video", 1e9)], [null, null]);
+});
+
+test("a step lands on the start of the frame beside the one shown, one after another adds up, and the ends hold", async (t) => {
+  const { p } = await player(t, "webm");
+  const times = frameTimes("webm");
+  const from = 20;
+  await p.seek(times[from] + 5e6);
+  for (const by of [1, 1, 1, -1, -1, -1, -1, -1]) {
+    const before = times.indexOf(times.findLast((at) => at <= p.getState().tNs));
+    await p.step(by);
+    assert.equal(p.getState().tNs, times[before + by]);
+  }
+  assert.equal(p.getState().tNs, times[from - 2]);
+  await Promise.all([p.step(-1), p.step(-1), p.step(-1), p.step(1)]);
+  assert.equal(p.getState().tNs, times[from - 4], "none waited for the one before it");
+  void p.step(1);
+  await p.seek(times[50]);
+  await sleep(50);
+  assert.equal(p.getState().tNs, times[50], "a seek is the last word");
+  for (const [end, by] of [[0, -1], [times.length - 1, 1]]) {
+    await p.seek(times[end]);
+    await p.step(by);
+    assert.equal(p.getState().tNs, times[end]);
+  }
+});
+
+test("a lane that isn't drawn can be among those to hide", async (t) => {
+  const { p } = await player(t, "webm");
+  const drawn = () => p.getState().lanes.filter((l) => l.place).map((l) => l.name);
+  const all = drawn();
+  p.hideLanes(["state", "logs", "client:x", "nothing"]);
+  assert.deepEqual(drawn(), all.filter((n) => n !== "logs"));
+  p.hideLanes([]);
+  assert.deepEqual([drawn(), p.getState().error], [all, null]);
+});
+
+test("the arrow keys select the row nearest to the playhead, and go on from it", async (t) => {
+  const { p } = await player(t, "webm");
+  await p.seek(1e9);
+  const press = (key, on) => {
+    const e = Object.assign(new Event("keydown", { cancelable: true }), { key });
+    Object.defineProperty(e, "target", { value: on });
+    return p.key(e);
+  };
+  assert.equal(press("ArrowDown", p.stage), false, "the page scrolls");
+  assert.equal(press("ArrowDown", p.timeline), true);
+  await until(() => p.getState().selected);
+  const { track, row, tNs } = p.getState().selected;
+  assert.ok(Math.abs(tNs - 1e9) < 3e8, `${track} ${tNs}`);
+  press(row === 0 ? "ArrowDown" : "ArrowUp", p.timeline);
+  await until(() => p.getState().selected.row === (row === 0 ? 1 : row - 1));
+});
+
+test("a player may be closed by whoever follows it, at every change", async (t) => {
+  const unhandled = [];
+  const heard = (e) => unhandled.push(e);
+  process.on("unhandledRejection", heard);
+  t.after(() => process.off("unhandledRejection", heard));
+  globalThis.reportError = heard;
+  for (let n = 1; n < 40; n++) {
+    const { p } = await player(t, n % 2 ? "webm" : "fold-duo-segments", { wait: false });
+    let changes = 0;
+    p.subscribe(() => ++changes === n && p.dispose());
+    p.play();
+    void p.seek(1e9);
+    await sleep(n < 12 ? 60 : 400);
+    p.dispose();
+  }
+  assert.deepEqual([unhandled, codecs.openFrames, codecs.openDecoders], [[], 0, 0]);
+});
+
+test("the timeline is painted anew for another display's pixels", async (t) => {
+  const from = queries.length;
+  const { p } = await player(t, "webm");
+  t.after(() => (globalThis.devicePixelRatio = 1));
+  await until(() => p.timeline.children[0].width === 600);
+  globalThis.devicePixelRatio = 2;
+  queries.slice(from).find((q) => q.media.startsWith("(resolution: 1dppx")).dispatchEvent(new Event("change"));
+  await until(() => p.timeline.children[0].width === 1200);
+});
+
+test("a screen has a name before it has a picture", async (t) => {
+  const { p } = await player(t, "fold-duo", { answer: (file) => (file === "video.webm" ? missing() : undefined) });
+  assert.deepEqual(p.stage.children.map((c) => c.attributes["aria-label"]), ["The outer screen: no picture yet", "The inner screen: no picture yet"]);
+});
