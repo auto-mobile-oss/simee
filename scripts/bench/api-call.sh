@@ -32,6 +32,9 @@ client="${CARGO_TARGET_DIR:-$BENCH_REPO/target}/release/examples/api_overhead"
 bench_start api-call
 simee_ready
 sock_dir
+# The servers under test keep their state, audit log and large results here, not in the user's.
+export SIMEE_STATE_DIR="$SOCK_DIR/state"
+unset SIMEE_MCP_AUDIT_DIR
 # Round 0 is not recorded: the first two rounds of a run read up to half slower than the rest.
 for BENCH_ROUND in $(seq 0 "$BENCH_ROUNDS"); do
   "$client" --rounds 1 --socket-dir "$SOCK_DIR" "simee=$BENCH_SIMEE" >"$BENCH_WORK/calls" 2>"$BENCH_WORK/calls.err" || {
