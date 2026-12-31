@@ -142,6 +142,7 @@ final class PrototypeAuthModule: PrototypeStagedCallModule, PrototypeSimulatedMo
     /// Asks the user for an account, one sheet at a time, and signs that one in.
     private func choose(_ callId: String) async -> PlatformCallResult {
         guard let provider else { return .failure(.unavailable, "The spec has no auth block") }
+        guard !provider.isOAuth else { return .failure(.unavailable, "Real sign-in isn't available on iOS yet") }
         // The session cancels a sign-in for a new one with the same `into`: its chooser has its answer by now
         // but still stands here, and must not refuse the one that takes its place.
         guard chooser?.answer.isGiven ?? true else { return .failure(.tooManyInFlight, "A sign-in is already open") }
@@ -155,6 +156,7 @@ final class PrototypeAuthModule: PrototypeStagedCallModule, PrototypeSimulatedMo
 
     private func stageSignIn(_ callId: String, _ result: JSONValue) -> PlatformCallResult {
         guard let provider else { return .failure(.unavailable, "The spec has no auth block") }
+        guard !provider.isOAuth else { return .failure(.platformError, "a real sign-in can't be simulated") }
         switch PrototypeAuthSession.signIn(
             result, provider: provider, tokenId: ids.next(), nowMs: clock.nowMilliseconds
         ) {

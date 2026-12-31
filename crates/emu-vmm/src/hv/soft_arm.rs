@@ -1,14 +1,15 @@
 //! simee's own arm64 CPU (`emu-a64interp`) under the arm64 board, for a host without a hypervisor
 //! (#6233, docs/design/arm64-translator.md). What Hypervisor.framework and KVM provide is here: the
 //! GICv3 and the generic timer (`emu-gicv3`), PSCI and `wfi`. One vCPU, interpreted. Nothing in it is
-//! the host's, so it builds and tests on every host.
+//! the host's, so it builds and tests on every host, but for guest user code run natively when
+//! `EMU_ARM_NATIVE=1` asks for it, which only an arm64 Linux host does (`native_el0.rs`, #6234).
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use emu_a64cpu::{CpuState, Vector, class, reg};
-use emu_a64interp::{Env, Mmu, Step, step};
+use emu_a64interp::{Env, Mmu, Step, Tlbi, step};
 use emu_gicv3::{Cpu, DIST_SIZE, Distributor, GenericTimers, IccEffect, IccReg, REDIST_STRIDE, SPI_COUNT, TimerReg};
 use emu_hvf::{GuestRam, HostMemory, HostView};
 
@@ -17,13 +18,60 @@ use super::psci::{self, CpuSlot, Power};
 use crate::irq::IrqLine;
 use crate::vcpu::{Cpus, ForceExit, StopReason};
 
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+mod mirror;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod native_el0;
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+#[path = "soft_arm/native_unavailable.rs"]
+mod native_el0;
+mod native_options;
+
+use native_el0::{Native, NativeRam, Ran};
+pub use native_options::{NATIVE_VAR, Options, SPIN_VAR};
+
+/// What `EMU_ARM_NATIVE` and its companion say: `None` to interpret all of the guest.
+#[cfg_attr(not(hv), allow(dead_code))]
+pub fn native_options() -> anyhow::Result<Option<Options>> {
+    let var = |name| std::env::var_os(name);
+    let options = native_options::options(var(NATIVE_VAR).as_deref(), var(SPIN_VAR).as_deref()).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(options.is_none() || native_el0::available(), "{NATIVE_VAR}: native user code needs an arm64 Linux host");
+    Ok(options)
+}
+
 /// `CNTFRQ_EL0`: 62.5 MHz, so a tick is [`TICK_NS`].
 const FREQUENCY: u32 = 62_500_000;
 const TICK_NS: u64 = 16;
 /// How many instructions pass between looks at the clock and at a stop.
 const LOOK_EVERY: u64 = 0x100;
 /// How often a running vCPU says what it has done.
-const REPORT_EVERY: u64 = 30_000_000_000 / TICK_NS;
+const REPORT_EVERY: Duration = Duration::from_secs(30);
+
+/// The guest's counter. With native user code it is the host's own, which that code reads with no
+/// trap; else it starts at 0 with the machine.
+#[derive(Clone, Copy)]
+struct Clock {
+    /// The host's monotonic time when the counter was 0.
+    since: u64,
+    frequency: u32,
+    host: bool,
+}
+
+impl Clock {
+    fn new(host: bool) -> Clock {
+        let frequency = if host { u32::try_from(native_el0::counter_frequency()).unwrap_or(FREQUENCY) } else { FREQUENCY };
+        Clock { since: sim_hostclock::mono_ns(), frequency, host }
+    }
+
+    fn count(&self) -> u64 {
+        if self.host { native_el0::counter() } else { (sim_hostclock::mono_ns() - self.since) / TICK_NS }
+    }
+
+    fn duration(&self, ticks: u64) -> Duration {
+        let ns = u128::from(ticks) * 1_000_000_000 / u128::from(self.frequency.max(1));
+        Duration::from_nanos(u64::try_from(ns).unwrap_or(u64::MAX))
+    }
+}
 
 /// The GIC: what device threads reach too.
 struct Gic {
@@ -39,6 +87,8 @@ struct Shared {
     changed: AtomicBool,
     /// Host memory mapped into the guest beside its RAM (the GPU's blobs).
     mapped: HostMap,
+    /// The stub's thread that runs guest code now, to be interrupted when `changed` is set.
+    running: native_el0::Running,
 }
 
 /// Host memory at guest addresses: what a hypervisor's stage 2 holds for it.
@@ -123,9 +173,13 @@ impl Shared {
     }
 
     fn poke(&self, guard: MutexGuard<'_, Gic>) {
-        self.changed.store(true, Ordering::Release);
+        // `SeqCst` with the vCPU's telling of its thread: one of the two sees the other.
+        self.changed.store(true, Ordering::SeqCst);
         drop(guard);
         self.wake.notify_all();
+        if let Some((pid, tid)) = native_el0::unpacked(self.running.load(Ordering::SeqCst)) {
+            native_el0::kick(pid, tid);
+        }
     }
 }
 
@@ -135,6 +189,9 @@ pub struct Hypervisor {
     ram: Mutex<Vec<Arc<GuestRam>>>,
     /// The distributor's and the redistributor's addresses.
     gic_at: OnceLock<(u64, u64)>,
+    /// Guest user code runs natively: how, and the RAM its stubs map.
+    native: Option<Options>,
+    native_ram: OnceLock<(Arc<NativeRam>, Arc<GuestRam>)>,
 }
 
 impl Default for Hypervisor {
@@ -145,6 +202,11 @@ impl Default for Hypervisor {
 
 impl Hypervisor {
     pub fn new() -> Hypervisor {
+        Hypervisor::with(None)
+    }
+
+    /// With guest user code run natively, as `native` says.
+    pub fn with(native: Option<Options>) -> Hypervisor {
         let gic = Gic { dist: Distributor::new(), cpu: Cpu::new(0, 0, true) };
         Hypervisor {
             shared: Arc::new(Shared {
@@ -152,10 +214,24 @@ impl Hypervisor {
                 wake: Condvar::new(),
                 changed: AtomicBool::new(true),
                 mapped: HostMap::default(),
+                running: native_el0::Running::new(0),
             }),
             ram: Mutex::new(Vec::new()),
             gic_at: OnceLock::new(),
+            native,
+            native_ram: OnceLock::new(),
         }
+    }
+
+    /// The guest's main RAM, as this CPU needs it: a memory file where stubs map it too.
+    pub fn guest_ram(&self, base: u64, len: u64) -> anyhow::Result<Arc<GuestRam>> {
+        if self.native.is_none() {
+            return Ok(Arc::new(GuestRam::new(base, len)?));
+        }
+        let (stubs, mem) = NativeRam::new(base, len)?;
+        let mem = Arc::new(mem);
+        anyhow::ensure!(self.native_ram.set((Arc::new(stubs), mem.clone())).is_ok(), "the machine has its RAM already");
+        Ok(mem)
     }
 
     /// Has [`super::map_memory`] map into this machine.
@@ -188,26 +264,46 @@ impl Hypervisor {
     /// Runs the boot CPU, on a thread of its own, from `entry` with x0 = `dtb`.
     pub fn start_vcpus(self: &Arc<Self>, cpus: &Arc<Cpus>, entry: u64, dtb: u64) -> anyhow::Result<Vec<JoinHandle<()>>> {
         anyhow::ensure!(cpus.count() == 1, "simee's own arm64 CPU runs one vCPU, not {}", cpus.count());
+        // Made here, so that a host with other pages or addresses is told before the machine starts.
+        let native = match self.native {
+            Some(options) => {
+                let (stubs, mem) = self.native_ram.get().ok_or_else(|| anyhow::anyhow!("native user code has no RAM"))?;
+                eprintln!("emu: guest user code runs natively (spin {})", options.spin);
+                Some((stubs.clone(), mem.clone(), options))
+            }
+            None => None,
+        };
+        let native = native.map(|(stubs, mem, options)| Native::new(stubs, mem, options)).transpose()?;
+        let mut native = Some(native);
         crate::vcpu::spawn_vcpus(cpus, |idx| {
             let (hv, cpus) = (self.clone(), cpus.clone());
-            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || hv.run(&cpus, entry, dtb))
+            let native = native.take().flatten();
+            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || hv.run(&cpus, entry, dtb, native))
         })
     }
 
-    fn board<'a>(&'a self, cpus: &'a Cpus) -> Board<'a> {
+    fn board<'a>(&'a self, cpus: &'a Cpus, native: bool) -> Board<'a> {
         Board {
             ram: self.ram.lock().unwrap_or_else(PoisonError::into_inner).clone(),
             cpus,
             shared: &self.shared,
             gic_at: self.gic_at.get().copied(),
             timers: GenericTimers::new(0),
-            since: sim_hostclock::mono_ns(),
+            clock: Clock::new(native),
             touched: true,
+            native,
+            invalidations: Vec::new(),
+            code: Vec::new(),
         }
     }
 
-    fn run(&self, cpus: &Cpus, entry: u64, dtb: u64) {
-        let mut board = self.board(cpus);
+    fn run(&self, cpus: &Cpus, entry: u64, dtb: u64, mut native: Option<Native>) {
+        let mut board = self.board(cpus, native.is_some());
+        let clock = board.clock;
+        let every = u64::try_from(u128::from(clock.frequency) * REPORT_EVERY.as_nanos() / 1_000_000_000).unwrap_or(u64::MAX);
+        let start = board.count();
+        // Instructions left before guest code goes native again.
+        let mut interpret = 0u64;
         let slots = [CpuSlot::new(Power::On)];
         let mut cpu = CpuState::new(0);
         cpu.pc = entry;
@@ -216,12 +312,38 @@ impl Hypervisor {
         let mut pending = None;
         let mut due = 0;
         let mut done = Done::default();
-        let mut report = REPORT_EVERY;
+        let mut report = start.saturating_add(every);
         while !cpus.is_stopping() {
             if board.touched || self.shared.changed.load(Ordering::Relaxed) {
                 board.touched = false;
                 self.shared.changed.store(false, Ordering::Release);
                 (pending, due) = board.sample();
+            }
+            if let Some(native) = &mut native
+                && pending.is_none()
+                && interpret == 0
+                && Native::takes(&cpu)
+            {
+                let now = board.count();
+                if now >= report {
+                    report = now + every;
+                    eprintln!("emu: {}, at pc {:#x} (EL0)", done.line(&clock, now - start), cpu.pc);
+                    eprintln!("emu: {}", native.line());
+                }
+                // A timer that has come due is the board's to raise first.
+                if now >= due {
+                    board.touched = true;
+                    continue;
+                }
+                let left = || (due != u64::MAX).then(|| clock.duration(due.saturating_sub(clock.count())));
+                match native.run(&mut cpu, &self.shared.running, &self.shared.changed, left) {
+                    Ran::Look => {
+                        board.touched |= board.count() >= due;
+                        continue;
+                    }
+                    // This instruction and the ones after it.
+                    Ran::Interpret(more) => interpret = more,
+                }
             }
             if let Some(vector) = pending
                 && cpu.interrupt(vector)
@@ -233,11 +355,24 @@ impl Hypervisor {
                 let now = board.count();
                 board.touched |= now >= due;
                 if now >= report {
-                    report = now + REPORT_EVERY;
-                    eprintln!("emu: {}, at pc {:#x} (EL{})", done.line(now), cpu.pc, cpu.pstate.el);
+                    report = now + every;
+                    eprintln!("emu: {}, at pc {:#x} (EL{})", done.line(&clock, now - start), cpu.pc, cpu.pstate.el);
+                    if let Some(native) = &native {
+                        eprintln!("emu: {}", native.line());
+                    }
                 }
             }
-            match step(&mut cpu, &mut mmu, &mut board) {
+            interpret = interpret.saturating_sub(1);
+            let came = step(&mut cpu, &mut mmu, &mut board);
+            if let Some(native) = &mut native {
+                for (what, broadcast) in board.invalidations.drain(..) {
+                    native.invalidate(&cpu, what, broadcast);
+                }
+                for address in board.code.drain(..) {
+                    native.code_changed(address);
+                }
+            }
+            match came {
                 Step::Next => {}
                 Step::WaitForEvent => std::hint::spin_loop(),
                 Step::Exception(e) => {
@@ -267,7 +402,10 @@ impl Hypervisor {
                 }
             }
         }
-        eprintln!("emu: {}, stopped at pc {:#x} (EL{})", done.line(board.count()), cpu.pc, cpu.pstate.el);
+        eprintln!("emu: {}, stopped at pc {:#x} (EL{})", done.line(&clock, board.count() - start), cpu.pc, cpu.pstate.el);
+        if let Some(native) = &native {
+            eprintln!("emu: {}", native.line());
+        }
     }
 }
 
@@ -282,8 +420,8 @@ struct Done {
 }
 
 impl Done {
-    fn line(&self, ticks: u64) -> String {
-        let seconds = |t: u64| (t * TICK_NS) as f64 / 1e9;
+    fn line(&self, clock: &Clock, ticks: u64) -> String {
+        let seconds = |t: u64| clock.duration(t).as_secs_f64();
         let busy = seconds(ticks.saturating_sub(self.idle)).max(1e-9);
         format!(
             "software CPU: {} instructions in {:.1} s ({:.1} s idle), {:.1} million a second, {} interrupts",
@@ -303,10 +441,14 @@ struct Board<'a> {
     shared: &'a Shared,
     gic_at: Option<(u64, u64)>,
     timers: GenericTimers,
-    /// When the counter was 0.
-    since: u64,
+    clock: Clock,
     /// An access of this vCPU's may have changed what is signaled.
     touched: bool,
+    /// There are stubs, which have to hear of the guest's invalidations: these, since the last
+    /// instruction.
+    native: bool,
+    invalidations: Vec<(Tlbi, bool)>,
+    code: Vec<Option<u64>>,
 }
 
 /// Which of the GIC's frames `address` is in, and where.
@@ -317,7 +459,7 @@ enum Frame {
 
 impl Board<'_> {
     fn count(&self) -> u64 {
-        (sim_hostclock::mono_ns() - self.since) / TICK_NS
+        self.clock.count()
     }
 
     fn frame(&self, address: u64) -> Option<Frame> {
@@ -350,7 +492,7 @@ impl Board<'_> {
             if gic.cpu.signal(&gic.dist).is_some() || self.cpus.is_stopping() {
                 break;
             }
-            let timer = self.timers.ticks_until_interrupt(count).map(|t| Duration::from_nanos(t.saturating_mul(TICK_NS)));
+            let timer = self.timers.ticks_until_interrupt(count).map(|t| self.clock.duration(t));
             let timeout = timer.map_or(LOOK, |t| t.min(LOOK));
             guard = self.shared.wake.wait_timeout(guard, timeout).unwrap_or_else(PoisonError::into_inner).0;
         }
@@ -361,6 +503,18 @@ impl Board<'_> {
 }
 
 impl Env for Board<'_> {
+    fn tlbi(&mut self, what: Tlbi, broadcast: bool) {
+        if self.native {
+            self.invalidations.push((what, broadcast));
+        }
+    }
+
+    fn invalidate_code(&mut self, address: Option<u64>) {
+        if self.native {
+            self.code.push(address);
+        }
+    }
+
     fn read(&mut self, address: u64, into: &mut [u8]) -> bool {
         for ram in &self.ram {
             // Aligned accesses of an integer's size are single copies.
@@ -431,7 +585,7 @@ impl Env for Board<'_> {
     fn read_register(&mut self, number: u16) -> Option<u64> {
         let (op0, op1, crn, crm, op2) = reg::fields(number);
         if let Some(timer) = TimerReg::decode(op0, op1, crn, crm, op2) {
-            return Some(self.timers.read(timer, self.count(), FREQUENCY));
+            return Some(self.timers.read(timer, self.count(), self.clock.frequency));
         }
         if let Some(icc) = IccReg::decode(op0, op1, crn, crm, op2) {
             let mut guard = self.shared.gic();

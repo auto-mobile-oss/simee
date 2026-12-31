@@ -49,6 +49,22 @@ theorem ram_offset_spec (ram : Ram) (addr n : U64) (h : Shaped ram) :
        · exact ⟨ram.hole_start.val - off.val, by omega, by omega⟩)
     | (refine ⟨?_, ?_⟩ <;> intros <;> omega)
 
+/-- `stub_page` never panics, for any addresses a guest picks. What it accepts is a page address in
+one of the windows, so never in the stub's region between them, and the offset is the physical
+page's own, with the whole page inside the reservation and all of it RAM. -/
+theorem stub_page_spec (ram : Ram) (w : Windows) (va pa : U64) (h : Shaped ram) :
+    stub_page ram w va pa ⦃ r => ∀ off, r = some off →
+      va.val % PAGE.val = 0 ∧ pa.val % PAGE.val = 0 ∧
+      (va.val ≤ w.low_top.val ∨ (w.high_bottom.val ≤ va.val ∧ va.val ≤ w.high_top.val)) ∧
+      off.val + ram.base.val = pa.val ∧ off.val + PAGE.val ≤ ram.len.val ∧
+      (∀ i < PAGE.val, IsRam ram (pa.val + i)) ⦄ := by
+  unfold stub_page
+  have s := ram_offset_spec ram pa PAGE h
+  step*
+  all_goals simp_all
+  all_goals intros
+  all_goals scalar_tac
+
 /-- Two addresses never share an offset. -/
 theorem offsets_apart (ram : Ram) (a b n m off : U64) (h : Shaped ram)
     (ha : ram_offset ram a n = ok (some off)) (hb : ram_offset ram b m = ok (some off)) : a = b := by

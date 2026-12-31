@@ -55,7 +55,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
         };
         eprintln!("emu: guest memory granule {} KiB{why}", vm.granule_kib());
     }
-    let mem = Arc::new(GuestRam::new(RAM_BASE, cfg.ram_bytes)?);
+    let mem = vm.guest_ram(RAM_BASE, cfg.ram_bytes)?;
     for (hint, err) in mem.advise(cfg.ram_advice) {
         eprintln!("emu: madvise({hint}) on guest RAM failed, continuing without it: {err}");
     }

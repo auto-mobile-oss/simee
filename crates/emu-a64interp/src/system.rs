@@ -295,9 +295,7 @@ fn sys<E: Env>(cx: &mut Cx<'_, E>, op1: u8, crn: u8, crm: u8, op2: u8, rt: Reg) 
                 _ => return Err(Exception::undefined()),
             };
             cx.mmu.flush(what);
-            if crm == 3 {
-                cx.env.broadcast_tlbi(what);
-            }
+            cx.env.tlbi(what, crm == 3);
             Ok(())
         }
         _ => Err(Exception::undefined()),

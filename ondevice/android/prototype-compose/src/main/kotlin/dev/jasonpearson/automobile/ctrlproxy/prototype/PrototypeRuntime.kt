@@ -702,6 +702,11 @@ class PrototypeRuntime(
       it.useAssets(uploadAssets)
     }
     configureSpecModules()
+    mediaSession?.let { media ->
+      platformRegistry.modules.filterIsInstance<PrototypeCastModule>().forEach {
+        it.usePlayback(media)
+      }
+    }
     // A restored sign-in or purchase is in the first frame, not a frame after its absence (#4094).
     listOfNotNull(authModule, commerceModule).forEach {
       publishModuleState(it.name, it.state.value)
