@@ -1,0 +1,104 @@
+name: arm64 trap bench
+
+# What a trapped system call and a page fault cost native arm64 guest user code (scripts/bench/arm64-trap.sh,
+# #6234), on six hosted runners, each running every arm in turn; `rows` compares the arms pair by pair
+# (scripts/bench/paired.py), the form docs/benchmarks.md "Shared hosted machines" takes. Never a required check.
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/6234-syscall-bench]
+    paths:
+      - .github/workflows/arm64-trap-bench.yml
+      - scripts/bench/arm64-trap.*
+      - scripts/soft-arm-bench.py
+      - docs/research/arm64-translator/guest-bench.c
+      - crates/emu-arm64stub/**
+
+concurrency:
+  group: arm64-trap-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Accepts the Android SDK License for the system image emu -provision downloads (#3029): CI has no
+  # terminal to ask at.
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+
+jobs:
+  measure:
+    name: measure ${{ matrix.runner }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: The host
+        run: |
+          lscpu
+          uname -r
+          getconf PAGE_SIZE
+          cat /proc/sys/kernel/yama/ptrace_scope
+      - name: The image
+        run: |
+          export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
+          cargo build --release --locked -p simee-emu
+          target/release/emu -provision 36 -tag default -abi arm64-v8a
+      - name: Measure
+        shell: bash
+        run: |
+          scripts/bench/arm64-trap.sh --image "$RUNNER_TEMP/sdk/system-images/android-36/default/arm64-v8a" \
+            --rounds 5 --out "$RUNNER_TEMP/results" | tee "$RUNNER_TEMP/table.md"
+          cat "$RUNNER_TEMP/table.md" >>"$GITHUB_STEP_SUMMARY"
+          mv "$RUNNER_TEMP/table.md" "$RUNNER_TEMP/results/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: arm64-trap-bench-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/results/
+            target/arm64-trap/*-guest.log
+          if-no-files-found: ignore
+
+  rows:
+    needs: measure
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: arm64-trap-bench-*
+          path: runners
+      - name: Rows
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          files=()
+          for f in runners/**/arm64-trap-*.json; do
+            [[ $f == *.host.json ]] || files+=("$f")
+          done
+          [ "${#files[@]}" -gt 0 ] || exit 1
+          {
+            python3 -I scripts/bench/paired.py --base traced "${files[@]}"
+            echo
+            echo 'Each run, `summarize.py check`:'
+            python3 -I scripts/bench/summarize.py check "${files[@]}" || true
+          } | tee rows.md
+          cat rows.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-trap-bench-rows
+          path: rows.md

@@ -595,6 +595,7 @@ def main():
     arms = [a for a in opts.get('arms', '').split(',') if a]
     print(finish(opts['name'], samples, hs, he, opts['out'], opts.get('args', ''), arms, opts.get('note', ''),
                  read_renderers(opts['renderers']) if 'renderers' in opts else None, rounds_too=opts.get('round-range') == '1',
+                 reasons=[r for r in [os.environ.get('BENCH_NOT_PUBLISHABLE')] if r],
                  or_range=opts.get('or-range', '')))
     return 0
 
