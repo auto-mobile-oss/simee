@@ -18,6 +18,7 @@ use super::psci::{self, CpuSlot, Power};
 use crate::irq::IrqLine;
 use crate::vcpu::{Cpus, ForceExit, StopReason};
 
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
 mod mirror;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod native_el0;
@@ -262,7 +263,7 @@ impl Hypervisor {
     /// Runs the boot CPU, on a thread of its own, from `entry` with x0 = `dtb`.
     pub fn start_vcpus(self: &Arc<Self>, cpus: &Arc<Cpus>, entry: u64, dtb: u64) -> anyhow::Result<Vec<JoinHandle<()>>> {
         anyhow::ensure!(cpus.count() == 1, "simee's own arm64 CPU runs one vCPU, not {}", cpus.count());
-        // Made here, so that a host that can't run stubs says so before the machine starts.
+        // Made here, so that a host with other pages or addresses is told before the machine starts.
         let native = match self.native {
             Some(options) => {
                 let (stubs, mem) = self.native_ram.get().ok_or_else(|| anyhow::anyhow!("native user code has no RAM"))?;

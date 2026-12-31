@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use emu_a64cpu::{CpuState, Exception, id, sctlr};
 use emu_a64interp::Tlbi;
 use emu_a64walk::{Access, Memory, Reach, Translation, Walked};
+use emu_arm64stub::layout;
 use emu_arm64stub::regs::{Regs, el0_pstate};
 use emu_arm64stub::stub::{self, Config, Error, Event, Ram, Stub};
-use emu_arm64stub::{filter, layout};
 use emu_hvf::GuestRam;
 use emu_rammap::Windows;
 
@@ -278,7 +278,7 @@ impl Native {
                 return Ran::Look;
             }
             self.spaces[at].stub.resume(0, &regs);
-            let event = match self.stopped(at, &due) {
+            let event = match self.stopped(at, changed, &due) {
                 Ok(event) => event,
                 Err(e) => return self.end(at, cpu, &e),
             };
@@ -334,13 +334,14 @@ impl Native {
     }
 
     /// The next event of the stub at `at`, interrupting it when the board has something.
-    fn stopped(&mut self, at: usize, due: &impl Fn() -> Option<Duration>) -> Result<Event, Error> {
+    fn stopped(&mut self, at: usize, changed: &AtomicBool, due: &impl Fn() -> Option<Duration>) -> Result<Event, Error> {
+        /// How long a poke whose signal the thread blocked goes unseen.
+        const LOOK: Duration = Duration::from_millis(100);
         let stub = &mut self.spaces[at].stub;
         loop {
-            // Device interrupts signal the thread themselves; only a timer is waited out here.
-            let left = due().unwrap_or(Duration::from_secs(1)).min(Duration::from_secs(1));
-            match stub.wait(0, left) {
-                Err(Error::Timeout) if due().is_some_and(|left| left.is_zero()) => break,
+            // Device interrupts signal the thread themselves; a timer is waited out here.
+            match stub.wait(0, due().map_or(LOOK, |left| left.min(LOOK))) {
+                Err(Error::Timeout) if changed.load(Ordering::SeqCst) || due().is_some_and(|left| left.is_zero()) => break,
                 Err(Error::Timeout) => {}
                 other => return other,
             }

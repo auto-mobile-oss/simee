@@ -1,7 +1,7 @@
 # arm64 Android without KVM
 
-A plan; only the gate of native user code is built ([The stub](#the-stub), `crates/emu-arm64stub`, not used by `emu`
-yet). It is the arm64 counterpart of [x86-translator.md](x86-translator.md); measurements are in
+A plan, partly built: the interpreter boots the board ([On the board](#on-the-board)) and, opted into, runs guest user
+code natively ([Native user code](#native-user-code)). There is no translator yet. It is the arm64 counterpart of [x86-translator.md](x86-translator.md); measurements are in
 [research/arm64-translator.md](../research/arm64-translator.md).
 
 ## Hosts
@@ -42,7 +42,7 @@ and this CPU, as `hv/x86.rs` does.
 | Problem | Intended answer |
 |---|---|
 | A host with 16 KiB or 64 KiB pages can't map 4 KiB guest pages | Run 16 KiB images there, or translate everything |
-| Pointer authentication keys belong to the host process | Start a guest's forked process by forking its stub, which keeps the keys ([The stub](#the-stub)); `exec` takes a new stub, and so new ones |
+| Pointer authentication keys belong to the host process | Turn them off in every stub: the guest is offered no pointer authentication, so its signed returns are no-ops, in a forked process too ([Native user code](#native-user-code)) |
 | The host kernel answers ID register reads, with the host's features | Offer the guest kernel no feature the host lacks, and accept that an app sees host features the guest hides |
 | `cntvct_el0` is read without a trap | The guest's virtual time is the host's counter less an offset; pausing needs more: open |
 | The host's vDSO, and code the guest runs that calls the host directly | The stub unmaps everything that isn't its own or the guest's, the vDSO included |
@@ -101,9 +101,37 @@ responding" report, and `adb` commands take from seconds to minutes.
 `scripts/soft-arm-boot.sh <system-image-dir>` boots an image's kernel and ramdisk. CPU 0 prints how many instructions
 it ran when it stops, and every 30 s.
 
+## Native user code
+
+`EMU_ARM_NATIVE=1` beside `EMU_ARM_CPU=interpreter`, on an arm64 Linux host with 4 KiB pages and 48-bit addresses,
+runs the guest's EL0 in stubs (`hv/soft_arm/native_el0.rs`). It is off by default until it is measured
+([research](../research/arm64-translator.md#native-user-code-on-the-board)). Guest RAM is then a memory file.
+
+- **Address spaces.** One stub for each (`TTBR0_EL1`'s table, ASID), at most 256; the least lately run is ended.
+- **Mappings** (`hv/soft_arm/mirror.rs`). A stub is a TLB of the guest's. A fault looks the page up in the guest's
+  tables and maps it, with the 15 pages of its 64 KiB block that translate. What `emu-rammap::stub_page` accepts is
+  all the guest can name: a page of guest RAM at an address outside the stub's region (proved in `verify/`).
+- **Invalidation.** Every `TLBI` has the pages it covers looked up again, in every stub that has them, before the guest
+  goes on; what the tables no longer have is taken away. No page table write is trapped: the architecture requires a
+  `TLBI` to take a mapping away. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
+  An `ASID` invalidation that leaves a stub nothing ends it.
+- **Faults and calls.** A system call, a fault the tables explain and any other stop put the thread's registers back
+  into the CPU, and the interpreter runs the instruction there: the guest's exception is the architecture's, with no
+  second path that builds it.
+- **Code.** A page is made coherent as it is mapped executable, and again at the guest kernel's `IC IVAU`.
+- **Interrupts.** A device's line signals the running thread; a timer is waited out by the supervisor. A thread that
+  blocked the signal has its mask cleared with `ptrace`; one that dies or still doesn't answer is ended, and its guest
+  process is given an undefined instruction exception.
+- **Memory no stub can have** (a device, a graphics blob, a page that isn't RAM) is interpreted: the fault's
+  instruction and the 20,000 after it.
+- **Time.** The guest's counter and `CNTFRQ_EL0` are the host's, which native code reads with no trap.
+- **Vector registers** pass with the rest ([below](#vector-registers)). The guest is told of no SVE.
+
+Native code sees the host's ID registers where the guest's kernel reads the interpreter's.
+
 ## The stub
 
-`crates/emu-arm64stub`, the gate of piece 8 (simee#6234).
+`crates/emu-arm64stub`, piece 8 (simee#6234).
 
 ### The threat
 

@@ -60,6 +60,12 @@ struct Shared {
     len: usize,
 }
 
+// SAFETY: a mapping is the process's, not a thread's. Its words are reached through atomics, and its other bytes only
+// by copies, of memory that stub processes write at any time anyway.
+unsafe impl Send for Shared {}
+// SAFETY: as above.
+unsafe impl Sync for Shared {}
+
 impl Shared {
     fn new(fd: RawFd, len: usize) -> io::Result<Self> {
         // SAFETY: a new mapping at an address the kernel chooses.
