@@ -167,10 +167,10 @@ jobs:
             label=$translate flush_all=0
             if [ "$translate" = old ]; then translate=1 flush_all=1; fi
             ok=booted
-            EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
+            EMU_ARM_FLUSH_ALL=$flush_all EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
               scripts/soft-arm-android.sh target/dist/emu "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
             ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
-            echo "boot $n: translate=$translate native=$EMU_ARM_NATIVE cores=$CORES: $ok after $ran s" | tee -a results.txt
+            echo "boot $n: translate=$label native=$EMU_ARM_NATIVE cores=$CORES: $ok after $ran s" | tee -a results.txt
           done
           { echo '```'; cat results.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           cat results.txt
