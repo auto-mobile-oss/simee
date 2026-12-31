@@ -90,6 +90,7 @@ for exit in 32 34 39; do
     ! grep -q '^cargo' "$work/log" && grep -q "NOT RUN on grotz: .*exit code $exit" "$work/out" && echo ok)"
 done
 # Ends at the interrupt, as Bazel does; `sleep` in short pieces, so that sh sees it.
+# shellcheck disable=SC2016 # the fake Bazel expands it
 hang='trap "echo interrupted >>$FAKE_LOG; exit 8" INT; while :; do sleep 0.1; done'
 run SIMEE_GROTZ_STILL=1 FAKE_BAZEL="echo '[3 / 9] 2 actions running; Compiling x; 52s remote' >&2; $hang" -- --no-fallback
 check "a run where nothing finishes is interrupted, says what still ran, and judges nothing" "$([ "$code" = 90 ] &&
@@ -98,6 +99,7 @@ check "a run where nothing finishes is interrupted, says what still ran, and jud
 run SIMEE_GROTZ_STILL=1 FAKE_BAZEL="echo '[3 / 9] a' >&2; $hang"
 check "without --no-fallback the same packages then run here" "$([ "$code" = 0 ] && grep -q '^cargo nextest' "$work/log" &&
   grep -q 'PASSED here with cargo .*nothing finished on grotz' "$work/out" && echo ok)"
+# shellcheck disable=SC2016 # the fake Bazel expands it
 run SIMEE_GROTZ_STILL=5 FAKE_BAZEL='for n in 1 2 3 4 5; do echo "[$n / 9] a" >&2; sleep 1.2; done; echo "ERROR: x" >&2'
 check "a slow run whose count moves goes on; its progress isn't shown, its errors are" "$([ "$code" = 0 ] &&
   grep -q '^ERROR: x$' "$work/err" && ! grep -q '/ 9\]' "$work/err" && grep -q 'PASSED on grotz' "$work/out" && echo ok)"
