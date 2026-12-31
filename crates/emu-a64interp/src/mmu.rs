@@ -399,7 +399,7 @@ impl<E: Env> Cx<'_, E> {
     }
 
     /// Reads a span, zero-extended.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn load(&mut self, span: Span) -> Result<u128, Exception> {
         // The sizes of most accesses, in one piece, as constants.
         if span.second.is_none() {
@@ -432,7 +432,7 @@ impl<E: Env> Cx<'_, E> {
         if ok { Ok(u128::from_le_bytes(bytes)) } else { Err(self.abort(span.va, EXTERNAL, false, Kind::Read)) }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn store(&mut self, span: Span, value: u128) -> Result<(), Exception> {
         if span.second.is_none() {
             match span.size {
