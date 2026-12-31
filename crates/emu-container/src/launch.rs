@@ -86,7 +86,16 @@ pub struct Spec {
     /// The host's loopback port that reaches the guest's adbd (`127.0.0.1:<adb_port>` only).
     pub adb_port: u16,
     pub adb_auth: AdbAuth,
+    /// A file of the launching user's that the guest finds, and may write, as [`SCREEN`]: where its frames go.
+    pub screen: Option<PathBuf>,
 }
+
+/// Where the guest finds [`Spec::screen`].
+pub const SCREEN: &str = "/dev/simee-screen";
+
+/// The program that puts the guest's frames there and injects input, `native/SimeeScreen.java` as
+/// `crates/sim-android/native/build.sh` builds it.
+pub static SCREEN_PROGRAM: &[u8] = include_bytes!("../native/SimeeScreen.dex");
 
 /// Whether the guest's adbd asks for an authorized key. The pinned image ships with it off
 /// (`ro.adb.secure=0`), which is safe only because the port is on loopback; with keys, other users
@@ -295,6 +304,8 @@ pub struct Plan {
     pub state_dir: PathBuf,
     /// The unpacked image, the overlay's lower layer.
     pub rootfs: PathBuf,
+    /// [`Spec::screen`].
+    pub screen: Option<PathBuf>,
     pub idmap: IdMap,
     pub helper: Helper,
     pub steps: Vec<Step>,
@@ -359,6 +370,9 @@ impl Spec {
     fn validate(&self) -> Result<()> {
         check_path("the device directory", &self.dir)?;
         check_path("the root filesystem", &self.rootfs)?;
+        if let Some(screen) = &self.screen {
+            check_path("the screen's file", screen)?;
+        }
         if self.entrypoint.first().map(String::as_str) != Some("/init") {
             return Err(Error::Invalid(format!("the image's entrypoint must start with /init, not {:?}", self.entrypoint.first())));
         }
@@ -441,6 +455,11 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     // /dev: a tmpfs holding the nodes Redroid's init expects to find (it only chmods them).
     steps.push(Step::Mkdir(at("dev")));
     steps.push(mount(Some("tmpfs"), "tmpfs", at("dev"), &["mode=755", "nosuid"]));
+    if let Some(screen) = &spec.screen {
+        let target = at(SCREEN.trim_start_matches('/'));
+        steps.push(Step::Touch(target.clone()));
+        steps.push(Step::Mount(Mount { fstype: None, source: screen.display().to_string(), target, options: vec![], recursive: false }));
+    }
     for node in DEVICE_NODES {
         steps.push(Step::Touch(at(&format!("dev/{node}"))));
         steps.push(Step::Mount(Mount {
@@ -570,7 +589,18 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
 
     let mut init = vec!["/init".to_string()];
     init.extend(spec.init_args());
-    Ok(Plan { root, state_dir: spec.dir.clone(), rootfs: spec.rootfs.clone(), idmap, helper, steps, init, net, scope })
+    Ok(Plan {
+        root,
+        state_dir: spec.dir.clone(),
+        rootfs: spec.rootfs.clone(),
+        screen: spec.screen.clone(),
+        idmap,
+        helper,
+        steps,
+        init,
+        net,
+        scope,
+    })
 }
 
 /// Files under `/proc` that expose the host kernel: bound over with `/dev/null`.
@@ -702,7 +732,9 @@ impl Plan {
 
     /// What the setup uses on the host ([`unshare_command`]'s `reach`).
     fn reach(&self) -> Vec<&Path> {
-        vec![&self.state_dir, &self.rootfs, &self.helper.program]
+        let mut reach: Vec<&Path> = vec![&self.state_dir, &self.rootfs, &self.helper.program];
+        reach.extend(self.screen.as_deref());
+        reach
     }
 
     /// Creates the state directory and hands it to container root (see [`prepare_dir`]), so the
@@ -1160,6 +1192,7 @@ mod tests {
             props: vec![],
             adb_port: 5557,
             adb_auth: AdbAuth::Disabled,
+            screen: None,
         }
     }
 
@@ -1397,6 +1430,17 @@ mod tests {
         let mount = at(&|s| matches!(s, Step::Mount(m) if m.fstype == Some("binder")));
         let require = at(&|s| matches!(s, Step::Require { .. }));
         assert!(mount < require);
+    }
+
+    #[test]
+    fn the_screens_file_is_the_guests_only_when_there_is_one() {
+        let file = PathBuf::from("/home/u/avd/simee/screen");
+        let p = plan_of(&Spec { screen: Some(file.clone()), ..spec() }, &host());
+        assert!(p.script().contains("step 'mount' '--bind' '/home/u/avd/simee/screen' "), "{}", p.script());
+        assert!(p.reach().contains(&file.as_path()), "in a home directory closed to others too");
+        assert!(!plan_of(&spec(), &host()).script().contains("simee-screen"));
+        let bad = Spec { screen: Some("relative".into()), ..spec() };
+        assert!(bad.validate().is_err());
     }
 
     #[test]
