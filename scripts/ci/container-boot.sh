@@ -100,6 +100,10 @@ ash am start -W -a android.settings.SETTINGS | tee "$out/settings.txt"
 grep -q '^Status: ok' "$out/settings.txt" || { echo "::error::Settings didn't start" && exit 1; }
 sleep 3
 shot settings
+# TEMPORARY: what audio the image has (#210).
+for what in media.audio_policy media.audio_flinger audio; do ash dumpsys "$what" >"$out/audio-$what.txt" || true; done
+ash 'ls -l /dev/snd /vendor/lib64/hw /vendor/etc; cat /vendor/etc/*audio_policy*.xml /vendor/etc/r_submix*.xml /vendor/etc/primary_audio*.xml' >"$out/audio-config.txt" || true
+ash 'dumpsys package com.android.shell' | grep -iE 'AUDIO' >"$out/audio-shell.txt" || true
 python3 -I scripts/ci/container-display.py "$s" "$avd/simee/display.sock"
 python3 -I scripts/ci/container-net.py "$s"
 # Android's own recorder, whose encoder takes its buffers from the supervisor's heap.
