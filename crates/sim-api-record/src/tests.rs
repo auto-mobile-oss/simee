@@ -2401,7 +2401,7 @@ impl Fake {
 pub(super) fn fake_sources(rec: &Recorders) -> (Arc<AtomicUsize>, Arc<Mutex<Option<Fake>>>) {
     let (started, last) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None)));
     let (count, slot) = (started.clone(), last.clone());
-    rec.set_log_sources(Arc::new(move |_, _| {
+    rec.set_log_sources(Arc::new(move |_| {
         count.fetch_add(1, Ordering::SeqCst);
         let (reader, writer) = std::io::pipe().unwrap();
         let writer = Arc::new(Mutex::new(Some(writer)));
@@ -2499,10 +2499,56 @@ mod log_tap {
         assert!(err.contains("logs"), "{err}");
     }
 
+    /// #6350: the reader found a simulator by its UDID in the default device set, whatever set it was in.
+    #[test]
+    fn a_takes_log_source_and_sampler_get_the_device_set_of_its_device() {
+        let rig = Rig::new();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        rig.rec.set_log_sources(Arc::new(move |t| {
+            seen.lock().unwrap().push((t.udid.clone(), t.set.clone()));
+            Ok(Vec::new())
+        }));
+        // Only a Mac records a simulator; what is passed on is the same.
+        let platform = if cfg!(target_os = "macos") { Platform::Ios } else { Platform::Android };
+        let private = Some("/sets/private".to_owned());
+        let mut find = |p: &Value, _: bool| -> Result<Target, String> {
+            let set = p["set"].as_str().map(str::to_owned);
+            Ok(Target { set, ..target(p["device"].as_str().unwrap(), platform, DeviceState::Booted) })
+        };
+        let mut ids = Vec::new();
+        for p in [json!({"device": "private", "set": "/sets/private"}), json!({"device": "own"})] {
+            ids.push(id_of(&rig.rec.call("record_start", &p, &mut find).unwrap()));
+        }
+        assert_eq!(*asked.lock().unwrap(), [("private".to_owned(), private.clone()), ("own".to_owned(), None)]);
+        let sampled: Vec<_> = rig.rec.recording_devices().into_iter().collect();
+        assert_eq!(sampled, [(None, vec!["own".to_owned()]), (private, vec!["private".to_owned()])]);
+        for id in ids {
+            rig.call("record_stop", json!({"id": id})).unwrap();
+        }
+    }
+
+    /// #6350: an owner in another process looks the device up itself, in the set the call says.
+    #[test]
+    fn a_call_sent_to_the_owner_names_the_callers_device_set() {
+        let set_of = |p: Value, platform: Platform, set: Option<&str>| {
+            let mut find = |_: &Value, _: bool| -> Result<Target, String> {
+                Ok(Target { set: set.map(str::to_owned), ..target("phone", platform, DeviceState::Booted) })
+            };
+            for_owner(&p, &mut find).get("set").cloned()
+        };
+        let phone = || json!({"device": "phone"});
+        assert_eq!(set_of(phone(), Platform::Ios, Some("/sets/private")), Some(json!("/sets/private")));
+        assert_eq!(set_of(phone(), Platform::Ios, None), Some(json!("")), "the default set, whatever the owner's is");
+        assert_eq!(set_of(json!({"device": "phone", "set": "/sets/named"}), Platform::Ios, Some("/x")), Some(json!("/sets/named")));
+        assert_eq!(set_of(phone(), Platform::Android, None), None);
+        assert_eq!(set_of(json!({"id": "rec-1"}), Platform::Ios, Some("/x")), None, "a recording's id needs none");
+    }
+
     #[test]
     fn a_source_that_cannot_start_is_a_warning_not_a_failed_take() {
         let rig = Rig::new();
-        rig.rec.set_log_sources(Arc::new(|_, _| Err("adb: not found".into())));
+        rig.rec.set_log_sources(Arc::new(|_| Err("adb: not found".into())));
         let id = id_of(&rig.start(json!({})));
         let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
         assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "error: logs: adb: not found"), "{stopped}");
@@ -2512,7 +2558,7 @@ mod log_tap {
     #[test]
     fn a_takes_warnings_name_no_host_path_in_the_manifest() {
         let rig = Rig::new();
-        rig.rec.set_log_sources(Arc::new(|_, _| Err("/Users/somebody/sdk/adb: not found".into())));
+        rig.rec.set_log_sources(Arc::new(|_| Err("/Users/somebody/sdk/adb: not found".into())));
         let reads = AtomicUsize::new(0);
         rig.rec.set_guest_pairs(Arc::new(move |_, _| match reads.fetch_add(1, Ordering::SeqCst) {
             0 => Ok(Some(sim_core::clock::MonotonicPair { guest_ns: 1, host_mono_ns: 1, bracket_ns: 0, reads: 1 })),
@@ -2559,7 +2605,7 @@ mod guest_clock {
     fn monotonic_source(rec: &Recorders) -> Arc<Mutex<Option<Fake>>> {
         let last = Arc::new(Mutex::new(None));
         let slot = last.clone();
-        rec.set_log_sources(Arc::new(move |_, _| {
+        rec.set_log_sources(Arc::new(move |_| {
             let (reader, writer) = std::io::pipe().unwrap();
             let writer = Arc::new(Mutex::new(Some(writer)));
             let stopped = Arc::new(AtomicBool::new(false));

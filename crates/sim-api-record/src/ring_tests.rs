@@ -683,6 +683,23 @@ fn a_ring_armed_with_only_seconds_starts_no_log_source_and_reads_no_guest_pair()
     assert_eq!(started.load(Ordering::SeqCst), 0);
 }
 
+/// #6350: as a take's, when it is armed and when a resize turns its logs on.
+#[test]
+fn a_rings_log_source_gets_the_device_set_of_its_device() {
+    let rig = Rig::new();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    rig.rec.set_log_sources(Arc::new(move |t| {
+        seen.lock().unwrap().push(t.set.clone());
+        Ok(Vec::new())
+    }));
+    let mut find = |p: &Value, screen: bool| devices(p, screen).map(|t| Target { set: Some("/sets/private".into()), ..t });
+    for logs in [true, false, true] {
+        rig.rec.call("record_ring", &json!({"device": "pixel", "seconds": 10, "logs": logs}), &mut find).unwrap();
+    }
+    assert_eq!(*asked.lock().unwrap(), [Some("/sets/private".to_owned()), Some("/sets/private".to_owned())]);
+}
+
 #[test]
 fn a_ring_with_logs_and_no_source_says_so() {
     let rig = Rig::new();

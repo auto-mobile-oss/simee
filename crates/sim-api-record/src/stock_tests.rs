@@ -429,7 +429,7 @@ fn record_stock_take_ends_when_its_lease_lapses() {
 #[test]
 fn record_stock_warnings_name_no_host_path_in_the_manifest() {
     let rig = Rig::new();
-    rig.rec.set_log_sources(std::sync::Arc::new(|_, _| Err("/Users/somebody/sdk/adb: not found".into())));
+    rig.rec.set_log_sources(std::sync::Arc::new(|_| Err("/Users/somebody/sdk/adb: not found".into())));
     let (started, from) = rig.start(json!({"backend": "stock", "max_duration_s": 40}));
     let id = started["id"].as_str().unwrap().to_owned();
     rig.at(41, from);
@@ -539,7 +539,7 @@ fn record_stock_logs_take_no_line_after_the_stop() {
     let rig = Rig::new();
     let (reader, mut writer) = std::io::pipe().unwrap();
     let reader = Mutex::new(Some(reader));
-    rig.rec.set_log_sources(Arc::new(move |_, _| {
+    rig.rec.set_log_sources(Arc::new(move |_| {
         Ok(vec![LogSource {
             name: "logcat".into(),
             clock: "host-wall".into(),

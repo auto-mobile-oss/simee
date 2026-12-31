@@ -61,6 +61,8 @@ pub(super) struct Progress {
 pub(super) struct Setup {
     pub id: String,
     pub device: String,
+    /// A simulator's device set: `None` is the default one.
+    pub set: Option<String>,
     pub name: String,
     pub dir: PathBuf,
     pub token: String,
@@ -88,6 +90,8 @@ pub(super) struct Setup {
 pub(super) struct Take {
     pub id: String,
     pub device: String,
+    /// A simulator's device set, which its samples are read in.
+    pub set: Option<String>,
     pub name: String,
     pub dir: PathBuf,
     pub lease: Option<Duration>,
@@ -179,6 +183,7 @@ impl Take {
         Take {
             id: setup.id,
             device: setup.device,
+            set: setup.set,
             name: setup.name,
             dir: setup.dir,
             lease: setup.lease,

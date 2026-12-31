@@ -85,6 +85,7 @@ mod tests;
 pub mod transcode;
 mod worker;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -636,10 +637,10 @@ impl Recorders {
         })
     }
 
-    /// Starts `device`'s log sources.
-    fn log_sources_for(&self, device: &str, platform: Platform) -> Result<Vec<logs::LogSource>, String> {
+    /// Starts `target`'s log sources.
+    fn log_sources_for(&self, target: &Target) -> Result<Vec<logs::LogSource>, String> {
         let sources = self.log_sources.read().unwrap_or_else(|p| p.into_inner()).clone();
-        sources(device, platform)
+        sources(target)
     }
 
     /// Reads `device`'s guest clock pair (Android), or none.
@@ -790,7 +791,7 @@ impl Recorders {
             return result;
         }
         if let Some(info) = owner::find(&self.store, &device) {
-            return owner::call(self.host, &info, method, p);
+            return owner::call(self.host, &info, method, &for_owner(p, lookup));
         }
         if !starts_owner(method, p) {
             return self.call_local(method, p, lookup);
@@ -799,7 +800,7 @@ impl Recorders {
             return Err(ring::NEEDS_LONG_LIVED.into());
         }
         match owner::acquire(self.host, &self.store, &device).map_err(|e| format!("recorder owner: {e}"))? {
-            Role::Client(info) => owner::call(self.host, &info, method, p),
+            Role::Client(info) => owner::call(self.host, &info, method, &for_owner(p, lookup)),
             Role::Owner(guard) => {
                 self.own(&device, guard)?;
                 // Ours now, unless the call that ends the last take got in before it: then ask again.
@@ -1024,6 +1025,7 @@ impl Recorders {
         let take = Arc::new(Take::new(Setup {
             id: id.clone(),
             device: target.udid.clone(),
+            set: target.set.clone(),
             name: target.name.clone(),
             dir,
             token: sim_core::entropy::hex(16).map_err(|e| discard(e.to_string()))?,
@@ -1085,7 +1087,7 @@ impl Recorders {
         if options.logs {
             // The pair comes first, so the first lines drained map through it.
             take.start_guest(self.guest_pair_for(&target.udid, target.platform));
-            match self.log_sources_for(&target.udid, target.platform) {
+            match self.log_sources_for(target) {
                 Ok(sources) => take.start_logs(sources),
                 Err(e) => take.warn(format!("error: logs: {e}")),
             }
@@ -1608,6 +1610,19 @@ fn starts_owner(method: &str, p: &Value) -> bool {
 
 fn no_recording(id: &str) -> String {
     format!("no recording `{id}`: `recordings` lists them")
+}
+
+/// `p` as another process's owner has to read it: a simulator is found only in its device set, and a call
+/// that names none means this process's, which the owner's may not be (#6350).
+fn for_owner<'a>(p: &'a Value, lookup: &mut Lookup<'_>) -> Cow<'a, Value> {
+    // A recording's id needs no device set.
+    if ["id", "set"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        return Cow::Borrowed(p);
+    }
+    let Ok(Target { platform: Platform::Ios, set, .. }) = lookup(p, false) else { return Cow::Borrowed(p) };
+    let mut p = if p.is_object() { p.clone() } else { json!({}) };
+    p["set"] = json!(set.unwrap_or_default());
+    Cow::Owned(p)
 }
 
 fn opt_id(p: &Value) -> Result<Option<&str>, String> {
