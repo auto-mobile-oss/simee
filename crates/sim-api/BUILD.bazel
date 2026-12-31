@@ -16,6 +16,7 @@ simee_library(
         "//crates/emu-sparse:simee-emu-sparse",
         "//crates/sim-a11y:simee-a11y",
         "//crates/sim-android:simee-android",
+        "//crates/sim-api-base:simee-api-base",
         "//crates/sim-api-camera:simee-api-camera",
         "//crates/sim-api-core:simee-api-core",
         "//crates/sim-api-record:simee-api-record",

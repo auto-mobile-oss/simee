@@ -104,6 +104,43 @@ again in the child, in the host's kernel, not to the supervisor). Neither the se
 were within 10%. The SVE test failed with the frame's truncation removed (run
 [52797008557](https://github.com/auto-mobile-oss/simee/actions/runs/52797008557)).
 
+## The interpreter's speed
+
+The first kernel boot on the board (#6233) ran 21 million guest instructions a second. A `sample` of it showed the
+decoder first (`emu_a64dec::decode`, its groups' decoders and `feature::of`), then translation: the walk's
+`Translation` was built again from the registers for every fetch and every access. Two caches answer both
+(`emu-a64interp`'s `Mmu`):
+
+- **Decoded words.** What an instruction word decodes to, kept by the word (4096 entries). Decoding depends on the word
+  alone and the word is still read from memory at every fetch, so a guest's or a device's write to code and `IC` need no
+  invalidation.
+- **Recent translations.** The page an access of one kind (fetch, read, write or atomic; EL0's permissions or EL1's;
+  PSTATE.PAN) reached. Every `TLBI` empties them, and so does a change of `TCR_EL1`, `TTBR0_EL1`, `TTBR1_EL1`,
+  `SCTLR_EL1` or `MAIR_EL1`, which are compared at each access. The `Translation` is built only after such a change.
+
+Measured on 2026-12-30 on an M3 Max Mac (16 cores, shared and busy: load average 8 to 24, so not a publishable
+benchmark), `boot_kernel` with API 36 `google_apis`'s arm64 kernel and ramdisk to the reboot for want of disks, about
+425 million guest instructions, three alternating rounds. Host cycles and instructions are `/usr/bin/time -l`'s over
+the whole process, divided by the guest's instructions; the rate is the CPU's own line.
+
+| build | guest instructions a second, millions | host cycles per guest instruction | host instructions per guest instruction |
+|---|---|---|---|
+| before, `--release` | 21.0, 21.3, 21.4 | 168 | 811 |
+| after, `--release` | 31.6, 32.3, 26.0 | 111, 111, 117 | 502 |
+| after, `--profile dist` (thin LTO, what ships) | 33.0, 37.1, 45.0 | 85, 83, 79 | 424 |
+
+The rate moves with the host's load; cycles per instruction much less. What is left is spread over `step`, the recent
+translations' lookup, the memory `Env` and the integer unit, about 80 cycles together: an interpreter's ceiling is close,
+and a translator is the next large step.
+
+To reproduce:
+
+```bash
+cargo build --profile dist -p simee-emu-vmm --example boot_kernel
+EMU_ARM_CPU=interpreter /usr/bin/time -l target/dist/examples/boot_kernel \
+  <image>/kernel-ranchu <image>/ramdisk.img 1 console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1
+```
+
 ## Not measured
 
 - The translated kernel's slowdown (there is no translator yet).

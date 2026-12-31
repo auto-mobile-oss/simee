@@ -37,13 +37,13 @@ fn it_is_built_once_and_again_when_xcode_or_the_runtime_changes() {
     let cache = dir.join("cache");
     let (first, runs) = go(&cache, &bin, "xcode 1", "24B8117");
     let first = first.expect("built");
-    assert_eq!(runs, 3);
+    assert_eq!(runs, 4);
     let (again, runs) = go(&cache, &bin, "xcode 1", "24B8117");
     assert_eq!((again.expect("kept"), runs), (first.clone(), 0));
     for (identity, runtime) in [("xcode 2", "24B8117"), ("xcode 1", "23F77")] {
         let (other, runs) = go(&cache, &bin, identity, runtime);
         assert_ne!(other.expect("built"), first);
-        assert_eq!(runs, 3, "{identity} {runtime}");
+        assert_eq!(runs, 4, "{identity} {runtime}");
     }
     let args = std::fs::read_to_string(&first.launcher).expect("the launcher's command line");
     assert!(args.contains("--sdk macosx clang") && !args.contains("-D"), "{args}");
@@ -80,7 +80,7 @@ fn a_file_that_went_missing_is_built_again() {
     let bin = fake(&dir, "");
     let made = go(&dir, &bin, "x", "y").0.expect("built");
     std::fs::remove_file(&made.library).expect("removed");
-    assert_eq!(go(&dir, &bin, "x", "y").1, 3);
+    assert_eq!(go(&dir, &bin, "x", "y").1, 4);
     assert!(made.library.is_file());
 }
 

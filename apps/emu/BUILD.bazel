@@ -9,6 +9,7 @@ simee_binary(
     cfgs = ["soft", "boots"],
     deps = [
         "//crates/emu-avd:simee-emu-avd",
+        "//crates/emu-container:simee-emu-container",
         "//crates/emu-ext4:simee-emu-ext4",
         "//crates/emu-gfxstream:simee-emu-gfxstream",
         "//crates/emu-hvf:simee-emu-hvf",
@@ -27,6 +28,7 @@ simee_binary(
     ],
     test_data = [
         "//:simee_emu_repo_files",
+        "//crates/emu-container:testdata",
         "//crates/emu-sdk:testdata",
         "//crates/sim-recording:testdata",
     ],

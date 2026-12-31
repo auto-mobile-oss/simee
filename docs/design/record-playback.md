@@ -193,6 +193,10 @@ recordings/<device>/<id>/
   - A row of `{"t":…,"unknown":true}` says the device couldn't be read from there to the next row.
     The recording then warns `gap:device_state`.
   - The first row may come a moment after `t` 0. A ring's save starts with the state in force.
+  - In 3D (`sim_body::scene::glasses`) the body's hinge takes the track's angle, and each screen has
+    its own picture: the live one its frame at `t`, the other its last one, fading as the hinge
+    reaches the end where that screen is off. `sim_body::screen_hold::Replay` names the frames: a
+    black frame during a posture change gives way to the one before it, and a screen that is off is dark. No method draws this yet.
 - **Seek index** (`*.idx`): fixed 16-byte little-endian entries `(t_ns: i64, byte_offset: u64)`,
   appended every 256 lines or 1 s of recording time, whichever comes first. A reader binary-searches
   `t_ns`, seeks, and reads forward. A torn tail entry is ignored, and the index is rebuilt by one
