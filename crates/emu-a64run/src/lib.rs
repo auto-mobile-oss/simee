@@ -355,7 +355,8 @@ impl Translator {
         let (page, user) = (va >> 12, cpu.pstate.el == 0);
         let slot = page as usize % FETCHES;
         let known = self.fetches[slot];
-        if known.generation == self.generation && known.page == page && known.user == user {
+        // For the A/B run only: without the caches.
+        if !uncached() && known.generation == self.generation && known.page == page && known.user == user {
             return Some(known.physical | (va & 0xfff));
         }
         let physical = self.walk(cpu, va, Access { reach: Reach::Fetch, unprivileged: user })?;
@@ -373,7 +374,7 @@ impl Translator {
         let mode = self.mode(cpu, view);
         let slot = (pc >> 2) as usize % RECENT;
         let known = self.recent[slot];
-        if known.generation == self.generation && known.pc == pc && known.mode == mode {
+        if !uncached() && known.generation == self.generation && known.pc == pc && known.mode == mode {
             return known.at;
         }
         let physical = self.fetch(cpu, pc)?;
@@ -549,6 +550,11 @@ fn view(cpu: &CpuState) -> Option<u32> {
         1 if p.sp_sel => Some(1 + u32::from(p.pan)),
         _ => None,
     }
+}
+
+fn uncached() -> bool {
+    static UNCACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *UNCACHED.get_or_init(|| std::env::var_os("EMU_ARM_FLUSH_ALL").is_some_and(|v| v == "1"))
 }
 
 /// Whether the page is not Device memory.
