@@ -481,6 +481,51 @@ fn without_the_sandbox_an_app_is_you_and_certificates_are_still_checked() {
     }
 }
 
+/// A DNS server on 127.0.0.1 that says `name` is 127.0.0.1 and knows no other name.
+fn name_server(name: &str) -> String {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a port");
+    let at = socket.local_addr().expect("bound").to_string();
+    let wire: Vec<u8> = name.split('.').flat_map(|l| [&[l.len() as u8][..], l.as_bytes()].concat()).chain([0]).collect();
+    std::thread::spawn(move || {
+        let mut q = [0; 512];
+        while let Ok((n, from)) = socket.recv_from(&mut q) {
+            if n < 12 + 4 {
+                continue;
+            }
+            let mut a = q[..n].to_vec();
+            let known = q[12..n - 4] == wire[..];
+            a[2..4].copy_from_slice(&[0x81, if known { 0x80 } else { 0x83 }]);
+            if known && q[n - 3] == 1 {
+                a[7] = 1;
+                a.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1]);
+            }
+            let _ = socket.send_to(&a, from);
+        }
+    });
+    at
+}
+
+/// A run's own names: `URLSession` and `getaddrinfo` reach this test's server by a name `dns.hosts` gives and by one only
+/// `dns.servers` knows.
+#[test]
+#[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
+fn a_runs_own_names_are_answered() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-dns");
+    let root = std::fs::canonicalize(&dir).expect("a real path");
+    let port = server().trim_end_matches('/').rsplit(':').next().expect("a port").to_owned();
+    let dns = json!({"hosts": {"api.simee.invalid": "127.0.0.1"}, "servers": [name_server("other.simee.invalid")]}).to_string();
+    for (name, told) in [("api.simee.invalid", true), ("other.simee.invalid", true), ("none.simee.invalid", false)] {
+        let app = tries(&root, &[format!("http://{name}:{port}/")]);
+        for (version, _) in WALKED {
+            let steps = ["observe", "swipe 600,2000 600,1900 1500", "observe"].map(str::to_owned);
+            let (ok, v) = host_app(&app, version, &steps, &["--network", "--dns", &dns]);
+            assert!(ok, "{v:#}");
+            let said = v["steps"][2]["texts"][0].as_str().unwrap_or_default();
+            assert_eq!(said.contains("http answered 204"), told, "iOS {version} {name}: {said}");
+        }
+    }
+}
+
 /// A simee that is killed in the middle of a run: its processes end by themselves, and the next run removes its folder.
 #[test]
 #[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
