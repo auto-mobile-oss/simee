@@ -7,6 +7,9 @@
 
     python3 -I scripts/bench/summarize.py check FILE...    # is each result publishable?
 
+BENCH_NOT_PUBLISHABLE=WHY, set by a script for `finish`, keeps a run out of the published tables for a reason of its
+own (arm64-trap.sh: a hosted runner, or a VM).
+
 `host` records what a number depends on: the machine's model and chip, the OS and its version,
 the CPU count (logical and physical), memory, the 1-minute load average (from `spectra load
 -json` when spectra is installed, else the kernel's), the thermal state and power source (what
