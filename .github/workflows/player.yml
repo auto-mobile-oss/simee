@@ -24,6 +24,8 @@ on:
       - "crates/sim-trace/**"
       - ".github/workflows/player.yml"
       - ".github/actions/chrome/**"
+      - ".github/actions/rust-toolchain/**"
+      - ".cargo/config.toml"
       - "scripts/chrome-fetch.sh"
       - "Cargo.toml"
       - "rust-toolchain.toml"
@@ -32,6 +34,8 @@ on:
       - "player/**"
       - ".github/workflows/player.yml"
       - ".github/actions/chrome/**"
+      - ".github/actions/rust-toolchain/**"
+      - ".cargo/config.toml"
       - "scripts/chrome-fetch.sh"
   workflow_dispatch:
 
@@ -87,9 +91,8 @@ jobs:
       - name: The built package loads
         run: node --test 'player/test/built/*.test.mjs'
 
-  # Whether the runner's headless Chrome can draw with WebGPU in software: it opens a page that asks for an adapter, draws
-  # a triangle and reads it back (player/test/webgpu.mjs). The answer is a notice and a table in the run's summary, and
-  # the job passes either way until it is known. If it works, add `--require`; if not, the 3D view's tests draw natively.
+  # The runner's headless Chrome draws with WebGPU in software (SwiftShader), which the 3D view's browser tests need: a
+  # page asks for an adapter, draws a triangle and reads it back (player/test/webgpu.mjs).
   webgpu:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -98,4 +101,4 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/chrome
-      - run: node player/test/webgpu.mjs
+      - run: node player/test/webgpu.mjs --require

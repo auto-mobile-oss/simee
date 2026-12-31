@@ -19,7 +19,7 @@
 # which type-checks code this host never compiles; the tests (nextest if installed) of the crates the
 # change can reach (ci-scope's `tests=`; the whole workspace with --all, SIMEE_CHECK_ALL_TESTS=1, or
 # when the scope can't be computed or names no crate);
-# the web player's workspace when player/ changed; the desktop workspace when desktop/ or the 3D scene in player/scene changed (or with --all), and from Linux its macOS code
+# the web player's workspace when player/ changed; the desktop workspace when desktop/ or the 3D scene in player/scene (or player/Cargo.toml, which it inherits from) changed (or with --all), and from Linux its macOS code
 # type-checked too when clang is installed. A change that touches only docs
 # runs the linters and nothing else.
 # Changed files are those since the merge base with origin/main, plus uncommitted ones.
@@ -481,7 +481,7 @@ if [[ $(uname -s) == Darwin ]]; then
 fi
 # The desktop is its own workspace with a large dependency (Rune): only when it changed. CI builds
 # it on every pull request, which catches a shared crate's change breaking it.
-if [[ $mode != quick ]] && touches '^(desktop|player/scene)/'; then
+if [[ $mode != quick ]] && touches '^(desktop/|player/(scene/|Cargo\.toml$))'; then
   step "desktop clippy" bash -c 'cd desktop && cargo clippy --all-targets --quiet -- -D warnings'
   # The desktop's macOS-only code (the menu bar, IOSurface, the window's own drag) type-checked
   # from Linux (#1557): its tests still run only on a Mac (CI's lint-test). clang assembles

@@ -374,9 +374,9 @@ fn touches_tear(changed: &[String]) -> bool {
     })
 }
 
-/// Its own files, and the web player's 3D scene, which the desktop draws (#3655).
+/// Its own files, and the web player's 3D scene, which the desktop draws (#3655), and the manifest it inherits from.
 fn touches_desktop(changed: &[String]) -> bool {
-    changed.iter().any(|f| f.starts_with("desktop/") || f.starts_with("player/scene/"))
+    changed.iter().any(|f| f.starts_with("desktop/") || f.starts_with("player/scene/") || f == "player/Cargo.toml")
 }
 
 fn touches_player(changed: &[String]) -> bool {
@@ -1784,7 +1784,8 @@ mod tests {
         assert!(ours(Mode::Quick, &linux(), &all, "player/Cargo.toml").is_empty());
         assert!(ours(Mode::Changed, &windows(), &all, "player/Cargo.toml").iter().all(|(_, ran)| !ran));
         let desktop = |file| labels(&plan(Mode::Changed, &linux(), &all, &files(&[file]))).contains(&"desktop clippy");
-        assert!(desktop("player/scene/src/gpu.rs") && !desktop("player/scene-web/src/lib.rs"));
+        assert!(desktop("player/scene/src/gpu.rs") && desktop("player/Cargo.toml") && !desktop("player/Cargo.lock"));
+        assert!(!desktop("player/scene-web/src/lib.rs"));
     }
 
     /// #3778: tear/ is its own workspace no other step formats; main.rs's `mod`s pull every model in.

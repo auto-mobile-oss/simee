@@ -898,7 +898,7 @@ ci.yml runs each lane once between the two jobs and has no check step of its own
 | lane (job) | steps |
 |---|---|
 | `lint` (`checks`) | `scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint` |
-| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160) |
+| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160), the web player's `node --test` (added later, #6293) |
 | `clients` (`checks`; steps of `repo` before) | the Python client's `unittest`, `python-client.sh --require` and `go-client.sh --require` (added later, #4126) |
 | `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs`, `tear/src/main.rs` and `player/`'s crates |
 | `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/`, `player/` and `tear/` |

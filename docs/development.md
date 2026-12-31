@@ -134,9 +134,9 @@ CHROME_BIN=$(scripts/chrome-fetch.sh) node player/test/webgpu.mjs   # can this C
 ```
 
 npm packages come from registry.npmjs.org alone, at exact versions with their hashes in `player/js/package-lock.json`, and
-none runs an install script: `player/js/.npmrc` turns them off and `player/test/packages.test.mjs` checks all of it. To add
-or bump one, edit `player/js/package.json` and run `npm install --package-lock-only --ignore-scripts` there. The package is
-`"private": true`, so npm refuses to publish it.
+none runs an install script: `player/js/.npmrc` turns them off and `player/test/packages.test.mjs` checks all of it. To
+bump one, edit `player/js/package.json` and run `npm install --package-lock-only --ignore-scripts` there; a new one also
+goes in `ALLOWED` in `player/test/packages.mjs`. The package is `"private": true`, so npm refuses to publish it.
 
 `player/size.json` holds the most each part may weigh gzipped. `scripts/check.sh` and `cargo xtask check` format, lint and
 test the player's Rust when `player/` changed; CI's `player.yml` also builds the package, checks its size and loads it.
@@ -1538,7 +1538,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | `linux-x86-boot.yml` | `boot`, `android`, `user (kvm)`, `user (soft)`: simee's own x86 board on KVM, and without KVM on simee's own CPU; its `user` job is the documented setup, create, boot and shutdown | not counted yet | pull requests that touch the board or its scripts, push to main that reaches its build (`paths`) |
 | `device-checks.yml` | `android` (KVM) and `ios`: checks that need a phone, `scripts/plan-screens-check.sh` so far (#5476) | not counted yet | weekly, and pull requests that touch the checks or what compares the screens (`paths`) |
 | `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
-| `player.yml` | `build` (the web player's Rust, wasm, JavaScript and size), `webgpu` (whether the runner's headless Chrome can draw with WebGPU; passes either way) | not counted yet | pull requests that change `player/`, push to main that touches a crate it builds (`paths`) |
+| `player.yml` | `build` (the web player's Rust, wasm, JavaScript and size), `webgpu` (the runner's headless Chrome draws with WebGPU in software) | not counted yet | pull requests that change `player/`, push to main that touches a crate it builds (`paths`) |
 | `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
 | `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
 

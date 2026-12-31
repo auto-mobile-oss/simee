@@ -1177,14 +1177,20 @@ def desktop_deps(crates):
 
 
 def player_deps(crates):
-    """The workspace crates the web player builds: the path dependencies its workspace names, and theirs."""
+    """The workspace crates the web player builds: those its workspace's manifest and its crates' own name by path,
+    in any dependency table, and theirs."""
+    by_dir = {c.dir: n for n, c in crates.items()}
+    manifests = ["player/Cargo.toml"] + sorted(f for f in walk_files("player") if re.fullmatch(r"player/[^/]+/Cargo\.toml", f))
     out = set()
-    for h, lines in toml_sections(read("player/Cargo.toml")):
-        if h == "workspace.dependencies":
+    for f in manifests:
+        for h, lines in toml_sections(read(f)):
+            if not re.search(r"(^|\.)(dev-|build-)?dependencies($|\.)", h):
+                continue
             for ln in lines:
-                m = re.match(r'([A-Za-z0-9_-]+)\s*=\s*\{[^}]*path\s*=\s*"\.\./', ln)
-                if m:
-                    out |= closure(crates, package_of(m.group(1), ln))
+                for path in re.findall(r'\bpath\s*=\s*"([^"]+)"', ln):
+                    name = by_dir.get(os.path.normpath(os.path.join(os.path.dirname(f), path)))
+                    if name:
+                        out |= closure(crates, name)
     return out
 
 
@@ -1642,8 +1648,9 @@ def tree_scopes(paths):
                 # time, which no module tree shows: a file that names a `simee command runs `linux`.
                 if p.startswith("desktop/src/") and p.endswith(".rs") and names_simee_command(read(p)):
                     hit.add("linux")
-        elif p.startswith("player/scene/"):
-            # The 3D scene the desktop shares with the web player and the website (#3655).
+        elif p == "player/Cargo.toml" or p.startswith("player/scene/"):
+            # The 3D scene the desktop shares with the web player and the website (#3655), and the workspace manifest its
+            # dependencies and lints come from.
             if not p.endswith(".md"):
                 hit |= {"desktop", "desktop_mac"}
         elif owner:

@@ -1,13 +1,14 @@
 // The gzipped size of what a page downloads, against player/size.json's limits: `node player/test/size.mjs [group...]`.
-// Exits 1 over a limit, and when a group matches no file. In GitHub Actions the table also goes to the job's summary.
+// Exits 1 over a limit, when a group matches no file, and for a shipped .js or .wasm file that no group counts. In GitHub Actions the table also goes to the job's summary.
 import { appendFileSync, globSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { isMain } from "./main.mjs";
 
 /** Each group's file count, bytes and gzipped bytes; a pattern that matches nothing is an error. */
 export function measure(root, limits) {
   return Object.entries(limits).map(([group, { max, files }]) => {
+    if (!Number.isSafeInteger(max) || max <= 0) throw new Error(`${group}: max is ${JSON.stringify(max)}, not a positive whole number`);
     let raw = 0;
     let gzip = 0;
     let count = 0;
@@ -25,12 +26,18 @@ export function measure(root, limits) {
   });
 }
 
+/** The .js and .wasm files the package ships (js/wasm, js/dist) that no group counts. */
+export function uncounted(root, limits) {
+  const counted = new Set(Object.values(limits).flatMap(({ files }) => files.flatMap((p) => globSync(p, { cwd: root }))));
+  return globSync("js/{wasm,dist}/**/*.{js,wasm}", { cwd: root }).filter((f) => !counted.has(f)).sort();
+}
+
 export function table(rows) {
   const line = (r) => `| ${r.group} | ${r.count} | ${r.raw} | ${r.gzip} | ${r.max} | ${r.over ? "too large" : "ok"} |`;
   return ["| part | files | bytes | gzip | limit | |", "|---|---|---|---|---|---|", ...rows.map(line)].join("\n");
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const root = path.resolve(import.meta.dirname, "..");
   const { limits } = JSON.parse(readFileSync(path.join(root, "size.json"), "utf8"));
   const wanted = process.argv.slice(2);
@@ -41,5 +48,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Player download size\n\n${table(rows)}\n\n`);
   const over = rows.filter((r) => r.over);
   for (const r of over) console.error(`player: ${r.group} is ${r.gzip} bytes gzipped, over size.json's ${r.max}`);
-  if (over.length) process.exitCode = 1;
+  const missed = uncounted(root, limits);
+  for (const f of missed) console.error(`player: ${f} ships, and no group of size.json counts it`);
+  if (over.length || missed.length) process.exitCode = 1;
 }

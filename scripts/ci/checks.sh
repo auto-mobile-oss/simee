@@ -60,6 +60,9 @@ steps=(
   'repo|check-package-files|python3 -I scripts/check-package-files.py'
   'repo|check-porting-map|python3 scripts/check-porting-map.py'
   'repo|check-fixture-provenance|python3 -I scripts/check-fixture-provenance.py'
+  # The web player's npm packages: pinned, from npm's registry, with hashes and no install script (player/test/packages.mjs). Here
+  # because player.yml isn't a required check; nothing is installed. Needs Node 22.18, which every hosted image has as its default.
+  'repo|player package tests|node --test '"'"'player/test/*.test.mjs'"'"
   # In this lane, not `lint`'s: mek answers for that one and doesn't run this.
   'repo|cmd enum format|scripts/lint.sh --require cmd-enum'
   # The translator nightly's planted mistakes still apply to the code they change (#4838); builds nothing.

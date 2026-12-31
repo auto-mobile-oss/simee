@@ -47,6 +47,7 @@ before=(
   'scripts/go-client.sh --require'
   'scripts/python-client.sh --require'
   'python3 -I scripts/check-package-files.py'
+  "node --test 'player/test/*.test.mjs'"
   'rustfmt --check --edition 2024 player/core-web/src/lib.rs player/scene/src/lib.rs player/scene-web/src/lib.rs'
   'cargo metadata --locked --format-version 1 --manifest-path player/Cargo.toml > /dev/null'
   'bash scripts/host-art/test-dex-names.sh'
