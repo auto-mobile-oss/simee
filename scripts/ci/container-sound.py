@@ -2,7 +2,7 @@
 """Checks the sound of a device in a container (#210), from what container-boot.sh left in DIR: `recorded.txt`,
 `silence.txt` and `switched.txt` (what an app recorded while emu's microphone was a 660 Hz tone, nothing, and a tone
 that began after the recording did), and `played.raw` (what emu captured, 48000 Hz stereo s16, while an app played
-440 Hz for two seconds at full volume). Says everything that is wrong, not only the first."""
+440 Hz for two seconds). Says everything that is wrong, not only the first."""
 
 import array
 import pathlib
@@ -37,6 +37,8 @@ def played(data):
     seconds = len(tone) / RATE
     hz = sum(1 for a, b in zip(tone, tone[1:]) if a < 0 <= b) / seconds
     print(f"captured {seconds:.2f} s of {hz:.0f} Hz, peak {peak}")
+    if peak < 15000:
+        return f"emu heard the tone at {peak}, not at the 16000 the app played"
     if not near(hz, 440) or not 1.8 <= seconds <= 2.2:
         return "emu didn't hear two seconds of 440 Hz"
     return None

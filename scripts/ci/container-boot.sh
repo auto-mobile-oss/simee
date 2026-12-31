@@ -203,8 +203,7 @@ emu audio mic tone hz=660 gain=0.5 >/dev/null
 wait "$recorder" || true
 cat "$out/switched.txt"
 emu audio mic off >/dev/null
-# What plays is captured at the device's volume, which starts low.
-ash cmd audio set-volume 3 15 || true
+# What plays is captured at full volume, whatever the device's (which starts at a third).
 emu audio capture start "$(realpath "$out")/played.raw" raw
 sleep 1
 sound play 440 2000

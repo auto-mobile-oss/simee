@@ -229,10 +229,20 @@ public final class SimeeAudio {
         }
     }
 
-    private static AudioRecord recorder(Context context, int source, int channels) {
-        AudioRecord from = new AudioRecord.Builder()
+    private static AudioRecord recorder(Context context, int source, int channels) throws Exception {
+        AudioAttributes.Builder what = new AudioAttributes.Builder();
+        if (source == MediaRecorder.AudioSource.REMOTE_SUBMIX) {
+            AudioAttributes.Builder.class.getMethod("setInternalCapturePreset", int.class).invoke(what, source);
+            // AudioRecord.SUBMIX_FIXED_VOLUME: at full volume. Without it Android has a volume of its own for what is
+            // captured, which starts at a third and doesn't follow the device's.
+            AudioAttributes.Builder.class.getMethod("addTag", String.class).invoke(what, "fixedVolume");
+        } else {
+            AudioAttributes.Builder.class.getMethod("setCapturePreset", int.class).invoke(what, source);
+        }
+        AudioRecord.Builder builder = new AudioRecord.Builder();
+        AudioRecord.Builder.class.getMethod("setAudioAttributes", AudioAttributes.class).invoke(builder, what.build());
+        AudioRecord from = builder
             .setContext(context)
-            .setAudioSource(source)
             .setAudioFormat(new AudioFormat.Builder()
                 .setSampleRate(RATE).setChannelMask(channels).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(CHUNK * 20)
@@ -330,7 +340,7 @@ public final class SimeeAudio {
     }
 
     /** Prints the loudest sample and how often the sound swings, over the second half of the recording. */
-    private static void record(Context context, int ms) {
+    private static void record(Context context, int ms) throws Exception {
         AudioRecord from = recorder(context, MediaRecorder.AudioSource.MIC, AudioFormat.CHANNEL_IN_MONO);
         from.startRecording();
         short[] data = new short[RATE / 1000 * ms];
