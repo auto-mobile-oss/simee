@@ -3067,8 +3067,8 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`pid`, start, socket, build; ignored when no process holds the lock, so a killed owner's file
   is stale). The process that starts the first take on a device is its owner (`simee serve`, the
   desktop, `simee mcp` or the CLI: `simee record start` records in the foreground until Ctrl-C);
-  every other process sends `record_start`, `record_stop`, `record_status`, `record_mark` and
-  `recording_delete` to it on `recordings/<device>/owner.sock` (owner-only; a short path in the
+  every other process sends `record_start`, `record_stop`, `record_status`, `record_mark`,
+  `record_track_append` and `recording_delete` to it on `recordings/<device>/owner.sock` (owner-only; a short path in the
   temporary directory when the device's is too long for a socket). So a second `record_start`
   from another process is a second take in the owner's one encoder subscription, and
   `record_stop` from the client ends the owner's take. These methods never use the server
@@ -3339,6 +3339,56 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   warning says the plan doesn't run as is. Failed events, other displays, raw `touch` samples, edge
   swipes and gestures with no point-based tool (scroll, pinch, drag_path, multi_touch) are not written
   and are counted in `skipped`; a recording with nothing to write is refused.
+- **Client tracks (#6296).** A program that drives the device puts rows of its own on the recording's
+  timeline: an agent's messages and tool calls, a test's steps, an app's log. `record_track_append` adds
+  rows to a running recording, wherever it runs (the owner, as for `record_mark`), and
+  `recording_track_import` adds a whole track to a finished one, from `rows` or from a file with one row a
+  line (`path`; not offered over MCP). Each track is a file, `client/<track>.jsonl`. The methods'
+  descriptions have the kinds of row, their fields and the limits. Like the other methods on a recording's
+  files they do nothing on the device, so they have one path and no `backend`.
+
+  An agent logs in: it says so, sends the tool call when it starts, with the password marked secret, and
+  closes it when it has an answer.
+
+  ```json
+  → {"method": "record_track_append", "params": {"id": "rec-20261130T121500-a3f9", "track": "agent", "label": "Agent", "batch": "1", "rows": [
+      {"kind": "text", "role": "assistant", "body": "I'll sign in first."},
+      {"kind": "call", "title": "log_in", "id": "c1", "open": true, "args": {"user": "ann", "password": "hunter2"}, "secret": ["/args/password"]}]}}
+  ← {"ok": true, "result": {"id": "rec-20261130T121500-a3f9", "track": "agent", "written": 2, "moved": 0, "redacted_fields": 1, "count": 2, "bytes": …, "repeated": false}}
+  → {"method": "record_track_append", "params": {"id": "rec-20261130T121500-a3f9", "track": "agent", "batch": "2", "rows": [{"kind": "end", "id": "c1", "ok": true}]}}
+  ```
+
+  The same from a shell, for a running recording and for a finished one:
+
+  ```bash
+  echo '{"kind": "point", "title": "step 1: open the app"}' | simee record track <id> --track steps
+  simee recording import-track <id> --track steps --path steps.jsonl --clock unix_ms
+  ```
+
+  - **Secrets.** `secret` lists JSON pointers into the row. The value there is replaced by `[redacted]`
+    before anything is written; the row keeps the pointers as `redacted`. Only what is marked is taken out:
+    the same text in another field stays. No error, log or session record of simee's quotes a row: a field
+    a row can't have is counted, not named, unless its name is one of the format's. A call
+    (or a file's row) that names a field twice in one object is refused, since a JSON reader keeps one of
+    two `secret` lists and the other's value would be written. On a command line `--rows` shows in the
+    host's process list, so pipe rows with a secret in.
+  - **Order and times.** A running track only grows, in time order: a row up to 2 s older than the last one
+    is written at that one's time, with its own time in `at`, and `moved` counts it; an older one is
+    refused. An import sorts its rows, and with `replace: true` it overwrites the track of that name for
+    good, which over MCP a person confirms. With `clock: "unix_ms"` it places them by the recording's clock
+    readings, and counts what is less sure than the rest: `ambiguous` rows are at a time that happened
+    twice (the clock was set back) and stand at the later one; `jumped` rows are at a time the clock jumped
+    over (the host slept, or its clock was set forward) and stand at the recording's next clock reading;
+    `skipped` rows are over a second after the recording's end and are left out.
+  - **Sending again.** Give each call a `batch` id. When its answer was lost, the same call again is answered
+    as before (`repeated: true`) and writes nothing; a track remembers its last 64. They are held in memory
+    by the process that records. After the recording stopped only that process answers one, while it
+    runs and for its last 16 recordings; every other process, and the same one after a restart, says the recording isn't running
+    whether or not the rows were written. Then look at the track's `count` in `recording`.
+  - **The count while it runs.** `recording` answers a running recording's true `count` and `redacted_fields`
+    for each of these tracks. `manifest.json` on disk is written by an append at most every 5 s, so after a
+    burst it is behind until the next append or the stop: ask `recording` rather than read the file.
+
 - **Markers.** `record_mark {id | device, label}` appends `{"track": "marker", "type": "marker",
   "args": {"label": …}}` to `events.jsonl` at the recording clock's now and returns `t_ns`; with
   `device` every recording of this process on the device gets it, and so does the device's ring

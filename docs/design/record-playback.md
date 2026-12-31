@@ -126,10 +126,29 @@ it is not requeued.
   and `farm_status` shows use). Each recording has `keep` in its manifest: **true** for takes
   (`origin.kind: "manual"`), **false** for `ring_save` and `trigger` clips. Whenever a recording is
   created or finishes, the owner prunes `keep: false` recordings oldest first until under quota;
-  it never prunes a running or transcoding one, and never deletes a `keep: true` recording on its
+  it never prunes a running, transcoding or held one, and never deletes a `keep: true` recording on its
   own: if still over quota, `record_start`, `record_ring`'s saves and `record_save` fail with
   `quota: <used> of <limit>; delete a recording or raise SIMEE_RECORDINGS_QUOTA`. `recording
   {id, keep}` (a Set when `keep` is given) pins or unpins one.
+- **Holds** (#6298, `sim_recording::recording::hold`; no method takes one yet). simee promises no retention: whoever
+  wants a recording for longer copies it. A hold is what lets the copy finish. It is a random id with a label, lasts
+  1 hour unless the client says otherwise and 7 days at most, and can be renewed. On a take that still runs its time
+  counts from the end of the take. Several clients can hold one recording.
+  - Under a hold the recording isn't pruned, `reclaim` passes it over, and `recording_delete` is refused with the
+    hold's id, label and end. A transcode runs and commits, but `video/` and `audio/` stay. They go with the last
+    release, or once the hold has ended at the next prune or the next start of a transcode worker, which also
+    remove what a crash between the commit and the removal left.
+  - A hold keeps files from being removed, not from being replaced by a newer version: the WebM when a retry gets its
+    sound in, a client's track that is imported again. The listing then gives the file another version.
+  - A hold and a removal can't cross: both happen under `manifest.lock`, where the files are renamed to a hidden
+    `.gone-*` name before they are deleted. A hold that was granted finds all the segments, or a manifest that names the WebM.
+  - `hold.json` is apart from the manifest, whose sealed bytes a hold must not change. Its times are wall time: set
+    back, the clock doesn't make a hold longer than its length from then on; set forward, it ends holds early. A damaged
+    file counts as one hold of 7 days from its last change. On a full disk a release changes one byte of the file in place.
+  - A take whose process died has ended: `storage` and `reclaim` mark a held one `partial`, as `recordings` does, so that
+    its holds run out.
+  - Held bytes count toward the quota. A take refused for it is told how many bytes only holds keep.
+  - An older simee on the same host doesn't know of holds and may prune a held recording.
 - **Backlog bound.** Segments awaiting a transcode count toward the quota and have their own
   ceiling (default 4 GiB). Over it, new takes and saves are refused with `transcode backlog: N
   recordings (X GiB) waiting; the worker runs at background priority`. Nothing is dropped
@@ -168,6 +187,7 @@ recordings/<device>/<id>/
   device_state.idx
   attachments/<file>       a Perfetto trace, an xctrace bundle, an hprof; one entry each in the manifest
   files.jsonl              which files are sealed, with sizes and checksums; not part of a copy
+  hold.json                who is copying the recording now; not part of a copy
 ```
 
 - **Why one directory, plain files.** The owner asked for it, a crash leaves every file readable

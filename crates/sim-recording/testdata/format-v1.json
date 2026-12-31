@@ -522,7 +522,6 @@
       "path": "tracks.client",
       "type": "list of objects",
       "required": false,
-      "reserved": true,
       "about": "Lines from the program that drove the device, one entry a track"
     },
     {
@@ -530,21 +529,18 @@
       "type": "string",
       "required": false,
       "nullable": true,
-      "reserved": true,
       "about": "`#rrggbb`"
     },
     {
       "path": "tracks.client[].count",
       "type": "u64",
       "required": false,
-      "reserved": true,
-      "about": "Its lines"
+      "about": "Its lines; while the recording runs it may be behind the file"
     },
     {
       "path": "tracks.client[].file",
       "type": "string",
       "required": true,
-      "reserved": true,
       "about": "Its file"
     },
     {
@@ -552,22 +548,19 @@
       "type": "string",
       "required": false,
       "nullable": true,
-      "reserved": true,
       "about": "A title for it"
     },
     {
       "path": "tracks.client[].name",
       "type": "string",
       "required": true,
-      "reserved": true,
-      "about": "The track's name"
+      "about": "The track's name: lowercase letters, digits, `_` and `-`"
     },
     {
       "path": "tracks.client[].redacted_fields",
       "type": "u64",
       "required": false,
-      "reserved": true,
-      "about": "How many secret values were left out"
+      "about": "How many secret values were left out; it may be behind as `count` may"
     },
     {
       "path": "tracks.device_state",
@@ -932,6 +925,127 @@
         "type": "u64",
         "required": true,
         "about": "Its first sample's time"
+      }
+    ],
+    "client/<name>.jsonl": [
+      {
+        "path": "args",
+        "type": "any",
+        "required": false,
+        "about": "What a `call` was given"
+      },
+      {
+        "path": "at",
+        "type": "i64",
+        "required": false,
+        "nullable": true,
+        "about": "The program's own time, when `t` had to be another"
+      },
+      {
+        "path": "body",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "about": "The text"
+      },
+      {
+        "path": "d",
+        "type": "i64",
+        "required": false,
+        "nullable": true,
+        "about": "How long it took, as the program said: it may pass the recording's end"
+      },
+      {
+        "path": "data",
+        "type": "any",
+        "required": false,
+        "about": "Anything else the program sent"
+      },
+      {
+        "path": "error",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "about": "Why it failed"
+      },
+      {
+        "path": "id",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "about": "The `span`'s or `call`'s own name in this track; in an `end`, the one it closes"
+      },
+      {
+        "path": "kind",
+        "type": "string",
+        "required": false,
+        "about": "`point`, `span`, `text`, `call` (of a tool), `log`, or `end`, which closes an open `span` or `call`"
+      },
+      {
+        "path": "level",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "about": "A `log`'s: `trace`, `debug`, `info`, `warn`, `error` or `fatal`"
+      },
+      {
+        "path": "ok",
+        "type": "bool",
+        "required": false,
+        "nullable": true,
+        "about": "Whether it went well"
+      },
+      {
+        "path": "open",
+        "type": "bool",
+        "required": false,
+        "about": "`true` when its end wasn't known: a later `end` with its `id` says it, or nothing does"
+      },
+      {
+        "path": "parent",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "about": "The `id` of the `span` or `call` it is inside"
+      },
+      {
+        "path": "redacted",
+        "type": "list of strings",
+        "required": false,
+        "about": "JSON pointers to the values of this line that the program marked secret: `[redacted]` is there instead"
+      },
+      {
+        "path": "result",
+        "type": "any",
+        "required": false,
+        "about": "What a `call` gave back"
+      },
+      {
+        "path": "role",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "about": "Who said a `text`, in the program's own word"
+      },
+      {
+        "path": "source",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "about": "What a `log` came from"
+      },
+      {
+        "path": "t",
+        "type": "i64",
+        "required": true,
+        "about": "When; for a `span` or `call`, when it began"
+      },
+      {
+        "path": "title",
+        "type": "string",
+        "required": false,
+        "nullable": true,
+        "about": "A short name for it, such as the tool's"
       }
     ],
     "device_state.jsonl": [

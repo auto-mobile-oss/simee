@@ -750,3 +750,98 @@ fn a_home_scanned_only_for_protection_has_no_stubs_removed() {
     ]});
     assert_eq!(stub_homes(&inv), ["/env", "/reg"]);
 }
+
+/// What `recordings` asks of its session, over a store in `root`; `live` is the recording being written.
+struct Recorder {
+    root: std::path::PathBuf,
+    live: String,
+}
+
+impl sim_api_core::Methods for Recorder {
+    /// `recording`, as it answers for a take whose process died.
+    fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        assert_eq!(method, "recording");
+        let id = params["id"].as_str().expect("id");
+        assert_ne!(id, self.live, "it is being written");
+        let store = sim_recording::recording::RecordingStore::new(&self.root);
+        store.update("pixel", id, |m| m.state = sim_recording::recording::State::Partial).map_err(|e| e.to_string())?;
+        Ok(Value::Null)
+    }
+
+    fn resolve(&mut self, _params: &Value) -> Result<(Platform, String), String> {
+        Err("no device".into())
+    }
+}
+
+impl crate::Ctx for Recorder {
+    fn android_env(&mut self) -> emu_avd::Env {
+        unreachable!("recordings need no Android tools")
+    }
+
+    fn state_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    fn recordings_root(&self) -> Result<std::path::PathBuf, String> {
+        Ok(self.root.clone())
+    }
+
+    fn has_live_owner(&self, _: &sim_recording::recording::RecordingStore, _: &str, id: &str) -> bool {
+        id == self.live
+    }
+}
+
+/// #6298: a recording a client holds is protected and says by whom; released, it can go.
+#[test]
+fn a_held_recording_is_not_selected_and_names_its_hold() {
+    use sim_recording::recording::{Clock, Device, Origin, RecordingStore, State};
+    let root = temp("held");
+    let store = RecordingStore::new(root.path());
+    let make = || {
+        let device = Device { id: "pixel".into(), ..Device::default() };
+        let made = store.create(device, Origin::default(), Clock::start("CLOCK_MONOTONIC", 0, 1_795_000_000_000_000_000)).expect("create");
+        let id = made.manifest.id;
+        let done = |m: &mut sim_recording::recording::Manifest| {
+            m.state = State::Complete;
+            m.keep = false;
+        };
+        store.update("pixel", &id, done).expect("update");
+        id
+    };
+    let (held, live) = (make(), make());
+    let hold = store.hold("pixel", &held, None, Some("web player")).expect("hold");
+    store.hold("pixel", &live, None, None).expect("hold");
+    let mut s = Recorder { root: root.path().to_owned(), live: live.clone() };
+    let mut why = |id: &str| {
+        let items = recordings(&mut s, true).expect("recordings");
+        model::protection(items.iter().find(|i| i.id == id).expect("item"))
+    };
+    let text = why(&held).expect("protected");
+    assert!(text.contains(&format!("in use by hold `{}` (web player) until 20", hold.id)), "{text}");
+    assert_eq!(why(&live).as_deref(), Some("in use"), "it is being written, which is what counts");
+    store.release("pixel", &held, &hold.id).expect("release");
+    assert_eq!(why(&held), None);
+}
+
+/// #6298: the hold on a take whose process died ends too, though nothing but `storage` or `reclaim` looks at it.
+#[test]
+fn a_hold_on_a_crashed_take_begins_to_run_out() {
+    use sim_recording::recording::{Clock, Device, Origin, RecordingStore, State};
+    let root = temp("held-crashed");
+    let store = RecordingStore::new(root.path());
+    let make = || {
+        let device = Device { id: "pixel".into(), ..Device::default() };
+        let made = store.create(device, Origin::default(), Clock::start("CLOCK_MONOTONIC", 0, 1_795_000_000_000_000_000)).expect("create");
+        store.hold("pixel", &made.manifest.id, None, None).expect("hold");
+        made.manifest.id
+    };
+    let (dead, live) = (make(), make());
+    let items = recordings(&mut Recorder { root: root.path().to_owned(), live: live.clone() }, true).expect("recordings");
+    let by = |id: &str| items.iter().find(|i| i.id == id).expect("item").in_use_by.join(", ");
+    assert!(by(&dead).contains(" until 20"), "an end that comes: {}", by(&dead));
+    assert_eq!(by(&live), "");
+    let state = |id: &str| store.open("pixel", id).expect("open").manifest.state;
+    assert_eq!((state(&dead), state(&live)), (State::Partial, State::Recording));
+    assert!(store.holds("pixel", &dead).expect("holds").active[0].until_unix_ms().is_some());
+    assert_eq!(store.holds("pixel", &live).expect("holds").active[0].until_unix_ms(), None);
+}
