@@ -315,8 +315,8 @@ pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 pub use perf::{StoreSink, use_perf_dir};
 pub use record::{
-    Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, check_once, client_rows, host_codec,
-    note_input, open_recording, set_log_sources,
+    Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, UNCOUNTED, VideoStream, as_source, check_once, client_rows,
+    host_codec, note_input, open_recording, set_log_sources,
 };
 pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};
 pub use sim_api_camera::device::source_kind;

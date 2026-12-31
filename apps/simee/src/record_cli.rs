@@ -219,7 +219,7 @@ pub struct ImportTrackArgs {
     /// What the rows' times are: `recording` (`t_ns`, ns from the recording's start; the default) or `unix_ms` (`t_ms`, Unix milliseconds).
     #[arg(long, value_parser = ["recording", "unix_ms"])]
     clock: Option<String>,
-    /// Put these rows in place of the track of this name.
+    /// Put these rows in place of the track of this name, whose own are then gone for good.
     #[arg(long)]
     replace: bool,
     #[arg(long)]
@@ -630,15 +630,23 @@ fn track_text(r: &Value, notes: &[(&str, &str)]) -> String {
     said + "\n"
 }
 
+/// The most `simee record track` reads of its input: rows of 1 MiB, however they are spaced.
+const MAX_INPUT: u64 = 2 << 20;
+
 /// `simee record track`: the rows of `--rows`, else of `input`.
 fn add_rows(args: TrackArgs, api: &mut dyn Api, input: &mut dyn std::io::Read, out: &mut dyn Write) -> Result<()> {
     let TrackArgs { id, names, rows, batch, json } = args;
     let rows = match rows {
         Some(rows) => rows.into_bytes(),
         None => {
-            // More than a call takes is refused by the call; a pipe that never ends isn't read to its end.
+            // A pipe that never ends isn't read to its end, and one cut short would lose rows without a word.
             let mut read = Vec::new();
-            std::io::Read::read_to_end(&mut std::io::Read::take(input, 2 << 20), &mut read)?;
+            std::io::Read::read_to_end(&mut std::io::Read::take(input, MAX_INPUT + 1), &mut read)?;
+            if read.len() as u64 > MAX_INPUT {
+                anyhow::bail!(
+                    "standard input has over 2 MiB, and a call takes at most 1 MiB of rows: send them in several calls. Nothing was sent"
+                );
+            }
             read
         }
     };
@@ -1135,6 +1143,13 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "2 row(s) written to agent of rec-1 (5 in all)\n1 moved to where the track or the recording was\n"
         );
+        // Whole rows up to the limit are cut there without a trace: the input is refused.
+        let row = format!("{}\n", two[0]);
+        let fits = MAX_INPUT as usize / row.len();
+        let long = row.repeat(fits) + &" ".repeat(MAX_INPUT as usize - fits * row.len()) + &row;
+        let e = add_rows(args(None), &mut api, &mut long.as_bytes(), &mut Vec::new()).unwrap_err().to_string();
+        assert!(e.contains("over 2 MiB") && api.calls.len() == 2, "{e}");
+        add_rows(args(None), &mut Fake::default(), &mut &long.as_bytes()[..MAX_INPUT as usize], &mut Vec::new()).unwrap();
         // Of two `secret` lists one would be lost: nothing is sent, and the value isn't shown.
         let twice = r#"[{"kind":"point","title":"hunter2","secret":["/title"],"secret":[]}]"#.to_owned();
         let e = add_rows(args(Some(twice)), &mut api, &mut std::io::empty(), &mut Vec::new()).unwrap_err().to_string();

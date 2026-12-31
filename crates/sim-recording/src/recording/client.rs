@@ -48,6 +48,11 @@ pub const MAX_CALL_BYTES: u64 = 1 << 20;
 /// The most rows and bytes one track holds.
 pub const MAX_TRACK_ROWS: u64 = 100_000;
 pub const MAX_TRACK_BYTES: u64 = 64 << 20;
+/// Every name a field of some row has, or is likely to be tried with, which an error may say.
+const FIELDS: &[&str] = &[
+    "t", "t_ns", "t_ms", "d_ns", "d_ms", "id", "parent", "title", "body", "role", "level", "source", "args", "result", "error", "ok",
+    "open", "data", "secret", "redacted", "at",
+];
 /// How deep `args`, `result` and `data` may nest.
 pub const MAX_DEPTH: usize = 16;
 /// The longest track label, in characters.
@@ -271,12 +276,6 @@ fn fields_of(kind: &str) -> Option<(&'static [&'static str], &'static [&'static 
     })
 }
 
-/// A client's word as an error may quote it.
-fn shown(s: &str) -> String {
-    let short: String = s.chars().take(40).collect();
-    format!("{short:?}{}", if short.len() < s.len() { "…" } else { "" })
-}
-
 fn deeper_than(v: &Value, levels: usize) -> bool {
     let inside = |v: &Value| deeper_than(v, levels - 1);
     match v {
@@ -373,8 +372,10 @@ fn check_row(value: &Value, stamps: Stamps) -> Result<(Option<u64>, ClientRow), 
     if has("open") {
         row.open = flag(&mut map, "open")?.unwrap_or(false);
     }
-    if let Some(unknown) = map.keys().next() {
-        let hint = match (unknown.as_str(), stamps) {
+    if !map.is_empty() {
+        // Only a name of ours is said: another may be a value put in the wrong place.
+        let ours = FIELDS.iter().find(|f| map.contains_key(**f)).copied();
+        let hint = match (ours.unwrap_or(""), stamps) {
             ("t" | "t_ms", Stamps::Recording) => "; a row's time is `t_ns`, or `t_ms` in an import with `clock: \"unix_ms\"`".to_owned(),
             ("t" | "t_ns", Stamps::UnixMs) => "; with `clock: \"unix_ms\"` a row's time is `t_ms`".to_owned(),
             _ => {
@@ -382,7 +383,12 @@ fn check_row(value: &Value, stamps: Stamps) -> Result<(Option<u64>, ClientRow), 
                 format!("; it takes `{t_field}`, `{}`, `secret`, and `data` for anything else", list.join("`, `"))
             }
         };
-        return Err(format!("{} isn't a field of a `{kind}`{hint}", shown(unknown)));
+        let what = match ours {
+            Some(name) => format!("`{name}` isn't a field of a `{kind}`"),
+            None if map.len() == 1 => format!("it has a field that a `{kind}` doesn't"),
+            None => format!("it has {} fields that a `{kind}` doesn't", map.len()),
+        };
+        return Err(format!("{what}{hint}"));
     }
     let given = |f: &str| match f {
         "id" => row.id.is_some(),

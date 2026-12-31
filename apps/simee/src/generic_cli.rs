@@ -145,7 +145,7 @@ fn typed(name: &str, ty: &str, raw: Option<String>) -> Result<Value, String> {
         "boolean" => raw.parse::<bool>().map(Value::from).map_err(|_| bad("true or false")),
         "integer" => raw.parse::<i64>().map(Value::from).map_err(|_| bad("a whole number")),
         "number" => raw.parse::<f64>().map(Value::from).map_err(|_| bad("a number")),
-        "array" if !raw.starts_with('[') => Ok(Value::from(raw.split(',').map(str::to_owned).collect::<Vec<_>>())),
+        "array" if !raw.trim_start().starts_with('[') => Ok(Value::from(raw.split(',').map(str::to_owned).collect::<Vec<_>>())),
         "array" | "object" => serde_json::from_str(&raw).map_err(|_| bad("JSON")),
         _ => Ok(Value::from(raw)),
     }
@@ -270,6 +270,8 @@ mod tests {
         }
         let ok = params("record_track_append", &args(&["--id", "r", "--track", "t", "--rows", r#"[{"kind":"point"}]"#])).expect("ok");
         assert_eq!(ok["rows"], json!([{"kind": "point"}]));
+        let spaced = args(&["--rows", " [{\"kind\":\"point\",\"title\":\"a, b\"}]"]);
+        assert_eq!(params("record_track_append", &spaced).expect("ok")["rows"], json!([{"kind": "point", "title": "a, b"}]));
     }
 
     #[test]

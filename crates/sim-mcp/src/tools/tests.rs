@@ -440,6 +440,8 @@ fn an_import_of_rows_takes_them_in_the_call_and_no_host_path() {
     let import = tool(&tools, "recording_track_import");
     assert_eq!(import["inputSchema"]["properties"].get("path"), None);
     assert!(import["inputSchema"]["properties"].get("rows").is_some());
+    assert_eq!(import["annotations"]["destructiveHint"], true);
+    assert!(import["description"].as_str().is_some_and(|d| d.contains("confirmation with `replace: true`")), "{import}");
     assert!(!import.to_string().contains("`path`") && !import.to_string().contains("path?"), "{import}");
     let fake = Fake::default();
     let args = json!({"id": "r", "track": "t", "path": "/home/me/.ssh/id_ed25519"});

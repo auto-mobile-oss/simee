@@ -84,7 +84,7 @@ pub const CLIENT_TRACK_METHODS: [(&str, &str, &str); 2] = [
          host's clock was set back during the recording, a wall time that happened twice is taken as the later one, and ambiguous \
          counts those rows; one the clock jumped over (the host slept, or its clock was set forward) is placed at the recording's next clock \
          reading, and jumped counts those. A track of that name \
-         is refused unless replace is true, except the same rows again, which change nothing (`unchanged: true`). Limits, label, color and `secret` as in \
+         is refused unless replace is true, which overwrites its rows for good (over MCP a person confirms that), except the same rows again, which change nothing (`unchanged: true`). Limits, label, color and `secret` as in \
          record_track_append; the file at path is left as it is, secrets included. Returns {id, track, written, moved, skipped, ambiguous, \
          jumped, redacted_fields, count, bytes, replaced, unchanged}",
     ),

@@ -170,6 +170,11 @@ pub fn stop_all() {
 }
 
 pub use attach::auto_attach;
+/// A parameter `recording` takes from the MCP server (`true`), which reads the device a recording is
+/// of before each call on it: the client tracks of a running one keep the counts the manifest has,
+/// since a true count reads their files. No schema lists it.
+pub const UNCOUNTED: &str = "_uncounted";
+
 pub use client_tracks::{CLIENT_TRACK_METHODS, check_once};
 pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, VideoStream, host_codec};
 pub use events::{as_source, note_input};
@@ -1316,7 +1321,9 @@ impl Recorders {
                 })
                 .map_err(|e| e.to_string())?;
         }
-        self.count_rows(&device, &mut manifest);
+        if p.get(UNCOUNTED) != Some(&Value::Bool(true)) {
+            self.count_rows(&device, &mut manifest);
+        }
         serde_json::to_value(manifest).map_err(|e| e.to_string())
     }
 

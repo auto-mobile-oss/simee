@@ -1063,6 +1063,7 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("plan_runs", &[crate::WITHIN]),
     ("prototype_export", &[crate::WITHIN]),
     ("farm_status", &[crate::WITHIN]),
+    ("recording", &[crate::UNCOUNTED]),
 ];
 
 /// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),
@@ -1383,6 +1384,7 @@ mod tests {
         assert!(said("wait_idle", json!({"timeout_ms": "banana"})).contains("number"));
         assert!(said("exec", json!({"program": "id", "args": [1]})).contains("a list of strings"));
         assert_eq!(check_params("wait_idle", &json!({"timeout_ms": null})), Ok(()));
+        assert_eq!(check_params("recording", &json!({"id": "r", crate::UNCOUNTED: true})), Ok(()), "the MCP server's");
         // What was typed or marked secret isn't quoted back.
         assert_eq!(said("type", json!({"text": 4321})), "`text` must be a string");
         for method in ["record_track_append", "recording_track_import"] {

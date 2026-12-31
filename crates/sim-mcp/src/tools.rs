@@ -517,7 +517,7 @@ const WITHHELD: &[(&str, &str, &str)] = &[
          second after the recording's end is written at the end with its own time in `at`, and moved counts it; a later one is left out, and \
          skipped counts it. A time that happened twice because the clock was set back is taken as the later one (ambiguous counts them); one \
          the clock jumped over is placed at the recording's next clock reading (jumped counts them). A track of that name with the same rows \
-         is left as it is (unchanged); another one is refused, unless `replace` puts yours in its place. `track`, `label` and `color` are as \
+         is left as it is (unchanged); another one is refused, unless `replace` puts yours in its place: its rows are then gone for good. `track`, `label` and `color` are as \
          in `record_track_append`. A call that names a field twice in one object is refused",
     ),
     (

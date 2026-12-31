@@ -121,7 +121,8 @@ fn a_row_that_is_not_understood_is_refused_with_what_would_be() {
         (json!({"kind": "point"}), "needs `title`"),
         (json!({"kind": "point", "title": " "}), "needs `title`"),
         (json!({"kind": "point", "title": null}), "needs `title`"),
-        (json!({"kind": "point", "title": "x", "caption": 1}), "\"caption\" isn't a field"),
+        (json!({"kind": "point", "title": "x", "caption": 1}), "it has a field that a `point` doesn't; it takes `t_ns`, `title`"),
+        (json!({"kind": "point", "title": "x", "caption": 1, "x": 2}), "it has 2 fields"),
         (json!({"kind": "point", "title": "x", "t": 1}), "is `t_ns`"),
         (json!({"kind": "point", "title": "x", "t_ns": -1}), "0 or more"),
         (json!({"kind": "point", "title": "x", "t_ns": 1.5}), "0 or more"),
@@ -136,7 +137,7 @@ fn a_row_that_is_not_understood_is_refused_with_what_would_be() {
         (json!({"kind": "call", "title": "x", "id": "é".repeat(33)}), "`id` is 1 to 64"),
         (json!({"kind": "call", "title": "x", "ok": "yes"}), "true or false"),
         (json!({"kind": "end"}), "needs `id`"),
-        (json!({"kind": "end", "id": "a", "title": "x"}), "isn't a field"),
+        (json!({"kind": "end", "id": "a", "title": "x"}), "`title` isn't a field of a `end`"),
     ] {
         let e = refused(bad.clone());
         assert!(e.contains(says) && e.starts_with("`rows[0]`: "), "{bad}: {e}");
@@ -207,6 +208,8 @@ fn a_secret_pointer_that_cannot_be_followed_is_refused_and_no_error_quotes_the_v
         json!({"kind": "call", "title": "x", "t_ns": "hunter2"}),
         json!({"kind": "log", "body": "x", "level": "hunter2"}),
         json!({"kind": "hunter2"}),
+        json!({"kind": "point", "title": "x", "hunter2": 1}),
+        json!({"kind": "point", "title": "x", "hunter2": 1, "role": "hunter2"}),
     ] {
         assert!(!refused(bad.clone()).contains("hunter2"), "{bad}");
     }

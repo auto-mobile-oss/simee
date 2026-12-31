@@ -617,6 +617,8 @@ fn a_recording_is_judged_by_the_device_it_records() {
     ] {
         assert!(!is_error(&call(&rig, tool, args)), "{tool}");
     }
+    // The guard asks for the device alone: a count of a running track's rows reads its whole file, for every append.
+    assert!(rig.fake.called("recording").iter().all(|p| p[sim_api::UNCOUNTED] == true));
     // A listing shows only the recordings of devices the client may touch.
     rig.fake.answer(
         "recordings",

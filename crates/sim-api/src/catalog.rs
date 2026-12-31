@@ -127,7 +127,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // A recording writes files under the state directory and encodes the screen (#1040); stopping
         // it twice changes nothing more; `recording` with `keep` sets a flag (`call_effect`).
         "record_start" | "record_mark" | "record_track_append" => Act,
-        "record_stop" | "recording_attach" | "recording_track_import" => Set,
+        "record_stop" | "recording_attach" => Set,
+        // With `replace` the track that was there is gone for good; without it, it only adds (`call_effect`).
+        "recording_track_import" => Destroy,
         // The ring (#1049) holds the screen in memory; arming it twice changes nothing. A save
         // writes a new recording, as a start does.
         "record_ring" => Set,
@@ -491,6 +493,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // `keychain_items` lists unless it is told to delete.
     if method == "keychain_items" && params.get("action").and_then(serde_json::Value::as_str).unwrap_or("list") == "list" {
         return Some(Effect::Read);
+    }
+    // An import adds a track, and the same one again changes nothing; only `replace` overwrites one.
+    if method == "recording_track_import" && params.get("replace").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Some(Effect::Set);
     }
     // `prototype`'s status, inspect and await_event only read.
     if method == "prototype"
@@ -1025,6 +1031,11 @@ mod tests {
         assert_eq!(call_effect("install", &json!({"path": "/a.apk", "allow_destructive_recovery": false})), effect("install"));
         assert_eq!(call_effect("install", &json!({"existing": "com.a", "reset_data": true})), Some(Effect::Destroy));
         assert_eq!(call_effect("install", &json!({"existing": "com.a"})), effect("install"));
+        assert_eq!(effect("recording_track_import"), Some(Effect::Destroy), "the hints are the worst it can do");
+        assert_eq!(call_effect("recording_track_import", &json!({"id": "r", "replace": true})), Some(Effect::Destroy));
+        for p in [json!({"id": "r"}), json!({"id": "r", "replace": false}), json!({"id": "r", "replace": null})] {
+            assert_eq!(call_effect("recording_track_import", &p), Some(Effect::Set), "{p}");
+        }
         assert_eq!(call_effect("prototype_export", &json!({"id": "home", "format": "web"})), Some(Effect::Read));
         assert_eq!(call_effect("prototype_export", &json!({"id": "home", "path": "/tmp/a"})), effect("prototype_export"));
         assert_eq!(call_effect("prototype_export", &json!({"spec": "/tmp/a"})), effect("prototype_export"));

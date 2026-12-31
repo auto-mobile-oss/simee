@@ -3362,13 +3362,15 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
 
   - **Secrets.** `secret` lists JSON pointers into the row. The value there is replaced by `[redacted]`
     before anything is written; the row keeps the pointers as `redacted`. Only what is marked is taken out:
-    the same text in another field stays. No error, log or session record of simee's quotes a row. A call
+    the same text in another field stays. No error, log or session record of simee's quotes a row: a field
+    a row can't have is counted, not named, unless its name is one of the format's. A call
     (or a file's row) that names a field twice in one object is refused, since a JSON reader keeps one of
     two `secret` lists and the other's value would be written. On a command line `--rows` shows in the
     host's process list, so pipe rows with a secret in.
   - **Order and times.** A running track only grows, in time order: a row up to 2 s older than the last one
     is written at that one's time, with its own time in `at`, and `moved` counts it; an older one is
-    refused. An import sorts its rows. With `clock: "unix_ms"` it places them by the recording's clock
+    refused. An import sorts its rows, and with `replace: true` it overwrites the track of that name for
+    good, which over MCP a person confirms. With `clock: "unix_ms"` it places them by the recording's clock
     readings, and counts what is less sure than the rest: `ambiguous` rows are at a time that happened
     twice (the clock was set back) and stand at the later one; `jumped` rows are at a time the clock jumped
     over (the host slept, or its clock was set forward) and stand at the recording's next clock reading;

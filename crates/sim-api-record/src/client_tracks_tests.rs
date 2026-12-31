@@ -700,6 +700,9 @@ fn a_reader_of_a_running_recording_gets_the_true_count() {
     };
     assert_eq!(shown(&rig.rec), (Some(3), Some(3)));
     assert_eq!(shown(&recorders(&rig.root)).0, Some(3), "in a process that doesn't record it");
+    // Who only wants the device doesn't pay for the count.
+    let m = recorders(&rig.root).call("recording", &json!({"id": id, UNCOUNTED: true}), &mut pixel).unwrap();
+    assert_eq!((&m["device"]["id"], &m["tracks"]["client"][0]["count"]), (&json!("pixel"), &json!(1)));
 }
 
 #[test]

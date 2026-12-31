@@ -108,7 +108,8 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// `tooling_xcode` with `action: install` and no `xip` (it downloads from the address in `from`, opens the user's
 /// browser, or runs their `xcodes` or `mas`), and
 /// `keystore` with `action: reset` (an app's keys, and the data only they can decrypt) and
-/// `keychain_items` with `action: delete` (an iOS app's saved passwords and tokens).
+/// `keychain_items` with `action: delete` (an iOS app's saved passwords and tokens), and
+/// `recording_track_import` with `replace: true` (the track that was there is gone).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "create",
     "install",
@@ -121,6 +122,7 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "network_flows",
     "recording_events",
     "recording_export",
+    "recording_track_import",
     "network_har",
     "tooling_policy",
     "tooling_pin",
@@ -156,6 +158,7 @@ pub fn confirm_sentence(tool: &str) -> String {
         "recording_export" => {
             "with `reveal: true` (typed text, tokens, credential headers and secret query values as recorded, written to the file; a read-only client can't ask for it)"
         }
+        "recording_track_import" => "with `replace: true` (the track of that name is overwritten and can't be brought back)",
         "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
         "tooling_policy" => {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
@@ -1226,6 +1229,11 @@ fn what_it_does(
                 if named.is_empty() { "every keychain item".to_owned() } else { format!("the keychain items with {}", named.join(", ")) };
             format!("delete {which} of `{}` on {on}", app())
         }
+        "recording_track_import" => format!(
+            "replace the track `{}` of the recording `{}` with other rows: the rows it has are deleted and can't be brought back",
+            text("track"),
+            text("id")
+        ),
         "shutdown" => format!("shut down {on}, which this client didn't boot"),
         "unlink" => match args.get("link").and_then(Value::as_str) {
             Some(id) => {
@@ -1521,7 +1529,8 @@ fn console_refusal(args: &Value) -> Option<String> {
 enum Destructive {
     /// What the commands of a `console` call do between them.
     Console(sim_core::console::Effects),
-    /// A batch of preferences with a delete in it, a `keystore` reset or a `keychain_items` delete.
+    /// A batch of preferences with a delete in it, a `keystore` reset, a `keychain_items` delete or a
+    /// `recording_track_import` that replaces a track.
     Deletes,
     /// A `network_flows` that reveals secrets (`reveal: true`), or a `network_har` that writes
     /// them (`bodies` or `reveal`).
@@ -1564,6 +1573,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
         }
         "keystore" => (args.get("action").and_then(Value::as_str) == Some("reset")).then_some(Destructive::Deletes),
         "keychain_items" => (args.get("action").and_then(Value::as_str) == Some("delete")).then_some(Destructive::Deletes),
+        "recording_track_import" => (args.get("replace") == Some(&Value::Bool(true))).then_some(Destructive::Deletes),
         "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
         "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
         "tooling_xcode" => sim_api::xcode_fetches(args).then_some(Destructive::Installs),
@@ -1834,7 +1844,8 @@ impl Guard {
                 | "recording_delete"
         ) && let Some(id) = params.get("id").and_then(Value::as_str)
         {
-            let manifest = self.inner.call("recording", &json!({"id": id}))?;
+            // Before every append a client makes: not the time to count a running track's rows.
+            let manifest = self.inner.call("recording", &json!({"id": id, sim_api::UNCOUNTED: true}))?;
             let device = manifest["device"]["id"].as_str().unwrap_or("");
             self.permit(method, device, set, None, false)?;
         }
