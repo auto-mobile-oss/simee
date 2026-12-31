@@ -12,6 +12,8 @@ use crate::recording::{Manifest, valid_relative_path};
 
 /// The largest `manifest.json`.
 pub const MAX_MANIFEST_BYTES: usize = 4 << 20;
+/// The most entries of one that this simee can't use and sets aside.
+const MAX_UNUSABLE: usize = 1 << 10;
 /// The most rows of all tracks together.
 pub const MAX_ROWS: usize = 1_000_000;
 /// The largest track file.
@@ -20,9 +22,14 @@ pub const MAX_TRACK_BYTES: usize = 256 << 20;
 pub const MAX_TRACKS_BYTES: usize = 512 << 20;
 /// The longest line that is read. One that is longer is skipped: as JSON values it takes many times its size.
 pub const MAX_LINE_BYTES: usize = 4 << 20;
-/// The largest signpost trace, and the most text its events may come to once each has its name.
+/// The most track files and signpost traces.
+pub const MAX_FILES: usize = 1 << 10;
+/// The largest signpost trace, and the most bytes of all of them.
 pub const MAX_TRACE_BYTES: usize = 32 << 20;
+pub const MAX_TRACES_BYTES: usize = 256 << 20;
+/// The most text the signposts of all traces may come to once each has its name, and the longest name.
 pub const MAX_TRACE_TEXT_BYTES: usize = 64 << 20;
+pub const MAX_TRACE_NAME_BYTES: usize = 64 << 10;
 /// The longest side of a picture.
 pub const MAX_SIDE: u32 = 8_192;
 /// The latest time a recording may say, 292 years: sums of two of them stay within 64 bits.
@@ -72,8 +79,9 @@ pub fn manifest(bytes: &[u8]) -> Result<Manifest, Error> {
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(Error::Limit(format!("manifest.json is larger than {} MiB", MAX_MANIFEST_BYTES >> 20)));
     }
-    let m = Manifest::parse(bytes).map_err(|e| match e.kind() {
+    let m = Manifest::parse_within(bytes, MAX_UNUSABLE).map_err(|e| match e.kind() {
         io::ErrorKind::Unsupported => Error::Version(e.to_string()),
+        io::ErrorKind::FileTooLarge => Error::Limit(e.to_string()),
         _ => Error::Format(e.to_string()),
     })?;
     let t = &m.tracks;
@@ -176,6 +184,9 @@ mod tests {
             assert_eq!(error.kind(), kind, "{at}: {error}");
         }
         assert!(read("/span/t1_ns", json!(MAX_NS)).is_ok());
+        let zeros = |n: usize| read("/device", json!({"id": "d", "displays": vec![0; n]}));
+        assert_eq!(zeros(MAX_UNUSABLE).unwrap().warnings.len(), MAX_UNUSABLE);
+        assert_eq!(zeros(100_000).unwrap_err().kind(), "limit", "entries that are set aside");
         let mut long = serde_json::to_vec(&raw()).unwrap();
         long.resize(MAX_MANIFEST_BYTES + 1, b' ');
         assert_eq!(manifest(&long).unwrap_err().kind(), "limit");

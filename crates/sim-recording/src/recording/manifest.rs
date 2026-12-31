@@ -5,7 +5,7 @@
 //! Times in the track files are nanoseconds from [`Clock::origin_mono_ns`]; the manifest's own
 //! `span` and `attachments` use the same origin.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -453,6 +453,9 @@ pub(super) fn is_torn(bytes: &[u8]) -> bool {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct SetAside(Vec<Aside>);
 
+/// More entries were set aside than the caller allows.
+struct TooMany;
+
 #[derive(Clone, Debug, PartialEq)]
 struct Aside {
     /// The object the field is in, and the field.
@@ -466,16 +469,16 @@ struct Aside {
 
 impl SetAside {
     /// Takes the entries this simee can't use out of `manifest`.
-    fn take_from(manifest: &mut Value) -> SetAside {
+    fn take_from(manifest: &mut Value, max: usize) -> Result<SetAside, TooMany> {
         let mut out = SetAside::default();
-        out.list::<DeviceDisplay>(manifest, "/device", "displays", |_| true);
-        out.list::<Picture>(manifest, "/video", "pictures", |_| true);
-        out.list::<ClientTrack>(manifest, "/tracks", "client", |t| valid_relative_path(&t.file));
+        out.list::<DeviceDisplay>(manifest, "/device", "displays", max, |_| true)?;
+        out.list::<Picture>(manifest, "/video", "pictures", max, |_| true)?;
+        out.list::<ClientTrack>(manifest, "/tracks", "client", max, |t| valid_relative_path(&t.file))?;
         let track = manifest.pointer("/tracks/device_state").filter(|v| !v.is_null());
         if track.is_some_and(|v| DeviceStateTrack::deserialize(v).map_or(true, |t| !valid_relative_path(&t.file))) {
             out.whole(manifest, "/tracks", "device_state");
         }
-        out
+        Ok(out)
     }
 
     fn list<T: for<'de> Deserialize<'de>>(
@@ -483,14 +486,17 @@ impl SetAside {
         manifest: &mut Value,
         parent: &'static str,
         field: &'static str,
+        max: usize,
         usable: impl Fn(&T) -> bool,
-    ) {
+    ) -> Result<(), TooMany> {
         match manifest.pointer_mut(parent).and_then(|p| p.get_mut(field)) {
             None => {}
             Some(Value::Array(items)) => {
                 for (i, raw) in std::mem::take(items).into_iter().enumerate() {
                     if T::deserialize(&raw).is_ok_and(|t| usable(&t)) {
                         items.push(raw);
+                    } else if self.0.len() >= max {
+                        return Err(TooMany);
                     } else {
                         self.add(parent, field, Some(i), raw);
                     }
@@ -498,6 +504,7 @@ impl SetAside {
             }
             Some(_) => self.whole(manifest, parent, field),
         }
+        Ok(())
     }
 
     fn whole(&mut self, manifest: &mut Value, parent: &'static str, field: &'static str) {
@@ -516,7 +523,8 @@ impl SetAside {
     /// Puts the entries back where they were, and takes out the warnings about them.
     fn put_back(&self, manifest: &mut Value) {
         if let Some(Value::Array(warnings)) = manifest.get_mut("warnings") {
-            warnings.retain(|w| !self.0.iter().any(|a| *w == a.warning));
+            let ours: HashSet<&str> = self.0.iter().map(|a| a.warning.as_str()).collect();
+            warnings.retain(|w| !w.as_str().is_some_and(|w| ours.contains(w)));
         }
         for aside in &self.0 {
             // A part a writer removed (the video) takes its entries with it.
@@ -612,6 +620,12 @@ impl Manifest {
     /// state track, the pictures or the displays costs only itself: it is left out with an
     /// `unreadable:` warning, and [`Manifest::to_bytes`] writes it back as it was.
     pub fn parse(bytes: &[u8]) -> io::Result<Manifest> {
+        Manifest::parse_within(bytes, usize::MAX)
+    }
+
+    /// [`Manifest::parse`] that refuses one with more than `max_unusable` such entries
+    /// ([`io::ErrorKind::FileTooLarge`]): each takes many times its bytes.
+    pub fn parse_within(bytes: &[u8], max_unusable: usize) -> io::Result<Manifest> {
         let bad = |e: serde_json::Error| io::Error::new(io::ErrorKind::InvalidData, format!("manifest.json: {e}"));
         let mut value: Value = serde_json::from_slice(bytes).map_err(bad)?;
         let version = value
@@ -627,13 +641,13 @@ impl Manifest {
                 ),
             ));
         }
-        let aside = SetAside::take_from(&mut value);
+        let aside = SetAside::take_from(&mut value, max_unusable).map_err(|TooMany| {
+            io::Error::new(io::ErrorKind::FileTooLarge, format!("manifest.json: more than {max_unusable} entries this simee can't use"))
+        })?;
         let mut manifest: Manifest = serde_json::from_value(value).map_err(bad)?;
-        for a in &aside.0 {
-            if !manifest.warnings.contains(&a.warning) {
-                manifest.warnings.push(a.warning.clone());
-            }
-        }
+        let known: HashSet<String> = manifest.warnings.iter().cloned().collect();
+        // Each names its own place, so they differ.
+        manifest.warnings.extend(aside.0.iter().map(|a| &a.warning).filter(|w| !known.contains(*w)).cloned());
         manifest.aside = aside;
         Ok(manifest)
     }
@@ -664,6 +678,21 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Every entry that is set aside has a warning, and none of them is compared with all others.
+    #[test]
+    fn many_unusable_entries_take_no_longer_than_their_number() {
+        let mut m: Value = serde_json::to_value(sample()).unwrap();
+        m["device"]["displays"] = vec![0; 100_000].into();
+        let bytes = serde_json::to_vec(&m).unwrap();
+        let start = std::time::Instant::now();
+        let read = Manifest::parse(&bytes).unwrap();
+        assert_eq!((read.warnings.len(), read.device.displays.len()), (sample().warnings.len() + 100_000, 0));
+        assert_eq!(serde_json::from_slice::<Value>(&read.to_bytes().unwrap()).unwrap()["device"]["displays"], m["device"]["displays"]);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+        assert_eq!(Manifest::parse_within(&bytes, 99_999).unwrap_err().kind(), io::ErrorKind::FileTooLarge);
+        assert!(Manifest::parse_within(&bytes, 100_000).is_ok());
+    }
 
     pub(crate) fn sample() -> Manifest {
         let device = Device {

@@ -10,7 +10,7 @@
 use std::path::Path;
 
 #[cfg(not(target_family = "wasm"))]
-use super::{carry_init, child};
+use super::{carry_init, child, segments_base};
 #[cfg(not(target_family = "wasm"))]
 use crate::fmp4_read;
 use crate::recording::Picture;
@@ -49,7 +49,7 @@ pub fn segment_pictures(dir: &Path, manifest: &Manifest) -> Result<Vec<Picture>,
 #[cfg(not(target_family = "wasm"))]
 fn runs(dir: &Path, manifest: &Manifest) -> Result<Vec<Run>, String> {
     let video = dir.join("video");
-    let base_ns = manifest.video.as_ref().map_or(0, |v| v.tfdt_base_ns);
+    let mut base_ns = manifest.video.as_ref().map_or(0, |v| v.tfdt_base_ns);
     let read = |name: &str| std::fs::read(child(&video, name)?).map_err(|e| format!("video/{name}: {e}"));
     let text = std::fs::read_to_string(video.join("index.jsonl")).map_err(|e| format!("video/index.jsonl: {e}"))?;
     let (mut runs, mut current): (Vec<Run>, _) = (Vec::new(), String::new());
@@ -66,6 +66,9 @@ fn runs(dir: &Path, manifest: &Manifest) -> Result<Vec<Run>, String> {
             if runs.last().is_none_or(|r| r.size != size) {
                 let name = format!("seg-{seq:06}.m4s");
                 let segment = fmp4_read::read_segment(&read(&name)?).map_err(|e| format!("video/{name}: {e}"))?;
+                if runs.is_empty() {
+                    base_ns = segments_base(base_ns, &segment, init.timescale, line["t_ns"].as_u64());
+                }
                 let t_ns = segment.time_ns(0, init.timescale, base_ns).ok_or_else(|| format!("video/{name}: no frame"))?;
                 runs.push(Run { t_ns, size });
             }

@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 
-use crate::playback::{SegmentLine, segment_lines};
+use crate::playback::{SegmentLine, segment_lines, segments_base};
 use crate::recording::{Manifest, VideoState};
 use crate::untrusted::{self, Error};
 use crate::{fmp4, fmp4_read, webm};
@@ -55,8 +55,12 @@ pub const MAX_CHUNK_BYTES: u64 = 64 << 20;
 const MAX_LIST_BYTES: usize = 64 << 20;
 const MAX_SEGMENTS: usize = 1 << 18;
 const MAX_INIT_BYTES: usize = 1 << 20;
-/// The most frames in one segment.
+/// The most frames in one segment, and in all chunks that were read: 19 hours at 60 a second.
 const MAX_SAMPLES: usize = 1 << 16;
+const MAX_FRAMES: usize = 1 << 22;
+/// The most chunks one question goes through. Next to the chunk that the list or the Cues name there is the
+/// frame, or a file that says of itself what isn't so, and each of its chunks is a request.
+const MAX_WALK: usize = 64;
 const LIST: &str = "video/index.jsonl";
 
 /// `video/index.jsonl` has a segment's exact time, and the segment has it cut down to a tick of 90 kHz.
@@ -82,14 +86,16 @@ pub enum Found {
     Frame(At),
     /// Fetch and feed these, then ask again.
     Need(Vec<Need>),
-    /// There is no such frame.
+    /// There is no such frame, or it is far from where the list or the Cues say.
     None,
 }
 
 /// One frame as it lies in its file, for a decoder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Encoded {
-    /// On the recording's clock, never before the frame ahead of it in its chunk.
+    /// On the recording's clock, never before the frame ahead of it in its chunk. The files' reader holds that
+    /// over the whole video; here it would take every chunk before this one, and only a damaged file has a chunk
+    /// that starts before the last one ends.
     pub t_ns: u64,
     pub keyframe: bool,
     pub file: String,
@@ -171,7 +177,17 @@ struct Webm {
 #[derive(Debug)]
 enum Source {
     Webm(Box<Webm>),
-    Segments { base_ns: u64 },
+    Segments {
+        /// What to take off the segments' own times; `None` until the first of them says it.
+        base_ns: Option<u64>,
+        /// The first segment's time by the list.
+        first_ns: Option<u64>,
+        /// The chunk with a segment's number, and the init with a name.
+        by_seq: HashMap<u32, usize>,
+        by_init: HashMap<String, usize>,
+        /// The chunks that were read and wait for their init segment, or for the first segment.
+        waiting: Vec<usize>,
+    },
 }
 
 /// See the module's comment.
@@ -181,6 +197,8 @@ pub struct Demux {
     chunks: Vec<Chunk>,
     inits: Vec<Init>,
     open: bool,
+    /// The frames of all chunks that were read.
+    frames: usize,
 }
 
 impl Form {
@@ -203,9 +221,19 @@ impl Demux {
                 asked: (0, HEAD_BYTES),
                 ..Webm::default()
             })),
-            Form::Segments => Source::Segments { base_ns: v.tfdt_base_ns },
+            Form::Segments => {
+                // A rebuilt manifest has 0 for the base, whatever it was.
+                let lost = v.tfdt_base_ns == 0 && m.warnings.iter().any(|w| w == "manifest_rebuilt");
+                Source::Segments {
+                    base_ns: (!lost).then_some(v.tfdt_base_ns),
+                    first_ns: None,
+                    by_seq: HashMap::new(),
+                    by_init: HashMap::new(),
+                    waiting: Vec::new(),
+                }
+            }
         };
-        Ok(Demux { source, chunks: Vec::new(), inits: Vec::new(), open: false })
+        Ok(Demux { source, chunks: Vec::new(), inits: Vec::new(), open: false, frames: 0 })
     }
 
     /// What opening the video still needs; nothing once it is open.
@@ -272,10 +300,15 @@ impl Demux {
                     self.read_list(bytes)
                 }
             }
-            Source::Segments { .. } => match self.inits.iter().position(|i| i.file == file) {
-                Some(i) => self.feed_init(i, bytes),
-                None => self.feed_segment(file, bytes),
-            },
+            Source::Segments { by_seq, by_init, .. } => {
+                let name = file.strip_prefix("video/").unwrap_or_default();
+                let seq = name.strip_prefix("seg-").and_then(|n| n.strip_suffix(".m4s")).and_then(|n| n.parse().ok());
+                match (by_init.get(name).copied(), seq.filter(|s| segment_file(*s) == file).and_then(|s| by_seq.get(&s)).copied()) {
+                    (Some(i), _) => self.feed_init(i, bytes),
+                    (None, Some(c)) => self.feed_segment(c, file, bytes),
+                    (None, None) => Ok(()),
+                }
+            }
         }
     }
 
@@ -283,9 +316,13 @@ impl Demux {
     fn feed_clusters(&mut self, start: u64, bytes: &[u8], total: u64) -> Result<()> {
         let Source::Webm(w) = &self.source else { return Ok(()) };
         let Some(index) = &w.index else { return Ok(()) };
-        let unread = |c: &Chunk| c.video.is_none() && matches!(c.place, Place::Range(from, _) if from == start);
-        let Some(c) = self.chunks.iter().position(unread) else { return Ok(()) };
+        let Ok(c) = self.chunks.binary_search_by_key(&start, |c| if let Place::Range(from, _) = c.place { from } else { 0 }) else {
+            return Ok(());
+        };
         let Place::Range(from, to) = self.chunks[c].place else { return Ok(()) };
+        if self.chunks[c].video.is_some() {
+            return Ok(());
+        }
         if start + (bytes.len() as u64) < to.saturating_add(PEEK_BYTES).min(total) {
             return Err(short(&w.file));
         }
@@ -304,19 +341,21 @@ impl Demux {
         let next_ns = match next {
             Some(cue_ns) => {
                 let t = match webm::cluster_time(pieces(), index, to) {
-                    // Cut in the next Cluster's header, which takes nothing from this one.
-                    Err(webm::Error::Truncated) => None,
+                    // Cut in the next Cluster's header, or its time is past what was read: this one is whole.
+                    Err(webm::Error::Truncated | webm::Error::Io(_)) => None,
                     t => t.map_err(bad)?,
                 };
                 Some(t.map_or(cue_ns, |t| webm::recording_time(t, w.offset_ns)))
             }
             None => None,
         };
+        let read = counted(self.frames, blocks.len(), &w.file)?;
         let t_ns = |pts_ns| webm::recording_time(pts_ns, w.offset_ns);
         let frames = blocks.iter().map(|b| Frame { t_ns: t_ns(b.pts_ns), keyframe: b.keyframe, offset: b.offset, len: b.len });
         let video = Some(in_order(frames));
         let chunk = &mut self.chunks[c];
         (chunk.next_ns, chunk.video) = (next_ns, video);
+        self.frames = read;
         Ok(())
     }
 
@@ -327,26 +366,39 @@ impl Demux {
             return Err(over());
         }
         let text = std::str::from_utf8(bytes).map_err(|e| Error::Format(format!("{LIST}: {e}")))?;
-        let mut known: HashMap<String, usize> = HashMap::new();
-        for SegmentLine { seq, t_ns, init } in segment_lines(text) {
-            if self.chunks.len() >= MAX_SEGMENTS {
+        let (mut chunks, mut inits, mut seqs, mut names) = (Vec::new(), Vec::new(), HashMap::new(), HashMap::new());
+        let mut init = None;
+        let mut first = None;
+        for SegmentLine { seq, t_ns, init: named } in segment_lines(text) {
+            if chunks.len() >= MAX_SEGMENTS {
                 return Err(over());
             }
-            let init = match known.get(&init) {
-                Some(&i) => i,
-                None => {
-                    // Beside the segments, never in a directory of its own.
-                    if init.contains('/') {
-                        return Err(Error::Format(format!("{LIST}: {init:?} isn't a file's name")));
-                    }
-                    self.inits.push(Init { file: format!("video/{}", untrusted::path(&init)?), timescale: 0, config: None });
-                    known.insert(init, self.inits.len() - 1);
-                    self.inits.len() - 1
+            // The last one that was named, and `init.mp4` before any was (`playback::carry_init`).
+            let named = named.or_else(|| init.is_none().then(|| "init.mp4".to_owned()));
+            if let Some(name) = named {
+                if !is_init(&name) {
+                    return Err(Error::Format(format!(
+                        "{LIST}: segment {seq} names an init segment that isn't init.mp4 or init-<number>.mp4"
+                    )));
                 }
-            };
-            self.chunks.push(Chunk::new(Place::Segment(seq), t_ns, init));
+                init = Some(*names.entry(name).or_insert_with_key(|name| {
+                    inits.push(Init { file: format!("video/{name}"), timescale: 0, config: None });
+                    inits.len() - 1
+                }));
+            }
+            // Each segment is a file of its own, and one that is listed again would be kept again.
+            if seqs.insert(seq, chunks.len()).is_some() {
+                return Err(Error::Format(format!("{LIST}: segment {seq} is listed twice")));
+            }
+            if chunks.is_empty() {
+                first = t_ns;
+            }
+            chunks.push(Chunk::new(Place::Segment(seq), t_ns.unwrap_or(0), init.unwrap_or(0)));
         }
-        self.open = true;
+        if let Source::Segments { first_ns, by_seq, by_init, .. } = &mut self.source {
+            (*first_ns, *by_seq, *by_init) = (first, seqs, names);
+        }
+        (self.chunks, self.inits, self.open) = (chunks, inits, true);
         Ok(())
     }
 
@@ -368,42 +420,53 @@ impl Demux {
         let profile: String = init.sps.iter().skip(1).take(3).map(|b| format!("{b:02x}")).collect();
         let config = Config { codec: format!("avc1.{profile}"), width: init.width, height: init.height, description };
         (self.inits[i].timescale, self.inits[i].config) = (init.timescale, Some(config));
-        for c in 0..self.chunks.len() {
-            if self.chunks[c].init == i {
-                self.place(c);
-            }
-        }
+        self.place();
         Ok(())
     }
 
-    fn feed_segment(&mut self, file: &str, bytes: &[u8]) -> Result<()> {
-        let unread =
-            |c: &Chunk| c.video.is_none() && c.waiting.is_none() && matches!(c.place, Place::Segment(s) if segment_file(s) == file);
-        let Some(c) = self.chunks.iter().position(unread) else { return Ok(()) };
+    fn feed_segment(&mut self, c: usize, file: &str, bytes: &[u8]) -> Result<()> {
+        if self.chunks[c].video.is_some() || self.chunks[c].waiting.is_some() {
+            return Ok(());
+        }
         if bytes.len() as u64 > MAX_CHUNK_BYTES {
             return Err(Error::Limit(format!("{file} is larger than {} MiB", MAX_CHUNK_BYTES >> 20)));
         }
         let segment = fmp4_read::read_segment_of(bytes, MAX_SAMPLES).map_err(|e| Error::Format(format!("{file}: {e}")))?;
+        self.frames = counted(self.frames, segment.samples.len(), file)?;
         self.chunks[c].waiting = Some(segment);
-        self.place(c);
+        if let Source::Segments { waiting, .. } = &mut self.source {
+            waiting.push(c);
+        }
+        self.place();
         Ok(())
     }
 
-    /// A segment's frames, once its timescale is known too.
-    fn place(&mut self, c: usize) {
-        let Source::Segments { base_ns } = self.source else { return };
-        let chunk = &mut self.chunks[c];
-        let init = &self.inits[chunk.init];
-        if init.config.is_none() {
-            return;
+    /// Gives the segments that wait their frames, once their timescale and the base are known too.
+    fn place(&mut self) {
+        let Source::Segments { base_ns, first_ns, waiting, .. } = &mut self.source else { return };
+        if base_ns.is_none()
+            && let Some(first) = self.chunks.first()
+            && let (Some(segment), Some(init)) = (&first.waiting, self.inits.get(first.init).filter(|i| i.config.is_some()))
+        {
+            *base_ns = Some(segments_base(0, segment, init.timescale, *first_ns));
         }
-        let Some(segment) = chunk.waiting.take() else { return };
-        chunk.video = Some(in_order(segment.samples.iter().enumerate().map(|(i, s)| Frame {
-            t_ns: segment.time_ns(i, init.timescale, base_ns).unwrap_or(0),
-            keyframe: s.keyframe,
-            offset: s.offset as u64,
-            len: s.size as u64,
-        })));
+        let Some(base_ns) = *base_ns else { return };
+        waiting.retain(|&c| {
+            let chunk = &mut self.chunks[c];
+            let init = &self.inits[chunk.init];
+            if init.config.is_none() {
+                return true;
+            }
+            if let Some(segment) = chunk.waiting.take() {
+                chunk.video = Some(in_order(segment.samples.iter().enumerate().map(|(i, s)| Frame {
+                    t_ns: segment.time_ns(i, init.timescale, base_ns).unwrap_or(0),
+                    keyframe: s.keyframe,
+                    offset: s.offset as u64,
+                    len: s.size as u64,
+                })));
+            }
+            false
+        });
     }
 
     fn file_of(&self, chunk: &Chunk) -> String {
@@ -421,6 +484,21 @@ impl Demux {
             return Ok(frames);
         }
         let mut need = Vec::new();
+        // The first segment says the base where the manifest doesn't.
+        if c > 0 && matches!(self.source, Source::Segments { base_ns: None, .. }) {
+            need = self.missing(&self.chunks[0]);
+        }
+        for n in self.missing(chunk) {
+            if !need.contains(&n) {
+                need.push(n);
+            }
+        }
+        Err(need)
+    }
+
+    /// What a chunk that has no frames yet needs itself.
+    fn missing(&self, chunk: &Chunk) -> Vec<Need> {
+        let mut need = Vec::new();
         if let Some(init) = self.inits.get(chunk.init).filter(|i| i.config.is_none()) {
             need.push(Need { file: init.file.clone(), start: 0, end: None });
         }
@@ -431,7 +509,7 @@ impl Demux {
             };
             need.push(Need { file: self.file_of(chunk), start, end });
         }
-        Err(need)
+        need
     }
 
     /// The frame the screen showed at `t_ns`: the last one at or before it, and the first for an earlier time.
@@ -442,24 +520,27 @@ impl Demux {
     fn find(&self, t_ns: u64) -> Ask<Found> {
         let mut c = self.chunks.partition_point(|c| c.t_ns <= t_ns.saturating_add(TICK_NS)).saturating_sub(1);
         // A Cluster may start before its Cue says.
-        while c + 1 < self.chunks.len() {
+        for _ in 0..MAX_WALK {
+            if c + 1 >= self.chunks.len() {
+                break;
+            }
             self.frames(c)?;
             if self.chunks[c].next_ns.is_none_or(|next| next > t_ns) {
                 break;
             }
             c += 1;
         }
-        for c in (0..=c).rev() {
+        for c in (0..=c).rev().take(MAX_WALK) {
             if let Some(frame) = self.frames(c)?.partition_point(|f| f.t_ns <= t_ns).checked_sub(1) {
                 return Ok(Found::Frame(At { chunk: c, frame }));
             }
         }
-        self.first_from(0)
+        if c < MAX_WALK { self.first_from(0) } else { Ok(Found::None) }
     }
 
     /// The first frame of chunk `c` or a later one.
     fn first_from(&self, c: usize) -> Ask<Found> {
-        for chunk in c..self.chunks.len() {
+        for chunk in (c..self.chunks.len()).take(MAX_WALK) {
             if !self.frames(chunk)?.is_empty() {
                 return Ok(Found::Frame(At { chunk, frame: 0 }));
             }
@@ -471,14 +552,14 @@ impl Demux {
     /// frame when there is none.
     pub fn keyframe_of(&self, at: At) -> Found {
         let find = || -> Ask<Found> {
-            for chunk in (0..=at.chunk.min(self.chunks.len().saturating_sub(1))).rev() {
+            for chunk in (0..=at.chunk.min(self.chunks.len().saturating_sub(1))).rev().take(MAX_WALK) {
                 let frames = self.frames(chunk)?;
                 let upto = if chunk == at.chunk { at.frame.saturating_add(1).min(frames.len()) } else { frames.len() };
                 if let Some(frame) = frames[..upto].iter().rposition(|f| f.keyframe) {
                     return Ok(Found::Frame(At { chunk, frame }));
                 }
             }
-            self.first_from(0)
+            if at.chunk < MAX_WALK { self.first_from(0) } else { Ok(Found::None) }
         };
         find().unwrap_or_else(Found::Need)
     }
@@ -549,6 +630,19 @@ impl Webm {
 
 fn short(file: &str) -> Error {
     Error::Format(format!("{file}: fewer bytes came than were asked for"))
+}
+
+/// The frames that were read with `more` of them, within the limit.
+fn counted(frames: usize, more: usize, file: &str) -> Result<usize> {
+    let frames = frames.saturating_add(more);
+    if frames <= MAX_FRAMES { Ok(frames) } else { Err(Error::Limit(format!("{file}: the video has more than {MAX_FRAMES} frames"))) }
+}
+
+/// Whether `name` is one an init segment has: `init.mp4` or `init-<number>.mp4`. Another file of the
+/// recording may be named instead, which would be asked for as one and never read as one.
+fn is_init(name: &str) -> bool {
+    let number = |n: &str| (1..=10).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
+    name == "init.mp4" || name.strip_prefix("init-").and_then(|n| n.strip_suffix(".mp4")).is_some_and(number)
 }
 
 fn segment_file(seq: u32) -> String {
@@ -633,6 +727,20 @@ impl Seek for Pieces<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_frames_of_all_chunks_are_counted_together() {
+        assert_eq!(counted(MAX_FRAMES - 1, 1, "x"), Ok(MAX_FRAMES));
+        assert_eq!(counted(MAX_FRAMES, 1, "x").map_err(|e| e.kind()), Err("limit"));
+    }
+
+    #[test]
+    fn only_the_names_a_recorder_gives_are_init_segments() {
+        assert!(["init.mp4", "init-000001.mp4", "init-1.mp4", "init-4294967295.mp4"].into_iter().all(is_init));
+        let others =
+            ["", "index.jsonl", "seg-000000.m4s", "init-.mp4", "init-a.mp4", "init-1", "../init.mp4", "x/init.mp4", "init-00000000001.mp4"];
+        assert!(!others.into_iter().any(is_init));
+    }
 
     #[test]
     fn a_vp9_codec_names_the_lowest_level_that_holds_the_video() {

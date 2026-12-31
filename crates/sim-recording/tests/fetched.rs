@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde_json::Value;
 use simee_recording::demux::{At, Demux, Encoded, Form, Found, Need};
@@ -377,6 +378,107 @@ fn the_index_says_which_bytes_hold_a_time_range() {
     }
 }
 
+/// A page over these files with another `video/index.jsonl`.
+fn listed(list: &str) -> Result<(), Error> {
+    let mut files = files("segments");
+    files.insert("video/index.jsonl".into(), list.as_bytes().to_vec());
+    Page::open(&files, &manifest("segments"), Form::Segments)?.walk().map(drop)
+}
+
+/// A list may name one segment for ever, another file as an init segment, or a name as long as itself.
+#[test]
+fn a_list_that_would_be_fetched_or_kept_again_and_again_is_refused() {
+    let start = Instant::now();
+    assert_eq!(listed(&"{\"seq\":0,\"t_ns\":0}\n".repeat(200_000)).unwrap_err().kind(), "format");
+    for init in ["index.jsonl", "seg-000000.m4s", "../video.webm", "", &"x".repeat(1 << 19)] {
+        let list = format!("{{\"seq\":0,\"init\":\"{init}\"}}\n{{\"seq\":1}}\n");
+        let error = listed(&list).unwrap_err();
+        assert_eq!(error.kind(), "format");
+        assert!(error.to_string().len() < 200, "the name isn't quoted");
+    }
+    let many: String = (1..100_000).map(|seq| format!("{{\"seq\":{seq}}}\n")).collect();
+    assert_eq!(listed(&format!("{{\"seq\":0,\"init\":\"{}\"}}\n{many}", "x".repeat(1 << 19))).unwrap_err().kind(), "format");
+    // A line too long to be one is skipped, like any that isn't one.
+    assert!(listed(&format!("{{\"seq\":9,\"x\":\"{}\"}}\n{{\"seq\":0}}\n", "x".repeat(2 << 20))).is_ok());
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// A list whose times are all wrong costs a bounded number of requests, not one for each segment.
+#[test]
+fn a_list_far_from_its_segments_ends_the_search() {
+    let mut files = files("segments");
+    let segment = files["video/seg-000001.m4s"].clone();
+    // 500 segments that are all 2 s into the video, and are said to be a nanosecond apart from 0 on.
+    let list = (0..500).map(|seq| format!("{{\"seq\":{seq},\"t_ns\":{seq}}}\n")).collect::<String>();
+    files.insert("video/index.jsonl".into(), list.into_bytes());
+    (0..500).for_each(|seq| drop(files.insert(format!("video/seg-{seq:06}.m4s"), segment.clone())));
+    let mut page = Page::open(&files, &manifest("segments"), Form::Segments).unwrap();
+    assert_eq!(page.find(|d| d.frame_at(1_000)).unwrap(), None);
+    assert!(page.requests < 100, "{}", page.requests);
+}
+
+/// A rebuilt manifest doesn't say what to take off a ring save's times: the first segment does.
+#[test]
+fn a_ring_save_whose_manifest_was_rebuilt_has_its_times() {
+    let (mut files, saved) = (files("ring-save"), manifest("ring-save"));
+    let base = saved.video.as_ref().unwrap().tfdt_base_ns;
+    assert!(base > 1_000_000_000);
+    let mut m = saved.clone();
+    m.video.as_mut().unwrap().tfdt_base_ns = 0;
+    m.warnings.push("manifest_rebuilt".into());
+    let known = playback::read_index(&dir("ring-save"), saved.video.as_ref().unwrap()).unwrap();
+    let list = String::from_utf8(files["video/index.jsonl"].clone()).unwrap();
+    let mut lines: Vec<Value> = list.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let mut first = |t_ns: u64| {
+        lines[0]["t_ns"] = t_ns.into();
+        files.insert("video/index.jsonl".into(), lines.iter().map(|l| format!("{l}\n")).collect::<String>().into_bytes());
+        files.clone()
+    };
+    // As it was saved, and one that says another time.
+    for t0 in [known.times()[0], 700_000_000] {
+        let files = first(t0);
+        let video = dir_of(&files, &format!("rebuilt-{t0}"));
+        let theirs = playback::read_index(&video, m.video.as_ref().unwrap()).unwrap();
+        fs::remove_dir_all(&video).unwrap();
+        assert_eq!(theirs.times()[0], t0, "the first frame is where the list says");
+        let shift = |t: u64| t - known.times()[0] + t0;
+        assert!(theirs.times().iter().zip(known.times()).all(|(t, was)| t.abs_diff(shift(*was)) < 12_000));
+        let mut page = Page::open(&files, &m, Form::Segments).unwrap();
+        // A seek into the last segment: that one, and the first with their init segments.
+        let last = *theirs.times().last().unwrap();
+        let at = page.find(|d| d.frame_at(last)).unwrap().unwrap();
+        assert!((page.demux.frame(at).unwrap().t_ns, page.requests <= 5) == (last, true), "{}", page.requests);
+        let mine: Vec<_> = Page::open(&files, &m, Form::Segments).unwrap().walk().unwrap().iter().map(|f| f.t_ns).collect();
+        assert_eq!(mine, theirs.times());
+    }
+}
+
+/// These files in a directory of their own.
+fn dir_of(files: &Files, name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("simee-fetched-{}-{name}", std::process::id()));
+    for (file, bytes) in files {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    dir
+}
+
+/// The most memory this process has had, where the system says so.
+fn peak_bytes() -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+    line.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok().map(|kb| kb << 10)
+}
+
+/// Runs one damaged recording: files of a few hundred KB take neither long nor much memory.
+fn use_damaged(files: &Files, what: &str) {
+    let start = Instant::now();
+    use_all(files);
+    assert!(start.elapsed().as_secs() < 5, "{what}: {:?}", start.elapsed());
+    assert!(peak_bytes().is_none_or(|b| b < 1 << 30), "{what}: {:?} bytes", peak_bytes());
+}
+
 /// Everything a page asks of a recording, whatever is in its files.
 fn use_all(files: &Files) {
     let Ok(m) = untrusted::manifest(&files["manifest.json"]) else { return };
@@ -440,7 +542,7 @@ fn no_cut_file_panics() {
             let mut files = whole.clone();
             for len in (0..bytes.len()).step_by(bytes.len() / 60 + 1) {
                 files.insert(file.clone(), bytes[..len].to_vec());
-                use_all(&files);
+                use_damaged(&files, &format!("{name}/{file} cut at {len}"));
             }
         }
     }
@@ -460,7 +562,7 @@ fn no_damaged_file_panics() {
         let whole = files(name);
         for (file, bytes) in whole.iter().filter(|(_, b)| !b.is_empty()) {
             let mut files = whole.clone();
-            for _ in 0..60 {
+            for round in 0..60 {
                 let mut bad = bytes.clone();
                 for _ in 0..=random(4) {
                     // Near the start as often as anywhere: that is where the headers are.
@@ -483,7 +585,7 @@ fn no_damaged_file_panics() {
                     }
                 }
                 files.insert(file.clone(), bad);
-                use_all(&files);
+                use_damaged(&files, &format!("{name}/{file}, round {round}"));
             }
         }
     }

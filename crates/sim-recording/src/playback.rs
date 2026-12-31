@@ -302,21 +302,33 @@ pub fn carry_init<'a>(current: &'a mut String, named: Option<&str>) -> &'a str {
 pub struct SegmentLine {
     /// The segment is `seg-<seq, six digits>.m4s`.
     pub seq: u32,
-    /// Its first frame's time, exact where the file's is cut to a tick. 0 in a line without one.
-    pub t_ns: u64,
-    /// The init segment it reads with ([`carry_init`]), as the file names it: not checked.
-    pub init: String,
+    /// Its first frame's time, exact where the file's is cut to a tick.
+    pub t_ns: Option<u64>,
+    /// The init segment it brings, as the file names it: not checked. [`carry_init`] says which one it reads with.
+    pub init: Option<String>,
 }
+
+/// The longest line of `video/index.jsonl` that is read: a segment of 2 s takes a few hundred bytes.
+const MAX_LIST_LINE: usize = 1 << 20;
 
 /// The segments `video/index.jsonl` lists. A line that isn't one is skipped, as the torn last one of a take
 /// that is still written.
 pub fn segment_lines(text: &str) -> impl Iterator<Item = SegmentLine> {
-    let mut current = String::new();
-    text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter_map(move |line| {
+    let lines = text.lines().filter(|l| l.len() <= MAX_LIST_LINE);
+    lines.filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter_map(|line| {
         let seq = line["seq"].as_u64().and_then(|s| u32::try_from(s).ok())?;
-        let init = carry_init(&mut current, line["init"].as_str()).to_owned();
-        Some(SegmentLine { seq, t_ns: line["t_ns"].as_u64().unwrap_or(0), init })
+        Some(SegmentLine { seq, t_ns: line["t_ns"].as_u64(), init: line["init"].as_str().map(str::to_owned) })
     })
+}
+
+/// What to take off the segments' own times: `video.tfdt_base_ns`, and where that is 0 how far the `first`
+/// segment is past `t_ns`, its time in the list. That is 0 too, but for a ring save whose manifest was lost:
+/// the rebuilt one doesn't know the base (docs/recording-format.md, "A rebuilt manifest").
+pub fn segments_base(tfdt_base_ns: u64, first: &fmp4_read::Segment, timescale: u32, t_ns: Option<u64>) -> u64 {
+    match (tfdt_base_ns, t_ns) {
+        (0, Some(t)) => first.time_ns(0, timescale, t).unwrap_or(0),
+        (base, _) => base,
+    }
 }
 
 /// An `.ffconcat` list of `files` (the runs of one take). `starts_ns[i]` is run `i`'s first
@@ -349,17 +361,21 @@ pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
         let read = |name: &str| std::fs::read(child(&video_dir, name)?).map_err(|e| format!("video/{name}: {e}"));
         let mut segments = Vec::new();
         let mut current = String::new();
-        let mut timescale = 0;
-        for SegmentLine { seq, init, .. } in segment_lines(&text) {
-            if init != current {
-                timescale = fmp4_read::read_init(&read(&init)?).map_err(|e| format!("video/{init}: {e}"))?.timescale;
-                current = init;
+        let (mut timescale, mut first_ns) = (0, None);
+        for SegmentLine { seq, t_ns, init } in segment_lines(&text) {
+            if segments.is_empty() {
+                first_ns = t_ns;
+            }
+            if segments.is_empty() || init.as_ref().is_some_and(|i| *i != current) {
+                let init = carry_init(&mut current, init.as_deref());
+                timescale = fmp4_read::read_init(&read(init)?).map_err(|e| format!("video/{init}: {e}"))?.timescale;
             }
             let name = format!("seg-{seq:06}.m4s");
             let segment = fmp4_read::read_segment(&read(&name)?).map_err(|e| format!("video/{name}: {e}"))?;
             segments.push((seq, timescale, segment));
         }
-        return Ok(segment_index(&segments, video.tfdt_base_ns));
+        let base_ns = segments.first().map_or(0, |(_, timescale, s)| segments_base(video.tfdt_base_ns, s, *timescale, first_ns));
+        return Ok(segment_index(&segments, base_ns));
     }
     let file = video.file.as_deref().ok_or("the recording has no video yet (no sealed segment and no WebM)")?;
     let path = child(dir, file)?;

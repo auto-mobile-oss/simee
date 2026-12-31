@@ -67,6 +67,11 @@ const MAX_META_BYTES: u64 = 16 << 20;
 /// The most children one header element may hold: a 16 MiB element of two-byte children would
 /// otherwise build a vector twelve times its size.
 const MAX_CHILDREN: usize = 1 << 18;
+/// The most elements [`index`] reads before the first Cluster, and the most places its SeekHead names: ffmpeg
+/// writes fewer than ten of each.
+const MAX_HEAD_ELEMENTS: usize = 1 << 12;
+/// The most elements [`cluster_time`] looks for a Cluster's time in.
+const MAX_CLUSTER_HEAD: usize = 16;
 /// The most video blocks [`blocks_in`] reads from one range.
 const MAX_BLOCKS: usize = 1 << 20;
 /// The most cue entries one file yields (a Cues element keeps one per track position).
@@ -388,6 +393,8 @@ struct Parser<R> {
 #[derive(Default)]
 struct Head {
     first_cluster: Option<u64>,
+    /// How many elements came before it so far.
+    elements: usize,
     /// Where the Segment ends, as a file offset.
     end: u64,
     /// The elements the SeekHead places, by ID.
@@ -494,21 +501,31 @@ pub fn blocks_in<R: Read + Seek>(mut r: R, index: &Index, range: std::ops::Range
 }
 
 /// The time the Cluster at file offset `at` says, which no block of it is before in a file from ffmpeg.
-/// `None` when it doesn't start with one.
+/// `None` when it says none before its first block.
 pub fn cluster_time<R: Read + Seek>(mut r: R, index: &Index, at: u64) -> Result<Option<u64>> {
     r.seek(SeekFrom::Start(at))?;
     if read_header(&mut r)?.is_none_or(|h| h.id != ID_CLUSTER) {
         return Ok(None);
     }
-    match read_header(&mut r)? {
-        Some(Header { id: ID_CLUSTER_TIMECODE, size: Some(n @ 0..=8), .. }) => {
-            let mut buf = [0u8; 8];
-            let buf = &mut buf[..n as usize];
-            r.read_exact(buf)?;
-            Ok(Some(ticks_to_ns(uint(buf)?, index.info.timecode_scale_ns)))
+    // A checksum or a Void may come before it.
+    for _ in 0..MAX_CLUSTER_HEAD {
+        match read_header(&mut r)? {
+            Some(Header { id: ID_CLUSTER_TIMECODE, size: Some(n @ 0..=8), .. }) => {
+                let mut buf = [0u8; 8];
+                let buf = &mut buf[..n as usize];
+                r.read_exact(buf)?;
+                return Ok(Some(ticks_to_ns(uint(buf)?, index.info.timecode_scale_ns)));
+            }
+            Some(Header { id, size: Some(n), .. })
+                if !matches!(id, ID_CLUSTER | ID_CLUSTER_TIMECODE | ID_SIMPLE_BLOCK | ID_BLOCK_GROUP) =>
+            {
+                let next = r.stream_position()?.checked_add(n).ok_or(Error::Malformed("an element past the end of any file"))?;
+                r.seek(SeekFrom::Start(next))?;
+            }
+            _ => break,
         }
-        _ => Ok(None),
     }
+    Ok(None)
 }
 
 impl<R: Read + Seek> Parser<R> {
@@ -585,6 +602,12 @@ impl<R: Read + Seek> Parser<R> {
                 head.first_cluster = Some(pos - start);
                 break;
             }
+            if let Some(head) = &mut self.head {
+                head.elements += 1;
+                if head.elements > MAX_HEAD_ELEMENTS {
+                    return Err(Error::Malformed("too many elements before the first Cluster"));
+                }
+            }
             if h.id == ID_CLUSTER {
                 self.info.clusters.push(pos - start);
                 pos = self.cluster(body, h.size.map(|s| body.saturating_add(s)))?;
@@ -616,6 +639,9 @@ impl<R: Read + Seek> Parser<R> {
     fn read_seek_head(&mut self, data: &[u8]) -> Result<()> {
         let Some(head) = &mut self.head else { return Ok(()) };
         for (_, seek) in children(data)?.into_iter().filter(|(id, _)| *id == ID_SEEK) {
+            if head.listed.len() >= MAX_HEAD_ELEMENTS {
+                return Err(Error::Malformed("too many entries in the SeekHead"));
+            }
             let (mut id, mut at) = (0, None);
             for (field, d) in children(seek)? {
                 match field {
@@ -1046,6 +1072,35 @@ pub(crate) mod tests {
         let kids = void.repeat(MAX_CHILDREN + 1);
         assert!(matches!(children(&kids), Err(Error::Malformed(_))));
         assert_eq!(children(&void.repeat(MAX_CHILDREN)).unwrap().len(), MAX_CHILDREN);
+    }
+
+    #[test]
+    fn an_index_reads_only_so_many_elements_and_places() {
+        let made = |before: &[Vec<u8>]| {
+            let seg = cat(&[cat(before), info_el(2000.0), tracks(), cat(&clusters())]);
+            index(Cursor::new(cat(&[header(), el(ID_SEGMENT, &seg)])))
+        };
+        let seek = el(ID_SEEK, &cat(&[uint_el(ID_SEEK_ID, u64::from(ID_CUES)), uint_el(ID_SEEK_POSITION, 1)]));
+        let head = |n: usize| el(ID_SEEKHEAD, &seek.repeat(n));
+        assert!(made(&[head(MAX_HEAD_ELEMENTS)]).is_ok());
+        assert!(matches!(made(&[head(MAX_HEAD_ELEMENTS / 2), head(MAX_HEAD_ELEMENTS / 2 + 1)]), Err(Error::Malformed(_))));
+        assert!(made(&[[0xec, 0x80].repeat(1_000)]).is_ok());
+        assert!(matches!(made(&[[0xec, 0x80].repeat(MAX_HEAD_ELEMENTS)]), Err(Error::Malformed(_))));
+    }
+
+    #[test]
+    fn a_clusters_time_may_come_after_other_elements() {
+        let of = |kids: &[Vec<u8>]| {
+            let first = clusters().remove(0);
+            let front = cat(&[info_el(2000.0), tracks(), first]);
+            let file = cat(&[header(), el(ID_SEGMENT, &cat(&[front.clone(), el(ID_CLUSTER, &cat(kids))]))]);
+            let index = index(Cursor::new(&file)).unwrap();
+            cluster_time(Cursor::new(&file), &index, index.info.segment_data_offset + front.len() as u64)
+        };
+        let (void, time, block) = (el(0xec, &[0; 9]), uint_el(ID_CLUSTER_TIMECODE, 70), simple_block(1, 0, true, &[7; 20]));
+        assert_eq!(of(&[void.clone(), el(0xbf, &[0; 4]), time.clone(), block.clone()]), Ok(Some(70_000_000)));
+        assert_eq!(of(&[void.clone(), block, time.clone()]), Ok(None), "a block before it");
+        assert_eq!(of(&[void.repeat(MAX_CLUSTER_HEAD), time]), Ok(None));
     }
 
     #[test]
