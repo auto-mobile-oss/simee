@@ -747,6 +747,14 @@ hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
   portrait and both landscapes, with the camera on the same side as the sweep's.
   Earlier, after the book, tent and open postures (#897), the hinge stayed put and screenshots
   showed the inner screen in all four orientations.
+- **Recordings** hold how the device was held (`device_state.jsonl`, #6295;
+  [record-playback.md](design/record-playback.md)): the hinge from SpringBoard's log, which has one
+  to three poses a fold and where each sweep goes and how fast; the lit screen, its rotation, and
+  whether the screen is on, locked or off. SpringBoard logs nothing at rest, so the angle at the start
+  is the last one in its log, else where simee's `fold` left the hinge (`src.angle: "call"`), else
+  closed or open by the lit screen (`"lit"`). A `fold {continuous: true}` that stays on one side of the
+  swap boundary is logged nowhere, so the track doesn't have it. As the device closes, the outer
+  screen can be the only one lit for up to half a second even where the fold ends on the inner one.
 - **The desktop** shows the screen in use, upright, and switches when the device folds; touches
   and edge swipes on the inner screen are mapped back to its framebuffer (#880,
   [desktop.md](desktop.md)). An iPhone Duo's toolbar gets Fold, Half open and Unfold.

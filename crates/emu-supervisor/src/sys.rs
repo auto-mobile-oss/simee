@@ -1,5 +1,5 @@
 //! The calls `rustix` has no safe wrapper for: installing the filter, its listener's `ioctl`s, a
-//! thread's own mount namespace, another process's limits, and closing what the launcher had open.
+//! thread's own mount namespace, another process's limits, a TAP device, and closing what the launcher had open.
 #![allow(unsafe_code)]
 
 use std::io;
@@ -127,6 +127,28 @@ pub fn inherited(number: RawFd) -> io::Result<OwnedFd> {
     check(unsafe { libc::fcntl(number, libc::F_GETFD) }.into())?;
     // SAFETY: it is open, and it came from the process that ran this one, so no object here owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(number) })
+}
+
+/// Makes the TAP device `name` in this thread's network namespace and returns it: a frame a read or write, never
+/// waiting. The device goes when the last copy of the descriptor does.
+pub fn tap(name: &str) -> io::Result<OwnedFd> {
+    /// `struct ifreq`, with the flags of its union.
+    #[repr(C)]
+    struct Request {
+        name: [u8; libc::IFNAMSIZ],
+        flags: u16,
+        _rest: [u8; 22],
+    }
+    const _: () = assert!(size_of::<Request>() == 40);
+    let mut request = Request { name: [0; libc::IFNAMSIZ], flags: (libc::IFF_TAP | libc::IFF_NO_PI) as u16, _rest: [0; 22] };
+    // The last byte stays zero: it ends the name.
+    let room = request.name.get_mut(..name.len()).filter(|r| r.len() < libc::IFNAMSIZ).ok_or(io::ErrorKind::InvalidInput)?;
+    room.copy_from_slice(name.as_bytes());
+    let flags = rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC;
+    let tun = rustix::fs::open("/dev/net/tun", flags, rustix::fs::Mode::empty())?;
+    // SAFETY: TUNSETIFF reads and writes one `struct ifreq`, which `request` is as large as.
+    check(unsafe { libc::ioctl(tun.as_raw_fd(), libc::TUNSETIFF as _, &raw mut request) }.into())?;
+    Ok(tun)
 }
 
 /// Marks every descriptor but the first three to close when this process runs a program.

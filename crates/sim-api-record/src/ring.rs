@@ -795,6 +795,7 @@ impl Recorders {
                 if self.transcode_worker && self.host.holds_across_calls() {
                     crate::transcode::kick(self.store.root().to_owned());
                 }
+                crate::files::settle_soon(&self.store, &ring.device, &id);
                 Ok(v)
             }
             Err(e) => {
