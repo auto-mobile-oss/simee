@@ -4,8 +4,8 @@
 //! With `stream` the first call starts one `adb logcat` for the device in this (long-running)
 //! process and later calls answer from what it has read, so a window that polls reads its own
 //! device's log over its own connection, and two devices stream independently. A device's stream
-//! lives in a ring of at most [`RING_BYTES`], and stops by itself once nobody has read it for
-//! [`IDLE`], or by [`SILENT`] when it has printed nothing at all: a log nobody shows costs nothing.
+//! lives in a ring of at most `RING_BYTES`, and stops by itself once nobody has read it for
+//! `IDLE`, or by `SILENT` when it has printed nothing at all: a log nobody shows costs nothing.
 //! Without `stream`, or when adb can't reach the
 //! device (not running, no adb, a device it refuses), the answer is what emu wrote to the AVD's
 //! state directory: the console's critical lines and the logcat file, the last boot's too.
@@ -566,7 +566,7 @@ fn app_lines<'a>(lines: impl Iterator<Item = &'a str>, keep: &AppKeep) -> (Vec<S
 const LOGCAT_FROM: &str = r#"t=$1; shift; exec logcat -d -v threadtime -t "$t" "$@""#;
 
 /// The stock path: `logcat -c -b ..` to clear, else one `logcat -d -b ..` from `since` (or the
-/// window back from the guest's clock), the app by uid (API 30+, [`app_filter`]) or by its processes.
+/// window back from the guest's clock), the app by uid (API 30+, `app_filter`) or by its processes.
 pub fn run_stock(sh: &impl Shell, q: &Query, re: Option<&LinePattern>) -> Result<Value, String> {
     let buffers = log_query::logcat_buffer_args(&q.buffers);
     if q.clear {
@@ -642,7 +642,7 @@ const LOGCAT_SINCE: &str = r#"t=$(( $(date +%s) - $1 )); [ "$t" -gt 0 ] || t=0; 
 const ONE_SHOT: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits { timeout: Duration::from_secs(30), max_bytes: 16 << 20 };
 
 /// The device's log lines of the window `last` that `filters` keep, the newest `lines`, oldest
-/// first: one `logcat -d` in the guest, the app found by uid (API 30+, [`app_filter`]) or by its processes.
+/// first: one `logcat -d` in the guest, the app found by uid (API 30+, `app_filter`) or by its processes.
 fn device_lines(
     adb: &sim_android::apps::Adb,
     filters: &Filters,
@@ -1024,7 +1024,7 @@ pub fn logs_watch(android: &Android, d: &sim_android::Device, p: &Value) -> Resu
 
 /// What `logs_watch` reads from its parameters: where to start, how long to wait and the filters.
 /// Read before the device's clock is, so a bad call is refused alike before and after an unpark
-/// ([`crate::android::EARLY`]).
+/// (`android::EARLY`).
 pub fn watch_request(p: &Value) -> Result<(Option<sim_core::log_feed::Cursor>, Duration, Filters), String> {
     let cursor = str_param(p, "cursor").map(sim_core::log_feed::Cursor::parse).transpose()?;
     let wait = match p.get("wait_ms") {

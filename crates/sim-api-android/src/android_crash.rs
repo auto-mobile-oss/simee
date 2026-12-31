@@ -33,7 +33,7 @@ pub fn crash_reports(android: &Android, d: &sim_android::Device, p: &Value) -> R
     }
 }
 
-/// What `crash_reports` refuses by its parameters alone ([`crate::android::EARLY`]).
+/// What `crash_reports` refuses by its parameters alone (`android::EARLY`).
 pub fn crash_reports_request(p: &Value) -> Result<(), String> {
     request(p).map(drop)
 }
@@ -95,7 +95,7 @@ fn crashed(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<(String, V
 
 /// The device's crash reports over `adb`, newest first; `app`'s alone when given. Each DropBox
 /// tag is read by its own `dumpsys`, so one tag's large entries (an ANR's stacks) can't push the
-/// others past [`DUMP`]'s cap. A tag whose dump was cut there (DropBox prints oldest first, so
+/// others past `DUMP`'s cap. A tag whose dump was cut there (DropBox prints oldest first, so
 /// its newest entries are the ones missing) puts a line starting `incomplete:` first in the list.
 /// `stand_ins` reads the apps' stand-ins, only when there is a crash to put them in.
 fn reports(
@@ -147,7 +147,7 @@ fn parsed(out: &str, app: Option<&str>) -> Vec<sim_core::dropbox::Entry> {
 }
 
 /// Every crash entry DropBox holds (`app`'s alone when given), in no order, and the tags whose
-/// dumps reached [`DUMP`]'s cap.
+/// dumps reached `DUMP`'s cap.
 pub fn entries(
     adb: &sim_android::apps::Adb,
     app: Option<&str>,
@@ -220,7 +220,7 @@ fn feed_request(p: &Value) -> Result<(Option<sim_core::failure_feed::Cursor>, Du
 }
 
 /// What `failures_watch` refuses by its parameters alone, in the order the handler reads them
-/// ([`crate::android::EARLY`]).
+/// (`android::EARLY`).
 pub fn failures_watch_request(p: &Value) -> Result<(), String> {
     watched_app(p)?;
     feed_request(p).map(drop)
@@ -298,7 +298,7 @@ mod tests {
 
     const SERIAL: &str = "emulator-5554";
 
-    /// A cap the cut test passes instead of building a dump past [`DUMP`]'s 16 MiB.
+    /// A cap the cut test passes instead of building a dump past `DUMP`'s 16 MiB.
     const CUT: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits { timeout: Duration::from_secs(30), max_bytes: 64 << 10 };
 
     /// One app crash per tag the loop asks for, as each `dumpsys dropbox --print <tag>` prints it.

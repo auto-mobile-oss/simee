@@ -6,7 +6,7 @@
 //! their output are `sim_core::compat`'s.
 //!
 //! Each override should become a mutation-journal entry of kind `compat:<package>:<change>`,
-//! reverted on release (#2462, waiting on the journal): [`journal_override`] is where that
+//! reverted on release (#2462, waiting on the journal): `journal_override` is where that
 //! happens; until it lands, overrides stay until `reset`.
 
 use serde_json::{Value, json};

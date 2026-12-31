@@ -76,3 +76,26 @@ impl<S> std::ops::Deref for TestStore<S> {
         &self.store
     }
 }
+
+/// The sources of the modules here that serve a declared method, for `sim-api`'s test that each one
+/// calls `backend::run`. A test can't `include_str!` another crate's files under Bazel.
+#[doc(hidden)]
+pub const DISPATCH_SOURCE: &str = concat!(
+    include_str!("android_connectivity.rs"),
+    include_str!("android_display_profile.rs"),
+    include_str!("android_app_ops.rs"),
+    include_str!("android_background.rs"),
+    include_str!("android_media_session.rs"),
+    include_str!("android_push_readiness.rs"),
+    include_str!("android_screen_lock.rs"),
+    include_str!("android_haptics.rs"),
+    include_str!("android_keystore.rs"),
+    include_str!("android_transfer.rs"),
+    include_str!("android_wake_unlock.rs"),
+    include_str!("android_logs.rs"),
+    include_str!("android_stand_ins.rs"),
+    include_str!("android_resources.rs"),
+    include_str!("android_app_state.rs"),
+);
+#[doc(hidden)]
+pub const APP_STATE_SOURCE: &str = include_str!("android_app_state.rs");

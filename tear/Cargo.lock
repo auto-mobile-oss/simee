@@ -2399,6 +2399,8 @@ dependencies = [
  "simee-api-core",
  "simee-core",
  "simee-emu-avd",
+ "simee-trace",
+ "tungstenite",
 ]
 
 [[package]]

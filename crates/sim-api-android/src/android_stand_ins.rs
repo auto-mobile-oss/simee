@@ -15,7 +15,7 @@ use crate::android_logs::{Filters, Query, SCAN_ALL, run_native, run_stock};
 use crate::android_users::{stock_adb, users_native_check};
 use crate::params::str_param;
 
-/// The app asked for: what the call is refused for by its parameters alone ([`crate::android::EARLY`]).
+/// The app asked for: what the call is refused for by its parameters alone (`android::EARLY`).
 pub fn app(p: &Value) -> Result<Option<&str>, String> {
     str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()
 }

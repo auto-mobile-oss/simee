@@ -29,10 +29,13 @@ pub(crate) use sim_api_android::{
 // Only the iOS backend waits on the mark.
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use sim_api_base::pointer_mark;
+// Off macOS only tests name it.
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use sim_api_base::ios_hang;
 pub(crate) use sim_api_base::{
     a11y, a11y_audit, app_state, audio_permission, build_app, call_spans, call_trace, contrast, device_queue, devtools, drives, ime_typing,
-    in_set, install_guard, ios_failures, ios_hang, ios_logs, ios_memory, manufacturer_profile, mcp_front, memtools, mic_source, places,
-    shrink, startup, swipe_edge, synthesize, ui_symbols, wear, work_dir,
+    in_set, install_guard, ios_failures, ios_logs, ios_memory, manufacturer_profile, mcp_front, memtools, mic_source, places, shrink,
+    startup, swipe_edge, synthesize, ui_symbols, wear, work_dir,
 };
 pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
 mod act_around;

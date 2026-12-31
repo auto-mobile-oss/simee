@@ -530,26 +530,12 @@ mod tests {
                         include_str!("screen_reader_nav.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("android.rs"),
-                        include_str!("../../sim-api-android/src/android_connectivity.rs"),
-                        include_str!("../../sim-api-android/src/android_display_profile.rs"),
                         include_str!("android_locale.rs"),
-                        include_str!("../../sim-api-android/src/android_app_ops.rs"),
-                        include_str!("../../sim-api-android/src/android_background.rs"),
-                        include_str!("../../sim-api-android/src/android_media_session.rs"),
-                        include_str!("../../sim-api-android/src/android_push_readiness.rs"),
-                        include_str!("../../sim-api-android/src/android_screen_lock.rs"),
                         include_str!("android_ctrlproxy.rs"),
-                        include_str!("../../sim-api-android/src/android_haptics.rs"),
-                        include_str!("../../sim-api-android/src/android_keystore.rs"),
                         include_str!("prototype.rs"),
                         include_str!("ble_peripheral.rs"),
-                        include_str!("../../sim-api-android/src/android_transfer.rs"),
-                        include_str!("../../sim-api-android/src/android_wake_unlock.rs"),
-                        include_str!("../../sim-api-android/src/android_logs.rs"),
-                        include_str!("../../sim-api-android/src/android_stand_ins.rs"),
                         include_str!("add_files.rs"),
                         include_str!("content_seed.rs"),
-                        include_str!("../../sim-api-android/src/android_resources.rs"),
                         include_str!("android_widgets.rs"),
                         include_str!("host_app.rs"),
                         include_str!("host_test.rs"),
@@ -559,11 +545,16 @@ mod tests {
                     )
                 }
             };
+            // The Android modules below this crate hand over their own source.
+            let source = match platform {
+                Platform::Ios => source.to_owned(),
+                Platform::Android => [source, sim_api_android::DISPATCH_SOURCE].concat(),
+            };
             // An app's lifecycle (#2442): one module per platform runs each of its methods by name.
             if crate::app_state::METHODS.contains(m) {
                 let module = match platform {
                     Platform::Ios => include_str!("ios/app_state.rs"),
-                    Platform::Android => include_str!("../../sim-api-android/src/android_app_state.rs"),
+                    Platform::Android => sim_api_android::APP_STATE_SOURCE,
                 };
                 assert!(module.contains("crate::backend::run(\n        method,"), "{m} on {} doesn't call backend::run", platform.as_str());
                 continue;
