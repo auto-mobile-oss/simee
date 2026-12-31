@@ -119,6 +119,29 @@ def phases(log, end):
     return [(names[i], times[i], times[i + 1]) for i in range(len(names))], end
 
 
+def context(stack):
+    """Whom the kernel was working for, and the system call or work function: `stack` is from the leaf up."""
+    names = set(stack)
+    call = next((n for n in stack if n.startswith("__arm64_sys_")), None)
+    work = None
+    if "process_scheduled_works" in names:
+        below = stack[: stack.index("process_scheduled_works")]
+        work = next((n for n in reversed(below) if n != "process_one_work"), None)
+    if any(n.startswith("el1h_64_irq") for n in names):
+        kind = "an interrupt and its softirqs"
+    elif "el0_svc" in names:
+        kind = "a system call"
+    elif names & {"el0_da", "el0_ia"}:
+        kind = "a program's page fault"
+    elif "kthread" in names:
+        kind = "a kernel thread"
+    elif "do_idle" in names:
+        kind = "the idle loop"
+    else:
+        kind = "other (boot, or a chain cut short)"
+    return kind, call, work
+
+
 class Totals:
     def __init__(self, clock):
         self.clock = clock
@@ -136,7 +159,8 @@ class Totals:
             row[1] += ns
 
     def table(self, name, top=None):
-        rows = sorted(self.by[name].items(), key=lambda kv: -kv[1][1])
+        # By instructions: one preempted step, scaled up, would top a table ordered by time.
+        rows = sorted(self.by[name].items(), key=lambda kv: -kv[1][0])
         print(f"\n{name}\n{'time':>7} {'instr':>7} {'ns/instr':>9}")
         for key, (count, ns) in rows[:top]:
             print(f"{100 * ns / self.ns:6.2f}% {100 * count / self.count:6.2f}% {ns / count:9.1f}  {key}")
@@ -187,7 +211,13 @@ def main():
                 stack = [name] + [symbols.look(a - 4)[0] for a in callers]
                 what = activity(stack)
                 keys += [("level", "EL1"), ("activity", what), ("module", module), ("function", f"{name} [{module}]")]
-                for above in {f for f in stack}:
+                whom, call, work = context(stack)
+                keys.append(("context", whom))
+                if call:
+                    keys.append(("system call", call.removeprefix("__arm64_sys_")))
+                if work:
+                    keys.append(("work item", work))
+                for above in set(stack):
                     keys.append(("function with its callees", above))
                 if kind in ("system-register", "cache-tlb-at"):
                     keys.append(("system instructions", f"{system_name(word)} in {name}"))
@@ -202,6 +232,9 @@ def main():
     print(f"symbols: {len(symbols.rows)}; clock cost taken off each sample: {clock:.1f} ns")
     boot.table("level")
     boot.table("instruction class")
+    boot.table("context")
+    boot.table("system call", 20)
+    boot.table("work item", 20)
     boot.table("activity")
     boot.table("module", args.top)
     boot.table("function", args.top)

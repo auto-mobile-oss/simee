@@ -157,7 +157,7 @@ jobs:
           name: soft-arm-android-log-native-${{ matrix.native }}-cores-${{ matrix.cores }}
           path: |
             target/soft-arm-boot/android.log
-            target/soft-arm-boot/samples
+            target/soft-arm-boot/samples*
             target/soft-arm-boot/kallsyms
             target/soft-arm-boot/modules
             target/soft-arm-boot/cmdline
