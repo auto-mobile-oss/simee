@@ -36,6 +36,7 @@
 - `startup.rs` (`startup_time` (#166): the parameters and answer both platforms share, over `sim_core::startup`, with the Android starts from `sim-android` and the iOS ones from `ios.rs`)
 - `swipe_edge.rs` (`swipe {edge}` with no points, #4781: the screen's size read, then the swipe in pixels)
 - `synthesize.rs` (`audio_synthesize`, #2950: text to a WAV on the host; Linux runs `espeak-ng` from PATH with an argv list, other hosts answer `unsupported`; phrases cached by a hash of engine, voice, rate and text; `synthesize/tests.rs` puts a fake `espeak-ng` script on a test PATH)
+- `text_file.rs` (a file a parameter names, read with a size limit)
 - `ui_symbols.rs` (`ui_updates` on iOS, #734: each view's body file and line from the build's dSYM, found by parameter, beside the bundle or by Spotlight; `nm`, `swift-demangle` and `atos` with a timeout, cached by UUID)
 - `wear.rs` (`wear` on Android, #2523: stock only; ambient by the power keys read back from `dumpsys power`, and the tile, complication and watch face broadcasts with their answers read)
 - `work_dir.rs` (the folder of one run on host ART: removed when the run ends, also what its app closed or locked, and what killed processes left)

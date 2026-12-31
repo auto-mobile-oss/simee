@@ -3469,6 +3469,7 @@ dependencies = [
  "simee-api-core",
  "simee-core",
  "simee-emu-avd",
+ "simee-emu-proto",
  "simee-trace",
  "tungstenite",
 ]
@@ -3804,6 +3805,7 @@ name = "simee-emu-arm64stub"
 version = "0.7.1"
 dependencies = [
  "libc",
+ "simee-emu-stubproto",
 ]
 
 [[package]]
@@ -4003,6 +4005,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-shootdown"
+version = "0.7.1"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "simee-emu-sparse"
 version = "0.7.1"
 dependencies = [
@@ -4011,6 +4020,10 @@ dependencies = [
  "simee-emu-blockmath",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "simee-emu-stubproto"
+version = "0.7.1"
 
 [[package]]
 name = "simee-emu-supervisor"
@@ -4060,6 +4073,7 @@ dependencies = [
  "simee-emu-pipeframe",
  "simee-emu-proto",
  "simee-emu-rammap",
+ "simee-emu-shootdown",
  "simee-emu-sparse",
  "simee-emu-ticks",
  "simee-emu-virtq",

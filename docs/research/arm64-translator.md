@@ -104,6 +104,37 @@ again in the child, in the host's kernel, not to the supervisor). Neither the se
 were within 10%. The SVE test failed with the frame's truncation removed (run
 [52797008557](https://github.com/auto-mobile-oss/simee/actions/runs/52797008557)).
 
+### A trapped call before and after tracing
+
+`scripts/bench/arm64-trap.sh` measures the cost of a trapped call and a fault for the stub before tracing (5c2caede04), the
+traced one, and the traced one a second time, and for interpreted guest code. The hosted figures, from six runners, are in
+[benchmarks.md](../benchmarks.md#linux-arm64-without-kvm-what-a-trapped-system-call-and-a-page-fault-cost-in-native-guest-code-6234).
+The figures above this heading are of the signal handler design.
+
+How precisely it measures, in run [52955224487](https://github.com/auto-mobile-oss/simee/actions/runs/52955224487):
+
+- **The same binaries twice**, over 30 pairs, differed by at most 0.5% for the guest's system call and first touch, so a
+  change of 1% there is a real one. The stub alone is within 1% too, except its one-processor call (-9 to +4%) and
+  two-processor fault (-3 to +5%).
+- **A second run** of all six jobs ([52976676386](https://github.com/auto-mobile-oss/simee/actions/runs/52976676386),
+  other runners) put the change from before to traced within 1 point of the first on every guest row, and within 10 points
+  on the stub rows.
+- **The one-processor call** of the stub is its least steady value: in both runs a runner or two had it over the 0.10
+  budget (up to 0.27).
+- **Between kinds of runner** the absolute figures differ widely: a guest system call, traced, is 33.2 µs on
+  Neoverse-N2 and 25.6 µs on Neoverse-V3, and a fault of the stub alone on one processor 58 µs and 26 µs. Only arms of
+  one job are compared.
+- **Placement** matters more than anything else: a trapped call through the stub before tracing is 2.4 µs across two
+  processors and 28 µs on one. The script measures both, and as the host places them.
+- **What it can't say:** what a whole Android boot costs either way, or anything about a host with 16 KiB pages.
+
+```bash
+scripts/bench/arm64-trap.sh --image <sdk>/system-images/android-36/default/arm64-v8a
+```
+
+On a Mac, `--container <id>` runs it in an arm64 Linux container under the Mac's own quiet gate; `--build-only` and
+`--no-build` build ahead of a quiet time.
+
 ## The interpreter's speed
 
 The first kernel boot on the board (#6233) ran 21 million guest instructions a second. A `sample` of it showed the

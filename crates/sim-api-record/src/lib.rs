@@ -482,6 +482,8 @@ pub(crate) struct Recorders {
     audio_sources: std::sync::RwLock<Arc<audio::AudioSources>>,
     /// What starts the reader of a device's state (its hinge, lit screen, rotation; #6295).
     device_state_sources: std::sync::RwLock<Arc<device_state::Sources>>,
+    /// What says which two screens a foldable has for a stock take, which reads no device state (#6295).
+    device_displays: std::sync::RwLock<Arc<device_state::Displays>>,
     /// The Android devices recorded here whose guest rotations become events (#1344).
     rotations: Mutex<HashMap<String, sim_android::display::RotationWatch>>,
     /// Tests: this process is a one-shot caller.
@@ -626,6 +628,11 @@ impl Recorders {
                 device_state::no_sources
             } else {
                 device_state::host_sources
+            })),
+            device_displays: std::sync::RwLock::new(Arc::new(if hermetic {
+                device_state::no_displays
+            } else {
+                device_state::host_displays
             })),
             rotations: Mutex::default(),
             #[cfg(test)]

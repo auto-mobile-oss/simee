@@ -40,6 +40,7 @@ pub mod shrink;
 pub mod startup;
 pub mod swipe_edge;
 pub mod synthesize;
+pub mod text_file;
 pub mod ui_symbols;
 pub mod wear;
 pub mod work_dir;

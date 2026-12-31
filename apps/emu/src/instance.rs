@@ -1882,7 +1882,7 @@ impl BootPlan {
 }
 
 impl BootPlan {
-    /// For a guest on KVM: has the guest's graphics driver sleep while it waits for the host, in memory (#5470,
+    /// For a guest on KVM, when asked for: has the guest's graphics driver sleep while it waits for the host, in memory (#5470,
     /// `emu_avd::vendor_fix::sleeping_waits`), `var` being `EMU_GUEST_WAITS`'s value. Whether this boot has it: not one as
     /// shipped, nor an image with another driver.
     #[cfg_attr(not(soft), allow(dead_code))]
@@ -1897,7 +1897,7 @@ impl BootPlan {
         let changed = self.lay_over_system(patch);
         if changed {
             eprintln!(
-                "emu: Android's graphics driver is changed in memory: it sleeps while it waits for the renderer ({}=stock boots it as shipped)",
+                "emu: Android's graphics driver is changed in memory: it sleeps while it waits for the renderer, as {}=sleep asks (apps crash more with it, #6310)",
                 emu_avd::vendor_fix::WAITS_ENV
             );
         }
@@ -4157,15 +4157,16 @@ mod tests {
         assert!(!phone.to_string().contains("vendor    fix"), "{phone}");
     }
 
-    /// On KVM the guest's waits for the host are changed beside the other patches (#5470), but not on a boot as shipped or with
-    /// `EMU_GUEST_WAITS=stock`, and an image without the driver they are for boots as it is.
+    /// On KVM the guest's waits for the host are changed beside the other patches (#5470) only with `EMU_GUEST_WAITS=sleep`, not
+    /// on a boot as shipped, and an image without the driver they are for boots as it is.
     #[test]
     fn the_guests_waits_are_changed_beside_the_other_patches() {
         let s = sdk("waits");
         let avd = s.env.load("x86").expect("load");
         let system = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone();
         let mut p = BootPlan::new(&avd, &Opts::default(), None);
-        assert_eq!(p.sleep_in_waits(&avd, None), Ok(false), "no vendor partition to change");
+        assert_eq!(p.sleep_in_waits(&avd, None), Ok(false), "not asked for");
+        assert_eq!(p.sleep_in_waits(&avd, Some("sleep")), Ok(false), "no vendor partition to change");
         assert_eq!(p.sleep_in_waits(&avd, Some("stock")), Ok(false));
         assert!(p.sleep_in_waits(&avd, Some("off")).is_err());
         assert!(!p.lay_over_system(Default::default()));
@@ -4176,7 +4177,7 @@ mod tests {
         assert_eq!(system(&p).as_deref(), Some(&vec![(7, vec![1]), (9, vec![1])]));
 
         let mut shipped = BootPlan::new(&avd, &Opts { unmodified_image: true, ..Opts::default() }, None);
-        assert_eq!(shipped.sleep_in_waits(&avd, None), Ok(false));
+        assert_eq!(shipped.sleep_in_waits(&avd, Some("sleep")), Ok(false));
         assert_eq!(system(&shipped), None);
     }
 

@@ -76,6 +76,9 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
 | [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
+| [Android app lifecycle](#android-app-lifecycle-against-adb) | install 98.1 ms, launch 395 ms, terminate 19.9 ms, uninstall 25.5 ms | `adb`/`am`: 83.8, 383, 30.4, 41.8 ms | M3 Max, 2026-12-31 | `scripts/bench/android-lifecycle.py` |
+| [`host_test` against `bazel test`](#host_test-on-host-art-against-bazel-test) | 19 tests 0.41 s, 126 tests 0.83 s, 17,073 tests 11.2 s | `bazel test` 0.74, 1.09, 6.21 s | M3 Max, 2026-12-31 | `scripts/bench/host-test.sh` |
+| [iOS gestures](#ios-gestures) | swipe 324 ms, pinch 323 ms (both 300 ms gestures), 5-finger tap 59.6 ms | no stock tool | M3 Max, 2026-12-31 | `scripts/bench/ios-api.py --suite gestures` |
 | [Screenshot and tap as a command, iOS](#screenshot-and-tap-as-a-command-ios) | screenshot 13.9 ms, tap 57.4 ms via `simee serve`; 96.1, 143.0 ms in its own process | `simctl io screenshot` 479.0 ms; no tap | M3 Max, 2026-12-30, simee 0.7.1 | `scripts/bench/ios-command.sh` |
 | [Screenshot as a command, Android](#screenshot-as-a-command-android) | 11.2 ms via `simee serve`, 11.0 ms in its own process | SDK emulator, `adb exec-out screencap` 536.6 ms on software graphics, 537.0 ms with `-gpu host` | M3 Max, 2026-12-29, simee 0.7.1 | `scripts/bench/android-command.sh` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
@@ -1119,6 +1122,26 @@ command is `adb screencap`. simee's PNG is about a fifth larger than `screencap`
 with other settings, so the two don't show how much simee changed. Reproduce: `scripts/bench/android-command.sh`,
 then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
 
+### Android app lifecycle against adb
+
+The same test app installed, started, brought to the front, opened by URL, stopped and removed, through `simee serve` on one
+open connection and through `adb install` and `am`/`pm`, one process per step. API 36 `google_apis` (userdebug) on emu,
+median of 3 cycles a round, 3 rounds, 2026-12-31, M3 Max (16 CPUs, 128 GB), macOS 27.3.1, simee f6a16d4f6, quiet-host
+protocol. An earlier run the same day was over its noise budget for install and uninstall and isn't used.
+
+| ms | simee | adb |
+| --- | ---: | ---: |
+| install | 98.1 | 83.8 |
+| launch (cold) | 395 | 383 |
+| front (`restart: false` on the running app) | 31.6 | 28.0 |
+| open_url | 22.5 | 27.0 |
+| terminate | 19.9 | 30.4 |
+| uninstall | 25.5 | 41.8 |
+
+simee is slower at install, launch and front, and faster at open_url, terminate and uninstall.
+
+`python3 -I scripts/bench/android-lifecycle.py --device <avd> --serial emulator-<port>`
+
 ### Frame pacing, iOS
 
 Launcher jank on a simulator booted by simee: the home button, then 10 swipes up and down the
@@ -1505,6 +1528,41 @@ target dir) and after against the same device back to back:
 
 A 300 ms swipe's motion now takes 300 ms within 1% quiet and loaded (it took 18% and 33% longer);
 the call ends one sample step (17 ms) after the last move, when the finger lifts, as planned.
+
+### `host_test` on host ART against `bazel test`
+
+A module's unit tests through `simee host-test`, on host ART (the native backend) and through `bazel test` (the stock one):
+the whole command's wall time, warm, median of 3 runs a round, 3 rounds. The same tests passed on both. 2026-12-31, M3 Max
+(16 CPUs, 128 GB), macOS 27.3.1, simee f6a16d4f6, quiet-host protocol.
+
+| Module of `ondevice/android` | Tests | Processes | host ART, s | `bazel test`, s |
+| --- | ---: | ---: | ---: | ---: |
+| `:playground:demos` | 19 | 1 | 0.41 | 0.74 |
+| `:test-plan-validation` | 126 | 1 | 0.83 | 1.09 |
+| `:protocol` | 17,073 | 1 | 11.20 | 6.21 |
+| `:protocol` | 17,073 | 2 | 8.29 | 5.87 |
+
+host ART is faster on the two small modules and slower on `:protocol`.
+
+`scripts/bench/host-test.sh`
+
+### iOS gestures
+
+One call each through a release `simee serve`, iPhone 17 Pro on iOS 27.2, median of 10 calls a round, 3 rounds,
+2026-12-31, M3 Max (16 CPUs, 128 GB), macOS 27.3.1, simee f6a16d4f6, quiet-host protocol. A call takes as long as the
+gesture it plays plus simee's own time. `simctl` has no touch input, so there is no stock value.
+
+| Call | Planned gesture, ms | Call, ms |
+| --- | ---: | ---: |
+| `tap` (default hold) | 40 | 49.1 |
+| `swipe` | 300 | 324 |
+| `pinch` | 300 | 323 |
+| `multi_touch` tap, 2 / 5 fingers | 50 | 58.3 / 59.6 |
+| `multi_touch` swipe, 2 fingers | 300 | 325 |
+| `drag_path`, 3 points | 400 | 408 |
+| `drag_and_drop` (defaults) | 1300 | 1309 |
+
+`python3 -I scripts/bench/ios-api.py --suite gestures`
 
 ## Desktop: Rune's native Metal backend against wgpu
 
@@ -2134,6 +2192,8 @@ With no log at all, by the same calculation, the time to quiet changed by -8.8% 
 
 ### Linux with KVM: Android's graphics driver sleeps while it waits (#5470)
 
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
+
 One build of emu (dd99aad09) on its own x86 board: the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`), against the default. What the
 default changes: [android.md](android.md#what-emu-changes-in-the-android-image). The SDK emulator was not in the run. API 36 `default` x86_64,
 720x1280@320, 4 vCPUs and 2 GB, `lavapipe-26.2.8-12`, warm boots, 2026-12-26. 36 pairs: 6 on each of 6 `ubuntu-24.04` runners (4 vCPUs; 3 with a Xeon
@@ -2234,6 +2294,8 @@ failed and no pair was dropped.
 
 ### Linux with KVM: longer sleeps in the graphics driver's waits (#5582)
 
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
+
 One build of emu on its own x86 board: the driver's sleeps of 1 and then 2 µs, as [above](#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)
 (a switch only the bench branch has), against the default of 50 and then 100 µs. These changes come on top of that section's. The SDK emulator was not in the run. x86_64 images, 720x1280@320, 4 vCPUs and 2 GB,
 `lavapipe-26.2.8-12`, warm boots, 2026-12-27. 24 pairs an image: 4 on each of 6 `ubuntu-24.04` runners (4 vCPUs), the order alternating. No boot failed and no pair was dropped.
@@ -2328,6 +2390,8 @@ without them, each time with `subscriptionId 1 is not in the list of valid subsc
 
 ### Linux with KVM: the graphics driver's sleeps on API 37 and 36.1 (#5623)
 
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
+
 One build of emu on its own x86 board: the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`) against the default, which has the 50 and 100 µs sleeps of
 [the section above](#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582). The SDK emulator was not in the runs. x86_64 images, 720x1280@320, 4 vCPUs and 2 GB,
 `lavapipe-26.2.8-12`, warm boots, 2026-12-27. 24 pairs an image: 4 on each of 6 `ubuntu-24.04` runners (4 vCPUs), the order alternating, by
@@ -2398,6 +2462,8 @@ per-frame numbers and frame times are left out.
 | RSS of the process tree, MB | 2518 | 2513 | no clear change (-0.5 to +0.1) | 24 |
 
 ### Linux with KVM: the graphics driver's sleeps with 16 KiB pages (#5623)
+
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
 
 [The section above](#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623)'s comparison and method on the `google_apis_ps16k` images, whose guests have 16 KiB pages: 24 pairs an image, 4 on each of 6 `ubuntu-24.04`
 runners, 2026-12-27 to 28 (UTC), [run 52186037237](https://github.com/auto-mobile-oss/simee/actions/runs/52186037237). All devices booted and no pair was dropped. The SDK emulator was not in the run.
@@ -2481,6 +2547,8 @@ so their launcher rows are CPU over the same swipes, not the same frames.
 | RSS of the process tree, MB | 2768 | 2784 | no clear change (-0.4 to +0.7) | 24 |
 
 ### Linux with KVM: the graphics driver's sleeps on watches and TV (#5623)
+
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
 
 [The sections above](#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623)' comparison and method, with scenes for these devices: 24 pairs an image, 4 on each of 6 `ubuntu-24.04` runners, 2026-12-28 (UTC). All devices booted and no pair was dropped.
 The SDK emulator was not in the runs.
@@ -2591,6 +2659,8 @@ TV: 1920x1080@320, driven by arrow keys (`adb shell input keyevent`), [run 52269
 | RSS of the process tree, MB | 2429 | 2428 | no clear change (-0.4 to +0.3) | 24 |
 
 ### Linux with KVM: the graphics driver's sleeps on Play Store images (#5968)
+
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
 
 [The sections above](#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623)' comparison on the Play Store phones of API 35 and 36, whose driver emu changes in place in the compressed `/vendor`:
 one build of emu, the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`) against the default. The SDK emulator was not in the runs. 720x1280@320, 4 vCPUs and 2 GB, `lavapipe-26.2.8-12`,
@@ -2751,6 +2821,8 @@ are one configuration measured twice. 2026-12-26, simee 4a5d33d, 18 pairs on 6 o
 Worse on simee's board: about half again as many halt and host interrupt exits during the Compose scroll, inside a total that is 62% lower.
 
 #### Both on SwiftShader
+
+Measured when emu made the guest's graphics driver sleep while it waits by default, which it no longer does (#6310): emu's CPU and exit counts while Android draws, the halt exits among them, aren't those of a default boot now.
 
 The same comparison with both emulators told to draw with SwiftShader (`-gpu swiftshader_indirect`), so that the renderer is no longer what differs most
 ([#3286](https://github.com/auto-mobile-oss/simee/issues/3286)). simee 0c1837b (main's e056f46dd and this suite) and the SDK emulator 37.3.10, 2026-12-29,
@@ -2939,6 +3011,44 @@ that are copied along with one (#4837), about the first two again: starts of `tr
 ([run 52657339422](https://github.com/auto-mobile-oss/simee/actions/runs/52657339422), two runners with an EPYC 9V74, 2026-12-29, geometric means of 6 alternated
 rounds on each), and on three with an Intel CPU 0.84, 0.86 and 0.89, and 0.85, 0.85 and 0.85 ([run 52682046744](https://github.com/auto-mobile-oss/simee/actions/runs/52682046744),
 two Xeon 6975P-C and a Xeon Platinum 8370C, 2026-12-30, the same way). None of them has been measured against QEMU by these rules.
+
+### Linux arm64 without KVM: what a trapped system call and a page fault cost in native guest code (#6234)
+
+Native guest user code (`EMU_ARM_NATIVE=1`, off by default) with two versions of its stub, **before** (a signal handler in the stub, 5c2caede04) and
+**traced** (`ptrace`, [#6374](https://github.com/auto-mobile-oss/simee/pull/6374)), and the same guest **interpreted**. 2026-12-31, six `ubuntu-24.04-arm`
+runners (image 20261213.212.1, kernel 7.0, 4 vCPUs, 4 KiB pages; 4 Neoverse-N2, 2 Neoverse-V3), 30 pairs for each row: 5 rounds on each, every arm in turn,
+each round starting one arm later. The guest is API 36's `default` arm64 kernel with [a static program](research/arm64-translator/guest-bench.c) as `/init`.
+[Run 52955224487](https://github.com/auto-mobile-oss/simee/actions/runs/52955224487) at 17a306a13, by `.github/workflows/arm64-trap-bench.yml`:
+`scripts/bench/arm64-trap.sh --image <system-images/android-36/default/arm64-v8a> --rounds 5` on each, the table by `scripts/bench/paired.py --base traced`.
+
+"Traced against" is how much the traced stub is above (+) or below (-) the other arm, with its 95% interval.
+
+| Measure | before | traced | traced against before | interpreted | traced against interpreted |
+| --- | --- | --- | --- | --- | --- |
+| In the guest: a system call (`getpid`), µs | 30.2 | 33.0 | +10% (+9 to +11) | 19.7 | +73% (+66 to +80) |
+| In the guest: a first touch of a page, µs | 300 | 305 | +2% (+2 to +3) | 252 | +23% (+21 to +25) |
+| In the guest, host pinned to one processor: a system call, µs | 44.3 | 32.6 | -25% (-29 to -21) | 19.7 | +60% (+49 to +71) |
+| In the guest, one processor: a first touch of a page, µs | 402 | 356 | -11% (-12 to -9) | 252 | +37% (+28 to +45) |
+| The stub alone, placed by the host: a trapped call, ns | 2,311 | 11,272 | +401% (+370 to +433) | | |
+| The stub alone, placed by the host: a page fault, ns | 7,524 | 23,717 | +209% (+190 to +230) | | |
+| The stub alone, on two processors: a trapped call, ns | 2,353 | 11,258 | +394% (+365 to +426) | | |
+| The stub alone, on two processors: a page fault, ns | 28,941 | 27,331 | no clear change (-11 to +4) | | |
+| The stub alone, on one processor: a trapped call, ns | 28,017 | 7,113 | -75% (-77 to -73) | | |
+| The stub alone, on one processor: a page fault, ns | 70,982 | 57,632 | -24% (-31 to -16) | | |
+
+- **Worse with the traced stub:** a system call and a first touch in the guest, a trapped call and a fault of the stub alone placed by the host, and a
+  call across two processors. Better with everything on one processor, in the guest and alone.
+- **The stub alone repeats a trap with no work between.** In the guest the kernel's work comes between, and tracing adds 2.8 µs to a system call, not 9.
+  The likely reason is that back to back, neither side of the old stub ever stops looking for the other; that was not measured.
+- **The noise:** the traced binaries ran twice in every round. The two differed by no clear change on every row: within 1% on all but the one-processor
+  call (-9 to +4) and the two-processor fault (-3 to +5).
+- **The whole run repeats:** [run 52976676386](https://github.com/auto-mobile-oss/simee/actions/runs/52976676386), the same day at a5e241d3f on six other
+  runners (5 Neoverse-N2, 1 Neoverse-V3), gave +10%, +2%, -26% and -11% for the four guest rows, in the table's order.
+- **No guest run failed and no pair was dropped.** Every native guest run is refused unless `emu` counted at least the system calls and faults the guest
+  made: 100,037 calls for 100,000, and 32,812 faults for 16,384 first touches (two for each).
+- **Spread inside a runner:** the interquartile range over the median of 5 rounds was under 0.03 on every guest row. Four stub values on three runners were
+  over the 0.10 budget: a one-processor call (0.27 traced on one, 0.23 before on another), a two-processor fault (0.14, the second traced arm) and, on one,
+  before's fault placed by the host (0.58).
 
 ## Not yet measured
 

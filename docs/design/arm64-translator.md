@@ -75,7 +75,8 @@ Not built:
   requires them;
 - asynchronous SError, and `ISR_EL1`, which `Env` has to answer;
 - a `WFE` event register: `WFE` is only handed to the caller;
-- a store-exclusive compares the bytes with what the load saw, so another vCPU's write of the same value goes unseen;
+- a store-exclusive compares the bytes with what the load saw, so another vCPU's writes that put the old value back go
+  unseen ([Several vCPUs](#several-vcpus));
 - barriers, acquire and release are the host's full fence; a store-release has one after it too, so that a later
   load-acquire stays after it.
 
@@ -85,8 +86,8 @@ Not built:
 (`hv/arm.rs`; `hv/soft_arm.rs`), with `emu-gicv3`'s GIC and timers and PSCI shared with `hv/hvf.rs`. Without the
 variable nothing changes. It is for hosts without a hypervisor; on a Mac it is a fast loop to debug in.
 
-One vCPU: a machine that asks for more gets one. No guest clock commands, profiler or suspend to RAM. Every 30 s it
-says how much it has run and which interrupts it took.
+It runs the machine's vCPUs, at most 16, each on a host thread of its own ([Several vCPUs](#several-vcpus)). No guest
+clock commands, profiler or suspend to RAM. Every 30 s each vCPU says how much it has run and which interrupts it took.
 
 A graphics blob is memory the host mapped, not the hypervisor: the interpreter keeps its own map of it
 (`hv/soft_arm.rs`), and Metal memory and the renderer's own pages are off. Android's timeouts are stretched 50 times
@@ -100,12 +101,16 @@ minutes, the package manager was ready at 77 and the activity manager at 117; th
 timeouts, killed the system server. No first boot at 50 times has finished yet. System UI still got one "isn't
 responding" report, and `adb` commands take from seconds to minutes.
 
+On GitHub's `ubuntu-24.04-arm` the first boot reaches `sys.boot_completed` on 1, 2 and 4 vCPUs, interpreted and with
+native user code, and 4 was the quickest of these (single runs; [benchmarks-pending.md](../benchmarks-pending.md)).
+
 **Missed graphics pings.** The renderer's render thread says it is going to sleep and doesn't look at its ring
 again, so a guest that wrote to the ring just before, having read that the thread was awake, sends no ping. The
 guest's waiting thread is real-time: it spins, then sleeps a microsecond at a time, which is less than this CPU takes
 to handle the timer's interrupt. On one vCPU nothing else in the guest then runs again (rcu and workqueue stall
-reports, about 3,000 interrupts a second, all the virtual timer's). Hosted boots ended so about half an hour in, with
-every render thread asleep. So on this CPU the emulator pings every ring every 100 ms (`virtio/gpu.rs`,
+reports, about 3,000 interrupts a second, all the virtual timer's). Hosted boots on one vCPU ended so about half an hour
+in, with every render thread asleep. With more vCPUs the same spin takes one of them for as long as it lasts, and as
+many spinners as vCPUs would be the same stop. So on this CPU the emulator pings every ring every 100 ms (`virtio/gpu.rs`,
 `wake_rings`). The renderer's side is unchanged.
 
 `scripts/soft-arm-android.sh <emu> <avd>` boots an AVD on it; `soft-arm-boot.yml` runs both scripts on
@@ -113,18 +118,46 @@ every render thread asleep. So on this CPU the emulator pings every ring every 1
 `scripts/soft-arm-boot.sh <system-image-dir>` boots an image's kernel and ramdisk. CPU 0 prints how many instructions
 it ran when it stops, and every 30 s.
 
+## Several vCPUs
+
+Each vCPU has its own thread, registers, software TLB, timers, redistributor and CPU interface; the distributor, guest
+RAM and the devices are shared (`hv/soft_arm/smp.rs`). PSCI `CPU_ON` and `CPU_OFF` turn a thread's vCPU on and off.
+A change of the GIC that another vCPU must see (an SGI, a device's line, a write of the distributor) marks it and wakes
+it from `wfi`, or signals its stub's thread. A `WFE` gives up the host CPU.
+
+- **Invalidation.** A vCPU makes its own `TLBI` at once. The Inner Shareable forms, and `IC IALLU`, are also gathered,
+  and at its next `DSB` it posts them to every other vCPU and waits until each has made them, between two of its
+  instructions, or is parked in `wfi` or off, running nothing, and makes them before it runs again
+  (`crates/emu-shootdown`, with a loom model). A vCPU that waits serves its own mailbox, so two that ask each other end.
+  Past 32 operations a batch becomes one that drops everything (`emu-a64walk`'s `Batch`, proved).
+- **Exclusives.** `STXR` is a compare-and-swap of the value `LDXR` read. It succeeds where hardware would fail only when
+  others changed the value and put it back in between (ABA). That is sound for code that uses the pair as a
+  compare-and-swap or a read-modify-write, which is what C, C++, Java and Rust atomics compile to: their operations
+  promise no more. Code that relies on the monitor to see every write, as a hand-written lock-free list can, would
+  break. None is known in Linux's arm64 code, but its sources aren't read here, so this is an assumption that a boot
+  tests and nothing proves. The interpreter offers LSE, so a kernel that patches its atomics at boot uses `CAS` and
+  `LDADD`, which have no such gap. Native user code runs its exclusives on the host's monitor.
+- **Pairs.** 16-byte compare-and-swaps are the host's (`ldaxp`/`stlxp`, `cmpxchg16b`), one step against every other
+  access.
+- **Ordering.** Every guest barrier, acquire and release is the host's full fence, and an aligned access of up to 8 bytes
+  is one host access, so what the guest orders is ordered on the host.
+- **Instruction cache.** The interpreter reads each instruction from memory, so another vCPU's new code is seen at once.
+  A native `IC IVAU` is broadcast by the host's CPUs themselves.
+
 ## Native user code
 
 `EMU_ARM_NATIVE=1` beside `EMU_ARM_CPU=interpreter`, on an arm64 Linux host with 4 KiB pages and 48-bit addresses,
 runs the guest's EL0 in stubs (`hv/soft_arm/native_el0.rs`). It is off by default until it is measured
 ([research](../research/arm64-translator.md#native-user-code-on-the-board)). Guest RAM is then a memory file.
 
-- **Address spaces.** One stub for each (`TTBR0_EL1`'s table, ASID), at most 256; the least lately run is ended.
+- **Address spaces.** One stub for each vCPU and (`TTBR0_EL1`'s table, ASID), at most 256 over all vCPUs but 64 for
+  each at least; the least lately run is ended. A stub is made and run on its vCPU's thread, as `ptrace` requires, so
+  two threads of a guest process on two vCPUs run in two host processes over the same guest RAM.
 - **Mappings** (`hv/soft_arm/mirror.rs`). A stub is a TLB of the guest's. A fault looks the page up in the guest's
   tables and maps it, with the 15 pages of its 64 KiB block that translate. What `emu-rammap::stub_page` accepts is
   all the guest can name: a page of guest RAM at an address outside the stub's region (proved in `verify/`).
 - **Invalidation.** Every `TLBI` has the pages it covers looked up again, in every stub that has them, before the guest
-  goes on; what the tables no longer have is taken away. No page table write is trapped: the architecture requires a
+  goes on (on the other vCPUs, by their `DSB`, above); what the tables no longer have is taken away. No page table write is trapped: the architecture requires a
   `TLBI` to take a mapping away. A local `TLBI VMALLE1`, with which Linux starts its ASIDs over, ends every stub.
   An `ASID` invalidation that leaves a stub nothing ends it.
 - **Faults and calls.** A system call, a fault the tables explain and any other stop put the thread's registers back
@@ -153,8 +186,8 @@ address" protects nothing: the guest branches there. Nor does anything the stub'
 branches past it. (An earlier version of this document said to allow by the stub's address only. That is wrong.)
 
 The rule instead: **a system call a thread's filter allows must be harmless to the host whoever makes it, with
-whatever arguments pass the filter.** Instruction addresses appear in the filter only to route calls: the guest's own
-`futex` and `rt_sigreturn` must trap and reach the guest's kernel.
+whatever arguments pass the filter.** No filter
+here routes a call by its instruction's address: a guest thread's traps them all.
 
 ### The design
 
@@ -162,10 +195,8 @@ whatever arguments pass the filter.** Instruction addresses appear in the filter
   with none of the supervisor's memory. It takes guest RAM, an `eventfd` and its mailboxes as descriptors from a socket,
   unmaps everything outside its region (the stack the kernel made, the vDSO), and keeps three descriptors besides
   `/dev/null`: RAM, the `eventfd` and the socket. `RLIMIT_CORE` is 0.
-- **Guest threads** (one for each vCPU, made at start) may make three calls: `rt_sigreturn`, and `futex` wake and wait
-  on their vCPU's two mailbox words. Everything else traps, `clone`, `mmap`, `mprotect`, `write` and `exit` included.
-  A guest that jumps to the stub's `svc`s gets a signal return (which changes only its own thread) or a `futex` call on
-  its own mailbox.
+- **Guest threads** (one for each vCPU, made at start) may make no system call: their filter traps every one. The
+  supervisor traces them for as long as they live (`PTRACE_SEIZE`, `PTRACE_O_EXITKILL`).
 - **The mapper**, one more thread, is the only one that changes guest mappings: `mmap` of the RAM descriptor, shared and
   fixed, `mprotect` and `munmap`, at most 2 MiB a time, never in the stub's region; `futex` wait on its request word;
   `write` to the `eventfd`. Anything else kills the process. Guest threads share its address space but can't steer it: it
@@ -174,20 +205,24 @@ whatever arguments pass the filter.** Instruction addresses appear in the filter
   write the `eventfd`.
 - **The forker**, the first thread, makes the copy of the process a guest's `fork` needs ([below](#fork)). It too runs on
   registers with every signal blocked. It installs its filter before it starts any thread, so every thread has it under
-  its own; the host's kernel takes the strictest answer of a thread's filters. So the forker's holds the guest thread's
-  and the mapper's rules and traps the rest, and the other two still trap and kill what they did.
-- **The signal handler** copies registers to the vCPU's mailbox and waits. Its memory is the guest's to corrupt, which
-  gives the guest nothing: a hijacked handler has the same filter.
-- **The supervisor** treats every mailbox as hostile: it copies values once, bounds them, waits with a limit, and must
-  clear `pstate` to EL0's bits before the guest's kernel sees it (`regs::el0_pstate`), or a process could claim to have
-  trapped from EL1.
-- **Fail closed.** A guest that forges a signal frame to block `SIGSYS`, or to move the signal stack to a page that
-  can't be written, is killed by the host's kernel at its next call; the call still doesn't run.
-- **Interrupts.** The supervisor kicks a thread with `SIGUSR1`. A forged frame can block it; `ptrace` then clears the
-  mask. Where `ptrace` isn't allowed, killing the stub is the only recourse.
+  its own; the host's kernel takes the strictest answer of a thread's filters. So the forker's holds the mapper's rules
+  and traps the rest, the guest thread's still traps everything and the mapper's still kills.
+- **A stop is the kernel's word.** There is no signal handler and no code of the stub's runs between a guest thread's
+  stops. A system call, a fault or a kick stops the thread for its tracer; the supervisor learns of it from `waitpid`,
+  `PTRACE_GETSIGINFO` and `PTRACE_GETREGSET`, and resumes it by writing its registers and `PTRACE_CONT`, delivering no
+  signal. It reads no memory a guest thread can write.
+- **The supervisor** treats the registers as hostile and clears `pstate` to EL0's bits before the guest's kernel sees
+  it (`regs::el0_pstate`), or a process could claim to have trapped from EL1. A mailbox carries only what a thread says
+  as it starts, before any guest code runs in its process.
+- **The protocol is data** (`crates/emu-stubproto`): the start-up words, what a `waitpid` status says, the states a
+  traced thread goes through, a stop's fields and which mappings are allowed. `verify/` proves it
+  ([verification.md](../verification.md)); `stub.rs` makes the system calls and hands their answers to it.
+- **Interrupts.** The supervisor kicks a thread with `SIGUSR1`, which stops a traced thread whatever it does.
+- **`ptrace` is required**, of the supervisor's own children. Without it no stub starts. All of a stub's requests come
+  from the thread that made it.
 
-The host's kernel is still reachable where any native program reaches it: exception entry, page faults, signal delivery,
-the filter itself, and the two calls above. Each stub is a separate process, so speculation attacks between guest
+The host's kernel is still reachable where any native program reaches it: exception entry, page faults, signal delivery and
+the filter itself. Each stub is a separate process, so speculation attacks between guest
 processes are those between host processes.
 
 ### Fork
@@ -204,7 +239,7 @@ stub. A guest thread of the parent may run meanwhile.
 What the forker's filter adds, and why each is harmless in its hands (no guest thread can make it: its own filter is
 still on it): `clone` with exactly the thread flags or `CLONE_PARENT | SIGCHLD` and no pointers; `recvmsg` on the socket
 into one page; `dup3`, `close` and `mmap` of the three new descriptors to fixed places; `seccomp` with the two programs
-on the request page; `sigaltstack`, `rt_sigprocmask` to the empty set, `gettid`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`, and
+on the request page; `rt_sigprocmask` to the empty set, `gettid`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`, and
 `write` of the failure word. The `recvmsg` message is in memory guest threads can write. The kernel reads it as the call
 starts, and the forker writes it again each time; a guest that wins that race redirects or loses its own process's
 descriptors, which it has no call to use.
@@ -216,33 +251,35 @@ threads carries them with the general registers. **SVE and SME are hidden from t
 nothing of them passes between threads:
 
 - The guest is told of neither (`regs::guest_hwcaps`, and the guest's ID registers when `emu` uses this).
-- A host process can't be stopped from using them. So the handler ends the signal frame after the FP and SIMD record.
-  The kernel then restores from that record alone and clears the rest: upper vector bits, predicates, `FFR`, `ZA`.
-- A record that held registers is reported (`Event::sve`): the guest ran an instruction it was told it doesn't have, and
-  its kernel should end it as for an undefined one. This is seen at the thread's next fault or kick, not at the
-  instruction, and not at a system call, where Linux's ABI discards those registers anyway.
-- `TPIDR2_EL0` (SME) and `FPMR` aren't restored from a frame that lacks them, so the handler clears both where the host
-  has them.
+- A host process can't be stopped from using them. So on a host with SVE the supervisor writes a thread's FP and SIMD
+  registers at every resume, which clears the rest: upper vector bits, predicates and `FFR`.
+- A thread that stops holding SVE state is reported (`Event::sve`): the guest ran an instruction it was told it doesn't
+  have, and its kernel should end it as for an undefined one. This is seen at the thread's next fault or kick, not at
+  the instruction, and not at a system call, where Linux's ABI discards those registers anyway.
+- `FPMR` is written to zero at each resume where the host has it. **A host with SME gets no stub**: nothing ends
+  streaming mode or `ZA` between guest threads yet.
 
 Offering SVE would mean switching records of up to 8 KiB, and `ZA` many times that. Not built.
 
-### Alternative: `ptrace` only
+### The cost of a stop
 
-`PTRACE_SYSEMU` stops a thread at each system call without running it, with no filter and no code in the stub, so there
-is nothing for a guest to jump to. It is easier to argue and costs 13 to 15 µs a call across two CPUs
-([research](../research/arm64-translator.md#the-stub)), so it isn't the design.
+A traced thread in a stop sleeps, so each resume wakes it on its CPU. The supervisor spins on `waitpid`, then yields,
+then sleeps between looks; it has nothing to block on with a time limit. `PTRACE_SYSEMU` instead of the filter's trap
+was not taken: at a system call stop arm64 uses `x7` for the direction and restores it over what the tracer wrote. The
+measurements in [research](../research/arm64-translator.md#the-stub) are of the signal handler design; what tracing
+costs beside it is in [research](../research/arm64-translator.md#a-trapped-call-before-and-after-tracing).
 
 ### Tests
 
 `tests/escape.rs` runs, in a new stub and in a forked one, every system call number from guest code and from every `svc`
 of the stub with hostile arguments, and the forker's calls with the arguments its filter allows,
 and compares the host's view of the stub's mappings, descriptors and threads before and after; stores to the stub's code
-and request page; loads from the supervisor's addresses; asks the mapper to map over the region; forges signal frames;
-blocks the kick; and fills the mailbox with garbage. The filters' decisions are also tested on every host.
+and request page; loads from the supervisor's addresses; asks the mapper to map over the region; blocks the kick; writes the mailboxes while threads run and stop;
+and fills the mailbox with garbage. The filters' decisions are also tested on every host.
 
 ### Open
 
-- **SME.** No host the tests run on has it: the `ZA` record, `TPIDR2_EL0` and `FPMR` paths are untested.
+- **SME.** A host with it gets no stub.
 - **A fork the guest spoils** (it wins the race on the message) leaves a process that ends before it can say its ID, a
   zombie until the supervisor exits.
 - **39-bit hosts.** The region sits at 2^40, above a 39-bit guest. A 39-bit host has no address above such a guest; a
@@ -250,7 +287,6 @@ blocks the kick; and fills the mailbox with garbage. The filters' decisions are 
   translated. Not tried on a 39-bit kernel.
 - **Code the supervisor writes** into a page a guest runs needs cache maintenance.
 - 16 KiB and 64 KiB host pages, as above.
-- Several vCPU threads of the supervisor must take turns at one mapper.
 - A guest can use all the host CPU and mappings (`vm.max_map_count`) its process is given; limits are the host's.
 
 ## Pieces, in order
@@ -283,7 +319,7 @@ Piece 8 starts with a gate: a static arm64 program running in a stub, its system
 and mapping costs of the research document. If a trapped call costs much more there, or the filter can't be made tight,
 we stop and translate everything.
 
-The gate's result: the program runs and the filter holds its tests. With both sides spinning, a trapped call costs
+The gate's result, of the design before stubs were traced: the program runs and the filter holds its tests. With both sides spinning, a trapped call costs
 1.4 µs and a fault 5.0 µs on the research document's CPU (Neoverse-V3), 1.5 and 1.6 times its figures; on a
 Neoverse-N2, 1.9 and 6.9 µs ([research](../research/arm64-translator.md#the-stub)). The difference is the hand-over to
 another process, which those figures left out. Whether that is close enough is not decided.

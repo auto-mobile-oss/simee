@@ -23,6 +23,7 @@ on:
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
+      - crates/emu-stubproto/**
       - crates/emu-ioapic/**
       - crates/emu-lapic/**
       - crates/emu-gicv3/**
@@ -52,6 +53,7 @@ on:
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
+      - crates/emu-stubproto/**
       - crates/emu-ioapic/**
       - crates/emu-lapic/**
       - crates/emu-gicv3/**

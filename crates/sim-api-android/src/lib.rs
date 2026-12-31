@@ -2,6 +2,7 @@
 //! re-exports each under its old path; their tests that need the table stay there.
 
 use sim_api_base::{app_state, ios_hang, ios_logs};
+use sim_api_core::progress::call_canceled;
 use sim_api_core::{params, progress};
 
 pub mod android_app_ops;
@@ -77,10 +78,27 @@ impl<S> std::ops::Deref for TestStore<S> {
     }
 }
 
+pub mod android_car;
+
+pub mod android_car_prepare;
+
+pub mod android_clipboard;
+
+pub mod android_controls;
+
+pub mod android_ctrlproxy;
+
+pub mod android_locale;
+
+pub mod android_media;
+
 /// The sources of the modules here that serve a declared method, for `sim-api`'s test that each one
 /// calls `backend::run`. A test can't `include_str!` another crate's files under Bazel.
 #[doc(hidden)]
 pub const DISPATCH_SOURCE: &str = concat!(
+    include_str!("android_car_prepare.rs"),
+    include_str!("android_ctrlproxy.rs"),
+    include_str!("android_locale.rs"),
     include_str!("android_connectivity.rs"),
     include_str!("android_display_profile.rs"),
     include_str!("android_app_ops.rs"),

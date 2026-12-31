@@ -11,6 +11,7 @@
 //! in-process CLI call that should see the route through gives `wait: true`, which plays it in the
 //! call (a task the caller can cancel, which stops the route).
 
+pub(crate) use sim_api_base::text_file::read_file;
 use std::collections::HashMap;
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -37,8 +38,6 @@ const INTERVAL_MS: (u64, u64) = (100, 60_000);
 const MAX_FAILURES: u32 = 3;
 /// How long `start` waits for the first update to reach the device.
 const FIRST_UPDATE: Duration = Duration::from_secs(30);
-/// The most bytes a route file may hold.
-const MAX_FILE: u64 = 16 << 20;
 /// The satellites a `geo fix` reports.
 const SATELLITES: u32 = 8;
 
@@ -377,18 +376,6 @@ fn points_value(v: &Value) -> Result<Value, String> {
         Some(s) if s.trim_start().starts_with('[') => serde_json::from_str(s).map_err(|e| format!("`points` isn't JSON: {e}")),
         Some(path) => serde_json::from_str(&read_file(path, "points")?).map_err(|e| format!("{path} isn't JSON: {e}")),
     }
-}
-
-/// A route file, at most [`MAX_FILE`] bytes.
-pub(crate) fn read_file(path: &str, key: &str) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("`{key}` {path}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("`{key}` {path} isn't a regular file"));
-    }
-    if meta.len() > MAX_FILE {
-        return Err(format!("`{key}` {path} is {} bytes, over the {MAX_FILE} a file here may hold", meta.len()));
-    }
-    std::fs::read_to_string(path).map_err(|e| format!("`{key}` {path}: {e}"))
 }
 
 /// Starts `o` on the device through `make`'s sink, replacing a route already playing there. The

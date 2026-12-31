@@ -17,12 +17,13 @@ doctest = false
 
 [features]
 # What `simee-api`'s tests use of this crate's test seams.
-testing = []
+testing = ["sim-core/testing", "sim-android/testing"]
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 sim-core.workspace = true
+emu-proto.workspace = true
 sim-api-base.workspace = true
 sim-api-core.workspace = true
 sim-android.workspace = true

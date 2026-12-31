@@ -46,6 +46,46 @@ pub fn operand(register: u64, sixteen: bool) -> (u64, u16) {
     (va, super::asid_of(register, sixteen))
 }
 
+/// How many operations a [`Batch`] keeps apart.
+pub const BATCH: usize = 32;
+
+/// Operations one vCPU's TLB instructions broadcast and another has still to make. A guest may run
+/// any number of them before the `DSB` that completes them, so past [`BATCH`] the batch becomes
+/// the one operation that drops everything, which is always allowed (D8.14: an implementation may
+/// drop any entry at any time).
+#[derive(Clone, Copy)]
+pub struct Batch {
+    pub items: [Tlbi; BATCH],
+    /// How many of `items` are in it.
+    pub len: usize,
+}
+
+impl Batch {
+    pub const fn new() -> Batch {
+        Batch { items: [Tlbi::All; BATCH], len: 0 }
+    }
+
+    /// Adds `what`. What the batch drops afterwards is all it dropped before and all `what` drops.
+    pub fn push(&mut self, what: Tlbi) {
+        if self.len == 1 && matches!(self.items[0], Tlbi::All) {
+            return;
+        }
+        if matches!(what, Tlbi::All) || self.len >= BATCH {
+            self.items[0] = Tlbi::All;
+            self.len = 1;
+        } else {
+            self.items[self.len] = what;
+            self.len += 1;
+        }
+    }
+}
+
+impl Default for Batch {
+    fn default() -> Batch {
+        Batch::new()
+    }
+}
+
 /// Whether `va` is in the entry's page.
 pub fn covers(held: Entry, va: u64) -> bool {
     va & COMPARED & !offset_mask(held.page.shift) == held.base

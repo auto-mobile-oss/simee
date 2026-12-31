@@ -153,10 +153,10 @@ These tables are generated from the types (`cargo xtask docs`), and the same fac
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `displays` | list of objects |  | *Reserved.* The screens of a device with two |
-| `displays[].height` | u32 | yes | *Reserved.* The panel's pixels, held naturally |
-| `displays[].name` | string | yes | *Reserved.* `inner` or `outer` |
-| `displays[].width` | u32 | yes | *Reserved.* The panel's pixels, held naturally |
+| `displays` | list of objects |  | The screens of a foldable, `outer` first; absent on a device with one, and where they couldn't be read |
+| `displays[].height` | u32 | yes | The panel's pixels, held naturally |
+| `displays[].name` | string | yes | `inner` or `outer` |
+| `displays[].width` | u32 | yes | The panel's pixels, held naturally |
 | `form_factor` | `phone`, `tablet`, `foldable`, `watch`, `tv`, `auto`, `vision`, or `null` |  | The form factor; `null` when it isn't known |
 | `id` | string | yes | Its simulator UDID, or its adb serial |
 | `name` | string |  | Its name |
@@ -343,7 +343,11 @@ which screen of a foldable it is.
 - **Crop a WebM's frame to `rect`** to show the picture without its bars. Without `video.pictures` the whole frame is the
   picture; an older recording of a device that turned has bars that nothing describes.
 - **`display` is left out when it isn't certain.** It is there when `device.displays` has one screen of the picture's shape,
-  or when the video kept one shape and its device-state track says one screen throughout.
+  or when the manifest has no screens, the video kept one shape and its device-state track says one screen throughout.
+- **`device.displays` are the panels' pixels, held naturally**; a picture is scaled and may be turned, so compare shapes, not
+  pixels. An Android emulator's are its AVD's (`hw.lcd.*`, `hw.displayRegion.0.1.*`), an iPhone Duo's its two framebuffers'.
+- **A stock take (`video.backend`) names no picture.** The platform's recorder fits whichever screen shows into the size it
+  began with, so the picture's shape doesn't say which one it is. `device.displays` is there all the same.
 - While a recording runs, `video.pictures` is absent. Take the sizes from the init segments.
 
 ## The sound
@@ -507,8 +511,10 @@ performance sampler ran beside the recording.
 
 ### How the device was held
 
-`device_state.jsonl` has the hinge, posture, rotation and screens of a device. Recordings of Android devices have it; the
-iOS source is in work. The fold recordings of the test corpus have it. `scene_record` and `scene_render` fold the 3D body by it.
+`device_state.jsonl` has the hinge, posture, rotation and screens of a device. Emulators of Android
+foldables and the iPhone Duo have it. A device without a hinge hasn't, nor has a stock take: its video's times aren't
+exactly the recording clock's, so a fold would be placed at the wrong frame.
+`scene_record` and `scene_render` fold the 3D body by it.
 
 - Each row is the whole state until the next row. A field that isn't there isn't known; `moving` and `unknown` are then
   `false`. The first row may come a moment after `t` 0: what was before it isn't known.

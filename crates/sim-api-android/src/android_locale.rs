@@ -18,7 +18,7 @@ use crate::android_fault::Shell;
 use crate::params::{need_str, opt_bool, str_param};
 
 /// The methods this module serves.
-pub(crate) const METHODS: [&str; 1] = ["locale"];
+pub const METHODS: [&str; 1] = ["locale"];
 
 /// How long a framework restart may take to come back with the new locales.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(90);
@@ -32,13 +32,13 @@ const RESTART_POLL: Duration = Duration::from_millis(500);
 
 /// The time the framework restart's deadline is measured on, and the wait between its reads: the
 /// host's own in production, a fake in tests (whose shell can take time too, as adb does).
-pub(crate) trait Clock {
+pub trait Clock {
     fn now(&self) -> Instant;
     fn sleep(&self, d: Duration);
 }
 
 /// The host's monotonic clock and a real sleep.
-pub(crate) struct HostClock;
+pub struct HostClock;
 
 impl Clock for HostClock {
     fn now(&self) -> Instant {
@@ -50,7 +50,7 @@ impl Clock for HostClock {
 }
 
 /// The request in `p`, checked before adb is looked for, so a bad call says so on a stopped device too.
-pub(crate) fn parse(p: &Value) -> Result<Request, String> {
+pub fn parse(p: &Value) -> Result<Request, String> {
     let bundle = str_param(p, "bundle_id").or_else(|| str_param(p, "package"));
     let req = Request::new(Platform::Android, need_str(p, "setting")?, p.get("value"), opt_bool(p, "reset")?.unwrap_or(false), bundle)?;
     if let Some(b) = &req.bundle_id {
@@ -60,7 +60,7 @@ pub(crate) fn parse(p: &Value) -> Result<Request, String> {
 }
 
 /// Dispatches [`METHODS`].
-pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> Result<Value, String> {
+pub fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> Result<Value, String> {
     let req = parse(p)?;
     let api = d.avd.as_ref().and_then(|a| a.api_level());
     let adb = d.adb(android)?;
@@ -122,11 +122,11 @@ impl Shell for OnDevice<'_> {
     }
 }
 
-/// [`apply`], with `invalidate` called once as soon as the framework restart has been issued and
+/// `apply`, with `invalidate` called once as soon as the framework restart has been issued and
 /// accepted, before the wait for the new locales, so a call that then fails (a restart that came
 /// back with the wrong locales ended the framework too) has invalidated as much as one that
 /// succeeds. A restart that is refused invalidates nothing.
-fn apply_invalidating(
+pub fn apply_invalidating(
     sh: &impl Shell,
     api: Option<u32>,
     req: &Request,
@@ -597,37 +597,38 @@ fn restart(sh: &impl Shell, ran: &mut Vec<String>) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
+/// The fake guest and clock the tests here and `simee-api`'s restart test run against.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
     /// A guest that keeps what each command changes and answers reads the way the real tools print.
-    struct Guest {
-        log: RefCell<Vec<String>>,
-        state: RefCell<BTreeMap<String, String>>,
+    pub struct Guest {
+        pub log: RefCell<Vec<String>>,
+        pub state: RefCell<BTreeMap<String, String>>,
         /// The locales in force: the stored ones are taken on a restart.
-        running: RefCell<String>,
+        pub running: RefCell<String>,
         /// Reads of the configuration that fail after a restart, as while system_server is down.
-        down: Cell<u32>,
+        pub down: Cell<u32>,
         /// Reads of the user's state until apps can be opened after a restart.
-        starting: Cell<u32>,
-        root: bool,
-        refuse_restart: bool,
+        pub starting: Cell<u32>,
+        pub root: bool,
+        pub refuse_restart: bool,
         /// Whether simee's guest agent answers, and whether right-to-left is forced in the configuration in
         /// force: `debug.force_rtl` gets there through the agent or a restart, never by itself (#164).
-        agent: bool,
+        pub agent: bool,
         /// Whether the agent can put locales in force, so that nothing restarts.
-        sets_locales: bool,
-        forced: Cell<bool>,
+        pub sets_locales: bool,
+        pub forced: Cell<bool>,
         /// The settings provider's file: the `system_locales` it holds, how many times it was
         /// written, and how many reads of its write time a change waits in memory before it is
         /// written (0: at once). A restart drops what wasn't written, as on a device (#4183).
-        disk: RefCell<Option<String>>,
-        writes: Cell<u32>,
-        lazy: u32,
-        pending: Cell<Option<u32>>,
+        pub disk: RefCell<Option<String>>,
+        pub writes: Cell<u32>,
+        pub lazy: u32,
+        pub pending: Cell<Option<u32>>,
     }
 
     impl Default for Guest {
@@ -653,10 +654,10 @@ mod tests {
     }
 
     impl Guest {
-        fn get(&self, key: &str) -> Option<String> {
+        pub fn get(&self, key: &str) -> Option<String> {
             self.state.borrow().get(key).cloned()
         }
-        fn set(&self, key: &str, value: Option<&str>) {
+        pub fn set(&self, key: &str, value: Option<&str>) {
             let mut s = self.state.borrow_mut();
             match value {
                 Some(v) if !v.is_empty() => s.insert(key.to_owned(), v.to_owned()),
@@ -664,22 +665,22 @@ mod tests {
             };
         }
         /// A change to `system_locales` in the provider's memory, written now or later.
-        fn changed(&self) {
+        pub fn changed(&self) {
             if self.lazy == 0 {
                 self.write();
             } else {
                 self.pending.set(Some(self.lazy));
             }
         }
-        fn write(&self) {
+        pub fn write(&self) {
             *self.disk.borrow_mut() = self.get("system_locales");
             self.writes.set(self.writes.get() + 1);
             self.pending.set(None);
         }
-        fn configured(&self) {
+        pub fn configured(&self) {
             self.forced.set(self.get("prop:debug.force_rtl").as_deref() == Some("1"));
         }
-        fn restarted(&self) {
+        pub fn restarted(&self) {
             self.configured();
             // The provider starts again from its file: a change not written yet is gone.
             self.pending.set(None);
@@ -692,7 +693,7 @@ mod tests {
             self.starting.set(3);
         }
         /// `tags` as `am get-config` prints them.
-        fn qualifiers(tags: &str) -> String {
+        pub fn qualifiers(tags: &str) -> String {
             let quals: Vec<String> = locale::split_tags(tags)
                 .iter()
                 .map(|t| match t.split_once('-') {
@@ -819,7 +820,7 @@ mod tests {
     }
 
     /// A clock that moves only when the code sleeps or a test's shell takes time.
-    struct Fake(Cell<Instant>);
+    pub struct Fake(Cell<Instant>);
 
     impl Default for Fake {
         fn default() -> Self {
@@ -828,7 +829,7 @@ mod tests {
     }
 
     impl Fake {
-        fn advance(&self, d: Duration) {
+        pub fn advance(&self, d: Duration) {
             self.0.set(self.0.get() + d);
         }
     }
@@ -841,14 +842,16 @@ mod tests {
             self.advance(d);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{Fake, Guest};
+    use super::*;
+    use std::cell::{Cell, RefCell};
 
     fn go(g: &Guest, api: u32, p: Value) -> Result<Value, String> {
         apply(g, Some(api), &parse(&p)?, Requested::Auto, &Fake::default())
-    }
-
-    #[test]
-    fn locale_is_on_both_platforms() {
-        assert_eq!(crate::platforms("locale"), Platform::ALL);
     }
 
     #[test]
@@ -1186,93 +1189,6 @@ mod tests {
             assert_eq!(seen.len(), 1, "once: {seen:?}");
             assert!(seen[0].ends_with(restart), "the restart was the last command run: {seen:?}");
             assert!(guest.log.borrow().len() > guest.log.borrow().iter().position(|c| c == &seen[0]).expect("logged") + 1, "reads follow");
-        }
-    }
-
-    /// #4524: a watch open while `locale` restarts the framework keeps delivering, with the server
-    /// told of the restart or not: it follows the server to its replacement once, and nothing stops
-    /// that replacement when the call goes on to wait for the locales.
-    #[test]
-    fn an_open_watch_keeps_delivering_through_a_locale_restart() {
-        use crate::observe::{Change, Stream};
-        use crate::observe_handoff::Resuming;
-        use crate::observe_handoff::tests::{Device, Step, label, serial};
-        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-        use std::sync::{Arc, Mutex};
-
-        /// The guest, polling the watch before each command that follows the restart, and telling
-        /// the server (when it can be told) that the framework died.
-        struct Polling<'a> {
-            guest: &'a Guest,
-            stream: &'a Mutex<Resuming<crate::observe_handoff::tests::FakeWatch>>,
-            device: &'a Device,
-            told: bool,
-            restarted: Cell<bool>,
-            polled: &'a Mutex<Vec<Result<Option<Change>, String>>>,
-        }
-        impl Shell for Polling<'_> {
-            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
-                if self.restarted.get() {
-                    let got = self.stream.lock().expect("lock").next(Duration::from_millis(20));
-                    self.polled.lock().expect("lock").push(got);
-                }
-                let out = self.guest.run(argv);
-                if argv.join(" ") == "am restart" {
-                    self.restarted.set(true);
-                    if self.told {
-                        self.device.send(Step::Fail("the UI server's watch failed (restarted): system_server restarted".into()));
-                    }
-                }
-                out
-            }
-            fn root_prefix(&self) -> Result<Vec<String>, String> {
-                self.guest.root_prefix()
-            }
-        }
-
-        for told in [true, false] {
-            let device = Device::default();
-            *device.label.lock().expect("lock") = "before".into();
-            let on = Arc::new(AtomicU32::new(1));
-            let marked = Arc::new(Mutex::new(Vec::<u32>::new()));
-            let stream = {
-                let (device, on, marked) = (device.clone(), on.clone(), marked.clone());
-                let reopen = {
-                    let (device, on) = (device.clone(), on.clone());
-                    move |_: &AtomicBool| {
-                        on.fetch_add(1, Ordering::SeqCst);
-                        device.open()
-                    }
-                };
-                Resuming::new(device.open().expect("watch"), &serial("locale"), Box::new(reopen))
-                    .after_restart(Box::new(move || marked.lock().expect("lock").contains(&on.load(Ordering::SeqCst))))
-            };
-            let stream = Mutex::new(stream);
-            let polled = Mutex::new(Vec::new());
-            let guest = Guest::default();
-            let shell = Polling { guest: &guest, stream: &stream, device: &device, told, restarted: Cell::new(false), polled: &polled };
-            *device.label.lock().expect("lock") = "after".into();
-            // What `ui_stop_for_restart` does to the server that runs: marks it as leaving with the
-            // framework, then stops it (its connection closes).
-            let invalidate = || {
-                marked.lock().expect("lock").push(on.load(Ordering::SeqCst));
-                device.send(Step::Fail("extract: the UI server closed the connection (is it running? `ui_start` starts it)".into()));
-            };
-            let req = parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req");
-            assert!(apply_invalidating(&shell, Some(34), &req, Requested::Auto, &Fake::default(), &invalidate).is_ok());
-            let mut stream = stream.into_inner().expect("lock");
-            let polled = polled.into_inner().expect("lock");
-            let resets = polled.iter().filter(|p| matches!(p, Ok(Some(Change::Reset)))).count();
-            assert_eq!((resets, polled.iter().filter(|p| p.is_err()).count()), (1, 0), "told: {told}: {polled:?}");
-            assert_eq!((device.opened(), on.load(Ordering::SeqCst)), (2, 2), "told: {told}: watched the replacement once");
-            assert_eq!(*marked.lock().expect("lock"), [1], "told: {told}: only the old server was stopped");
-            assert_eq!(label(&stream).as_deref(), Some("after"));
-            device.send(Step::Diff(json!({"seq": 5})));
-            assert_eq!(
-                stream.next(Duration::from_secs(1)),
-                Ok(Some(Change::Diff(json!({"seq": 5})))),
-                "told: {told}: and it keeps delivering"
-            );
         }
     }
 

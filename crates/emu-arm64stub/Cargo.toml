@@ -15,6 +15,9 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 [lib]
 doctest = false
 
+[dependencies]
+emu-stubproto.workspace = true
+
 [target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
 libc.workspace = true
 
