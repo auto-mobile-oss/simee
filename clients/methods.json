@@ -23927,6 +23927,10 @@
             ],
             "type": "string"
           },
+          "dns": {
+            "description": "Android only",
+            "type": "object"
+          },
           "force": {
             "description": "iOS only",
             "type": "boolean"
@@ -24243,7 +24247,7 @@
         ],
         "type": "object"
       },
-      "parameters": "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), install?, system_image?; iOS: runtime?, force?, sandbox?(true), network?(true without the sandbox)",
+      "parameters": "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), network?(true without the sandbox), dns?({hosts?, servers?}, on a network), install?, system_image?; iOS: runtime?, force?, sandbox?(true), network?(true without the sandbox)",
       "platforms": [
         "Android",
         "iOS"

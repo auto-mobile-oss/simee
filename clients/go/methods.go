@@ -2789,17 +2789,18 @@ type HostAppParams struct {
 	Apk        *string `json:"apk,omitzero"`
 	App        *string `json:"app,omitzero"`
 	// One of "auto", "native", "stock".
-	Backend     *string  `json:"backend,omitzero"`
-	Force       *bool    `json:"force,omitzero"`
-	Grant       []string `json:"grant,omitzero"`
-	Install     *bool    `json:"install,omitzero"`
-	Network     *bool    `json:"network,omitzero"`
-	Runtime     *string  `json:"runtime,omitzero"`
-	Sandbox     *bool    `json:"sandbox,omitzero"`
-	Steps       []string `json:"steps,omitzero"`
-	Strict      *bool    `json:"strict,omitzero"`
-	SystemImage *string  `json:"system_image,omitzero"`
-	TimeoutS    *int     `json:"timeout_s,omitzero"`
+	Backend     *string        `json:"backend,omitzero"`
+	DNS         map[string]any `json:"dns,omitzero"`
+	Force       *bool          `json:"force,omitzero"`
+	Grant       []string       `json:"grant,omitzero"`
+	Install     *bool          `json:"install,omitzero"`
+	Network     *bool          `json:"network,omitzero"`
+	Runtime     *string        `json:"runtime,omitzero"`
+	Sandbox     *bool          `json:"sandbox,omitzero"`
+	Steps       []string       `json:"steps,omitzero"`
+	Strict      *bool          `json:"strict,omitzero"`
+	SystemImage *string        `json:"system_image,omitzero"`
+	TimeoutS    *int           `json:"timeout_s,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
