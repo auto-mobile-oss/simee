@@ -89,7 +89,15 @@ pub struct Hover {
     pub y: f32,
 }
 
-type Loaded = Arc<Mutex<Option<Result<(Manifest, Data), String>>>>;
+type Loaded = Arc<Mutex<Option<Result<Tracks, String>>>>;
+
+/// What [`read`] finds.
+pub struct Tracks {
+    pub manifest: Manifest,
+    pub data: Data,
+    /// Why a part of it is missing.
+    pub missing: Option<String>,
+}
 
 /// One open recording's timeline: what is on screen and what it draws.
 pub struct Timeline {
@@ -99,7 +107,7 @@ pub struct Timeline {
     /// Bumped when the data or the view changes: the lanes' memo key.
     pub generation: u64,
     pub hover: Option<Hover>,
-    /// Why the tracks can't be read, or that they are being read.
+    /// Why the tracks or some of them can't be read, or that they are being read.
     pub status: Option<String>,
     loaded: Loaded,
 }
@@ -141,11 +149,11 @@ impl Timeline {
     pub fn poll(&mut self) -> bool {
         let Some(out) = self.loaded.lock().unwrap_or_else(PoisonError::into_inner).take() else { return false };
         match out {
-            Ok((manifest, data)) => {
+            Ok(Tracks { manifest, data, missing }) => {
                 let width = self.view.width();
                 self.view = View::new(manifest.span.t1_ns.max(self.view.duration_ns()), width);
                 self.data = Arc::new(data);
-                self.status = None;
+                self.status = missing;
             }
             Err(e) => self.status = Some(format!("Can't read the recording's tracks: {}", e.lines().next().unwrap_or(&e))),
         }
@@ -159,7 +167,7 @@ impl Timeline {
 }
 
 /// Reads a recording's manifest and every track's pages into the lanes' data.
-pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, states: States, id: &str) -> Result<(Manifest, Data), String> {
+pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, states: States, id: &str) -> Result<Tracks, String> {
     let manifest: Manifest = serde_json::from_value(call("recording", &json!({"id": id}))?).map_err(|e| e.to_string())?;
     let mut data = Data::default();
     for a in &manifest.attachments {
@@ -173,9 +181,19 @@ pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, states:
             true
         })?;
     }
-    // A track that can't be read leaves its rows out, not the whole timeline.
-    if let Ok(Some(states)) = states(&manifest) {
-        data.push_device_states(&states);
+    // A track that can't be read leaves its rows out, not the whole timeline, and says so.
+    let mut missing = None;
+    match states(&manifest) {
+        Ok(None) => {}
+        Ok(Some(states)) => {
+            // A line that isn't a row is skipped; the manifest says how many there were.
+            let (rows, count) = (states.rows().len() as u64, manifest.tracks.device_state.as_ref().map_or(0, |t| t.count));
+            if rows < count {
+                missing = Some(format!("Can't read the device's states: {rows} of {count} rows are readable"));
+            }
+            data.push_device_states(&states);
+        }
+        Err(e) => missing = Some(format!("Can't read the device's states: {}", e.lines().next().unwrap_or(&e))),
     }
     for log in &manifest.tracks.logs {
         pages(call, id, "logs", Some(&log.source), None, &mut |row| {
@@ -209,7 +227,7 @@ pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, states:
         });
     }
     data.finish();
-    Ok((manifest, data))
+    Ok(Tracks { manifest, data, missing })
 }
 
 /// Every page of one track, oldest first, the rows matching `q` when it is given (the API's
@@ -288,14 +306,9 @@ fn lane_color(track: Track) -> Color {
     }
 }
 
-/// The lanes `tl` shows with `hidden` left out: the signposts lane only when the recording has a
-/// collection, which is an iOS one and rare.
+/// The lanes `tl` shows with `hidden` left out.
 pub fn laid_out(tl: &Timeline, hidden: &[Track]) -> Vec<Lane> {
-    let mut out = hidden.to_vec();
-    if tl.data.signposts.is_empty() {
-        out.push(Track::Signposts);
-    }
-    lanes::layout(&out, GAP)
+    lanes::layout_of(&tl.data, hidden, GAP)
 }
 
 /// The list's sizes here.
@@ -549,7 +562,7 @@ pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], 
     )));
     if names.chips && !hidden.is_empty() {
         let mut chips = row().w_full().gap(6.0).pl(LABEL_W).child(text("Hidden:".to_owned()).font(type_::LABEL).color(t.text_secondary));
-        for &track in hidden.iter().filter(|&&t| t != Track::Signposts || !tl.data.signposts.is_empty()) {
+        for &track in hidden.iter().filter(|&&t| tl.data.has_lane(t)) {
             chips = chips.child(
                 text(format!("+ {}", (names.label)(track)))
                     .key(hidden_key(track))

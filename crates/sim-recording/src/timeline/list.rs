@@ -5,7 +5,8 @@
 //! - [`List::draw`] is what lies still: the ruler, its labels and each lane's marks. It needs the
 //!   [`View`], the [`Data`], where the lanes are and a [`Theme`], and is drawn again only when one
 //!   of those changes. Its size follows the width, not the rows: at most one shape for each column and tone in a
-//!   lane's row (a perf metric also has its line).
+//!   lane's row (a perf metric also has its line, and there may be [`lanes::MAX_BARS`]
+//!   attachments for each column).
 //! - [`List::draw_over`] is what moves over it: the selected range, the line under the pointer and
 //!   the playhead, a handful of shapes. They are a list of their own, so that a playing cursor
 //!   never draws the lanes again.
@@ -161,7 +162,7 @@ impl List {
         self.shapes.push(Shape::Mark { from: at, to: at, width: r * 2.0, role });
     }
 
-    /// Draws the ruler and `lanes` (as [`lanes::layout`] places them) for the span on screen.
+    /// Draws the ruler and `lanes` (as [`lanes::layout_of`] places them) for the span on screen.
     pub fn draw(&mut self, view: &View, data: &Data, lanes: &[Lane], theme: &Theme) {
         let [w, h] = self.begin(view, lanes, theme);
         let (ticks, _) = lanes::ruler(view);
@@ -275,8 +276,7 @@ impl List {
 
     fn attachments(&mut self, view: &View, data: &Data, top: f32, h: f32, theme: &Theme) {
         let (y, tall) = (top + theme.inset, h - 2.0 * theme.inset);
-        // There are a handful, unless the recording was made to have a million.
-        for b in lanes::attachments(view, data).into_iter().take(view.columns()) {
+        for b in lanes::attachments(view, data) {
             let (x, w) = (b.c0 as f32, (b.c1 - b.c0 + 1) as f32);
             self.rect([x, y, w, tall], Role::Attachment);
             self.line([x + 0.5, y], [x + 0.5, top + h - theme.inset], 1.0, Role::AttachmentStart);

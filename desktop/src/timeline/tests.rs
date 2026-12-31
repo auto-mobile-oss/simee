@@ -286,7 +286,8 @@ fn fake(calls: &mut Vec<Value>, method: &str, p: &Value) -> Result<Value, String
 #[test]
 fn read_pages_every_track_into_the_lanes() {
     let mut calls = Vec::new();
-    let (manifest, data) = read(&mut |m: &str, p: &Value| fake(&mut calls, m, p), |_| Ok(None), "r1").unwrap();
+    let Tracks { manifest, data, missing } = read(&mut |m: &str, p: &Value| fake(&mut calls, m, p), |_| Ok(None), "r1").unwrap();
+    assert_eq!(missing, None);
     assert_eq!(manifest.span.t1_ns, 100);
     assert_eq!((data.input.len(), data.logs.len(), data.log_errors, data.flows.len()), (1, 5, vec![30], 1));
     assert_eq!(data.perf["cpu.pct"], [(0, 12.0)]);
@@ -309,7 +310,8 @@ fn the_device_lane_has_the_hinge_and_the_screens() {
         Ok(Some(DeviceStates::parse(rows.as_bytes())))
     };
     let api = &mut |m: &str, p: &Value| fake(&mut Vec::new(), m, p);
-    let (_, data) = read(api, states, "r1").unwrap();
+    let Tracks { data, missing, .. } = read(api, states, "r1").unwrap();
+    assert_eq!(missing, None);
     let rows: Vec<_> = data.device.items.iter().map(|i| (i.t, i.end, i.text.as_str())).collect();
     assert_eq!(rows, [(20, 60, "hinge 0° → 180°, open"), (60, 60, "inner screen shows"), (80, 80, "screen off")]);
     // They are drawn: a bar and dots.
@@ -320,11 +322,44 @@ fn the_device_lane_has_the_hinge_and_the_screens() {
         list.shapes.iter().filter(|s| matches!(s.role(), Role::Bar(Track::Device, _) | Role::Dot(Track::Device, _))).count()
     };
     assert_eq!(bars(&tl), 3);
-    // One that can't be read leaves the other lanes.
-    let (_, data) = read(api, |_| Err("damaged".into()), "r1").unwrap();
+    // One that can't be read leaves the other lanes, and the status line says so.
+    let Tracks { data, missing, .. } = read(api, |_| Err("device_state.jsonl: gone\nmore".into()), "r1").unwrap();
+    assert_eq!(missing.as_deref(), Some("Can't read the device's states: device_state.jsonl: gone"));
     assert_eq!((data.device.len(), data.input.len()), (0, 1));
     tl.data = Arc::new(data);
     assert_eq!(bars(&tl), 0);
+}
+
+/// #6293: a device-state file with damaged lines is read as far as it goes, and the timeline says what is missing.
+#[test]
+fn damaged_lines_of_the_device_states_are_counted() {
+    fn api(m: &str, p: &Value) -> Result<Value, String> {
+        let mut out = fake(&mut Vec::new(), m, p)?;
+        if m == "recording" {
+            out["tracks"]["device_state"] = json!({"file": "device_state.jsonl", "count": 3});
+        }
+        Ok(out)
+    }
+    fn some(_: &Manifest) -> Result<Option<DeviceStates>, String> {
+        Ok(Some(DeviceStates::parse(b"{\"t\":0,\"screen\":\"on\"}\nbroken\n{\"t\":9,\"screen\":\"off\"}")))
+    }
+    fn all(_: &Manifest) -> Result<Option<DeviceStates>, String> {
+        Ok(Some(DeviceStates::parse(b"{\"t\":0}\n{\"t\":1}\n{\"t\":2}\n{\"t\":3}")))
+    }
+    let read = |states: States| read(&mut |m: &str, p: &Value| api(m, p), states, "r1");
+    let tracks = read(some).unwrap();
+    assert_eq!(
+        (tracks.missing.as_deref(), tracks.data.device.len()),
+        (Some("Can't read the device's states: 2 of 3 rows are readable"), 1)
+    );
+    assert_eq!(read(all).unwrap().missing, None, "a recording that goes on has more than its manifest says");
+
+    // The status line keeps saying it once the tracks are there.
+    let mut tl = Timeline::new("r1", 1, Data::default(), 600.0);
+    *tl.loaded.lock().unwrap() = Some(read(some));
+    assert!(tl.poll());
+    assert!(tl.status.as_deref().is_some_and(|s| s.starts_with("Can't read the device's states")));
+    assert_eq!((tl.data.device.len(), tl.data.input.len()), (1, 1));
 }
 
 /// Playing and hovering redraw what lies over the lanes, never the lanes.

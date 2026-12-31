@@ -27,6 +27,8 @@ use sim_core::logview::Level;
 pub const MIN_SPAN_NS: u64 = 1_000_000;
 /// Wheel points that zoom by 2x: a positive `dy` zooms in about the pointer, a `dx` pans.
 pub const WHEEL_POINTS: f64 = 120.0;
+/// The widest a view is, in points: every column costs memory, and a width can come from a page.
+pub const MAX_WIDTH: f32 = 16_384.0;
 /// How far, in points, a press may move and still be a click, and how near the pointer an item
 /// is under it.
 pub const SLOP: f32 = 4.0;
@@ -85,9 +87,22 @@ pub fn layout(hidden: &[Track], gap: f32) -> Vec<Lane> {
     out
 }
 
+/// [`layout`] for one recording: a lane that only few recordings have ([`Data::has_lane`]) is left
+/// out where there is nothing in it.
+pub fn layout_of(data: &Data, hidden: &[Track], gap: f32) -> Vec<Lane> {
+    let hidden: Vec<Track> = Track::ALL.into_iter().filter(|t| hidden.contains(t) || !data.has_lane(*t)).collect();
+    layout(&hidden, gap)
+}
+
 /// The lane at `y` and how far down it `y` is (0 to 1); none in a gap or past the last.
 pub fn lane_at(lanes: &[Lane], y: f32) -> Option<(Track, f32)> {
     lanes.iter().find(|l| y >= l.y && y < l.y + l.h).map(|l| (l.track, (y - l.y) / l.h))
+}
+
+/// A view's width: whole points, so that its last column ends where the recording does, from 1 to
+/// [`MAX_WIDTH`]. One that isn't a number is 1.
+fn whole_points(width: f32) -> f32 {
+    if width >= 1.0 { width.floor().min(MAX_WIDTH) } else { 1.0 }
 }
 
 /// The span of a recording on screen, `width` points wide.
@@ -100,10 +115,11 @@ pub struct View {
 }
 
 impl View {
-    /// The whole recording of `duration_ns` across `width` points.
+    /// The whole recording of `duration_ns` across `width` points, without a fraction and at most
+    /// [`MAX_WIDTH`].
     pub fn new(duration_ns: u64, width: f32) -> View {
         let duration = duration_ns.max(1);
-        View { t0: 0, t1: duration, width: width.max(1.0), duration }
+        View { t0: 0, t1: duration, width: whole_points(width), duration }
     }
 
     pub fn t0(&self) -> u64 {
@@ -131,25 +147,28 @@ impl View {
         self.t0 == 0 && self.t1 == self.duration
     }
 
-    /// A new width keeps the span.
+    /// A new width, bounded as [`View::new`]'s is, keeps the span.
     pub fn set_width(&mut self, width: f32) {
-        self.width = width.max(1.0);
+        self.width = whole_points(width);
     }
 
     /// One column per whole point.
     pub fn columns(&self) -> usize {
-        (self.width.floor() as usize).max(1)
+        self.width as usize
     }
 
     /// Where `t` is, in points from the left (outside `0..width` when it is off screen).
     pub fn x_of(&self, t: u64) -> f32 {
-        ((t as f64 - self.t0 as f64) / self.span() as f64 * f64::from(self.width)) as f32
+        // Subtracted as whole numbers: late times lose their last nanoseconds as floats.
+        let dt = if t >= self.t0 { (t - self.t0) as f64 } else { -((self.t0 - t) as f64) };
+        (dt / self.span() as f64 * f64::from(self.width)) as f32
     }
 
     /// The time at `x`, clamped to the view.
     pub fn t_at(&self, x: f32) -> u64 {
         let f = (f64::from(x) / f64::from(self.width)).clamp(0.0, 1.0);
-        self.t0 + (f * self.span() as f64).round() as u64
+        // Past 2^53 ns the float may round up beyond the end.
+        self.t0.saturating_add((f * self.span() as f64).round() as u64).min(self.t1)
     }
 
     /// Column `c`'s start (`c` from 0 to [`View::columns`], the last being the view's end).
@@ -222,7 +241,7 @@ impl View {
     pub fn show_range(&mut self, a: u64, b: u64) {
         let (a, b) = (a.min(b), a.max(b));
         let pad = (b - a) / 20;
-        self.set(a.saturating_sub(pad), (b - a) + 2 * pad);
+        self.set(a.saturating_sub(pad), (b - a).saturating_add(2 * pad));
     }
 
     /// Pan just enough to bring `t` on screen (a playing cursor the view follows).
@@ -231,7 +250,7 @@ impl View {
         if t < self.t0 {
             self.set(t, span);
         } else if t >= self.t1 {
-            self.set((t + 1).saturating_sub(span), span);
+            self.set(t.saturating_add(1).saturating_sub(span), span);
         }
     }
 }
@@ -495,6 +514,12 @@ impl Data {
         }
     }
 
+    /// Whether the recording has `track`'s lane. Every one has them all but the signposts, which are
+    /// an iOS collection's and rare.
+    pub fn has_lane(&self, track: Track) -> bool {
+        track != Track::Signposts || !self.signposts.is_empty()
+    }
+
     /// An event lane's rows.
     pub fn items(&self, track: Track) -> Option<&Items> {
         match track {
@@ -708,7 +733,9 @@ pub fn spark(view: &View, data: &Data, metric: &str) -> Spark {
         return out;
     }
     let (lo, hi) = shown.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, v)| (lo.min(v), hi.max(v)));
-    let scale = |v: f64| if hi > lo { ((v - lo) / (hi - lo)) as f32 } else { 0.5 };
+    // Halved first: the whole range of an f64 doesn't fit in one. A range too small to halve is flat.
+    let range = hi / 2.0 - lo / 2.0;
+    let scale = |v: f64| if range > 0.0 { ((v / 2.0 - lo / 2.0) / range) as f32 } else { 0.5 };
     let mut raw: Vec<Option<[f64; 3]>> = vec![None; cols];
     for &(t, v) in shown {
         let c = view.clamp_column(t);
@@ -731,14 +758,26 @@ pub struct Bar {
     pub index: usize,
 }
 
-/// The attachments lane: one bar each that overlaps the view (there are a handful).
+/// The attachments lane's most bars for each column of the view. Only a recording made to have a
+/// great many attachments comes to it.
+pub const MAX_BARS: usize = 4;
+
+/// The attachments lane: a bar for each that overlaps the view, by start time, later ones on top.
+/// Of several over the very same columns it is the latest: zooming in tells them apart. At most
+/// [`MAX_BARS`] times the columns, the longest first. [`hit`] finds these and no others.
 pub fn attachments(view: &View, data: &Data) -> Vec<Bar> {
-    data.attachments
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| a.t < view.t1 && (a.end > view.t0 || a.t >= view.t0))
-        .map(|(index, a)| Bar { c0: view.clamp_column(a.t), c1: view.clamp_column(a.end.max(a.t + 1) - 1), index })
-        .collect()
+    let mut bars = BTreeMap::new();
+    for (i, a) in data.attachments.iter().enumerate().filter(|(_, a)| a.t < view.t1 && (a.end > view.t0 || a.t >= view.t0)) {
+        bars.insert((view.clamp_column(a.t), view.clamp_column(a.end.max(a.t + 1) - 1)), i);
+    }
+    let mut bars: Vec<Bar> = bars.into_iter().map(|((c0, c1), index)| Bar { c0, c1, index }).collect();
+    let most = MAX_BARS * view.columns();
+    if bars.len() > most {
+        bars.sort_by_key(|b| std::cmp::Reverse(b.c1 - b.c0));
+        bars.truncate(most);
+    }
+    bars.sort_unstable_by_key(|b| b.index);
+    bars
 }
 
 /// What a lane's item under the pointer is.
@@ -842,7 +881,9 @@ pub fn hit(view: &View, data: &Data, track: Track, x: f32, fy: f32) -> Hit {
             }
         }
         Track::Attachments => {
-            let found = data.attachments.iter().enumerate().rev().find(|(_, a)| a.t <= hi && a.end.max(a.t) >= lo);
+            // Of the bars there are, the one on top.
+            let bars = attachments(view, data).into_iter().rev();
+            let found = bars.filter_map(|b| Some((b.index, data.attachments.get(b.index)?))).find(|(_, a)| a.t <= hi && a.end >= lo);
             let Some((i, a)) = found else { return time() };
             let mut text = format!("{} ({}) · {}–{}", a.name, a.kind, clock(a.t, step), clock(a.end, step));
             if a.record_id.is_some() {
@@ -896,11 +937,12 @@ pub fn ruler(view: &View) -> (Vec<(f32, String)>, u64) {
         }
         step = 10u64.pow(p + 1);
     }
-    let mut t = view.t0.div_ceil(step) * step;
+    // Near the last nanosecond there is there may be no next tick.
+    let mut next = view.t0.div_ceil(step).checked_mul(step);
     let mut out = Vec::new();
-    while t <= view.t1 {
+    while let Some(t) = next.filter(|t| *t <= view.t1) {
         out.push((view.x_of(t), clock(t, step)));
-        t += step;
+        next = t.checked_add(step);
     }
     (out, step)
 }

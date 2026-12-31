@@ -157,7 +157,11 @@ fn a_hundred_thousand_rows_make_no_more_shapes_than_columns_and_tones() {
             let mut each: HashMap<Role, usize> = HashMap::new();
             list.shapes.iter().for_each(|s| *each.entry(s.role()).or_default() += 1);
             for (role, n) in each {
-                let rows = if matches!(role, Role::Bar(Track::Network, _)) { FLOW_ROWS } else { 1 };
+                let rows = match role {
+                    Role::Bar(Track::Network, _) => FLOW_ROWS,
+                    Role::Attachment | Role::AttachmentStart | Role::AttachmentName => lanes::MAX_BARS,
+                    _ => 1,
+                };
                 assert!(n <= rows * view.columns(), "{role:?}: {n} shapes over {width} columns");
             }
             assert!(list.points.len() <= PERF_METRICS.len() * view.columns());
@@ -198,5 +202,53 @@ fn draw_cost() {
         let start = std::time::Instant::now();
         (0..200).for_each(|_| list.draw(&view, &data, &places, &theme));
         println!("100,000 rows, {width} columns: {:?} per draw, {} shapes", start.elapsed() / 200, list.shapes.len());
+    }
+}
+
+/// A manifest may say any length. The ruler near the last nanosecond once wrapped round and never ended.
+#[test]
+fn a_recording_as_long_as_time_goes_is_drawn() {
+    let mut d = Data::default();
+    d.push_event(&event(i64::MAX as u64, 0, "input", true));
+    d.push_attachment(&attachment(u64::MAX - 1, u64::MAX));
+    d.push_attachment(&attachment(0, u64::MAX));
+    d.finish();
+    for width in [1.0, 600.0, f32::INFINITY] {
+        let mut view = View::new(u64::MAX, width);
+        for _ in 0..4 {
+            let list = drawn(&view, &d, &[], &Theme::default());
+            let ticks = list.shapes.iter().filter(|s| s.role() == Role::Tick).count();
+            assert!(ticks <= view.columns() / 72 + 2, "{ticks} ticks in {view:?}");
+            let mut over = List::default();
+            let last = Over { t_ns: u64::MAX, range: Some((0, u64::MAX)), pointer: None };
+            over.draw_over(&view, &last, &lanes::layout(&[], 2.0), &Theme::default());
+            assert!(over.shapes.iter().any(|s| s.role() == Role::Playhead), "{view:?}");
+            view.zoom(1e4, view.width());
+            view.reveal(u64::MAX);
+        }
+    }
+}
+
+#[test]
+fn the_playhead_at_the_end_is_drawn_on_a_width_with_a_fraction() {
+    let mut list = List::default();
+    for width in [100.6, 0.4, 1.0, 1234.999] {
+        let view = View::new(10 * S, width);
+        list.draw_over(&view, &Over { t_ns: 10 * S, ..Over::default() }, &lanes::layout(&[], 2.0), &Theme::default());
+        assert!(!list.shapes.is_empty(), "{width}");
+    }
+}
+
+#[test]
+fn samples_as_far_apart_as_numbers_go_have_points() {
+    for (a, b) in [(-1e308, 1e308), (f64::MIN, f64::MAX), (0.0, 5e-324)] {
+        let mut d = Data::default();
+        for (t, v) in [(0, a), (1, b), (5 * S as i64, b)] {
+            d.push_sample(&Sample { t, m: "cpu.pct".into(), v });
+        }
+        d.finish();
+        let list = drawn(&View::new(10 * S, 100.0), &d, &[], &Theme::default());
+        assert_eq!(list.points.len(), 2);
+        assert!(list.points.iter().flatten().all(|n| (0.0..=list.size[1]).contains(n)), "{:?}", list.points);
     }
 }

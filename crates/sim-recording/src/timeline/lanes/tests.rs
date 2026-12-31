@@ -451,3 +451,66 @@ fn a_columns_number_is_exact_for_any_span() {
         assert_eq!(v.column_of(duration), None);
     }
 }
+
+#[test]
+fn a_width_is_whole_and_bounded() {
+    let mut v = View::new(10 * S, 100.6);
+    assert_eq!((v.width(), v.columns(), v.x_of(10 * S)), (100.0, 100, 100.0));
+    for (width, want) in [(f32::INFINITY, MAX_WIDTH), (1e9, MAX_WIDTH), (0.0, 1.0), (-5.0, 1.0), (f32::NAN, 1.0), (7.9, 7.0)] {
+        v.set_width(width);
+        assert_eq!((v.width(), v), (want, View::new(10 * S, width)), "{width}");
+    }
+}
+
+#[test]
+fn a_recording_without_signposts_has_no_lane_for_them() {
+    let (_, mut d) = fixture();
+    let tracks = |d: &Data, hidden: &[Track]| layout_of(d, hidden, 2.0).iter().map(|l| l.track).collect::<Vec<_>>();
+    assert_eq!(layout_of(&d, &[], 2.0), layout(&[Track::Signposts], 2.0));
+    d.push_signpost(&Signpost { t: 0, end: None, open: false, pid: 1, name: "a".into(), category: "b".into() });
+    d.finish();
+    assert_eq!(tracks(&d, &[]), Track::ALL);
+    assert!(!tracks(&d, &[Track::Signposts]).contains(&Track::Signposts), "hidden ones stay hidden");
+}
+
+/// The pointer finds the attachments that are drawn and no others.
+#[test]
+fn attachments_that_share_a_column_are_one_bar_and_one_hit() {
+    let mut d = Data::default();
+    // The second and third are over the same columns until the view is narrower.
+    let ends = [(S, 8 * S), (S, 3 * S), (S + 1, 3 * S - 1), (5 * S, 6 * S)];
+    for (i, (t0_ns, t1_ns)) in ends.into_iter().enumerate() {
+        d.push_attachment(&Attachment { name: format!("a{i}"), kind: "x".into(), t0_ns, t1_ns, ..Default::default() });
+    }
+    d.finish();
+    let v = View::new(10 * S, 100.0);
+    let drawn = |v: &View| attachments(v, &d).iter().map(|b| b.index).collect::<Vec<_>>();
+    assert_eq!(drawn(&v), [0, 2, 3]);
+    let at = |v: &View, t| hit(v, &d, Track::Attachments, v.x_of(t), 0.5).target;
+    assert_eq!((at(&v, 2 * S), at(&v, 5 * S + S / 2)), (Target::Attachment(2), Target::Attachment(3)));
+    assert_eq!((at(&v, 4 * S), at(&v, 9 * S)), (Target::Attachment(0), Target::Time));
+    // Two that began before the view have a bar each while they end apart.
+    let mut near = v;
+    near.show_range(2 * S, 4 * S);
+    assert_eq!(drawn(&near), [0, 2]);
+    let mut nearest = v;
+    (nearest.t0, nearest.t1) = (3 * S - 10, 3 * S + 10);
+    assert_eq!(drawn(&nearest), [0, 1, 2], "zoomed in, each is there");
+
+    // However many there are.
+    for i in 0..50_000 {
+        let t0_ns = i * 7_919 % 10_000 * 1_000_000;
+        d.push_attachment(&Attachment { t0_ns, t1_ns: t0_ns + i * 104_729 % 5_000 * 1_000_000, ..Default::default() });
+    }
+    d.finish();
+    for v in [v, near] {
+        let bars = attachments(&v, &d);
+        assert_eq!(bars.len(), MAX_BARS * v.columns());
+        assert!(bars.is_sorted_by_key(|b| b.index), "painted by start time");
+        for x in 0..100u8 {
+            if let Target::Attachment(i) = hit(&v, &d, Track::Attachments, x.into(), 0.5).target {
+                assert!(bars.iter().any(|b| b.index == i));
+            }
+        }
+    }
+}
