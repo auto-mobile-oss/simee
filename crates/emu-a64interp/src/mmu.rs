@@ -11,7 +11,7 @@ use crate::{Cx, Env};
 const SLOTS: usize = 1024;
 
 /// Slots of each kind of access's translations ([`Recent`]).
-const RECENT: usize = 256;
+const RECENT: usize = 64;
 
 /// Entries for pages larger than 4 KiB.
 const BLOCKS: usize = 8;
@@ -102,9 +102,11 @@ fn classify(word: u32) -> Decoded {
     let Some(insn) = emu_a64dec::decode(word) else { return Decoded { word, unit: Unit::Undefined, insn: EMPTY.insn } };
     let unit = match insn.feature() {
         Feature::Base | Feature::Crc32 | Feature::Lse | Feature::Lrcpc | Feature::Lrcpc2 | Feature::Sb => match insn.args {
-            Args::Branch { .. } | Args::CondBranch { .. } | Args::CompareBranch { .. } | Args::TestBranch { .. } | Args::BranchReg { .. } => {
-                Unit::Branch
-            }
+            Args::Branch { .. }
+            | Args::CondBranch { .. }
+            | Args::CompareBranch { .. }
+            | Args::TestBranch { .. }
+            | Args::BranchReg { .. } => Unit::Branch,
             Args::Mem { .. } | Args::Pair { .. } | Args::Prefetch { .. } => Unit::Memory,
             Args::Exclusive { .. } | Args::Atomic { .. } => Unit::Atomic,
             Args::None | Args::Imm { .. } | Args::SysReg { .. } | Args::Sys { .. } | Args::PState { .. } => Unit::System,

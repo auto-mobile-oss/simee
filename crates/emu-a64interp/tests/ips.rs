@@ -47,8 +47,8 @@ impl Env for Ram {
         let Ok(start) = usize::try_from(address) else { return false };
         let Some(from) = start.checked_add(into.len()).and_then(|end| self.bytes.get(start..end)) else { return false };
         match into.len() {
-            4 => into.copy_from_slice(&u32::from_le_bytes(from.try_into().unwrap()).to_le_bytes()),
-            8 => into.copy_from_slice(&u64::from_le_bytes(from.try_into().unwrap()).to_le_bytes()),
+            4 => into.copy_from_slice(&from[..4]),
+            8 => into.copy_from_slice(&from[..8]),
             _ => into.copy_from_slice(from),
         }
         true
@@ -59,8 +59,8 @@ impl Env for Ram {
         let Ok(start) = usize::try_from(address) else { return false };
         let Some(into) = start.checked_add(from.len()).and_then(|end| self.bytes.get_mut(start..end)) else { return false };
         match from.len() {
-            4 => into.copy_from_slice(&u32::from_le_bytes(from.try_into().unwrap()).to_le_bytes()),
-            8 => into.copy_from_slice(&u64::from_le_bytes(from.try_into().unwrap()).to_le_bytes()),
+            4 => into.copy_from_slice(&from[..4]),
+            8 => into.copy_from_slice(&from[..8]),
             _ => into.copy_from_slice(from),
         }
         true
@@ -229,7 +229,9 @@ impl Machine {
             assert!(steps < 1 << 26, "no end: pc {:#x}", self.cpu.pc);
             match step(&mut self.cpu, &mut self.mmu, &mut self.ram) {
                 Step::Next => {}
-                Step::Exception(e) => assert!(self.expected, "exception {:#x} at {:#x} (vector entry {:#x})", e.syndrome, self.cpu.sys.elr, self.cpu.pc),
+                Step::Exception(e) => {
+                    assert!(self.expected, "exception {:#x} at {:#x} (vector entry {:#x})", e.syndrome, self.cpu.sys.elr, self.cpu.pc)
+                }
                 Step::Hypercall(_) => return steps,
                 other => panic!("{other:?} at {:#x} after {steps}", self.cpu.pc),
             }
@@ -254,7 +256,7 @@ impl Machine {
             mix(v as u64);
             mix((v >> 64) as u64);
         });
-        self.ram.bytes.chunks_exact(8).for_each(|c| mix(u64::from_le_bytes(c.try_into().unwrap())));
+        self.ram.bytes.as_chunks::<8>().0.iter().for_each(|c| mix(u64::from_le_bytes(*c)));
         hash
     }
 }
