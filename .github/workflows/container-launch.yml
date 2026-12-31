@@ -4,6 +4,14 @@ name: Container launcher
 # as an unprivileged user and as root, and its supervisor's answers (crates/emu-supervisor/tests/real_kernel.rs). Every other job skips those tests: they need user namespaces and binder (#210).
 on:
   workflow_dispatch:
+    inputs:
+      what:
+        description: What to run (a pull request runs everything but the harness)
+        type: choice
+        options: [all, harness]
+        default: all
+  schedule:
+    - cron: '20 7 * * 3'
   pull_request:
     paths:
       - .github/workflows/container-launch.yml
@@ -29,6 +37,7 @@ env:
 
 jobs:
   launch:
+    if: inputs.what != 'harness'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -66,6 +75,7 @@ jobs:
 
   # The whole thing: Redroid's Android 15, as an unprivileged user.
   boot:
+    if: inputs.what != 'harness'
     name: boot on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -100,3 +110,70 @@ jobs:
           name: container-boot-${{ matrix.os }}
           retention-days: 7
           path: ${{ runner.temp }}/out
+
+  # AutoMobile's harness on Android in a container (scripts/ci/x86-harness.sh). Weekly and on dispatch.
+  harness:
+    if: github.event_name != 'pull_request'
+    name: AutoMobile on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The commit .github/workflows/x86-images.yml runs the harness with.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kaeawc/auto-mobile
+          ref: 963ff67910cf8ea0a8b174332cc444a338395ebc
+          path: auto-mobile
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Binder, user namespaces and pasta
+        run: |
+          sudo apt-get update -q
+          scripts/ci/apt-install.sh ffmpeg passt ripgrep skopeo uidmap
+          # In the runner's own modules on some images, in a package of its own on others.
+          modinfo binder_linux >/dev/null 2>&1 || scripts/ci/apt-install.sh "linux-modules-extra-$(uname -r)"
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
+          grep binder /proc/filesystems
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # A systemd of the user's own, for the container's control group: the runner has no login session.
+          sudo loginctl enable-linger "$USER"
+          for _ in $(seq 50); do [ -S "/run/user/$UID/systemd/private" ] && break; sleep 0.2; done
+      - name: Paths
+        run: |
+          mkdir -p "$RUNNER_TEMP/sdk/platform-tools" "$RUNNER_TEMP/avd"
+          # Google has no platform tools for arm64 Linux: Ubuntu's adb there.
+          if [ -x "${ANDROID_HOME:-/none}/platform-tools/adb" ]; then
+            cp -R "$ANDROID_HOME/platform-tools/." "$RUNNER_TEMP/sdk/platform-tools/"
+          else
+            scripts/ci/apt-install.sh adb
+            ln -s "$(command -v adb)" "$RUNNER_TEMP/sdk/platform-tools/adb"
+          fi
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+          } >>"$GITHUB_ENV"
+          echo "$RUNNER_TEMP/sdk/platform-tools" >>"$GITHUB_PATH"
+      - name: AutoMobile
+        run: |
+          npm install -g bun@1.4.4 # AutoMobile's packageManager
+          cd auto-mobile
+          bun install --frozen-lockfile
+      - name: Build
+        run: cargo build --locked --release -p simee-emu -p simee
+      - name: Harness
+        run: scripts/ci/x86-harness.sh target/release/emu target/release/simee container auto-mobile harness
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: harness-container-${{ matrix.os }}
+          retention-days: 7
+          path: harness/
+          if-no-files-found: ignore

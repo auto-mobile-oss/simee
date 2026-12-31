@@ -226,6 +226,62 @@ impl Screen {
     }
 }
 
+/// The guest program's lines for the console's `event` command, as a machine's console reads it.
+fn event_lines(words: &[&str]) -> Result<Vec<String>, String> {
+    use sim_core::hid::{keystroke, linux_keycode};
+    const SHIFT: u16 = 42;
+    match words {
+        ["send", events @ ..] => events
+            .iter()
+            .map(|spec| {
+                let parts: Vec<&str> = spec.split(':').collect();
+                let [kind, code, value] = parts.as_slice() else { return Err(format!("bad event '{spec}'")) };
+                let value: i32 = value.parse().map_err(|_| format!("bad value '{value}'"))?;
+                match (*kind, *code) {
+                    ("EV_KEY" | "1", name) => {
+                        let key = sim_core::goldfish::keycode(name).ok_or_else(|| format!("unknown key '{name}'"))?;
+                        Ok(match value {
+                            0 => Some(format!("keyup {key}")),
+                            1 => Some(format!("keydown {key}")),
+                            // The guest's own repeats.
+                            _ => None,
+                        })
+                    }
+                    ("EV_REL" | "2", "REL_WHEEL" | "8") => Ok(Some(format!("wheel {value}"))),
+                    ("EV_SYN" | "0", _) => Ok(None),
+                    _ => Err(format!("a device in a container has keys and a wheel, not '{spec}'")),
+                }
+            })
+            .filter_map(Result::transpose)
+            .collect(),
+        ["text", text @ ..] => {
+            let strokes = text.join(" ");
+            let keys = strokes.chars().filter_map(|ch| keystroke(ch).and_then(|k| Some((k.shift, linux_keycode(k.usage)?))));
+            Ok(keys
+                .flat_map(|(shift, code)| {
+                    let held = |word: &str| shift.then(|| format!("{word} {SHIFT}"));
+                    [held("keydown"), Some(format!("key {code}")), held("keyup")]
+                })
+                .flatten()
+                .collect())
+        }
+        _ => Err("usage: event send <type>:<code>:<value> ... | event text <string>".into()),
+    }
+}
+
+impl Screen {
+    /// The console's `event` command. No false OK: before Android has booted nothing takes its keys.
+    pub fn event(&self, words: &[&str]) -> Result<(), String> {
+        let lines = event_lines(words)?;
+        let mut guest = lock(&self.guest);
+        if guest.stdin.is_none() {
+            return Err("the device's input isn't ready: Android is still starting".into());
+        }
+        lines.iter().for_each(|line| guest.say(line));
+        Ok(())
+    }
+}
+
 impl Controls for Screen {
     fn touch(&self, x: i32, y: i32, down: bool) {
         let mut guest = lock(&self.guest);
@@ -267,6 +323,25 @@ impl Controls for Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_consoles_events_are_the_guests_keys() {
+        let lines = |text: &str| event_lines(&text.split(' ').collect::<Vec<_>>());
+        assert_eq!(
+            lines("send EV_KEY:KEY_HOME:1 EV_SYN:0:0 EV_KEY:102:0 EV_REL:REL_WHEEL:-1"),
+            Ok(["keydown 102", "keyup 102", "wheel -1"].map(String::from).to_vec())
+        );
+        assert_eq!(lines("text aB"), Ok(["key 30", "keydown 42", "key 48", "keyup 42"].map(String::from).to_vec()));
+        for (bad, why) in [
+            ("send EV_KEY:KEY_NOPE:1", "unknown key"),
+            ("send EV_KEY:1", "bad event"),
+            ("send EV_KEY:1:x", "bad value"),
+            ("send EV_ABS:0:5", "not 'EV_ABS"),
+            ("codes", "usage"),
+        ] {
+            assert!(lines(bad).expect_err(bad).contains(why), "{bad}");
+        }
+    }
 
     const DISPLAY: Display = Display { width: 4, height: 2, dpi: 160, fps: Some(60) };
 
