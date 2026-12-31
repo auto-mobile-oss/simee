@@ -119,6 +119,10 @@ pub struct GpuConfig {
     /// Timing of each activation on stderr (`-verbose`): the last boot's release, the first
     /// command and the first fence.
     pub verbose: bool,
+    /// Every how often each address-space graphics ring's render thread is woken without the guest
+    /// asking: for a CPU that can't run anything else while a guest thread waits on one
+    /// ([`Worker::wake_rings`]).
+    pub rewake: Option<Duration>,
 }
 
 enum Event {
@@ -767,7 +771,27 @@ impl Timing {
 
 impl Worker {
     fn run(&mut self, rx: &Receiver<Event>) {
-        while let Ok(ev) = rx.recv() {
+        let mut wake_at = self.cfg.rewake.map(|every| Instant::now() + every);
+        loop {
+            let ev = match (self.cfg.rewake, wake_at) {
+                (Some(every), Some(at)) if !self.rings.is_empty() => {
+                    let now = Instant::now();
+                    if now >= at {
+                        self.wake_rings();
+                        wake_at = Some(now + every);
+                        continue;
+                    }
+                    match rx.recv_timeout(at - now) {
+                        Ok(ev) => ev,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                _ => match rx.recv() {
+                    Ok(ev) => ev,
+                    Err(_) => return,
+                },
+            };
             let mut ev = Some(ev);
             let (mut ctrl, mut cursor) = (false, false);
             while let Some(e) = ev.take() {
@@ -782,6 +806,22 @@ impl Worker {
                 ev = rx.try_recv().ok();
             }
             self.irq.raise_queues(wanted_interrupts(&self.mem, &mut [(ctrl, Some(&mut self.ctrl)), (cursor, self.cursor.as_mut())]));
+        }
+    }
+
+    /// Pings every address-space graphics ring, which costs a ring with nothing in it one look.
+    ///
+    /// The renderer's render thread says it is going to sleep and doesn't look at its ring again,
+    /// so what a guest wrote in between, having read that the thread was still awake, waits for a
+    /// ping that never comes. The guest's waiting thread is real-time and only spins and sleeps a
+    /// microsecond; on one vCPU slower than that sleep nothing else in the guest ever runs, its own
+    /// later pings included (#6233).
+    fn wake_rings(&mut self) {
+        for &(ctx, resource) in &self.rings {
+            let mut ping = asg_command(legacy_asg::OP_PING, resource);
+            if let Err(e) = self.cfg.renderer.submit(ctx, &mut ping) {
+                eprintln!("emu: gpu: waking address-space graphics ring {resource} on context {ctx}: {e}");
+            }
         }
     }
 
@@ -1668,6 +1708,7 @@ mod tests {
             pages: Default::default(),
             display: Arc::new(crate::display::FrameStore::default()),
             verbose: false,
+            rewake: None,
         };
         Worker {
             mem: Arc::new(ram()),
@@ -1743,6 +1784,20 @@ mod tests {
         assert_eq!((fake::render_threads(), w.rings.len()), (1, 1));
         assert_eq!(w.ask(cmd::CTX_CREATE, 2, &[0, 0]), cmd::OK_NODATA);
         assert_eq!(fake::stray_render_threads(), 0);
+    }
+
+    #[test]
+    fn waking_the_rings_pings_each_one_the_guest_still_has() {
+        let mut w = worker(window());
+        w.ringed(1, 10);
+        w.ringed(2, 11);
+        w.wake_rings();
+        let mut pings = fake::pings();
+        pings.sort_unstable();
+        assert_eq!(pings, [(1, 10), (2, 11)]);
+        assert_eq!(w.ask(cmd::CTX_DESTROY, 1, &[]), cmd::OK_NODATA);
+        w.wake_rings();
+        assert_eq!(fake::pings().len(), 3);
     }
 
     #[test]
