@@ -20,26 +20,36 @@
 //!
 //! Like [`sim_core::perf`], this module reads and writes files, is tested against temporary
 //! directories and makes its directories 0700 and its files 0600.
+//!
+//! On wasm there are no files: what reads or writes them is left out there, and the web player reads the
+//! same types from bytes it fetched ([`crate::untrusted`], [`crate::demux`], [`crate::rows`]).
 
 /// A live recording's video segment: about two GOPs of 1 s, cut at an IDR (design: "Segments").
 pub const SEGMENT_NS: u64 = 2_000_000_000;
 
+#[cfg(not(target_family = "wasm"))]
 pub mod attach;
+#[cfg(not(target_family = "wasm"))]
 pub mod audio;
 pub mod client;
 pub mod device_state;
 pub mod events;
 pub mod feed;
+#[cfg(not(target_family = "wasm"))]
 pub mod files;
 pub mod har;
+#[cfg(not(target_family = "wasm"))]
 pub mod hold;
+#[cfg(not(target_family = "wasm"))]
 pub mod host_text;
 pub mod listing;
 pub mod manifest;
 pub mod perfetto_export;
 pub mod plan_export;
+#[cfg(not(target_family = "wasm"))]
 pub mod queue;
 pub mod ring;
+#[cfg(not(target_family = "wasm"))]
 pub mod store;
 pub mod tar;
 pub mod touch;
@@ -50,4 +60,5 @@ pub use manifest::{
     Origin, OriginKind, PerfTrack, Picture, Rect, Redaction, SCHEMA_VERSION, Screen, Span, State, Tracks, Transcode, Video, VideoState,
     valid_relative_path,
 };
+#[cfg(not(target_family = "wasm"))]
 pub use store::{Candidate, Recording, RecordingStore, Recovery, Usage, valid_attachment_name, valid_id};

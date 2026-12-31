@@ -49,7 +49,7 @@ pub struct HostAppArgs {
     /// Keep the app off the network, though `--no-sandbox` would give it one.
     #[arg(long, conflicts_with = "network")]
     pub no_network: bool,
-    /// Android, on a network: the run's own names, as JSON: `{"hosts": {"NAME": "ADDRESS"}, "servers": ["ADDRESS:PORT"]}`.
+    /// On a network: the run's own names, as JSON: `{"hosts": {"NAME": "ADDRESS"}, "servers": ["ADDRESS:PORT"]}`.
     #[arg(long)]
     pub dns: Option<String>,
     /// Android, on a network: the network the run starts with, as `network_shape` takes it: `{"preset": "offline"}`.
