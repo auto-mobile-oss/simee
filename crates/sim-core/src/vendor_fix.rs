@@ -561,6 +561,85 @@ pub const SLEEPING_WAITS: &[VendorFix] = &[
     },
 ];
 
+const EXTENSION_LISTS_WHAT: &str = "Vulkan: a thread is never told of a list of extensions that another thread is still filling (#6310)";
+
+/// `je` by `rel`, as shipped.
+const fn je(rel: i32) -> [u8; 6] {
+    let r = rel.to_le_bytes();
+    [0x0f, 0x84, r[0], r[1], r[2], r[3]]
+}
+/// The same jump, always taken: `jmp`, a byte shorter so `rel` is one more, and a `nop`.
+const fn jmp(rel: i32) -> [u8; 6] {
+    let r = (rel + 1).to_le_bytes();
+    [0xe9, r[0], r[1], r[2], r[3], 0x90]
+}
+
+/// The x86_64 Vulkan drivers of API 35 and 36, which keep the host's lists of extensions, the instance's and the device's, once per process and without
+/// a lock: a list is given its size, then filled after a round trip to the renderer, and filled only while it is empty. A thread that asks in between
+/// reads blank entries and is told there is no swapchain, which takes down apps that start graphics on two threads at once (Google Maps, #6310). With
+/// these edits every call fills the list itself before it reads it. Two threads that both find it empty at the same moment still size it at once, as
+/// shipped, which is rare.
+///
+/// Not in [`FIXES`]: on an EROFS vendor the change is made where the file is, so a boot asks for these by itself
+/// (`emu_avd::vendor_fix::extension_lists`).
+pub const EXTENSION_LISTS: &[VendorFix] = &[
+    // API 36 `default`, `google_apis` and `google_apis_playstore`
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "85b07a0e50ca242965619808690af90e4a85e1459df879bf72d2de2441a4d797",
+        edits: &[
+            Edit { at: 0x6_bcc0, before: &je(0x440), after: &jmp(0x440) },
+            Edit { at: 0x6_c292, before: &je(0x316), after: &jmp(0x316) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 36 TV and Wear
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "63c56e45de8572178bf6669ff32080b0853bf11236e55ad0f4da4d14549a8a1a",
+        edits: &[
+            Edit { at: 0x6_b4e0, before: &je(0x440), after: &jmp(0x440) },
+            Edit { at: 0x6_bab2, before: &je(0x316), after: &jmp(0x316) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 36 36.1 `google_apis`
+    VendorFix {
+        api: 36,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "1d9d5bd20314cb477703ede24ec0f3afe15907aba0bdb9db536a8ba5c200083a",
+        edits: &[
+            Edit { at: 0x9_3fc0, before: &je(0x420), after: &jmp(0x420) },
+            Edit { at: 0x9_4561, before: &je(0x523), after: &jmp(0x523) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 35 `default`
+    VendorFix {
+        api: 35,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "10c0fd900ae942d34fe212a34d2bc8783ddf1f8b97e07a65aa592f0c9d703740",
+        edits: &[
+            Edit { at: 0xb_d5f0, before: &je(0x414), after: &jmp(0x414) },
+            Edit { at: 0xb_dbad, before: &je(0x2dd), after: &jmp(0x2dd) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+    // API 35 `google_apis` and `google_apis_playstore`
+    VendorFix {
+        api: 35,
+        path: "/lib64/hw/vulkan.ranchu.so",
+        sha256: "9e0092b738f1b0ef43d6a3860a72dc89fb11f5c5671148a2528ab84cbdf7de71",
+        edits: &[
+            Edit { at: 0xb_d780, before: &je(0x414), after: &jmp(0x414) },
+            Edit { at: 0xb_dd3d, before: &je(0x2dd), after: &jmp(0x2dd) },
+        ],
+        what: EXTENSION_LISTS_WHAT,
+    },
+];
+
 /// What the fixes in [`WRIST_TILT`] do.
 const WRIST_TILT_WHAT: &str = "sensors: the wrist tilt sensor starts instead of ending the sensor service (#5447)";
 const SENSORS_HAL: &str = "/lib64/hw/android.hardware.sensors@2.1-impl.ranchu.so";
@@ -948,6 +1027,21 @@ mod tests {
             let mut at: Vec<u64> = fix.edits.iter().map(|e| e.at).collect();
             at.sort_unstable();
             assert!(at.windows(2).all(|w| w[0] + 4 <= w[1]), "none over another");
+            assert!(!FIXES.contains(fix), "a boot asks for these by themselves");
+        }
+    }
+
+    #[test]
+    fn the_extension_list_fixes_make_the_two_jumps_to_the_filling_code_unconditional() {
+        assert_eq!(EXTENSION_LISTS.len(), 5);
+        for fix in EXTENSION_LISTS {
+            assert_eq!(fix.edits.len(), 2, "the instance's list and the device's");
+            for e in fix.edits {
+                assert_eq!((e.before[..2].to_vec(), e.after[0], e.after[5]), (vec![0x0f, 0x84], 0xe9, 0x90));
+                // The same target: a `je` ends 6 bytes on, the `jmp` 5.
+                let rel = |b: &[u8]| i32::from_le_bytes(b.try_into().expect("4 bytes"));
+                assert_eq!(6 + rel(&e.before[2..]), 5 + rel(&e.after[1..5]));
+            }
             assert!(!FIXES.contains(fix), "a boot asks for these by themselves");
         }
     }
