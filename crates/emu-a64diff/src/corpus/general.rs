@@ -4,7 +4,7 @@
 //!
 //! What the fields are limited to, because two executors can't agree on more:
 //! - an ordered or atomic access is aligned to its size: a CPU with FEAT_LSE2 allows more than the
-//!   CPU offered, whose ID registers don't have it ([`crate::corpus::misaligned`] has the cases
+//!   CPU offered, whose ID registers don't have it ([`super::faults`] has the cases
 //!   where both refuse);
 //! - no word the architecture leaves CONSTRAINED UNPREDICTABLE: a written-back base that is also
 //!   transferred, a pair loaded into one register, "should be one" fields that aren't.
