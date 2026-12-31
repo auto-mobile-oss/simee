@@ -685,6 +685,39 @@ mod tests {
         assert_eq!(store.list(None).unwrap().len(), 2);
     }
 
+    /// Windows can say for a moment that a file being replaced isn't there.
+    #[test]
+    fn a_manifest_being_rewritten_can_be_read_all_the_time() {
+        let tmp = Tmp::new("reread");
+        let store = tmp.store();
+        let id = make(&store, "d", 1_795_000_000, OriginKind::Manual).manifest.id;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|s| {
+            let readers: Vec<_> = (0..3)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut failed = Vec::new();
+                        while !done.load(Ordering::Relaxed) {
+                            failed.extend(store.open("d", &id).err());
+                        }
+                        failed
+                    })
+                })
+                .collect();
+            let written: Vec<_> = (0..500).filter_map(|_| store.update("d", &id, |m| m.keep = !m.keep).err()).collect();
+            done.store(true, Ordering::Relaxed);
+            let read: Vec<_> = readers.into_iter().flat_map(|r| r.join().unwrap()).collect();
+            assert!(
+                written.is_empty() && read.is_empty(),
+                "{} writes failed: {:?}; {} reads failed: {:?}",
+                written.len(),
+                written.first(),
+                read.len(),
+                read.first()
+            );
+        });
+    }
+
     #[test]
     fn a_claim_runs_before_the_manifest_exists_and_a_failed_one_leaves_nothing() {
         let t = Tmp::new("claim");
