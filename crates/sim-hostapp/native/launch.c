@@ -1,15 +1,18 @@
 // The Mac half of host_app for iOS: serves the GPU to one app built for the simulator, and starts it with no way to reach the
 // Mac's own daemons. Nothing is registered with launchd: the app gets the services' ports as registered Mach ports.
 //
-//   launch CONTROL COMPILER COMPILER_LIBRARY TRUSTD TRUSTD_LIBRARY TRUSTD_HOME NETWORK K=V... -- PROGRAM [ARG...]
+//   launch CONTROL COMPILER COMPILER_LIBRARY TRUSTD TRUSTD_LIBRARY TRUSTD_HOME MODE K=V... -- PROGRAM [ARG...]
+//
+// MODE is `0` (sandboxed, no network), `1` (sandboxed, with the network), or, for an app its caller said to run unconfined,
+// `open` (no sandbox at all) or `offline` (only the network is taken away).
 //
 // CONTROL is a directory the app can't read, with the four profiles (app.sb, compiler.sb, trustd.sb, gpu.sb). This writes there, in
 // `ended`, how it went: `exit N`, `signal N`, `unavailable NAME`, `unconfined WHY` or `failed WHY`; and in `app`, the app's PID
 // and when it started, which name it together. It ends the app and itself when the process that started it is gone.
 //
-//   launch --confine PROFILE NETWORK REPORT_FD K=V... -- PROGRAM [ARG...]
+//   launch --confine PROFILE MODE REPORT_FD K=V... -- PROGRAM [ARG...]
 //
-// is this program again, started by itself: it confines itself, checks that this holds, and becomes PROGRAM.
+// is this program again, started by itself: it confines itself unless MODE is `open`, checks that this holds, and becomes PROGRAM.
 #include <arpa/inet.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -77,15 +80,17 @@ static int confined(const char *path, char *why, size_t room) {
 }
 
 // A profile that loads and stops nothing is no sandbox: try what it has to stop.
-static const char *leaks(const char *profile, int network) {
-  if (open(profile, O_RDONLY) >= 0) return "a file outside the run's folder could be read";
-  if (open(profile, O_WRONLY) >= 0) return "a file outside the run's folder could be written";
-  if (!network) {
+static const char *leaks(const char *profile, const char *mode) {
+  int offline = !strcmp(mode, "offline"); // the network is all that it takes away
+  if (!offline && open(profile, O_RDONLY) >= 0) return "a file outside the run's folder could be read";
+  if (!offline && open(profile, O_WRONLY) >= 0) return "a file outside the run's folder could be written";
+  if (strcmp(mode, "1")) {
     struct sockaddr_in to = {.sin_len = sizeof to, .sin_family = AF_INET, .sin_port = htons(9), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s >= 0 && (!connect(s, (struct sockaddr *)&to, sizeof to) || errno != EPERM)) return "the network could be used";
     if (s >= 0) close(s);
   }
+  if (offline) return NULL;
   pid_t p;
   char *args[] = {"/usr/bin/true", NULL}, *none[] = {NULL};
   if (!posix_spawn(&p, args[0], NULL, NULL, args, none)) return "another program could be started";
@@ -94,14 +99,14 @@ static const char *leaks(const char *profile, int network) {
 }
 
 static int confine(char **v) {
-  const char *profile = v[0], *hole;
-  int network = atoi(v[1]), report = atoi(v[2]);
+  const char *profile = v[0], *mode = v[1], *hole;
+  int report = atoi(v[2]), open_to_all = !strcmp(mode, "open");
   char **env = v + 3, **run = env, why[1024];
   while (*run && strcmp(*run, "--")) run++;
   if (!*run || !run[1]) return 2;
   *run++ = NULL;
-  if (!confined(profile, why, sizeof why)) dprintf(report, "unconfined %s\n", why);
-  else if ((hole = leaks(profile, network))) dprintf(report, "unconfined %s\n", hole);
+  if (!open_to_all && !confined(profile, why, sizeof why)) dprintf(report, "unconfined %s\n", why);
+  else if (!open_to_all && (hole = leaks(profile, mode))) dprintf(report, "unconfined %s\n", hole);
   else {
     fcntl(report, F_SETFD, FD_CLOEXEC);
     execve(run[0], run, env);
@@ -183,7 +188,7 @@ static mach_port_t serve_surfaces(void) {
 }
 
 struct child {
-  const char *profile, *network;
+  const char *profile, *mode;
   char **env, **run;
   mach_port_t *ports;
   uint32_t port_count;
@@ -197,7 +202,7 @@ static pid_t start(const char *self, struct child c, int *report) {
   if (pipe(ends)) stop("failed", "no pipe");
   fcntl(ends[0], F_SETFD, FD_CLOEXEC);
   snprintf(number, sizeof number, "%d", ends[1]);
-  args[n++] = (char *)self, args[n++] = "--confine", args[n++] = (char *)c.profile, args[n++] = (char *)c.network, args[n++] = number;
+  args[n++] = (char *)self, args[n++] = "--confine", args[n++] = (char *)c.profile, args[n++] = (char *)c.mode, args[n++] = number;
   for (char **e = c.env; *e && n < 400; e++) args[n++] = *e;
   args[n++] = "--";
   for (char **a = c.run; *a && n < 510; a++) args[n++] = *a;
@@ -244,7 +249,7 @@ struct service {
 };
 static struct service services[2] = {{.silent = "the runtime's shader compiler didn't answer"}, {.silent = "the runtime's trustd didn't answer"}};
 static void start_service(struct service *it, pid_t *pid, const char *self, const char *profile, char *program,
-                          const char *library, const char *home, const char *network, char **env) {
+                          const char *library, const char *home, const char *mode, char **env) {
   mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &it->inbox);
   mach_port_insert_right(mach_task_self(), it->inbox, it->inbox, MACH_MSG_TYPE_MAKE_SEND);
   char *own[256], *run[] = {program, NULL};
@@ -260,7 +265,7 @@ static void start_service(struct service *it, pid_t *pid, const char *self, cons
   }
   own[n] = NULL;
   pthread_mutex_lock(&starting);
-  *pid = start(self, (struct child){.profile = profile, .network = network, .env = own, .run = run, .ports = &it->inbox, .port_count = 1},
+  *pid = start(self, (struct child){.profile = profile, .mode = mode, .env = own, .run = run, .ports = &it->inbox, .port_count = 1},
                &it->report);
   pthread_mutex_unlock(&starting);
 }
@@ -308,10 +313,12 @@ static void await_services(mach_port_t asked) {
 int main(int argc, char **argv) {
   if (argc > 6 && !strcmp(argv[1], "--confine")) return confine(argv + 2);
   if (argc < 10) {
-    fprintf(stderr, "usage: launch CONTROL COMPILER COMPILER_LIBRARY TRUSTD TRUSTD_LIBRARY TRUSTD_HOME NETWORK K=V... -- PROGRAM [ARG...]\n");
+    fprintf(stderr, "usage: launch CONTROL COMPILER COMPILER_LIBRARY TRUSTD TRUSTD_LIBRARY TRUSTD_HOME MODE K=V... -- PROGRAM [ARG...]\n");
     return 2;
   }
-  const char *self = argv[0], *control = argv[1], *network = argv[7];
+  const char *self = argv[0], *control = argv[1], *mode = argv[7];
+  int sandboxed = !strcmp(mode, "0") || !strcmp(mode, "1");
+  if (!sandboxed && strcmp(mode, "open") && strcmp(mode, "offline")) return 2;
   char path[1024], **env = argv + 8, **run = env, *profile, why[1024];
   while (*run && strcmp(*run, "--")) run++;
   if (!*run || !run[1]) return 2;
@@ -332,10 +339,10 @@ int main(int argc, char **argv) {
   char *compiler_profile, *trust_profile;
   asprintf(&compiler_profile, "%s/compiler.sb", control);
   asprintf(&trust_profile, "%s/trustd.sb", control);
-  start_service(&services[0], &compiler, self, compiler_profile, argv[2], argv[3], NULL, "0", env);
+  start_service(&services[0], &compiler, self, compiler_profile, argv[2], argv[3], NULL, sandboxed ? "0" : mode, env);
   // Only an app with the network has connections to check. trustd gets the network with it: that is how it hears that a
   // certificate was revoked.
-  if (atoi(network)) start_service(&services[1], &trust, self, trust_profile, argv[4], argv[5], argv[6], network, env);
+  if (!strcmp(mode, "1") || !strcmp(mode, "open")) start_service(&services[1], &trust, self, trust_profile, argv[4], argv[5], argv[6], mode, env);
   mach_port_t asked;
   mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &asked);
   mach_port_insert_right(mach_task_self(), asked, asked, MACH_MSG_TYPE_MAKE_SEND);
@@ -344,15 +351,17 @@ int main(int argc, char **argv) {
   asprintf(&profile, "%s/app.sb", control);
   pthread_mutex_lock(&starting);
   app = start(self,
-              (struct child){.profile = profile, .network = network, .env = env, .run = run, .ports = ports, .port_count = 3, .waits = 1},
+              (struct child){.profile = profile, .mode = mode, .env = env, .run = run, .ports = ports, .port_count = 3, .waits = 1},
               &report);
   pthread_mutex_unlock(&starting);
   name_app(control);
   // The app is there and hasn't run: from here on this process is what a hostile app could reach, so it is confined too.
-  snprintf(path, sizeof path, "%s/gpu.sb", control);
-  if (!confined(path, why, sizeof why)) stop("unconfined", why);
-  const char *hole = leaks(path, 0);
-  if (hole) stop("unconfined", hole);
+  if (sandboxed) {
+    snprintf(path, sizeof path, "%s/gpu.sb", control);
+    if (!confined(path, why, sizeof why)) stop("unconfined", why);
+    const char *hole = leaks(path, "0");
+    if (hole) stop("unconfined", hole);
+  }
   dispatch_async(dispatch_queue_create("compiler", NULL), ^{
     await_services(asked);
   });

@@ -413,10 +413,13 @@ processes, and the app ends with its call (#5838 is about one that stays).
 ### The sandbox on iOS
 
 The app, the runtime's shader compiler, the process that serves the GPU and, with `--network`, the runtime's `trustd`, which checks certificates,
-are each confined, and there is no switch for it: `--no-sandbox` is
-refused. Of your files the app reads and writes only its run's folder, which is its home and is gone afterwards. It has no network unless you give
+are each confined. Of your files the app reads and writes only its run's folder, which is its home and is gone afterwards. It has no network unless you give
 `--network`, and it can't start or signal another program. The run ends with simee, also when simee is killed; a folder that stays behind then goes
 with the next run.
+
+**`--no-sandbox` (`sandbox: false`) runs all of them as you, with no sandbox: the app can read and change your files and use your network.**
+Use it only for an app of your own. It has the network unless you also give `--no-network`, which then takes away the network and nothing
+else. The run still ends with simee, though an unconfined app can leave the run's process group; the app itself is ended by its PID.
 
 What the sandbox **doesn't** keep from the app:
 
@@ -434,7 +437,7 @@ wherever a link or an `#include` of the app leads.
 
 - Web views, the on-screen keyboard, share sheets, document and photo pickers, notifications, Face ID and StoreKit need processes that
   aren't there. They answer "not available here" and are listed in `stood_in` as `outside`. `text` types straight into the field.
-- HTTPS needs `--network`. The runtime's own `trustd` then checks certificates, as on a simulator: an expired, self-signed or
+- HTTPS needs `--network` or `--no-sandbox`. The runtime's own `trustd` then checks certificates, as on a simulator: an expired, self-signed or
   wrong-name certificate fails (`NSURLErrorDomain` -1202). No certificate you added to a device is there. Plain HTTP works too, but an app
   that keeps App Transport Security on refuses it itself.
 - The keychain. Its calls fail; with `--network` they answer `errSecUnimplemented` (-4).

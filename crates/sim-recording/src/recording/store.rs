@@ -17,7 +17,8 @@ use sim_core::entropy;
 use sim_core::perf::record::valid_path;
 use sim_core::perf::{private_dir, private_file, replace_file, valid_device};
 
-use super::files::{self, Sealed};
+use super::files::{self, Sealed, superseded_dirs};
+use super::hold::{self, Hold};
 use super::manifest::{
     Attachment, Audio, ClientTrack, Clock, Device, DeviceStateTrack, EventsTrack, LogTrack, Manifest, NetworkTrack, Origin, OriginKind,
     PerfTrack, State, Video, VideoState, is_torn, valid_relative_path,
@@ -81,6 +82,10 @@ pub struct Usage {
     /// No readable manifest and nothing in the directory but its lock: what a `delete` racing a
     /// `recover` leaves. Pruning collects it.
     pub empty: bool,
+    /// Who holds it ([`super::hold`]): pruning passes it over.
+    pub holds: Vec<Hold>,
+    /// The bytes that only the holds keep: all of a recording that could be pruned, else what its WebM replaced.
+    pub held_bytes: u64,
 }
 
 /// A recording the owner may delete to get under the quota.
@@ -245,24 +250,38 @@ impl RecordingStore {
         let dir = self.dir(device, id)?;
         let _lock = open_lock(&dir, false)?;
         let mut manifest = read_manifest(&dir)?;
+        let was_live = manifest.state.is_live();
         let (out, sealed) = change(&mut manifest);
         manifest.schema_version = super::manifest::SCHEMA_VERSION;
         write_manifest(&dir, &manifest)?;
         files::after_update(&dir, &manifest, sealed);
+        if was_live && !manifest.state.is_live() {
+            hold::recording_ended(&dir);
+        }
         Ok(out)
     }
 
     /// Deletes a recording and everything in it. It waits for a writer holding the manifest lock,
     /// and a later `update` of it is `NotFound`. Whether an owner still writes it is the caller's
-    /// to check ([`State::is_live`]).
+    /// to check ([`State::is_live`]). One that a client holds is `ResourceBusy`, naming the holds.
     pub fn delete(&self, device: &str, id: &str) -> io::Result<()> {
+        let mut unheld = Ok(());
+        self.delete_if(device, id, |m, dir| {
+            unheld = hold::check_unheld(dir, m.is_some_and(|m| m.state.is_live()), hold::now_ms());
+            unheld.is_ok()
+        })?;
+        unheld
+    }
+
+    /// [`Self::delete`] whether or not somebody holds it.
+    pub fn delete_held(&self, device: &str, id: &str) -> io::Result<()> {
         self.delete_if(device, id, |_, _| true).map(|_| ())
     }
 
     /// [`Self::delete`] when `allow` says so, decided under `manifest.lock` from the manifest as
     /// it is now (`None` when it can't be read) and the files present; `Ok(false)` leaves the
     /// recording alone. A recording pinned or restarted after a caller's own check is kept.
-    fn delete_if(&self, device: &str, id: &str, allow: impl FnOnce(Option<&Manifest>, &Path) -> bool) -> io::Result<bool> {
+    pub(super) fn delete_if(&self, device: &str, id: &str, allow: impl FnOnce(Option<&Manifest>, &Path) -> bool) -> io::Result<bool> {
         let dir = self.dir(device, id)?;
         let lock = open_lock(&dir, false)?;
         if !allow(read_manifest(&dir).ok().as_ref(), &dir) {
@@ -287,8 +306,10 @@ impl RecordingStore {
     }
 
     /// Deletes [`Self::prune_candidates`] for `quota`, re-checking each under its manifest lock
-    /// so one pinned, restarted or deleted since the scan is skipped. Returns what was deleted.
+    /// so one pinned, held, restarted or deleted since the scan is skipped. Returns what was deleted.
+    /// What only an ended hold or a crash left goes first ([`Self::sweep`]): it may be enough.
     pub fn prune(&self, quota: u64) -> io::Result<Vec<Candidate>> {
+        self.sweep()?;
         self.prune_these(self.prune_candidates(quota)?)
     }
 
@@ -298,7 +319,8 @@ impl RecordingStore {
         let mut done = Vec::new();
         for c in candidates {
             match self.delete_if(&c.device, &c.id, |m, dir| match m {
-                Some(m) => prunable(m),
+                // Not when the holds can't be read either.
+                Some(m) => prunable(m) && hold::check_unheld(dir, false, hold::now_ms()).is_ok(),
                 None => is_empty_husk(dir),
             }) {
                 Ok(true) => done.push(c),
@@ -317,22 +339,32 @@ impl RecordingStore {
             .into_iter()
             .map(|(device, id, dir)| {
                 let manifest = read_settled(&dir).ok();
+                let bytes = dir_bytes(&dir);
+                let holds = hold::active(&dir, hold::now_ms());
+                let held_bytes = match &manifest {
+                    Some(m) if holds.is_empty() || m.state.is_live() => 0,
+                    Some(m) if prunable(m) => bytes,
+                    Some(m) => superseded_dirs(&dir, m).iter().map(|name| dir_bytes(&dir.join(name))).sum(),
+                    None => 0,
+                };
                 Usage {
                     device,
                     id,
-                    bytes: dir_bytes(&dir),
+                    bytes,
                     state: manifest.as_ref().map(|m| m.state),
                     keep: manifest.as_ref().is_none_or(|m| m.keep),
                     video: manifest.as_ref().and_then(|m| m.video.as_ref().map(|v| v.state)),
                     transcode_off: manifest.as_ref().is_some_and(|m| m.transcode_off),
                     empty: manifest.is_none() && is_empty_husk(&dir),
+                    holds,
+                    held_bytes,
                 }
             })
             .collect())
     }
 
     /// The recordings to delete, oldest first, to bring the host's recordings under `quota` bytes:
-    /// only unkept ones, never one that is `recording` or `finalizing` or whose video is
+    /// only unkept ones, never one that is held, `recording` or `finalizing` or whose video is
     /// `transcoding`, and none when already under. Stops once enough would be freed, so the
     /// result can still leave the store over quota when only kept recordings remain. An empty
     /// husk ([`Usage::empty`]) is always a candidate: it frees nothing and is never wanted.
@@ -342,8 +374,10 @@ impl RecordingStore {
         let mut out: Vec<Candidate> =
             usage.iter().filter(|u| u.empty).map(|u| Candidate { device: u.device.clone(), id: u.id.clone(), bytes: u.bytes }).collect();
         let mut over = usage.iter().map(|u| u.bytes).sum::<u64>().saturating_sub(quota);
-        let mut eligible: Vec<&Usage> =
-            usage.iter().filter(|u| !u.keep && u.state.is_some_and(|s| !s.is_live()) && u.video != Some(VideoState::Transcoding)).collect();
+        let mut eligible: Vec<&Usage> = usage
+            .iter()
+            .filter(|u| !u.keep && u.holds.is_empty() && u.state.is_some_and(|s| !s.is_live()) && u.video != Some(VideoState::Transcoding))
+            .collect();
         eligible.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.device.cmp(&b.device)));
         for u in eligible {
             if over == 0 {
@@ -379,6 +413,7 @@ impl RecordingStore {
                 Ok(mut m) if m.state.is_live() => {
                     m.state = State::Partial;
                     write_manifest(&dir, &m)?;
+                    hold::recording_ended(&dir);
                     report.partial.push(id);
                 }
                 Ok(_) => {}
@@ -399,7 +434,7 @@ impl RecordingStore {
     }
 
     /// `(device, id, dir)` of every recording directory, oldest first within a device.
-    fn entries(&self, device: Option<&str>) -> io::Result<Vec<(String, String, PathBuf)>> {
+    pub(super) fn entries(&self, device: Option<&str>) -> io::Result<Vec<(String, String, PathBuf)>> {
         let devices: Vec<String> = match device {
             Some(d) => {
                 self.device_dir(d)?;
@@ -489,7 +524,7 @@ pub(super) fn read_manifest(dir: &Path) -> io::Result<Manifest> {
 /// [`read_manifest`] for a caller that doesn't hold `manifest.lock`: a manifest that isn't there is
 /// looked for once more under the lock, where no writer is halfway. Windows has been seen to say "not
 /// found" of a recording that was being written.
-fn read_settled(dir: &Path) -> io::Result<Manifest> {
+pub(super) fn read_settled(dir: &Path) -> io::Result<Manifest> {
     match read_manifest(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let _lock = open_lock(dir, false)?;

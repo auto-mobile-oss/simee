@@ -27,9 +27,9 @@ use serde_json::json;
 use sim_core::form_factor::{Kind, Shape};
 use sim_core::frame::Frame;
 use sim_recording::playback::{self, Command, FrameIndex, GopCache, Plan, Rows};
-use sim_recording::recording::Picture;
 use sim_recording::recording::events::Event as Recorded;
 use sim_recording::recording::touch::{self, Gestures, Style};
+use sim_recording::recording::{Manifest, Picture};
 use sim_recording::timeline::{Cursor, Dir};
 
 use crate::{Action, State, icons};
@@ -125,7 +125,7 @@ impl Source for ApiSource {
             events,
             markers,
             touches: touch::gestures(&recorded),
-            pictures: video.pictures.clone(),
+            pictures: pictures(&dir, &manifest),
         })
     }
 
@@ -140,6 +140,16 @@ impl Source for ApiSource {
         out(to, sim_core::frame::decode_png(&bytes)?);
         Ok(())
     }
+}
+
+/// Where the picture lies in the frames that play. The segments go first while they are there, as they do for
+/// [`playback::read_index`] and the decoder: also beside a finished WebM, whose layout the manifest has, while
+/// somebody holds the recording (#6298).
+fn pictures(dir: &std::path::Path, manifest: &Manifest) -> Vec<Picture> {
+    if dir.join("video/index.jsonl").is_file() {
+        return playback::segment_pictures(dir, manifest).unwrap_or_default();
+    }
+    manifest.video.as_ref().map_or_else(Vec::new, |v| v.pictures.clone())
 }
 
 // ----- the codec -------------------------------------------------------------------------------
@@ -1360,6 +1370,29 @@ mod tests {
         assert_eq!(picture_place(&o, Some(4), (880, 1280)), (0.0, 0.0, 1.0));
         assert_eq!(picture_place(&o, Some(5), (880, 1280)), (0.0, 338.0, 0.6875), "turned, and shrunk to fit");
         assert_eq!(picture_place(&o, Some(5), (880, 604)), (0.0, 0.0, 0.6875), "a frame without its bars");
+    }
+
+    /// #6298: a held recording keeps its segments beside the WebM, and it is the segments that play.
+    #[test]
+    fn touch_marks_go_by_the_segments_while_they_play() {
+        let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/sim-recording/testdata/recordings/v1");
+        let (webm, segments) = (corpus.join("fold-duo"), corpus.join("fold-duo-segments"));
+        // One recording in both forms; the manifest is what a transcode leaves, here of a picture that didn't fit.
+        let mut manifest = Manifest::parse(&std::fs::read(webm.join("manifest.json")).unwrap()).unwrap();
+        let video = manifest.video.as_mut().unwrap();
+        let (width, height) = (video.pictures[1].width, video.pictures[1].height);
+        let rect = video.pictures[1].rect.as_mut().unwrap();
+        (rect.width, rect.height) = (width / 2, height / 2);
+        let bars = (rect.x as f32, rect.y as f32, 0.5);
+        let place = |dir: &std::path::Path| {
+            let mut o = opened(10, 5);
+            o.pictures = pictures(dir, &manifest);
+            o.index = playback::read_index(dir, manifest.video.as_ref().unwrap()).unwrap();
+            let shown = o.index.times().iter().position(|t| *t == o.pictures[1].t_ns).expect("a picture begins at a frame");
+            picture_place(&o, Some(shown), (width, height))
+        };
+        assert_eq!(place(&segments), (0.0, 0.0, 1.0), "a segment holds the picture alone");
+        assert_eq!(place(&webm), bars, "the WebM's own layout");
     }
 
     #[test]
