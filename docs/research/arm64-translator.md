@@ -216,7 +216,7 @@ started:
   them at 1033, 1143 and 1251 s.
 - After that neither gets on. The guest kernel reports stalled workqueues and RCU from about 1720 s interpreted and
   1130 s native, to the end. That other boot did the same at about 1736 s and had not finished after 20,000 s, so the
-  stall is not native user code's. Its cause is not known.
+  stall happens without native user code. Its cause is not known, nor whether native user code brings it on sooner.
 - The native boot made 8.0 million entries into stubs, with 1.2 million system calls, 198,000 pages mapped on a fault,
   586,000 invalidations and 270 stubs, none ended for failing. 6.6 million entries ended on memory no stub can have,
   each followed by 20,000 interpreted instructions, almost all of them during the stall: from about 20 minutes in, no
