@@ -55,11 +55,36 @@ pub enum Step {
     Text(String),
     Back,
     /// The network of the steps after it (#6177). `asked` is `network_shape`'s parameters as the step gave them, which
-    /// `sim-api` checks as the method does; `offline` is whether the network is then gone, `None` for as it was.
+    /// `sim-api` checks as the method does; `shape` is what came of that, for the app's process.
     Network {
         asked: Value,
-        offline: Option<bool>,
+        shape: Option<Shape>,
     },
+}
+
+/// A run's network from one point on, as the app's process takes it (`app/src/Online.kt`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Shape {
+    /// Nothing is reachable, as in flight mode: the phone says it has no network.
+    pub flight: bool,
+    /// The shaper's profile file (`sim-netshape`'s `Profile::to_conf`), without its `fail`.
+    pub conf: String,
+    /// `fail` in force: its kind, host or `*`, limit and seconds, with 0 for none, and a space between.
+    pub fail: Option<String>,
+    /// `fail` is set here: its hits and its time count from now.
+    pub set_fail: bool,
+    /// Why this step can't be done, which ends the run at it.
+    pub error: Option<String>,
+}
+
+/// What the shaper counted of a `fail`, after a step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct NetSeen {
+    /// The calls it counted: one past the limit once that is reached.
+    pub hits: u64,
+    /// Its `duration_s` is over.
+    pub timed_out: bool,
 }
 
 /// The steps as a caller writes them, for a message about one that isn't.
@@ -124,8 +149,7 @@ impl Step {
             Step::Swipe { from, to, ms } => json!({"do": "swipe", "x": from.0, "y": from.1, "to_x": to.0, "to_y": to.1, "ms": ms}),
             Step::Text(s) => json!({"do": "text", "text": s}),
             Step::Back => json!({"do": "back"}),
-            Step::Network { offline: Some(offline), .. } => json!({"do": "network", "offline": offline}),
-            Step::Network { offline: None, .. } => json!({"do": "network"}),
+            Step::Network { shape, .. } => json!({"do": "network", "shape": shape}),
         }
     }
 }
@@ -135,8 +159,9 @@ fn network(arg: &str) -> Result<Step, String> {
     let mut asked = serde_json::Map::new();
     match arg {
         "" => return Err("says nothing of the network".into()),
-        "online" => {
-            asked.insert("offline".into(), json!(false));
+        // The network alone: what else shapes it is kept, so each undoes the other.
+        "offline" | "online" => {
+            asked.insert("offline".into(), json!(arg == "offline"));
         }
         word if !word.contains(['=', ' ']) => {
             asked.insert("preset".into(), json!(word));
@@ -144,9 +169,6 @@ fn network(arg: &str) -> Result<Step, String> {
         fields => {
             for field in fields.split_whitespace() {
                 let (name, value) = field.split_once('=').ok_or_else(|| format!("`{field}` isn't FIELD=VALUE"))?;
-                if !SHAPE_FIELDS.contains(&name) {
-                    return Err(format!("there is no field `{name}` (fields: {})", SHAPE_FIELDS.join(", ")));
-                }
                 let value = serde_json::from_str(value).unwrap_or_else(|_| json!(value));
                 if asked.insert(name.into(), value).is_some() {
                     return Err(format!("`{name}` is there twice"));
@@ -154,8 +176,7 @@ fn network(arg: &str) -> Result<Step, String> {
             }
         }
     }
-    let offline = asked.get("offline").and_then(Value::as_bool).or_else(|| asked.get("preset").map(|p| p == "offline"));
-    Ok(Step::Network { asked: Value::Object(asked), offline })
+    Ok(Step::Network { asked: Value::Object(asked), shape: None })
 }
 
 /// The steps of a call.
@@ -524,6 +545,8 @@ pub struct StepResult {
     /// The top window as `uiautomator dump` writes it, for `observe`.
     pub xml: Option<String>,
     pub stood_in: Vec<StoodIn>,
+    /// Of a run whose network is shaped.
+    pub net: Option<NetSeen>,
 }
 
 impl StepResult {
