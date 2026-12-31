@@ -73,7 +73,7 @@ fn lines(path: &Path, n: usize) -> Vec<String> {
 
 #[test]
 fn the_methods_are_android_only_and_listed() {
-    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
     for method in ["car_start", "car_stop"] {
         let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
         assert_eq!(row["platforms"], json!(["android"]), "{method}");

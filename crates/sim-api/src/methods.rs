@@ -24,8 +24,10 @@ use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step
 pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "help",
-        "errors?",
-        "List methods with the platforms each supports. `errors: true` lists the error codes instead: \
+        "method?, full?, errors?",
+        "List methods with the platforms each supports and the first sentence of each description. `method` answers that \
+         method's whole entry (parameters, description, backends, physical devices), `full: true` every method's. \
+         `errors: true` lists the error codes instead: \
          [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
     ),
     (
@@ -5340,7 +5342,7 @@ fn ios_list<T: serde::de::DeserializeOwned>(s: &mut Session, method: &str) -> Re
     serde_json::from_value(crate::ios::call(&mut s.ios, method, &json!({}))?).map_err(|e| e.to_string())
 }
 
-/// `help`'s answer: one entry per method. The table, the platforms and the declared backends are
+/// Every method's whole `help` entry, one per method. The table, the platforms and the declared backends are
 /// all static, so it is built once and each call clones it (a call used to rebuild it: ~25 KB of
 /// `json!` maps).
 fn help_table() -> &'static Value {
@@ -5368,9 +5370,42 @@ fn help_table() -> &'static Value {
     })
 }
 
+/// `help`'s answer with no parameters: each method's name, platforms and first sentence (#6390), from [`help_table`].
+fn help_summary() -> &'static Value {
+    static SUMMARY: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SUMMARY.get_or_init(|| {
+        help_table()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|e| json!({"method": e["method"], "platforms": e["platforms"], "doc": first_sentence(e["doc"].as_str().unwrap_or(""))}))
+            .collect()
+    })
+}
+
+/// `doc` up to its first full stop that ends a sentence (not the one of `e.g.` or `i.e.`).
+fn first_sentence(doc: &str) -> &str {
+    let end = doc.match_indices(". ").map(|(i, _)| i).find(|&i| !["e.g", "i.e", " vs"].iter().any(|a| doc[..i].ends_with(a)));
+    end.map_or(doc, |i| &doc[..=i])
+}
+
+/// `help`: `errors`, else one `method`'s whole entry, else every entry whole (`full`) or summed up.
+fn help_answer(p: &Value) -> Result<Value, String> {
+    if opt_bool(p, "errors")?.unwrap_or(false) {
+        return Ok(sim_core::error_detail::table_json());
+    }
+    if let Some(name) = p.get("method").filter(|v| !v.is_null()) {
+        let name = name.as_str().ok_or("method must be a string")?;
+        let entry = help_table().as_array().into_iter().flatten().find(|e| e["method"] == name);
+        return entry.map(|e| json!([e])).ok_or_else(|| format!("no method `{name}`: `help` lists them"));
+    }
+    let full = opt_bool(p, "full")?.unwrap_or(false);
+    Ok(if full { help_table() } else { help_summary() }.clone())
+}
+
 /// The serialized `result` of a call that always answers the same bytes: `help` and `form_factors`
 /// with no parameters (a static table, no device, no session state). The socket server writes
-/// these straight into the response line, skipping the clone of a 25 KB `Value` and its
+/// these straight into the response line, skipping the clone of a `Value` and its
 /// serialization; they are the bytes `call`'s result serializes to (a test holds the two equal).
 pub(crate) fn canned_result(method: &str, p: &Value) -> Option<&'static [u8]> {
     static HELP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -5382,7 +5417,7 @@ pub(crate) fn canned_result(method: &str, p: &Value) -> Option<&'static [u8]> {
         cell.get_or_init(|| serde_json::to_vec(&value()).unwrap_or_default()).as_slice()
     };
     match method {
-        "help" => Some(bytes(&HELP, &|| help_table().clone())),
+        "help" => Some(bytes(&HELP, &|| help_summary().clone())),
         "form_factors" => Some(bytes(&FORM_FACTORS, &|| Value::Array(form_factor_rows().iter().map(|(_, _, row)| row.clone()).collect()))),
         _ => None,
     }
@@ -7863,8 +7898,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             crate::scene_layout::annotate(s, p, &mut out);
             Ok(out)
         }
-        "help" if opt_bool(p, "errors")?.unwrap_or(false) => Ok(sim_core::error_detail::table_json()),
-        "help" => Ok(help_table().clone()),
+        "help" => help_answer(p),
         "identity" => Ok(crate::table_hash::identity()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "doctor" => crate::doctor::call(s, p),
@@ -8638,7 +8672,7 @@ pub(crate) mod tests {
         assert_eq!(h["averages"].as_array().map(Vec::len), Some(3));
         assert!(matches!(h["verdict"]["verdict"].as_str(), Some("admit" | "hold" | "backoff")));
         assert!(h["reasons"].as_array().is_some_and(|r| !r.is_empty()));
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         assert!(help.as_array().is_some_and(|a| a.iter().any(|m| m["method"] == "host" && m["platforms"] == json!(["android", "ios"]))));
     }
 
@@ -8656,11 +8690,28 @@ pub(crate) mod tests {
         if cfg!(target_os = "macos") {
             assert!(u["samples"].as_u64().is_some_and(|n| n >= 2), "the call waits for a rate: {u}");
         }
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         assert!(
             help.as_array()
                 .is_some_and(|a| a.iter().any(|m| m["method"] == "devices_usage" && m["platforms"] == json!(["android", "ios"])))
         );
+    }
+
+    #[test]
+    fn help_sums_each_method_up_and_answers_one_whole() {
+        let mut s = Session::default();
+        let summary = call(&mut s, "help", &Value::Null).expect("help");
+        let full = call(&mut s, "help", &json!({"full": true})).expect("full");
+        let whole = full.as_array().expect("list").iter().find(|e| e["method"] == "tap").expect("tap");
+        assert!(whole["params"].is_string() && whole["backends"].is_object(), "{whole}");
+        assert_eq!(call(&mut s, "help", &json!({"method": "tap"})).expect("one"), json!([whole]));
+        let short = summary.as_array().expect("list").iter().find(|e| e["method"] == "tap").expect("tap");
+        assert_eq!(short.as_object().map(|o| o.len()), Some(3), "{short}");
+        assert!(whole["doc"].as_str().expect("doc").starts_with(short["doc"].as_str().expect("doc")));
+        assert!(summary.to_string().len() * 3 < full.to_string().len());
+        assert_eq!(first_sentence("A, e.g. one. Two."), "A, e.g. one.");
+        assert_eq!(first_sentence("No full stop"), "No full stop");
+        assert!(call(&mut s, "help", &json!({"method": "nope"})).is_err_and(|e| e.contains("no method `nope`")));
     }
 
     #[test]
@@ -8693,14 +8744,14 @@ pub(crate) mod tests {
         // The owner's 2026-12-09 decision on #2293: `scroll` drags on the car screen too.
         let scroll = crate::schema::input_schema("scroll").expect("scroll");
         assert_eq!(scroll["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay"]));
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let help = help.as_array().and_then(|a| a.iter().find(|m| m["method"] == "scroll")).cloned().expect("scroll");
         assert!(help.to_string().contains("display carplay (iOS) drags on the car screen in its pixels"), "{help}");
     }
 
     #[test]
     fn help_labels_every_method_with_platforms() {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let find = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned().expect(m);
         assert_eq!(find("devices")["platforms"], json!(["android", "ios"]));
         assert_eq!(find("dynamic_island")["platforms"], json!(["ios"]));
@@ -10156,7 +10207,7 @@ pub(crate) mod tests {
         assert!(android.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|t| t["platform"] == "android")), "{android}");
         let ios = call(&mut s, "device_types", &json!({"platform": "ios"})).expect("ios types");
         assert!(ios.as_array().is_some_and(|a| a.iter().all(|t| t["platform"] == "ios")), "{ios}");
-        let help = call(&mut s, "help", &Value::Null).expect("help");
+        let help = call(&mut s, "help", &json!({"full": true})).expect("help");
         let row = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned().expect(m);
         for m in ["boot_many", "clone", "settle", "profile", "device_types"] {
             assert_eq!(row(m)["platforms"], json!(["android", "ios"]), "{m}");
@@ -13048,7 +13099,7 @@ pub(crate) mod tests {
     /// device with the platform it works on and why.
     #[test]
     fn memory_tools_take_an_app_and_mem_history_is_ios_only() {
-        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let help = call(&mut Session::default(), "help", &json!({"full": true})).expect("help");
         let (mut s, root) = android_session("mem");
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");

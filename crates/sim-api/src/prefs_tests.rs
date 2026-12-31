@@ -62,7 +62,7 @@ fn follow(s: &mut methods::Session, params: &Value, cursor: &str, n: usize) -> (
 
 #[test]
 fn help_lists_every_prefs_method_on_both_platforms() {
-    let help = ok(&mut methods::Session::default(), "help", Value::Null);
+    let help = ok(&mut methods::Session::default(), "help", json!({"full": true}));
     for m in crate::prefs::METHODS {
         let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == *m)).unwrap_or_else(|| panic!("{m} in help"));
         assert_eq!(row["platforms"], json!(["android", "ios"]), "{m}");

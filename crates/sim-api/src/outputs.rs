@@ -310,7 +310,7 @@ const DEFS: &[(&str, &str)] = &[
 pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "help",
-        "[{method: string, params: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
+        "[{method: string, params?: string, doc: string, platforms: [string], physical?: {supported: boolean, reason?: string}}]
             | [{code: string, class: string, retryable: boolean, same_device: boolean, meaning: string}]",
     ),
     (
