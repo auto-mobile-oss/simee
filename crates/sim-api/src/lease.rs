@@ -25,8 +25,8 @@ use sim_core::device_lease::{self, Caller, ConnId, Holder, Leases};
 use sim_core::device_lease_store::{Store, UpdateError, now_ms};
 
 use crate::device_queue::{self, Ticket};
-use crate::methods::Session;
 use crate::params::str_param;
+use crate::session::Session;
 
 /// What the owner of a session's lease starts with; its id follows.
 pub(crate) const OWNER: &str = "session:";
@@ -152,7 +152,7 @@ fn holder_json(h: &Holder, now: u64) -> Value {
 /// hands an iOS query back as written, so a simulator's name or `booted` is looked up here (a
 /// UDID is not: it keys itself, lowercased).
 fn key_of(s: &mut Session, p: &Value) -> Result<String, String> {
-    let (platform, id) = crate::methods::resolve(s, p)?;
+    let (platform, id) = crate::table::resolve(s, p)?;
     if platform != sim_core::platform::Platform::Ios {
         return Ok(id);
     }
@@ -603,7 +603,7 @@ pub(crate) fn without_owner<'a>(method: &str, p: &'a Value) -> std::borrow::Cow<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::methods::call;
+    use crate::table::call;
     use std::time::Duration;
 
     /// A device id that resolves with no lookup (a simulator's UDID), one per test: the lease

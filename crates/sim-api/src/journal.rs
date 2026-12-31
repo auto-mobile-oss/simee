@@ -26,8 +26,8 @@ use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
 
 use crate::journal_facets;
-use crate::methods::Session;
 use crate::params::{opt_bool, opt_u64, str_param};
+use crate::session::Session;
 
 pub const METHODS: &[&str] = &["journal", "journal_revert"];
 
@@ -153,7 +153,7 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
     };
     let device = crate::lease::device_key(s, p).ok()?;
     let owner = crate::lease::holder(&device)?;
-    let (platform, id) = crate::methods::resolve(s, p).ok()?;
+    let (platform, id) = crate::table::resolve(s, p).ok()?;
     let turns = method == "rotate" && matches!(crate::android_display_profile::rotation_request(p), Ok(None));
     let mut base = json!({"device": id, "platform": platform.as_str()});
     if let Some(set) = p.get("set").filter(|set| !set.is_null()) {
@@ -196,7 +196,7 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
         target["namespace"] = json!(ns);
         target["key"] = json!(key);
         let read = with(json!({"action": "get", "namespace": ns, "key": key}));
-        let prior = match crate::methods::call(s, "settings", &read) {
+        let prior = match crate::table::call(s, "settings", &read) {
             Ok(got) => Prior::from_read(got["value"].as_str().map(str::to_owned)),
             Err(why) => Prior::Unobservable(why),
         };
@@ -233,7 +233,7 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
         }
         _ => {
             let read = with(json!({"action": "current"}));
-            let (current, enabled) = match crate::methods::call(s, "ime", &read) {
+            let (current, enabled) = match crate::table::call(s, "ime", &read) {
                 Ok(got) => (
                     Prior::from_read(got["current"].as_str().map(str::to_owned)),
                     joined(&got["enabled"])
@@ -297,7 +297,7 @@ fn record_moved(s: &mut Session, pending: Pending, made: Option<&Value>) {
         }
         let mut q = item.target.clone();
         q["action"] = json!("get");
-        match crate::lease::trusted(|| crate::methods::call(s, "settings", &q)) {
+        match crate::lease::trusted(|| crate::table::call(s, "settings", &q)) {
             Ok(got) => Prior::from_read(got["value"].as_str().map(str::to_owned)),
             Err(why) => Prior::Unobservable(why),
         }
@@ -361,7 +361,7 @@ fn turn_now(s: &mut Session, target: &Value) -> Result<String, String> {
     }
     let mut q = target.clone();
     q["name"] = json!("acceleration");
-    let got = crate::methods::call(s, "sensor", &q)?;
+    let got = crate::table::call(s, "sensor", &q)?;
     let axis = |i: usize| got["values"][i].as_f64().unwrap_or(f64::NAN);
     let held = Rotation::from_gravity(axis(0), axis(1)).ok_or("the device lies flat: it has no side to go back to")?;
     Ok(held.degrees().to_string())
@@ -372,11 +372,11 @@ fn turn_back(s: &mut Session, target: &Value, back: &str, now: &str) -> Result<(
     let mut q = target.clone();
     if target["platform"] == "ios" {
         q["orientation"] = json!(back);
-        return crate::methods::call(s, "rotate", &q).map(drop);
+        return crate::table::call(s, "rotate", &q).map(drop);
     }
     let quarters = |d: &str| d.parse().ok().and_then(Rotation::from_degrees).map(Rotation::quarters).ok_or(format!("`{d}` isn't a turn"));
     for _ in 0..(4 + quarters(back)? - quarters(now)?) % 4 {
-        crate::methods::call(s, "rotate", &q)?;
+        crate::table::call(s, "rotate", &q)?;
     }
     Ok(())
 }
@@ -535,7 +535,7 @@ fn read_now(s: &mut Session, e: &Entry, path: Option<&str>) -> Result<(Option<St
         return journal_facets::read_one(s, &e.kind, &e.key, &e.target, path);
     }
     if e.kind == CURRENT || e.kind == ENABLED {
-        let got = crate::methods::call(s, "ime", &request(e, "current", path, None))?;
+        let got = crate::table::call(s, "ime", &request(e, "current", path, None))?;
         let value = if e.kind == CURRENT {
             got["current"].as_str().map(str::to_owned)
         } else {
@@ -543,7 +543,7 @@ fn read_now(s: &mut Session, e: &Entry, path: Option<&str>) -> Result<(Option<St
         };
         return Ok((value, used(&got)));
     }
-    let got = crate::methods::call(s, "settings", &request(e, "get", path, None))?;
+    let got = crate::table::call(s, "settings", &request(e, "get", path, None))?;
     Ok((got["value"].as_str().map(str::to_owned), used(&got)))
 }
 
@@ -568,7 +568,7 @@ fn write_back(
                 |list: Option<&str>| list.unwrap_or_default().split(':').filter(|i| !i.is_empty()).map(str::to_owned).collect::<Vec<_>>();
             let (want, now) = (split(back.as_deref()), split(current));
             let ime = |s: &mut Session, action: &str, id: &str| {
-                crate::methods::call(s, "ime", &request(e, action, path, Some(("id", json!(id))))).map(|got| used(&got))
+                crate::table::call(s, "ime", &request(e, action, path, Some(("id", json!(id))))).map(|got| used(&got))
             };
             for id in want.iter().filter(|i| !now.contains(i)) {
                 done = ime(s, "enable", id)?.or(done);
@@ -582,13 +582,13 @@ fn write_back(
         }
         CURRENT => {
             let got = match back {
-                Some(id) => crate::methods::call(s, "ime", &request(e, "set", path, Some(("id", json!(id)))))?,
+                Some(id) => crate::table::call(s, "ime", &request(e, "set", path, Some(("id", json!(id)))))?,
                 // `ime` can't leave the default unset: the setting goes.
                 None => {
                     let mut q = request(e, "delete", path, None);
                     q["namespace"] = json!("secure");
                     q["key"] = json!(IME_DEFAULT);
-                    crate::methods::call(s, "settings", &q)?
+                    crate::table::call(s, "settings", &q)?
                 }
             };
             done = used(&got);
@@ -598,7 +598,7 @@ fn write_back(
                 Some(v) => request(e, "put", path, Some(("value", json!(v)))),
                 None => request(e, "delete", path, None),
             };
-            done = used(&crate::methods::call(s, "settings", &write)?);
+            done = used(&crate::table::call(s, "settings", &write)?);
         }
     }
     Ok(done)
@@ -617,7 +617,7 @@ pub(crate) fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool, holde
         }
         // A device that was deleted has nothing to put back and never will: drop what waits on it.
         let target = &plan[0].target;
-        if crate::methods::resolve(s, target).is_err() {
+        if crate::table::resolve(s, target).is_err() {
             let dropped = journal().forget_device(&key, &owner);
             rows.push(
                 json!({"device": key, "restored": [], "unfollowed": false, "dropped": dropped, "error": "the device no longer exists"}),
@@ -649,7 +649,7 @@ pub(crate) fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool, holde
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::methods::call;
+    use crate::table::call;
     use sim_android::testing::{FakeAdb, FakeEmulator, FakeSettingsAgent, fake_adb, fake_emulator};
 
     /// An Android session whose device has simee's settings agent running (the native path, with

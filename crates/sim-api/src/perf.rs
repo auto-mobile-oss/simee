@@ -172,7 +172,7 @@ fn start_sampler_every(every: std::time::Duration) {
         return;
     }
     let _ = std::thread::Builder::new().name("simee-perf-sampler".into()).spawn(move || {
-        let mut session = crate::methods::Session::default();
+        let mut session = crate::session::Session::default();
         let mut apps = crate::app_series::Sampler::default();
         loop {
             std::thread::sleep(every);

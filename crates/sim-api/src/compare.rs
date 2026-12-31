@@ -16,8 +16,8 @@ use sim_core::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_
 use sim_core::diff::screen;
 use sim_core::frame::{Frame, decode_png, png_size};
 
-use crate::methods::Session;
 use crate::params::{need_str, opt_bool, str_param, strings};
+use crate::session::Session;
 
 pub const METHODS: &[&str] = &["screenshot_compare", "screen_compare"];
 
@@ -71,27 +71,27 @@ fn capture_params(device: Option<&str>, set: Option<&str>) -> Value {
 impl Capture for Live<'_> {
     fn shot(&mut self, device: Option<&str>) -> Result<Frame, String> {
         let p = self.params(device);
-        let (_, frame) = crate::params::shot_frame(|| crate::methods::call(self.session, "screenshot", &p))?;
+        let (_, frame) = crate::params::shot_frame(|| crate::table::call(self.session, "screenshot", &p))?;
         small_enough(frame.width, frame.height)?;
         Ok(frame)
     }
 
     fn observe(&mut self, device: Option<&str>) -> Result<ObserveFrame, String> {
         let p = self.params(device);
-        ObserveFrame::from_value(&crate::methods::call(self.session, "observe", &p)?)
+        ObserveFrame::from_value(&crate::table::call(self.session, "observe", &p)?)
     }
 
     fn look(&mut self, device: Option<&str>) -> (Option<f64>, Option<String>) {
         let p = self.params(device);
-        let theme = crate::methods::call(self.session, "appearance", &p).ok().and_then(|v| Some(v["mode"].as_str()?.to_owned()));
-        let font = match crate::methods::resolve(self.session, &p) {
+        let theme = crate::table::call(self.session, "appearance", &p).ok().and_then(|v| Some(v["mode"].as_str()?.to_owned()));
+        let font = match crate::table::resolve(self.session, &p) {
             Ok((sim_core::platform::Platform::Android, _)) => {
                 let mut p = p;
                 for (k, v) in [("action", "get"), ("namespace", "system"), ("key", "font_scale")] {
                     p[k] = v.into();
                 }
                 // No row is the default size.
-                crate::methods::call(self.session, "settings", &p).ok().and_then(|v| match &v["value"] {
+                crate::table::call(self.session, "settings", &p).ok().and_then(|v| match &v["value"] {
                     Value::Null => Some(1.0),
                     Value::String(s) => s.trim().parse().ok(),
                     other => other.as_f64(),

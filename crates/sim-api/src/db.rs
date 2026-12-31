@@ -56,8 +56,8 @@ use sim_core::core_data;
 use sim_core::db_stamp::{self, DbStamp};
 use sim_core::platform::Platform;
 
-use crate::methods::Session;
 use crate::params::{need_str, opt_bool, opt_u64, str_param};
+use crate::session::Session;
 
 #[cfg(test)]
 mod tests;
@@ -157,7 +157,7 @@ pub(crate) trait Target {
 
 /// Answers one of [`METHODS`] for the device `p` names.
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
-    let (platform, udid) = crate::methods::resolve(s, p)?;
+    let (platform, udid) = crate::table::resolve(s, p)?;
     match platform {
         Platform::Ios => {
             crate::methods::ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;

@@ -27,8 +27,10 @@ use sim_trace::capture::{self, Summary, What};
 use sim_trace::xctrace::{self as xc, IosTemplate, Target, Template};
 
 use crate::call_canceled;
-use crate::methods::{Session, ios_device_exists, ios_state_id, resolve};
+use crate::methods::{ios_device_exists, ios_state_id};
 use crate::params::{need_str, str_param, strings};
+use crate::session::Session;
+use crate::table::resolve;
 use crate::xctrace::Xctrace;
 
 pub(crate) const METHODS: [&str; 4] = ["trace", "trace_start", "trace_stop", "traces"];

@@ -12,7 +12,7 @@ use sim_core::backend::Declared;
 use sim_core::platform::Platform;
 use sim_trace::frames::SeriesSink;
 
-use crate::methods::Session;
+use crate::session::Session;
 use crate::stream::Target;
 
 pub(crate) use sim_api_record::CLIENT_TRACK_METHODS;

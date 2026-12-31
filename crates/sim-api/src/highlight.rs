@@ -14,9 +14,9 @@ use sim_core::highlight::{self, MAX_SHAPES, Shape};
 use sim_core::highlight_store::{Active, Store, now_ms};
 use sim_core::platform::Platform;
 
-use crate::methods::Session;
 use crate::observe::{code, coded};
 use crate::params::{opt_bool, opt_u64, str_param};
+use crate::session::Session;
 
 pub const METHODS: &[&str] = &["highlight"];
 
@@ -57,7 +57,7 @@ pub(crate) fn screenshot(
     p: &Value,
     shoot: impl FnOnce(&mut Session, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let (_, device) = crate::methods::resolve(s, p)?;
+    let (_, device) = crate::table::resolve(s, p)?;
     let store = store()?;
     shot_with(&store, &device, now_ms(), p, |p| shoot(s, p))
 }
@@ -114,7 +114,7 @@ fn no_stock_path(platform: Platform) -> String {
 }
 
 pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let (platform, device) = crate::methods::resolve(s, p)?;
+    let (platform, device) = crate::table::resolve(s, p)?;
     let device = crate::methods::ios_state_id(s, platform, &device)?;
     let store = store()?;
     run(&store, platform, &device, p, now_ms())
@@ -404,7 +404,7 @@ mod tests {
         // On a host with no simulator service or emulator this fails; it must fail, not overflow the stack.
         let mut s = Session::default();
         let p = json!({"device": "00000000-0000-0000-0000-000000000000", "highlights": true});
-        let _ = crate::methods::call(&mut s, "screenshot", &p);
+        let _ = crate::table::call(&mut s, "screenshot", &p);
         let inner = std::cell::RefCell::new(None);
         let st = temp("inner");
         let _ = shot_with(&st, "A1", 0, &p, |q| {

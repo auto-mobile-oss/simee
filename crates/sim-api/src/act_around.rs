@@ -60,9 +60,9 @@ use sim_core::backend::Requested;
 use sim_core::frame_stamp::{Stamp, stale_message};
 use sim_core::platform::Platform;
 
-use crate::methods::Session;
 use crate::observe::{Automation, HELD, Reader, code, coded};
 use crate::params::str_param;
+use crate::session::Session;
 
 /// The methods that take the parameters.
 /// `system_alerts` is on all of them, as AutoMobile's gate is around every tool that touches the

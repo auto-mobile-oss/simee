@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::Value;
 use sim_api_camera::{Ctx, IosHost, IosTarget, Peer, Process};
 
-use crate::methods::Session;
+use crate::session::Session;
 
 /// This process, as the camera methods see it.
 pub(crate) struct ApiProcess;

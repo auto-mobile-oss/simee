@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 use sim_core::awake::{Ended, Ledger, Setting};
 use sim_core::platform::Platform;
 
-use crate::methods::Session;
 use crate::params::{opt_bool, str_param};
+use crate::session::Session;
 
 /// The methods this module serves: `appearance` passes through it for its prior and `follow_host`.
 pub const METHODS: &[&str] = &["screen_awake", "appearance"];
@@ -66,7 +66,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // A lease that ended by its ttl or its connection closing gets its values back before this
     // call records anything, so the maintainer's next tick can't undo this call's change.
     log_failed(&settle(s));
-    let (platform, id) = crate::methods::resolve(s, p)?;
+    let (platform, id) = crate::table::resolve(s, p)?;
     let key = crate::lease::device_key(s, p)?;
     // The gate let this call through, so a lease on the device is the caller's.
     let set = s.ios.set().ok().flatten();
@@ -495,7 +495,7 @@ mod tests {
             let mut p = p;
             p["device"] = json!("awake-relet");
             p["platform"] = json!("android");
-            crate::methods::call(&mut s, method, &p)
+            crate::table::call(&mut s, method, &p)
         };
         run("device_lease", json!({"action": "acquire", "owner": "a", "ttl_s": 30})).expect("a acquires");
         // No mode and no follow_host reads the mode in force (#4207).

@@ -14,8 +14,8 @@ use sim_coresim::{Context, Device};
 
 use super::stock_settings::simctl_within;
 use super::{clone_isolation, golden, simctl_found};
-use crate::methods::Session;
 use crate::params::{err, str_param};
+use crate::session::Session;
 
 /// How long `simctl` may take to copy a device: tens of gigabytes to a slow drive.
 const COPY_LIMIT: Duration = Duration::from_secs(3600);
@@ -283,7 +283,7 @@ impl Sims for Host<'_> {
         self.s.ios.use_set(set);
         let backend = if self.stock { "stock" } else { self.backend.unwrap_or("native") };
         let done =
-            crate::methods::dispatch(self.s, "delete", &json!({"device": self.f.original.udid, "platform": "ios", "backend": backend}));
+            crate::table::dispatch(self.s, "delete", &json!({"device": self.f.original.udid, "platform": "ios", "backend": backend}));
         self.s.ios.use_set(before);
         done.map(drop)
     }

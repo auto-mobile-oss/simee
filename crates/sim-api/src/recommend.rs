@@ -19,7 +19,7 @@ use sim_core::support::Kvm;
 use sim_host::admission::{Item, Profile};
 
 use crate::bounded;
-use crate::methods::Session;
+use crate::session::Session;
 
 /// How many phones admission is asked about.
 const ASKED: usize = 64;

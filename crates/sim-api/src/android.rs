@@ -1741,7 +1741,7 @@ fn input_stock(run: &InputRun) -> Result<Value, String> {
 }
 
 /// Whether the device `p` names shows a `status_bar` override, for the mutation journal (#2462).
-pub(crate) fn demo_mode(s: &mut crate::methods::Session, p: &Value) -> Result<bool, String> {
+pub(crate) fn demo_mode(s: &mut crate::session::Session, p: &Value) -> Result<bool, String> {
     let android = s.android.backend();
     android.device(crate::params::need_str(p, "device")?)?.adb(android)?.demo_mode()
 }
@@ -2886,7 +2886,8 @@ mod tests {
     use serde_json::{Value, json};
     use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
 
-    use crate::methods::{Session, call};
+    use crate::session::Session;
+    use crate::table::call;
 
     /// The default boot wait: 900 s in software mode, 300 s elsewhere, and a `timeout_s` always wins.
     #[test]
@@ -3114,7 +3115,7 @@ mod tests {
         let set = named(&own);
         (s.fake_env_set, s.fake_state_dir) = (Some(set.clone()), Some(state));
         s.ios.use_set(Ok(set));
-        let mut resolved = |device: &str| crate::methods::resolve(&mut s, &json!({"device": device}));
+        let mut resolved = |device: &str| crate::table::resolve(&mut s, &json!({"device": device}));
         for device in ["booted", "Work phone"] {
             assert_eq!(resolved(device), Ok((sim_core::platform::Platform::Android, "phone".to_owned())), "{device}");
         }
@@ -3125,12 +3126,12 @@ mod tests {
         let typo = named(&root.join("typo"));
         s.ios.use_set(Ok(typo.clone()));
         for device in ["booted", "Work phone"] {
-            let err = crate::methods::resolve(&mut s, &json!({"device": device})).expect_err("a mistyped set");
+            let err = crate::table::resolve(&mut s, &json!({"device": device})).expect_err("a mistyped set");
             assert!(err.contains("typo doesn't exist"), "{device}: {err}");
         }
         // Named by the environment, it is still nobody's own.
         s.fake_env_set = Some(typo);
-        let err = crate::methods::resolve(&mut s, &json!({"device": "booted"})).expect_err("a mistyped set");
+        let err = crate::table::resolve(&mut s, &json!({"device": "booted"})).expect_err("a mistyped set");
         assert!(err.contains("typo doesn't exist"), "{err}");
     }
 
@@ -4666,7 +4667,7 @@ mod tests {
 
         // No device is asked of, though one is running.
         let before = adb.calls().len();
-        let out = crate::methods::call(&mut crate::Session::default(), "apk_check", &json!({"path": apk})).expect("host");
+        let out = crate::table::call(&mut crate::Session::default(), "apk_check", &json!({"path": apk})).expect("host");
         assert_eq!((out["verdict"].as_str(), codes(&out)), (Some("may_fail"), vec!["elf_not_16kb_aligned".to_owned()]), "{out}");
         assert_eq!((&out["device"], &out["package"], &out["failure"]), (&Value::Null, &json!("com.example.app"), &Value::Null));
         assert_eq!(out["not_checked"].as_array().map(Vec::len), Some(3), "{out}");

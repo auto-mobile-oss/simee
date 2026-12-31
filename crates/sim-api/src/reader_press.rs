@@ -287,7 +287,7 @@ pub(crate) fn send(s: &mut Session, method: &str, p: &Value, plain: Plain) -> Re
     if takes == Takes::No {
         return plain(s, method, p);
     }
-    let (platform, udid) = crate::methods::resolve(s, p)?;
+    let (platform, udid) = crate::table::resolve(s, p)?;
     let android = (platform == Platform::Android).then(|| s.android.backend().clone());
     let touches = || match &android {
         Some(android) => android.device(&udid).is_ok_and(|d| d.check_display_input().is_ok()),

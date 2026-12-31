@@ -469,13 +469,13 @@ mod tests {
     fn a_retry_by_the_leases_holder_is_refused_until_the_undo_is_over() {
         use serde_json::json;
         act_in_test("acquire", "undo-retry", "me");
-        let mut s = crate::methods::Session::default();
+        let mut s = crate::session::Session::default();
         let p = json!({"device": "undo-retry", "platform": "android", "owner": "me"});
-        let call = |s: &mut crate::methods::Session, method: &str| {
-            let _ = crate::methods::call(s, method, &p).map_err(|e| assert!(!e.contains("canceled call"), "{method}: {e}"));
+        let call = |s: &mut crate::session::Session, method: &str| {
+            let _ = crate::table::call(s, method, &p).map_err(|e| assert!(!e.contains("canceled call"), "{method}: {e}"));
         };
-        let refused = |s: &mut crate::methods::Session, method: &str| {
-            let e = crate::methods::call(s, method, &p).expect_err(method);
+        let refused = |s: &mut crate::session::Session, method: &str| {
+            let e = crate::table::call(s, method, &p).expect_err(method);
             assert!(e.starts_with("device_undoing: undo-retry is being shut down after a canceled call"), "{method}: {e}");
             let mut line = Vec::new();
             crate::respond_warning(&json!(1), &Err(e), None, None, Some("undo-retry"), &mut line);

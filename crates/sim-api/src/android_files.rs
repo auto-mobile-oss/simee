@@ -107,7 +107,8 @@ mod tests {
     use sim_android::files::fake::{FakeFiles, Root, fake_files_adb};
     use sim_android::testing::{FakeEmulator, fake_emulator};
 
-    use crate::methods::{Session, call};
+    use crate::session::Session;
+    use crate::table::call;
 
     struct Fixture {
         s: Session,

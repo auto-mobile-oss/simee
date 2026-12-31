@@ -101,7 +101,7 @@ pub(crate) fn screenshot(
     route: fn(&mut Session, &str, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let shape = crate::params::shot_shape(p)?;
-    let (platform, _) = crate::methods::resolve(s, p)?;
+    let (platform, _) = crate::table::resolve(s, p)?;
     let (part, screen, element) = match &crop.part {
         Part::Element(target) => {
             let mut io = Live { session: s, platform, params: p, route, started: Instant::now(), reads_only: false };

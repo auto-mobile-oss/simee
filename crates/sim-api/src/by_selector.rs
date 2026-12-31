@@ -361,7 +361,7 @@ impl Io for Live<'_> {
     }
 
     fn reader_runs(&mut self) -> Result<bool, String> {
-        let (platform, udid) = crate::methods::resolve(self.session, self.params)?;
+        let (platform, udid) = crate::table::resolve(self.session, self.params)?;
         reader_press::runs(self.session, platform, &udid, self.params)
     }
 }

@@ -857,12 +857,12 @@ mod tests {
         let (first, second) = ("pk-first", "pk-second");
         android.create(second, "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
         let _one = fake_emulator(&android, first);
-        let mut s = crate::methods::Session::with_android(android.clone());
+        let mut s = crate::session::Session::with_android(android.clone());
         let p = json!({"platform": "android"});
         let call = crate::park::board_call("logs", "booted", None, Some(Platform::Android), android.avd_home());
-        assert_eq!(crate::methods::resolve(&mut s, &p), Ok((Platform::Android, first.to_owned())));
+        assert_eq!(crate::table::resolve(&mut s, &p), Ok((Platform::Android, first.to_owned())));
         // A second device the call looks up isn't the one it is on.
-        assert_eq!(crate::methods::resolve(&mut s, &json!({"device": second})), Ok((Platform::Android, second.to_owned())));
+        assert_eq!(crate::table::resolve(&mut s, &json!({"device": second})), Ok((Platform::Android, second.to_owned())));
         // Advertised under a process of its own: two fakes under this one's would share a file.
         let _two = sim_android::testing::fake_exiting_emulator(&android, second);
         assert!(android.device("booted").is_err(), "`booted` names neither now");

@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use sim_android::Android;
 use sim_core::platform::Platform;
 
-use crate::methods::Session;
 use crate::params::{need_str, str_param};
+use crate::session::Session;
 
 /// Whether the call moves the device, and doesn't only plan it.
 pub(crate) fn executes(p: &Value) -> bool {
@@ -22,7 +22,7 @@ pub(crate) fn executes(p: &Value) -> bool {
 
 pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     let named = need_str(p, "device")?.to_owned();
-    let udid = match crate::methods::resolve(s, p) {
+    let udid = match crate::table::resolve(s, p) {
         Ok((Platform::Android, udid)) => udid,
         // A name no AVD has resolves to iOS, listed there or not.
         Ok((Platform::Ios, udid)) if is_simulator(s, &named, &udid) => return simulator(s, p),

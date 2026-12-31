@@ -126,7 +126,8 @@ mod tests {
     use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
 
     use super::demo_status_bar;
-    use crate::methods::{Session, call};
+    use crate::session::Session;
+    use crate::table::call;
 
     const NAMES: [&str; 6] = super::METHODS;
 

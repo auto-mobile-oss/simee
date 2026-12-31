@@ -11,9 +11,10 @@ use sim_prototype::embed_export::{NoGlyphs, export_embed};
 use sim_prototype::swiftui_export::export_swiftui;
 use sim_prototype::web_page::{PageImage, render_page};
 
-use crate::methods::{Session, resolve};
 use crate::params::{need_str, opt_bool, str_param};
 use crate::prototype::{Kept, kept};
+use crate::session::Session;
+use crate::table::resolve;
 
 pub(crate) const METHODS: &[&str] = &["prototype_export"];
 

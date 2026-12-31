@@ -149,6 +149,7 @@ mod recommend;
 mod record_calls;
 mod record_touches;
 mod sdk_request;
+mod session;
 mod session_broker;
 mod share_sheet;
 mod talkback_stock;
@@ -236,6 +237,7 @@ mod stream_tests;
 mod system_alert;
 mod system_alert_ios;
 mod system_alert_policy;
+mod table;
 mod table_hash;
 #[cfg(test)]
 mod table_rows_tests;

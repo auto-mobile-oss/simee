@@ -773,7 +773,8 @@ mod tests {
     use serde_json::{Value, json};
     use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator, fake_old_emulator, fake_stock_emulator};
 
-    use crate::methods::{Session, call};
+    use crate::session::Session;
+    use crate::table::call;
 
     /// The methods Android has, and the ones that stay iOS's (each says why in its help).
     const SHARED: &[&str] = &[

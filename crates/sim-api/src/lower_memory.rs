@@ -131,7 +131,7 @@ mod tests {
         let (mut s, root) = short_android_session(name);
         for avd in ["one", "two"] {
             let p = json!({"platform": "android", "name": avd, "system_image": "system-images;android-36;google_apis;arm64-v8a"});
-            crate::methods::call(&mut s, "create", &p).expect(avd);
+            crate::table::call(&mut s, "create", &p).expect(avd);
         }
         (s, root)
     }

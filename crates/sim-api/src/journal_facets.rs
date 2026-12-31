@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 use sim_core::journal::Prior;
 
-use crate::methods::Session;
 use crate::params::{opt_bool, str_param};
+use crate::session::Session;
 
 /// One facet of a group: its kind and key, and what it held.
 pub(crate) struct Facet {
@@ -140,7 +140,7 @@ fn in_set<T>(s: &mut Session, target: &Value, f: impl FnOnce(&mut crate::ios::Se
 
 /// Every facet of `target`'s group as the device holds it now, and the path that answered.
 pub(crate) fn read(s: &mut Session, target: &Value, path: Option<&str>) -> Result<(Vec<Facet>, Option<String>), String> {
-    let call = |s: &mut Session, method: &str, q: Value| crate::methods::call(s, method, &q);
+    let call = |s: &mut Session, method: &str, q: Value| crate::table::call(s, method, &q);
     let ios = target["platform"] == "ios";
     let bundle = target["bundle_id"].as_str().unwrap_or_default();
     Ok(match target["group"].as_str().unwrap_or_default() {
@@ -240,7 +240,7 @@ pub(crate) fn read_one(
 
 /// Puts the facet `kind` of `target`'s group back to `back`; answers the path that did it.
 pub(crate) fn write(s: &mut Session, kind: &str, target: &Value, path: Option<&str>, back: Option<&str>) -> Result<Option<String>, String> {
-    let call = |s: &mut Session, method: &str, q: Value| crate::methods::call(s, method, &q);
+    let call = |s: &mut Session, method: &str, q: Value| crate::table::call(s, method, &q);
     let ios = target["platform"] == "ios";
     let parsed = back.and_then(|b| serde_json::from_str::<Value>(b).ok()).unwrap_or(Value::Null);
     let facet_name = kind.split_once(':').map_or("", |(_, name)| name);

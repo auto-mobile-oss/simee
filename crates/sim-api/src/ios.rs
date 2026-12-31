@@ -8568,7 +8568,7 @@ mod tests {
                 continue;
             }
             let (open, seen) = fake_service();
-            let mut s = crate::methods::Session {
+            let mut s = crate::session::Session {
                 ios: Session::with_opener(open),
                 fake_env_set: Some(env.map(str::to_owned)),
                 ..Default::default()
@@ -8638,7 +8638,7 @@ mod tests {
                 _ => {}
             }
             takes_only(method, &mut p);
-            let result = crate::methods::call(&mut s, method, &p);
+            let result = crate::table::call(&mut s, method, &p);
             let seen = seen.lock().expect("seen").clone();
             opened.push((*method, seen, result.err().unwrap_or_default()));
         }
@@ -8817,11 +8817,11 @@ mod tests {
         const SET: &str = "/private/tmp/simee-2544-set";
         let dispatch = |method: &str, extra: Value| {
             let (open, seen) = fake_service();
-            let mut s = crate::methods::Session { ios: Session::with_opener(open), fake_env_set: Some(None), ..Default::default() };
+            let mut s = crate::session::Session { ios: Session::with_opener(open), fake_env_set: Some(None), ..Default::default() };
             let mut p = json!({"set": SET, "device": UDID, "bundle_id": "com.example.app", "platform": "ios"});
             p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
             takes_only(method, &mut p);
-            let result = crate::methods::call(&mut s, method, &p);
+            let result = crate::table::call(&mut s, method, &p);
             let seen = seen.lock().expect("seen").clone();
             (result, seen)
         };
@@ -8858,15 +8858,12 @@ mod tests {
     #[test]
     fn a_relative_set_fails_and_connects_nowhere() {
         let (open, seen) = fake_service();
-        let mut s = crate::methods::Session { ios: Session::with_opener(open), fake_env_set: Some(None), ..Default::default() };
-        let err = crate::methods::call(&mut s, "devices", &json!({"set": "sets/a", "platform": "ios"})).expect_err("relative");
+        let mut s = crate::session::Session { ios: Session::with_opener(open), fake_env_set: Some(None), ..Default::default() };
+        let err = crate::table::call(&mut s, "devices", &json!({"set": "sets/a", "platform": "ios"})).expect_err("relative");
         assert!(err.contains("absolute"), "{err}");
-        let err = crate::methods::call(
-            &mut s,
-            "tap",
-            &json!({"set": "sets/a", "device": "409409A0-0000-4000-8000-000000000409", "x": 1, "y": 1}),
-        )
-        .expect_err("relative");
+        let err =
+            crate::table::call(&mut s, "tap", &json!({"set": "sets/a", "device": "409409A0-0000-4000-8000-000000000409", "x": 1, "y": 1}))
+                .expect_err("relative");
         assert!(err.contains("absolute"), "{err}");
         assert!(seen.lock().expect("seen").is_empty());
     }
@@ -8912,14 +8909,14 @@ mod tests {
         let (open, seen) = fake_service();
         // `create` is admitted first: on the host's own memory and load it would be refused under
         // pressure before it made the directory, so the verdict is a fixed one.
-        let mut s = crate::methods::Session {
+        let mut s = crate::session::Session {
             ios: Session::with_opener(open),
             fake_env_set: Some(None),
             fake_host: Some(crate::methods::tests::fake_host(64, None)),
             ..Default::default()
         };
         let p = json!({"name": "farm-1", "device_type": "iPhone 17", "runtime": "iOS-27-2", "platform": "ios", "set": set});
-        crate::methods::call(&mut s, "create", &p).expect_err("the fake service refuses");
+        crate::table::call(&mut s, "create", &p).expect_err("the fake service refuses");
         assert!(dir.is_dir(), "create made the set");
         let real = dir.canonicalize().expect("real").display().to_string();
         assert_eq!(*seen.lock().expect("seen"), [Some(real)]);
@@ -8941,7 +8938,7 @@ mod tests {
                 None => Err("the default set was asked".to_owned()),
             }
         });
-        let mut s = crate::methods::Session {
+        let mut s = crate::session::Session {
             ios: Session::with_opener(open),
             fake_env_set: Some(Some(set.display().to_string())),
             fake_state_dir: Some(scratch.join("state")),
@@ -8949,17 +8946,17 @@ mod tests {
         };
         let ios = json!({"platform": "ios"});
         for p in [ios.clone(), json!({"platform": "ios", "brief": true}), json!({"platform": "ios", "set": set})] {
-            assert_eq!(crate::methods::call(&mut s, "devices", &p), Ok(json!([])), "{p}");
+            assert_eq!(crate::table::call(&mut s, "devices", &p), Ok(json!([])), "{p}");
         }
-        assert_eq!(crate::methods::call(&mut s, "devices_partial", &ios), Ok(json!({"devices": [], "missing": []})));
+        assert_eq!(crate::table::call(&mut s, "devices_partial", &ios), Ok(json!({"devices": [], "missing": []})));
         assert!(seen.lock().expect("seen").is_empty(), "the service isn't asked for no devices");
         for method in ["runtimes", "device_types"] {
-            let err = crate::methods::call(&mut s, method, &ios).expect_err(method);
+            let err = crate::table::call(&mut s, method, &ios).expect_err(method);
             assert!(err.contains("the default set was asked"), "{method}: {err}");
             assert_eq!(std::mem::take(&mut *seen.lock().expect("seen")), [None], "{method}");
         }
         for device in ["phone", "409409A0-0000-4000-8000-000000000409"] {
-            let err = crate::methods::call(&mut s, "boot", &json!({"platform": "ios", "device": device})).expect_err(device);
+            let err = crate::table::call(&mut s, "boot", &json!({"platform": "ios", "device": device})).expect_err(device);
             assert!(err.contains("doesn't exist") && err.contains("`create` a device in it"), "{err}");
         }
         // A session or a pool is never told its devices are gone by a set that isn't there.
@@ -8978,7 +8975,7 @@ mod tests {
         assert_eq!(crate::methods::set_made(&Ok(None)), Ok(()));
         // An unusable set is still an error.
         s.fake_env_set = Some(Some("sets/a".into()));
-        assert!(crate::methods::call(&mut s, "runtimes", &ios).expect_err("relative").contains("absolute"));
+        assert!(crate::table::call(&mut s, "runtimes", &ios).expect_err("relative").contains("absolute"));
     }
 
     /// #4755: `devices` in a namespace with no simulator yet said "devices' links skipped" on stderr.
@@ -9038,22 +9035,22 @@ mod tests {
         let set_path = set.display().to_string();
         // `delete` forgets the device's saved state: this process's, never the user's (#3107).
         crate::isolate_for_tests();
-        let mut s = crate::methods::Session::default();
+        let mut s = crate::session::Session::default();
         let ctx = s.ios.ctx().expect("service");
         let ty = ctx.device_types().expect("types").into_iter().find(|t| t.product_family == "iPhone").expect("an iPhone type");
         // One that runs the type: the last-listed iOS runtime can be a device-specific one (#2893).
         let runtimes = ctx.runtimes().expect("runtimes");
         let runtime = sim_core::device::default_runtime(&runtimes, ty.form_factor, Some(&ty.identifier)).expect("an iOS runtime").clone();
-        let make = |s: &mut crate::methods::Session, name: &str| {
+        let make = |s: &mut crate::session::Session, name: &str| {
             let p = json!({"name": name, "device_type": ty.identifier, "runtime": runtime.identifier, "platform": "ios", "set": set_path});
-            crate::methods::call(s, "create", &p).expect("create")["udid"].as_str().expect("udid").to_owned()
+            crate::table::call(s, "create", &p).expect("create")["udid"].as_str().expect("udid").to_owned()
         };
         let (a, b) = (make(&mut s, "rename-a"), make(&mut s, "rename-b"));
-        let rename = |s: &mut crate::methods::Session, udid: &str, name: &str| {
-            crate::methods::call(s, "rename", &json!({"device": udid, "name": name, "platform": "ios", "set": set_path}))
+        let rename = |s: &mut crate::session::Session, udid: &str, name: &str| {
+            crate::table::call(s, "rename", &json!({"device": udid, "name": name, "platform": "ios", "set": set_path}))
         };
-        let listed = |s: &mut crate::methods::Session| -> Vec<(String, String)> {
-            let all = crate::methods::call(s, "devices", &json!({"platform": "ios", "set": set_path})).expect("devices");
+        let listed = |s: &mut crate::session::Session| -> Vec<(String, String)> {
+            let all = crate::table::call(s, "devices", &json!({"platform": "ios", "set": set_path})).expect("devices");
             all.as_array()
                 .expect("list")
                 .iter()
@@ -9073,7 +9070,7 @@ mod tests {
         // Its own name in another case is its own business.
         assert_eq!(rename(&mut s, &a, "renamed a").expect("own name")["name"], "renamed a");
         for udid in [&a, &b] {
-            crate::methods::call(&mut s, "delete", &json!({"device": udid, "platform": "ios", "set": set_path})).expect("delete");
+            crate::table::call(&mut s, "delete", &json!({"device": udid, "platform": "ios", "set": set_path})).expect("delete");
         }
         assert!(listed(&mut s).is_empty(), "the set is empty again");
     }
@@ -9092,21 +9089,21 @@ mod tests {
         crate::isolate_for_tests();
         let set = sim_core::scratch::Scratch::new("simee-5719-set");
         let set_path = set.display().to_string();
-        let mut s = crate::methods::Session::default();
+        let mut s = crate::session::Session::default();
         let ctx = s.ios.ctx().expect("service");
         let ty = ctx.device_types().expect("types").into_iter().find(|t| t.product_family == "iPhone").expect("an iPhone type");
         let runtimes = ctx.runtimes().expect("runtimes");
         let runtime = sim_core::device::default_runtime(&runtimes, ty.form_factor, Some(&ty.identifier)).expect("an iOS runtime").clone();
         let p = json!({"name": "park-a", "device_type": ty.identifier, "runtime": runtime.identifier, "platform": "ios", "set": set_path});
-        let made = crate::methods::call(&mut s, "create", &p).expect("create");
+        let made = crate::table::call(&mut s, "create", &p).expect("create");
         let udid = made["udid"].as_str().expect("udid").to_owned();
         /// Deletes the simulator however the test ends: `delete` continues a parked one and shuts it down.
         struct Spare(Value);
         impl Drop for Spare {
             fn drop(&mut self) {
-                let mut s = crate::methods::Session::default();
-                let off = crate::methods::call(&mut s, "shutdown", &self.0);
-                let gone = crate::methods::call(&mut s, "delete", &self.0);
+                let mut s = crate::session::Session::default();
+                let off = crate::table::call(&mut s, "shutdown", &self.0);
+                let gone = crate::table::call(&mut s, "delete", &self.0);
                 if gone.is_err() {
                     eprintln!("the test's simulator is left: {}: {off:?}, {gone:?}", self.0);
                 }
@@ -9114,7 +9111,7 @@ mod tests {
         }
         let on = json!({"device": udid, "platform": "ios", "set": set_path});
         let _spare = Spare(on.clone());
-        crate::methods::call(&mut s, "boot", &on).expect("boot");
+        crate::table::call(&mut s, "boot", &on).expect("boot");
         let force = json!({"device": udid, "platform": "ios", "set": set_path, "force": true});
         let home = s.android.backend().avd_home().to_owned();
 
@@ -9122,7 +9119,7 @@ mod tests {
         let call = crate::park::board_call("logs", "booted", Some(set_path.clone()), Some(Platform::Ios), &home);
         s.ios.use_set(Ok(Some(set_path.clone())));
         assert_eq!(s.ios.udid(&json!({})), Ok(udid.clone()), "`booted` in the set");
-        let e = crate::methods::call(&mut s, "park", &force).expect_err("its call would freeze");
+        let e = crate::table::call(&mut s, "park", &force).expect_err("its call would freeze");
         assert!(e.contains("busy: `logs` running on it"), "{e}");
         drop(call);
 
@@ -9139,14 +9136,14 @@ mod tests {
         let other = (Platform::Ios, "A1B2C3D4-0000-0000-0000-000000000000".to_owned());
         let _first = BOARD.board(flight(None, Some(other)), Duration::from_secs(1));
         let _android = BOARD.board(flight(Some(Platform::Android), None), Duration::from_secs(1));
-        let parked = crate::methods::call(&mut s, "park", &force).expect("no call is on it");
+        let parked = crate::table::call(&mut s, "park", &force).expect("no call is on it");
         assert!(parked["stopped"].as_u64().is_some_and(|n| n > 0), "{parked}");
 
         // A call about a device type leaves it parked, with `booted` its only simulator.
         let store = crate::park::Store::default_store().expect("store");
-        crate::methods::call(&mut s, "scene_describe", &json!({"body": "iPhone-17-Pro"})).expect("describe");
+        crate::table::call(&mut s, "scene_describe", &json!({"body": "iPhone-17-Pro"})).expect("describe");
         assert!(matches!(store.read(&udid), Ok(Some(_))), "still parked");
-        let unparked = crate::methods::call(&mut s, "unpark", &on).expect("unpark");
+        let unparked = crate::table::call(&mut s, "unpark", &on).expect("unpark");
         assert_eq!(unparked["parked"], true, "{unparked}");
     }
 

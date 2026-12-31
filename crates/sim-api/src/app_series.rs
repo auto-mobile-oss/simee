@@ -30,7 +30,7 @@ use sim_core::perf::valid_device;
 use sim_host::usage::{Kind, Report, Usage};
 use sim_trace::frames::SeriesSink;
 
-use crate::methods::Session;
+use crate::session::Session;
 
 /// How often a device's guest is asked for its apps: 0.2 Hz. The `/proc` pass is about 24 ms of
 /// guest time over 365 processes on the resident session (33 ms as its own adb call), about 0.5%

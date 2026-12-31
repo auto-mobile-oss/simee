@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use sim_core::link::{self, Pair, Record};
 use sim_core::platform::Platform;
 
-use crate::methods::Session;
 use crate::params::{str_param, strings};
+use crate::session::Session;
 use sim_prefs_links::links::records::{Dev, RecordHost};
 
 /// The iOS backend on the call's device set (#409).
@@ -84,7 +84,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 
 /// The platform and id of the device `query` names.
 fn resolve(s: &mut Session, query: &str, p: &Value) -> Result<(Platform, String), String> {
-    crate::methods::resolve(s, &json!({"device": query, "platform": p.get("platform")}))
+    crate::table::resolve(s, &json!({"device": query, "platform": p.get("platform")}))
 }
 
 /// Both backends on the call's session: CoreSimulator's pairs ([`PairHost`]) and the devices,
@@ -432,7 +432,7 @@ pub(crate) fn links_beside(s: &mut Session, platform: Option<Platform>) -> link:
 /// replaced: an export records only the device's own links.
 pub(crate) fn with_hints(s: &mut Session, p: &Value) -> Value {
     let mut p = p.clone();
-    let hints = match crate::methods::resolve(s, &p) {
+    let hints = match crate::table::resolve(s, &p) {
         Ok(device) => hints(s, &device),
         Err(_) => Vec::new(),
     };
@@ -480,7 +480,7 @@ pub(crate) fn companions_of(s: &mut Session, main: &(Platform, String)) -> Resul
 /// `delete` on the call's session, every link of the device removed first ([`delete_unlinking`]).
 /// A device that doesn't resolve goes straight to `delete`, which says why.
 pub(crate) fn delete(s: &mut Session, p: &Value, delete: impl FnOnce(&mut Session) -> Result<Value, String>) -> Result<Value, String> {
-    let Ok(device) = crate::methods::resolve(s, p) else { return delete(s) };
+    let Ok(device) = crate::table::resolve(s, p) else { return delete(s) };
     delete_unlinking(&mut Hosts(s), &device, |h| delete(h.0))
 }
 

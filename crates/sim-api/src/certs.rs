@@ -382,7 +382,8 @@ mod tests {
 
     use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
 
-    use crate::methods::{Session, call};
+    use crate::session::Session;
+    use crate::table::call;
 
     /// `CN=Example Root CA, O=Example Org, C=US`, a CA (`subject_hash_old` 0297e8ef).
     const ROOT: &str = "-----BEGIN CERTIFICATE-----

@@ -207,7 +207,7 @@ fn features(host: &support::Host, scope: Option<sim_core::platform::Platform>) -
 }
 
 /// Everything `doctor` returns. `platform` judges the host for that platform's devices alone (#6024).
-pub(crate) fn call(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
+pub(crate) fn call(s: &mut crate::session::Session, p: &Value) -> Result<Value, String> {
     let scope = crate::params::opt_platform(p)?;
     let recommend = crate::params::opt_bool(p, "recommend")?.unwrap_or(false);
     if recommend && scope == Some(sim_core::platform::Platform::Ios) {
@@ -526,15 +526,15 @@ mod tests {
         }
         assert_eq!(features(&host, None).len(), support::FLOORS.len());
         // Refused before anything is read.
-        assert!(call(&mut crate::methods::Session::default(), &json!({"platform": "windows"})).is_err());
+        assert!(call(&mut crate::session::Session::default(), &json!({"platform": "windows"})).is_err());
         let ios = json!({"platform": "ios", "recommend": true});
-        assert!(call(&mut crate::methods::Session::default(), &ios).is_err_and(|e| e.contains("Android")));
+        assert!(call(&mut crate::session::Session::default(), &ios).is_err_and(|e| e.contains("Android")));
     }
 
     /// The method on this host: the report holds every part, and each warning or failure a fix.
     #[test]
     fn the_report_on_this_host() {
-        let mut s = crate::methods::Session::default();
+        let mut s = crate::session::Session::default();
         let dir = sim_core::scratch::Scratch::new("simee-doctor-project");
         let file = dir.join("simee.toml");
         std::fs::write(&file, "[android.host.linux-x86_64]\ngpus = \"host\"\n").expect("write");
