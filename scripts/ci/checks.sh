@@ -7,7 +7,7 @@
 #   scripts/ci/checks.sh [LANE...]    # the named lanes, or all of them
 #   scripts/ci/checks.sh --list
 #
-#   repo    the repository rules, scope and map checks
+#   repo    the repository rules, scope and map checks, and the TLA+ specs
 #   clients the Python and Go clients: tests and lints
 #   fmt     rustfmt over the workspace, desktop/ and tear/
 #   locks   `cargo metadata --locked` over the other workspaces (desktop/ fetches a git dependency,
@@ -64,6 +64,9 @@ steps=(
   'repo|cmd enum format|scripts/lint.sh --require cmd-enum'
   # The translator nightly's planted mistakes still apply to the code they change (#4838); builds nothing.
   'repo|x86 planted mistakes apply|scripts/x86-coherence-mistakes.sh --check'
+  # Every config in docs/specs with its expected result (scripts/check-specs.sh, #2286): here, and so in `ci-ok`, a
+  # few seconds with the pinned tlala's download. In this lane because mek has no function for it.
+  'repo|check-specs|scripts/check-specs.sh'
   # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
   'clients|python client tests|python3 -I -m unittest discover -s clients/python/tests'
   # Its ruff, formatting and mypy, from its uv.lock.

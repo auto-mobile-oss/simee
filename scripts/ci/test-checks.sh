@@ -49,6 +49,7 @@ before=(
   'python3 -I scripts/check-package-files.py'
   'bash scripts/host-art/test-dex-names.sh'
   'crates/sim-android/native/build.sh --check'
+  'scripts/check-specs.sh'
 )
 listed=$(bash "$script" --list | cut -f3)
 missing=""
