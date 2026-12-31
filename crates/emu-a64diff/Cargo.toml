@@ -13,8 +13,12 @@ publish = false
 doctest = false
 
 [dev-dependencies]
-emu-a64dec.workspace = true
-emu-a64interp.workspace = true
+emu-a64cpu = { workspace = true }
+emu-a64dec = { workspace = true }
+emu-a64interp = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
 
 # The tests run instructions on the host's CPU with `asm!`, so this crate can't forbid `unsafe`.
 [lints.rust]
