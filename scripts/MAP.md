@@ -101,6 +101,8 @@
 - `issues.py` (issues, comments and reviews with only the text of the logins in `.github/trusted-authors`: `show N`, `list`, `search`; `--outside` prints one number whole, which the hook has the owner approve; `hook` says whether the hook runs in this session)
 - `kvm-android.sh` (boots an arm64 AVD under the KVM backend with KVM nested in QEMU TCG, on an arm64 host with no `/dev/kvm`; `kvm-android.yml`) (#6224)
 - `soft-arm-android.sh` (boots an arm64 AVD to `boot completed` on simee's own arm64 CPU; `soft-arm-boot.yml`) (#6233)
+- `soft-arm-bench.py` (the guest runs of `soft-arm-bench.sh`: pinned to CPUs, several at once, and each phase's host CPU time from `/proc`) (#6234)
+- `soft-arm-bench.sh` (what guest user code costs on simee's own arm64 CPU, interpreted and native, with a static guest program as the image kernel's `/init`; `soft-arm-boot.yml`) (#6234)
 - `soft-arm-boot.sh` (boots an arm64 system image's kernel on simee's own arm64 CPU, on a host with no hypervisor; `soft-arm-boot.yml`) (#6233)
 - `kvm-smoke.sh` (the KVM backend's boot smoke test: `emu-vmm` boots an arm64 kernel on the stock board and the guest powers off through PSCI once init has run on every vCPU; emulated under QEMU TCG by default, `--native` with `/dev/kvm`)
 - `live-demo.sh` (the website's live demo: streams running Android devices (one under emu, one under the SDK's emulator) to the demo relay over WHIP with ffmpeg)

@@ -52,9 +52,10 @@ pub trait Env {
     fn read_register(&mut self, number: u16) -> Option<u64>;
     /// `MSR` of such a register. `false`: undefined.
     fn write_register(&mut self, number: u16, value: u64) -> bool;
-    /// A TLB invalidation every other vCPU must make too ([`Mmu::flush`]) before this one's next
-    /// `DSB` completes. The CPU has already made its own.
-    fn broadcast_tlbi(&mut self, _what: Tlbi) {}
+    /// A `TLBI` this vCPU ran; it has already flushed its own [`Mmu`]. With `broadcast` it was an
+    /// Inner Shareable form, which every other vCPU must make too before this one's next `DSB`
+    /// completes. For a caller with translations of its own, too.
+    fn tlbi(&mut self, _what: Tlbi, _broadcast: bool) {}
     /// `IC`: code at this physical address, or all of it, may have changed. For a translator.
     fn invalidate_code(&mut self, _address: Option<u64>) {}
 }

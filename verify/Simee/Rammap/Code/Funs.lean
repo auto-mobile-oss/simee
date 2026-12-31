@@ -316,4 +316,48 @@ def initrd_addr
     then ok none
     else ok (some «at»)
 
+/-- [simee_emu_rammap::{impl core::clone::Clone for simee_emu_rammap::Windows}::clone]:
+    Source: 'crates/emu-rammap/src/lib.rs', lines 178:9-178:14
+    Visibility: public -/
+def Windows.Insts.CoreCloneClone.clone (self : Windows) : Result Windows := do
+  ok self
+
+/-- Trait implementation: [simee_emu_rammap::{impl core::clone::Clone for simee_emu_rammap::Windows}]
+    Source: 'crates/emu-rammap/src/lib.rs', lines 178:9-178:14 -/
+@[reducible]
+def Windows.Insts.CoreCloneClone : core.clone.Clone Windows := {
+  clone := Windows.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_rammap::{impl core::marker::Copy for simee_emu_rammap::Windows}]
+    Source: 'crates/emu-rammap/src/lib.rs', lines 178:16-178:20 -/
+@[reducible]
+def Windows.Insts.CoreMarkerCopy : core.marker.Copy Windows := {
+  cloneInst := Windows.Insts.CoreCloneClone
+}
+
+/-- [simee_emu_rammap::stub_page]:
+    Source: 'crates/emu-rammap/src/lib.rs', lines 188:0-196:1
+    Visibility: public -/
+def stub_page
+  (ram : Ram) (windows : Windows) (va : Std.U64) (pa : Std.U64) :
+  Result (Option Std.U64)
+  := do
+  let i ← va % PAGE
+  if i != 0#u64
+  then ok none
+  else
+    let i1 ← pa % PAGE
+    if i1 != 0#u64
+    then ok none
+    else
+      if va > windows.low_top
+      then
+        if va < windows.high_bottom
+        then ok none
+        else if va > windows.high_top
+             then ok none
+             else ram_offset ram pa PAGE
+      else ram_offset ram pa PAGE
+
 end simee.rammap

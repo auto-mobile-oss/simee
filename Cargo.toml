@@ -72,6 +72,7 @@ emu-rammap = { package = "simee-emu-rammap", path = "crates/emu-rammap", version
 emu-ticks = { package = "simee-emu-ticks", path = "crates/emu-ticks", version = "=0.7.1" }
 emu-a64cpu = { package = "simee-emu-a64cpu", path = "crates/emu-a64cpu", version = "=0.7.1" }
 emu-a64interp = { package = "simee-emu-a64interp", path = "crates/emu-a64interp", version = "=0.7.1" }
+emu-arm64stub = { package = "simee-emu-arm64stub", path = "crates/emu-arm64stub", version = "=0.7.1" }
 emu-a64walk = { package = "simee-emu-a64walk", path = "crates/emu-a64walk", version = "=0.7.1" }
 emu-x86walk = { package = "simee-emu-x86walk", path = "crates/emu-x86walk", version = "=0.7.1" }
 emu-vsockcredit = { package = "simee-emu-vsockcredit", path = "crates/emu-vsockcredit", version = "=0.7.1" }
