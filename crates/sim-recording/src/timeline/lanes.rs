@@ -8,7 +8,8 @@
 //! - The lane functions ([`marks`], [`flows`], [`signposts`], [`logs`], [`spark`], [`attachments`]) turn a view
 //!   and the data into a bounded number of primitives per column, so drawing costs the width, not
 //!   the row count. Logs are counted with two binary searches per column edge; events, flows and
-//!   samples visit only the rows that overlap the view.
+//!   samples visit only the rows that overlap the view, a span once however many columns it covers.
+//!   [`super::list`] makes them the shapes a painter draws.
 //! - [`hit`] says what is under the pointer (the hover's tooltip and a double-click's target),
 //!   [`press`] what a click or a drag does, [`ruler`] where the time axis' labels go, and
 //!   [`layout`] where each shown lane sits.
@@ -26,6 +27,8 @@ use sim_core::logview::Level;
 pub const MIN_SPAN_NS: u64 = 1_000_000;
 /// Wheel points that zoom by 2x: a positive `dy` zooms in about the pointer, a `dx` pans.
 pub const WHEEL_POINTS: f64 = 120.0;
+/// The widest a view is, in points: every column costs memory, and a width can come from a page.
+pub const MAX_WIDTH: f32 = 16_384.0;
 /// How far, in points, a press may move and still be a click, and how near the pointer an item
 /// is under it.
 pub const SLOP: f32 = 4.0;
@@ -84,9 +87,22 @@ pub fn layout(hidden: &[Track], gap: f32) -> Vec<Lane> {
     out
 }
 
+/// [`layout`] for one recording: a lane that only few recordings have ([`Data::has_lane`]) is left
+/// out where there is nothing in it.
+pub fn layout_of(data: &Data, hidden: &[Track], gap: f32) -> Vec<Lane> {
+    let hidden: Vec<Track> = Track::ALL.into_iter().filter(|t| hidden.contains(t) || !data.has_lane(*t)).collect();
+    layout(&hidden, gap)
+}
+
 /// The lane at `y` and how far down it `y` is (0 to 1); none in a gap or past the last.
 pub fn lane_at(lanes: &[Lane], y: f32) -> Option<(Track, f32)> {
     lanes.iter().find(|l| y >= l.y && y < l.y + l.h).map(|l| (l.track, (y - l.y) / l.h))
+}
+
+/// A view's width: whole points, so that its last column ends where the recording does, from 1 to
+/// [`MAX_WIDTH`]. One that isn't a number is 1.
+fn whole_points(width: f32) -> f32 {
+    if width >= 1.0 { width.floor().min(MAX_WIDTH) } else { 1.0 }
 }
 
 /// The span of a recording on screen, `width` points wide.
@@ -99,10 +115,11 @@ pub struct View {
 }
 
 impl View {
-    /// The whole recording of `duration_ns` across `width` points.
+    /// The whole recording of `duration_ns` across `width` points, without a fraction and at most
+    /// [`MAX_WIDTH`].
     pub fn new(duration_ns: u64, width: f32) -> View {
         let duration = duration_ns.max(1);
-        View { t0: 0, t1: duration, width: width.max(1.0), duration }
+        View { t0: 0, t1: duration, width: whole_points(width), duration }
     }
 
     pub fn t0(&self) -> u64 {
@@ -130,25 +147,28 @@ impl View {
         self.t0 == 0 && self.t1 == self.duration
     }
 
-    /// A new width keeps the span.
+    /// A new width, bounded as [`View::new`]'s is, keeps the span.
     pub fn set_width(&mut self, width: f32) {
-        self.width = width.max(1.0);
+        self.width = whole_points(width);
     }
 
     /// One column per whole point.
     pub fn columns(&self) -> usize {
-        (self.width.floor() as usize).max(1)
+        self.width as usize
     }
 
     /// Where `t` is, in points from the left (outside `0..width` when it is off screen).
     pub fn x_of(&self, t: u64) -> f32 {
-        ((t as f64 - self.t0 as f64) / self.span() as f64 * f64::from(self.width)) as f32
+        // Subtracted as whole numbers: late times lose their last nanoseconds as floats.
+        let dt = if t >= self.t0 { (t - self.t0) as f64 } else { -((self.t0 - t) as f64) };
+        (dt / self.span() as f64 * f64::from(self.width)) as f32
     }
 
     /// The time at `x`, clamped to the view.
     pub fn t_at(&self, x: f32) -> u64 {
         let f = (f64::from(x) / f64::from(self.width)).clamp(0.0, 1.0);
-        self.t0 + (f * self.span() as f64).round() as u64
+        // Past 2^53 ns the float may round up beyond the end.
+        self.t0.saturating_add((f * self.span() as f64).round() as u64).min(self.t1)
     }
 
     /// Column `c`'s start (`c` from 0 to [`View::columns`], the last being the view's end).
@@ -158,7 +178,12 @@ impl View {
 
     /// The column `t` is drawn in, when it is on screen.
     pub fn column_of(&self, t: u64) -> Option<usize> {
-        (t >= self.t0 && t < self.t1).then(|| (u128::from(t - self.t0) * self.columns() as u128 / u128::from(self.span())) as usize)
+        let (dt, cols) = (t.checked_sub(self.t0)?, self.columns() as u64);
+        // Asked twice for each row on screen, and 128-bit division is slow in WebAssembly.
+        (t < self.t1).then(|| match dt.checked_mul(cols) {
+            Some(n) => (n / self.span()) as usize,
+            None => (u128::from(dt) * u128::from(cols) / u128::from(self.span())) as usize,
+        })
     }
 
     /// The column of `t` clamped to the view.
@@ -216,7 +241,7 @@ impl View {
     pub fn show_range(&mut self, a: u64, b: u64) {
         let (a, b) = (a.min(b), a.max(b));
         let pad = (b - a) / 20;
-        self.set(a.saturating_sub(pad), (b - a) + 2 * pad);
+        self.set(a.saturating_sub(pad), (b - a).saturating_add(2 * pad));
     }
 
     /// Pan just enough to bring `t` on screen (a playing cursor the view follows).
@@ -225,7 +250,7 @@ impl View {
         if t < self.t0 {
             self.set(t, span);
         } else if t >= self.t1 {
-            self.set((t + 1).saturating_sub(span), span);
+            self.set(t.saturating_add(1).saturating_sub(span), span);
         }
     }
 }
@@ -245,6 +270,9 @@ pub enum Tone {
 }
 
 impl Tone {
+    /// Every tone, mildest first, each at its own number.
+    pub const ALL: [Tone; 7] = [Tone::Plain, Tone::Ok, Tone::Redirect, Tone::ClientError, Tone::ServerError, Tone::Failed, Tone::Crash];
+
     /// A flow's tone by its status.
     pub fn of_status(status: Option<u16>) -> Tone {
         match status {
@@ -486,6 +514,12 @@ impl Data {
         }
     }
 
+    /// Whether the recording has `track`'s lane. Every one has them all but the signposts, which are
+    /// an iOS collection's and rare.
+    pub fn has_lane(&self, track: Track) -> bool {
+        track != Track::Signposts || !self.signposts.is_empty()
+    }
+
     /// An event lane's rows.
     pub fn items(&self, track: Track) -> Option<&Items> {
         match track {
@@ -538,7 +572,7 @@ fn runs(cells: &[Option<(Tone, u32)>], row: u8, bar: bool, merge: bool, out: &mu
         match out.last_mut() {
             Some(g) if merge && g.bar == bar && g.row == row && g.tone == tone && g.c1 + 1 == c => {
                 g.c1 = c;
-                g.count += count;
+                g.count = g.count.saturating_add(count);
             }
             _ => out.push(Glyph { c0: c, c1: c, row, tone, count, bar }),
         }
@@ -552,26 +586,56 @@ fn worst(cell: &mut Option<(Tone, u32)>, tone: Tone) {
     });
 }
 
+/// Which spans cover each column: a span adds one where it begins and takes it away after its end,
+/// by tone, so it costs the same however wide it is.
+struct Cover {
+    /// One more than the columns, for the ends in the last one.
+    steps: Vec<[i64; Tone::ALL.len()]>,
+}
+
+impl Cover {
+    fn new(cols: usize) -> Cover {
+        Cover { steps: vec![[0; Tone::ALL.len()]; cols + 1] }
+    }
+
+    /// A span over columns `c0..=c1`.
+    fn add(&mut self, c0: usize, c1: usize, tone: Tone) {
+        self.steps[c0][tone as usize] += 1;
+        self.steps[c1 + 1][tone as usize] -= 1;
+    }
+
+    /// Each column's worst tone and how many spans cover it.
+    fn cells(&self) -> Vec<Option<(Tone, u32)>> {
+        let mut open = [0i64; Tone::ALL.len()];
+        self.steps[..self.steps.len() - 1]
+            .iter()
+            .map(|step| {
+                open.iter_mut().zip(step).for_each(|(n, d)| *n += d);
+                let worst = open.iter().rposition(|&n| n > 0)?;
+                Some((Tone::ALL[worst], u32::try_from(open.iter().sum::<i64>()).unwrap_or(u32::MAX)))
+            })
+            .collect()
+    }
+}
+
 /// An event lane: a dot per column with instants in it, and bars where spans (a swipe) cover
 /// columns, adjacent ones of one tone run together. At most two glyphs a column.
 pub fn marks(view: &View, items: &Items) -> Vec<Glyph> {
     let cols = view.columns();
     let mut dots = vec![None; cols];
-    let mut bars = vec![None; cols];
+    let mut bars = Cover::new(cols);
     for i in &items.items[items.around(view.t0, view.t1)] {
         if i.end > i.t {
             if i.end <= view.t0 {
                 continue;
             }
-            for cell in &mut bars[view.clamp_column(i.t)..=view.clamp_column(i.end - 1)] {
-                worst(cell, i.tone);
-            }
+            bars.add(view.clamp_column(i.t), view.clamp_column(i.end - 1), i.tone);
         } else if let Some(c) = view.column_of(i.t) {
             worst(&mut dots[c], i.tone);
         }
     }
     let mut out = Vec::new();
-    runs(&bars, 0, true, true, &mut out);
+    runs(&bars.cells(), 0, true, true, &mut out);
     runs(&dots, 0, false, false, &mut out);
     out
 }
@@ -590,7 +654,7 @@ pub fn signposts(view: &View, data: &Data) -> Vec<Glyph> {
 /// A lane of spans packed into `rows`.
 fn spans(view: &View, items: &Items, rows: &[u8]) -> Vec<Glyph> {
     let cols = view.columns();
-    let mut cells = vec![vec![None; cols]; FLOW_ROWS];
+    let mut covers: [Cover; FLOW_ROWS] = std::array::from_fn(|_| Cover::new(cols));
     let range = items.around(view.t0, view.t1);
     for (i, f) in items.items[range.clone()].iter().enumerate() {
         if f.end < view.t0 || (f.end == view.t0 && f.end > f.t) {
@@ -598,13 +662,11 @@ fn spans(view: &View, items: &Items, rows: &[u8]) -> Vec<Glyph> {
         }
         let row = usize::from(rows.get(range.start + i).copied().unwrap_or(0)).min(FLOW_ROWS - 1);
         let last = if f.end > f.t { f.end - 1 } else { f.t };
-        for cell in &mut cells[row][view.clamp_column(f.t)..=view.clamp_column(last)] {
-            worst(cell, f.tone);
-        }
+        covers[row].add(view.clamp_column(f.t), view.clamp_column(last), f.tone);
     }
     let mut out = Vec::new();
-    for (row, cells) in cells.iter().enumerate() {
-        runs(cells, row as u8, true, true, &mut out);
+    for (row, cover) in covers.iter().enumerate() {
+        runs(&cover.cells(), row as u8, true, true, &mut out);
     }
     out
 }
@@ -671,7 +733,9 @@ pub fn spark(view: &View, data: &Data, metric: &str) -> Spark {
         return out;
     }
     let (lo, hi) = shown.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, v)| (lo.min(v), hi.max(v)));
-    let scale = |v: f64| if hi > lo { ((v - lo) / (hi - lo)) as f32 } else { 0.5 };
+    // Halved first: the whole range of an f64 doesn't fit in one. A range too small to halve is flat.
+    let range = hi / 2.0 - lo / 2.0;
+    let scale = |v: f64| if range > 0.0 { ((v / 2.0 - lo / 2.0) / range) as f32 } else { 0.5 };
     let mut raw: Vec<Option<[f64; 3]>> = vec![None; cols];
     for &(t, v) in shown {
         let c = view.clamp_column(t);
@@ -694,14 +758,26 @@ pub struct Bar {
     pub index: usize,
 }
 
-/// The attachments lane: one bar each that overlaps the view (there are a handful).
+/// The attachments lane's most bars for each column of the view. Only a recording made to have a
+/// great many attachments comes to it.
+pub const MAX_BARS: usize = 4;
+
+/// The attachments lane: a bar for each that overlaps the view, by start time, later ones on top.
+/// Of several over the very same columns it is the latest: zooming in tells them apart. At most
+/// [`MAX_BARS`] times the columns, the longest first. [`hit`] finds these and no others.
 pub fn attachments(view: &View, data: &Data) -> Vec<Bar> {
-    data.attachments
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| a.t < view.t1 && (a.end > view.t0 || a.t >= view.t0))
-        .map(|(index, a)| Bar { c0: view.clamp_column(a.t), c1: view.clamp_column(a.end.max(a.t + 1) - 1), index })
-        .collect()
+    let mut bars = BTreeMap::new();
+    for (i, a) in data.attachments.iter().enumerate().filter(|(_, a)| a.t < view.t1 && (a.end > view.t0 || a.t >= view.t0)) {
+        bars.insert((view.clamp_column(a.t), view.clamp_column(a.end.max(a.t + 1) - 1)), i);
+    }
+    let mut bars: Vec<Bar> = bars.into_iter().map(|((c0, c1), index)| Bar { c0, c1, index }).collect();
+    let most = MAX_BARS * view.columns();
+    if bars.len() > most {
+        bars.sort_by_key(|b| std::cmp::Reverse(b.c1 - b.c0));
+        bars.truncate(most);
+    }
+    bars.sort_unstable_by_key(|b| b.index);
+    bars
 }
 
 /// What a lane's item under the pointer is.
@@ -805,7 +881,9 @@ pub fn hit(view: &View, data: &Data, track: Track, x: f32, fy: f32) -> Hit {
             }
         }
         Track::Attachments => {
-            let found = data.attachments.iter().enumerate().rev().find(|(_, a)| a.t <= hi && a.end.max(a.t) >= lo);
+            // Of the bars there are, the one on top.
+            let bars = attachments(view, data).into_iter().rev();
+            let found = bars.filter_map(|b| Some((b.index, data.attachments.get(b.index)?))).find(|(_, a)| a.t <= hi && a.end >= lo);
             let Some((i, a)) = found else { return time() };
             let mut text = format!("{} ({}) · {}–{}", a.name, a.kind, clock(a.t, step), clock(a.end, step));
             if a.record_id.is_some() {
@@ -859,11 +937,12 @@ pub fn ruler(view: &View) -> (Vec<(f32, String)>, u64) {
         }
         step = 10u64.pow(p + 1);
     }
-    let mut t = view.t0.div_ceil(step) * step;
+    // Near the last nanosecond there is there may be no next tick.
+    let mut next = view.t0.div_ceil(step).checked_mul(step);
     let mut out = Vec::new();
-    while t <= view.t1 {
+    while let Some(t) = next.filter(|t| *t <= view.t1) {
         out.push((view.x_of(t), clock(t, step)));
-        t += step;
+        next = t.checked_add(step);
     }
     (out, step)
 }
