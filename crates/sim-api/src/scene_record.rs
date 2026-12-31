@@ -694,9 +694,10 @@ fn render(
     let mut dropped = 0u64;
     let threads = if gpu.is_some() { 1 } else { render_threads() };
     let mut rendered = 0u64;
-    for batch in poses.chunks(threads).enumerate().map(|(n, c)| (n * threads, c)) {
+    let ended = || crate::progress::call_canceled() || !run_lock().as_ref().is_some_and(|r| r.id == id && !r.stop);
+    'take: for batch in poses.chunks(threads).enumerate().map(|(n, c)| (n * threads, c)) {
         let (first, chunk) = batch;
-        if crate::progress::call_canceled() || !run_lock().as_ref().is_some_and(|r| r.id == id && !r.stop) {
+        if ended() {
             break;
         }
         let mut screens: Vec<Shown> = Vec::with_capacity(chunk.len());
@@ -706,8 +707,11 @@ fn render(
                 continue;
             };
             let t = recording_ns(*from_ns, record::frame_ms((first + k) as u64, out.fps));
-            screens.push(match tape.fold_at(s, t, pose.hinge) {
-                Some(fold) => fold?,
+            screens.push(match tape.fold_at(t, pose.hinge, &ended) {
+                Some(Ok(fold)) => fold,
+                // Ended while it looked for a picture: the frames drawn so far stay, as between batches.
+                Some(Err(e)) if e == crate::scene_fold::CANCELED => break 'take,
+                Some(Err(e)) => return Err(e),
                 None => {
                     let frame = tape.frame(s, t)?;
                     Shown::one(Some(Arc::new(match take.ask.shown {

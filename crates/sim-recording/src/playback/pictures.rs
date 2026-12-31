@@ -56,7 +56,7 @@ fn runs(dir: &Path, manifest: &Manifest) -> Result<Vec<Run>, String> {
             }
             if runs.last().is_none_or(|r| r.size != size) {
                 let name = format!("seg-{seq:06}.m4s");
-                let segment = fmp4_read::read_segment(&read(&name)?).map_err(|e| format!("video/{name}: {e}"))?;
+                let segment = super::sample_table(&video, &name)?;
                 let t_ns = segment.time_ns(0, init.timescale, base_ns).ok_or_else(|| format!("video/{name}: no frame"))?;
                 runs.push(Run { t_ns, size });
             }

@@ -3695,6 +3695,11 @@ scene). The window draws what the scene says, and its own drags and keys write b
   reflections or weather, and its pixels are not the desktop GPU compositor's. Every host draws
   the same picture (up to the last bit of a host's `sin` and `powf`), so a test can compare a
   render against a reference image.
+- `source` (`scene_render`): `{"recording": <id>, "at_ms": 0}` draws a recording of the device in place of its
+  screen, at `at_ms` on the recording's clock. A foldable's body folds as it was then, from `device_state.jsonl`
+  and `video.pictures`, each screen with its own picture, as in [`scene_record`](#recording-a-timeline-scene_record-2155)
+  (#6295); the call's `hinge` wins over the recorded angle. A recording without the two is one picture on
+  the body. The answer has `source` and `warnings`. The device isn't asked for anything, so a parked one stays parked.
 - `at_ms` (`scene_render`): the scene's last change that long after it set off, along its `ease`
   over its `duration_ms` (in-out over the window's 250 ms when it names neither), from where the
   scene rested before it: the camera and the device's turn partway, and a hinge partway when the

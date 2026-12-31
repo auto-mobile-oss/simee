@@ -1137,3 +1137,43 @@ fn a_render_of_a_recording_says_what_is_wrong_with_its_source() {
     assert!(e.contains("`source` is a device's"), "{e}");
     std::fs::remove_dir_all(root).ok();
 }
+
+/// A call this process hands to the desktop reads nothing of the recording: the desktop does.
+#[test]
+fn a_render_handed_to_the_desktop_reads_no_picture_first() {
+    let _g = fresh();
+    let (mut s, root) = session("render-hand-off");
+    let p = json!({"device": "p", "platform": "android", "renderer": "gpu", "source": {"recording": "rec-none"}});
+    let e = dispatch(&mut s, "scene_render", &p).expect_err("no desktop here");
+    assert!(!e.contains("rec-none") && e.contains("desktop"), "{e}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// A take ended while it looks for a picture keeps the frames before it, as one ended between batches.
+#[test]
+fn a_take_of_a_recorded_fold_ended_mid_batch_keeps_its_frames() {
+    let _g = fresh();
+    if !decodes() {
+        return;
+    }
+    let (mut s, root, c) = folding("rec-fold-cancel");
+    let _served = c.serve();
+    let (_r, _log) = Registered::new(Ok(()), None);
+    // One frame a batch on the GPU: asked before each, and before each decode. Wherever the caller gives up
+    // it is a take that stopped, with the frames drawn by then.
+    for after in 1..=8 {
+        let asked = std::cell::Cell::new(0);
+        let hooks = crate::progress::CallHooks {
+            canceled: Box::new(move || {
+                asked.set(asked.get() + 1);
+                asked.get() > after
+            }),
+            progress: Box::new(|_| {}),
+        };
+        let dir = root.join(format!("after-{after}"));
+        let (out, frames) = crate::progress::with_call_hooks(hooks, || folded_take(&mut s, &c, &dir, json!([{"wait_ms": 3000}]), "gpu"));
+        assert_eq!(out["state"], "stopped", "{after}: {out}");
+        assert_eq!(Some(frames.len() as u64), out["rendered"].as_u64(), "{after}: {out}");
+    }
+    std::fs::remove_dir_all(root).ok();
+}

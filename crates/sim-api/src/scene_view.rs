@@ -99,6 +99,23 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             if recording.is_some() && !o.frame {
                 return Err("`source` is what the screen shows: leave out `frame` false".into());
             }
+            // A moment of the last change: its camera, turn and hinge partway, as the window eases them.
+            let moment = at_ms(p)?.map(|ms| scene.at(Some(&device), ms));
+            // Chosen before a picture is read: a process that hands the call on draws nothing itself.
+            let needs = sim_core::renderer::Needs {
+                f_number: moment.as_ref().map_or(scene.camera, |m| m.pose).f_number.is_some(),
+                other: if o.transparent {
+                    Some("`transparent` isn't drawn on the GPU yet")
+                } else if moment.is_some() {
+                    Some("`at_ms` isn't drawn on the GPU yet")
+                } else {
+                    None
+                },
+            };
+            let (pick, note) = match renderer::choose(o.renderer, &crate::scene_renderer::have(), needs)? {
+                renderer::Choice::Run { pick, note, .. } => (pick, note),
+                renderer::Choice::HandOff => return crate::scene_renderer::hand_off("scene_render", p),
+            };
             let mut warnings = Vec::new();
             let mut tape = match &recording {
                 Some((id, _)) => Some(Tape::open(s, id, &device, &body, &mut warnings)?),
@@ -111,8 +128,6 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 _ => (None, None),
             };
             let mut a = ask_of(screen.as_ref().map(|f| (f.width, f.height)));
-            // A moment of the last change: its camera, turn and hinge partway, as the window eases them.
-            let moment = at_ms(p)?.map(|ms| scene.at(Some(&device), ms));
             if let Some(m) = &moment {
                 a.pose = m.pose;
                 a.angles = Some(m.turn);
@@ -126,26 +141,12 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             // Only the call's own angle moves a recorded hinge: the one the scene keeps is the device's now.
             let script = o.hinge.and(hinge);
             let at_ns = recording.as_ref().map_or(0, |(_, at_ns)| *at_ns);
-            let shown = match tape.as_mut().and_then(|t| t.fold_at(s, at_ns, script)) {
+            let shown = match tape.as_mut().and_then(|t| t.fold_at(at_ns, script, &crate::progress::call_canceled)) {
                 Some(fold) => fold?,
                 None => Shown::one(screen.map(Arc::new)),
             };
             a.hinge = shown.glasses.as_ref().map_or(a.hinge, |g| Some(g.hinge));
             let solved = shown.solve(&a, describe::camera_of(a.pose), a.angles.unwrap_or_else(|| describe::turn_of(a.turn)))?;
-            let needs = sim_core::renderer::Needs {
-                f_number: a.pose.f_number.is_some(),
-                other: if o.transparent {
-                    Some("`transparent` isn't drawn on the GPU yet")
-                } else if moment.is_some() {
-                    Some("`at_ms` isn't drawn on the GPU yet")
-                } else {
-                    None
-                },
-            };
-            let (pick, note) = match renderer::choose(o.renderer, &crate::scene_renderer::have(), needs)? {
-                renderer::Choice::Run { pick, note, .. } => (pick, note),
-                renderer::Choice::HandOff => return crate::scene_renderer::hand_off("scene_render", p),
-            };
             let picture = match pick {
                 Pick::Software => shown.render(&a, &solved, o.transparent, None),
                 Pick::Gpu => gpu_picture(s, &a, &scene, &device, platform, &shown)?,

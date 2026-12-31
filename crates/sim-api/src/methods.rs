@@ -5437,7 +5437,7 @@ fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     let searched = set.clone().ok().flatten();
     // A call that needs its device running is aboard while it runs, so a park in this process
     // never freezes it midway (and it waits for a park that is running, then unparks).
-    let _aboard = (sim_core::park::before(method).reaches() && !names_no_device(method, p)).then(|| {
+    let _aboard = (sim_core::park::before(method).reaches() && !runs_without_the_device(method, p)).then(|| {
         let query = str_param(p, "device").unwrap_or("booted");
         let platform = opt_platform(p).ok().flatten();
         crate::park::board_call(method, query, set.clone().ok().flatten(), platform, s.android.backend().avd_home())
@@ -5630,11 +5630,19 @@ fn names_no_device(method: &str, p: &Value) -> bool {
     }
 }
 
+/// Whether the call needs no device to run: it means none ([`names_no_device`]), or it draws a device from a
+/// recording of it (`source {recording}`, #6295), which reads the host's files only.
+fn runs_without_the_device(method: &str, p: &Value) -> bool {
+    let recorded = matches!(method, "scene_render" | "scene_record") && p["source"]["recording"].is_string();
+    recorded || names_no_device(method, p)
+}
+
 /// What a parked device needs before `method` (#653, #2717, `sim_core::park::before`): continued
 /// first for a method that reaches it, left parked for a read the host answers, and a `passive`
 /// call that needs it refused. Costs one directory read when no device is parked.
 fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> Result<Prior, String> {
-    if sim_core::park::before(method) == sim_core::park::Before::Nothing || names_no_device(method, p) || !crate::park::any_parked() {
+    if sim_core::park::before(method) == sim_core::park::Before::Nothing || runs_without_the_device(method, p) || !crate::park::any_parked()
+    {
         return Ok(Prior::Untouched);
     }
     match resolve(s, p) {
@@ -8484,6 +8492,19 @@ pub(crate) mod tests {
         ] {
             assert!(!names_no_device(method, &p), "{method} {p}");
         }
+    }
+
+    #[test]
+    fn a_picture_of_a_recording_leaves_a_parked_device_parked() {
+        let recording = json!({"device": "p", "source": {"recording": "rec-1", "at_ms": 5}});
+        for method in ["scene_render", "scene_record"] {
+            assert!(runs_without_the_device(method, &recording), "{method}");
+            for source in [json!(null), json!("live"), json!("synthetic")] {
+                assert!(!runs_without_the_device(method, &json!({"device": "p", "source": source})), "{method} {source}");
+            }
+        }
+        assert!(!runs_without_the_device("tap", &recording));
+        assert!(runs_without_the_device("scene_render", &json!({"body": "pixel_9"})));
     }
 
     /// `call` boards a call that needs its device running for as long as it runs, on its main

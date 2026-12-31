@@ -3,35 +3,36 @@
 //! glass the picture its screen showed (`video.pictures`), so the body folds as the device did.
 //!
 //! [`Fold::open`] reads the two, and [`Fold::at`] says what one time draws: the frame of each glass by
-//! `sim_body::screen_hold::Replay`, and where they lie by `sim_body::scene::glasses`. The frames are
-//! `recording_frame`'s, which cuts the WebM's bars off.
+//! `sim_body::screen_hold::Replay`, and where they lie by `sim_body::scene::glasses`. One decoder stays open
+//! for them (`RecordingDecoder`), so a search through a stretch of black frames decodes it once, and the next
+//! frame of a take is one more. The WebM's bars are cut off, as `recording_frame` does.
 //!
 //! A recording without the track or without the pictures has no [`Fold`]: it is drawn as one picture
 //! on the glass of its shape. So is one whose video doesn't say which screen it shows
 //! ([`screens`]): a picture on the wrong glass is worse.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use sim_api_record::{RecordingDecoder, SHOWN_BEFORE, cut_out, host_codec};
 use sim_body::body::{Body, Display};
 use sim_body::scene::camera;
 use sim_body::scene::describe::{self, Ask, Solved};
 use sim_body::scene::glasses::{Glasses, Held};
-use sim_body::screen_hold::{BLANK_STEP, Replay, Sign};
+use sim_body::screen_hold::{BLANK_STEP, MAX_LOOKS, Replay, Sign};
 use sim_core::frame::{Frame, Frame16};
-use sim_recording::playback::{picture_at, read_device_states, read_index, same_shape, segment_pictures};
+use sim_recording::playback::{FrameIndex, picture_at, read_device_states, read_index, same_shape, segment_pictures};
 use sim_recording::recording::device_state::{DeviceStates, Screen};
-use sim_recording::recording::{DeviceDisplay, Manifest, Picture};
+use sim_recording::recording::{DeviceDisplay, Manifest, Picture, Video};
 
 use crate::methods::Session;
 
-/// Added to a frame's time when asking for it: a segment's line in the index is at its true time, up
-/// to one tick of the 90 kHz clock after the time its first frame has in the file.
-const TICK_NS: u64 = 11_112;
 /// Frames held for the next picture: each glass's, and those the search for one went through.
 const HELD: usize = 4;
+/// What a call ended by its caller says.
+pub(crate) const CANCELED: &str = "canceled: the caller gave up while the recording was read";
 
 /// What the body's glasses show in one picture.
 #[derive(Clone, Default)]
@@ -77,8 +78,11 @@ impl Shown {
     }
 }
 
-/// Reads one frame of the recording: the last at or before a time on its clock.
-type Read<'a> = &'a mut dyn FnMut(u64) -> Result<Frame, String>;
+/// Takes each decoded frame, by its place in the index.
+type Out<'a> = &'a mut dyn FnMut(usize, Frame);
+/// Decodes frames `from..=to` of the index, as [`RecordingDecoder::decode`] does: the pictures of `to` and of the
+/// [`SHOWN_BEFORE`] before it are handed out. The flag: nothing decoded before carries on to `from`.
+type Decode<'a> = &'a mut dyn FnMut(&FrameIndex, usize, usize, bool, Out<'_>) -> Result<(), String>;
 
 /// A foldable's recording, read for the scene.
 pub(crate) struct Fold {
@@ -86,8 +90,10 @@ pub(crate) struct Fold {
     states: DeviceStates,
     pictures: Vec<Picture>,
     replay: Replay<Display>,
-    /// Each frame's time, ascending.
-    times: Vec<u64>,
+    dir: PathBuf,
+    index: FrameIndex,
+    /// The frame the decoder is at.
+    next: Option<usize>,
     /// Whether a frame is blank, for those looked at.
     blank: HashMap<usize, bool>,
     /// The last few frames read, newest last.
@@ -115,11 +121,12 @@ impl Fold {
             on: r.state.screen != Some(Screen::Off),
         });
         let replay = Replay::new(shown, signs);
-        let times = read_index(dir, video)?.times().to_vec();
-        if times.is_empty() {
+        let index = read_index(dir, video)?;
+        if index.is_empty() {
             return Err("the recording's video has no frame".into());
         }
-        Ok(Some(Fold { body: body.clone(), states, pictures, replay, times, blank: HashMap::new(), held: Vec::new() }))
+        let (body, dir) = (body.clone(), dir.to_owned());
+        Ok(Some(Fold { body, states, pictures, replay, dir, index, next: None, blank: HashMap::new(), held: Vec::new() }))
     }
 
     /// The hinge's angle at `t`, within the body's range: on the line to the next row while it moves,
@@ -138,10 +145,10 @@ impl Fold {
 
     /// What the glasses show at `t`, the hinge at `script`'s angle where the caller moves it
     /// (`sim_body::scene::record::Pose::hinge`) and else at the recorded one.
-    pub fn at(&mut self, t: u64, script: Option<f32>, read: Read<'_>) -> Result<Shown, String> {
-        let live = self.replay.live(t, &self.times).ok_or("the recording's video shows no screen")?;
+    pub fn at(&mut self, t: u64, script: Option<f32>, decode: Decode<'_>) -> Result<Shown, String> {
+        let live = self.replay.live(t, self.index.times()).ok_or("the recording's video shows no screen")?;
         let off = if live == Display::Inner { Display::Outer } else { Display::Inner };
-        let (first, other) = (self.glass(live, t, read)?, self.glass(off, t, read)?);
+        let (first, other) = (self.glass(live, t, decode)?, self.glass(off, t, decode)?);
         // Dark glass still lies the way its picture would.
         let size = |f: &Arc<Frame>| (f.width, f.height);
         let picture = picture_at(&self.pictures, t).map(|p| (p.width, p.height));
@@ -153,41 +160,103 @@ impl Fold {
     }
 
     /// The frame `display`'s glass shows at `t`; none is dark glass.
-    fn glass(&mut self, display: Display, t: u64, read: Read<'_>) -> Result<Option<Arc<Frame>>, String> {
-        // Each turn notes one more verdict, and `Replay::frame` looks back over so many frames only.
+    fn glass(&mut self, display: Display, t: u64, decode: Decode<'_>) -> Result<Option<Arc<Frame>>, String> {
+        // Each turn notes the verdict of every frame it wanted, and `Replay::frame` looks back over so many only.
         loop {
-            let shown = self.replay.frame(display, t, &self.times, |i| self.blank.get(&i).copied());
+            let shown = self.replay.frame(display, t, self.index.times(), |i| self.blank.get(&i).copied());
             let Some(wanted) = shown.wanted else {
-                return shown.frame.map(|i| self.frame(i, read)).transpose();
+                return shown.frame.map(|i| self.frame(i, decode)).transpose();
             };
-            let blank = match self.frame(wanted, read) {
-                Ok(f) => {
-                    let (w, h) = (f.width as usize, f.height as usize);
-                    !sim_core::duo::lit(&f.rgba, w, h, w * 4, BLANK_STEP)
+            self.look(wanted, decode)?;
+        }
+    }
+
+    /// Notes whether each frame from the start of `wanted`'s GOP to it is blank (as many as are looked back
+    /// over), and holds the last that isn't: the one to show.
+    fn look(&mut self, wanted: usize, decode: Decode<'_>) -> Result<(), String> {
+        let first = self.index.gop(wanted).start.max(wanted.saturating_sub(MAX_LOOKS));
+        let (mut seen, mut lit) = (Vec::new(), None);
+        let read = self.run(first, wanted, decode, &mut |i, f| {
+            let (w, h) = (f.width as usize, f.height as usize);
+            let blank = !sim_core::duo::lit(&f.rgba, w, h, w * 4, BLANK_STEP);
+            seen.push((i, blank));
+            if !blank {
+                lit = Some((i, f));
+            }
+        });
+        self.blank.extend(seen);
+        if let Some((i, f)) = lit {
+            self.hold(i, f);
+        }
+        match read {
+            // No decoder, or no one to decode for: no other frame is read either.
+            Err(e) if e.starts_with("unsupported") || e == CANCELED => Err(e),
+            // What can't be decoded gives way like a blank one.
+            _ => {
+                for i in first..=wanted {
+                    self.blank.entry(i).or_insert(true);
                 }
-                // No decoder: no other frame is read either.
-                Err(e) if e.starts_with("unsupported") => return Err(e),
-                Err(_) => true,
-            };
-            self.blank.insert(wanted, blank);
+                Ok(())
+            }
         }
     }
 
     /// Frame `i` of the video.
-    fn frame(&mut self, i: usize, read: Read<'_>) -> Result<Arc<Frame>, String> {
+    fn frame(&mut self, i: usize, decode: Decode<'_>) -> Result<Arc<Frame>, String> {
         if let Some(at) = self.held.iter().position(|(k, _)| *k == i) {
             let entry = self.held.remove(at);
             self.held.push(entry);
         } else {
-            let t = self.times.get(i).ok_or("the recording's video has no such frame")?;
-            let frame = read(t.saturating_add(TICK_NS))?;
-            if self.held.len() == HELD {
-                self.held.remove(0);
-            }
-            self.held.push((i, Arc::new(frame)));
+            let mut got = None;
+            self.run(i, i, decode, &mut |_, f| got = Some(f))?;
+            self.hold(i, got.ok_or("the recording's video has no such frame")?);
         }
         self.held.last().map(|(_, f)| f.clone()).ok_or_else(|| "no frame".to_owned())
     }
+
+    fn hold(&mut self, i: usize, frame: Frame) {
+        self.held.retain(|(k, _)| *k != i);
+        if self.held.len() == HELD {
+            self.held.remove(0);
+        }
+        self.held.push((i, Arc::new(frame)));
+    }
+
+    /// Hands `out` the frames `first..=last` of one GOP, a few decoded at a time so a caller can give up between.
+    fn run(&mut self, first: usize, last: usize, decode: Decode<'_>, out: Out<'_>) -> Result<(), String> {
+        let start = self.index.gop(last).start;
+        // The decoder carries on from where it is, in this GOP.
+        let on = self.next.take().filter(|next| (start..=first).contains(next));
+        let (mut from, mut fresh) = (on.unwrap_or(start), on.is_none());
+        let mut to = last.min(first + SHOWN_BEFORE);
+        let (dir, pictures, times) = (&self.dir, &self.pictures, self.index.times());
+        loop {
+            decode(&self.index, from, to, fresh, &mut |i, f| {
+                if i >= first {
+                    out(i, alone(dir, pictures, times.get(i).copied().unwrap_or(0), f));
+                }
+            })?;
+            if to == last {
+                self.next = Some(last + 1);
+                return Ok(());
+            }
+            (from, fresh) = (to + 1, false);
+            to = last.min(from + SHOWN_BEFORE);
+        }
+    }
+}
+
+/// The picture in the frame at `t_ns`, without the WebM's bars around it.
+fn alone(dir: &Path, pictures: &[Picture], t_ns: u64, frame: Frame) -> Frame {
+    let Some(p) = picture_at(pictures, t_ns).filter(|p| (p.width, p.height) != (frame.width, frame.height)) else { return frame };
+    // The transcode ended since the segments were read: the decoder has gone over to the WebM, whose bars
+    // only the manifest of now knows, and whose times are whole milliseconds.
+    let now = || {
+        let manifest = Manifest::parse(&std::fs::read(dir.join("manifest.json")).ok()?).ok()?;
+        picture_at(&manifest.video?.pictures, t_ns.saturating_add(500_000))?.rect.clone()
+    };
+    let rect = p.rect.clone().or_else(now);
+    rect.and_then(|r| cut_out(&frame, &r)).unwrap_or(frame)
 }
 
 /// From when on the video shows which screen; none when one of its pictures doesn't say.
@@ -214,6 +283,9 @@ pub(crate) struct Tape {
     id: String,
     /// None when it is drawn as one picture.
     pub fold: Option<Fold>,
+    /// Where the fold's frames come from, opened for the first of them.
+    decoder: Option<RecordingDecoder>,
+    video: Option<Video>,
 }
 
 impl Tape {
@@ -222,16 +294,23 @@ impl Tape {
     pub fn open(s: &mut Session, id: &str, device: &str, body: &Arc<Body>, warnings: &mut Vec<String>) -> Result<Tape, String> {
         let manifest = call(s, "recording", &json!({"id": id}))?;
         recording_of(&manifest, id, device)?;
-        let fold = files(id).and_then(|(dir, manifest)| Fold::open(&dir, &manifest, body)).unwrap_or_else(|why| {
+        let mut video = None;
+        let open = |(dir, manifest): (PathBuf, Manifest)| {
+            let fold = Fold::open(&dir, &manifest, body);
+            video = manifest.video;
+            fold
+        };
+        let fold = files(id).and_then(open).unwrap_or_else(|why| {
             warnings.push(format!("recording {id} is drawn as one picture, without its fold: {why}"));
             None
         });
-        Ok(Tape { id: id.to_owned(), fold })
+        Ok(Tape { id: id.to_owned(), fold, decoder: None, video })
     }
 
     /// The recording's frame at or before `t_ns` on its clock.
     pub fn frame(&self, s: &mut Session, t_ns: u64) -> Result<Frame, String> {
-        read_frame(s, &self.id, t_ns)
+        let shot = call(s, "recording_frame", &json!({"id": self.id, "t_ns": t_ns}))?;
+        crate::scene_view::decode(&shot)
     }
 
     /// The recorded hinge's angle at `t_ns` ([`Fold::angle`]).
@@ -239,10 +318,24 @@ impl Tape {
         self.fold.as_ref()?.angle(t_ns)
     }
 
-    /// What the glasses show at `t_ns` ([`Fold::at`]); none for a recording drawn as one picture.
-    pub fn fold_at(&mut self, s: &mut Session, t_ns: u64, script: Option<f32>) -> Option<Result<Shown, String>> {
-        let id = &self.id;
-        Some(self.fold.as_mut()?.at(t_ns, script, &mut |t| read_frame(s, id, t)))
+    /// What the glasses show at `t_ns` ([`Fold::at`]), or [`CANCELED`] once `ended` says so; none for a recording
+    /// drawn as one picture.
+    pub fn fold_at(&mut self, t_ns: u64, script: Option<f32>, ended: &dyn Fn() -> bool) -> Option<Result<Shown, String>> {
+        let fold = self.fold.as_mut()?;
+        let (dir, video, decoder) = (fold.dir.clone(), &self.video, &mut self.decoder);
+        Some(fold.at(t_ns, script, &mut |index, from, to, fresh, out| {
+            if ended() {
+                return Err(CANCELED.into());
+            }
+            let decoder = match decoder {
+                Some(d) => d,
+                None => {
+                    let video = video.as_ref().ok_or("the recording has no video")?;
+                    decoder.insert(RecordingDecoder::open(&dir, video, host_codec())?)
+                }
+            };
+            decoder.decode(index, from, to, fresh, out)
+        }))
     }
 }
 
@@ -252,11 +345,6 @@ pub(crate) fn recording_of(manifest: &Value, id: &str, device: &str) -> Result<(
         Some(of) if of != device => Err(format!("recording {id} is of {of}, not {device}: a take shows its own device's frames")),
         _ => Ok(()),
     }
-}
-
-fn read_frame(s: &mut Session, id: &str, t_ns: u64) -> Result<Frame, String> {
-    let shot = call(s, "recording_frame", &json!({"id": id, "t_ns": t_ns}))?;
-    crate::scene_view::decode(&shot)
 }
 
 #[cfg(test)]

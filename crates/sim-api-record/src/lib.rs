@@ -168,8 +168,9 @@ pub fn stop_all() {
 
 pub use attach::auto_attach;
 pub use client_tracks::CLIENT_TRACK_METHODS;
-pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, VideoStream, host_codec};
+pub use decoder::{Codec, FfmpegPipe, RecordingDecoder, SHOWN_BEFORE, VideoStream, host_codec};
 pub use events::{as_source, note_input};
+pub use frame::cut_out;
 pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub use ring::RingUsage;
 pub use stock::SHUTDOWN_WAIT;

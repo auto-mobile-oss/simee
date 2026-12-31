@@ -5,6 +5,7 @@
 //!
 //! Nothing here decodes or draws: the desktop's `player.rs` runs its decoder thread over these.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
@@ -310,6 +311,55 @@ pub fn ffconcat_list(files: &[String], starts_ns: &[Option<u64>]) -> String {
     text
 }
 
+/// The samples of the segment `name` in `video_dir`, its media left unread: a long recording has hundreds of
+/// megabytes of it.
+fn sample_table(video_dir: &Path, name: &str) -> Result<fmp4_read::Segment, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("video/{name}: {e}");
+    let mut file = std::fs::File::open(child(video_dir, name)?).map_err(|e| fail(&e))?;
+    let (head, len) = segment_head(&mut file).map_err(|e| fail(&e))?;
+    fmp4_read::read_sample_table(&head, len).map_err(|e| fail(&e))
+}
+
+/// The boxes of a segment before its `mdat`, and the segment's length.
+fn segment_head(file: &mut (impl Read + Seek)) -> std::io::Result<(Vec<u8>, usize)> {
+    use std::io::{Error, ErrorKind};
+    let len = file.seek(SeekFrom::End(0))?;
+    file.rewind()?;
+    let (mut head, mut at) = (Vec::new(), 0u64);
+    while at < len {
+        let mut header = [0u8; 8];
+        file.read_exact(&mut header)?;
+        let [a, b, c, d, kind @ ..] = header;
+        let size = u64::from(u32::from_be_bytes([a, b, c, d]));
+        if &kind == b"mdat" {
+            // One cut short is a torn segment, whatever its samples say.
+            let whole = match size {
+                0 => true,
+                1 => {
+                    let mut large = [0u8; 8];
+                    file.read_exact(&mut large)?;
+                    at.checked_add(u64::from_be_bytes(large)).is_some_and(|end| end <= len)
+                }
+                _ => at + size <= len,
+            };
+            if !whole {
+                return Err(Error::new(ErrorKind::InvalidData, "its media is cut short"));
+            }
+            break;
+        }
+        // The boxes before the media are small: none has a 64-bit size, or runs to the end of the file.
+        if size < 8 || at + size > len {
+            return Err(Error::new(ErrorKind::InvalidData, "malformed fMP4: a box of an impossible size"));
+        }
+        head.extend_from_slice(&header);
+        let body = head.len();
+        head.resize(body + (size - 8) as usize, 0);
+        file.read_exact(&mut head[body..])?;
+        at += size;
+    }
+    Ok((head, usize::try_from(len).unwrap_or(usize::MAX)))
+}
+
 /// The frame index of the recording in `dir`: its sealed segments while `video/index.jsonl` is
 /// there (as `recording_frame` prefers them), else the WebM.
 pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
@@ -330,7 +380,7 @@ pub fn read_index(dir: &Path, video: &Video) -> Result<FrameIndex, String> {
                 timescale = fmp4_read::read_init(&read(init)?).map_err(|e| format!("video/{init}: {e}"))?.timescale;
             }
             let name = format!("seg-{seq:06}.m4s");
-            let segment = fmp4_read::read_segment(&read(&name)?).map_err(|e| format!("video/{name}: {e}"))?;
+            let segment = sample_table(&video_dir, &name)?;
             segments.push((seq, timescale, segment));
         }
         return Ok(segment_index(&segments, video.tfdt_base_ns));
@@ -779,6 +829,34 @@ mod tests {
         let index = read_index(&dir.0, &video(10_250_000_000, 0, None)).unwrap();
         assert_eq!(index.len(), 6, "the torn line is skipped");
         assert_eq!(index.frame_at(0), Some(2));
+    }
+
+    /// Only the sample tables are read: the same samples, from a part of each file.
+    #[test]
+    fn a_segments_index_is_read_without_its_media() {
+        struct Counted(std::io::Cursor<Vec<u8>>, usize);
+        impl Read for Counted {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(into)?;
+                self.1 += n;
+                Ok(n)
+            }
+        }
+        impl Seek for Counted {
+            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(to)
+            }
+        }
+        let name = "../sim-recording/testdata/recordings/v1/fold-duo-segments/video/seg-000001.m4s";
+        let media = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap();
+        let mut file = Counted(std::io::Cursor::new(media.clone()), 0);
+        let (head, len) = segment_head(&mut file).unwrap();
+        assert_eq!(fmp4_read::read_sample_table(&head, len).unwrap(), fmp4_read::read_segment(&media).unwrap());
+        assert!(file.1 < media.len() / 5, "{} of {} bytes read", file.1, media.len());
+        for n in 0..media.len() {
+            let cut = segment_head(&mut std::io::Cursor::new(&media[..n]));
+            assert!(cut.map_or(true, |(head, len)| fmp4_read::read_sample_table(&head, len).is_err()), "cut to {n} bytes");
+        }
     }
 
     #[test]

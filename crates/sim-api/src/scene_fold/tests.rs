@@ -93,6 +93,16 @@ impl Copy {
     }
 }
 
+/// A decoder that gets each frame from `read`, by its time.
+fn reads(mut read: impl FnMut(u64) -> Result<Frame, String>) -> impl FnMut(&FrameIndex, usize, usize, bool, Out<'_>) -> Result<(), String> {
+    move |index, from, to, _, out| {
+        for i in to.saturating_sub(SHOWN_BEFORE).max(from)..=to {
+            out(i, read(index.times()[i])?);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Served;
 
 impl Drop for Served {
@@ -116,7 +126,7 @@ fn a_recorded_fold_has_its_angle_and_each_screens_picture() {
     ] {
         let c = Copy::new(name);
         let mut fold = c.open().unwrap().expect("a fold");
-        let mut at = |t| fold.at(t, None, &mut |t| Ok(c.plain(t))).unwrap();
+        let mut at = |t| fold.at(t, None, &mut reads(|t| Ok(c.plain(t)))).unwrap();
         for (t, want) in angles {
             let hinge = at(t).glasses.unwrap().hinge;
             assert!((hinge - want).abs() < 0.2, "{name} at {t}: {hinge}, not {want}");
@@ -136,7 +146,7 @@ fn a_recorded_fold_has_its_angle_and_each_screens_picture() {
 fn a_callers_hinge_wins_and_the_pictures_stay_the_recordings() {
     let c = Copy::new("fold-pixel");
     let mut fold = c.open().unwrap().unwrap();
-    let mut at = |script| fold.at(3 * S / 2, script, &mut |t| Ok(c.plain(t))).unwrap();
+    let mut at = |script| fold.at(3 * S / 2, script, &mut reads(|t| Ok(c.plain(t)))).unwrap();
     let (own, asked) = (at(None), at(Some(120.0)));
     assert_eq!((own.glasses.unwrap().hinge, asked.glasses.unwrap().hinge), (45.0, 120.0));
     assert_eq!((color(&asked.live), color(&asked.other)), (Some(INNER), Some(OUTER)));
@@ -157,7 +167,7 @@ fn a_device_that_couldnt_be_read_keeps_its_last_angle() {
     let angles = [0, 500, 1_000, 1_500, 2_500, 3_500, 4_500, 5_500].map(|ms| fold.angle(ms * 1_000_000));
     let no_line = "80 and not a line to the gap, which has no angle";
     assert_eq!(angles, [None, None, Some(20.0), Some(50.0), Some(80.0), Some(80.0), Some(80.0), Some(180.0)], "{no_line}");
-    let mut at = |t| fold.at(t, None, &mut |t| Ok(c.plain(t))).unwrap();
+    let mut at = |t| fold.at(t, None, &mut reads(|t| Ok(c.plain(t)))).unwrap();
     assert_eq!(at(0).glasses.unwrap().hinge, 0.0, "nothing said yet: shut, as the outer screen rests");
     let gap = at(3 * S + S / 2);
     assert_eq!((color(&gap.live), color(&gap.other)), (Some(INNER), Some(OUTER)), "the pictures go on through a gap");
@@ -217,7 +227,7 @@ fn a_picture_without_a_name_is_told_by_its_shape_or_not_at_all() {
     c.change(unnamed);
     assert!(c.open().err().unwrap().contains("which of the two screens"));
     c.change(|m| m.device.displays.clear());
-    let shown = c.open().unwrap().unwrap().at(5 * S / 2, None, &mut |t| Ok(c.plain(t))).unwrap();
+    let shown = c.open().unwrap().unwrap().at(5 * S / 2, None, &mut reads(|t| Ok(c.plain(t)))).unwrap();
     assert_eq!((color(&shown.live), color(&shown.other)), (Some(INNER), Some(OUTER)));
 }
 
@@ -235,35 +245,65 @@ fn blank_and_broken_frames_of_a_swap_give_way_to_the_one_before() {
         Ok(f)
     };
     let mut fold = c.open().unwrap().unwrap();
-    let mut asked = Vec::new();
+    let shown = fold.at(5 * S / 2, None, &mut reads(read)).unwrap();
+    assert_eq!(color(&shown.other), Some(OUTER), "neither black nor an error");
+    // The next picture of the same time reads nothing.
+    fold.at(5 * S / 2, None, &mut reads(|t| panic!("read again at {t}"))).unwrap();
+    // A damaged frame that has to be shown is an error, as in any recording.
+    let e = c.open().unwrap().unwrap().at(S / 2, None, &mut reads(|_| Err("damaged".into()))).err();
+    assert_eq!(e.as_deref(), Some("damaged"));
+    for fatal in ["unsupported: no decoder", CANCELED] {
+        let mut asked = 0;
+        let mut decode = |_: &FrameIndex, _: usize, _: usize, _: bool, _: Out<'_>| {
+            asked += 1;
+            Err(fatal.to_owned())
+        };
+        assert_eq!(c.open().unwrap().unwrap().at(2 * S, None, &mut decode).err().as_deref(), Some(fatal));
+        assert_eq!(asked, 1, "no frame after the first is tried");
+    }
+}
+
+/// A second and a half of black before the swap is decoded once, from its keyframes, whatever the number of
+/// frames looked at; the frame shown is one of those, not decoded again.
+#[test]
+fn a_long_black_stretch_is_decoded_once() {
+    let c = Copy::new("fold-duo");
+    // The hinge moves from the start, so that each frame before the swap is looked at.
+    c.rows("{\"t\":0,\"angle\":10.0,\"moving\":true}\n{\"t\":2000000000,\"angle\":90.0}\n");
+    let mut fold = c.open().unwrap().unwrap();
+    let black = 400_000_000..1_966_000_000;
+    let mut read = reads(|t| {
+        let mut f = c.plain(t);
+        if black.contains(&t) {
+            f.rgba.fill(0);
+        }
+        Ok(f)
+    });
+    let (mut decoded, mut restarts) = (Vec::new(), 0);
     let shown = fold
-        .at(5 * S / 2, None, &mut |t| {
-            asked.push(t);
-            read(t)
+        .at(4 * S, None, &mut |index, from, to, fresh, out| {
+            assert!(to - from <= SHOWN_BEFORE, "a caller can give up every few frames");
+            decoded.extend(from..=to);
+            restarts += usize::from(fresh);
+            read(index, from, to, fresh, out)
         })
         .unwrap();
-    assert_eq!(color(&shown.other), Some(OUTER), "neither black nor an error");
-    let last = asked.iter().filter(|t| **t < 1_966_000_000).min().unwrap();
-    assert!((1_600_000_000..1_700_000_000).contains(last), "the newest from before the black: {last}");
-    // A verdict is kept: the next picture searches nothing, and reads only what the search pushed out.
-    let mut again = Vec::new();
-    let next = fold.at(5 * S / 2, None, &mut |t| {
-        again.push(t);
-        read(t)
-    });
-    assert_eq!(color(&next.unwrap().other), Some(OUTER));
-    assert!(again.iter().all(|t| *t > 2 * S), "{again:?}");
-    fold.at(5 * S / 2, None, &mut |t| panic!("read again at {t}")).unwrap();
-    // A damaged frame that has to be shown is an error, as in any recording.
-    let e = c.open().unwrap().unwrap().at(S / 2, None, &mut |_| Err("damaged".into())).err();
-    assert_eq!(e.as_deref(), Some("damaged"));
-    let mut reads = 0;
-    let missing = &mut |_: u64| {
-        reads += 1;
-        Err("unsupported: no decoder".to_owned())
-    };
-    assert!(c.open().unwrap().unwrap().at(2 * S, None, missing).err().unwrap().starts_with("unsupported"));
-    assert_eq!(reads, 1, "no frame after the first is tried");
+    assert_eq!(color(&shown.other), Some(OUTER));
+    let swap = fold.index.times().partition_point(|t| *t < 1_966_000_000);
+    let mut before: Vec<_> = decoded.into_iter().filter(|i| *i < swap).collect();
+    let all = before.len();
+    before.sort_unstable();
+    before.dedup();
+    assert_eq!((all, before.len()), (swap, swap), "each frame before the swap once");
+    assert!(restarts <= 4, "{restarts} restarts for 2 GOPs before the swap and the live frame's");
+}
+
+#[test]
+fn a_caller_that_gives_up_ends_the_reading() {
+    let c = Copy::new("fold-duo");
+    let _served = c.serve();
+    let mut tape = Tape::open(&mut Session::default(), &c.m.id, &c.m.device.id, &c.body(), &mut Vec::new()).unwrap();
+    assert_eq!(tape.fold_at(2 * S, None, &|| true).unwrap().err().as_deref(), Some(CANCELED));
 }
 
 /// Whether the recording's video can be decoded here: a WebM and, without OpenH264, H.264 need the
@@ -278,19 +318,37 @@ pub(crate) fn decodes() -> bool {
     found
 }
 
-/// Each frame asked for is the frame that comes, the first of a segment too.
+/// The frames are the ones `recording_frame` gives, bars cut off, in whichever order they are asked for.
 #[test]
-fn the_frame_named_is_the_frame_read() {
+fn the_frames_are_recording_frames() {
     if !decodes() {
         return;
     }
     for name in ["fold-duo", "fold-duo-segments"] {
         let c = Copy::new(name);
         let _served = c.serve();
-        let times = c.open().unwrap().unwrap().times;
-        for t in [0, 29, 57, 58, 59, 117, 118, 177, 178, 179, 180].map(|i| times[i]) {
-            let got = call(&mut Session::default(), "recording_frame", &json!({"id": c.m.id, "t_ns": t + TICK_NS})).unwrap();
+        let mut fold = c.open().unwrap().unwrap();
+        let mut decoder = RecordingDecoder::open(&c.dir(), c.m.video.as_ref().unwrap(), host_codec()).unwrap();
+        for i in [0, 29, 57, 58, 59, 117, 118, 177, 178, 60, 30] {
+            let t = fold.index.times()[i];
+            // A segment's line in the index is at its true time, up to a tick of its clock after its first frame's.
+            let got = call(&mut Session::default(), "recording_frame", &json!({"id": c.m.id, "t_ns": t + 11_112})).unwrap();
             assert_eq!(got["t_ns"].as_u64(), Some(t), "{name}");
+            let frame = fold.frame(i, &mut |index, from, to, fresh, out| decoder.decode(index, from, to, fresh, out)).unwrap();
+            assert!(*frame == crate::scene_view::decode(&got).unwrap(), "{name}: frame {i}");
         }
+    }
+}
+
+/// The transcode ends while a take reads the segments: the decoder goes over to the WebM, whose frames have bars.
+#[test]
+fn a_frame_read_after_the_transcode_ended_has_no_bars() {
+    let c = Copy::new("fold-duo");
+    let mut segments = c.m.video.as_ref().unwrap().pictures.clone();
+    segments.iter_mut().for_each(|p| p.rect = None);
+    for p in &c.m.video.as_ref().unwrap().pictures {
+        let whole = Frame { width: 480, height: 480, rgba: vec![9; 480 * 480 * 4] };
+        let cut = alone(&c.dir(), &segments, p.t_ns, whole);
+        assert_eq!((cut.width, cut.height), (p.width, p.height));
     }
 }
