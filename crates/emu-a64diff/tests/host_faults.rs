@@ -21,8 +21,8 @@ mod common;
 
 use common::executor::Host;
 use common::host_has;
-use simee_emu_a64diff::corpus::faults;
-use simee_emu_a64diff::{Allowed, DATA, Interpreter, Outcome, Random, Refusal, State, compare, run_of};
+use simee_emu_a64diff::corpus::{faults, stack};
+use simee_emu_a64diff::{Allowed, DATA, Executor, Interpreter, Outcome, Random, Refusal, State, compare, run_of};
 
 #[test]
 fn refused_accesses_match_the_host() {
@@ -190,6 +190,7 @@ fn cache_maintenance_by_address_on_pages_that_refuse_it_matches_the_host() {
     let (seed, rounds) = run_of("cache maintenance on refused pages", 20);
     let mut random = Random(seed);
     let mut failures = String::new();
+    let mut unchecked = 0;
     let zva: u64;
     // SAFETY: reads a register EL0 may read.
     unsafe { core::arch::asm!("mrs {}, dczid_el0", out(reg) zva, options(nomem, nostack)) };
@@ -215,6 +216,15 @@ fn cache_maintenance_by_address_on_pages_that_refuse_it_matches_the_host() {
                 let image = faults::image(&mut Random(3));
                 let mut host = Host::new();
                 let mut interpreter = Interpreter::new();
+                // A CPU may not check what a cache maintenance instruction reaches (Neoverse's `DC CVAC`
+                // doesn't fault on a page that isn't there, Apple's does): if it didn't, the interpreter
+                // may have. What the CPU refuses, and what it does with a page that is there, is compared.
+                let ours = Executor::run(&mut interpreter, &[word], &state, &mut image.clone()).outcome;
+                let theirs = Executor::run(&mut host, &[word], &state, &mut image.clone()).outcome;
+                if theirs == Outcome::Done && matches!(ours, Outcome::Fault { .. }) {
+                    unchecked += 1;
+                    continue;
+                }
                 let found = compare(&mut host, &mut interpreter, &[word], &state, &image, &Allowed::default());
                 if let Some(difference) = found {
                     failures += &format!("block {block}: {difference}\n");
@@ -223,5 +233,15 @@ fn cache_maintenance_by_address_on_pages_that_refuse_it_matches_the_host() {
             }
         }
     }
+    println!("{unchecked} accesses the host didn't refuse, which it needn't");
     assert!(failures.is_empty(), "A64DIFF_SEED={seed}: {failures}");
+}
+
+#[test]
+fn stack_pointer_operands_match_the_host() {
+    let (seed, rounds) = run_of("stack pointer operands", 200);
+    let report = stack::compare_all(&mut Host::new(), &mut Interpreter::new(), seed, rounds, &host_has);
+    println!("A64DIFF_SEED={seed}: {} groups, {} instructions compared", report.groups, report.compared);
+    report.assert_clean(seed, rounds);
+    assert!(report.groups > 40, "{}", report.groups);
 }

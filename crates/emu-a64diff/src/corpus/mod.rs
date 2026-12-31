@@ -4,6 +4,7 @@
 pub mod faults;
 pub mod fp;
 pub mod general;
+pub mod stack;
 
 use emu_a64dec::{Feature, decode};
 

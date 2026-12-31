@@ -3,7 +3,7 @@
 //! executor of the same instructions, the translator, is compared with the interpreter the same
 //! way (`simee_emu_a64diff::corpus::compare_all`).
 
-use simee_emu_a64diff::corpus::{compare_all, faults};
+use simee_emu_a64diff::corpus::{compare_all, faults, stack};
 use simee_emu_a64diff::{Access, Allowed, Executor, Image, Interpreter, Outcome, Random, Run, State, compare, run_of};
 
 /// An executor that is the interpreter but for a bit it gets wrong.
@@ -141,4 +141,13 @@ fn the_interpreter_agrees_with_itself_on_faults() {
     println!("{} groups, {} accesses compared", report.groups, report.compared);
     report.assert_clean(seed, rounds);
     assert!(report.groups > 600, "{}", report.groups);
+}
+
+#[test]
+fn the_interpreter_agrees_with_itself_on_stack_pointer_operands() {
+    let seed = run_of("stack pointer operands, interpreter against a cold interpreter", 4).0;
+    let report = stack::compare_all(&mut Interpreter::new(), &mut Interpreter::cold(), seed, 4, &|_| true);
+    println!("{} groups, {} instructions compared", report.groups, report.compared);
+    report.assert_clean(seed, 4);
+    assert!(report.groups > 40, "{}", report.groups);
 }
