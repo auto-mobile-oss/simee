@@ -6747,6 +6747,7 @@ class _RecordingFrameResult(TypedDict):
 
 
 class RecordingFrameResult(_RecordingFrameResult, total=False):
+    display: str
     format: str
     image_height: float
     image_width: float

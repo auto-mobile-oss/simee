@@ -33,7 +33,7 @@ use sim_recording::recording::track::{DiskSink, TrackSink, append_row};
 use sim_recording::recording::{Clock as RecordingClock, Device, EventsTrack, Origin, OriginKind, State, Transcode, Video, VideoState};
 
 use super::logs::{self, LogSource, Tap};
-use super::segments::Segmenter;
+use super::segments::{Segmenter, name_pictures};
 use super::{CLOCK_SOURCE, Options, Recorders, take};
 use crate::stream::Target;
 use crate::transcode::Preset;
@@ -482,7 +482,8 @@ impl StockTake {
             tap.stop(logs::STOP_WAIT);
         }
         self.drain_logs();
-        let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        // The files are closed: a tick still under way writes no more.
+        let mut taps = std::mem::take(&mut *self.logs.lock().unwrap_or_else(|p| p.into_inner()));
         taps.iter_mut()
             .map(|(tap, sink)| {
                 sink.flush();
@@ -842,6 +843,7 @@ impl Recorders {
         if self.transcode_worker && self.host.holds_across_calls() {
             crate::transcode::kick(self.store.root().to_owned());
         }
+        crate::files::settle_soon(&self.store, &take.device, id);
         let (_, manifest) = self.read(id)?;
         serde_json::to_value(manifest).map_err(|e| e.to_string())
     }
@@ -908,6 +910,7 @@ impl Recorders {
             };
             video.extra.insert(MARK.into(), json!("stock"));
             m.video = Some(video);
+            name_pictures(&take.dir, m);
             common(m);
             m.keep = take.keep;
             if let Some(why) = &failed {

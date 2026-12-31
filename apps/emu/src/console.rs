@@ -75,6 +75,24 @@ pub struct ConsoleInfo {
     pub profile_dir: Option<std::path::PathBuf>,
 }
 
+/// What the console's network commands work on: a virtual machine's NAT or a container's.
+pub struct NetState<'a> {
+    pub network: &'a std::sync::Mutex<sim_core::network::Conditions>,
+    pub nat_flows: &'a std::sync::Mutex<sim_core::network::NatFlows>,
+    pub redirects: &'a emu_vmm::net::redirect::Redirects,
+}
+
+/// `network`, `proxy set|clear` and `redir`; none for any other command.
+pub fn net_command(net: &NetState<'_>, words: &[&str]) -> Option<String> {
+    Some(match words {
+        ["network", rest @ ..] => network(net, rest),
+        ["proxy", "clear", ..] => proxy(net, None),
+        ["proxy", "set", url, ..] => proxy(net, Some(url)),
+        ["redir", rest @ ..] => redir(net, rest),
+        _ => return None,
+    })
+}
+
 /// Stock's reply to a command group without, or with an unknown, sub-command: the group's
 /// description and sub-commands (`dump_help`), then the KO.
 fn sub_help(description: &str, subcommands: &[(&str, &str)], ko: &str) -> String {
@@ -96,7 +114,7 @@ fn sub_help(description: &str, subcommands: &[(&str, &str)], ko: &str) -> String
 /// `network flows`: when each TCP connection the guest opened through the NAT started
 /// ([`sim_core::network::NatFlows`]), for `connections`' opened, and `network dns`: the DNS
 /// lookups the guest sent through it ([`sim_core::dns::DnsLog`]), for `connections`' host names.
-fn network(info: &ConsoleInfo, words: &[&str]) -> String {
+fn network(info: &NetState<'_>, words: &[&str]) -> String {
     const SUBCOMMANDS: &[(&str, &str)] = &[
         ("status", "dump network status"),
         ("speed", "change network speed"),
@@ -157,7 +175,7 @@ fn network(info: &ConsoleInfo, words: &[&str]) -> String {
 
 /// `network capture start <file>|stop` (stock's command, #3596): the guest's packets on every
 /// interface, in libpcap's format. Stock overwrites any file; this one only an earlier capture.
-fn network_capture(info: &ConsoleInfo, words: &[&str]) -> String {
+fn network_capture(info: &NetState<'_>, words: &[&str]) -> String {
     const SUBCOMMANDS: &[(&str, &str)] = &[("start", "start network capture"), ("stop", "stop network capture")];
     const ABOUT: &str = "allows to start/stop capture of network packets to a file for later analysis";
     let capture = info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).capture.clone();
@@ -182,7 +200,7 @@ fn network_capture(info: &ConsoleInfo, words: &[&str]) -> String {
 
 /// `proxy set <url>` and `proxy clear` (stock's): the HTTP proxy of the guest's next TCP connections.
 /// The rest of the command is [`crate::stock_console`]'s.
-fn proxy(info: &ConsoleInfo, url: Option<&str>) -> String {
+fn proxy(info: &NetState<'_>, url: Option<&str>) -> String {
     let proxy = match url.map(|u| sim_core::http_proxy::Proxy::parse(u, crate::instance::resolve)) {
         Some(Err(_)) => return "KO: Failed to set proxy".into(),
         Some(Ok(p)) => Some(p),
@@ -195,7 +213,7 @@ fn proxy(info: &ConsoleInfo, url: Option<&str>) -> String {
 /// `redir list|add|del` (stock syntax and replies; parsing in [`sim_core::redir`]). Stock reads
 /// the whole rest of the line as the argument. TCP and UDP; the IPv6 variants are refused, as
 /// the NAT has no IPv6.
-fn redir(info: &ConsoleInfo, words: &[&str]) -> String {
+fn redir(info: &NetState<'_>, words: &[&str]) -> String {
     use sim_core::redir;
     const SUBCOMMANDS: &[(&str, &str)] = &[
         ("list", "list current redirections"),
@@ -669,24 +687,33 @@ fn geo(info: &ConsoleInfo, words: &[&str]) -> String {
         info.gps.clear_fix();
         return "OK".into();
     }
+    match geo_fix(words) {
+        Ok(fix) => {
+            info.gps.set_fix(fix);
+            "OK".into()
+        }
+        Err(why) => format!("KO: {why}"),
+    }
+}
+
+/// The place `geo fix ...` names.
+pub fn geo_fix(words: &[&str]) -> Result<emu_vmm::pipe::gps::Fix, &'static str> {
     let ["fix", rest @ ..] = words else {
-        return "KO: usage: geo fix <longitude> <latitude> [<altitude> [<satellites> [<velocity>]]]".into();
+        return Err("usage: geo fix <longitude> <latitude> [<altitude> [<satellites> [<velocity>]]]");
     };
     let nums: Result<Vec<f64>, _> = rest.iter().map(|w| w.parse::<f64>()).collect();
     match nums.as_deref() {
         Ok([lon, lat, more @ ..]) if more.len() <= 3 && (-180.0..=180.0).contains(lon) && (-90.0..=90.0).contains(lat) => {
-            let fix = emu_vmm::pipe::gps::Fix {
+            Ok(emu_vmm::pipe::gps::Fix {
                 longitude: *lon,
                 latitude: *lat,
                 altitude: more.first().copied().unwrap_or(0.0),
                 satellites: more.get(1).map_or(8, |s| s.clamp(1.0, 12.0) as u32),
                 speed_knots: more.get(2).copied().unwrap_or(0.0),
                 course: 0.0,
-            };
-            info.gps.set_fix(fix);
-            "OK".into()
+            })
         }
-        _ => "KO: bad geo fix arguments (longitude -180..180, latitude -90..90)".into(),
+        _ => Err("bad geo fix arguments (longitude -180..180, latitude -90..90)"),
     }
 }
 
@@ -782,10 +809,24 @@ fn sms(info: &ConsoleInfo, words: &[&str]) -> String {
     }
 }
 
+/// `gsm voice|data <state>`.
+pub fn gsm_state(t: &emu_vmm::telephony::Telephony, which: &str, state: &str) -> String {
+    match emu_vmm::modem::RegState::from_name(state) {
+        Some(st) => {
+            if which == "voice" {
+                t.set_voice(st)
+            } else {
+                t.set_data(st)
+            }
+            "OK".into()
+        }
+        None => "KO: bad state, use unregistered|home|roaming|searching|denied|off|on".into(),
+    }
+}
+
 /// `gsm call|accept|busy|cancel|hold <number>`, `gsm list`, `gsm voice|data <state>`,
 /// `gsm status`, `gsm signal <rssi> [<ber>]` (stock syntax).
 fn gsm(info: &ConsoleInfo, words: &[&str]) -> String {
-    use emu_vmm::modem::RegState;
     use emu_vmm::telephony::CallOp;
     let t = &info.telephony;
     let op = |op: CallOp, n: &str| match t.call(op, n) {
@@ -803,17 +844,7 @@ fn gsm(info: &ConsoleInfo, words: &[&str]) -> String {
             s.push_str("OK");
             s
         }
-        [which @ ("voice" | "data"), state] => match RegState::from_name(state) {
-            Some(st) => {
-                if *which == "voice" {
-                    t.set_voice(st)
-                } else {
-                    t.set_data(st)
-                }
-                "OK".into()
-            }
-            None => "KO: bad state, use unregistered|home|roaming|searching|denied|off|on".into(),
-        },
+        [which @ ("voice" | "data"), state] => gsm_state(t, which, state),
         ["status"] => {
             let (v, d) = t.states();
             format!("gsm voice state: {}\r\ngsm data state:  {}\r\nOK", v.name(), d.name())
@@ -1550,10 +1581,6 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "gsm" => gsm(info, &words[1..]),
         "xr" => xr(info, &words[1..]),
         "car" => car(info, &words[1..]),
-        "network" => network(info, &words[1..]),
-        "proxy" if matches!(words, [_, "clear", ..]) => proxy(info, None),
-        "proxy" if matches!(words, [_, "set", _, ..]) => proxy(info, Some(words[2])),
-        "redir" => redir(info, &words[1..]),
         "clock" => clock(info, &words[1..]),
         "disk" => disk(info, &words[1..]),
         "profile" => profile(info, &words[1..]),
@@ -1718,7 +1745,10 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             Some("snapshot") => avd_snapshot(&words[2..]),
             _ => "KO: unsupported 'avd' subcommand in simee".to_string(),
         },
-        other => crate::stock_console::answer(words).unwrap_or_else(|| not_dispatched(other)),
+        other => {
+            let net = NetState { network: &info.network, nat_flows: &info.nat_flows, redirects: &info.redirects };
+            net_command(&net, words).or_else(|| crate::stock_console::answer(words)).unwrap_or_else(|| not_dispatched(other))
+        }
     }
 }
 

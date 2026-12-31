@@ -9,13 +9,14 @@
 - `fmp4_read.rs` (reads what `fmp4.rs` writes: an init's SPS/PPS, a segment's samples and times, a sample back as Annex B; #1050)
 - `mp4.rs` (the header of one progressive MP4 from those segments, the sample tables in front of the data, no re-encode; #4771)
 - `playback.rs` (the player's transport keys and commands, the speed ladder, a recording's frame index from its segments (`tfdt - video.tfdt_base_ns`) or WebM (`pts + video.offset_ns`), and the decoded GOP cache's plan: copy, carry on, or decode from the keyframe; #1054; how the device was held, from its device-state track, #6295).
-  No FFI.
+  No FFI. `playback/pictures.rs` (#6295): which screen and size each part of the video shows (`video.pictures`), from the segments' sizes, the device's screens and its device-state track, a screen named only when that is certain; the picture of a frame, and the last frame each screen of a foldable had at a time.
 - `recording/` (recordings on disk, #1035: `listing.rs`: a `recordings` answer as the Recordings pane lists it, #1065: order (running first, then newest), titles (a `label` before the device's name), lengths, sizes, ages, video state words, search and totals
   - `attach.rs` (what `recording_attach` and the perf window decide: an attachment's kind and checked name, a perf record's range on the recording clock, filling a sample gap from the store, #1045);
   - `client.rs` (tracks a client adds, #6296: the row kinds, `check` with its limits and the secrets taken out before anything is written, live order and open spans in `Ledger`, `arrange` for an import, `Batches` for a repeated call, `join` for a reader; no file I/O);
   - `device_state.rs` (the device-state track, #6295: hinge angle, posture, lit screen, rotation; `Coalescer` makes rows of a source's readings, `DeviceStates::at` says how the device was at a time, with the angle drawn between rows while the hinge moves);
   - `queue.rs` (the host's transcode queue as the directories, `transcode.lock`, the quota and backlog limits and their refusals, #1064)
   - and `feed.rs` (the bounded drop-oldest queue behind `record_feed`);
+  - `files.rs` (which files of a recording a client may copy, #6298: the journal `files.jsonl`, what each listed file promises, and `settle`, which seals what a finished or crashed recording has left; tests in `files/tests.rs`);
   - `har.rs` (a recording's flows as HAR 1.2, #1069: wall times through the clock snapshots, `range` clipping; redaction is the caller's);
   - `host_text.rs` (another program's words as a manifest may hold them, #6294: `mask` takes out host paths, home folders and the user's name, and names a recording's own files from its directory);
   - the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`;

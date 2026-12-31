@@ -101,8 +101,21 @@ grep -q '^Status: ok' "$out/settings.txt" || { echo "::error::Settings didn't st
 sleep 3
 shot settings
 python3 -I scripts/ci/container-display.py "$s" "$avd/simee/display.sock"
+python3 -I scripts/ci/container-net.py "$s"
 crashed=$(timeout 30 adb -s "$s" logcat -d -b crash | grep -E 'FATAL EXCEPTION|Fatal signal' || true)
 [ -z "$crashed" ] || echo "::warning::crashes in the log: $(echo "$crashed" | head -3 | tr '\n' ' ')"
+
+# A place, which apps get a new fix of every second.
+[ "$(timeout 10 adb -s "$s" emu geo fix -122.084 37.422 12 | tr -d '\r' | tail -1)" = OK ] || { echo "::error::geo fix failed" && exit 1; }
+fixes=''
+for _ in 1 2; do
+  sleep 1.5
+  ash dumpsys location >"$out/location.txt" || true
+  fixes+=$(grep -m1 -oE 'last location=Location\[gps 37\.4220*,-122\.0840* .*' "$out/location.txt" || true)$'\n'
+done
+echo "$fixes" | cut -c1-200
+[ "$(echo "$fixes" | grep -c 'Location\[gps')" = 2 ] || { echo "::error::Android doesn't have the place" && exit 1; }
+[ "$(echo "$fixes" | grep . | sort -u | wc -l)" = 2 ] || { echo "::error::the second fix is the first again" && exit 1; }
 
 # The console, with adb's own client: the device's name, and no false OK for hardware that isn't there.
 [ "$(timeout 10 adb -s "$s" emu avd name | tr -d '\r' | head -1)" = box ] || { echo "::error::the console doesn't name the AVD" && exit 1; }

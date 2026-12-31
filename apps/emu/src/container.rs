@@ -16,6 +16,7 @@ use emu_container::cgroup::Limits;
 use emu_container::launch::{self, AdbAuth, Display, GpuMode, Helper, IdMap, Spec};
 use emu_container::{ImageRequest, image, probe::FsView, select};
 
+use crate::container_net::Net;
 use crate::container_screen::Screen;
 use crate::{args, console, display_server, instance};
 
@@ -41,16 +42,26 @@ struct Console {
     instance_id: Option<String>,
     stop: Arc<AtomicBool>,
     screen: Arc<Screen>,
+    net: Arc<Net>,
 }
 
-const COMMANDS: [(&str, &str); 6] = [
+const COMMANDS: [(&str, &str); 11] = [
     ("help|h|?", "print a list of commands"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
     ("ping", "check if the emulator is alive"),
     ("avd", "control virtual device execution"),
     ("event", "simulate hardware events"),
+    ("geo", "Geo-location commands"),
+    ("network", "manage network settings"),
+    ("gsm", "GSM related commands (data on|off only)"),
+    ("proxy", "manage network proxy server settings"),
+    ("redir", "manage port redirections"),
 ];
+
+fn answered(result: Result<(), String>) -> String {
+    result.map_or_else(|why| format!("KO: {why}"), |()| "OK".into())
+}
 
 impl console::Served for Console {
     fn command(&self, words: &[&str]) -> String {
@@ -67,13 +78,11 @@ impl console::Served for Console {
             ["avd", what, ..] => {
                 format!("KO: 'avd {what}' isn't available on a device in a container (docs/android.md, \"Container backend\")")
             }
-            ["event", event @ ..] => match self.screen.event(event) {
-                Ok(()) => "OK".into(),
-                Err(why) => format!("KO: {why}"),
-            },
-            [name, ..] if console::is_command(name) => {
+            ["event", event @ ..] => answered(self.screen.event(event)),
+            ["geo", geo @ ..] => answered(self.screen.geo(geo)),
+            [name, ..] if console::is_command(name) => self.net.command(words).unwrap_or_else(|| {
                 format!("KO: '{name}' isn't available on a device in a container (docs/android.md, \"Container backend\")")
-            }
+            }),
             _ => "KO: unknown command, try 'help'".into(),
         }
     }
@@ -273,6 +282,8 @@ pub fn boot(
         props: props(&avd.name),
         adb_port,
         adb_auth: AdbAuth::host_keys(&keys)?,
+        // To compare with: whatever tool the host has.
+        nat: std::env::var("EMU_NET").as_deref() != Ok("pasta"),
         screen: Some(screen.file().to_owned()),
         vulkan,
         limits: Limits { memory: opts.memory_mb.map(|mb| mb.saturating_mul(1 << 20)), cpus: opts.cores },
@@ -284,13 +295,25 @@ pub fn boot(
     if opts.verbose {
         eprintln!("emu: container network: {:?}\nemu: container init: {}", plan.net.uplink, plan.init.join(" "));
     }
-    let console = Console { avd_name: avd.name.clone(), instance_id: opts.instance_id.clone(), stop: stop.clone(), screen: screen.clone() };
+    let net = Arc::new(Net::new(opts)?);
+    let console = Console {
+        avd_name: avd.name.clone(),
+        instance_id: opts.instance_id.clone(),
+        stop: stop.clone(),
+        screen: screen.clone(),
+        net: net.clone(),
+    };
     console::serve(console_port, console)?;
     if let Some(spec) = &opts.report_console {
         crate::report_console::report(spec, console_port).map_err(anyhow::Error::msg)?;
     }
     let log = state.join("container.log");
     let mut container = launch::start(&plan, &log)?;
+    match container.take_tap() {
+        #[cfg(target_os = "linux")]
+        Some(tap) => net.serve(tap)?,
+        _ => net.absent(),
+    }
     // Removed as it goes out of scope, on every way out of here.
     let _advert =
         console::Advertisement::write(&avd.name, &avd.dir, console_port, adb_port, opts.instance_id.as_deref(), "backend=container\n");
@@ -365,7 +388,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let screen = Screen::create(&dir, Display { width: 4, height: 4, dpi: 160, fps: None }).expect("screen");
         std::fs::remove_dir_all(&dir).expect("its file stays open");
-        Console { avd_name: "Test_AVD".into(), instance_id: None, stop: Arc::default(), screen: Arc::new(screen) }
+        Console { avd_name: "Test_AVD".into(), instance_id: None, stop: Arc::default(), screen: Arc::new(screen), net: Arc::default() }
     }
 
     #[test]
@@ -375,14 +398,16 @@ mod tests {
         assert_eq!((c.command(&["avd", "name"]), c.command(&["avd", "id"])), ("Test_AVD\r\nOK".into(), "Test_AVD\r\nOK".into()));
         let named = Console { instance_id: Some("farm-7".into()), ..console() };
         assert_eq!(named.command(&["avd", "id"]), "farm-7\r\nOK");
-        for hardware in ["sensor", "gsm", "sms", "geo", "power", "finger", "network"] {
+        for hardware in ["sensor", "gsm", "sms", "power", "finger"] {
             let reply = c.command(&[hardware, "x"]);
             assert!(reply.starts_with("KO: ") && reply.contains("in a container"), "{hardware}: never a false OK: {reply}");
         }
+        assert_eq!(c.command(&["network", "delay", "50"]), "OK");
         let snapshot = c.command(&["avd", "snapshot", "save", "x"]);
         assert!(snapshot.starts_with("KO: 'avd snapshot'") && snapshot.contains("in a container"), "{snapshot}");
         let early = c.command(&["event", "send", "EV_KEY:102:1"]);
         assert!(early.starts_with("KO: ") && early.contains("starting"), "no guest yet: {early}");
+        assert!(c.command(&["geo", "fix", "1", "2"]).contains("starting"));
         assert!(c.command(&["event", "send", "EV_KEY:nope:1"]).contains("unknown key"));
         assert_eq!(c.command(&["frobnicate"]), "KO: unknown command, try 'help'");
         assert_eq!((props("box").len(), props("my box").len()), (2, 1), "a name with a space is left out");

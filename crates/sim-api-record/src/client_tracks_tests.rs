@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 use sim_core::scratch::Scratch;
 use sim_recording::recording::client::{self, ClientRow, MAX_CALL_BYTES, MAX_CALL_ROWS, MAX_TRACKS};
+use sim_recording::recording::files::{Listed, Promise, Sealed};
 use sim_recording::recording::track::{TrackReader, index_path};
 use sim_recording::recording::{ClientTrack, Manifest, State};
 
@@ -371,6 +372,88 @@ fn what_a_failed_write_left_is_cut_off() {
     assert_eq!(std::fs::metadata(&file).unwrap().len(), before);
     add("three").unwrap();
     assert_eq!(titles(&dir, "steps"), ["one", "three"]);
+}
+
+fn listed(rig: &Rig, id: &str, path: &str) -> Listed {
+    let listing = rig.rec.store.files("pixel", id).unwrap();
+    listing.files.into_iter().find(|f| f.path == path).unwrap()
+}
+
+/// #6298: what a listing says of a live track is there for good: a call adds to it, one that failed adds
+/// nothing, and rows that could only be cut off later make it another version.
+#[test]
+fn a_live_tracks_listing_only_grows_or_is_another_version() {
+    let rig = Rig::new();
+    let (id, dir) = rig.start("stock");
+    let add = |n: &str| rig.call(APPEND, json!({"id": id, "track": "steps", "rows": [point(n)]}));
+    let half = b"{\"t\":0,\"kind\":\"point\",\"title\":\"half\"}\n";
+    let (path, file) = ("client/steps.jsonl", dir.join("client/steps.jsonl"));
+    add("one").unwrap();
+    let one = listed(&rig, &id, path);
+    let copy = std::fs::read(&file).unwrap();
+    assert_eq!((&one.promise, one.bytes), (&Promise::Growing, copy.len() as u64));
+    rig.rec.client_tracks.fail_after(&id, "steps", half);
+    add("two").unwrap_err();
+    assert_eq!(listed(&rig, &id, path), one);
+    add("three").unwrap();
+    let three = listed(&rig, &id, path);
+    assert!(three.bytes > one.bytes && three.version == one.version);
+    assert!(std::fs::read(&file).unwrap().starts_with(&copy));
+
+    rig.rec.client_tracks.tear(&id, &file, "steps", half);
+    let torn = listed(&rig, &id, path);
+    assert_eq!(torn.bytes, three.bytes + half.len() as u64, "it can't be told from a row");
+    add("four").unwrap();
+    assert!(listed(&rig, &id, path).version > torn.version);
+    assert_eq!(titles(&dir, "steps"), ["one", "three", "four"]);
+}
+
+/// #6298: rows put in the place of others are another version of the file, also when they are as long, and
+/// the recording is whole again without anybody asking.
+#[test]
+fn an_import_in_a_tracks_place_is_another_version_and_is_sealed() {
+    let rig = Rig::new();
+    let (id, dir) = rig.finished();
+    let ask = |title: &str| {
+        let p = json!({"id": id, "track": "steps", "replace": true, "rows": [{"kind": "point", "title": title, "t_ns": 1}]});
+        rig.call(IMPORT, p).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !rig.rec.store.files("pixel", &id).unwrap().complete {
+            assert!(std::time::Instant::now() < deadline, "it wasn't sealed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        listed(&rig, &id, "client/steps.jsonl")
+    };
+    let (a, b) = (ask("a"), ask("b"));
+    assert_eq!(a.bytes, b.bytes);
+    assert!(b.version > a.version);
+    let Promise::Sealed { sha256, .. } = b.promise else { panic!("{b:?}") };
+    let now = std::fs::read(dir.join("client/steps.jsonl")).unwrap();
+    assert_eq!(sha256, Sealed::of_bytes("", &now).sha256);
+
+    // A replacement that fails halfway leaves the old rows, and they are sealed again.
+    let index = dir.join("client/steps.idx");
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    let was = listed(&rig, &id, "client/steps.jsonl").version;
+    let p = json!({"id": id, "track": "steps", "replace": true, "rows": [{"kind": "point", "title": "c", "t_ns": 1}]});
+    assert!(rig.call(IMPORT, p).unwrap_err().contains("client/steps.jsonl"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !rig.rec.store.files("pixel", &id).unwrap().complete {
+        assert!(std::time::Instant::now() < deadline, "the old rows weren't sealed again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(listed(&rig, &id, "client/steps.jsonl").version > was);
+    assert_eq!(std::fs::read(dir.join("client/steps.jsonl")).unwrap(), now);
+    std::fs::remove_dir(&index).unwrap();
+
+    // Where that can't be said, the old rows stay.
+    let journal = dir.join("files.jsonl");
+    std::fs::remove_file(&journal).unwrap();
+    std::fs::create_dir(&journal).unwrap();
+    let p = json!({"id": id, "track": "steps", "replace": true, "rows": [{"kind": "point", "title": "c", "t_ns": 1}]});
+    assert!(rig.call(IMPORT, p).unwrap_err().contains("files.jsonl"));
+    assert_eq!(std::fs::read(dir.join("client/steps.jsonl")).unwrap(), now);
 }
 
 #[test]

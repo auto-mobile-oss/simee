@@ -743,33 +743,196 @@ fn sps(width: u32, height: u32) -> Vec<u8> {
     [0x67, 0x42, 0xc0, 0x1e].into_iter().chain(bytes).collect()
 }
 
-#[test]
-fn a_picture_of_another_shape_is_fitted_in_the_first_ones_size() {
+/// The layout of a recording of `device` whose picture has each of `sizes` (in macroblocks) for a second,
+/// from 0.5 s on: its segments hold no real frames.
+fn layout_of(device: Device, sizes: &[(u32, u32)]) -> Layout {
     let dir = Temp::new();
-    let init = |name: &str, w: u16, h: u16| {
-        let bytes = sim_recording::fmp4::Fmp4Muxer::new(w * 16, h * 16, 90_000).init(&sps(w.into(), h.into()), &[0x68, 0xce]).unwrap();
-        fs::write(dir.0.join(name), bytes).unwrap();
-    };
-    init("init.mp4", 55, 80);
-    init("init-1.mp4", 80, 55);
-    init("init-2.mp4", 55, 80);
-    let index = |lines: &str| fs::write(dir.0.join("index.jsonl"), lines).unwrap();
-    index("{\"seq\":0}\n{\"seq\":1,\"init\":\"init-1.mp4\"}\n");
-    assert_eq!(fit_for(&dir.0), Some((880, 1280)));
-    index("{\"seq\":0}\n{\"seq\":1,\"init\":\"init-2.mp4\"}\n");
-    assert_eq!(fit_for(&dir.0), None, "another run of the same size needs no filter");
+    let video = dir.0.join("video");
+    fs::create_dir_all(&video).unwrap();
+    let mut index = String::new();
+    for (seq, &(w, h)) in (0u64..).zip(sizes) {
+        let mut mux = sim_recording::fmp4::Fmp4Muxer::new(w as u16 * 16, h as u16 * 16, 90_000);
+        let init = if seq == 0 { "init.mp4".into() } else { format!("init-{seq}.mp4") };
+        fs::write(video.join(&init), mux.init(&sps(w, h), &[0x68, 0xce]).unwrap()).unwrap();
+        let frame = [0, 0, 0, 1, 0x65, 0x88, 0, 7];
+        let sample = sim_recording::fmp4::Sample { annexb: &frame, pts_ns: 500_000_000 + seq * 1_000_000_000, keyframe: true };
+        fs::write(video.join(format!("seg-{seq:06}.m4s")), mux.segment(&[sample], 1).unwrap().media).unwrap();
+        index.push_str(&format!("{{\"seq\":{seq},\"init\":\"{init}\"}}\n"));
+    }
+    fs::write(video.join("index.jsonl"), index).unwrap();
+    let origin = Origin { kind: OriginKind::Manual, reason: None, ..Default::default() };
+    let made = RecordingStore::new(dir.0.join("store")).create(device, origin, Clock::start("CLOCK_MONOTONIC", 1, 1)).unwrap();
+    Layout::of(&dir.0, &made.manifest)
+}
 
+fn phone() -> Device {
+    Device { id: "d".into(), ..Device::default() }
+}
+
+fn rects(layout: Layout) -> Vec<(u32, u32, u32, u32)> {
+    let pictures = layout.in_webm(Path::new("/none"), 0).pictures;
+    pictures.iter().map(|p| p.rect.as_ref().unwrap()).map(|r| (r.x, r.y, r.width, r.height)).collect()
+}
+
+#[test]
+fn a_folded_and_an_open_picture_are_both_whole_in_a_video_as_large_as_both() {
+    let layout = layout_of(phone(), &[(40, 80), (78, 72), (40, 80)]);
+    assert_eq!(layout.fit, Some((1248, 1280)));
+    assert_eq!(rects(layout), [(304, 0, 640, 1280), (0, 64, 1248, 1152), (304, 0, 640, 1280)]);
+    // Turned pictures too, none of them enlarged.
+    let layout = layout_of(phone(), &[(40, 70), (78, 72), (70, 40)]);
+    assert_eq!(rects(layout), [(304, 16, 640, 1120), (0, 0, 1248, 1152), (64, 256, 1120, 640)]);
+    // An open foldable that only turned: the manifest says it has two screens.
+    let display = |name: &str| sim_recording::recording::DeviceDisplay { name: name.into(), width: 9, height: 9, ..Default::default() };
+    let foldable = Device { displays: vec![display("outer"), display("inner")], ..phone() };
+    assert_eq!(layout_of(foldable, &[(78, 72), (72, 78)]).fit, Some((1248, 1248)));
+}
+
+#[test]
+fn a_phone_that_turned_keeps_its_first_size_and_says_where_the_turned_picture_lies() {
+    let layout = layout_of(phone(), &[(55, 80), (80, 55)]);
+    assert_eq!(layout.fit, Some((880, 1280)));
+    assert_eq!(rects(layout), [(0, 0, 880, 1280), (0, 338, 880, 604)]);
+    assert_eq!(layout_of(phone(), &[(55, 80), (55, 80)]), Layout::default(), "another run of the same size needs no filter");
+    assert_eq!(rect_in((1080, 1920), None), Rect { width: 1080, height: 1920, ..Rect::default() });
+}
+
+/// Copies the committed recording of a fold, still in segments, into `rig`'s store: its id and directory.
+fn fold_recording(rig: &crate::read_tests::Rig) -> (String, PathBuf) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-recording/testdata/recordings/v1/fold-duo-segments");
+    let (id, dir) = rig.make();
+    let theirs = Manifest::parse(&fs::read(from.join("manifest.json")).unwrap()).unwrap();
+    fs::create_dir_all(dir.join("video")).unwrap();
+    fs::copy(from.join("device_state.jsonl"), dir.join("device_state.jsonl")).unwrap();
+    for file in fs::read_dir(from.join("video")).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), dir.join("video").join(file.file_name())).unwrap();
+    }
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            (m.span, m.video, m.tracks.device_state) = (theirs.span, theirs.video, theirs.tracks.device_state);
+            m.video.as_mut().unwrap().pictures.clear();
+            m.device.displays = theirs.device.displays;
+        })
+        .unwrap();
+    (id, dir)
+}
+
+/// The host's ffmpeg. Without one the test prints SKIP and passes, unless `SIMEE_REQUIRE_FFMPEG` is set (CI's is).
+fn ffmpeg_or_skip() -> Option<Report> {
+    match ffmpeg::status().require() {
+        Ok(report) => Some(report.clone()),
+        Err(why) => {
+            assert!(std::env::var_os("SIMEE_REQUIRE_FFMPEG").is_none(), "SIMEE_REQUIRE_FFMPEG is set but ffmpeg isn't usable: {why}");
+            eprintln!("SKIP: no ffmpeg with libvpx-vp9 and Opus ({why})");
+            None
+        }
+    }
+}
+
+fn host_env(report: &Report) -> Env {
+    Env {
+        ffmpeg: report.clone(),
+        wrappers: Vec::new(),
+        busy: || false,
+        busy_poll: Duration::from_millis(10),
+        sync: sync_path,
+        verify,
+        stop: || false,
+    }
+}
+
+/// The committed fold through the real transcode: each picture at full size where its `rect` says, from the
+/// time of a frame that is there, and `recording_frame` answers the same from the WebM as from the segments.
+#[test]
+fn a_folds_webm_shows_each_screen_as_its_segments_did() {
+    let Some(report) = ffmpeg_or_skip() else { return };
+    let rig = crate::read_tests::Rig::new();
+    let (id, dir) = fold_recording(&rig);
+    let shot = |t_ns: u64, display: Option<&str>| {
+        let path = rig.root.join("shot.png");
+        let p = serde_json::json!({"id": id, "t_ns": t_ns, "display": display, "path": path.to_str()});
+        let out = rig.call("recording_frame", p)?;
+        Ok::<_, String>((out, sim_core::frame::decode_png(&fs::read(path).unwrap()).unwrap()))
+    };
+    const MS: u64 = 1_000_000;
+    // Closed until 1.967 s and again from 6 s.
+    let asked = [
+        (1000 * MS, None, "outer"),
+        (3000 * MS, None, "inner"),
+        (6200 * MS, None, "outer"),
+        (3000 * MS, Some("outer"), "outer"),
+        // A nanosecond before the open screen's first frame in the WebM.
+        (1_966_333_332, Some("outer"), "outer"),
+        (3000 * MS, Some("inner"), "inner"),
+        (6200 * MS, Some("inner"), "inner"),
+    ];
+    let from_segments: Vec<_> = asked.iter().map(|a| shot(a.0, a.1).unwrap()).collect();
+    let live = rig.rec.store.open("pixel", &id).unwrap().manifest;
+    assert_eq!(run_job(&rig.rec.store, &host_env(&report), "pixel", &id).unwrap(), Outcome::Committed, "{:?}", live.warnings);
+
+    let m = rig.rec.store.open("pixel", &id).unwrap().manifest;
+    let video = m.video.as_ref().unwrap();
+    assert_eq!((video.width, video.height), (480, 480));
+    let info = webm::parse(File::open(dir.join(WEBM)).unwrap()).unwrap();
+    assert_eq!(info.video.as_ref().map(|v| (v.width, v.height)), Some((480, 480)));
+    let shown: Vec<_> = video.pictures.iter().map(|p| (p.display.as_deref().unwrap(), p.rect.clone().unwrap())).collect();
+    let rect = |x, y, width, height| Rect { x, y, width, height, ..Rect::default() };
+    let (outer, inner) = (("outer", rect(76, 0, 328, 480)), ("inner", rect(0, 72, 480, 336)));
+    assert_eq!(shown, [outer.clone(), inner, outer]);
+    let frames = sim_recording::playback::read_index(&dir, video).unwrap();
+    for p in &video.pictures {
+        assert!(frames.times().contains(&p.t_ns), "{} is a frame's own time", p.t_ns);
+    }
+    // The frame just before a picture is not its own, to the nanosecond.
+    let second = frames.times().iter().position(|t| *t == video.pictures[1].t_ns).unwrap();
+    assert_eq!(second, 58, "the first segment's 58 frames are the outer screen's");
+
+    for ((t_ns, display, screen), (was, before)) in asked.iter().zip(from_segments) {
+        let (is, after) = shot(*t_ns, *display).unwrap();
+        let what = format!("{display:?} at {t_ns}");
+        assert_eq!((&was["display"], &is["display"]), (&serde_json::json!(screen), &serde_json::json!(screen)), "{what}");
+        assert_eq!((was["source"].as_str(), is["source"].as_str()), (Some("segments"), Some("webm")), "{what}");
+        assert!(was["t_ns"].as_u64().unwrap().abs_diff(is["t_ns"].as_u64().unwrap()) <= MS, "{what}: {was} {is}");
+        assert_eq!((before.width, before.height), (after.width, after.height), "{what}");
+        let off: u64 = before.rgba.iter().zip(&after.rgba).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        assert!(off / (before.rgba.len() as u64) < 6, "{what}: {} a byte", off as f64 / before.rgba.len() as f64);
+    }
+    let err = shot(500 * MS, Some("inner")).unwrap_err();
+    assert!(err.contains("showed nothing yet at 500000000 ns: its first picture is at 1966333333 ns"), "{err}");
+    assert!(shot(0, Some("cover")).unwrap_err().contains("`outer` or `inner`"));
+}
+
+/// A picture that is shrunk lies where [`rect_in`] says ffmpeg puts it: black right outside, not inside.
+#[test]
+fn ffmpeg_puts_a_shrunk_picture_where_the_rect_says() {
+    let Some(report) = ffmpeg_or_skip() else { return };
+    for ((w, h), fit) in [((480, 336), (328, 480)), ((1280, 592), (592, 1280)), ((590, 1280), (1280, 590)), ((300, 200), (640, 480))] {
+        let white = format!("color=white:size={w}x{h}:rate=1:duration=1");
+        let run = Command::new(&report.path)
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", &white, "-vf", &format!("format=yuv420p,{}", fit_filter(fit))])
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            .output()
+            .unwrap();
+        assert_eq!(run.stdout.len(), (fit.0 * fit.1) as usize, "{}", String::from_utf8_lossy(&run.stderr));
+        let lit = |x: u32, y: u32| run.stdout[(y * fit.0 + x) as usize] > 128;
+        let xs: Vec<u32> = (0..fit.0).filter(|&x| lit(x, fit.1 / 2)).collect();
+        let ys: Vec<u32> = (0..fit.1).filter(|&y| lit(fit.0 / 2, y)).collect();
+        let got = Rect { x: xs[0], y: ys[0], width: xs.len() as u32, height: ys.len() as u32, ..Rect::default() };
+        assert_eq!(got, rect_in((w, h), Some(fit)), "{w}x{h} in {fit:?}");
+    }
+}
+
+#[test]
+fn the_fit_is_one_graph_with_the_hold_in_every_pass() {
     let mut p = plan(Preset::Size, None);
     p.fit = Some((880, 1280));
     p.hold = Some(Hold { last_ns: 0, end_ns: 1_000_000_000 });
     for pass in 1..=2 {
         let a = args(&p, pass);
         let at = a.iter().position(|a| a == "-vf").expect("a filter");
-        assert!(
-            a[at + 1].starts_with("scale=880:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=880:1280:"),
-            "{}",
-            a[at + 1]
-        );
+        assert!(a[at + 1].starts_with("scale=w=2*floor(") && a[at + 1].contains(",pad=880:1280:"), "{}", a[at + 1]);
         assert!(a[at + 1].contains(",setsar=1,tpad="), "then the hold, in one graph: {}", a[at + 1]);
         assert_eq!(a.iter().filter(|a| *a == "-vf").count(), 1, "ffmpeg takes the last -vf only");
     }
@@ -1252,10 +1415,13 @@ fn a_failing_retry_keeps_the_audio_and_is_bounded() {
     assert!(dir.join("audio").is_dir() && is_audio_pending(&m));
     repair();
     // ffmpeg fails: the same.
+    // An earlier retry was cut off after it put its WebM in place: the manifest is made to say so (#6298).
+    fs::OpenOptions::new().append(true).open(dir.join(WEBM)).unwrap().write_all(b"more").unwrap();
     let webm = fs::read(dir.join(WEBM)).unwrap();
     rig.flag("fail");
     assert!(matches!(retry_audio(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Failed(_)));
     let m = rig.manifest("dev", &id);
+    assert_eq!(m.video.as_ref().unwrap().bytes, webm.len() as u64);
     assert_eq!(m.audio.map(|a| a.state), Some(VideoState::Segments));
     assert!(m.warnings.iter().any(|w| w.starts_with("audio_kept:")));
     assert!(dir.join("audio").is_dir());
@@ -1267,6 +1433,31 @@ fn a_failing_retry_keeps_the_audio_and_is_bounded() {
     assert_eq!(m.warnings.iter().filter(|w| w.starts_with("audio_retry_failed:")).count(), MAX_AUDIO_RETRIES);
     assert!(!is_audio_pending(&m) && !has_work(&rig.store).unwrap());
     assert!(dir.join("audio").is_dir(), "kept for a person");
+}
+
+/// #6298: a retry cut off after its rename left a WebM the manifest doesn't describe. The recording still
+/// ends complete when ffmpeg is gone by then, and when the next retry finds no sound to put in.
+#[test]
+fn a_retry_cut_off_after_its_rename_is_made_up_for() {
+    for no_ffmpeg in [true, false] {
+        let rig = Rig::new();
+        let (id, dir, repair) = kept_take(&rig);
+        repair();
+        let bytes = || rig.manifest("dev", &id).video.unwrap().bytes;
+        let was = bytes();
+        fs::write(dir.join(WEBM), b"the new webm, with the sound in it").unwrap();
+        rig.store.settle("dev", &id).unwrap();
+        assert!(!rig.store.files("dev", &id).unwrap().complete);
+        if no_ffmpeg {
+            assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 0);
+        } else {
+            fs::remove_file(dir.join("audio").join(sim_recording::recording::audio::segment_file(0))).unwrap();
+            assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+            assert_eq!(rig.manifest("dev", &id).audio, None);
+        }
+        assert!(bytes() != was && bytes() == fs::metadata(dir.join(WEBM)).unwrap().len());
+        assert!(rig.store.files("dev", &id).unwrap().complete, "no ffmpeg: {no_ffmpeg}");
+    }
 }
 
 #[test]
@@ -1288,4 +1479,60 @@ fn drain_jobs_runs_the_given_job_once_per_pending_recording_and_skips_a_live_own
     };
     assert_eq!(drain_jobs(&rig.store, &rig.env, &|| {}, &job).unwrap(), 1);
     assert_eq!(*ran.lock().unwrap(), vec![("dev".to_owned(), first, false)]);
+}
+
+/// #6298: a recording's video is offered once, as what it stays: the WebM a job commits, or the segments
+/// when there will be none. The sound the WebM took in is said to be there now.
+#[test]
+fn a_worker_seals_the_video_in_its_final_form() {
+    use sim_recording::recording::files::Promise;
+    let listed = |rig: &Rig, id: &str| {
+        let listing = rig.store.files("dev", id).unwrap();
+        let sealed = |f: &&sim_recording::recording::files::Listed| matches!(f.promise, Promise::Sealed { .. });
+        let paths: Vec<String> = listing.files.iter().filter(sealed).map(|f| f.path.clone()).collect();
+        (listing, paths)
+    };
+    let segments = ["video/index.jsonl", "video/init.mp4", "video/seg-000000.m4s", "video/seg-000001.m4s", "video/seg-000002.m4s"];
+
+    let rig = Rig::new();
+    let (id, _) = with_audio(&rig, 48_000, 1);
+    rig.store.settle("dev", &id).unwrap();
+    assert_eq!(listed(&rig, &id).1, ["audio/index.jsonl", "audio/seg-000000.pcm"]);
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    let (listing, paths) = listed(&rig, &id);
+    assert!(listing.complete);
+    assert_eq!(paths, [WEBM, "manifest.json"]);
+    let gone: Vec<_> = listing.superseded.iter().map(|s| (s.path.as_str(), s.by.as_deref())).collect();
+    assert_eq!(gone, [("audio/", Some(WEBM))]);
+
+    // Sound that couldn't be read holds nothing back, whether or not a worker ever tries again: the video is
+    // sealed as it is and the manifest says why. A retry that gets the sound in makes another file.
+    let rig = Rig::new();
+    let (id, _, repair) = kept_take(&rig);
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 0);
+    rig.store.settle("dev", &id).unwrap();
+    let version = |l: &sim_recording::recording::files::Listing| l.files.iter().find(|f| f.path == WEBM).unwrap().version;
+    let (without, paths) = listed(&rig, &id);
+    assert!(without.complete && paths.contains(&WEBM.to_owned()), "{without:#?}");
+    assert!(rig.manifest("dev", &id).warnings.iter().any(|w| w.starts_with("audio_kept:")));
+    repair();
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    let (with, paths) = listed(&rig, &id);
+    assert_eq!(paths, [WEBM, "manifest.json"]);
+    assert!(with.complete && version(&with) > version(&without), "{with:#?}");
+
+    for no_ffmpeg in [false, true] {
+        let rig = Rig::new();
+        let id = rig.recording("dev", VideoState::Segments);
+        if no_ffmpeg {
+            assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 1);
+        } else {
+            rig.flag("fail");
+            assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+        }
+        let (listing, mut paths) = listed(&rig, &id);
+        assert!(listing.complete, "{listing:#?}");
+        assert_eq!(paths.pop().as_deref(), Some("manifest.json"));
+        assert_eq!(paths, segments);
+    }
 }

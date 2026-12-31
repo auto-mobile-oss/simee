@@ -13,17 +13,19 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sim_core::clock::{CLOCK_SKEW_GUEST, ClockMap, GuestClock, MonotonicPair, SNAPSHOT_EVERY_NS, Snapshot};
+use sim_core::hostfs::Unlocking;
 use sim_core::platform::Platform;
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 use sim_recording::recording::events::Event;
 use sim_recording::recording::feed::gap_warning;
+use sim_recording::recording::files::withdraw;
 use sim_recording::recording::track::{DiskSink, TrackSink, append_row};
 use sim_recording::recording::{Audio, EventsTrack, NetworkTrack, PerfTrack, RecordingStore, State, Transcode, Video, VideoState};
 
 use super::audio::{AudioSource, AudioTap};
 use super::logs::{self, LogSource, Tap};
-use super::segments::Segmenter;
+use super::segments::{Segmenter, name_pictures};
 use crate::transcode::Preset;
 
 /// How long the worker waits for a unit before looking at its stop flag and its clocks.
@@ -117,6 +119,9 @@ pub(super) struct Take {
     /// The lock that says a process is writing this recording: held while the take runs, and released
     /// by the kernel if the process dies, which is how another one tells a crash from a live owner.
     live: Mutex<Option<std::fs::File>>,
+    /// Held from before the manifest says the take has ended until [`Take::settle_files`], after the
+    /// last write to it (`stop_guest`), or until the take ended by itself: nobody calls the recording's files final in between.
+    seals: Mutex<Option<Unlocking>>,
     progress: Mutex<Progress>,
     events: Mutex<DiskSink>,
     /// `network/flows.jsonl`, opened by the first flow fed.
@@ -200,6 +205,7 @@ impl Take {
             #[cfg(test)]
             fail_seal: AtomicBool::new(false),
             live: Mutex::new(setup.live),
+            seals: Mutex::default(),
             progress: Mutex::default(),
             events: Mutex::new(setup.events),
             network: Mutex::default(),
@@ -309,13 +315,22 @@ impl Take {
         };
         let count = {
             let mut sink = self.events();
-            append_row(&mut *sink, &event).map_err(|e| e.to_string())?;
-            sink.mark(event.t);
-            sink.flush();
-            if let Some(e) = sink.error() {
-                return Err(format!("events.jsonl: {e}"));
+            let mut append = || {
+                append_row(&mut *sink, &event).map_err(|e| e.to_string())?;
+                sink.mark(event.t);
+                sink.flush();
+                sink.error().map_or(Ok(sink.lines()), |e| Err(format!("events.jsonl: {e}")))
+            };
+            if self.finished.load(Ordering::SeqCst) {
+                // The take ended by itself and wasn't stopped yet: its events may be sealed.
+                let written =
+                    self.update(|_| withdraw(&self.dir, "events.jsonl").map_err(|e| format!("files.jsonl: {e}")).and_then(|()| append()));
+                // Also when it failed: what was taken back is to be sealed again.
+                crate::files::settle_soon(&self.store, &self.device, &self.id);
+                written??
+            } else {
+                append()?
             }
-            sink.lines()
         };
         self.progress().markers += 1;
         self.update(|m| {
@@ -447,6 +462,12 @@ impl Take {
     /// track now, and its count when the take ends. A source that can't be read is a warning.
     pub fn start_logs(&self, sources: Vec<LogSource>) {
         let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        // Under the lock `finish` takes them by: a take that ended already reads no logs.
+        if self.finished.load(Ordering::SeqCst) {
+            drop(taps);
+            sources.into_iter().for_each(|source| (source.stop)());
+            return;
+        }
         for source in sources {
             let name = source.name.clone();
             let opened = DiskSink::open(&self.dir.join(logs::file(&name))).map_err(|e| format!("{}: {e}", logs::file(&name)));
@@ -526,6 +547,12 @@ impl Take {
         }
     }
 
+    /// The take has written all it will: its files are sealed, on another thread.
+    pub fn settle_files(&self) {
+        *self.seals.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        crate::files::settle_soon(&self.store, &self.device, &self.id);
+    }
+
     /// Starts reading the device's audio into `audio/`. The manifest names the track (PCM at the
     /// tap's rate) when the first buffer has made the directory, and the take's end closes it.
     pub fn start_audio(&self, source: AudioSource) {
@@ -533,8 +560,17 @@ impl Take {
         let first = move |rate: u32| {
             let _ = store.update(&device, &id, |m| m.audio = Some(pcm_track(rate, m.device.platform)));
         };
-        match AudioTap::start(source, self.dir.clone(), self.origin_mono_ns, first) {
-            Ok(tap) => *self.audio.lock().unwrap_or_else(|p| p.into_inner()) = Some(tap),
+        let (store, device, id) = (self.store.clone(), self.device.clone(), self.id.clone());
+        let seal = move |closed| store.seal(&device, &id, closed);
+        let mut slot = self.audio.lock().unwrap_or_else(|p| p.into_inner());
+        // Under the lock `finish` takes it by: a take that ended already gets no sound, and no file
+        // that would still be written while the others are sealed.
+        if self.finished.load(Ordering::SeqCst) {
+            drop(slot);
+            return (source.stop)();
+        }
+        match AudioTap::start(source, self.dir.clone(), self.origin_mono_ns, first, seal) {
+            Ok(tap) => *slot = Some(tap),
             Err(e) => self.warn(format!("error: audio: {e}")),
         }
     }
@@ -570,7 +606,7 @@ impl Take {
         }
     }
 
-    fn update(&self, change: impl FnOnce(&mut sim_recording::recording::Manifest)) -> Result<(), String> {
+    fn update<R>(&self, change: impl FnOnce(&mut sim_recording::recording::Manifest) -> R) -> Result<R, String> {
         self.store.update(&self.device, &self.id, change).map_err(|e| format!("manifest: {e}"))
     }
 
@@ -591,6 +627,11 @@ impl Take {
         // The lock goes before `ended` says so: whoever sees the take over finds no holder.
         *self.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.progress().ended = true;
+        // An encoder or a file that ended by itself: the stop may be long in coming. Its clock pair, or a
+        // marker until then, seals what it changes again.
+        if !self.stop.load(Ordering::SeqCst) {
+            self.settle_files();
+        }
         // After the live lock: the worker skips a recording someone is still writing.
         // A short-lived process (the foreground CLI) can't finish a job: it hands it to a detached worker.
         if self.transcode_worker && self.preset != Preset::Off && self.host.holds_across_calls() {
@@ -776,6 +817,7 @@ impl Take {
     fn finish(&self, segmenter: Option<Segmenter>) -> Result<(), String> {
         let ended = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
         let _ = self.update(|m| m.state = State::Finalizing);
+        *self.seals.lock().unwrap_or_else(|p| p.into_inner()) = self.store.hold_seals(&self.device, &self.id).ok().flatten();
         let mut result = Ok(());
         let mut tail = None;
         if let Some(mut seg) = segmenter {
@@ -883,6 +925,7 @@ impl Take {
                 m.tracks.logs.push(track);
             }
             m.tracks.device_state = device_state;
+            name_pictures(&self.dir, m);
             m.clock.snapshots = snapshots;
             crate::client_tracks::recount(&self.dir, m);
             if let Some((rate, _)) = audio.as_ref().and_then(|a| a.track) {

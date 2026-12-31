@@ -457,9 +457,9 @@ fn subordinate_ids(view: &dyn HostView) -> Check {
 }
 
 /// The container's own network namespace needs a way to give it an uplink and a loopback port:
-/// pasta or slirp4netns (with `/dev/net/tun`), or root for a veth pair (`crate::net::Uplink`).
+/// `/dev/net/tun` for simee's own network, or root for a veth pair (`crate::net::Uplink`).
 fn networking(view: &dyn HostView) -> Check {
-    match crate::net::Uplink::choose(view) {
+    match crate::net::Uplink::choose(view, true) {
         Ok(uplink) => ok(Feature::Networking, format!("a network namespace of its own through {}; adb only on 127.0.0.1", uplink.name())),
         Err(m) => missing(Feature::Networking, m.why, m.fix),
     }
@@ -936,22 +936,20 @@ mod tests {
     #[test]
     fn networking_names_the_uplink_it_will_use() {
         let line = |v: &FakeView| probe(v).get(Feature::Networking).map(Check::line).expect("a networking check");
-        assert!(line(&unprivileged()).contains("through pasta"), "{}", line(&unprivileged()));
-        assert!(line(&FakeView::container_host()).contains("through a veth pair"), "root without pasta uses a veth pair");
+        assert!(line(&unprivileged()).contains("through simee's own network stack"), "{}", line(&unprivileged()));
+        let mut root = FakeView::container_host();
+        root.paths.remove("/dev/net/tun");
+        assert!(line(&root).contains("through a veth pair"), "{}", line(&root));
         assert!(line(&FakeView::container_host()).contains("adb only on 127.0.0.1"));
     }
 
     #[test]
     fn an_unprivileged_host_with_no_way_to_a_network_namespace_is_not_usable() {
         let mut v = unprivileged();
-        v.tools.remove("pasta");
+        v.paths.remove("/dev/net/tun");
         let r = probe(&v);
         assert!(!r.usable(), "the container would share the host's network");
-        assert!(fix_of(&r, Feature::Networking).contains("apt install passt"));
-        // A tool without /dev/net/tun can't work either.
-        let mut v = unprivileged();
-        v.paths.remove("/dev/net/tun");
-        assert!(fix_of(&probe(&v), Feature::Networking).contains("modprobe tun"));
+        assert!(fix_of(&r, Feature::Networking).contains("modprobe tun"));
         // Root has the veth pair to fall back on, but still needs ip.
         let mut v = FakeView::container_host();
         v.tools.remove("ip");

@@ -828,7 +828,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_frame",
-        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, t_ns: integer, requested_t_ns: integer, source: \"segments\"|\"webm\"}",
+        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, t_ns: integer, requested_t_ns: integer, source: \"segments\"|\"webm\", display?: string}",
     ),
     (
         "recording_attach",
