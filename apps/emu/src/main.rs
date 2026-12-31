@@ -736,6 +736,9 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     }
     let (times, when) = instance::dry_run_timeouts(opts)?;
     plan.stretch_timeouts(times, when);
+    if plan.x86_board == Some(instance::X86Board::Soft) {
+        plan.larger_heap(instance::java_heap_var().as_deref()).map_err(anyhow::Error::msg)?;
+    }
     print!("{plan}");
     if let Some(why) = &no_board {
         eprintln!("emu: {why}");

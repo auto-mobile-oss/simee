@@ -27,7 +27,7 @@ pub const TIMEOUT_MULTIPLIER: u32 = 10;
 const PROPERTY: &str = "ro.hw_timeout_multiplier";
 
 /// The files init reads properties from after the ramdisk's, as paths in their partitions.
-const LATER_PROPS: [(&str, &[&str]); 8] = [
+pub(crate) const LATER_PROPS: [(&str, &[&str]); 8] = [
     ("system", &["/system/build.prop"]),
     ("system_ext", &["/build.prop", "/etc/build.prop"]),
     ("system_dlkm", &["/etc/build.prop"]),
@@ -143,25 +143,25 @@ fn lines(props: &[u8]) -> std::io::Result<Vec<(u64, u32)>> {
 }
 
 /// A partition's filesystem, to read.
-enum Fs<'a> {
+pub(crate) enum Fs<'a> {
     Ext4(emu_ext4::read::Reader<'a>),
     Erofs(emu_ext4::erofs::Editor<'a>),
 }
 
 impl<'a> Fs<'a> {
-    fn open(file: &'a File, base: u64, len: u64) -> std::io::Result<Fs<'a>> {
+    pub(crate) fn open(file: &'a File, base: u64, len: u64) -> std::io::Result<Fs<'a>> {
         if emu_ext4::erofs::is_erofs(file, base)? {
             return emu_ext4::erofs::Editor::open(file, base, len, 0..0).map(Fs::Erofs);
         }
         emu_ext4::read::Reader::open(file, base, len).map(Fs::Ext4)
     }
-    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
         match self {
             Fs::Ext4(fs) => fs.read(path),
             Fs::Erofs(fs) => fs.read(path),
         }
     }
-    fn byte_runs(&self, path: &str, at: u64, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
+    pub(crate) fn byte_runs(&self, path: &str, at: u64, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
         match self {
             Fs::Ext4(fs) => fs.byte_runs(path, at, len),
             Fs::Erofs(fs) => fs.byte_runs(path, at, len),

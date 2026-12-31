@@ -21,6 +21,7 @@ pub mod golden_clone;
 pub mod gpu;
 mod ini;
 pub mod init_wait;
+pub mod java_heap;
 pub mod log_port;
 pub mod pick;
 pub mod private;
