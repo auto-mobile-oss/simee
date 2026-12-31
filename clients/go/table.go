@@ -119,12 +119,12 @@ var methodHashes = [...]uint64{
 	0x8cf327bdc940cf66, // record_save
 	0xe0f543d26f87b420, // recordings
 	0xd999a8684d0b1098, // recording
-	0x645207f7eee45c9a, // recording_events
+	0xe36eacc9a9231b2f, // recording_events
 	0xd185cabec6160843, // recording_frame
 	0xea3d6cc973511937, // recording_attach
 	0xa476c1d19bf78b62, // recording_track_import
-	0x62bf5be566aca4c7, // recording_export
-	0xebb61fd0d5704ed4, // recording_files
+	0xcf5c9036beae563d, // recording_export
+	0x7160e70e811842e7, // recording_files
 	0x875213d4977c8f12, // recording_hold
 	0x9000e84835f279bf, // recording_release
 	0xa13f6f7295d8a48c, // recording_delete

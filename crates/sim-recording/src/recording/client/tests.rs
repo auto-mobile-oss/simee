@@ -467,3 +467,38 @@ fn a_reader_joins_ends_and_keeps_what_it_does_not_know() {
     assert_eq!((call.open, call.d_ns, call.ok, call.error.as_deref()), (false, Some(2), Some(false), Some("e")));
     assert_eq!((&call.args, &call.redacted), (&Some(json!(1)), &vec!["/result".to_owned()]));
 }
+
+#[test]
+fn a_cut_keeps_what_overlaps_it_and_an_open_span_with_its_end() {
+    let rows = [
+        json!({"t": 1, "kind": "span", "id": "a", "title": "ends in it", "open": true}),
+        json!({"t": 2, "kind": "span", "id": "b", "title": "ends before it", "open": true}),
+        json!({"t": 3, "kind": "span", "title": "reaches into it", "d": 20}),
+        json!({"t": 3, "kind": "point", "title": "before it"}),
+        json!({"t": 4, "kind": "end", "id": "b"}),
+        json!({"t": 5, "kind": "span", "id": "b", "title": "the id again, never closed", "open": true}),
+        json!({"t": 9, "kind": "call", "id": "c", "title": "ends after it", "open": true}),
+        json!({"t": 11, "at": 8, "kind": "point", "title": "written late"}),
+        json!({"t": 12, "kind": "end", "id": "a"}),
+        json!({"t": 13, "kind": "end", "id": "nobody's"}),
+        json!({"t": 20, "kind": "point", "title": "at its end"}),
+        json!({"t": 21, "kind": "call", "id": "d", "title": "after it", "open": true}),
+        json!({"t": 30, "kind": "end", "id": "c"}),
+        json!({"kind": "point", "title": "no time"}),
+    ];
+    let kept: Vec<usize> = overlapping(&rows, 10, 20).iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect();
+    assert_eq!(kept, [0, 2, 5, 6, 8, 9, 12]);
+}
+
+#[test]
+fn a_joined_span_keeps_the_data_of_both_its_rows() {
+    let row = |v: Value| serde_json::from_value::<ClientRow>(v).unwrap();
+    let rows = |first: Value| {
+        let mut open = json!({"t": 1, "kind": "call", "id": "c", "title": "x", "open": true});
+        open.as_object_mut().unwrap().extend(first.as_object().unwrap().clone());
+        let joined = join([row(open), row(json!({"t": 5, "kind": "end", "id": "c", "data": {"n": 2}}))], 9);
+        (joined[0].row.data.clone(), joined[0].end_data.clone())
+    };
+    assert_eq!(rows(json!({"data": {"n": 1}})), (Some(json!({"n": 1})), Some(json!({"n": 2}))));
+    assert_eq!(rows(json!({})), (Some(json!({"n": 2})), None));
+}

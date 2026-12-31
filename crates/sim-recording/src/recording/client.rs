@@ -832,6 +832,8 @@ impl Batches {
 pub struct Joined {
     /// The row, with what its `end` row said.
     pub row: ClientRow,
+    /// The `end` row's `data`, where the row has `data` of its own.
+    pub end_data: Option<Value>,
     /// When it was, by the client's own time.
     pub t: i64,
     /// Where a span or call with a length ends, at most the recording's end.
@@ -852,12 +854,16 @@ pub fn join(rows: impl IntoIterator<Item = ClientRow>, end_ns: i64) -> Vec<Joine
             let end = t.max(started.t);
             (started.end, started.unclosed) = (Some(end), false);
             let into = &mut started.row;
+            into.redacted.append(&mut row.redacted);
             (into.open, into.d_ns) = (false, Some(end - started.t));
             into.ok = row.ok.or(into.ok);
             into.result = row.result.take().or(into.result.take());
             into.error = row.error.take().or(into.error.take());
-            into.data = into.data.take().or(row.data.take());
-            into.redacted.append(&mut row.redacted);
+            if into.data.is_none() {
+                into.data = row.data.take();
+            } else {
+                started.end_data = row.data.take();
+            }
             continue;
         }
         let last = end_ns.max(t);
@@ -865,9 +871,36 @@ pub fn join(rows: impl IntoIterator<Item = ClientRow>, end_ns: i64) -> Vec<Joine
         if let (true, Some(id)) = (row.open, &row.id) {
             open.insert(id.clone(), out.len());
         }
-        out.push(Joined { t, end, unclosed: row.open, row });
+        out.push(Joined { t, end, unclosed: row.open, row, end_data: None });
     }
     out
+}
+
+/// Which of a track's `rows`, in file order, a cut to `[from, to)` keeps: those that overlap it by the
+/// client's own time. An open span or call goes with its `end` row, both or neither, so that what is
+/// left joins ([`join`]) as the whole track does.
+pub fn overlapping(rows: &[Value], from: i64, to: i64) -> Vec<bool> {
+    let overlaps = |t: i64, end: i64| super::events::overlaps(t, end, from, to);
+    let mut keep = vec![false; rows.len()];
+    let mut open: HashMap<&str, (usize, i64)> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let time = |key: &str| row.get(key).and_then(Value::as_i64);
+        let Some(t) = time("at").or_else(|| time("t")) else { continue };
+        let id = row.get("id").and_then(Value::as_str);
+        if row["kind"] == "end" {
+            match id.and_then(|id| open.remove(id)) {
+                Some((start, began)) => (keep[start], keep[i]) = (overlaps(began, t.max(began)), overlaps(began, t.max(began))),
+                None => keep[i] = overlaps(t, t),
+            }
+        } else if let (Some(id), Some(true)) = (id, row["open"].as_bool()) {
+            open.insert(id, (i, t));
+            // Until its end is found it has none.
+            keep[i] = overlaps(t, i64::MAX);
+        } else {
+            keep[i] = overlaps(t, t.saturating_add(time("d").unwrap_or(0).max(0)));
+        }
+    }
+    keep
 }
 
 #[cfg(test)]

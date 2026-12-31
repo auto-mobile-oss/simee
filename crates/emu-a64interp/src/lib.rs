@@ -16,6 +16,7 @@
 extern crate std;
 
 mod atomic;
+mod crc;
 mod crypto;
 mod float;
 mod fp;
@@ -27,7 +28,8 @@ mod vector;
 mod vector_float;
 mod vector_memory;
 
-use emu_a64dec::{Args, Feature, Insn, Op, Reg};
+use emu_a64dec::{Args, Insn, Op, Reg};
+use mmu::{Tlb, Unit};
 
 pub use emu_a64cpu::{CpuState, Exception, Vector};
 pub use emu_a64walk::tlb::Tlbi;
@@ -95,7 +97,7 @@ pub(crate) type Ran = Result<Done, Exception>;
 /// What an instruction works on.
 pub(crate) struct Cx<'a, E> {
     pub(crate) cpu: &'a mut CpuState,
-    pub(crate) mmu: &'a mut Mmu,
+    pub(crate) mmu: &'a mut Tlb,
     pub(crate) env: &'a mut E,
 }
 
@@ -103,15 +105,14 @@ pub(crate) struct Cx<'a, E> {
 /// but for those exception entry writes; a store of several registers may have made some of its
 /// writes.
 pub fn step<E: Env>(cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E) -> Step {
-    let mut cx = Cx { cpu, mmu, env };
+    let (decoded, tlb) = mmu.parts();
+    let mut cx = Cx { cpu, mmu: tlb, env };
     let word = match cx.fetch() {
         Ok(word) => word,
         Err(e) => return take(cx.cpu, e),
     };
-    let ran = match cx.mmu.decode(word) {
-        Some((insn, feature)) => execute(&mut cx, &insn, feature),
-        None => Err(Exception::undefined()),
-    };
+    let decoded = mmu::decode(decoded, cx.cpu.pc, word);
+    let ran = execute(&mut cx, decoded.unit, &decoded.insn);
     match ran {
         Ok(Done::Next) => {
             cx.cpu.pc = cx.cpu.pc.wrapping_add(4);
@@ -131,21 +132,16 @@ fn take(cpu: &mut CpuState, e: Exception) -> Step {
     Step::Exception(e)
 }
 
-fn execute<E: Env>(cx: &mut Cx<'_, E>, insn: &Insn, feature: Feature) -> Ran {
-    match feature {
-        Feature::Base | Feature::Crc32 | Feature::Lse | Feature::Lrcpc | Feature::Lrcpc2 | Feature::Sb => {}
-        // Extensions of the general instructions that the ID registers don't offer.
-        Feature::PAuth | Feature::Lor | Feature::FlagM | Feature::FlagM2 => return Err(Exception::undefined()),
-        _ => return fp::execute(cx, insn),
-    }
-    match insn.args {
-        Args::Branch { .. } | Args::CondBranch { .. } | Args::CompareBranch { .. } | Args::TestBranch { .. } | Args::BranchReg { .. } => {
-            branch(cx.cpu, insn)
-        }
-        Args::Mem { .. } | Args::Pair { .. } | Args::Prefetch { .. } => memory::execute(cx, insn),
-        Args::Exclusive { .. } | Args::Atomic { .. } => atomic::execute(cx, insn),
-        Args::None | Args::Imm { .. } | Args::SysReg { .. } | Args::Sys { .. } | Args::PState { .. } => system::execute(cx, insn),
-        _ => integer::execute(cx.cpu, insn),
+#[inline]
+fn execute<E: Env>(cx: &mut Cx<'_, E>, unit: Unit, insn: &Insn) -> Ran {
+    match unit {
+        Unit::Integer => integer::execute(cx.cpu, insn),
+        Unit::Branch => branch(cx.cpu, insn),
+        Unit::Memory => memory::execute(cx, insn),
+        Unit::Atomic => atomic::execute(cx, insn),
+        Unit::System => system::execute(cx, insn),
+        Unit::Fp => fp::execute(cx, insn),
+        Unit::Undefined | Unit::Empty => Err(Exception::undefined()),
     }
 }
 

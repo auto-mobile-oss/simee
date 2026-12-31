@@ -10,6 +10,7 @@ junit.xml
 !crates/sim-core/testdata/highlight/*.png
 # `screenshot_compare`'s fixture images (`SIMEE_BLESS=1` rewrites them).
 !crates/sim-api/tests/fixtures/compare/*.png
+!crates/sim-api/tests/fixtures/scene/*.png
 !ondevice/android/**/*.png
 !ondevice/ios/**/*.png
 !ondevice/samples/**/*.png

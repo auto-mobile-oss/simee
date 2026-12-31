@@ -11,19 +11,19 @@
 # TLALA_BASE_URL replaces the download location (a local mirror: `<base>/<archive>`).
 set -euo pipefail
 
-VERSION=0.1.2
+VERSION=0.1.7
 case "$(uname -s) $(uname -m)" in
   "Linux x86_64")
     target=x86_64-unknown-linux-musl
-    SHA256=beb17682953549527e102ed385a9b82013494675fa57313474cc4e7470c9b948
+    SHA256=d2947fc8391197030e66657dc12096b543a857760f8909dee770aac89974d981
     ;;
   "Linux aarch64")
     target=aarch64-unknown-linux-musl
-    SHA256=f3f1e5e7c3291b699c037f4e5ee09ea9480ff8e0bdb0a520692f0633b6e85c76
+    SHA256=caaadebbe0bfe94e720dcfca873862673394b1b32e97afcb7d489aff2b35e179
     ;;
   "Darwin arm64")
     target=aarch64-apple-darwin
-    SHA256=0b090851d215e1f0df02ceed946ecdf04044a104e34ca5c85470fbc31305cd32
+    SHA256=c5d2e2b509133bc2e1c9d8cba92dde25836727260bb2d67351c93ac744e06497
     ;;
   *)
     echo "tlala-fetch: no tlala binary for $(uname -s) $(uname -m); build it and set TLALA" >&2

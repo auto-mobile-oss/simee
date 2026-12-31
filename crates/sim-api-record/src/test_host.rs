@@ -18,7 +18,7 @@ impl Host for TestHost {
     }
 
     fn frame_sampler(&self) -> Box<FrameSampler> {
-        Box::new(|_, _, _, _| {})
+        Box::new(|_, _, _, _, _| {})
     }
 
     fn build(&self) -> String {

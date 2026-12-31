@@ -655,7 +655,7 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
 | `record_status` | same | `id` or `device` (answers `{ring, takes: [...]}` together) | state, `t_ns`, bytes per track, ring fill, encoder sharing, transcode progress; renews the lease only with `id` and `lease_token` | `Read` |
 | `recordings` | same | `device?`, `limit?`, `cursor?` | a page of manifests' summaries | `Read` |
 | `recording` | same | `id`, `keep?`, `label?` | the full manifest | `Read`; `Set` when `keep` or `label` is given |
-| `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf\|signposts`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
+| `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf\|signposts\|client`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
 | `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`; MCP withholds `path` and returns an image block, as for `screenshot`), with `t_ns` of the frame actually shown | `Read` |
 | `recording_attach` | same | `id`, `record_id?` or `path?`, `kind`, `t0_ns?`, `t1_ns?`, `name?` | the manifest's `attachments` | `Set` |
 | `recording_export` | same | `id`, `format` (`bundle\|webm\|mp4\|perfetto\|har\|automobile_plan`), `path`, `range?`, `redact?` (true), `reveal?` | `{path, bytes, redacted, warnings}` | `Danger` (writes a host path, like `export`); with `reveal`, as `network_har` |
@@ -785,7 +785,7 @@ canvas into **playback mode**:
   `cpu.pct`, `mem.footprint` as sparklines); attachments (ranges; double-click opens the file with
   `perf_record_open`); markers. Dragging selects a range; click or drag on any lane moves the
   cursor; the wheel zooms.
-  **Built** (#1066, `desktop/src/timeline.rs` over `sim_recording::timeline::lanes`): under the
+  **Built** (#1066, `desktop/src/timeline.rs` over `sim_recording::timeline::list`): under the
   transport, the session holding it beside its cursor. A drag on a lane selects a range and a drag
   on the ruler moves the cursor (a click anywhere moves it); the wheel zooms about the pointer and
   pans sideways. The filmstrip is a placeholder band until the player makes thumbnails. The lanes

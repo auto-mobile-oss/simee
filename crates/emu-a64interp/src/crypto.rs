@@ -81,12 +81,47 @@ fn shift_rows(state: [u8; 16], step: usize) -> [u8; 16] {
     })
 }
 
+/// Each multiplier `MixColumns` and its inverse use, times every byte.
+const fn product_table(by: u8) -> [u8; 256] {
+    let mut table = [0; 256];
+    let mut x = 0;
+    while x < 256 {
+        table[x] = field_mul(x as u8, by);
+        x += 1;
+    }
+    table
+}
+
+static TIMES_1: [u8; 256] = product_table(1);
+static TIMES_2: [u8; 256] = product_table(2);
+static TIMES_3: [u8; 256] = product_table(3);
+static TIMES_9: [u8; 256] = product_table(9);
+static TIMES_11: [u8; 256] = product_table(11);
+static TIMES_13: [u8; 256] = product_table(13);
+static TIMES_14: [u8; 256] = product_table(14);
+
+fn times_table(by: u8) -> &'static [u8; 256] {
+    match by {
+        1 => &TIMES_1,
+        2 => &TIMES_2,
+        3 => &TIMES_3,
+        9 => &TIMES_9,
+        11 => &TIMES_11,
+        13 => &TIMES_13,
+        _ => &TIMES_14,
+    }
+}
+
 /// `MixColumns` and its inverse: each column times a circulant matrix.
 fn mix_columns(state: [u8; 16], matrix: [u8; 4]) -> [u8; 16] {
-    core::array::from_fn(|i| {
-        let (column, row) = (i / 4, i % 4);
-        (0..4).fold(0, |out, k| out ^ field_mul(state[4 * column + k], matrix[(k + 4 - row) % 4]))
-    })
+    let tables = matrix.map(times_table);
+    let mut out = [0; 16];
+    for (column, bytes) in state.as_chunks::<4>().0.iter().enumerate() {
+        for row in 0..4 {
+            out[4 * column + row] = (0..4).fold(0, |sum, k| sum ^ tables[(k + 4 - row) % 4][usize::from(bytes[k])]);
+        }
+    }
+    out
 }
 
 fn words(value: u128) -> [u32; 4] {
@@ -300,7 +335,32 @@ pub(crate) fn execute(op: Op, o: &Operands, imm: Option<u64>) -> Option<u128> {
 mod tests {
     use emu_a64dec::Op;
 
-    use super::{Operands, execute, from_words, words};
+    use super::{Operands, execute, field_mul, from_words, mix_columns, words};
+
+    /// The tables give what the field's definition does, for both matrices and every byte.
+    #[test]
+    fn mix_columns_matches_the_field_definition() {
+        for matrix in [[2, 3, 1, 1], [14, 11, 13, 9]] {
+            for seed in 0..256u32 {
+                let state: [u8; 16] =
+                    core::array::from_fn(|i| (seed.wrapping_mul(31).wrapping_add(i as u32 * 17) ^ (i as u32 * seed)) as u8);
+                let expect: [u8; 16] = core::array::from_fn(|i| {
+                    let (column, row) = (i / 4, i % 4);
+                    (0..4).fold(0, |out, k| out ^ field_mul(state[4 * column + k], matrix[(k + 4 - row) % 4]))
+                });
+                assert_eq!(mix_columns(state, matrix), expect);
+            }
+        }
+    }
+
+    /// FIPS 197 appendix B's first round: SubBytes, ShiftRows and MixColumns of the example.
+    #[test]
+    fn aes_round_matches_fips_197() {
+        let state = u128::from_le_bytes([0x19, 0x3d, 0xe3, 0xbe, 0xa0, 0xf4, 0xe2, 0x2b, 0x9a, 0xc6, 0x8d, 0x2a, 0xe9, 0xf8, 0x48, 0x08]);
+        let after = run(super::Op::Aese, state, 0, 0, 0, None);
+        let mixed = run(super::Op::Aesmc, 0, after, 0, 0, None);
+        assert_eq!(mixed.to_le_bytes(), [0x04, 0x66, 0x81, 0xe5, 0xe0, 0xcb, 0x19, 0x9a, 0x48, 0xf8, 0xd3, 0x7a, 0x28, 0x06, 0x26, 0x4c]);
+    }
 
     fn run(op: Op, d: u128, n: u128, m: u128, a: u128, imm: Option<u64>) -> u128 {
         let o = Operands { bits: 32, q: true, scalar: false, d, n, m, a };
@@ -373,5 +433,30 @@ mod tests {
         let (a, e) = (words(abcd), words(efgh));
         let hash: [u32; 8] = core::array::from_fn(|i| start[i] ^ if i < 4 { a[3 - i] } else { e[7 - i] });
         assert_eq!(hash, [0x66c7_f0f4, 0x62ee_edd9, 0xd1f2_d46b, 0xdc10_e4e2, 0x4167_c487, 0x5cf2_f7a2, 0x297d_a02b, 0x8f4b_a8e0]);
+    }
+
+    /// Host time of `AESMC` by tables against the field's definition: `cargo test --release -p
+    /// simee-emu-a64interp -- --ignored --nocapture aesmc_speed`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn aesmc_speed() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let n = 5_000_000u64;
+        let slow = |state: [u8; 16]| -> [u8; 16] {
+            core::array::from_fn(|i| {
+                let (column, row) = (i / 4, i % 4);
+                (0..4).fold(0, |out, k| out ^ field_mul(state[4 * column + k], [2, 3, 1, 1][(k + 4 - row) % 4]))
+            })
+        };
+        for (name, f) in [("definition", &slow as &dyn Fn([u8; 16]) -> [u8; 16]), ("table", &|s| mix_columns(s, [2, 3, 1, 1]))] {
+            let start = Instant::now();
+            let mut state = [7u8; 16];
+            for _ in 0..n {
+                state = f(black_box(state));
+            }
+            black_box(state);
+            std::println!("{name}: {:.1} ns per AESMC", start.elapsed().as_nanos() as f64 / n as f64);
+        }
     }
 }
