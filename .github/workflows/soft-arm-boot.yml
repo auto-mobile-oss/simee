@@ -194,4 +194,5 @@ jobs:
             results.txt
             target/soft-arm-boot/*/android.log
             target/soft-arm-boot/*/perf.txt
+            target/soft-arm-boot/*/perf.log
           if-no-files-found: ignore

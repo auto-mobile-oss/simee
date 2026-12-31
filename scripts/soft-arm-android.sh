@@ -21,11 +21,11 @@ EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-s
 pid=$!
 echo "soft-arm-android: pid $pid, up to $limit s, log $log"
 start=$SECONDS
-# SOFT_ARM_PERF=1: where the host's time goes, by symbol (Linux with perf; translated code and the
+# SOFT_ARM_PERF=1: where the whole host's time goes, by symbol (Linux with perf; translated code and the
 # guest's own native code show as addresses in no file).
 perf_pid=
 if [ "${SOFT_ARM_PERF:-0}" = 1 ] && command -v perf >/dev/null; then
-  perf record -e cpu-clock -F 99 -o "$dir/perf.data" -p "$pid" >"$dir/perf.log" 2>&1 &
+  perf record -a -e cpu-clock -F 99 -o "$dir/perf.data" >"$dir/perf.log" 2>&1 &
   perf_pid=$!
 fi
 done_line='emu: boot completed'
@@ -35,9 +35,10 @@ kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"
 if [ -n "$perf_pid" ]; then
+  kill -INT "$perf_pid" 2>/dev/null || echo "soft-arm-android: perf had already exited"
   wait "$perf_pid" || echo "soft-arm-android: perf failed: $(tail -1 "$dir/perf.log")"
   {
-    perf report -i "$dir/perf.data" --no-children --sort dso 2>/dev/null | head -40
+    perf report -i "$dir/perf.data" --no-children --sort comm,dso 2>/dev/null | head -60
     perf report -i "$dir/perf.data" --no-children --sort dso,sym 2>/dev/null | head -150
   } >"$dir/perf.txt" || true
   rm -f "$dir/perf.data"
