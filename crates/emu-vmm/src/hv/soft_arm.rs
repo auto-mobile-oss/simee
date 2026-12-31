@@ -21,10 +21,10 @@ use crate::vcpu::{Cpus, ForceExit, StopReason};
 mod mirror;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod native_el0;
-mod native_options;
 #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
 #[path = "soft_arm/native_unavailable.rs"]
 mod native_el0;
+mod native_options;
 
 use native_el0::{Native, NativeRam, Ran};
 pub use native_options::{NATIVE_VAR, Options, SPIN_VAR};

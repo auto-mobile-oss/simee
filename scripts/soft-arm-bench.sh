@@ -26,18 +26,18 @@ SCALE=200 "$dir/root/bench" | tee "$dir/host.log" | grep -a '^RESULT'
 
 # name, CPUs, guests at once, then the environment.
 run() {
-    local name=$1 cpus=$2 guests=$3 scale=$4
-    shift 4
-    echo "== $name: CPUs $cpus, $guests at once"
-    python3 -I scripts/soft-arm-bench.py --cpus "$cpus" --guests "$guests" --log "$dir/$name.log" -- \
-        env EMU_ARM_CPU=interpreter "$@" "$boot" "$image/kernel-ranchu" "$dir/initrd.cpio" 1 \
-        console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1 quiet rdinit=/bench "SCALE=$scale"
+  local name=$1 cpus=$2 guests=$3 scale=$4
+  shift 4
+  echo "== $name: CPUs $cpus, $guests at once"
+  python3 -I scripts/soft-arm-bench.py --cpus "$cpus" --guests "$guests" --log "$dir/$name.log" -- \
+    env EMU_ARM_CPU=interpreter "$@" "$boot" "$image/kernel-ranchu" "$dir/initrd.cpio" 1 \
+    console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1 quiet rdinit=/bench "SCALE=$scale"
 }
 
 all=0-$(($(nproc) - 1))
 for round in $(seq "$rounds"); do
-    run "interpreted-$round" "$all" 1 3
-    run "native-$round" "$all" 1 200 EMU_ARM_NATIVE=1
+  run "interpreted-$round" "$all" 1 3
+  run "native-$round" "$all" 1 200 EMU_ARM_NATIVE=1
 done
 # How long a side looks before it sleeps: never, the default, and without end.
 run native-sleep "$all" 1 200 EMU_ARM_NATIVE=1 EMU_ARM_NATIVE_SPIN=0
