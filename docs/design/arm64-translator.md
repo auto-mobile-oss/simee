@@ -1,7 +1,8 @@
 # arm64 Android without KVM
 
 A plan, partly built: the interpreter boots the board ([On the board](#on-the-board)) and, opted into, runs guest user
-code natively ([Native user code](#native-user-code)). There is no translator yet. It is the arm64 counterpart of [x86-translator.md](x86-translator.md); measurements are in
+code natively ([Native user code](#native-user-code)). A first translator is opted into as well
+([The translator](#the-translator)). It is the arm64 counterpart of [x86-translator.md](x86-translator.md); measurements are in
 [research/arm64-translator.md](../research/arm64-translator.md).
 
 ## Hosts
@@ -9,6 +10,8 @@ code natively ([Native user code](#native-user-code)). There is no translator ye
 An arm64 Linux host without `/dev/kvm`: GitHub's arm64 runners, non-metal Graviton, Azure Cobalt, Google Axion,
 Hetzner's arm64 servers, and containers on them. The guest is an unmodified arm64 system image on emu's own arm64 board
 (`crates/emu-vmm/src/layout.rs`), the one HVF and KVM use. No QEMU.
+
+The translator also runs on an Apple silicon Mac, where it is for working on: a Mac has Hypervisor.framework.
 
 x86-64 hosts running arm64 guests are not planned. x86-64 images of API 30 and later translate ARM apps themselves, and
 it would need a second code generator.
@@ -129,7 +132,8 @@ it from `wfi`, or signals its stub's thread. A `WFE` gives up the host CPU.
   and at its next `DSB` it posts them to every other vCPU and waits until each has made them, between two of its
   instructions, or is parked in `wfi` or off, running nothing, and makes them before it runs again
   (`crates/emu-shootdown`, with a loom model). A vCPU that waits serves its own mailbox, so two that ask each other end.
-  Past 32 operations a batch becomes one that drops everything (`emu-a64walk`'s `Batch`, proved).
+  Past 32 operations a batch becomes one that drops everything (`emu-a64walk`'s `Batch`, proved). With
+  translation on, `IC IVAU` goes the same way, as pages: the host's own instruction doesn't reach translated code.
 - **Exclusives.** `STXR` is a compare-and-swap of the value `LDXR` read. It succeeds where hardware would fail only when
   others changed the value and put it back in between (ABA). That is sound for code that uses the pair as a
   compare-and-swap or a read-modify-write, which is what C, C++, Java and Rust atomics compile to: their operations
@@ -289,6 +293,117 @@ and fills the mailbox with garbage. The filters' decisions are also tested on ev
 - 16 KiB and 64 KiB host pages, as above.
 - A guest can use all the host CPU and mappings (`vm.max_map_count`) its process is given; limits are the host's.
 
+## The translator
+
+`EMU_ARM_TRANSLATE=1` beside `EMU_ARM_CPU=interpreter`, on an arm64 Linux or macOS host (#6235). `emu-a64gen`
+makes host code from a block of guest code and is pure; `emu-a64run` runs it, keeps the blocks and the TLB, and
+hands everything else to the interpreter one instruction at a time. The interpreter stays the reference: a test
+runs the same program from the same state on both and compares every register and every byte of RAM.
+
+The guest and the host run the same instructions, which decides most of the design and sets it apart from the
+x86-64 one:
+
+| | arm64 on arm64 |
+|---|---|
+| Data processing | copied, with the register fields changed |
+| Flags | the host's NZCV is the guest's; nothing written here sets flags |
+| Barriers, acquire, release, LSE atomics | the host's own: one memory model, no extra fences |
+| Code the guest writes | `IC` says so (the architecture demands it of the guest); no page of code is write protected or tracked |
+| Faults | no host fault can happen, so there is no signal handler |
+
+### Registers
+
+The guest has 31 general registers and SP, the host as many. The translator takes X15, X16 and X17 as scratch and
+the host's SP for the vCPU's area, and leaves X18, which macOS clears at will. That leaves 27 host registers:
+guest X0 to X12 and X19 to X30 are in the same ones, the guest's SP is in X13 and its X18 in X14 (Android's kernel
+keeps its shadow call stack pointer there). Guest X13 to X17 stay in the area: an instruction that names one loads
+it into scratch and stores it back. The five are a first guess; counts from the guest's kernel should choose them
+(`emu_a64gen::map`, one table).
+
+Guest V0 to V31 are not held: floating point and Advanced SIMD are the interpreter's. Android's kernel uses them
+little outside context switches and crypto. When they are translated, they are loaded by the first block that
+needs them and stored when Rust next needs them.
+
+### Blocks
+
+Up to 32 instructions, not past the end of a page, keyed by virtual address, physical page and mode (the view of
+memory, whether accesses are translated, whether SP's alignment is checked, the host's features). A block ends at
+a branch, or before the first instruction it doesn't translate.
+
+| Way out | How |
+|---|---|
+| Direct branch in the same page | a `b` that first leaves for Rust, then is patched to the target block |
+| Direct branch to another page, `BR`, `BLR`, `RET` | the jump cache of the view: 512 entries of guest and host address, in line |
+| Anything else | back to Rust, with the guest's PC and a reason |
+
+A link within a page stays right whatever the mappings do: whoever runs the source runs that page. The jump cache
+is emptied at every invalidation. Patching a `b` while another thread runs it is allowed (Arm ARM B2.2.5), so links
+can be made in a shared cache. To come: cross-page links that compare a page number, as x86-64's do, and host
+`BL` and `RET` for the guest's calls.
+
+### Memory
+
+A software TLB in line, direct-mapped, 256 entries for reads and as many for writes for each of three views: EL0's
+rights (also `LDTR` and `STTR`), EL1's, and EL1's with PSTATE.PAN. An entry is a guest page's address and what added
+to a guest address in it gives the host's.
+
+```text
+add/ldr  x15, <guest address>
+ubfx     x16, x15, #12, #8
+add      x16, x16, #table ; add x16, sp, x16, uxtx #4
+ldp      x16, x17, [x16]           // the page, the difference
+eor      x16, x16, x15             // below 4096 where the page matches
+add      x16, x16, #size - 1
+lsr      x16, x16, #12
+cbnz     x16, miss                 // no flags used
+add      x15, x15, x17
+ldr      <register>, [x15]
+```
+
+One comparison finds a wrong page, an empty entry and an access that crosses pages (an empty slot holds a page of
+another slot). Only RAM mapped as Normal memory gets an entry, so translated code reaches nothing else: devices, the
+GPU's blobs, unaligned atomics and whatever faults are the interpreter's. A miss leaves, Rust fills the entry if the
+access is allowed, and the interpreter runs the instruction. Every check comes before the instruction changes
+anything, so the state the interpreter gets is exact.
+
+The TLB and jump caches are emptied by every `TLBI` and by a change of `TCR_EL1`, `TTBR0_EL1`, `TTBR1_EL1`,
+`SCTLR_EL1` or `MAIR_EL1`. Flushing by ASID and address is to come.
+
+### Changing code
+
+A guest that writes code must run `IC` before the new code runs, so only `IC` matters: `IC IVAU` of a page that has
+blocks, or `IC IALLU`, empties the whole code cache. No write is watched. `CTR_EL0` must keep `DIC` clear.
+
+### Interrupts
+
+Each block takes its length from a budget and leaves when it isn't covered, so a run returns within its budget, to
+the instruction. An instruction that unmasks interrupts while one waits leaves after it. Timers and devices are seen
+between runs (4,096 instructions).
+
+### vCPUs
+
+Each vCPU has its own `Translator`: cache, TLB and links. Nothing is shared but guest memory, so a broadcast `TLBI`
+or `IC` only has to reach the others (`Translator::flush_tlb`, `code_changed`) before the issuer's `DSB` completes,
+which the board's mailboxes do ([Several vCPUs](#several-vcpus)). A vCPU in translated code looks at its mailbox when
+its run ends, within 4,096 instructions. `DSB` is the interpreter's, and a run returns after it. A shared cache would translate less and
+use less memory: patching links is safe for it (above), evicting needs grace periods as
+[x86-translator.md](x86-translator.md) section 4 has them, and new code needs a context synchronization on each
+thread before it runs it (`membarrier` on Linux). Not built; measure what private caches cost first.
+
+### W^X
+
+On macOS the cache is one `MAP_JIT` mapping: a thread writes it or runs it (`pthread_jit_write_protect_np`), and
+`sys_icache_invalidate` publishes. A build with the hardened runtime would need
+`com.apple.security.cs.allow-jit`. On Linux it is a memory file mapped twice, to write and to run, with
+`DC CVAU`, `DSB`, `IC IVAU`, `DSB`, `ISB` over what was written.
+
+### What is the interpreter's still
+
+Floating point and SIMD; exclusives (`LDXR`, `STXR`: a host monitor wouldn't outlive the TLB check); `CASP`;
+`SVC`, `HVC`, `SMC`, `BRK`, `ERET`, `WFI`, `WFE`, `DSB`; every system register but `TPIDR_EL0`, `TPIDRRO_EL0`,
+`TPIDR_EL1`, `SP_EL0`, `DAIF`, `NZCV` and `CurrentEL`; `TLBI`, `IC`, `DC` but `ZVA`; `MSR` to PSTATE but `DAIF`;
+everything while stage 1 is off, and at EL1 on `SP_EL0`.
+
 ## Pieces, in order
 
 Epic simee#6227; each piece is an issue under it (#6228 to #6235). Pure code a guest controls goes in dependency-free crates with proofs in `verify/`.
@@ -303,7 +418,9 @@ Epic simee#6227; each piece is an issue under it (#6228 to #6235). Pure code a g
 6. The arm64 Linux seam: choose KVM or this CPU at run time.
 7. Boot: kernel to `/init`, then `sys.boot_completed`, on a hosted arm64 runner.
 8. Native user code: stubs, filter, mappings.
-9. Translator for the kernel's hot code.
+9. Translator for the kernel's hot code: [built in part](#the-translator). Next: the counts that order what is
+   left (what still leaves translated code, and how often), proofs of the generator's arithmetic (TLB check, branch
+   offsets) in `verify/`, floating point and SIMD, links across pages.
 
 ## Targets
 
