@@ -19,6 +19,8 @@ const STREAM: &str = "echo Filtering; exec sleep 600";
 struct Script {
     /// What `log show` runs; nothing where empty.
     show: &'static str,
+    /// What the ones after the first run.
+    show_again: &'static str,
     /// How long reaching it takes.
     slow: Duration,
     panics: AtomicBool,
@@ -46,7 +48,11 @@ struct Fake(Arc<Script>, bool);
 
 impl Duo for Fake {
     fn log(&self, args: &[String]) -> Result<LogPipe, String> {
-        let (script, list) = if args[0] == "show" { (self.0.show, &self.0.shows) } else { (STREAM, &self.0.streams) };
+        let (script, list) = if args[0] == "show" {
+            (if lock(&self.0.shows.0).is_empty() { self.0.show } else { self.0.show_again }, &self.0.shows)
+        } else {
+            (STREAM, &self.0.streams)
+        };
         let mut child = Command::new("/bin/sh").args(["-c", script]).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
         let (pid, out) = (i32::try_from(child.id()).unwrap(), child.stdout.take().unwrap());
         lock(&list.0).push(child);
@@ -86,11 +92,11 @@ impl Recording {
         Self::of(waits, move || {
             std::thread::sleep(script.slow);
             script.reached.fetch_add(1, Ordering::SeqCst);
-            Ok(Some(Box::new(Fake(script.clone(), false))))
+            Ok(folds(&script))
         })
     }
 
-    fn of(waits: Waits, reach: impl FnMut() -> Result<Option<Box<dyn Duo>>, String> + Send + 'static) -> Recording {
+    fn of(waits: Waits, reach: impl FnMut() -> Result<Found, String> + Send + 'static) -> Recording {
         let readings = Readings::new(mono_ns());
         let source = start(readings.clone(), Box::new(reach), waits).unwrap();
         Recording { readings, stop: Stop(Some(source.stop)) }
@@ -121,6 +127,10 @@ impl Recording {
     }
 }
 
+fn folds(script: &Arc<Script>) -> Found {
+    Found::Folds(Ok(Box::new(Fake(script.clone(), false))))
+}
+
 fn unknown(rows: &[Row]) -> Vec<bool> {
     rows.iter().map(|r| r.state.unknown).collect()
 }
@@ -143,7 +153,7 @@ fn a_reader_that_hangs_holds_a_stop_up_for_a_second_and_is_warned_of() {
     let hangs = lock(&script.hangs);
     let recording = Recording::start(&script, QUICK);
     let by = Instant::now() + LONG;
-    while !lock(&recording.readings.staged).expected {
+    while !lock(&recording.readings.staged).unread.is_none() {
         assert!(Instant::now() < by, "never reached");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -173,6 +183,68 @@ fn a_log_that_ends_is_a_gap_until_the_device_is_reached_again() {
     for child in lock(&script.streams.0).iter_mut() {
         child.wait().unwrap();
     }
+}
+
+#[test]
+fn a_save_while_the_device_is_read_again_does_not_say_it_never_was() {
+    let script = Arc::new(Script { show_again: "exec sleep 600", ..Script::default() });
+    let recording = Recording::start(&script, QUICK);
+    recording.wait("the first row", |rows| rows.len() == 1);
+    lock(&script.streams.0)[0].kill().unwrap();
+    let by = Instant::now() + LONG;
+    while lock(&script.shows.0).len() < 2 {
+        assert!(Instant::now() < by, "`log show` never ran again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(unknown(&recording.rows()), [false, true]);
+    assert_eq!(recording.readings.warnings(true, 0, i64::MAX), ["gap:device_state"]);
+}
+
+/// A recording of a device whose lookup fails, then says what `then` does, until it has `times` times.
+fn failing_first(times: usize, then: impl Fn() -> Result<Found, String> + Send + 'static) -> Recording {
+    let looked = Arc::new(AtomicUsize::new(0));
+    let count = looked.clone();
+    let recording = Recording::of(QUICK, move || if count.fetch_add(1, Ordering::SeqCst) == 0 { Err("busy".into()) } else { then() });
+    let by = Instant::now() + LONG;
+    while looked.load(Ordering::SeqCst) < times {
+        assert!(Instant::now() < by, "never looked up again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    recording
+}
+
+#[test]
+fn a_failed_lookup_of_a_device_that_does_not_fold_leaves_nothing() {
+    assert_eq!(failing_first(2, || Ok(Found::Rigid)).finish(), (vec![], vec![]));
+}
+
+#[test]
+fn a_device_never_looked_up_is_warned_of_and_has_no_rows() {
+    let (rows, warnings) = failing_first(3, || Err("gone".into())).finish();
+    assert_eq!(rows, []);
+    assert_eq!(warnings, ["error: device state: the device couldn't be looked up: gone"]);
+}
+
+#[test]
+fn a_failed_lookup_of_a_device_that_folds_is_a_gap_from_the_start() {
+    let script = Arc::new(Script::default());
+    let recording = failing_first(2, move || Ok(folds(&script)));
+    recording.wait("the device", |rows| unknown(rows) == [true, false]);
+    let (rows, warnings) = recording.finish();
+    assert_eq!(unknown(&rows), [true, false]);
+    assert!(rows[1].t >= 20_000_000, "it holds from when it was read: {}", rows[1].t);
+    assert_eq!(warnings, ["gap:device_state"]);
+}
+
+#[test]
+fn a_lookup_that_panics_is_warned_of_and_has_no_rows() {
+    let recording = failing_first(2, || panic!("the test's panic"));
+    let (rows, warnings) = recording.finish();
+    assert_eq!(rows, []);
+    assert_eq!(
+        warnings,
+        ["error: device state: the device couldn't be looked up: busy", "error: device state: its reader failed as it stopped"]
+    );
 }
 
 #[test]
@@ -208,7 +280,7 @@ fn starting_returns_at_once_and_a_device_that_does_not_fold_says_nothing() {
     let asked = Instant::now();
     let recording = Recording::of(QUICK, move || {
         let _ = wait.recv_timeout(LONG);
-        Ok(None)
+        Ok(Found::Rigid)
     });
     assert!(asked.elapsed() < LONG / 2, "it waited for the device");
     go.send(()).unwrap();
