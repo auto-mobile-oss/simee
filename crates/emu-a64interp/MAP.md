@@ -15,7 +15,7 @@ watchpoints and single step, SError.
 - `integer.rs` (data processing on general registers, the flags)
 - `lib.rs` (`Env`, what a CPU reaches outside itself; `Step`; `step`; branches)
 - `memory.rs` (the loads and stores that aren't atomic)
-- `mmu.rs` (`Mmu`: the software TLB over `emu-a64walk`, alignment, aborts, access to memory by virtual address)
+- `mmu.rs` (`Mmu`: the software TLB over `emu-a64walk`, the translations and decoded words kept between instructions, alignment, aborts, access to memory by virtual address)
 - `system.rs` (hints, barriers, `MRS`, `MSR`, cache, TLB and address translation instructions, and what EL0 may do)
 - `tests.rs` (unit tests; `tests/` has one file for each group, and hand-assembled programs)
 - `vector.rs` (Advanced SIMD on integers, moves between lanes, and the dispatch of vector instructions)

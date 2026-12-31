@@ -1483,6 +1483,7 @@ time out, which put an "isn't responding" dialog over the screen. Every framewor
 them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER` (1 to 100) sets the multiplier on any CPU, KVM and
 Hypervisor.framework included, where the image's own holds otherwise; `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are.
 A real hang takes as much longer to be reported.
+simee's own arm64 CPU (`EMU_ARM_CPU=interpreter`) is far slower, and gets 50.
 
 The number goes into the ramdisk's `build.prop`, which `init` reads before the partitions' own, so a partition that sets the property
 too wins. The API 37.2 images do (#5297): `/vendor/build.prop` says 3 in every one of them, x86_64 and arm64; the images looked at of
