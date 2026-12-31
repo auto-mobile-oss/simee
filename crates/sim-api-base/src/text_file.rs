@@ -3,7 +3,7 @@
 /// The most bytes a route file may hold.
 const MAX_FILE: u64 = 16 << 20;
 
-/// A route file, at most [`MAX_FILE`] bytes.
+/// A route file, at most `MAX_FILE` bytes.
 pub fn read_file(path: &str, key: &str) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("`{key}` {path}: {e}"))?;
     if !meta.is_file() {
