@@ -33,12 +33,7 @@
 
 mod camera;
 pub mod envfx;
-pub mod environment;
 pub mod follow;
-mod gpu;
-mod gputime;
-mod layout;
-mod margins;
 mod motion;
 pub mod pane_env;
 mod pick;
@@ -52,7 +47,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use rune::tok::{radius, type_};
-use rune::wgpu;
 use rune::{
     Color, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Phase, PointerEvent, RotateEvent, Tx, WheelEvent, col, el,
     row, text,
@@ -61,14 +55,15 @@ use sim_body::body::{self, Body, Detail, Display};
 use sim_body::environment::Quality;
 use sim_core::form_factor::FormFactor;
 use sim_core::rotation::Rotation;
+// The renderer is a crate of its own, for the web player and the website too (#6293): plain data in, nothing of the app's.
+pub use simee_scene::environment;
+pub use simee_scene::gpu::compositor::Scene;
+use simee_scene::gpu::{self, Mate, compositor::MARK};
+#[cfg(test)]
+pub use simee_scene::margins::{companion_rect, screen_rect, screen_rect_sides};
+pub use simee_scene::margins::{inner_right, shares};
 
 pub use camera::{Camera, Preset, Studio, Turn};
-use gpu::Mate;
-use gpu::compositor::MARK;
-pub use gpu::compositor::Scene;
-#[cfg(test)]
-pub use margins::{companion_rect, screen_rect, screen_rect_sides};
-pub use margins::{inner_right, shares};
 pub use motion::{DURATION, Motion};
 pub use pick::Target;
 use pick::{Pick, Surface};

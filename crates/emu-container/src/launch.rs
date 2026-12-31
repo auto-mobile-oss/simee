@@ -91,7 +91,9 @@ pub struct Spec {
     /// A file of the launching user's that the guest finds, and may write, as [`SCREEN`]: where its frames go.
     pub screen: Option<PathBuf>,
     /// What the guest's sensors need; without it, it has none.
-    pub sensors: Option<Sensors>,
+    pub sensors: Option<Hal>,
+    /// What the guest's radio needs; without it, it has none.
+    pub radio: Option<Hal>,
     /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
     pub vulkan: Option<PathBuf>,
     pub limits: Limits,
@@ -107,23 +109,37 @@ pub const SCREEN: &str = "/dev/simee-screen";
 /// `crates/sim-android/native/build.sh` builds it.
 pub static SCREEN_PROGRAM: &[u8] = include_bytes!("../native/SimeeScreen.dex");
 
-/// Files of the launching user's for the guest's sensors HAL: init starts `program` ([`SENSORS_PROGRAM`]), which
-/// connects to `socket` for the sensors' values.
+/// Files of the launching user's for a HAL that is a program of simee's: init starts `program`, which connects to
+/// `socket`, where the caller serves the hardware.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sensors {
+pub struct Hal {
     pub socket: PathBuf,
     pub program: PathBuf,
 }
 
-/// Where the guest finds [`Sensors::socket`] and [`Sensors::program`].
-const SENSORS_SOCKET: &str = "/dev/simee-sensors";
-const SENSORS_DEX: &str = "/vendor/etc/simee/sensors.dex";
+/// What a [`Hal`] is in the guest: its socket is `/dev/simee-<name>` there, its program
+/// `/vendor/etc/simee/<name>.dex`.
+struct GuestHal {
+    name: &'static str,
+    /// The program's class, and the user it runs as.
+    class: &'static str,
+    user: &'static str,
+    /// Tells Android that it has the HAL, which the framework then waits for.
+    manifest: &'static str,
+    /// The features the device has with it.
+    features: &'static [&'static str],
+    /// More for init to do.
+    init: &'static str,
+}
 
 /// The sensors HAL, `native/SimeeSensors.java` as `crates/sim-android/native/build.sh` builds it.
 pub static SENSORS_PROGRAM: &[u8] = include_bytes!("../native/SimeeSensors.dex");
 
-/// Tells Android that it has a sensors HAL, which the framework then waits for.
-const SENSORS_MANIFEST: &str = r#"<manifest version="1.0" type="device">
+const SENSORS: GuestHal = GuestHal {
+    name: "sensors",
+    class: "SimeeSensors",
+    user: "system",
+    manifest: r#"<manifest version="1.0" type="device">
     <hal format="hidl">
         <name>android.hardware.sensors</name>
         <transport>hwbinder</transport>
@@ -134,13 +150,92 @@ const SENSORS_MANIFEST: &str = r#"<manifest version="1.0" type="device">
         </interface>
     </hal>
 </manifest>
-"#;
+"#,
+    features: &[],
+    init: "",
+};
 
-/// init's service for [`SENSORS_PROGRAM`].
-fn sensors_rc() -> String {
-    format!(
-        "service simee-sensors /system/bin/app_process -Xmx16m /system/bin SimeeSensors {SENSORS_SOCKET}\n    class hal\n    user system\n    group system\n    setenv CLASSPATH {SENSORS_DEX}\n"
-    )
+/// The radio HAL, `native/SimeeRadio.java`, built the same way.
+pub static RADIO_PROGRAM: &[u8] = include_bytes!("../native/SimeeRadio.dex");
+
+/// Without `IRadioData` and the feature for it: a container's network is its Ethernet.
+const RADIO: GuestHal = GuestHal {
+    name: "radio",
+    class: "SimeeRadio",
+    user: "radio",
+    manifest: r#"<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.radio.config</name>
+        <version>3</version>
+        <fqname>IRadioConfig/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.modem</name>
+        <version>3</version>
+        <fqname>IRadioModem/slot1</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.network</name>
+        <version>3</version>
+        <fqname>IRadioNetwork/slot1</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.sim</name>
+        <version>3</version>
+        <fqname>IRadioSim/slot1</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.voice</name>
+        <version>3</version>
+        <fqname>IRadioVoice/slot1</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.radio.messaging</name>
+        <version>3</version>
+        <fqname>IRadioMessaging/slot1</fqname>
+    </hal>
+</manifest>
+"#,
+    features: &[
+        "android.hardware.telephony",
+        "android.hardware.telephony.calling",
+        "android.hardware.telephony.gsm",
+        "android.hardware.telephony.messaging",
+        "android.hardware.telephony.radio.access",
+        "android.hardware.telephony.subscription",
+    ],
+    // Android lets its phone app store messages when it picks a default messaging app, and the image has none: without
+    // this, the parts of a long message are never put together.
+    init: "on property:sys.boot_completed=1\n    exec_background - shell shell -- /system/bin/appops set com.android.phone WRITE_SMS allow\n",
+};
+
+impl GuestHal {
+    fn socket(&self) -> String {
+        format!("dev/simee-{}", self.name)
+    }
+
+    fn program(&self) -> String {
+        format!("vendor/etc/simee/{}.dex", self.name)
+    }
+
+    /// The guest's files that declare and start it, with their contents.
+    fn files(&self) -> Vec<(String, String)> {
+        let GuestHal { name, class, user, init, .. } = self;
+        let rc = format!(
+            "service simee-{name} /system/bin/app_process -Xmx16m /system/bin {class} /{}\n    class hal\n    user {user}\n    group {user}\n    setenv CLASSPATH /{}\n{init}",
+            self.socket(),
+            self.program()
+        );
+        let mut files = vec![
+            (format!("vendor/etc/vintf/manifest/simee-{name}.xml"), self.manifest.to_owned()),
+            (format!("vendor/etc/init/simee-{name}.rc"), rc),
+        ];
+        if !self.features.is_empty() {
+            let lines: String = self.features.iter().map(|f| format!("    <feature name=\"{f}\" />\n")).collect();
+            files.push((format!("vendor/etc/permissions/simee-{name}.xml"), format!("<permissions>\n{lines}</permissions>\n")));
+        }
+        files
+    }
 }
 
 /// Whether the guest's adbd asks for an authorized key. The pinned image ships with it off
@@ -352,8 +447,8 @@ pub struct Plan {
     pub rootfs: PathBuf,
     /// [`Spec::screen`].
     pub screen: Option<PathBuf>,
-    /// [`Spec::sensors`].
-    pub sensors: Option<Sensors>,
+    /// [`Spec::sensors`] and [`Spec::radio`].
+    pub hals: Vec<Hal>,
     /// [`Spec::vulkan`].
     pub vulkan: Option<PathBuf>,
     /// [`Spec::limits`].
@@ -419,15 +514,20 @@ impl Spec {
         args
     }
 
+    /// The HALs the guest gets.
+    fn hals(&self) -> impl Iterator<Item = (GuestHal, &Hal)> {
+        [(SENSORS, &self.sensors), (RADIO, &self.radio)].into_iter().filter_map(|(guest, hal)| Some((guest, hal.as_ref()?)))
+    }
+
     fn validate(&self) -> Result<()> {
         check_path("the device directory", &self.dir)?;
         check_path("the root filesystem", &self.rootfs)?;
         if let Some(screen) = &self.screen {
             check_path("the screen's file", screen)?;
         }
-        if let Some(sensors) = &self.sensors {
-            check_path("the sensors' socket", &sensors.socket)?;
-            check_path("the sensors' program", &sensors.program)?;
+        for (guest, hal) in self.hals() {
+            check_path(&format!("the socket for {}", guest.name), &hal.socket)?;
+            check_path(&format!("the program for {}", guest.name), &hal.program)?;
         }
         if let Some(driver) = &self.vulkan {
             check_path("the Vulkan driver", driver)?;
@@ -513,18 +613,15 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     steps.push(Step::Mkdir(ueventd.parent().expect("the file has a directory").to_path_buf()));
     steps.push(Step::Write { path: ueventd, content: format!("{own}\nuevent_socket_rcvbuf_size 64K\n"), mode: 0o644 });
 
-    if let Some(sensors) = &spec.sensors {
-        for (file, content) in [
-            ("vendor/etc/vintf/manifest/simee-sensors.xml", SENSORS_MANIFEST.to_owned()),
-            ("vendor/etc/init/simee-sensors.rc", sensors_rc()),
-        ] {
-            let file = at(file);
+    for (guest, hal) in spec.hals() {
+        for (file, content) in guest.files() {
+            let file = at(&file);
             steps.push(Step::Mkdir(file.parent().expect("the file has a directory").to_path_buf()));
             steps.push(Step::Write { path: file, content, mode: 0o644 });
         }
-        let program = at(SENSORS_DEX.trim_start_matches('/'));
+        let program = at(&guest.program());
         steps.push(Step::Mkdir(program.parent().expect("the file has a directory").to_path_buf()));
-        steps.extend(bound(&sensors.program, program));
+        steps.extend(bound(&hal.program, program));
     }
     let codecs = at(CODECS_RC);
     steps.push(Step::Mkdir(codecs.parent().expect("the file has a directory").to_path_buf()));
@@ -551,8 +648,8 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     if let Some(screen) = &spec.screen {
         steps.extend(bound(screen, at(SCREEN.trim_start_matches('/'))));
     }
-    if let Some(sensors) = &spec.sensors {
-        steps.extend(bound(&sensors.socket, at(SENSORS_SOCKET.trim_start_matches('/'))));
+    for (guest, hal) in spec.hals() {
+        steps.extend(bound(&hal.socket, at(&guest.socket())));
     }
     for node in DEVICE_NODES {
         steps.push(Step::Touch(at(&format!("dev/{node}"))));
@@ -696,7 +793,7 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         state_dir: spec.dir.clone(),
         rootfs: spec.rootfs.clone(),
         screen: spec.screen.clone(),
-        sensors: spec.sensors.clone(),
+        hals: spec.hals().map(|(_, hal)| hal.clone()).collect(),
         vulkan: spec.vulkan.clone(),
         limits: spec.limits,
         idmap,
@@ -847,7 +944,7 @@ impl Plan {
     fn reach(&self) -> Vec<&Path> {
         let mut reach: Vec<&Path> = vec![&self.state_dir, &self.rootfs, &self.helper.program];
         reach.extend(self.screen.as_deref());
-        reach.extend(self.sensors.iter().flat_map(|s| [&*s.socket, &*s.program]));
+        reach.extend(self.hals.iter().flat_map(|s| [&*s.socket, &*s.program]));
         reach.extend(self.vulkan.as_deref());
         reach
     }
@@ -1315,6 +1412,7 @@ mod tests {
             nat: false,
             screen: None,
             sensors: None,
+            radio: None,
             vulkan: None,
             limits: Limits::default(),
         }
@@ -1557,7 +1655,7 @@ mod tests {
 
     #[test]
     fn the_guest_has_a_sensors_hal_only_with_sensors() {
-        let sensors = Sensors { socket: "/home/u/avd/simee/sensors.sock".into(), program: "/home/u/avd/simee/sensors.dex".into() };
+        let sensors = Hal { socket: "/home/u/avd/simee/sensors.sock".into(), program: "/home/u/avd/simee/sensors.dex".into() };
         let p = plan_of(&Spec { sensors: Some(sensors.clone()), ..spec() }, &host());
         let script = p.script();
         for file in ["/home/u/avd/simee/sensors.sock", "/home/u/avd/simee/sensors.dex"] {
@@ -1574,8 +1672,25 @@ mod tests {
         let rc = written("vendor/etc/init/simee-sensors.rc").expect("started");
         assert!(rc.contains("SimeeSensors /dev/simee-sensors\n") && rc.contains("CLASSPATH /vendor/etc/simee/sensors.dex\n"), "{rc}");
         assert!(!plan_of(&spec(), &host()).script().contains("simee-sensors"));
-        let bad = Sensors { program: "relative".into(), ..sensors };
+        let bad = Hal { program: "relative".into(), ..sensors };
         assert!(Spec { sensors: Some(bad), ..spec() }.validate().is_err());
+    }
+
+    #[test]
+    fn the_guest_has_a_phones_features_only_with_a_radio() {
+        let radio = Hal { socket: "/home/u/avd/simee/radio.sock".into(), program: "/home/u/avd/simee/radio.dex".into() };
+        let script = plan_of(&Spec { radio: Some(radio), ..spec() }, &host()).script();
+        for part in [
+            "SimeeRadio /dev/simee-radio\n    class hal\n    user radio\n",
+            "CLASSPATH /vendor/etc/simee/radio.dex\n",
+            "appops set com.android.phone WRITE_SMS allow\n",
+            "<fqname>IRadioVoice/slot1</fqname>",
+            "<feature name=\"android.hardware.telephony.calling\" />",
+        ] {
+            assert!(script.contains(part), "{part} in {script}");
+        }
+        assert!(!script.contains("telephony.data") && !script.contains("simee-sensors"), "{script}");
+        assert!(!plan_of(&spec(), &host()).script().contains("telephony"));
     }
 
     #[test]

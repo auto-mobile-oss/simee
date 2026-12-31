@@ -16,6 +16,8 @@ on:
       - desktop/assets/**
       - crates/sim-encode/**
       - crates/sim-body/**
+      - player/Cargo.toml
+      - player/scene/**
       - scripts/media/check-clip.py
       - scripts/media/demo-render-clip.json
       - scripts/media/pins/**
@@ -30,6 +32,8 @@ on:
       - desktop/assets/**
       - crates/sim-encode/**
       - crates/sim-body/**
+      - player/Cargo.toml
+      - player/scene/**
       - scripts/media/check-clip.py
       - scripts/media/demo-render-clip.json
       - scripts/media/pins/**

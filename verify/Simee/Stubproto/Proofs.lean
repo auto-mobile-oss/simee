@@ -272,6 +272,33 @@ theorem resumed_spec (t : Thread) :
   unfold Thread.resumed
   cases t <;> simp
 
+/-! ## Requests and forks given up -/
+
+/-- A stub takes another request exactly while every one so far was answered. -/
+theorem may_ask_spec (q : Requests) : q.may_ask ⦃ r => r = true ↔ q = .Open ⦄ := by
+  unfold Requests.may_ask
+  cases q <;> simp
+
+/-- Only an answer keeps the requests open, and nothing opens them again. -/
+theorem answered_spec (q : Requests) (answer : Option Bool) :
+    q.answered answer ⦃ r => r = .Open ↔ q = .Open ∧ answer.isSome ⦄ := by
+  unfold Requests.answered
+  cases q <;> cases answer <;> simp
+
+/-- A process is ended only by a forked process's number, a positive `i32` other than the
+parent's; with none, none is left to say one exactly after a hang-up. -/
+theorem given_up_spec (word parent : U32) (hung_up : Bool) :
+    given_up word parent hung_up ⦃ r => match r with
+      | .End p => p.val = word.val ∧ 0 < word.val ∧ word ≠ parent
+      | .NoProcess => hung_up = true ∧ (word = parent ∨ word.val = 0 ∨ 2147483648 ≤ word.val)
+      | .Look => hung_up = false ∧ (word = parent ∨ word.val = 0 ∨ 2147483648 ≤ word.val) ⦄ := by
+  unfold given_up
+  step with forked_id_spec as ⟨ o, ho ⟩
+  cases o with
+  | some p => simpa using ho
+  | none =>
+    cases hung_up <;> simpa using ho
+
 /-! ## Any run of the supervisor's steps -/
 
 /-- What the supervisor does with a traced thread after its first stop. -/

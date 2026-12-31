@@ -57,7 +57,7 @@ fn with(dir: &Path, image: Option<&Path>, then: &dyn Fn(&Host<'_>)) {
         fonts: "/ll/fonts".into(),
         profile: *LINUX_X86_64.profile,
     };
-    let native = Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so") };
+    let native = Native { dir: dir.join("native"), library: dir.join("native/libhostapp.so"), shaper: PathBuf::new() };
     then(&Host {
         runtime: &runtime,
         framework: &framework,

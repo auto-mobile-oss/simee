@@ -389,7 +389,7 @@ mod tests {
             sim_api::Session::default()
         }));
         for _ in 0..3 {
-            let help = backend.call("help", &Value::Null).expect("help");
+            let help = backend.call("help", &json!({"full": true})).expect("help");
             assert!(help.as_array().is_some_and(|m| m.iter().any(|x| x["method"] == "tap")));
         }
         assert_eq!(*made.lock().expect("count"), 1, "one session for this thread");

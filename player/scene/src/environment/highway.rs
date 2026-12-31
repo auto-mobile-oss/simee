@@ -4,14 +4,14 @@
 use sim_body::environment::{Quality, Resolved, Settings, Weather};
 
 /// The shared block's tag on the road (environment_highway.wgsl's `HIGHWAY_KIND`).
-pub const KIND: u32 = 3;
+pub(crate) const KIND: u32 = 3;
 /// How many of the shared block's vec4s it takes: on, night, the windshield's rain and the road's
 /// curvature, then the car's heading, speed and distance (environment_highway.wgsl reads
 /// `fr.env_extra[0]` and `[1]`).
-pub const VEC4: usize = 2;
+pub(crate) const VEC4: usize = 2;
 
 /// Tags the shared block and writes the drive into it, `t` seconds in (nothing off the road).
-pub fn pack(r: &Resolved, t: f32, u: &mut [f32]) {
+pub(crate) fn pack(r: &Resolved, t: f32, u: &mut [f32]) {
     let Some(d) = &r.drive else { return };
     let mut put = super::block(u, KIND, VEC4);
     put(0, [1.0, r.night(), d.rain, d.curvature_at(t)]);
