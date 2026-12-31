@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # needs: cargo, rustup, python3, an arm64 Linux host
 # `emu` (and the `boot_kernel` example the benchmarks run) for arm64 Linux, built with a profile of an arm64 kernel boot on
-# simee's own arm64 interpreter (docs/research/arm64-build-settings.md), a step at a time:
+# simee's own arm64 interpreter (docs/research/arm64-translator.md), a step at a time:
 #
 #   pgo-arm.sh plain                # the same build without a profile: the one to compare with, and what ships when anything fails
 #   pgo-arm.sh counters             # a build that counts what it runs

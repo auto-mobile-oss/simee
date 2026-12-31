@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # needs: gcc, binutils, cpio, python3, an arm64 Linux host
-# Compares builds of `boot_kernel` (docs/research/arm64-build-settings.md) on simee's own arm64 interpreter, alternating
+# Compares builds of `boot_kernel` (docs/research/arm64-translator.md) on simee's own arm64 interpreter, alternating
 # them round by round on this one host: the kernel's boot to the reboot, and docs/research/arm64-translator/guest-bench.c
 # as the kernel's /init (its user-code phase is a fixed instruction count). Prints one `NAME ROUND KIND VALUE` line each.
 #
@@ -13,6 +13,11 @@ cd "$(dirname "$0")/.."
 image=${1:?usage: soft-arm-build-bench.sh <system-image-dir> <rounds> <name>=<boot_kernel>...}
 rounds=${2:?usage: soft-arm-build-bench.sh <system-image-dir> <rounds> <name>=<boot_kernel>...}
 shift 2
+# `seq` of anything else is empty, and the run would pass having compared nothing.
+[[ $rounds =~ ^[1-9][0-9]*$ ]] || {
+  echo "rounds is a number from 1, not $rounds" >&2
+  exit 1
+}
 dir=${SOFT_ARM_DIR:-$PWD/target/soft-arm-boot}/build-bench
 rm -rf "$dir"
 mkdir -p "$dir/root/dev"

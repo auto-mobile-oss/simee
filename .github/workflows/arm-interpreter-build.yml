@@ -2,7 +2,7 @@ name: arm64 interpreter build settings
 
 # What build settings alone do for simee's arm64 interpreter on a hosted arm64 runner: `dist`'s thin LTO against fat LTO,
 # each with and without a profile of a kernel boot (scripts/release/pgo-arm.sh), compared round by round on one runner
-# (scripts/soft-arm-build-bench.sh). The write-up is docs/research/arm64-build-settings.md. Never a required check.
+# (scripts/soft-arm-build-bench.sh). The write-up is docs/research/arm64-translator.md. Never a required check.
 on:
   workflow_dispatch:
     inputs:
@@ -118,9 +118,11 @@ jobs:
       - name: The image
         run: builds/build-thin-plain/emu -provision 36 -tag default -abi arm64-v8a -no-renderer
       - name: Compare
+        # Through the environment: an input expanded into the script would run as shell.
+        env:
+          ROUNDS: ${{ inputs.rounds || '3' }}
         run: |
-          rounds=${{ inputs.rounds || '3' }}
-          scripts/soft-arm-build-bench.sh "$ANDROID_HOME/system-images/android-36/default/arm64-v8a" "$rounds" \
+          scripts/soft-arm-build-bench.sh "$ANDROID_HOME/system-images/android-36/default/arm64-v8a" "$ROUNDS" \
             thin=builds/build-thin-plain/boot_kernel fat=builds/build-fat-plain/boot_kernel \
             thin-profile=builds/build-thin-profile/boot_kernel fat-profile=builds/build-fat-profile/boot_kernel | tee results.txt
       - name: Binary sizes
