@@ -142,3 +142,70 @@ fn the_thread_pointer_reads_back_what_was_written() {
         assert_eq!(difference, None);
     }
 }
+
+#[test]
+fn a_store_exclusive_to_a_read_only_page_faults_after_its_load_ran() {
+    let (seed, rounds) = run_of("exclusives on a read only page", 20);
+    let mut random = Random(seed);
+    let mut failures = String::new();
+    // LDXR then STXR, and LDXP then STXP, as in `host_flow.rs`: Rs is W0, Rt X3 (and X4) loaded and X5 (and X6) stored.
+    for size in 0..4u32 {
+        for pair in [false, true] {
+            if pair && size < 2 {
+                continue;
+            }
+            let bytes = (1u64 << size) << u32::from(pair);
+            let rt2 = |r: u32| if pair { r } else { 31 };
+            let load = 0x085f_0000 | (size << 30) | (u32::from(pair) << 21) | (rt2(4) << 10) | (1 << 5) | 3;
+            let store = 0x0800_0000 | (size << 30) | (u32::from(pair) << 21) | (rt2(6) << 10) | (1 << 5) | 5;
+            for _ in 0..rounds {
+                let mut state = State::new();
+                state.x = core::array::from_fn(|_| random.value());
+                // Aligned, in block 8, the one that may only be read.
+                state.x[1] = DATA + 8 * faults::BLOCK as u64 + 16 * random.below(8) + bytes * random.below(16 / bytes);
+                let (host, difference) = both(&[load, store], &state, &mut Interpreter::new());
+                if !matches!(host, Outcome::Fault { write: true, why: Refusal::Denied, .. }) {
+                    failures += &format!("{load:08x} {store:08x}: the host said {host:?} at {:x}\n", state.x[1]);
+                }
+                if let Some(difference) = difference {
+                    failures += &format!("{difference}\n");
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "A64DIFF_SEED={seed}: {failures}");
+}
+
+#[test]
+fn cache_maintenance_by_address_on_pages_that_refuse_it_matches_the_host() {
+    // dc zva, dc cvac, dc cvau, dc civac and ic ivau, all of X1.
+    let words = [0xd50b_7421u32, 0xd50b_7a21, 0xd50b_7b21, 0xd50b_7e21, 0xd50b_7521];
+    let (seed, rounds) = run_of("cache maintenance on refused pages", 20);
+    let mut random = Random(seed);
+    let mut failures = String::new();
+    let zva: u64;
+    // SAFETY: reads a register EL0 may read.
+    unsafe { core::arch::asm!("mrs {}, dczid_el0", out(reg) zva, options(nomem, nostack)) };
+    for word in words {
+        // The host's block is its own; the CPU offered has 64 bytes.
+        if word == 0xd50b_7421 && zva & 0x1f != emu_a64cpu::id::DCZID & 0x1f {
+            println!("left out: dc zva, the host's block differs");
+            continue;
+        }
+        for block in [5u64, 6, 7, 8, 9, 10, 11] {
+            for _ in 0..rounds {
+                let mut state = State::new();
+                state.x[1] = DATA + block * faults::BLOCK as u64 + random.below(faults::BLOCK as u64);
+                let image = faults::image(&mut Random(3));
+                let mut host = Host::new();
+                let mut interpreter = Interpreter::new();
+                let found = compare(&mut host, &mut interpreter, &[word], &state, &image, &Allowed::default());
+                if let Some(difference) = found {
+                    failures += &format!("block {block}: {difference}\n");
+                    break;
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "A64DIFF_SEED={seed}: {failures}");
+}
