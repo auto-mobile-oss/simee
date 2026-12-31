@@ -355,6 +355,31 @@ fn ic_of_a_page_drops_that_pages_blocks_and_no_others() {
 }
 
 #[test]
+fn a_block_looked_up_before_is_not_run_once_the_tables_no_longer_lead_to_it() {
+    // mov x0, #1; hvc
+    let mut ours = machine(&[0xd280_0020, HVC]);
+    let mut translator = Translator::new().unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let mut mmu = Box::new(Mmu::new());
+    let mut run = |table: u64| {
+        let mut cpu = cpu(&mut Random(7));
+        cpu.sys.ttbr0 = table;
+        let step = loop {
+            let came = translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step;
+            if came != Step::Next {
+                break came;
+            }
+        };
+        (step, cpu.x[0])
+    };
+    let (step, x0) = run(BASE);
+    assert!(matches!(step, Step::Hypercall(_)) && x0 == 1, "{step:?} {x0}");
+    // A table with nothing in it.
+    let (step, _) = run(BASE + 0x2000);
+    assert!(matches!(step, Step::Exception(_)), "{step:?}");
+}
+
+#[test]
 fn system_registers_in_the_area_and_dc_zva_agree() {
     let program = [
         0xd53b_d040, // mrs x0, tpidr_el0

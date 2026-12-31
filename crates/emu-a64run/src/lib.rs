@@ -39,6 +39,10 @@ use counts::{Class, Counts};
 /// full.
 const CACHE: usize = 64 << 20;
 
+/// How many lookups of a block, and of a fetch's page, are remembered.
+const RECENT: usize = 4096;
+const FETCHES: usize = 64;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("translated code runs on arm64 Linux and macOS hosts only")]
@@ -81,6 +85,25 @@ struct Key {
     mode: Mode,
 }
 
+/// What a lookup of the block at an address came to, good for as long as `generation` is the
+/// translator's.
+#[derive(Clone, Copy)]
+struct Recent {
+    pc: u64,
+    mode: Mode,
+    generation: u64,
+    at: Option<usize>,
+}
+
+/// The physical page a fetch from a virtual page goes to, good for the same time.
+#[derive(Clone, Copy, Default)]
+struct Fetch {
+    page: u64,
+    user: bool,
+    generation: u64,
+    physical: u64,
+}
+
 struct Ram {
     base: u64,
     view: HostView,
@@ -99,6 +122,12 @@ pub struct Translator {
     blocks: HashMap<Key, Option<usize>>,
     /// The physical pages `blocks` has something of, and the keys of each.
     pages: HashMap<u64, Vec<Key>>,
+    /// In front of `blocks` and the page walk, which cost more than the code they lead to.
+    recent: Box<[Recent]>,
+    fetches: Box<[Fetch]>,
+    /// Counts the times the jump caches were emptied: what `recent` and `fetches` hold lasts as
+    /// long as a jump cache entry would.
+    generation: u64,
     ram: Vec<Ram>,
     /// The registers the TLB's entries came from.
     registers: [u64; 5],
@@ -124,6 +153,18 @@ impl Translator {
             exit,
             blocks: HashMap::new(),
             pages: HashMap::new(),
+            recent: vec![
+                Recent {
+                    pc: 0,
+                    mode: Mode { view: 0, memory: false, check_sp: false, lse: false, crc32: false },
+                    generation: 0,
+                    at: None
+                };
+                RECENT
+            ]
+            .into(),
+            fetches: vec![Fetch::default(); FETCHES].into(),
+            generation: 1,
             ram: Vec::new(),
             registers: [0; 5],
             lse: has_lse(),
@@ -166,6 +207,7 @@ impl Translator {
     }
 
     fn empty_jumps(&mut self) {
+        self.generation += 1;
         for view in 0..area::VIEWS {
             for entry in 0..area::JUMPS {
                 self.area.set(area::jump_cache(view) + 16 * entry, area::empty_jump(entry));
@@ -255,8 +297,7 @@ impl Translator {
             self.counts.untranslated_state += 1;
             return;
         }
-        let access = Access { reach: Reach::Fetch, unprivileged: cpu.pstate.el == 0 };
-        let Some(physical) = self.walk(cpu, cpu.pc, access) else { return };
+        let Some(physical) = self.fetch(cpu, cpu.pc) else { return };
         let mut word = [0; 4];
         if let Some((ram, offset)) = self.ram(physical, 4)
             && ram.view.read(offset, &mut word)
@@ -309,6 +350,19 @@ impl Translator {
         normal(cpu, page).then(|| emu_a64walk::physical(page, va))
     }
 
+    /// The physical address a fetch from `va` goes to.
+    fn fetch(&mut self, cpu: &CpuState, va: u64) -> Option<u64> {
+        let (page, user) = (va >> 12, cpu.pstate.el == 0);
+        let slot = page as usize % FETCHES;
+        let known = self.fetches[slot];
+        if known.generation == self.generation && known.page == page && known.user == user {
+            return Some(known.physical | (va & 0xfff));
+        }
+        let physical = self.walk(cpu, va, Access { reach: Reach::Fetch, unprivileged: user })?;
+        self.fetches[slot] = Fetch { page, user, generation: self.generation, physical: physical & !0xfff };
+        Some(physical)
+    }
+
     /// The block at the PC, made if it has to be.
     fn find(&mut self, cpu: &CpuState, view: u32) -> Option<usize> {
         let pc = cpu.pc;
@@ -316,10 +370,16 @@ impl Translator {
         if cpu.sys.sctlr & sctlr::M == 0 || pc & 3 != 0 {
             return None;
         }
-        let access = Access { reach: Reach::Fetch, unprivileged: cpu.pstate.el == 0 };
-        let physical = self.walk(cpu, pc, access)?;
-        let key = Key { pc, page: physical & !0xfff, mode: self.mode(cpu, view) };
+        let mode = self.mode(cpu, view);
+        let slot = (pc >> 2) as usize % RECENT;
+        let known = self.recent[slot];
+        if known.generation == self.generation && known.pc == pc && known.mode == mode {
+            return known.at;
+        }
+        let physical = self.fetch(cpu, pc)?;
+        let key = Key { pc, page: physical & !0xfff, mode };
         if let Some(&at) = self.blocks.get(&key) {
+            self.recent[slot] = Recent { pc, mode, generation: self.generation, at };
             return at;
         }
         let mut bytes = [0; 4 * emu_a64gen::LIMIT];
@@ -346,6 +406,8 @@ impl Translator {
         self.counts.making_ns += began.elapsed().as_nanos() as u64;
         self.pages.entry(key.page).or_default().push(key);
         self.blocks.insert(key, at);
+        // The generation is read here: making the block may have emptied the cache.
+        self.recent[slot] = Recent { pc, mode, generation: self.generation, at };
         at
     }
 
