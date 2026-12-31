@@ -161,7 +161,8 @@ arm64 (`sim_core::vendor_fix::EXTENSION_LISTS` and `EXTENSION_LISTS_ARM64`), App
 threads at once (API 36 Play Store on KVM, three of GitHub's runners, 2026-12-31, 3,618 processes per arm): 118 were told a short list by the driver as
 shipped and 4 with the change; with the sleeps below, 300 and 2
 ([run 52959245667](https://github.com/auto-mobile-oss/simee/actions/runs/52959245667)). What is left is expected from two threads that find the
-list empty at the same moment, which the driver as shipped has too.
+list empty at the same moment, which the driver as shipped has too. On arm64, the same test on an Apple silicon Mac (API 36 `google_apis` and Play Store and
+API 35 `google_apis`, 2026-12-31): 155 of 1,347 processes were told a short list by the driver as shipped, 2 of 1,343 with the change.
 
 **The graphics driver's waits, for less CPU, off unless you ask (#5470, #6310).** When Android's graphics driver needs an answer from the renderer, it looks for it
 again and again, and sleeps only after 50 million empty looks, so in practice never. In a scroll that took 47% of the guest's CPU. emu leaves the driver as shipped
