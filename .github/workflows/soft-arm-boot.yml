@@ -131,7 +131,6 @@ jobs:
         env:
           SOFT_ARM_EMU_ARGS: -append-userspace-opt androidboot.hardware.gltransport=${{ matrix.transport }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
-          EMU_GPU_TRACE: "1"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
