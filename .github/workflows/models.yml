@@ -11,6 +11,7 @@ on:
       - crates/sim-android/src/display.rs
       - docs/specs/**
       - scripts/check-loom.sh
+      - crates/emu-shootdown/**
       - scripts/check-specs.sh
       - scripts/tlala-fetch.sh
       - crates/emu-vmm/src/vcpu.rs
@@ -30,6 +31,7 @@ on:
       - crates/sim-android/src/display.rs
       - docs/specs/**
       - scripts/check-loom.sh
+      - crates/emu-shootdown/**
       - scripts/check-specs.sh
       - scripts/tlala-fetch.sh
       - crates/emu-vmm/src/vcpu.rs
