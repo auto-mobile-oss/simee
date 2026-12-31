@@ -520,10 +520,19 @@ fn car(info: &ConsoleInfo, words: &[&str]) -> String {
     result.unwrap_or_else(|e| format!("KO: {e}"))
 }
 
+/// Turns gravity a quarter, as a device turned clockwise has it.
+pub fn rotate(sensors: &emu_vmm::pipe::sensors::Sensors) -> String {
+    let Some(&[x, y, z]) = sensors.get("acceleration").as_deref() else { return "KO: no accelerometer".into() };
+    for name in ["acceleration", "acceleration-uncalibrated"] {
+        sensors.set(name, vec![-y + 0.0, x + 0.0, z]);
+    }
+    "OK".into()
+}
+
 /// `sensor set <name> <v[:v...]>` / `sensor get <name>` (stock syntax).
-fn sensor(info: &ConsoleInfo, words: &[&str]) -> String {
+pub fn sensor(sensors: &emu_vmm::pipe::sensors::Sensors, fold: Option<&crate::fold::Foldable>, words: &[&str]) -> String {
     match words {
-        ["get", name] => match info.sensors.get(name) {
+        ["get", name] => match sensors.get(name) {
             Some(v) => format!("{name} = {}\r\nOK", v.iter().map(|x| format!("{x}")).collect::<Vec<_>>().join(":")),
             None => format!("KO: unknown sensor '{name}'"),
         },
@@ -531,14 +540,12 @@ fn sensor(info: &ConsoleInfo, words: &[&str]) -> String {
             let parsed: Result<Vec<f32>, _> = values.split(':').map(str::parse).collect();
             match parsed {
                 // A foldable's hinge moves its posture and screen too, as stock's does.
-                Ok(v) if *name == "hinge-angle0" && v.len() == 1 && info.fold.is_some() => {
-                    match info.fold.as_deref().map(|f| f.set_angle(v[0])) {
-                        Some(Err(e)) => format!("KO: {e}"),
-                        _ => "OK".into(),
-                    }
-                }
+                Ok(v) if *name == "hinge-angle0" && v.len() == 1 && fold.is_some() => match fold.map(|f| f.set_angle(v[0])) {
+                    Some(Err(e)) => format!("KO: {e}"),
+                    _ => "OK".into(),
+                },
                 Ok(v) => {
-                    if info.sensors.set(name, v) {
+                    if sensors.set(name, v) {
                         "OK".into()
                     } else {
                         format!("KO: bad sensor '{name}' or value count")
@@ -548,7 +555,7 @@ fn sensor(info: &ConsoleInfo, words: &[&str]) -> String {
             }
         }
         ["status"] => {
-            let names: Vec<&str> = emu_vmm::pipe::sensors::NAMES.iter().copied().filter(|n| info.sensors.advertised(n)).collect();
+            let names: Vec<&str> = emu_vmm::pipe::sensors::NAMES.iter().copied().filter(|n| sensors.advertised(n)).collect();
             format!("{}\r\nOK", names.iter().map(|n| format!("{n}: enabled.")).collect::<Vec<_>>().join("\r\n"))
         }
         _ => "KO: usage: sensor set <name> <v:v:v> | sensor get <name> | sensor status".into(),
@@ -1574,7 +1581,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "ping" => "I am alive!\r\nOK".to_string(),
         "screenshot" => screenshot(info, &words[1..]),
         "event" => event(info, &words[1..]),
-        "sensor" => sensor(info, &words[1..]),
+        "sensor" => sensor(&info.sensors, info.fold.as_deref(), &words[1..]),
         "geo" => geo(info, &words[1..]),
         "power" => power(info, &words[1..]),
         "sms" => sms(info, &words[1..]),
@@ -1603,14 +1610,7 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         // Stock: rotate the device 90° clockwise. Gravity in device coordinates turns the
         // other way, and the guest's auto-rotation follows the accelerometer if it will; the
         // frames turn when the guest reports that it rotated (`crate::instance`'s logcat watch).
-        "rotate" => match info.sensors.get("acceleration").as_deref() {
-            Some(&[x, y, z]) => {
-                info.sensors.set("acceleration", vec![-y + 0.0, x + 0.0, z]);
-                info.sensors.set("acceleration-uncalibrated", vec![-y + 0.0, x + 0.0, z]);
-                "OK".into()
-            }
-            _ => "KO: no accelerometer".into(),
-        },
+        "rotate" => rotate(&info.sensors),
         "finger" => match (words.get(1).copied(), words.get(2).and_then(|v| v.parse::<u32>().ok())) {
             (Some("touch"), Some(id)) if id > 0 => {
                 info.fingerprint.touch(id);

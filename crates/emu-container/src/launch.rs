@@ -90,6 +90,8 @@ pub struct Spec {
     pub nat: bool,
     /// A file of the launching user's that the guest finds, and may write, as [`SCREEN`]: where its frames go.
     pub screen: Option<PathBuf>,
+    /// What the guest's sensors need; without it, it has none.
+    pub sensors: Option<Sensors>,
     /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
     pub vulkan: Option<PathBuf>,
     pub limits: Limits,
@@ -104,6 +106,42 @@ pub const SCREEN: &str = "/dev/simee-screen";
 /// The program that puts the guest's frames there and injects input, `native/SimeeScreen.java` as
 /// `crates/sim-android/native/build.sh` builds it.
 pub static SCREEN_PROGRAM: &[u8] = include_bytes!("../native/SimeeScreen.dex");
+
+/// Files of the launching user's for the guest's sensors HAL: init starts `program` ([`SENSORS_PROGRAM`]), which
+/// connects to `socket` for the sensors' values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sensors {
+    pub socket: PathBuf,
+    pub program: PathBuf,
+}
+
+/// Where the guest finds [`Sensors::socket`] and [`Sensors::program`].
+const SENSORS_SOCKET: &str = "/dev/simee-sensors";
+const SENSORS_DEX: &str = "/vendor/etc/simee/sensors.dex";
+
+/// The sensors HAL, `native/SimeeSensors.java` as `crates/sim-android/native/build.sh` builds it.
+pub static SENSORS_PROGRAM: &[u8] = include_bytes!("../native/SimeeSensors.dex");
+
+/// Tells Android that it has a sensors HAL, which the framework then waits for.
+const SENSORS_MANIFEST: &str = r#"<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.sensors</name>
+        <transport>hwbinder</transport>
+        <version>1.0</version>
+        <interface>
+            <name>ISensors</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>
+"#;
+
+/// init's service for [`SENSORS_PROGRAM`].
+fn sensors_rc() -> String {
+    format!(
+        "service simee-sensors /system/bin/app_process -Xmx16m /system/bin SimeeSensors {SENSORS_SOCKET}\n    class hal\n    user system\n    group system\n    setenv CLASSPATH {SENSORS_DEX}\n"
+    )
+}
 
 /// Whether the guest's adbd asks for an authorized key. The pinned image ships with it off
 /// (`ro.adb.secure=0`), which is safe only because the port is on loopback; with keys, other users
@@ -314,6 +352,8 @@ pub struct Plan {
     pub rootfs: PathBuf,
     /// [`Spec::screen`].
     pub screen: Option<PathBuf>,
+    /// [`Spec::sensors`].
+    pub sensors: Option<Sensors>,
     /// [`Spec::vulkan`].
     pub vulkan: Option<PathBuf>,
     /// [`Spec::limits`].
@@ -385,6 +425,10 @@ impl Spec {
         if let Some(screen) = &self.screen {
             check_path("the screen's file", screen)?;
         }
+        if let Some(sensors) = &self.sensors {
+            check_path("the sensors' socket", &sensors.socket)?;
+            check_path("the sensors' program", &sensors.program)?;
+        }
         if let Some(driver) = &self.vulkan {
             check_path("the Vulkan driver", driver)?;
         }
@@ -412,6 +456,12 @@ impl Spec {
         }
         Ok(())
     }
+}
+
+/// A file of the host's at `target`, which is made for it.
+fn bound(file: &Path, target: PathBuf) -> [Step; 2] {
+    let mount = Mount { fstype: None, source: file.display().to_string(), target: target.clone(), options: vec![], recursive: false };
+    [Step::Touch(target), Step::Mount(mount)]
 }
 
 /// The plan for `spec` on the host `view` describes (which optional device nodes it has).
@@ -463,6 +513,20 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     steps.push(Step::Mkdir(ueventd.parent().expect("the file has a directory").to_path_buf()));
     steps.push(Step::Write { path: ueventd, content: format!("{own}\nuevent_socket_rcvbuf_size 64K\n"), mode: 0o644 });
 
+    if let Some(sensors) = &spec.sensors {
+        for (file, content) in [
+            ("vendor/etc/vintf/manifest/simee-sensors.xml", SENSORS_MANIFEST.to_owned()),
+            ("vendor/etc/init/simee-sensors.rc", sensors_rc()),
+        ] {
+            let file = at(file);
+            steps.push(Step::Mkdir(file.parent().expect("the file has a directory").to_path_buf()));
+            steps.push(Step::Write { path: file, content, mode: 0o644 });
+        }
+        let program = at(SENSORS_DEX.trim_start_matches('/'));
+        steps.push(Step::Mkdir(program.parent().expect("the file has a directory").to_path_buf()));
+        steps.extend(bound(&sensors.program, program));
+    }
+
     if let Some(driver) = &spec.vulkan {
         // The user's own file: container root is another user and can only read it.
         steps.push(Step::Mount(Mount {
@@ -482,9 +546,10 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     steps.push(Step::Mkdir(at("dev")));
     steps.push(mount(Some("tmpfs"), "tmpfs", at("dev"), &["mode=755", "nosuid"]));
     if let Some(screen) = &spec.screen {
-        let target = at(SCREEN.trim_start_matches('/'));
-        steps.push(Step::Touch(target.clone()));
-        steps.push(Step::Mount(Mount { fstype: None, source: screen.display().to_string(), target, options: vec![], recursive: false }));
+        steps.extend(bound(screen, at(SCREEN.trim_start_matches('/'))));
+    }
+    if let Some(sensors) = &spec.sensors {
+        steps.extend(bound(&sensors.socket, at(SENSORS_SOCKET.trim_start_matches('/'))));
     }
     for node in DEVICE_NODES {
         steps.push(Step::Touch(at(&format!("dev/{node}"))));
@@ -628,6 +693,7 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
         state_dir: spec.dir.clone(),
         rootfs: spec.rootfs.clone(),
         screen: spec.screen.clone(),
+        sensors: spec.sensors.clone(),
         vulkan: spec.vulkan.clone(),
         limits: spec.limits,
         idmap,
@@ -770,6 +836,7 @@ impl Plan {
     fn reach(&self) -> Vec<&Path> {
         let mut reach: Vec<&Path> = vec![&self.state_dir, &self.rootfs, &self.helper.program];
         reach.extend(self.screen.as_deref());
+        reach.extend(self.sensors.iter().flat_map(|s| [&*s.socket, &*s.program]));
         reach.extend(self.vulkan.as_deref());
         reach
     }
@@ -1236,6 +1303,7 @@ mod tests {
             adb_auth: AdbAuth::Disabled,
             nat: false,
             screen: None,
+            sensors: None,
             vulkan: None,
             limits: Limits::default(),
         }
@@ -1474,6 +1542,29 @@ mod tests {
         let mount = at(&|s| matches!(s, Step::Mount(m) if m.fstype == Some("binder")));
         let require = at(&|s| matches!(s, Step::Require { .. }));
         assert!(mount < require);
+    }
+
+    #[test]
+    fn the_guest_has_a_sensors_hal_only_with_sensors() {
+        let sensors = Sensors { socket: "/home/u/avd/simee/sensors.sock".into(), program: "/home/u/avd/simee/sensors.dex".into() };
+        let p = plan_of(&Spec { sensors: Some(sensors.clone()), ..spec() }, &host());
+        let script = p.script();
+        for file in ["/home/u/avd/simee/sensors.sock", "/home/u/avd/simee/sensors.dex"] {
+            assert!(script.contains(&format!("step 'mount' '--bind' '{file}' ")), "{script}");
+            assert!(p.reach().contains(&Path::new(file)), "a container sees it under a closed home");
+        }
+        let written = |end: &str| {
+            p.steps.iter().find_map(|s| match s {
+                Step::Write { path, content, .. } if path.ends_with(end) => Some(content.clone()),
+                _ => None,
+            })
+        };
+        assert!(written("vendor/etc/vintf/manifest/simee-sensors.xml").expect("declared").contains("<name>ISensors</name>"));
+        let rc = written("vendor/etc/init/simee-sensors.rc").expect("started");
+        assert!(rc.contains("SimeeSensors /dev/simee-sensors\n") && rc.contains("CLASSPATH /vendor/etc/simee/sensors.dex\n"), "{rc}");
+        assert!(!plan_of(&spec(), &host()).script().contains("simee-sensors"));
+        let bad = Sensors { program: "relative".into(), ..sensors };
+        assert!(Spec { sensors: Some(bad), ..spec() }.validate().is_err());
     }
 
     #[test]
