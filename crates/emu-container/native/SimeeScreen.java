@@ -7,15 +7,20 @@
 // encoded. After the slots, a little-endian long for each says which frame it holds, 0 while it is written. With nobody watching there is no mirror, so nothing is composed twice.
 //
 // Lines on stdin: `watch`, `unwatch`, `touch down|move|up <x> <y> [<x> <y>...]` in pixels of the upright
-// screen, `key <linux keycode>` (pressed and released), `keydown|keyup <linux keycode>`, `wheel <clicks>`. Its end ends the program.
-// Lines on stdout: `ready`, `frame <n> <slot> <width> <height>`, `note <what went wrong>`.
+// screen, `key <linux keycode>` (pressed and released), `keydown|keyup <linux keycode>`, `wheel <clicks>`,
+// `geo <longitude> <latitude> <altitude> <meters per second>` and `geo clear`, each answered with a line. Its end ends the program.
+// Lines on stdout: `ready`, `frame <n> <slot> <width> <height>`, `note <what went wrong>`,
+// `answer ok` or `answer <why not>`.
 
 import android.graphics.PixelFormat;
 import android.hardware.display.VirtualDisplay;
+import android.location.Location;
+import android.location.provider.ProviderProperties;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.InputDevice;
@@ -36,7 +41,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public final class SimeeScreen {
@@ -76,6 +83,7 @@ public final class SimeeScreen {
         repeats.start();
         SimeeScreen screen = new SimeeScreen(map, slotBytes, new Handler(thread.getLooper()));
         Input input = new Input(new Handler(repeats.getLooper()));
+        Place place = new Place(new Handler(repeats.getLooper()));
         say("ready");
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
         for (String line; (line = in.readLine()) != null; ) {
@@ -99,6 +107,9 @@ public final class SimeeScreen {
                         break;
                     case "keyup":
                         input.keyUp(Integer.parseInt(w[1]));
+                        break;
+                    case "geo":
+                        say("answer " + place.command(w));
                         break;
                     case "wheel":
                         input.wheel(Float.parseFloat(w[1]));
@@ -213,6 +224,86 @@ public final class SimeeScreen {
     }
 
     /** Events the system takes as a user's: injected, as `adb shell input` does, with no process for each. */
+    /**
+     * The GPS: a test provider of Android's location service, which takes one from the shell once that may mock
+     * locations. It gives the place it was told every second, as a receiver does, so an app that asks for a new fix gets one.
+     */
+    private static final class Place implements Runnable {
+        private static final String GPS = "gps", SHELL = "com.android.shell";
+        private static final int EVERY_MS = 1000;
+
+        private final Handler handler;
+        private Object service;
+        private double[] at;
+
+        Place(Handler handler) {
+            this.handler = handler;
+        }
+
+        synchronized String command(String[] w) {
+            try {
+                handler.removeCallbacks(this);
+                if (w[1].equals("clear")) {
+                    if (at != null) call("removeTestProvider", new Class<?>[] {String.class, String.class, String.class}, GPS, SHELL, null);
+                    at = null;
+                    return "ok";
+                }
+                double[] to = new double[4];
+                for (int i = 0; i < to.length; i++) to[i] = Double.parseDouble(w[1 + i]);
+                if (at == null) start();
+                at = to;
+                give();
+                handler.postDelayed(this, EVERY_MS);
+                return "ok";
+            } catch (Exception e) {
+                return cause(e);
+            }
+        }
+
+        private void start() throws Exception {
+            int status = new ProcessBuilder("cmd", "appops", "set", SHELL, "android:mock_location", "allow").start().waitFor();
+            if (status != 0) throw new IOException("the shell may not mock locations (cmd appops ended with " + status + ")");
+            ProviderProperties gps = new ProviderProperties.Builder().setHasSatelliteRequirement(true).setHasAltitudeSupport(true)
+                    .setHasSpeedSupport(true).setHasBearingSupport(true).setAccuracy(ProviderProperties.ACCURACY_FINE)
+                    .setPowerUsage(ProviderProperties.POWER_USAGE_HIGH).build();
+            call("addTestProvider", new Class<?>[] {String.class, ProviderProperties.class, List.class, String.class, String.class},
+                    GPS, gps, Collections.emptyList(), SHELL, null);
+            call("setTestProviderEnabled", new Class<?>[] {String.class, boolean.class, String.class, String.class}, GPS, true, SHELL, null);
+        }
+
+        private void give() throws Exception {
+            Location fix = new Location(GPS);
+            fix.setLongitude(at[0]);
+            fix.setLatitude(at[1]);
+            fix.setAltitude(at[2]);
+            fix.setSpeed((float) at[3]);
+            fix.setBearing(0);
+            fix.setAccuracy(5);
+            fix.setTime(System.currentTimeMillis());
+            fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+            call("setTestProviderLocation", new Class<?>[] {String.class, Location.class, String.class, String.class}, GPS, fix, SHELL, null);
+        }
+
+        @Override
+        public synchronized void run() {
+            if (at == null) return;
+            try {
+                give();
+                handler.postDelayed(this, EVERY_MS);
+            } catch (Exception e) {
+                say("note geo: " + cause(e));
+            }
+        }
+
+        private void call(String method, Class<?>[] types, Object... args) throws Exception {
+            if (service == null) {
+                IBinder binder = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "location");
+                service = Class.forName("android.location.ILocationManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, binder);
+            }
+            Class.forName("android.location.ILocationManager").getMethod(method, types).invoke(service, args);
+        }
+    }
+
     private static final class Input {
         /**
          * What the emulator's keyboard (`qwerty2.kl`, read from Google's API 35 image) makes of a Linux keycode where the

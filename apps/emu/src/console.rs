@@ -669,24 +669,33 @@ fn geo(info: &ConsoleInfo, words: &[&str]) -> String {
         info.gps.clear_fix();
         return "OK".into();
     }
+    match geo_fix(words) {
+        Ok(fix) => {
+            info.gps.set_fix(fix);
+            "OK".into()
+        }
+        Err(why) => format!("KO: {why}"),
+    }
+}
+
+/// The place `geo fix ...` names.
+pub fn geo_fix(words: &[&str]) -> Result<emu_vmm::pipe::gps::Fix, &'static str> {
     let ["fix", rest @ ..] = words else {
-        return "KO: usage: geo fix <longitude> <latitude> [<altitude> [<satellites> [<velocity>]]]".into();
+        return Err("usage: geo fix <longitude> <latitude> [<altitude> [<satellites> [<velocity>]]]");
     };
     let nums: Result<Vec<f64>, _> = rest.iter().map(|w| w.parse::<f64>()).collect();
     match nums.as_deref() {
         Ok([lon, lat, more @ ..]) if more.len() <= 3 && (-180.0..=180.0).contains(lon) && (-90.0..=90.0).contains(lat) => {
-            let fix = emu_vmm::pipe::gps::Fix {
+            Ok(emu_vmm::pipe::gps::Fix {
                 longitude: *lon,
                 latitude: *lat,
                 altitude: more.first().copied().unwrap_or(0.0),
                 satellites: more.get(1).map_or(8, |s| s.clamp(1.0, 12.0) as u32),
                 speed_knots: more.get(2).copied().unwrap_or(0.0),
                 course: 0.0,
-            };
-            info.gps.set_fix(fix);
-            "OK".into()
+            })
         }
-        _ => "KO: bad geo fix arguments (longitude -180..180, latitude -90..90)".into(),
+        _ => Err("bad geo fix arguments (longitude -180..180, latitude -90..90)"),
     }
 }
 
