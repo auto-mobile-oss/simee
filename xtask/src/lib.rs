@@ -783,8 +783,8 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(note("desktop tests", MAC_ONLY_TESTS_NOTE));
         }
     }
-    // The web player's Rust, a workspace of its own: linted and tested for this host, and linted for the browser. Its
-    // wasm build, its size and its JavaScript are CI's player.yml.
+    // The web player's Rust, a workspace of its own: linted and tested for this host (with the scene's compositor, which
+    // no other clippy denies a warning in), and linted for the browser. Its wasm build, its size and its JavaScript are CI's player.yml.
     if mode != Mode::Quick && (mode == Mode::All || touches_player(changed)) {
         let wasm = format!("player clippy ({WASM_TARGET})");
         let player = |label: &str, args: &[&str]| {
@@ -796,14 +796,17 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                 steps.push(skip(label, "a web package: CI's player workflow checks it on Linux"));
             }
         } else {
-            steps.push(player("player clippy", &["clippy", "--workspace", "--all-targets", "--quiet", "--", "-D", "warnings"]));
+            steps.push(player(
+                "player clippy",
+                &["clippy", "--workspace", "--all-targets", "--all-features", "--quiet", "--", "-D", "warnings"],
+            ));
             steps.push(if have.targets.iter().any(|t| t == WASM_TARGET) {
-                let web = ["clippy", "-p", "simee-player-core-web", "-p", "simee-player-scene-web"];
+                let web = ["clippy", "-p", "simee-player-core-web", "-p", "simee-player-scene-web", "-p", "simee-scene"];
                 player(&wasm, &[&web[..], &["--target", WASM_TARGET, "--quiet", "--", "-D", "warnings"]].concat())
             } else {
                 skip(&wasm, &format!("rustup target add {WASM_TARGET}"))
             });
-            steps.push(player("player tests", &["test", "--workspace", "--quiet"]));
+            steps.push(player("player tests", &["test", "--workspace", "--all-features", "--quiet"]));
         }
     }
     // tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a

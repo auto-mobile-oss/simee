@@ -142,6 +142,11 @@ goes in `ALLOWED` in `player/test/packages.mjs`. The package is `"private": true
 `player/size.json` holds the most each part may weigh gzipped. `scripts/check.sh` and `cargo xtask check` format, lint and
 test the player's Rust when `player/` changed; CI's `player.yml` also builds the package, checks its size and loads it.
 
+`player/scene` is the renderer of the desktop's 3D view too (`desktop/Cargo.toml` turns on its `compose` feature, which
+draws in a Rune window), so a change to it or to `player/Cargo.toml` also runs the desktop's steps, here and in CI. Its
+tests draw on the host's GPU and say SKIP without one, unless `SIMEE_REQUIRE_GPU` is set, as `player.yml` sets it on Mesa's
+lavapipe. The desktop's workflows after a merge run them on Metal and on WARP.
+
 ## Developing on Windows
 
 Setup for a contributor who works on a Windows 11 machine. Each step ends with the command that

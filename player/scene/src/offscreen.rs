@@ -8,15 +8,16 @@
 //! HDR input. The picture is uploaded with a mip chain ([`sim_core::frame::mip_chain`]): a device
 //! frame is far larger than the rect it is drawn in a wide shot, and a texture sampled without
 //! mips shimmers as the camera moves. Nothing here reads the clock or the governor: the quality,
-//! the detail and the environment's seconds are arguments, and no pass is timed.
+//! the detail and the environment's seconds are arguments, and no pass is timed. [`Offscreen::new`]
+//! and [`Offscreen::draw`] wait for the GPU on the calling thread; a browser's may not wait, so wasm
+//! has [`Offscreen::request`] and `Offscreen::draw_async` alone.
 //!
 //! The device is framed as the software renderer frames it (`sim_body::scene::describe::solve_with`):
 //! `frame::stage` lays the flat screen in the target and `Job::solve` fits the camera to it, so
 //! both renderers put the device in the same place.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use sim_body::body::{Body, Detail, Face};
@@ -88,27 +89,38 @@ pub struct Offscreen {
 impl Offscreen {
     /// A device and a scene pass for it, or why there is none ("no GPU adapter: ..." on a host
     /// without one).
+    #[cfg(not(target_family = "wasm"))]
     pub fn new() -> Result<Offscreen, String> {
+        block_on(Offscreen::request())
+    }
+
+    /// `Offscreen::new` without a wait: the device comes when the future is done.
+    pub async fn request() -> Result<Offscreen, String> {
         // The scene's shaders are WGSL. `App::compositor` registers Rune's compiler for them; a device
-        // of our own does it here.
-        wgpu::register_wgsl_compiler();
+        // of our own does it here. A browser compiles WGSL itself.
+        #[cfg(not(target_family = "wasm"))]
+        rune_wgsl_gpu::install();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| format!("no GPU adapter: {e}"))?;
-        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("simee scene offscreen"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-            experimental_features: Default::default(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: Default::default(),
-        }))
-        .map_err(|e| format!("no GPU device: {e}"))?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("simee scene offscreen"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                experimental_features: Default::default(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                trace: Default::default(),
+            })
+            .await
+            .map_err(|e| format!("no GPU device: {e}"))?;
         let max_side = device.limits().max_texture_dimension_2d;
         let gpu = Gpu::new(&device, COLOR, true);
         let max_buffer = device.limits().max_buffer_size;
@@ -130,7 +142,22 @@ impl Offscreen {
     }
 
     /// Draws `take` and reads it back.
+    #[cfg(not(target_family = "wasm"))]
     pub fn draw(&mut self, take: &Take<'_>) -> Result<Picture, String> {
+        let readback = self.submit(take)?;
+        Ok(Picture::of_halves(take.size, &readback.rows(&self.device)?))
+    }
+
+    /// Draws `take` and reads it back without a wait: the browser's event loop finishes the future.
+    #[cfg(target_family = "wasm")]
+    pub async fn draw_async(&mut self, take: &Take<'_>) -> Result<Picture, String> {
+        let readback = self.submit(take)?;
+        let mapped = readback.map();
+        Ok(Picture::of_halves(take.size, &readback.read(mapped).await?))
+    }
+
+    /// Draws `take` and submits it, with its copy into a readback.
+    fn submit(&mut self, take: &Take<'_>) -> Result<Readback, String> {
         let job = job_of(take)?;
         let glass = dark();
         let frame = take.frame.unwrap_or(&glass);
@@ -151,7 +178,7 @@ impl Offscreen {
             bg: take.bg,
             other: second.as_ref().map(|(glass, view)| Other { screen: view, glass: *glass }),
         };
-        self.draw_stage(&stage, &job, take.env)
+        self.submit_stage(&stage, &job, take.env)
     }
 
     /// The other screen's `picture` as a texture, the one it has while the picture is the same, or
@@ -214,8 +241,8 @@ impl Offscreen {
         readback.rows(&self.device)
     }
 
-    /// Draws `job` into a target `stage` describes and reads it back.
-    fn draw_stage(&mut self, stage: &Stage<'_>, job: &Job, env: Option<&Draw>) -> Result<Picture, String> {
+    /// Draws `job` into a target `stage` describes and submits it, with its copy into a readback.
+    fn submit_stage(&mut self, stage: &Stage<'_>, job: &Job, env: Option<&Draw>) -> Result<Readback, String> {
         check_size(stage.size, self.max_side)?;
         check_readback(stage.size, RGBA16F_BYTES, self.max_buffer)?;
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("simee scene offscreen") });
@@ -223,7 +250,7 @@ impl Offscreen {
         let Some(targets) = &self.gpu.targets else { return Err("the scene drew nothing".into()) };
         let readback = Readback::copy(&self.device, &mut encoder, targets.resolve.texture(), stage.size, RGBA16F_BYTES);
         self.queue.submit([encoder.finish()]);
-        Ok(Picture::of_halves(stage.size, &readback.rows(&self.device)?))
+        Ok(readback)
     }
 }
 
@@ -386,13 +413,24 @@ impl Readback {
     }
 
     /// Waits for the copy and returns the pixels' bytes, rows tightly packed, top row first.
+    #[cfg(not(target_family = "wasm"))]
     fn rows(self, device: &wgpu::Device) -> Result<Vec<u8>, String> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
+        let mapped = self.map();
         device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("the GPU didn't finish: {e}"))?;
-        rx.recv().map_err(|e| format!("the readback was dropped: {e}"))?.map_err(|e| format!("the readback failed: {e}"))?;
+        block_on(self.read(mapped))
+    }
+
+    /// Asks for the buffer once its copy is done; [`Readback::read`] takes what comes.
+    fn map(&self) -> Mapped {
+        let answer = Arc::new(Mutex::new(Answer::default()));
+        let teller = Teller(answer.clone());
+        self.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| teller.tell(r.map_err(|e| format!("the readback failed: {e}"))));
+        Mapped(answer)
+    }
+
+    /// The pixels' bytes once `mapped` is done, rows tightly packed, top row first.
+    async fn read(self, mapped: Mapped) -> Result<Vec<u8>, String> {
+        mapped.await?;
         let mapped = self.buffer.slice(..).get_mapped_range().map_err(|e| format!("the readback can't be read: {e}"))?;
         let across = self.size.0 as usize * self.bytes;
         let mut out = Vec::with_capacity(across * self.size.1 as usize);
@@ -402,6 +440,53 @@ impl Readback {
         drop(mapped);
         self.buffer.unmap();
         Ok(out)
+    }
+}
+
+/// What became of a buffer's mapping, and who waits to hear it.
+#[derive(Default)]
+struct Answer {
+    told: Option<Result<(), String>>,
+    waker: Option<Waker>,
+}
+
+/// The mapping callback's end of an [`Answer`]. A callback dropped without a call says so, so nothing waits for ever.
+struct Teller(Arc<Mutex<Answer>>);
+
+impl Teller {
+    fn tell(&self, result: Result<(), String>) {
+        let waker = {
+            let mut answer = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            answer.told.get_or_insert(result);
+            answer.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+impl Drop for Teller {
+    fn drop(&mut self) {
+        self.tell(Err("the readback was dropped".into()));
+    }
+}
+
+/// Done when the buffer is mapped, or can't be.
+struct Mapped(Arc<Mutex<Answer>>);
+
+impl Future for Mapped {
+    type Output = Result<(), String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut answer = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match answer.told.clone() {
+            Some(result) => Poll::Ready(result),
+            None => {
+                answer.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
     }
 }
 
@@ -435,7 +520,8 @@ fn f16_to_f32(bits: u16) -> f32 {
 
 /// Runs a future to its end on this thread: the device requests and nothing else wait on anything
 /// but the GPU, so a parked thread woken by the waker is all it takes.
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
+#[cfg(not(target_family = "wasm"))]
+fn block_on<F: Future>(future: F) -> F::Output {
     struct Wake(std::thread::Thread);
     impl std::task::Wake for Wake {
         fn wake(self: Arc<Self>) {
@@ -469,6 +555,24 @@ mod tests {
             assert_eq!(f16_to_f32(bits), value, "{bits:#06x}");
         }
         assert!(f16_to_f32(0x7c00).is_infinite() && f16_to_f32(0x7e00).is_nan());
+    }
+
+    /// A mapping that is told late wakes who waits, and one whose callback is dropped is an error, not a wait
+    /// for ever.
+    #[test]
+    fn a_mapping_ends_when_it_is_told_or_dropped() {
+        for (tell, want) in [(true, Ok(())), (false, Err("the readback was dropped".to_owned()))] {
+            let answer = Arc::new(Mutex::new(Answer::default()));
+            let teller = Teller(answer.clone());
+            let late = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if tell {
+                    teller.tell(Ok(()));
+                }
+            });
+            assert_eq!(block_on(Mapped(answer)), want);
+            late.join().expect("told");
+        }
     }
 
     #[test]

@@ -504,16 +504,17 @@ if [[ $mode != quick ]] && touches '^(desktop/|player/(scene/|Cargo\.toml$))'; t
     printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"
   fi
 fi
-# The web player's Rust, a workspace of its own: linted and tested for this host, and linted for the browser. Its wasm build,
+# The web player's Rust, a workspace of its own: linted and tested for this host (with the scene's compositor, which no
+# other clippy denies a warning in), and linted for the browser. Its wasm build,
 # its size and its JavaScript are CI's player.yml (player/build.sh runs them here).
 if [[ $mode != quick ]] && touches '^player/'; then
-  step "player clippy" cargo clippy --locked --manifest-path player/Cargo.toml --workspace --all-targets --quiet -- -D warnings
+  step "player clippy" cargo clippy --locked --manifest-path player/Cargo.toml --workspace --all-targets --all-features --quiet -- -D warnings
   if installed_target wasm32-unknown-unknown; then
-    step "player clippy (wasm32-unknown-unknown)" cargo clippy --locked --manifest-path player/Cargo.toml -p simee-player-core-web -p simee-player-scene-web --target wasm32-unknown-unknown --quiet -- -D warnings
+    step "player clippy (wasm32-unknown-unknown)" cargo clippy --locked --manifest-path player/Cargo.toml -p simee-player-core-web -p simee-player-scene-web -p simee-scene --target wasm32-unknown-unknown --quiet -- -D warnings
   else
     printf 'check: %-40sskipped: rustup target add %s\n' "player clippy (wasm32-unknown-unknown)" wasm32-unknown-unknown
   fi
-  step "player tests" cargo test --locked --manifest-path player/Cargo.toml --workspace --quiet
+  step "player tests" cargo test --locked --manifest-path player/Cargo.toml --workspace --all-features --quiet
 fi
 # tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a
 # stale lock), without running a model (#3778). Its own files, a crate, or the root manifests changed.

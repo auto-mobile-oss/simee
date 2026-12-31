@@ -43,9 +43,10 @@ const { rust, desktop, ondevice, reach } = await plan({
         ...shared,
       ],
     },
-    // The desktop workspace and the root crates it links: mac-cross-lint's desktop clippy.
+    // The desktop workspace, the root crates it links and the 3D scene it draws with (player/scene, and the manifest that crate
+    // inherits from; `nothing` above takes no path from a check that names it): mac-cross-lint's desktop clippy.
     desktop: {
-      paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "rust-toolchain.toml", ...shared],
+      paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "player/Cargo.toml", "player/scene/**", "rust-toolchain.toml", ...shared],
     },
     // scripts/ci/windows-scope.sh: the Windows test jobs run for a Windows-only file (sim-winpipe, emu-whpx, or a
     // path naming windows outside docs, website and desktop). No job here reads it; it stays because
@@ -217,9 +218,8 @@ await Promise.all([
   repoRules({ report: "repo-rules" }),
   // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in every lock file, and
   // desktop/Cargo.lock stays in step with the root one (`lock-rules stale`) when a lockfile changed.
-  // player/Cargo.lock isn't here yet: mek fails a pull request that adds a lock file. The next change to the player adds it.
   lockRules({
-    second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
+    second: ["desktop/Cargo.lock", "player/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
   ...jobs,

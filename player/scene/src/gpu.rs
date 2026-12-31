@@ -7,7 +7,7 @@
 //! It draws plain data: a [`Shot`] says which body, how it lies, the camera and the light; a [`Stage`]
 //! says how big the target is and where the screen's picture is. `compositor` builds a stage from Rune's
 //! effect slot and `offscreen` builds one from a frame (#3887), so a take draws with the same pass and
-//! shader. Which shot a window draws is `scene::windows`'s.
+//! shader. Which shot a window draws is the desktop's `scene::windows`'s.
 
 /// Black at its own alpha over an opaque target: color blends by alpha, alpha accumulates to 1.
 const FLOOR_SHADOW_BLEND: wgpu::BlendState = wgpu::BlendState {
@@ -59,15 +59,16 @@ use super::layout::{self, STRIDE};
 use super::margins::{companion_rect, screen_rect_sides};
 use super::wgpu;
 
+#[cfg(feature = "compose")]
 pub mod compositor;
 #[path = "offscreen.rs"]
-mod offscreen;
+pub mod offscreen;
 
 const SAMPLES: u32 = 4;
 /// The color format the window draws the scene in: sRGB-encoded on store, so the shader's linear
 /// output blends and shows as the window's own surface does. An offscreen take draws in
 /// [`offscreen::COLOR`] instead (a [`Gpu`]'s `color`).
-const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+pub const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bytes of the frame uniform (`Frame` in scene.wgsl) and of one draw's (`Draw`).
 const FRAME_BYTES: u64 = 224 + environment::VEC4 as u64 * 16;
@@ -80,7 +81,7 @@ const SHADOW_BLUR: f32 = 0.16;
 const FLOOR_GAP: f32 = 0.012;
 
 /// What one frame of the scene is to draw, as plain data: a window reads it from its state
-/// (`scene::windows`), a take from its arguments ([`offscreen`]). [`Job::new`] works out the rest.
+/// (the desktop's `scene::windows`), a take from its arguments ([`offscreen`]). [`Job::new`] works out the rest.
 pub struct Shot {
     /// The body in the finish it is drawn in.
     pub body: Arc<Body>,
@@ -325,7 +326,7 @@ impl Job {
         self.solve_in((size.0 as f32, size.1 as f32), flat)
     }
 
-    /// [`Job::solve`] for a slot of `size` in any unit, `flat` in the same one.
+    /// `Job::solve` for a slot of `size` in any unit, `flat` in the same one.
     fn solve_in(&self, size: (f32, f32), flat: [f32; 3]) -> Solved {
         let root = self.root();
         let shift = self.shift();
@@ -413,7 +414,6 @@ impl Job {
 
     /// Where the point `uv` of the upright frame of `target`'s screen is drawn in the slot, slot
     /// points: the forward path the pointer's ray is the inverse of (for tests, the desktop's too).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn project(&self, size: (f32, f32), data: [f32; 4], target: Target, uv: [f32; 2]) -> [f32; 2] {
         let solved = self.solve_slot(size, data);
         let (body, placement) = match (&self.mate, target) {
@@ -549,7 +549,7 @@ impl MeshKey {
     }
 }
 
-struct Gpu {
+pub struct Gpu {
     /// The format its pipelines and targets draw in.
     color: wgpu::TextureFormat,
     /// Whether its resolved picture can be copied out ([`offscreen`]); the window's can't.
@@ -727,56 +727,56 @@ fn flat(m: &Mat4) -> impl Iterator<Item = f32> + '_ {
 /// What one draw of the scene is given besides the job: the size of its target and the picture its
 /// screens show. The window builds it from Rune's effect slot and backdrop ([`Stage::slot`]); an
 /// offscreen take builds it from a frame ([`offscreen`]). One pass and one shader serve both.
-struct Stage<'a> {
+pub struct Stage<'a> {
     /// The target's size, pixels.
-    size: (u32, u32),
+    pub size: (u32, u32),
     /// The texture the screens sample.
-    screen: &'a wgpu::TextureView,
+    pub screen: &'a wgpu::TextureView,
     /// The first body's screen picture on `screen`: x, y, width and height in texels.
-    rect: [f32; 4],
+    pub rect: [f32; 4],
     /// The second body's, for a pair.
-    mate_rect: Option<[f32; 4]>,
+    pub mate_rect: Option<[f32; 4]>,
     /// Where the flat screen lies in the target: its center off the target's center and its
-    /// height, pixels. The camera frames it ([`Job::solve`]).
-    flat: [f32; 3],
+    /// height, pixels. The camera frames it (`Job::solve`).
+    pub flat: [f32; 3],
     /// Whether `screen` holds sRGB-encoded values the shader must decode: Rune's backdrop does when
     /// the surface blends in sRGB space; a texture of an sRGB format is decoded by the sampler.
-    srgb: bool,
+    pub srgb: bool,
     /// The stage's color, linear, where no environment tints it.
-    bg: [f32; 3],
+    pub bg: [f32; 3],
     /// The other screen of a foldable, when its picture is at hand too (#6295). With it no frames are
     /// kept; the window has none, and shows the copies it kept.
-    other: Option<Other<'a>>,
+    pub other: Option<Other<'a>>,
 }
 
 /// The picture of the display that isn't live: the whole of `screen`, encoded as [`Stage::screen`] is.
-struct Other<'a> {
-    screen: &'a wgpu::TextureView,
+pub struct Other<'a> {
+    pub screen: &'a wgpu::TextureView,
     /// Which display it is, how its picture lies and how lit it is.
-    glass: glasses::Other,
+    pub glass: glasses::Other,
 }
 
 /// Where on a window's frame a scene is drawn.
 #[derive(Clone, Copy, Debug)]
-struct Slot {
+pub struct Slot {
     /// x, y, width and height, window pixels.
-    rect: [f32; 4],
+    pub rect: [f32; 4],
     /// Device pixels per point.
-    scale: f32,
+    pub scale: f32,
     /// What the slot carries: the stage's padding (points), the screen's aspect ratio and the body's
     /// bleed (`screen_rect_sides`).
-    data: [f32; 4],
+    pub data: [f32; 4],
     /// Where the target's (and the backdrop's) pixel (0, 0) is in the window.
-    origin: [f32; 2],
+    pub origin: [f32; 2],
     /// Whether the frame blends in sRGB space: its backdrop then holds sRGB-encoded values.
-    srgb: bool,
+    pub srgb: bool,
 }
 
 impl<'a> Stage<'a> {
     /// The window's: the slot's size, and the flat screen as the stage lays it out (its margins, and
     /// a pair's second screen beside it) on `backdrop`, Rune's copy of the frame. The stage is `bg`,
     /// linear, where no environment tints it.
-    fn slot(slot: &Slot, backdrop: &'a wgpu::TextureView, job: &Job, bg: [f32; 3]) -> Stage<'a> {
+    pub fn slot(slot: &Slot, backdrop: &'a wgpu::TextureView, job: &Job, bg: [f32; 3]) -> Stage<'a> {
         let Slot { rect: r, scale, data, origin, srgb } = *slot;
         let size = ((r[2].round() as u32).max(1), (r[3].round() as u32).max(1));
         // The stage's right margin: the one `data` carries for a body alone, a pair's own.
@@ -797,7 +797,7 @@ impl<'a> Stage<'a> {
 }
 
 impl Gpu {
-    fn new(device: &wgpu::Device, color: wgpu::TextureFormat, readable: bool) -> Gpu {
+    pub fn new(device: &wgpu::Device, color: wgpu::TextureFormat, readable: bool) -> Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene"),
             source: wgpu::ShaderSource::Wgsl(SCENE_WGSL.into()),
@@ -1011,7 +1011,7 @@ impl Gpu {
     /// Renders the body into the MSAA targets and resolves it: `stage` says how big the target is
     /// and where the picture the screens show is, `env` lights it when it has one, and the pass is
     /// timed for the governor when the frame is `metered` (an offscreen take never is).
-    fn draw(
+    pub fn draw(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1264,7 +1264,7 @@ impl Gpu {
     }
 
     /// Draws the resolved scene over `slot`'s rect of a target of `size` pixels and `format`.
-    fn blit(
+    pub fn blit(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1467,14 +1467,11 @@ mod tests {
         assert_eq!((b.alpha.src_factor, b.alpha.dst_factor), (wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha));
     }
 
-    use super::super::margins::{screen_rect, shares};
+    use super::super::margins::{BAND, screen_rect, shares};
     use super::*;
     use sim_body::scene::View as Preset;
     use sim_body::scene::camera::IDENTITY;
     use sim_body::scene::frame::{fixed_panel, margin, place};
-
-    /// The stage's bezel band, points: the padding the window's slot carries.
-    const BAND: f32 = 24.0;
 
     /// A body's buffers are remade when its mesh's detail changes, not only when the body does
     /// (#1551): lavapipe's Low frames drew their parts out of the High mesh's buffers.

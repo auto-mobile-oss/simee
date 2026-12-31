@@ -16,7 +16,7 @@
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::Duration;
 
 use sim_body::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Quality, Resolved};
 
@@ -112,7 +112,7 @@ impl Meter {
     }
 
     /// A frame begins at `now`: its interval, when it continues a run.
-    fn begin(&mut self, now: Instant) {
+    fn begin(&mut self, now: Duration) {
         self.interval = self.cadence.begin(now);
         if let Some(ms) = self.interval {
             self.frames.push(ms);
@@ -194,12 +194,10 @@ pub fn unmetered() {
 
 /// A frame of the scene is about to be recorded: the time since the last one (when it was a
 /// continuous run, [`Cadence`]) is its frame time. Returns when it began, for [`frame_end`].
-pub fn frame_begin() -> Instant {
-    frame_begin_at(Instant::now())
-}
-
-/// [`frame_begin`] at `now`: the clock is the caller's, so a test runs frames on a clock it steps.
-pub fn frame_begin_at(now: Instant) -> Instant {
+///
+/// `now` is the time on the caller's clock, from any fixed start: a browser has no `Instant`, and a
+/// test runs frames on a clock it steps.
+pub fn frame_begin(now: Duration) -> Duration {
     meter(|m| m.begin(now));
     now
 }
@@ -218,15 +216,11 @@ pub struct Metering {
 }
 
 /// The frame's CPU time: encoding the scene, apart from what the GPU then spends. It and the
-/// interval go to the governor as one sample ([`render_sample`]) when the frame
+/// interval go to the governor as one sample (`render_sample`) when the frame
 /// [`Metering::govern`]s.
-pub fn frame_end(began: Instant, metering: Metering) {
-    frame_end_at(began, Instant::now(), metering);
-}
-
-/// [`frame_end`] at `now`, on the caller's clock like [`frame_begin_at`].
-pub fn frame_end_at(began: Instant, now: Instant, metering: Metering) {
-    let cpu = now.saturating_duration_since(began).as_secs_f32() * 1000.0;
+/// `now` is on the clock [`frame_begin`] was given.
+pub fn frame_end(began: Duration, now: Duration, metering: Metering) {
+    let cpu = now.saturating_sub(began).as_secs_f32() * 1000.0;
     let (row, step) = meter(|m| {
         // A frame lit only by a split pane draws at the governor's quality: the log says so.
         let drawn = metering.drawn.or(metering.govern.then_some((m.governor.quality(), false)));
@@ -550,7 +544,6 @@ mod tests {
     use super::jog::jogging;
     use super::*;
     use sim_body::environment::{Coating, Hold, Settings, Weather};
-    use std::time::Duration;
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
@@ -699,11 +692,11 @@ mod tests {
             reset_meter();
             // 16 ms frames of 3 ms CPU on a stepped clock (#1512), each with 30 ms of GPU time.
             let mut clock = Clock::new();
-            let _ = frame_begin_at(clock.0);
+            let _ = frame_begin(clock.0);
             for _ in 0..200 {
-                let began = frame_begin_at(clock.advance(13));
+                let began = frame_begin(clock.advance(13));
                 gpu_sample(30.0, epoch());
-                frame_end_at(began, clock.advance(3), AUTO);
+                frame_end(began, clock.advance(3), AUTO);
             }
             set_log(None, |_| {});
             let text = String::from_utf8(sink.0.lock().unwrap_or_else(|e| e.into_inner()).clone()).expect("utf-8");
@@ -766,11 +759,11 @@ mod tests {
                 reset_meter();
                 let epoch = super::epoch();
                 let mut clock = Clock::new();
-                let _ = frame_begin_at(clock.0);
+                let _ = frame_begin(clock.0);
                 for _ in 0..200 {
-                    let began = frame_begin_at(clock.advance(13));
+                    let began = frame_begin(clock.advance(13));
                     gpu_sample(30.0, super::epoch());
-                    frame_end_at(began, clock.advance(3), metering);
+                    frame_end(began, clock.advance(3), metering);
                 }
                 let fed = meter(|m| m.governor.quality());
                 // A reset from another module's window test (it bumps the epoch, as a step does,
@@ -939,14 +932,14 @@ mod tests {
     }
 
     /// A clock the tests step: frames begin and end at the times it reads, however loaded the host.
-    struct Clock(Instant);
+    struct Clock(Duration);
 
     impl Clock {
         fn new() -> Self {
-            Clock(Instant::now())
+            Clock(Duration::from_secs(5))
         }
 
-        fn advance(&mut self, ms: u64) -> Instant {
+        fn advance(&mut self, ms: u64) -> Duration {
             self.0 += Duration::from_millis(ms);
             self.0
         }
@@ -964,18 +957,18 @@ mod tests {
             reset_meter();
             let epoch = super::epoch();
             let mut clock = Clock::new();
-            let began = frame_begin_at(clock.0);
-            frame_end_at(began, clock.advance(5), AUTO);
+            let began = frame_begin(clock.0);
+            frame_end(began, clock.advance(5), AUTO);
             let opening = meter(|m| m.frames.report());
             let cpu = meter(|m| m.cpu.report().map(|r| r.max_ms.round()));
-            let _ = frame_begin_at(clock.advance(11));
+            let _ = frame_begin(clock.advance(11));
             let first = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
-            let _ = frame_begin_at(clock.advance(20));
+            let _ = frame_begin(clock.advance(20));
             let second = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
             let before = meter(|m| m.frames.report().map(|r| r.avg_ms));
-            let _ = frame_begin_at(clock.advance(5000));
+            let _ = frame_begin(clock.advance(5000));
             let after = meter(|m| m.frames.report().map(|r| r.avg_ms));
-            let _ = frame_begin_at(clock.advance(30));
+            let _ = frame_begin(clock.advance(30));
             let resumed = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
             if super::epoch() != epoch {
                 continue;
@@ -1046,11 +1039,11 @@ mod tests {
     /// (each with the generation it was recorded under) are delivered, and the frame ends.
     /// The frames are 16 ms apart with 3 ms of CPU time, on the test's clock.
     fn metered_frame(clock: &mut Clock, arrivals: &[(f32, u32)]) {
-        let began = frame_begin_at(clock.advance(13));
+        let began = frame_begin(clock.advance(13));
         for &(ms, epoch) in arrivals {
             gpu_sample(ms, epoch);
         }
-        frame_end_at(began, clock.advance(3), AUTO);
+        frame_end(began, clock.advance(3), AUTO);
     }
 
     /// #1493: a readback comes 1-3 frames late, so after a step down the next frames' samples
@@ -1085,15 +1078,15 @@ mod tests {
         reset_meter();
         let e = epoch();
         let mut clock = Clock::new();
-        let _ = frame_begin_at(clock.0);
-        let began = frame_begin_at(clock.advance(16));
+        let _ = frame_begin(clock.0);
+        let began = frame_begin(clock.advance(16));
         gpu_sample(5.0, e);
         gpu_sample(7.0, e);
         gpu_sample(9.0, e.wrapping_add(1));
-        frame_end_at(began, clock.advance(3), AUTO);
+        frame_end(began, clock.advance(3), AUTO);
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "two panes, 5 + 7 ms, and the stale one dropped");
-        let began = frame_begin_at(clock.advance(13));
-        frame_end_at(began, clock.advance(3), AUTO);
+        let began = frame_begin(clock.advance(13));
+        frame_end(began, clock.advance(3), AUTO);
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "a frame with no fresh sample keeps the last sum");
     }
 }

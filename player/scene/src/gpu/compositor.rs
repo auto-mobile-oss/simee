@@ -7,9 +7,11 @@
 //! a still scene costs nothing.
 //!
 //! It knows Rune and nothing of the app: a window it draws in is a [`Target`] (#1766), which says
-//! what its frame's scenes are. The one render loop that draws them is [`Scene::render_jobs`], and
+//! what its frame's scenes are. The one render loop that draws them is `Scene::render_jobs`, and
 //! `Compositor` is implemented once over that trait, so a new kind of window adds an impl and leaves
 //! the loop alone.
+
+use std::time::Duration;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
@@ -43,6 +45,9 @@ pub trait Target: Sized + 'static {
 
     /// This frame's scenes.
     fn scenes(f: &Frame<'_, Self>) -> Scenes;
+
+    /// The time on the window's clock, from any fixed start: what a metered frame is timed by.
+    fn now() -> Duration;
 }
 
 /// The 3D view's compositor (see the module docs). What it holds was made for `device` and goes with it.
@@ -58,7 +63,7 @@ pub struct Scene {
 }
 
 /// The one compositor for every window the 3D view is drawn in (#1766): each window's own part,
-/// what its frame's scenes are, is its [`Target`] impl; the loop is [`Scene::render_jobs`].
+/// what its frame's scenes are, is its [`Target`] impl; the loop is `Scene::render_jobs`.
 impl<S: Target> Compositor<S> for Scene {
     fn render(&mut self, f: &mut Frame<'_, S>) {
         self.note_adapter(f);
@@ -110,7 +115,7 @@ impl Scene {
     /// Draws the window's scene (`job`, the stage's own 3D view, lit by `env`) and each pane's
     /// (`panes`, by effect mark, each lit by its own) behind the UI, every scene's pass timed for
     /// the governor when the frame is `metered`.
-    fn render_jobs<S: 'static>(&mut self, f: &mut Frame<'_, S>, scenes: Scenes) {
+    fn render_jobs<S: Target>(&mut self, f: &mut Frame<'_, S>, scenes: Scenes) {
         let Scenes { job, env, panes, metered, metering, bg } = scenes;
         // A pane that left 3D lets go of its targets.
         self.panes.retain(|(mark, _)| panes.iter().any(|(m, ..)| m == mark));
@@ -139,7 +144,7 @@ impl Scene {
         gpu.ready = false;
         let side = &mut self.panes;
         side.iter_mut().for_each(|(_, g)| g.ready = false);
-        let began = metered.then(environment::frame_begin);
+        let began = metered.then(|| environment::frame_begin(S::now()));
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
             let (gpu, job, lit) = match (site.mark == MARK, &job) {
                 (true, Some(job)) => (&mut *gpu, job, env.as_ref()),
@@ -162,7 +167,7 @@ impl Scene {
         });
         self.drew = gpu.ready || side.iter().any(|(_, g)| g.ready);
         if let Some(began) = began {
-            environment::frame_end(began, metering);
+            environment::frame_end(began, S::now(), metering);
         }
     }
 }

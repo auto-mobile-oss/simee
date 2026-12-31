@@ -3206,6 +3206,7 @@ dependencies = [
  "simee-netshape",
  "simee-plan",
  "simee-recording",
+ "simee-scene",
  "windows-sys 0.61.2",
  "winresource",
 ]
@@ -3482,6 +3483,18 @@ dependencies = [
  "rustls",
  "str0m",
  "webpki-roots",
+]
+
+[[package]]
+name = "simee-scene"
+version = "0.0.0"
+dependencies = [
+ "rune",
+ "rune-gpu",
+ "rune-wgsl-gpu",
+ "serde_json",
+ "simee-body",
+ "simee-core",
 ]
 
 [[package]]

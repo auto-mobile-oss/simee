@@ -251,6 +251,10 @@ jobs:
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
+      # The 3D view's renderer has its own tests in the player's workspace (player/scene): its offscreen takes on Metal.
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
+        run: cd player && cargo test --locked -p simee-scene
       # As in post-merge-desktop-linux.yml, before the entry is saved (#1977).
       - if: ${{ matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.desktop-cache.outputs.cache-hit != 'true' }}
         name: Leave simee's crates out of the cache

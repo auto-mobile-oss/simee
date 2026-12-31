@@ -97,7 +97,7 @@ const fn lit(base: [f32; 3], metallic: f32, roughness: f32) -> Material {
     Material { base, metallic, roughness, shows: Shows::Nothing }
 }
 
-// The desktop's palette (`desktop/src/scene/layout.rs`), base colors and roughness alike; the
+// The desktop's palette (`player/scene/src/layout.rs`), base colors and roughness alike; the
 // patterned kinds (leather grain, carbon weave, glows) are drawn plain.
 const BLACK_GLASS: Material = lit([0.003, 0.003, 0.004], 0.0, 0.03);
 const CAMERA: Material = lit([0.002, 0.003, 0.008], 0.0, 0.03);
