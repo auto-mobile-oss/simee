@@ -131,6 +131,7 @@ rustup target add wasm32-unknown-unknown       # once
 player/build.sh                                # both wasm modules, the JavaScript, the size check
 node --test 'player/test/*.test.mjs'           # needs no package and no build
 node --test 'player/test/built/*.test.mjs'     # after a build
+(cd player && SIMEE_UPDATE_GOLDEN=1 cargo test -p simee-player-core-web --test corpus)   # writes player/test/corpus.json anew
 CHROME_BIN=$(scripts/chrome-fetch.sh) node player/test/webgpu.mjs   # can this Chrome draw with WebGPU?
 # The 3D module on that Chrome's software WebGPU, built with what the test needs
 SCENE_CHECKS=$(player/build.sh --checks | tail -n 1) CHROME_BIN=$(scripts/chrome-fetch.sh) \

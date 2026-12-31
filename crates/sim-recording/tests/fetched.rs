@@ -403,6 +403,35 @@ fn a_list_that_would_be_fetched_or_kept_again_and_again_is_refused() {
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
+/// While it records, a page asks for the list again: what it has more is added, and frames keep their places.
+#[test]
+fn a_list_that_has_grown_adds_its_segments_to_the_open_video() {
+    let (whole, m) = (files("segments"), manifest("segments"));
+    let list = String::from_utf8(whole["video/index.jsonl"].clone()).unwrap();
+    let want = Page::open(&whole, &m, Form::Segments).unwrap().walk().unwrap();
+    // One line, a torn second one, then all.
+    let first = list.find('\n').unwrap() + 1;
+    let mut early = whole.clone();
+    early.insert("video/index.jsonl".into(), list.as_bytes()[..first + 5].to_vec());
+    let mut page = Page::open(&early, &m, Form::Segments).unwrap();
+    let begun = page.walk().unwrap();
+    assert!(!begun.is_empty() && begun.len() < want.len());
+    let last = page.find(|d| d.frame_at(u64::MAX)).unwrap().unwrap();
+    page.files = &whole;
+    for _ in 0..2 {
+        page.fetch(page.demux.need_more()).unwrap();
+        assert_eq!(page.demux.frame(last), begun.last().cloned(), "it is where it was");
+        assert_eq!(page.walk().unwrap(), want);
+    }
+    // A list without what it had is of another recording, or lost its start.
+    let total = |s: &str| s.len() as u64;
+    for other in ["", &list[..first], &list[first..]] {
+        assert_eq!(page.demux.feed("video/index.jsonl", 0, other.as_bytes(), total(other)).unwrap_err().kind(), "changed");
+    }
+    assert_eq!(page.walk().unwrap(), want, "and what was there stays");
+    assert!(Page::open(&files("webm"), &manifest("webm"), Form::Webm).unwrap().demux.need_more().is_empty());
+}
+
 /// A list whose times are all wrong costs a bounded number of requests, not one for each segment.
 #[test]
 fn a_list_far_from_its_segments_ends_the_search() {

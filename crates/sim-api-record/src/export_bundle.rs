@@ -277,12 +277,60 @@ fn is_own(name: &str) -> bool {
 /// The files of `video/` or `audio/` that simee writes there, by their paths in the recording. Any
 /// other file is none of the recording's, and nobody knows what it holds.
 fn files_of(dir: &Path, sub: &str) -> Result<BTreeSet<String>, String> {
-    let is_media = |n: &str| match sub {
-        "video" => n == "index.jsonl" || (n.starts_with("init") && n.ends_with(".mp4")) || (n.starts_with("seg-") && n.ends_with(".m4s")),
-        _ => n == "index.jsonl" || (n.starts_with("seg-") && n.ends_with(".pcm")),
-    };
     let entries = entries_of(dir, sub)?.into_iter();
-    Ok(entries.filter(|(n, kind)| kind.is_file() && is_media(n)).map(|(n, _)| format!("{sub}/{n}")).collect())
+    Ok(entries.filter(|(n, kind)| kind.is_file() && is_media(sub, n)).map(|(n, _)| format!("{sub}/{n}")).collect())
+}
+
+/// Whether simee writes a file `name` in `video/` or `audio/` (`sub`).
+fn is_media(sub: &str, name: &str) -> bool {
+    match sub {
+        "video" => {
+            name == "index.jsonl"
+                || (name.starts_with("init") && name.ends_with(".mp4"))
+                || (name.starts_with("seg-") && name.ends_with(".m4s"))
+        }
+        _ => name == "index.jsonl" || (name.starts_with("seg-") && name.ends_with(".pcm")),
+    }
+}
+
+/// Whether the file at `path` of a recording may be shown to whoever may read the recording but not its secrets: the
+/// video and the sound, as in a redacted bundle; the device states and the samples, whose rows are simee's own names and
+/// numbers, with their indexes; and the manifest, but only as a redacted bundle has it. Not what a newer simee adds.
+pub fn is_plain_file(path: &str) -> bool {
+    match path.split_once('/') {
+        Some((sub @ ("video" | "audio"), name)) => !name.contains('/') && is_media(sub, name),
+        _ => matches!(path, "manifest.json" | WEBM | device_state::FILE | "device_state.idx" | SAMPLES | "perf/samples.idx"),
+    }
+}
+
+/// Takes out of `m` what a bundle without `reveal` doesn't say. Paths under a home directory go in [`manifest_bytes`].
+fn redact_manifest(m: &mut Manifest) {
+    m.attachments.clear();
+    m.redaction.state = "redacted".into();
+    m.redaction.rules = redact::RULES;
+    for label in m.tracks.client.iter_mut().filter_map(|t| t.label.as_mut()) {
+        *label = redact::scrub_string(label);
+    }
+}
+
+/// `m` as a file, without home directories unless `reveal`.
+fn manifest_bytes(m: &Manifest, reveal: bool) -> Result<Vec<u8>, String> {
+    let mut manifest = serde_json::to_value(m).map_err(|e| format!("manifest: {e}"))?;
+    if !reveal {
+        // Warnings name files; a device's name or a label may be a path.
+        redact::mask_home_in(&mut manifest, redact::Home::host());
+    }
+    serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest: {e}"))
+}
+
+/// The manifest `raw` of the recording at `dir` as a redacted bundle would have it, but for what a bundle counts and leaves out
+/// itself: all the tracks this simee knows stay named.
+pub(super) fn plain_manifest(dir: &Path, raw: &[u8]) -> Result<Vec<u8>, String> {
+    let mut m = Manifest::parse(raw).map_err(|e| format!("manifest.json: {e}"))?;
+    redact_manifest(&mut m);
+    let known = client_tracks(&m).map(|t| t.file.clone()).collect();
+    leave_tracks(dir, &mut m, &known, &mut LeftOut::default())?;
+    manifest_bytes(&m, false)
 }
 
 /// Names what `video/` or `audio/` (with `files` in it) has lost: its index, or what the index names.
@@ -882,12 +930,7 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         let lost = left.paths();
         copy.attachments.retain(|a| !skipped.contains(&a.path) && !lost.contains(&a.path));
     } else {
-        copy.attachments.clear();
-        copy.redaction.state = "redacted".into();
-        for label in copy.tracks.client.iter_mut().filter_map(|t| t.label.as_mut()) {
-            *label = redact::scrub_string(label);
-        }
-        copy.redaction.rules = redact::RULES;
+        redact_manifest(&mut copy);
         copy.redaction.tracks = touched.iter().map(|t| (*t).to_owned()).collect();
         for a in &m.attachments {
             left.add_named(job.dir, &a.path, why::NOT_REDACTABLE)?;
@@ -923,12 +966,7 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         add_rest(job.dir, "", &known, &mut left)?;
         left.finish(&earlier, &held);
         left.write(&mut copy);
-        let mut manifest = serde_json::to_value(&copy).map_err(|e| format!("manifest: {e}"))?;
-        if !job.reveal {
-            // Warnings name files; a device's name or a label may be a path.
-            redact::mask_home_in(&mut manifest, redact::Home::host());
-        }
-        let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest: {e}"))?;
+        let manifest = manifest_bytes(&copy, job.reveal)?;
         #[cfg(test)]
         if let Some((dir, hook)) = AFTER_LIST.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut()
             && dir == job.dir

@@ -2,25 +2,47 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
-Not published. Runs the same instructions on the host's CPU and on `emu-a64interp` from the same random state and
-compares every bit (arm64 hosts only, Linux and macOS; elsewhere the tests are empty). A form the host lacks is left
-out and named.
+Not published. Runs the same instructions on two executors from the same random state and compares every bit: the
+host's CPU against `emu-a64interp` (`tests/host_*.rs`, arm64 hosts only, Linux and macOS; elsewhere those tests are
+empty), and, once there is one, the translator against the interpreter, on any host. An executor is anything that
+implements `exec::Executor`; the cases, the memory and the comparison don't depend on which two are compared. A
+form the host lacks is left out and named.
 
+- `corpus/`: the words and states each comparison runs, grouped by operation and shape: `general.rs` (data processing,
+  loads, stores, ordered accesses, atomics), `fp.rs` (floating point and SIMD, with values at the edges of their
+  formats), `faults.rs` (loads and stores against pages that are not there, read only pages, page crossings,
+  misaligned ordered accesses and an SP base), `stack.rs` (SP as an operand), and in `mod.rs` `compare_all`, which runs every group on two executors.
+- `exec.rs`: `Executor`, the `State` and `Image` a case runs on, `Outcome` (done, a fault with its address, direction
+  and kind, undefined, another exception), `Interpreter` as an executor, `compare` and what two runs may differ on.
+- `guest.rs`: the interpreter's memory and the translation table it walks, with a page-by-page form for faults.
+- `lib.rs` (what is public)
+- `rng.rs`: `A64DIFF_SEED`, `A64DIFF_ROUNDS` and the random numbers.
+- `tests/common/executor.rs`: the host's CPU as an `Executor`: a page of code, a mapping with the image's page
+  permissions, the signals a refused instruction or access sends turned into an `Outcome` (the kernel's syndrome
+  where it passes one on).
+- `tests/common/mod.rs`: the page of host code, `host_has` (which features the host has), the signal handler of the
+  refused instructions.
+- `tests/executors.rs`: the harness on any host: it finds a wrong register, flag, vector, byte or outcome, and the
+  interpreter agrees with itself without what it keeps between instructions (also on faults).
 - `tests/host.rs`: integer data processing written as assembly.
-- `tests/host_general.rs`: random words of every general data processing, load, store (each address form), ordered,
-  `CASP` and atomic group the decoder knows.
-- `tests/host_fp.rs`: the same for floating point and SIMD, vector loads and stores among them, from random V
-  registers, `FPCR`, `FPSR`, flags and memory.
+- `tests/host_faults.rs`: `corpus::faults` against the host, `BRK` and what EL0 may not run, misaligned exclusives and
+  SP, `TPIDR_EL0`.
 - `tests/host_flow.rs`: exclusives in their sequences, branches, PC-relative forms, the system instructions EL0 may
   run, and some it may not.
-- `tests/common/mod.rs`: the seed, the page of host code, the guest's memory, the host's features.
+- `tests/host_fp.rs`: floating point and SIMD, vector loads and stores among them, from random V registers, `FPCR`,
+  `FPSR`, flags and memory.
+- `tests/host_general.rs`: random words of every general data processing, load, store (each address form), ordered,
+  `CASP` and atomic group the decoder knows.
 
 `A64DIFF_SEED` and `A64DIFF_ROUNDS` change which cases and how many; each test prints both. What the two CPUs may
 differ on is allowed where it arises and says why: `FPCR` and `FPSR` bits that are RES0 on the CPU offered, `FJCVTZS`'s Z flag
-for a flushed denormal, and nothing else. `.github/workflows/a64-diff-nightly.yml` runs it on a Linux arm64 runner and
-a Mac each night (simee#6231).
+for a flushed denormal, which byte of a split access a fault names, and which bytes of a store that faulted midway were
+written (the 64 around the fault). `.github/workflows/a64-diff-nightly.yml` runs it on a Linux arm64 runner and
+a Mac each night and on a push that touches what is compared (simee#6231).
 
-Not compared: `SVC`, `BRK`, `WFI`, `WFE`, the counters and ID registers, the pointer authentication hints, `SP` as an
-operand, misaligned ordered and atomic accesses, and what EL1 does.
+A translator's test is `corpus::compare_all` and `corpus::faults::compare_all` with `Interpreter` as the reference and
+the translator's `Executor` as the other (docs/design/arm64-translator.md).
 
-- `lib.rs` (nothing: the comparisons are under `tests/`)
+Not compared: `SVC` (it reaches the host's kernel), `WFI` and `WFE` (the kernel decides), the counters and ID
+registers (each CPU's own), the pointer authentication hints, a misaligned ordered or atomic access inside 16 bytes
+(FEAT_LSE2), `DC ZVA` and cache maintenance on pages that fault, and what EL1 does.

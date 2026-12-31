@@ -4,7 +4,9 @@
 //! can't make a system call (its filter traps all) or end a stop, and everything the supervisor learns of a thread that
 //! ran guest code is the kernel's word: the stop from `waitpid`, the signal from `PTRACE_GETSIGINFO` and the registers
 //! from `PTRACE_GETREGSET`. It reads no memory such a thread can write. The mailboxes carry only what a thread says as
-//! it starts, before any guest code runs in its process. Every wait has a limit.
+//! it starts, before any guest code runs in its process. Every wait has a limit. A stub that leaves a mapping request
+//! unanswered at its limit is ended and takes no other, as a late acknowledgement would read as the next one's. A fork
+//! that is given up ends its new process.
 //!
 //! `ptrace` requests come from one thread: the one that made the stub is the one that can wait for and resume it.
 
@@ -17,7 +19,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use emu_stubproto::{Thread, VectorStatus};
+use emu_stubproto::{GivenUp, Requests, Thread, VectorStatus};
 
 use crate::layout::{self, mailbox, request};
 use crate::regs::{Regs, el0_pstate};
@@ -31,6 +33,8 @@ pub enum Error {
     Timeout,
     /// A mapping the stub can't have, or that the kernel refused.
     Refused,
+    /// The stub was ended when it left an earlier request unanswered.
+    Ended,
 }
 
 impl From<io::Error> for Error {
@@ -46,6 +50,7 @@ impl std::fmt::Display for Error {
             Error::Died(s) => write!(f, "the stub ended: {s}"),
             Error::Timeout => write!(f, "the stub did not answer in time"),
             Error::Refused => write!(f, "a mapping was refused"),
+            Error::Ended => write!(f, "the stub was ended for not answering"),
         }
     }
 }
@@ -268,6 +273,9 @@ struct Vcpu {
 /// How long a wait that has stopped spinning gives up its CPU between looks before it sleeps between them.
 const YIELDING: Duration = Duration::from_millis(2);
 
+/// How long a fork that is given up looks for the new process's number, to end it and wait for it.
+const GIVEN_UP: Duration = Duration::from_secs(1);
+
 const NT_PRSTATUS: usize = 1;
 const NT_PRFPREG: usize = 2;
 const NT_ARM_TLS: usize = 0x401;
@@ -467,6 +475,7 @@ pub struct Stub {
     task_top: u64,
     vcpus: Vec<Vcpu>,
     mapper_seq: u32,
+    requests: Requests,
 }
 
 /// The end of the host's user addresses: the largest power of two below which the last pages can be mapped.
@@ -527,8 +536,8 @@ impl Stub {
         // With the command goes the last of the supervisor's hold on the stub's end of the socket.
         drop(command);
         let process = Process::Spawned(child);
-        let mut stub =
-            Stub { process, channel, ack, control, config, task_top, vcpus: vec![Vcpu::default(); vcpus as usize], mapper_seq: 0 };
+        let vcpus = vec![Vcpu::default(); vcpus as usize];
+        let mut stub = Stub { process, channel, ack, control, config, task_top, vcpus, mapper_seq: 0, requests: Requests::default() };
         stub.acked(Duration::from_secs(10))?;
         stub.started()?;
         Ok(stub)
@@ -586,13 +595,31 @@ impl Stub {
     /// copying on write is the guest kernel's to arrange, with [`Stub::protect`] in each. The new stub does not depend
     /// on this one living, and dies with the thread that spawned the first of them.
     pub fn fork(&mut self) -> Result<Self, Error> {
+        let mut child = self.ask_fork()?;
+        match self.new_process(&mut child) {
+            Ok(pid) => child.process = Process::Forked { pid, ended: None },
+            Err(e) => {
+                child.give_up(self.pid());
+                return Err(e);
+            }
+        }
+        child.started()?;
+        Ok(child)
+    }
+
+    /// Sends the forker what a new process needs. The stub returned has no process ID yet.
+    fn ask_fork(&mut self) -> Result<Self, Error> {
         let Link { channel, channel_fd, ack, control, theirs } = Link::new(self.config, self.task_top)?;
         send(&self.control, [channel_fd.as_raw_fd(), ack.as_raw_fd(), theirs.as_raw_fd()])?;
         drop((channel_fd, theirs));
         let process = Process::Forked { pid: 0, ended: None };
         let (config, task_top) = (self.config, self.task_top);
         let vcpus = vec![Vcpu::default(); config.vcpus as usize];
-        let mut child = Stub { process, channel, ack, control, config, task_top, vcpus, mapper_seq: 0 };
+        Ok(Stub { process, channel, ack, control, config, task_top, vcpus, mapper_seq: 0, requests: Requests::default() })
+    }
+
+    /// Waits for the new process's first acknowledgement, and reads its ID.
+    fn new_process(&mut self, child: &mut Stub) -> Result<i32, Error> {
         let start = Instant::now();
         loop {
             let mut fds = [
@@ -611,12 +638,47 @@ impl Stub {
                 return Err(Error::Refused);
             }
         }
-        // Written before the new process had any thread that runs guest code.
-        let word = child.channel.word32(child.mailbox(0) + mailbox::PID).load(Ordering::Acquire);
-        let Some(pid) = emu_stubproto::forked_id(word, self.pid()) else { return Err(Error::Refused) };
-        child.process = Process::Forked { pid, ended: None };
-        child.started()?;
-        Ok(child)
+        emu_stubproto::forked_id(child.pid_word(), self.pid()).ok_or(Error::Refused)
+    }
+
+    /// Written before a new process has any thread, and none of them runs guest code until it is traced.
+    fn pid_word(&self) -> u32 {
+        self.channel.word32(self.mailbox(0) + mailbox::PID).load(Ordering::Acquire)
+    }
+
+    /// Ends the new process of a fork that is given up, and says which it waited for. Closing this end for writing
+    /// makes the new forker end its process when it first reads its socket, however late that is, whoever else holds a
+    /// copy of the descriptor. A process that says its ID within [`GIVEN_UP`] is also killed and waited for; one later
+    /// than that ends by itself and is waited for by nobody.
+    fn give_up(self, parent: u32) -> Option<i32> {
+        // SAFETY: a socket of ours.
+        unsafe { libc::shutdown(self.control.as_raw_fd(), libc::SHUT_WR) };
+        let start = Instant::now();
+        loop {
+            // No events asked for: only a hang-up is reported. It is looked for before the word is read.
+            let mut fd = libc::pollfd { fd: self.control.as_raw_fd(), events: 0, revents: 0 };
+            // SAFETY: one entry of a local.
+            unsafe { libc::poll(&mut fd, 1, 1) };
+            let hung_up = fd.revents & (libc::POLLHUP | libc::POLLERR) != 0;
+            match emu_stubproto::given_up(self.pid_word(), parent, hung_up) {
+                GivenUp::End(pid) => {
+                    let mut process = Process::Forked { pid, ended: None };
+                    process.kill();
+                    process.reap();
+                    return Some(pid);
+                }
+                GivenUp::NoProcess => return None,
+                GivenUp::Look if start.elapsed() >= GIVEN_UP => return None,
+                GivenUp::Look => {}
+            }
+        }
+    }
+
+    /// A fork given up as soon as it is asked for, for testing what becomes of its process.
+    #[doc(hidden)]
+    pub fn fork_given_up(&mut self) -> Result<Option<i32>, Error> {
+        let child = self.ask_fork()?;
+        Ok(child.give_up(self.pid()))
     }
 
     pub fn pid(&self) -> u32 {
@@ -809,6 +871,9 @@ impl Stub {
     }
 
     fn mapper(&mut self, op: u32, addr: u64, len: u64, prot: u64, offset: u64) -> Result<(), Error> {
+        if !self.requests.may_ask() {
+            return Err(Error::Ended);
+        }
         for (at, v) in
             [(request::OP, u64::from(op)), (request::ADDR, addr), (request::LEN, len), (request::PROT, prot), (request::OFFSET, offset)]
         {
@@ -820,7 +885,22 @@ impl Stub {
         if self.config.spin != u64::MAX {
             futex_wake(seq);
         }
-        self.acked(Duration::from_secs(10))
+        let result = self.acked(Duration::from_secs(10));
+        let answer = match result {
+            Ok(()) => Some(true),
+            Err(Error::Refused) => Some(false),
+            Err(_) => None,
+        };
+        self.requests = self.requests.answered(answer);
+        if !self.requests.may_ask() {
+            self.process.kill();
+        }
+        result
+    }
+
+    /// Whether a mapping request went unanswered, which ended the stub.
+    pub fn ended(&self) -> bool {
+        !self.requests.may_ask()
     }
 
     fn mappable(&self, addr: u64, len: u64) -> Result<(), Error> {

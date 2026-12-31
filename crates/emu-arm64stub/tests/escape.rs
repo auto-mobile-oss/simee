@@ -471,6 +471,55 @@ fn a_dead_stub_does_not_fork() {
     assert!(g.stub.fork().is_err());
 }
 
+/// A request the mapper leaves unanswered ends the stub: its acknowledgement, arriving late, would read as the next
+/// request's. Takes the request's time limit.
+#[test]
+fn a_stub_that_does_not_answer_a_request_is_ended() {
+    let mut g = Guest::new(Config::default());
+    signal(g.stub.pid(), libc::SIGSTOP);
+    // The signal is sent, not yet obeyed: a mapper that is spinning can answer before its process stops.
+    stopped(g.stub.pid());
+    let r = g.stub.map(DATA, page_size(), 3, 1 << 20);
+    assert!(matches!(r, Err(Error::Timeout)), "{r:?}");
+    assert!(g.stub.ended());
+    signal(g.stub.pid(), libc::SIGCONT);
+    let r = g.stub.map(DATA, page_size(), 3, 1 << 20);
+    assert!(matches!(r, Err(Error::Ended)), "{r:?}");
+    assert_eq!(g.stub.end(LIMIT), Some(libc::SIGKILL));
+}
+
+/// Waits until every thread of `pid` is stopped.
+fn stopped(pid: u32) {
+    let start = std::time::Instant::now();
+    loop {
+        let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).expect("the stub's threads");
+        let all = tasks.flatten().all(|task| {
+            let stat = std::fs::read_to_string(task.path().join("stat")).unwrap_or_default();
+            stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with(['T', 't']))
+        });
+        if all {
+            return;
+        }
+        assert!(start.elapsed() < LIMIT, "the stub does not stop");
+        std::thread::yield_now();
+    }
+}
+
+fn signal(pid: u32, signal: i32) {
+    // SAFETY: integers only, to a child of this process.
+    assert_eq!(unsafe { libc::kill(pid as i32, signal) }, 0);
+}
+
+#[test]
+fn a_fork_given_up_ends_its_process() {
+    for mut g in Guest::both(Config::default()) {
+        let pid = g.stub.fork_given_up().expect("asked").expect("a process to end");
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "{pid} is still there");
+        // The parent goes on, and forks.
+        drop(g.stub.fork().expect("a fork"));
+    }
+}
+
 /// Vector registers of `seed`'s own.
 fn vectors(seed: u64) -> [[u64; 2]; 32] {
     std::array::from_fn(|i| [seed + 2 * i as u64, seed + 2 * i as u64 + 1])
