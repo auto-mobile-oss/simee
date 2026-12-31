@@ -132,6 +132,12 @@ opt-level = 2
 [profile.test.package."*"]
 opt-level = 0
 
+# The 3D view's renderer was a module of this crate and is worked on with it (player/scene): built as this crate is, with
+# line numbers in a backtrace.
+[profile.dev.package.simee-scene]
+debug = "line-tables-only"
+opt-level = 0
+
 [profile.release]
 codegen-units = 16
 incremental = true
@@ -256,6 +262,7 @@ opt-level = 0
 [profile.ci.package.simee-rtc]
 opt-level = 0
 [profile.ci.package.simee-scene]
+debug = false
 opt-level = 0
 [profile.ci.package.simee-trace]
 opt-level = 0

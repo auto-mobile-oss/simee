@@ -67,7 +67,7 @@ pub mod offscreen;
 const SAMPLES: u32 = 4;
 /// The color format the window draws the scene in: sRGB-encoded on store, so the shader's linear
 /// output blends and shows as the window's own surface does. An offscreen take draws in
-/// [`offscreen::COLOR`] instead (a [`Gpu`]'s `color`).
+/// `offscreen::COLOR` instead (a [`Gpu`]'s `color`).
 pub const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bytes of the frame uniform (`Frame` in scene.wgsl) and of one draw's (`Draw`).
@@ -79,6 +79,13 @@ const DRAW_BYTES: u64 = 96;
 const SHADOW: f32 = 0.62;
 const SHADOW_BLUR: f32 = 0.16;
 const FLOOR_GAP: f32 = 0.012;
+
+/// Whether an adapter draws in software: a CPU one (Mesa's lavapipe, WARP), whose frame rate the
+/// scene's detail and quality are chosen for (`compositor::Target::adapter`).
+#[cfg(any(feature = "compose", test))]
+pub(crate) fn is_software(kind: wgpu::DeviceType) -> bool {
+    kind == wgpu::DeviceType::Cpu
+}
 
 /// What one frame of the scene is to draw, as plain data: a window reads it from its state
 /// (the desktop's `scene::windows`), a take from its arguments ([`offscreen`]). [`Job::new`] works out the rest.
@@ -1472,6 +1479,17 @@ mod tests {
     use sim_body::scene::View as Preset;
     use sim_body::scene::camera::IDENTITY;
     use sim_body::scene::frame::{fixed_panel, margin, place};
+
+    /// Only a CPU adapter draws in software (#1551): an integrated or discrete GPU, or one wgpu
+    /// can't name, draws the cabin's High mesh.
+    #[test]
+    fn only_a_cpu_adapter_is_software() {
+        assert!(is_software(wgpu::DeviceType::Cpu));
+        use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+        for kind in [IntegratedGpu, DiscreteGpu, VirtualGpu, Other] {
+            assert!(!is_software(kind), "{kind:?}");
+        }
+    }
 
     /// A body's buffers are remade when its mesh's detail changes, not only when the body does
     /// (#1551): lavapipe's Low frames drew their parts out of the High mesh's buffers.

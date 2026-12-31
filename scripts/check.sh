@@ -504,7 +504,7 @@ if [[ $mode != quick ]] && touches '^(desktop/|player/(scene/|Cargo\.toml$))'; t
     printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"
   fi
 fi
-# The web player's Rust, a workspace of its own: linted and tested for this host (with the scene's compositor, which no
+# The web player's Rust, a workspace of its own: linted, documented and tested for this host (with the scene's compositor, which no
 # other clippy denies a warning in), and linted for the browser. Its wasm build,
 # its size and its JavaScript are CI's player.yml (player/build.sh runs them here).
 if [[ $mode != quick ]] && touches '^player/'; then
@@ -514,6 +514,8 @@ if [[ $mode != quick ]] && touches '^player/'; then
   else
     printf 'check: %-40sskipped: rustup target add %s\n' "player clippy (wasm32-unknown-unknown)" wasm32-unknown-unknown
   fi
+  step "player rustdoc" env RUSTDOCFLAGS="-D warnings" cargo doc --locked --manifest-path player/Cargo.toml --workspace --all-features --no-deps --quiet
+  step "player rustdoc (private items)" env RUSTDOCFLAGS="-D warnings" cargo doc --locked --manifest-path player/Cargo.toml --workspace --all-features --no-deps --document-private-items --quiet
   step "player tests" cargo test --locked --manifest-path player/Cargo.toml --workspace --all-features --quiet
 fi
 # tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a

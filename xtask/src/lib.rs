@@ -384,7 +384,7 @@ fn touches_player(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 31] = [
+pub const SHARED_LABELS: [&str; 33] = [
     "script tests",
     "fmt",
     "fmt (Cmd enum)",
@@ -414,6 +414,8 @@ pub const SHARED_LABELS: [&str; 31] = [
     "desktop tests",
     "player clippy",
     "player clippy (wasm32-unknown-unknown)",
+    "player rustdoc",
+    "player rustdoc (private items)",
     "player tests",
     "tear clippy",
 ];
@@ -783,7 +785,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(note("desktop tests", MAC_ONLY_TESTS_NOTE));
         }
     }
-    // The web player's Rust, a workspace of its own: linted and tested for this host (with the scene's compositor, which
+    // The web player's Rust, a workspace of its own: linted, documented and tested for this host (with the scene's compositor, which
     // no other clippy denies a warning in), and linted for the browser. Its wasm build, its size and its JavaScript are CI's player.yml.
     if mode != Mode::Quick && (mode == Mode::All || touches_player(changed)) {
         let wasm = format!("player clippy ({WASM_TARGET})");
@@ -792,7 +794,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             step(label, "cargo", &args)
         };
         if host.os == "windows" {
-            for label in ["player clippy", &wasm, "player tests"] {
+            for label in ["player clippy", &wasm, "player rustdoc", "player rustdoc (private items)", "player tests"] {
                 steps.push(skip(label, "a web package: CI's player workflow checks it on Linux"));
             }
         } else {
@@ -806,6 +808,9 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             } else {
                 skip(&wasm, &format!("rustup target add {WASM_TARGET}"))
             });
+            let doc = ["doc", "--config", DENY_DOC_WARNINGS, "--workspace", "--all-features", "--no-deps", "--quiet"];
+            steps.push(player("player rustdoc", &doc));
+            steps.push(player("player rustdoc (private items)", &[&doc[..], &["--document-private-items"]].concat()));
             steps.push(player("player tests", &["test", "--workspace", "--all-features", "--quiet"]));
         }
     }
@@ -1781,7 +1786,13 @@ mod tests {
                 .collect()
         };
         let named = |wasm| {
-            [("player clippy".to_owned(), true), (format!("player clippy ({WASM_TARGET})"), wasm), ("player tests".to_owned(), true)]
+            [
+                ("player clippy".to_owned(), true),
+                (format!("player clippy ({WASM_TARGET})"), wasm),
+                ("player rustdoc".to_owned(), true),
+                ("player rustdoc (private items)".to_owned(), true),
+                ("player tests".to_owned(), true),
+            ]
         };
         let (all, none) = (all_tools(), Tools { targets: vec![], ..all_tools() });
         assert_eq!(ours(Mode::Changed, &linux(), &all, "player/js/src/index.ts"), named(true));

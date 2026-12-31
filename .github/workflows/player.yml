@@ -93,6 +93,10 @@ jobs:
         working-directory: player
         env:
           RUSTDOCFLAGS: -D warnings
+      - run: cargo doc --locked --workspace --no-deps --all-features --document-private-items
+        working-directory: player
+        env:
+          RUSTDOCFLAGS: -D warnings
       # SIMEE_REQUIRE_GPU: a missing adapter fails the scene's tests instead of skipping them.
       - run: cargo test --locked --workspace --all-features
         working-directory: player

@@ -34,7 +34,7 @@ use super::super::wgpu;
 use super::{Gpu, Job, Other, Placement, Shot, Stage};
 
 /// What an offscreen take is drawn in: half floats, linear light.
-pub const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// One device to draw: which body, its pose, how finely it is meshed and shaded, what its screen
 /// shows and what lights it.
@@ -144,16 +144,33 @@ impl Offscreen {
     /// Draws `take` and reads it back.
     #[cfg(not(target_family = "wasm"))]
     pub fn draw(&mut self, take: &Take<'_>) -> Result<Picture, String> {
-        let readback = self.submit(take)?;
+        let scopes = Scopes::open(&self.device);
+        let submitted = self.submit(take);
+        let errors = block_on(scopes.close());
+        let readback = self.settle(submitted, errors)?;
         Ok(Picture::of_halves(take.size, &readback.rows(&self.device)?))
     }
 
     /// Draws `take` and reads it back without a wait: the browser's event loop finishes the future.
     #[cfg(target_family = "wasm")]
     pub async fn draw_async(&mut self, take: &Take<'_>) -> Result<Picture, String> {
-        let readback = self.submit(take)?;
+        let scopes = Scopes::open(&self.device);
+        let submitted = self.submit(take);
+        let errors = scopes.close().await;
+        let readback = self.settle(submitted, errors)?;
         let mapped = readback.map();
         Ok(Picture::of_halves(take.size, &readback.read(mapped).await?))
+    }
+
+    /// The readback of a take that was `submitted`, unless the GPU refused part of it (`errors`). Then what the scene
+    /// keeps from take to take may be broken (a target or an upload that was never allocated), so the next one starts over.
+    fn settle(&mut self, submitted: Result<Readback, String>, errors: Result<(), String>) -> Result<Readback, String> {
+        if errors.is_err() {
+            self.gpu = Gpu::new(&self.device, COLOR, true);
+            self.second = None;
+        }
+        let readback = submitted?;
+        errors.map(|()| readback)
     }
 
     /// Draws `take` and submits it, with its copy into a readback.
@@ -256,7 +273,7 @@ impl Offscreen {
 
 /// A target no larger than the device allows, with the limit in the message. Tiling a larger one is
 /// #3004's.
-pub fn check_size((w, h): (u32, u32), max_side: u32) -> Result<(), String> {
+fn check_size((w, h): (u32, u32), max_side: u32) -> Result<(), String> {
     if w == 0 || h == 0 {
         return Err(format!("a {w}x{h} target has no pixels"));
     }
@@ -271,7 +288,7 @@ const RGBA16F_BYTES: u32 = 8;
 
 /// A readback of `size` at `bytes` a pixel fits the device's largest buffer, with the limit in the
 /// message: its rows are padded to 256 bytes, so 8192x8192 half floats are over the 256 MiB default.
-pub fn check_readback((w, h): (u32, u32), bytes: u32, max_buffer: u64) -> Result<(), String> {
+fn check_readback((w, h): (u32, u32), bytes: u32, max_buffer: u64) -> Result<(), String> {
     let needed = u64::from((w * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)) * u64::from(h);
     if needed > max_buffer {
         return Err(format!(
@@ -381,6 +398,28 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, max_side: u
     }
     let view = texture.create_view(&Default::default());
     Ok((texture, view))
+}
+
+/// The device's error scopes around one take. An allocation or a submit that fails says so only here: its
+/// calls return as if it had worked, and the readback then maps and holds zeros, a black picture.
+struct Scopes([wgpu::ErrorScopeGuard; 3]);
+
+impl Scopes {
+    fn open(device: &wgpu::Device) -> Scopes {
+        use wgpu::ErrorFilter::{Internal, OutOfMemory, Validation};
+        Scopes([Validation, OutOfMemory, Internal].map(|filter| device.push_error_scope(filter)))
+    }
+
+    /// Closes all three at once, the last opened first; the future says what they caught, memory before what
+    /// follows from it.
+    fn close(self) -> impl Future<Output = Result<(), String>> {
+        let [validation, memory, internal] = self.0;
+        let (internal, memory, validation) = (internal.pop(), memory.pop(), validation.pop());
+        async move {
+            let caught = [memory.await, internal.await, validation.await];
+            caught.into_iter().flatten().next().map_or(Ok(()), |e| Err(format!("the GPU couldn't draw the take: {e}")))
+        }
+    }
 }
 
 /// The resolved target copied into a buffer a row at a time (a copy's rows are 256-byte aligned).
@@ -676,6 +715,31 @@ mod tests {
 
     /// Issue #3887: a phone, a foldable part open and a phone under the night city are each drawn
     /// twice and come out as the same bytes, with something drawn on them.
+    /// What the GPU refuses while a take is drawn is an error, not a black picture, and the take after it draws as before.
+    #[test]
+    fn a_take_the_gpu_refuses_is_an_error_and_the_next_one_draws() {
+        let Some(mut gpu) = gpu() else { return };
+        let three_quarter = pose(Camera::preset(Preset::ThreeQuarter), None);
+        let phone = picture((300, 650));
+        let good = take("iPhone-17", &three_quarter, (320, 360), Some(&phone), None);
+        let before = gpu.draw(&good).expect("drawn");
+        let scopes = Scopes::open(&gpu.device);
+        let submitted = gpu.submit(&good);
+        // A buffer over the device's limit stands for an allocation that fails: Metal ends the process at a texture's.
+        let _refused = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("simee scene refused"),
+            size: gpu.device.limits().max_buffer_size + 4,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let errors = block_on(scopes.close());
+        assert!(submitted.is_ok(), "the calls themselves say nothing");
+        let e = gpu.settle(submitted, errors).err().expect("refused");
+        assert!(e.starts_with("the GPU couldn't draw the take: "), "{e}");
+        assert!(gpu.gpu.gpu.targets.is_none(), "nothing of the failed take is kept");
+        assert_eq!(gpu.draw(&good).expect("drawn again"), before);
+    }
+
     #[test]
     fn a_take_drawn_twice_is_the_same_bytes() {
         let Some(mut gpu) = gpu() else { return };

@@ -64,7 +64,7 @@ and print a `skipped:` line saying what to install when the target or clang is m
 
 CI runs all three in the `mac-cross-lint` job on `ubuntu-latest` (#2858), whenever `lint` or
 `desktop` is in scope: the workspace clippy above, `cargo doc` with the same flags and
-`RUSTDOCFLAGS='-D warnings'`, and the desktop's clippy. A macOS compile error or a broken
+`RUSTDOCFLAGS='-D warnings'`, and the clippy of the desktop and of its 3D scene (`player/scene`). A macOS compile error or a broken
 rustdoc link shows there with no macOS queue, and a pull request's `lint-test` runs no rustdoc
 (main's and the nightly run's still do, on the build with aws-lc's C and CryptoKit). The job is in
 `ci-ok`. What it can't see is the Mac's: `--no-default-features` leaves out `tls` and `inspect`
@@ -143,9 +143,11 @@ goes in `ALLOWED` in `player/test/packages.mjs`. The package is `"private": true
 test the player's Rust when `player/` changed; CI's `player.yml` also builds the package, checks its size and loads it.
 
 `player/scene` is the renderer of the desktop's 3D view too (`desktop/Cargo.toml` turns on its `compose` feature, which
-draws in a Rune window), so a change to it or to `player/Cargo.toml` also runs the desktop's steps, here and in CI. Its
+draws in a Rune window), so a change to it or to `player/Cargo.toml` also runs the desktop's steps, here and in CI (there `player/Cargo.lock` too). Its
 tests draw on the host's GPU and say SKIP without one, unless `SIMEE_REQUIRE_GPU` is set, as `player.yml` sets it on Mesa's
-lavapipe. The desktop's workflows after a merge run them on Metal and on WARP.
+lavapipe. CI lints, documents and tests it wherever it does the desktop: `lint-test`'s
+`apps` half (in `ci-ok`; on Metal, or a SKIP in the log if the runner has no adapter) and, after a merge, macOS, Linux on x86_64 and arm64, and Windows (WARP). `mac-cross-lint`
+lints it for macOS on every pull request that reaches the desktop.
 
 ## Developing on Windows
 

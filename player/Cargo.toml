@@ -42,3 +42,9 @@ strip = "debuginfo"
 
 [profile.dev.package."*"]
 debug = false
+
+# What CI builds the scene's lints and tests with beside the desktop's, as desktop/ and the root do.
+[profile.ci]
+inherits = "dev"
+debug = false
+incremental = false

@@ -2,7 +2,7 @@
 //! environment (`sim_body::environment`). This module packs what the shader wants of a resolved one
 //! (`environment.wgsl`, appended to scene.wgsl), and keeps the frame-time meter, the quality governor
 //! and the frame log's lines. Everything it is given is plain data: which environment lights the
-//! window, its clock, the HUD and the headless scenes are `envfx`'s. Each preset's own part (its
+//! window, its clock, the HUD and the headless scenes are the desktop's (its `scene::envfx`). Each preset's own part (its
 //! uniform block and readout) is its module here. The scene's own
 //! files change by a few lines: the frame uniform grows by [`VEC4`] and the screen's branch calls
 //! the glass.
@@ -31,17 +31,17 @@ pub mod jog;
 
 /// The glass's own vec4s at the start of the environment's part of the frame uniform (`fr.env` in
 /// scene.wgsl), which every environment shares.
-pub const GLASS_VEC4: usize = 14;
+pub(crate) const GLASS_VEC4: usize = 14;
 /// The vec4 after the glass's that tags the block after it (`fr.env_kind`): its x is the `KIND` of
 /// the one environment that packed a block of its own, as a `u32`, and 0 when none did. Only one
 /// preset applies at a time, so they share one block (#1766): a new preset adds a `KIND` and
 /// shifts no other preset's slots.
-pub const KIND_AT: usize = GLASS_VEC4;
+pub(crate) const KIND_AT: usize = GLASS_VEC4;
 /// Where that environment's own block starts (`fr.env_extra`), each module's slot 0.
-pub const EXTRA_AT: usize = KIND_AT + 1;
+pub(crate) const EXTRA_AT: usize = KIND_AT + 1;
 /// The block's vec4s: the largest any environment packs (the night city's). A preset that needs
 /// more raises it here and in scene.wgsl's `env_extra`.
-pub const EXTRA_VEC4: usize = 7;
+pub(crate) const EXTRA_VEC4: usize = 7;
 
 /// vec4s the environment adds to the frame uniform: the glass's, the tag and the block.
 pub const VEC4: usize = EXTRA_AT + EXTRA_VEC4;
@@ -186,7 +186,7 @@ pub fn ask_frame() {
     meter(|m| m.cadence.ask());
 }
 
-/// The main window drew a frame no scene of it was lit in (`windows::metered`): a request made
+/// The main window drew a frame no scene of it was lit in (the desktop's `scene::windows::metered`): a request made
 /// meanwhile, and the last metered frame, no longer say anything about the next one (#1520).
 pub fn unmetered() {
     meter(|m| m.cadence.rest());
@@ -205,10 +205,10 @@ pub fn frame_begin(now: Duration) -> Duration {
 /// What a metered frame was, for the governor and the frame log.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metering {
-    /// Some scene on the frame is lit (the window's own 3D view or any split pane: `windows::metered`),
+    /// Some scene on the frame is lit (the window's own 3D view or any split pane: the desktop's `scene::windows::metered`),
     /// so the governor is fed the frame's cost, whether or not the window's own device is lit
     /// (#1460). False for the frame log's unlit baseline (#1384), which feeds nothing, and when
-    /// every lit scene pins its quality (`windows::pinned`, #1520): then none draws the governor's
+    /// every lit scene pins its quality (its `pinned`, #1520): then none draws the governor's
     /// choice, and a step would only drop GPU samples that measured the pinned quality.
     pub govern: bool,
     /// The window's own environment's quality and whether it is pinned, when it has one.
@@ -278,7 +278,7 @@ fn log(frame: bool, line: impl FnOnce(u64) -> String) {
 /// Which GPU a pane meters on, and whether it has timestamp queries (without them no `gpu_ms`
 /// comes, and the governor goes on the CPU time and overruns alone): a line in the frame log when
 /// a pane's timer is first made, so a result says what drew it.
-pub fn log_adapter(info: &wgpu::AdapterInfo, timestamps: bool) {
+pub(crate) fn log_adapter(info: &wgpu::AdapterInfo, timestamps: bool) {
     log(false, |frame| adapter_json(info, timestamps, frame));
 }
 
@@ -411,12 +411,12 @@ impl Draw {
     /// Whether the device is carried through its surroundings (a runner's trail), so it stands on
     /// no floor. Every environment draws its backdrop behind the device (#1530); this one's is the
     /// trail.
-    pub fn carried(&self) -> bool {
+    pub(crate) fn carried(&self) -> bool {
         self.kind() == jog::KIND && self.uniform[EXTRA_AT * 4] > 0.5
     }
 
     /// The `KIND` of the environment whose block the shared one is, 0 for none.
-    pub fn kind(&self) -> u32 {
+    pub(crate) fn kind(&self) -> u32 {
         self.uniform[KIND_AT * 4].to_bits()
     }
 
@@ -498,7 +498,7 @@ fn backdrop_focus() -> (f32, f32) {
 /// The backdrop's blur: the radius of a background point's circle of confusion, in heights of the
 /// frame. A thin lens of focal length f at f-number N focused at s with magnification m blurs a
 /// point D away into a disc c = f·m/N·(D − s)/D across.
-pub fn backdrop_blur() -> f32 {
+pub(crate) fn backdrop_blur() -> f32 {
     let (m, s) = backdrop_focus();
     let c = BACKDROP_LENS_MM * m / BACKDROP_F_NUMBER * (BACKDROP_M - s) / BACKDROP_M;
     0.5 * c / BACKDROP_FRAME_MM
@@ -513,7 +513,7 @@ fn backdrop_fov() -> f32 {
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
 /// from blowing the window out (a quarter of the way from the window's dark, `bg`, to the sky).
-pub fn stage(r: &Resolved, bg: [f32; 3]) -> [f32; 3] {
+pub(crate) fn stage(r: &Resolved, bg: [f32; 3]) -> [f32; 3] {
     if let Some(c) = &r.city {
         return city::stage(r, c, bg);
     }
@@ -524,17 +524,17 @@ pub fn stage(r: &Resolved, bg: [f32; 3]) -> [f32; 3] {
 
 /// A dark stage for the tests, as the window's is.
 #[cfg(test)]
-pub const DARK: [f32; 3] = [0.012; 3];
+pub(crate) const DARK: [f32; 3] = [0.012; 3];
 
 /// [`pack`] over the [`DARK`] stage.
 #[cfg(test)]
-pub fn pack_on_dark(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
+pub(crate) fn pack_on_dark(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     pack(r, quality, seconds, DARK)
 }
 
 /// The meter, the governor and the frame log are process-wide: tests that touch them take turns.
 #[cfg(test)]
-pub fn serial() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }

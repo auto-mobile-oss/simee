@@ -1178,6 +1178,8 @@ def desktop_deps(crates):
 
 
 SCENE = "player/scene/Cargo.toml"
+# What the scene's own lints and tests, beside the desktop's in CI, read outside player/scene.
+SCENE_SHARED = ("player/Cargo.toml", "player/Cargo.lock", "player/.config/nextest.toml")
 
 
 def draws_scene():
@@ -1680,7 +1682,7 @@ def tree_scopes(paths):
                 # time, which no module tree shows: a file that names a `simee command runs `linux`.
                 if p.startswith("desktop/src/") and p.endswith(".rs") and names_simee_command(read(p)):
                     hit.add("linux")
-        elif p == "player/Cargo.toml" or p.startswith("player/scene/"):
+        elif p in SCENE_SHARED or p.startswith("player/scene/"):
             # The 3D scene the desktop shares with the web player and the website (#3655), and the workspace manifest its
             # dependencies and lints come from.
             if not p.endswith(".md"):

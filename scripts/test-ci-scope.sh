@@ -55,9 +55,13 @@ cases = [
     ("desktop/src/empty_state.rs", {"desktop", "desktop_mac", "linux"}),  # no `linux`: the gate skips clippy and the tests for it
     ("player/core-web/src/lib.rs", set()),  # player.yml builds it
     ("player/js/src/index.ts", set()),
-    ("player/Cargo.lock", set()),
+    ("player/Cargo.lock", {"desktop", "desktop_mac"}),  # what the scene's own steps, beside the desktop's, build with
+    ("player/.config/nextest.toml", {"desktop", "desktop_mac"}),
     ("player/Cargo.toml", {"desktop", "desktop_mac"}),  # what player/scene inherits
     ("player/scene/src/lib.rs", {"desktop", "desktop_mac"}),  # the scene the desktop draws
+    ("player/scene/src/gpu/compositor.rs", {"desktop", "desktop_mac"}),
+    ("player/scene/Cargo.toml", {"desktop", "desktop_mac"}),
+    ("player/scene-web/src/lib.rs", set()),
     ("website/src/main.rs", set()),  # nor `lint` or `linux`: a separate workspace
     ("desktop/Cargo.lock", {"desktop", "desktop_mac"}),
     ("desktop/.config/nextest.toml", {"desktop", "desktop_mac"}),
