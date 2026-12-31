@@ -11,6 +11,9 @@
 //! `video/index.jsonl`, and what is played. Once all are read, the frames are those of
 //! [`crate::playback::read_index`], which reads the files.
 //!
+//! While a recording is made its list of segments grows: [`Demux::need_more`] asks for it again, and what it
+//! has more is added. A frame that was found keeps its [`At`].
+//!
 //! The sound isn't read yet. A WebM's lies between the video's blocks, in the bytes a chunk already asks
 //! for: it is a second list in a chunk, read by the same [`Demux::feed`].
 //!
@@ -267,6 +270,15 @@ impl Demux {
         Ok(Vec::new())
     }
 
+    /// What to fetch to see whether a recording that is still being made has more video: the list of segments.
+    /// Nothing for a WebM, which is written once.
+    pub fn need_more(&self) -> Vec<Need> {
+        match self.source {
+            Source::Webm(_) => Vec::new(),
+            Source::Segments { .. } => vec![Need { file: LIST.into(), start: 0, end: None }],
+        }
+    }
+
     /// Takes in the bytes of `file` from `start`, as a [`Need`] asked for them, or as many of them as the
     /// file has; `total` is the file's length. From a host that sends the whole file whatever is asked,
     /// give the part.
@@ -293,13 +305,7 @@ impl Demux {
             }
             Source::Webm(_) => Ok(()),
             Source::Segments { .. } if start != 0 || end != total => Err(short(file)),
-            Source::Segments { .. } if file == LIST => {
-                if self.open {
-                    Ok(())
-                } else {
-                    self.read_list(bytes)
-                }
-            }
+            Source::Segments { .. } if file == LIST => self.read_list(bytes),
             Source::Segments { by_seq, by_init, .. } => {
                 let name = file.strip_prefix("video/").unwrap_or_default();
                 let seq = name.strip_prefix("seg-").and_then(|n| n.strip_suffix(".m4s")).and_then(|n| n.parse().ok());
@@ -359,7 +365,8 @@ impl Demux {
         Ok(())
     }
 
-    /// `video/index.jsonl`, a chunk for each line.
+    /// `video/index.jsonl`, a chunk for each line. Read again, it begins with the segments it had, and the
+    /// others are added.
     fn read_list(&mut self, bytes: &[u8]) -> Result<()> {
         let over = || Error::Limit(format!("{LIST} has more than {MAX_SEGMENTS} segments or {} MiB", MAX_LIST_BYTES >> 20));
         if bytes.len() > MAX_LIST_BYTES {
@@ -395,10 +402,23 @@ impl Demux {
             }
             chunks.push(Chunk::new(Place::Segment(seq), t_ns.unwrap_or(0), init.unwrap_or(0)));
         }
+        let same = |old: &Chunk, new: &Chunk| {
+            let seq = |c: &Chunk| if let Place::Segment(seq) = c.place { Some(seq) } else { None };
+            (seq(old), old.t_ns, old.init) == (seq(new), new.t_ns, new.init)
+        };
+        // The inits are numbered as they are named, so equal numbers mean equal names once these are equal.
+        if chunks.len() < self.chunks.len()
+            || !self.chunks.iter().zip(&chunks).all(|(old, new)| same(old, new))
+            || !self.inits.iter().zip(&inits).all(|(old, new)| old.file == new.file)
+        {
+            return Err(Error::Changed(format!("{LIST} no longer begins with the segments it had")));
+        }
         if let Source::Segments { first_ns, by_seq, by_init, .. } = &mut self.source {
             (*first_ns, *by_seq, *by_init) = (first, seqs, names);
         }
-        (self.chunks, self.inits, self.open) = (chunks, inits, true);
+        self.chunks.extend(chunks.drain(self.chunks.len()..));
+        self.inits.extend(inits.drain(self.inits.len()..));
+        self.open = true;
         Ok(())
     }
 
