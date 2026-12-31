@@ -31,8 +31,9 @@ if [ -n "${EMU_ARM_SAMPLE:-}" ] && grep -aq "$done_line" "$log"; then
   # The output of a root shell line in the guest, which takes minutes on this CPU.
   guest() {
     local params
-    params=$(python3 -I -c 'import json, sys; print(json.dumps({"device": sys.argv[1], "program": "sh",
-"args": ["-c", sys.argv[2]], "root": True, "timeout_s": 1800, "max_bytes": 1 << 26}))' "$avd" "$1")
+    # `su` as the program, not `root`: the check for root that goes with it allows 10 s, too few here.
+    params=$(python3 -I -c 'import json, sys; print(json.dumps({"device": sys.argv[1], "program": "su",
+"args": ["0", "sh", "-c", sys.argv[2]], "timeout_s": 1800, "max_bytes": 1 << 26}))' "$avd" "$1")
     SIMEE_ADB=native SIMEE_IN_PROCESS=1 "${SIMEE_BIN:?}" call exec "$params" |
       python3 -I -c 'import json, sys; r = json.load(sys.stdin); sys.stdout.write(r["stdout"]); sys.exit(r.get("truncated", False))'
   }

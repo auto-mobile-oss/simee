@@ -76,25 +76,32 @@ def activity(names):
     return "other kernel"
 
 
-def read(path):
-    """The run's settings and its 30 s windows: (end seconds, instructions, samples)."""
-    settings, windows, samples = {}, [], []
+def scan(path):
+    """The run's settings and the (end seconds, instructions) of each of a file's 30 s windows."""
+    settings, ends = {}, []
     with open(path, encoding="ascii", errors="replace") as file:
         for line in file:
-            parts = line.split()
-            if not parts:
-                continue
-            if parts[0] == "#":
-                settings[parts[1]] = float(parts[2])
-            elif parts[0] == "B" and len(parts) == 3:
-                windows.append((float(parts[1]), int(parts[2]), samples))
-                samples = []
-            elif parts[0] == "S" and len(parts) >= 9:
-                samples.append(
-                    (int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4]), parts[5], int(parts[6], 16),
-                     [int(a, 16) for a in parts[7:]])
-                )
-    return settings, windows
+            if line.startswith("#"):
+                _, key, value = line.split()
+                settings[key] = float(value)
+            elif line.startswith("B "):
+                parts = line.split()
+                ends.append((float(parts[1]), int(parts[2])))
+    return settings, ends
+
+
+def samples_of(path):
+    """(window, sample) for each sample of a file; samples after the last window are dropped."""
+    window = 0
+    with open(path, encoding="ascii", errors="replace") as file:
+        for line in file:
+            if line.startswith("B "):
+                window += 1
+            elif line.startswith("S "):
+                parts = line.split()
+                if len(parts) >= 9:
+                    yield window, (int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4]), parts[5], int(parts[6], 16),
+                                   [int(a, 16) for a in parts[7:]])
 
 
 def phases(log, end):
@@ -149,27 +156,26 @@ def main():
     args = parser.parse_args()
     symbols = Symbols((args.dir / "kallsyms").read_text(errors="replace"))
     log = (args.dir / "android.log").read_text(errors="replace")
-    # Each vCPU's windows, and the instructions it had run by the end of each.
-    files = [read(path) for path in sorted(args.dir.glob("samples*"))]
-    settings = files[0][0]
-    windows = sorted(
-        ((seconds, so_far, samples, cpu) for cpu, (_, each) in enumerate(files) for seconds, so_far, samples in each),
-        key=lambda window: window[0],
-    )
-    spans, end = phases(log, windows[-1][0] if windows else 0.0)
+    paths = sorted(args.dir.glob("samples*"))
+    scans = [scan(path) for path in paths]
+    settings = scans[0][0]
+    spans, end = phases(log, max(ends[-1][0] for _, ends in scans if ends))
     clock = settings.get("clock_ns", 0.0)
     boot = Totals(clock)
     phase = {name: Totals(clock) for name, _, _ in spans}
     pcs = collections.Counter()
-    previous, instructions = {}, {}
-    for seconds, so_far, samples, vcpu in windows:
-        middle = (previous.get(vcpu, 0.0) + seconds) / 2
-        previous[vcpu] = seconds
-        if middle > end:
-            continue
-        instructions[vcpu] = so_far
-        current = next((name for name, a, b in spans if a <= middle < b), spans[-1][0])
-        for count, ns, el, burst, kind, word, addresses in samples:
+    instructions = 0
+    for path, (_, ends) in zip(paths, scans):
+        # Each window's phase, by its middle; `None` past the boot.
+        previous, names = 0.0, []
+        for seconds, so_far in ends:
+            middle, previous = (previous + seconds) / 2, seconds
+            names.append(next((n for n, a, b in spans if a <= middle < b), spans[-1][0]) if middle <= end else None)
+        instructions += max((so_far for (_, so_far), name in zip(ends, names) if name), default=0)
+        for window, (count, ns, el, burst, kind, word, addresses) in samples_of(path):
+            current = names[window] if window < len(names) else None
+            if not current:
+                continue
             pc, lr, callers = addresses[0], addresses[1], addresses[2:]
             keys = [("instruction class", kind if el == 1 else "EL0 " + kind)]
             if el == 0:
@@ -190,8 +196,8 @@ def main():
                 pcs[pc] += count
             boot.add(keys, count, ns)
             phase[current].add(keys, count, ns)
-    every = settings.get("every", 16384)
-    print(f"boot: {end:.0f} s, {sum(instructions.values()) / 1e9:.1f} billion instructions interpreted, {boot.count} samples (one in {every:.0f})")
+    every = settings.get("every", 32768)
+    print(f"boot: {end:.0f} s, {instructions / 1e9:.1f} billion instructions interpreted, {boot.count} samples (one in {every:.0f})")
     print(f"time in the sampled steps, scaled: {boot.ns * every / 1e9:.0f} s; mean {boot.ns / boot.count:.1f} ns an instruction")
     print(f"symbols: {len(symbols.rows)}; clock cost taken off each sample: {clock:.1f} ns")
     boot.table("level")
