@@ -136,6 +136,59 @@ receiver that has only the diffs (a recording, the reader's own stream).
 
 Bounds: 2 keys with 2 values, 5 reads, and one each of restart, dropped diff and UI event.
 
+## NativeStub
+
+`NativeStub.tla` models the events and requests between the supervisor and its stub processes, for native arm64 user
+code ([docs/design/arm64-translator.md](../design/arm64-translator.md) "The stub"; #6234): `spawn`, `started`,
+`fork`, `wait`, `resume`, `kick`, the mapper requests and `Drop` in `crates/emu-arm64stub`, and the run loop and the
+board's request in `crates/emu-vmm/src/hv/soft_arm` (`native_el0.rs`, `smp.rs`). What one thread's reports, takes and resumes may do is data in
+`crates/emu-stubproto`, proved in `verify/` ([docs/verification.md](../verification.md)); this model covers what that
+proof leaves out, the order of the calls and the other threads and processes.
+
+What is modeled: one supervisor thread (in the emulator, one vCPU with its own stubs), in one call at a time; a stub and one fork of it; start-up up to the first
+stop of each vCPU thread; stops and resumes; a kick, pending on a stopped thread; group stops; the wait's time limit
+and its periodic look; mapper requests and their acknowledgements; a stub killed at any time; drop. Guest code may
+write its own process's mailboxes and process ID word at any moment.
+
+Not modeled: registers and SVE state, what the three filters allow, the mappings themselves and their invalidation
+(`mirror.rs`), a mapper request the host refuses, the fork message on the fork page, several forks, and `ptrace`
+requests that fail for a thread that was just killed. The kernel's behavior is assumed, not checked.
+
+| Name | Kind | Says |
+| --- | --- | --- |
+| `StoppedIsStopped` | invariant | a thread the supervisor takes to be stopped is stopped or dead, whatever was written to shared memory |
+| `GuestIsTraced` | invariant | guest code runs only in a traced thread that was resumed |
+| `TracesItsOwn` | invariant | the thread taken for a vCPU is that vCPU's |
+| `PidIsOwn` | invariant | the process ID taken for a forked stub is its own |
+| `DoneMeansDone` | invariant | a mapper request taken as done was done |
+| `CallsReturn` | liveness | start-up, fork, a mapper request and drop return |
+| `BoardIsHeard` | liveness | the board's request for the vCPU is looked at, though guest code may never stop by itself |
+| `NoneLeft` | liveness | a dropped stub's process ends |
+
+| Config | Expected |
+| --- | --- |
+| `NativeStub.cfg` | safety, the design as written, with no time limit passing: no error |
+| `NativeStubLiveness.cfg` | `CallsReturn`, `BoardIsHeard`, `NoneLeft`: no error |
+| `NativeStubKickByLook.cfg` | `BoardIsHeard` with a kick of a stopped thread dropped: no error, the periodic look suffices |
+| `NativeStubKickLost.cfg` | `BoardIsHeard` violated: neither a pending kick nor the look |
+| `NativeStubTrustMailbox.cfg` | `StoppedIsStopped` violated: a stop taken from a mailbox word |
+| `NativeStubResumeEarly.cfg` | `TracesItsOwn` violated: a thread resumed before the other mailboxes are read |
+| `NativeStubEndOnTimeout.cfg` | safety with time limits, a stub ended when a request's passes: no error |
+| `NativeStubLateAnswer.cfg` | `DoneMeansDone` violated: the code as written |
+| `NativeStubForkGivenUp.cfg` | `NoneLeft` violated: the code as written |
+
+The last two are open, and hold only in narrow conditions:
+
+- `Stub::map` that runs past its 10 s limit returns an error and leaves the stub in use. The acknowledgement carries
+  no request number, so one that arrives late is read by the next request. `mirror.rs` does send one: after a failed
+  `map` it takes the stub's mappings away and maps again. Ending the stub at the limit (`EndOnTimeout`) closes this.
+- `Stub::fork` that returns before the new process has said its ID (its time limit, or the parent found dead) has no
+  ID to kill. A process that was already cloned goes on to start its threads, which wait to be traced until the
+  supervisor's thread exits.
+
+Bounds: 2 stubs; 2 vCPUs for safety (3 for `NativeStubResumeEarly`, where the thread a written mailbox names must be
+one not yet traced) and 1 for liveness; 1 or 2 mapper requests to a stub.
+
 ## Check them
 
 `scripts/check-specs.sh` runs every config above, each against its expected exit code: a passing config passes, a
@@ -152,3 +205,7 @@ By hand, each check is one command (`--no-deadlock` because the bounds make term
 
 Last run (tlala 0.1.2, a hosted Linux x86_64 runner, 2026-12-30): every config gave its expected result, about 10 s in
 all. `BrokerLease.cfg` found 556,474 distinct states (TLC's count), `VcpuLifecycle.cfg` 1,321 and `ObserveDiff.cfg` 817,512.
+
+`NativeStub` was run later (tlala 0.1.2, an Apple silicon Mac, 2026-12-31): each config gave its expected result,
+and TLC (1.8.0 tools, build 2026.12.15) gave the same exit codes and, for the passing configs, the same distinct
+states: 5,586,074 for `NativeStub.cfg`.
