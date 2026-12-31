@@ -138,7 +138,8 @@ pub struct Heard {
 }
 
 /// What [`Thread::take`] takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Aeneas has no model of `Option`'s `Debug` or `PartialEq`, so this derives neither.
+#[derive(Clone, Copy)]
 pub struct Taken {
     pub thread: Thread,
     /// The signal of the stop that was not taken before.
