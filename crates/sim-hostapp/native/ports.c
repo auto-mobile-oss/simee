@@ -30,8 +30,9 @@ static mach_port_t registered(unsigned i) {
   mach_msg_type_number_t n = 0;
   return mach_ports_lookup(mach_task_self(), &ports, &n) || n <= i ? MACH_PORT_NULL : ports[i];
 }
-// The shader compiler starts beside the app: launch.c names its port once it is there. The answer comes within launch.c's own wait.
-static mach_port_t compiler(void) {
+// The shader compiler (0) and trustd (1) start beside the app: launch.c names the port of each once it is there. The answer
+// comes within launch.c's own wait.
+static mach_port_t asked_for(mach_msg_id_t which) {
   struct {
     mach_msg_header_t head;
     mach_msg_body_t body;
@@ -44,6 +45,7 @@ static mach_port_t compiler(void) {
   m.head.msgh_size = sizeof m.head;
   m.head.msgh_remote_port = to;
   m.head.msgh_local_port = answer;
+  m.head.msgh_id = which;
   kern_return_t r = mach_msg(&m.head, MACH_SEND_MSG | MACH_RCV_MSG, sizeof m.head, sizeof m, answer, MACH_MSG_TIMEOUT_NONE, 0);
   mach_port_mod_refs(mach_task_self(), answer, MACH_PORT_RIGHT_RECEIVE, -1);
   return r ? MACH_PORT_NULL : m.port.name;
@@ -64,12 +66,21 @@ static xpc_connection_t xm(const char *n, dispatch_queue_t q, uint64_t f) {
     xpc_connection_t c = passed(registered(0), q);
     if (c) return c;
   }
+  // The simulator's Security asks by securityd's name for a certificate check. trustd is there only when the app has the
+  // network; its keychain isn't, so the keychain is still named as missing and answers that it can't.
+  int trust = !strcmp(n, "com.apple.trustd"), keychain = !strcmp(n, "com.apple.securityd");
+  if ((trust || keychain) && !(f & XPC_CONNECTION_MACH_SERVICE_LISTENER)) {
+    mach_port_t port = asked_for(1);
+    if (port && keychain) missing(n);
+    xpc_connection_t c = passed(port, q);
+    if (c) return c;
+  }
   missing(n);
   return create_mach_service(n, q, f);
 }
 static xpc_connection_t xc(const char *n, dispatch_queue_t q) {
   if (n && !strcmp(n, "com.apple.MTLCompilerService")) {
-    xpc_connection_t c = passed(compiler(), q);
+    xpc_connection_t c = passed(asked_for(0), q);
     if (c) return c;
   }
   return xpc_connection_create(n, q);

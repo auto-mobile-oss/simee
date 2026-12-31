@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Boots Android 15 in simee's container on this host (#210) and checks that it works: adb, the network, a drawn
 # home screen and Settings. Usage: container-boot.sh OUT (logs and screenshots go there). Needs binder, adb and an
-# unprivileged user; crates/emu-container's example `boot` and helper built in target/release. It downloads the
-# pinned image (about 0.7 GB). Not a benchmark: the times it prints are a shared runner's.
+# unprivileged user, and emu built in target/release. It downloads the pinned image (about 0.7 GB). Not a benchmark: the times it prints are a shared runner's.
 set -euo pipefail
 out=${1:?usage: container-boot.sh OUT}
-port=5561 s=127.0.0.1:5561 budget=${CONTAINER_BOOT_BUDGET:-180}
+port=5560 s=emulator-5560 budget=${CONTAINER_BOOT_BUDGET:-180}
 mkdir -p "$out"
 work=$(mktemp -d) # only this user may enter it, as a home directory
 ash() { timeout 30 adb -s "$s" shell "$@" 2>&1 | tr -d '\r'; }
@@ -14,29 +13,50 @@ finish() {
   if [ "$status" -ne 0 ]; then
     timeout 30 adb -s "$s" logcat -d -b all >"$out/logcat.txt" 2>&1 || true
     ash 'getprop; ps -A' >"$out/state.txt" || true
-    tail -60 "$work/device-files/boot.log" 2>/dev/null || true
+    tail -60 "$log" 2>/dev/null || true
   fi
-  cp "$work/device-files/boot.log" "$out/" 2>/dev/null || true
+  cp "$log" "$out/" 2>/dev/null || true
   [ -z "${pid:-}" ] || kill -INT "$pid" 2>/dev/null || true
   exit "$status"
 }
 trap finish EXIT
 
-target/release/examples/boot "$work/device-files" "$port" 1200 >"$out/launcher.txt" 2>&1 &
+# An AVD made for a container: the SDK has no system image at all.
+export ANDROID_HOME=$work/sdk ANDROID_AVD_HOME=$work/avd
+unset ANDROID_SDK_ROOT
+mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME"
+avd=$work/avd/box.avd log=$work/avd/box.avd/simee/container.log
+emu=target/release/emu
+"$emu" -create-avd box -backend container -lcd 720x1280@320
+"$emu" -backend container -accel-check
+# Without leave to download, it says what it would and stops.
+if "$emu" -avd box -backend container -port "$port" >"$out/refused.txt" 2>&1; then
+  echo "::error::emu started without its image" && exit 1
+fi
+grep -q -- '-container-pull' "$out/refused.txt" || { cat "$out/refused.txt" && echo "::error::no word of -container-pull" && exit 1; }
+
+# A dry run says the same and leaves nothing behind.
+if "$emu" -avd box -backend container -dry-run >"$out/plan.txt" 2>&1; then
+  echo "::error::the dry run says a boot without its image would work" && exit 1
+fi
+cat "$out/plan.txt"
+"$emu" -avd box -backend container -dry-run -container-pull >/dev/null
+[ -z "$(find "$ANDROID_HOME" -type f)" ] || { echo "::error::the dry run wrote into the SDK" && exit 1; }
+
+adb start-server >/dev/null 2>&1
+"$emu" -avd box -backend container -container-pull -memory 3072 -cores 4 -port "$port" -verbose >"$out/launcher.txt" 2>&1 &
 pid=$!
 for _ in $(seq 1200); do
-  grep -q '^started' "$out/launcher.txt" && break
+  grep -q 'on emulator-' "$out/launcher.txt" && break
   kill -0 "$pid" 2>/dev/null || break
   sleep 0.5
 done
 cat "$out/launcher.txt"
-grep -q '^started' "$out/launcher.txt" || { echo "::error::the container didn't start" && exit 1; }
-du -sh "$work"/device-files/*/rootfs/simee 2>/dev/null || true
+grep -q 'on emulator-' "$out/launcher.txt" || { echo "::error::the container didn't start" && exit 1; }
 
 start=$SECONDS booted=''
 while [ $((SECONDS - start)) -lt "$budget" ]; do
   kill -0 "$pid" 2>/dev/null || { cat "$out/launcher.txt" && echo "::error::the container ended while booting" && exit 1; }
-  timeout 5 adb connect "$s" >/dev/null 2>&1 || true
   [ "$(timeout 5 adb -s "$s" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && booted=1 && break
   sleep 0.5
 done
@@ -48,6 +68,12 @@ grep -q '^uid=' "$out/id.txt" || { echo "::error::adb shell doesn't work" && exi
 # Without an address of its own the guest has no network at all.
 ash ip -4 addr show eth0 >"$out/net.txt" || true
 grep -q 'inet ' "$out/net.txt" || { echo "::error::no address on eth0" && exit 1; }
+
+# What -memory and -cores set, from outside the container.
+group=$(find /sys/fs/cgroup -type d -name "simee-container-$pid-*.scope" | head -1)
+limits="$(cat "$group/memory.max") $(cat "$group/cpu.max")"
+[ "$limits" = '3221225472 400000 100000' ] || { echo "::error::the container's limits are '$limits'" && exit 1; }
+echo "limits: $limits; in use after booting: $(($(cat "$group/memory.current") / 1048576)) MB, of it files $(($(sed -n 's/^file //p' "$group/memory.stat") / 1048576)) MB"
 
 # A screen that was drawn holds more than one color, so its PNG isn't tiny.
 shot() {
@@ -74,6 +100,24 @@ ash am start -W -a android.settings.SETTINGS | tee "$out/settings.txt"
 grep -q '^Status: ok' "$out/settings.txt" || { echo "::error::Settings didn't start" && exit 1; }
 sleep 3
 shot settings
+python3 -I scripts/ci/container-display.py "$s" "$avd/simee/display.sock"
 crashed=$(timeout 30 adb -s "$s" logcat -d -b crash | grep -E 'FATAL EXCEPTION|Fatal signal' || true)
 [ -z "$crashed" ] || echo "::warning::crashes in the log: $(echo "$crashed" | head -3 | tr '\n' ' ')"
+
+# The console, with adb's own client: the device's name, and no false OK for hardware that isn't there.
+[ "$(timeout 10 adb -s "$s" emu avd name | tr -d '\r' | head -1)" = box ] || { echo "::error::the console doesn't name the AVD" && exit 1; }
+[[ $(timeout 10 adb -s "$s" emu sensor status 2>&1 || true) == *'in a container'* ]] || { echo "::error::the console doesn't say there are no sensors" && exit 1; }
+timeout 10 adb -s "$s" emu kill >/dev/null
+for _ in $(seq 100); do
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 0.1
+done
+kill -0 "$pid" 2>/dev/null && echo "::error::emu is still there 10 s after kill" && exit 1
+wait "$pid" || { echo "::error::emu ended with an error after kill" && exit 1; }
+# The container's ids are the user's subordinate range. emu waits for its processes, so none is left running.
+first=$(sed -n "s/^$USER:\([0-9]*\):.*/\1/p" /etc/subuid | head -1)
+left=$(ps -eo uid=,pid=,ppid=,stat=,args= | awk -v a="$first" '$1 >= a && $1 < a + 65536 && $4 !~ /^Z/')
+[ -z "$left" ] || { echo "$left" && echo "::error::processes of the container are left" && exit 1; }
+pid=''
+scripts/ci/container-gpu.sh "$out"
 echo "ANDROID WORKS IN THE CONTAINER"

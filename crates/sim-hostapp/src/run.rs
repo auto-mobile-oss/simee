@@ -147,8 +147,9 @@ fn module_cache(run: &Path, compiler_tmp: &Path, bundle: &str) -> Result<()> {
 fn command(req: &Request<'_>) -> Result<Command> {
     let work = std::fs::canonicalize(req.work).map_err(Error::io(req.work))?;
     let (control, run, compiler_tmp) = (work.join("control"), work.join("run"), work.join("compiler"));
+    let trust_home = work.join("trustd");
     let homes = ["tmp", "Documents", "Library/Caches", "Library/Preferences"].map(|d| run.join(d));
-    for dir in homes.iter().chain([&control, &compiler_tmp]) {
+    for dir in homes.iter().chain([&control, &compiler_tmp, &trust_home]) {
         std::fs::create_dir_all(dir).map_err(Error::io(dir))?;
     }
     module_cache(&run, &compiler_tmp, &req.app.bundle.id)?;
@@ -162,6 +163,8 @@ fn command(req: &Request<'_>) -> Result<Command> {
         program: &req.app.program,
         library: &library,
         compiler_library: &compiler_library,
+        trust_library: &real(&req.native.trust_library)?,
+        trust_home: &trust_home,
         run: &run,
         compiler_tmp: &compiler_tmp,
         shader_cache: req.shader_cache,
@@ -172,6 +175,7 @@ fn command(req: &Request<'_>) -> Result<Command> {
     for (path, text) in [
         (control.join("app.sb"), profiles.app),
         (control.join("compiler.sb"), profiles.compiler),
+        (control.join("trustd.sb"), profiles.trustd),
         (control.join("gpu.sb"), profiles.gpu),
         (run.join("steps.jsonl"), steps),
     ] {
@@ -179,7 +183,8 @@ fn command(req: &Request<'_>) -> Result<Command> {
     }
     let mut c = Command::new(real(&req.native.launcher)?);
     c.env_clear().current_dir(&run);
-    c.arg(&control).arg(paths.compiler()).arg(&compiler_library).arg(if req.network { "1" } else { "0" });
+    c.arg(&control).arg(paths.compiler()).arg(&compiler_library);
+    c.arg(paths.trustd()).arg(paths.trust_library).arg(&trust_home).arg(if req.network { "1" } else { "0" });
     c.args(pure::environment(&paths, &req.runtime.version, &req.runtime.build).into_iter().map(|(k, v)| format!("{k}={v}")));
     c.arg("--").arg(&req.app.program);
     Ok(c)

@@ -23,12 +23,13 @@ use rune::wgpu;
 use sim_body::body::{Body, Detail, Face, HingeAxis};
 use sim_body::environment::Quality;
 use sim_body::scene::frame::{self, Subject};
+use sim_body::scene::glasses::Glasses;
 use sim_body::scene::raster;
 use sim_body::scene::record::Pose;
 use sim_core::frame::{Frame, mip_chain};
 use sim_core::rotation::Rotation;
 
-use super::{Gpu, Job, Placement, Stage, facing_back};
+use super::{Gpu, Job, Other, Placement, Stage, facing_back, stage_color};
 use crate::scene::environment::Draw;
 
 /// What an offscreen take is drawn in: half floats, linear light.
@@ -47,6 +48,10 @@ pub struct Take<'a> {
     pub quality: Option<Quality>,
     /// The frame on the live screen, upright; `None` is dark glass.
     pub frame: Option<&'a Frame>,
+    /// Both screens of a foldable (#6295): which is live and shows `frame`, the hinge's angle (the
+    /// pose's isn't read) and the other screen's last picture, dark glass without one. `None` takes
+    /// the live screen from the frame's shape and draws the picture on both.
+    pub glasses: Option<(&'a Glasses, Option<&'a Frame>)>,
     /// The environment's pack at the take's quality and seconds (`environment::pack`).
     pub env: Option<&'a Draw>,
 }
@@ -70,6 +75,12 @@ pub struct Offscreen {
     max_side: u32,
     /// The largest buffer it can make: a readback is one.
     max_buffer: u64,
+    /// The other screen's last picture as uploaded: it stays the same through a stretch of a
+    /// recording, whose other screen it is.
+    second: Option<(Frame, wgpu::TextureView)>,
+    /// How many of them were uploaded.
+    #[cfg(test)]
+    seconds: usize,
 }
 
 impl Offscreen {
@@ -99,7 +110,16 @@ impl Offscreen {
         let max_side = device.limits().max_texture_dimension_2d;
         let gpu = Gpu::new(&device, None, COLOR, true);
         let max_buffer = device.limits().max_buffer_size;
-        Ok(Offscreen { device, queue, gpu, max_side, max_buffer })
+        Ok(Offscreen {
+            device,
+            queue,
+            gpu,
+            max_side,
+            max_buffer,
+            second: None,
+            #[cfg(test)]
+            seconds: 0,
+        })
     }
 
     /// The largest side a take may have on this device.
@@ -113,16 +133,39 @@ impl Offscreen {
         let glass = dark();
         let frame = take.frame.unwrap_or(&glass);
         let (picture, view) = upload(&self.device, &self.queue, frame, self.max_side)?;
+        let second = match take.glasses.and_then(|(g, picture)| Some((g.other?, picture))) {
+            Some((side, picture)) => Some((side, self.second_view(picture.filter(|_| side.light > 0.0), &glass)?)),
+            None => None,
+        };
+        let shown = take.glasses.and_then(|(g, _)| g.shown(&take.body)).unwrap_or((frame.width, frame.height));
         let stage = Stage {
             size: take.size,
             screen: &view,
             rect: [0.0, 0.0, picture.width() as f32, picture.height() as f32],
             mate_rect: None,
-            flat: flat_center(flat_screen(&job, take.size, frame), take.size),
+            flat: flat_center(flat_screen(&job, take.size, shown), take.size),
             // The texture's own format decodes: the sampler hands the shader linear values.
             srgb: false,
+            bg: stage_color(),
+            other: second.as_ref().map(|(glass, view)| Other { screen: view, glass: *glass }),
         };
         self.draw_stage(&stage, &job, take.env)
+    }
+
+    /// The other screen's `picture` as a texture, the one it has while the picture is the same, or
+    /// `glass` without one.
+    fn second_view(&mut self, picture: Option<&Frame>, glass: &Frame) -> Result<wgpu::TextureView, String> {
+        let Some(picture) = picture else { return Ok(upload(&self.device, &self.queue, glass, self.max_side)?.1) };
+        if let Some((_, view)) = self.second.as_ref().filter(|(f, _)| f == picture) {
+            return Ok(view.clone());
+        }
+        let view = upload(&self.device, &self.queue, picture, self.max_side)?.1;
+        self.second = Some((picture.clone(), view.clone()));
+        #[cfg(test)]
+        {
+            self.seconds += 1;
+        }
+        Ok(view)
     }
 
     /// A texture of `size` holding `frame` with its top-left at `at` and black elsewhere, as the
@@ -224,15 +267,20 @@ fn dark() -> Frame {
 /// camera, turn, studio and hinge (the window's `Job::from_state` for a pose).
 fn job_of(take: &Take<'_>) -> Result<Job, String> {
     let body = &take.body;
-    let shown = shown(body, take.frame)?;
-    let raw = frame::place(body, shown, Rotation::Deg0).ok_or_else(|| format!("{} has no screen to show a frame on", body.name))?;
+    let raw = match take.glasses {
+        Some((g, _)) => g.live,
+        None => {
+            let shown = shown(body, take.frame)?;
+            frame::place(body, shown, Rotation::Deg0).ok_or_else(|| format!("{} has no screen to show a frame on", body.name))?
+        }
+    };
     let mesh = sim_body::body::cached_mesh_at(body, take.detail);
     let back = facing_back(body, &raw);
     Ok(Job {
         body: body.clone(),
         mesh,
         placement: Placement { hinge: HingeAxis::FLAT, ..raw },
-        hinge: take.pose.hinge.unwrap_or(raw.hinge),
+        hinge: take.glasses.map_or_else(|| take.pose.hinge.unwrap_or(raw.hinge), |(g, _)| g.hinge),
         rest: raw.hinge,
         device: String::new(),
         camera: take.pose.camera,
@@ -263,9 +311,9 @@ fn shown(body: &Body, frame: Option<&Frame>) -> Result<(u32, u32), String> {
 
 /// Where the stage lays the flat screen in a target of `size`: `[x, y, w, h]`, as
 /// `frame::stage` does for the software renderer.
-fn flat_screen(job: &Job, size: (u32, u32), picture: &Frame) -> [f32; 4] {
+fn flat_screen(job: &Job, size: (u32, u32), picture: (u32, u32)) -> [f32; 4] {
     let subject = Subject { body: &job.body, mesh: &job.mesh, placement: Placement { hinge: job.rest, ..job.placement }, hinge: job.hinge };
-    frame::stage(&subject, (size.0 as f32, size.1 as f32), picture.width as f32 / picture.height.max(1) as f32)
+    frame::stage(&subject, (size.0 as f32, size.1 as f32), picture.0 as f32 / picture.1.max(1) as f32)
 }
 
 /// The picture as a texture with its mip chain, in sRGB so the sampler decodes and filters it in
@@ -516,6 +564,7 @@ mod tests {
             detail: Detail::High,
             quality: Some(Quality::High),
             frame,
+            glasses: None,
             env,
         }
     }
@@ -552,6 +601,128 @@ mod tests {
         // A fresh device draws the same bytes as the first one did.
         let mut again = Offscreen::new().expect("a second device");
         assert_eq!(again.draw(&takes[0]).unwrap(), plain);
+    }
+
+    fn plain((width, height): (u32, u32), c: [u8; 4]) -> Frame {
+        Frame { width, height, rgba: c.repeat((width * height) as usize) }
+    }
+
+    /// #6295: a foldable half open, drawn with both pictures: each glass shows its own, whichever is
+    /// live, where the software renderer draws it, and the other one is dark glass without a picture
+    /// (never the live one's, as the window's placeholder is).
+    #[test]
+    fn both_glasses_of_a_foldable_show_their_own_picture() {
+        use sim_body::body::Display;
+        let Some(mut gpu) = gpu() else { return };
+        const OUTER: [u8; 4] = [220, 30, 30, 255];
+        const INNER: [u8; 4] = [30, 60, 220, 255];
+        // Pixels that are the picture's color but for the glass's sheen over it.
+        let near = |p: &[u8], c: [u8; 4]| (0..3).all(|k| p[k].abs_diff(c[k]) < 40);
+        let count = |p: &[u8], c| p.chunks(4).filter(|p| near(p, c)).count();
+        let size = (320, 260);
+        for (id, outer, inner) in [("iPhone-Duo", (328, 480), (480, 336)), ("pixel_fold", (246, 480), (480, 400))] {
+            let (red, blue) = (plain(outer, OUTER), plain(inner, INNER));
+            for live in [Display::Outer, Display::Inner] {
+                let (first, second) = if live == Display::Outer { (&red, &blue) } else { (&blue, &red) };
+                let body = sim_body::body::get(id).unwrap();
+                let g = Glasses::new(&body, (live, (first.width, first.height)), Some((second.width, second.height)), Some(90.0), true);
+                let g = g.expect("two glasses");
+                for (yaw, own, not) in [(-60.0f32, OUTER, INNER), (50.0, INNER, OUTER)] {
+                    let camera = Camera { yaw: yaw.to_radians(), pitch: 0.14, ..Camera::preset(Preset::Front) };
+                    let p = pose(camera, None);
+                    let t = Take { glasses: Some((&g, Some(second))), ..take(id, &p, size, Some(first), None) };
+                    let drawn = gpu.draw(&t).expect("drawn");
+                    let what = format!("{id}, {live:?} live, from {yaw}");
+                    let (a, b) = (count(&drawn.srgb, own), count(&drawn.srgb, not));
+                    assert!(a > 2000 && a > b, "{what}: {a} of its own and {b} of the other");
+                    let ask = Ask {
+                        finish: body.finish,
+                        body: body.clone(),
+                        pose: CameraPose::default(),
+                        turn: SceneTurn::default(),
+                        size,
+                        shown: None,
+                        hinge: None,
+                        angles: None,
+                    };
+                    let solved = describe::solve_glasses(&ask, &g, camera, Turn::default()).expect("solves");
+                    let software = describe::render_glasses(&ask, &solved, &g, Some(first), Some(second), false, None);
+                    let c = count(&software.rgba, own);
+                    assert!(a.abs_diff(c) * 20 < c, "{what}: {a} pixels here and {c} in software");
+                    let alone = gpu.draw(&Take { glasses: Some((&g, None)), ..take(id, &p, size, Some(first), None) }).expect("drawn");
+                    let theirs = if live == Display::Outer { INNER } else { OUTER };
+                    assert_eq!(count(&alone.srgb, theirs), 0, "{what}: no picture, dark glass");
+                    let mine = if live == Display::Outer { OUTER } else { INNER };
+                    assert!(
+                        count(&alone.srgb, mine) <= count(&drawn.srgb, mine) + 200,
+                        "{what}: the live picture is on its own glass only"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The other glass half faded, its picture lying a quarter turned, is the software renderer's
+    /// too: the same colors in the same places.
+    #[test]
+    fn a_faded_and_turned_second_picture_is_the_software_renderers() {
+        use sim_body::body::Display;
+        let Some(mut gpu) = gpu() else { return };
+        // The cover's last picture was landscape: red over green.
+        let (w, h) = (480, 246);
+        let rgba = (0..w * h).flat_map(|i| if i < w * h / 2 { [230, 20, 20, 255] } else { [20, 200, 20, 255] }).collect();
+        let cover = Frame { width: w, height: h, rgba };
+        let inner = plain((480, 400), [30, 60, 220, 255]);
+        let body = sim_body::body::get("pixel_fold").unwrap();
+        // The cover fades over the last 27 degrees: half lit here, and seen from behind.
+        let g = Glasses::new(&body, (Display::Inner, (480, 400)), Some((w, h)), Some(166.5), true).expect("two glasses");
+        let other = g.other.expect("the cover");
+        assert!((other.light - 0.5).abs() < 1e-3 && other.quarters == 3, "{other:?}");
+        let camera = Camera { yaw: 170f32.to_radians(), ..Camera::preset(Preset::Front) };
+        let p = pose(camera, None);
+        let size = (320, 260);
+        let drawn =
+            gpu.draw(&Take { glasses: Some((&g, Some(&cover))), ..take("pixel_fold", &p, size, Some(&inner), None) }).expect("drawn");
+        let ask = Ask {
+            finish: body.finish,
+            body: body.clone(),
+            pose: CameraPose::default(),
+            turn: SceneTurn::default(),
+            size,
+            shown: None,
+            hinge: None,
+            angles: None,
+        };
+        let solved = describe::solve_glasses(&ask, &g, camera, Turn::default()).expect("solves");
+        let software = describe::render_glasses(&ask, &solved, &g, Some(&inner), Some(&cover), false, None);
+        // Half of 230's and of 200's light.
+        for lit in [[169u8, 12, 12], [12, 146, 12]] {
+            let near = |p: &[u8], by| (0..3).all(|k| p[k].abs_diff(lit[k]) <= by);
+            let (mut there, mut same) = (0, 0);
+            for (_, b) in software.rgba.chunks(4).zip(drawn.srgb.chunks(4)).filter(|(a, _)| near(a, 4)) {
+                there += 1;
+                // The glass's sheen lies over it on the GPU alone.
+                same += usize::from(near(b, 45));
+            }
+            assert!(there > 1000 && same * 100 >= there * 95, "{lit:?}: {same} of {there} pixels");
+        }
+    }
+
+    #[test]
+    fn a_second_picture_is_uploaded_once_and_never_in_the_dark() {
+        use sim_body::body::Display;
+        let Some(mut gpu) = gpu() else { return };
+        let (cover, inner) = (plain((246, 480), [220, 30, 30, 255]), plain((480, 400), [30, 60, 220, 255]));
+        let body = sim_body::body::get("pixel_fold").unwrap();
+        let p = pose(Camera::preset(Preset::Front), None);
+        let draw = |gpu: &mut Offscreen, hinge, cover: &Frame| {
+            let g = Glasses::new(&body, (Display::Inner, (480, 400)), Some((246, 480)), Some(hinge), true).expect("two glasses");
+            gpu.draw(&Take { glasses: Some((&g, Some(cover))), ..take("pixel_fold", &p, (64, 64), Some(&inner), None) }).expect("drawn");
+            gpu.seconds
+        };
+        assert_eq!(draw(&mut gpu, 180.0, &cover), 0, "open flat the cover is dark");
+        assert_eq!([90.0, 100.0, 180.0, 90.0].map(|h| draw(&mut gpu, h, &cover)), [1; 4]);
+        assert_eq!(draw(&mut gpu, 90.0, &plain((246, 480), [0, 200, 0, 255])), 2, "another picture is another upload");
     }
 
     #[test]
@@ -654,7 +825,7 @@ mod tests {
         ] {
             let job = job_of(&t).unwrap();
             let frame = t.frame.unwrap();
-            let ours = job.solve(size, flat_center(flat_screen(&job, size, frame), size)).screen;
+            let ours = job.solve(size, flat_center(flat_screen(&job, size, (frame.width, frame.height)), size)).screen;
             let ask = Ask {
                 body: t.body.clone(),
                 finish: t.body.finish,

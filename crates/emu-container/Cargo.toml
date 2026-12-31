@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["android", "emulator", "container", "binder", "linux"]
 categories = ["emulators", "development-tools::testing"]
-include = ["/Cargo.toml", "/LICENSE", "/src", "/tests"]
+include = ["/Cargo.toml", "/LICENSE", "/native", "/src", "/tests"]
 
 [lib]
 doctest = false

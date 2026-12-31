@@ -133,8 +133,9 @@ int main(int argc, char **argv) {
   SAY("the answer is the compiler's port", first && is_the_compiler(first));
 
   int same = 1;
-  for (int id = -500; id < 500; id++) same &= plainly(id) == first;
-  for (int id = 0; id < 32; id++) same &= plainly(1 << id) == first;
+  // 1 asks for trustd's port; every other id is the compiler's.
+  for (int id = -500; id < 500; id++) same &= id == 1 || plainly(id) == first;
+  for (int id = 1; id < 32; id++) same &= plainly(1 << id) == first;
   SAY("the same for every message id", same);
 
   for (int kind = 0; kind < 5; kind++) {

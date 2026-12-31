@@ -839,7 +839,7 @@ mod tests {
     }
 
     /// Simulators by UDID, on or off, whose boots come up at once and settle or never do. The
-    /// settle wait is the real one, on [`never_quiet`](crate::settle::tests::never_quiet)'s tree.
+    /// settle wait is the real one, on [`never_quiet`](crate::settle::testing::never_quiet)'s tree.
     #[derive(Clone, Default)]
     struct Fake {
         on: Arc<Mutex<BTreeMap<String, bool>>>,
@@ -884,7 +884,7 @@ mod tests {
                 return Ok(json!({"settled": true, "settle_s": 1.0}));
             }
             let timeout = Duration::from_millis(p["settle_timeout_ms"].as_u64().unwrap_or(600_000));
-            let settled = crate::settle::tests::beside_busy(Self::EVERY, timeout).finish(&crate::progress::call_canceled)?;
+            let settled = crate::settle::testing::beside_busy(Self::EVERY, timeout).finish(&crate::progress::call_canceled)?;
             let rule = crate::settle::Rule::default();
             if settled.canceled {
                 return Err(settled.canceled_after(rule, 1.0, 3.0));
