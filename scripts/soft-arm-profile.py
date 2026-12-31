@@ -142,6 +142,36 @@ def context(stack):
     return kind, call, work
 
 
+# The system registers the translator reads and writes itself: (op0, op1, CRn, CRm, op2) of SP_EL0,
+# TPIDR_EL1, TPIDR_EL0, TPIDRRO_EL0, DAIF, NZCV and CurrentEL.
+TRANSLATED_REGISTERS = {(3, 0, 4, 1, 0), (3, 0, 13, 0, 4), (3, 3, 13, 0, 2), (3, 3, 13, 0, 3), (3, 3, 4, 2, 1),
+                        (3, 3, 4, 2, 0), (3, 0, 4, 2, 2)}
+
+
+def left_to_interpreter(kind, word):
+    """Why EMU_ARM_TRANSLATE would hand this kernel instruction to the interpreter, or `None`
+    (docs/design/arm64-translator.md "What is the interpreter's still"; devices and TLB misses, which
+    a word doesn't show, are not counted)."""
+    fields = ((word >> 19) & 3, (word >> 16) & 7, (word >> 12) & 15, (word >> 8) & 15, (word >> 5) & 7)
+    if kind == "fp-simd-crypto":
+        return "floating point, SIMD and crypto"
+    if kind == "atomic-ordered" and (word >> 24) & 0x3F == 0x08 and not word & (1 << 23):
+        return "exclusives and CASP"
+    if kind == "system-register" and fields not in TRANSLATED_REGISTERS:
+        return "other system registers"
+    if kind == "cache-tlb-at" and fields != (1, 3, 7, 4, 1):
+        return "TLBI, IC, DC but ZVA, AT"
+    if kind == "barrier" and (word >> 5) & 7 == 4:
+        return "DSB"
+    if kind == "pstate" and not (fields[1] == 3 and fields[4] in (6, 7)):
+        return "MSR to PSTATE but DAIF"
+    if kind in ("eret", "exception-call"):
+        return "ERET, SVC, HVC"
+    if word & 0xFFFFFFDF == 0xD503205F:
+        return "WFE, WFI"
+    return None
+
+
 class Totals:
     def __init__(self, clock):
         self.clock = clock
@@ -219,6 +249,10 @@ def main():
                     keys.append(("work item", work))
                 for above in set(stack):
                     keys.append(("function with its callees", above))
+                why = left_to_interpreter(kind, word)
+                keys.append(("kernel instructions under the translator", why or "translated"))
+                if why:
+                    keys.append(("left to the interpreter, where", f"{why}: {name}"))
                 if kind in ("system-register", "cache-tlb-at"):
                     keys.append(("system instructions", f"{system_name(word)} in {name}"))
                 if kind in ("atomic-ordered", "barrier", "pstate", "eret", "hint", "exception-call"):
@@ -232,6 +266,8 @@ def main():
     print(f"symbols: {len(symbols.rows)}; clock cost taken off each sample: {clock:.1f} ns")
     boot.table("level")
     boot.table("instruction class")
+    boot.table("kernel instructions under the translator")
+    boot.table("left to the interpreter, where", 25)
     boot.table("context")
     boot.table("system call", 20)
     boot.table("work item", 20)

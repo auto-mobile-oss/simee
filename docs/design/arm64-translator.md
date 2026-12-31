@@ -418,7 +418,8 @@ Epic simee#6227; each piece is an issue under it (#6228 to #6235). Pure code a g
 6. The arm64 Linux seam: choose KVM or this CPU at run time.
 7. Boot: kernel to `/init`, then `sys.boot_completed`, on a hosted arm64 runner.
 8. Native user code: stubs, filter, mappings.
-9. Translator for the kernel's hot code: [built in part](#the-translator). Next: the counts that order what is
+9. Translator for the kernel's hot code: [built in part](#the-translator). What a boot's kernel runs is in
+   [research/arm64-boot-profile.md](../research/arm64-boot-profile.md). Next: the counts that order what is
    left (what still leaves translated code, and how often), proofs of the generator's arithmetic (TLB check, branch
    offsets) in `verify/`, floating point and SIMD, links across pages.
 
