@@ -41,28 +41,29 @@ struct Ram {
 }
 
 impl Env for Ram {
+    // As a board's memory does: the sizes of the integers are single copies.
     #[inline]
     fn read(&mut self, address: u64, into: &mut [u8]) -> bool {
         let Ok(start) = usize::try_from(address) else { return false };
-        match start.checked_add(into.len()).and_then(|end| self.bytes.get(start..end)) {
-            Some(from) => {
-                into.copy_from_slice(from);
-                true
-            }
-            None => false,
+        let Some(from) = start.checked_add(into.len()).and_then(|end| self.bytes.get(start..end)) else { return false };
+        match into.len() {
+            4 => into.copy_from_slice(&u32::from_le_bytes(from.try_into().unwrap()).to_le_bytes()),
+            8 => into.copy_from_slice(&u64::from_le_bytes(from.try_into().unwrap()).to_le_bytes()),
+            _ => into.copy_from_slice(from),
         }
+        true
     }
 
     #[inline]
     fn write(&mut self, address: u64, from: &[u8]) -> bool {
         let Ok(start) = usize::try_from(address) else { return false };
-        match start.checked_add(from.len()).and_then(|end| self.bytes.get_mut(start..end)) {
-            Some(into) => {
-                into.copy_from_slice(from);
-                true
-            }
-            None => false,
+        let Some(into) = start.checked_add(from.len()).and_then(|end| self.bytes.get_mut(start..end)) else { return false };
+        match from.len() {
+            4 => into.copy_from_slice(&u32::from_le_bytes(from.try_into().unwrap()).to_le_bytes()),
+            8 => into.copy_from_slice(&u64::from_le_bytes(from.try_into().unwrap()).to_le_bytes()),
+            _ => into.copy_from_slice(from),
         }
+        true
     }
 
     fn compare_exchange(&mut self, address: u64, size: u8, current: u128, new: u128) -> Option<bool> {

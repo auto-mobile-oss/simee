@@ -24,8 +24,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-git worktree add --detach "$work/base" "$base_ref" >/dev/null
+git worktree add -q --detach "$work/base" "$base_ref"
 for f in "${files[@]}"; do
+  mkdir -p "$work/base/$(dirname "$f")"
   rm -rf "${work:?}/base/$f"
   cp -R "$f" "$work/base/$f"
 done
@@ -44,7 +45,7 @@ for round in $(seq "$rounds"); do
   for pair in "before:$before" "after:$after"; do
     which=${pair%%:*}
     bin=${pair#*:}
-    SIMEE_IPS_ROUNDS=1 "$bin" --ignored --nocapture 2>/dev/null | sed -n "s/^ips \([a-z0-9]*\) \([0-9.]*\) .*/\1 $which \2/p" >>"$work/rates"
+    SIMEE_IPS_ROUNDS=1 "$bin" --ignored --nocapture 2>/dev/null | sed -n "s/^ips \([a-z0-9]*\) \([0-9.]*\).*/\1 $which \2/p" >>"$work/rates"
   done
   echo "round $round of $rounds done" >&2
 done
