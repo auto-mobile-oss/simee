@@ -5,7 +5,7 @@
 //! On unix these are std's own traits. On Windows they are stand-ins that let the code compile
 //! and run, each documented where it only approximates: [`FileExt`] is over `seek_read` and
 //! `seek_write`, which move the file's cursor (don't mix them with `Read`/`Write` on one
-//! handle); [`MetadataExt`] has no inode or change time; [`PermissionsExt`] only knows read-only;
+//! handle); [`MetadataExt`] has no inode or change time ([`file_id`] tells files apart); [`PermissionsExt`] only knows read-only;
 //! [`OpenOptionsExt::mode`], [`DirBuilderExt::mode`] and [`CommandExt::process_group`] do nothing.
 //! A directory that must be private there is made with [`PRIVATE_DIR_SDDL`] instead.
 
@@ -144,6 +144,33 @@ pub fn os_from_bytes(bytes: Vec<u8>) -> std::ffi::OsString {
     return std::os::unix::ffi::OsStringExt::from_vec(bytes);
     #[cfg(not(unix))]
     return String::from_utf8_lossy(&bytes).into_owned().into();
+}
+
+/// Which file `file` is: the same for two handles of one file, and different for two files. `st_dev` and `st_ino` on unix,
+/// the volume's serial number and the file's index on it on Windows, where [`MetadataExt`] has neither.
+#[cfg(any(unix, windows))]
+pub fn file_id(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
+    #[cfg(unix)]
+    return file.metadata().map(|m| (m.dev(), m.ino()));
+    #[cfg(windows)]
+    return emu_sparse::file_id(file);
+}
+
+/// [`file_id`] of what is at `path`: a link's own, not that of the file it leads to.
+#[cfg(any(unix, windows))]
+pub fn path_id(path: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    #[cfg(unix)]
+    return std::fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()));
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        // As std's `symlink_metadata` opens it: no access to its contents, a directory too, and the link itself.
+        let mut open = std::fs::OpenOptions::new();
+        open.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        file_id(&open.open(path)?)
+    }
 }
 
 /// Bytes the filesystem allocated to the file (`st_blocks`), so a sparse file counts its data
@@ -319,6 +346,33 @@ mod tests {
         assert!(other.try_lock().is_ok(), "freed by the guard, not by the copy's close");
         drop(copy);
         std::fs::remove_file(&path).ok();
+    }
+
+    /// Not by what a file has in it, nor its size: on Windows too.
+    #[test]
+    fn files_are_told_apart() {
+        let dir = std::env::temp_dir().join(format!("simee-file-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (one, other, name) = (dir.join("one"), dir.join("other"), dir.join("name"));
+        std::fs::write(&one, "same").expect("write");
+        std::fs::write(&other, "same").expect("write");
+        let id = |p: &std::path::Path| file_id(&std::fs::File::open(p).expect("open")).expect("id");
+        assert_eq!((id(&one), path_id(&one).expect("id")), (id(&one), id(&one)));
+        assert_ne!(id(&one), id(&other));
+        assert_ne!(path_id(&dir).expect("a directory's"), id(&one));
+        std::fs::hard_link(&one, &name).expect("a second name");
+        assert_eq!(path_id(&name).expect("id"), id(&one));
+        // A link is itself. Windows lets only some accounts make one.
+        std::fs::remove_file(&name).expect("remove");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&one, &name).expect("link");
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&one, &name).is_err() {
+            return;
+        }
+        assert_eq!(id(&name), id(&one));
+        assert_ne!(path_id(&name).expect("id"), id(&one));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

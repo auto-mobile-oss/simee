@@ -142,7 +142,7 @@ fn a_bundle_holds_no_secret_outside_its_video_and_says_what_it_redacted_and_left
     assert_eq!(rows(file(&files, "logs/logcat.jsonl"))[0]["msg"], "connected");
     // The recording is untouched.
     assert_eq!(std::fs::read(dir.join("events.jsonl")).unwrap(), before);
-    assert_eq!(rig.call("recording", json!({"id": id})).unwrap()["redaction"]["state"], "raw");
+    assert_eq!(rig.call("recording", json!({"id": id, "reveal": true})).unwrap()["redaction"]["state"], "raw");
 }
 
 #[test]
@@ -746,6 +746,29 @@ fn a_directory_swapped_for_a_link_after_the_walk_is_not_followed() {
     assert!(!leaked, "no file beside the output holds the outside bytes");
 }
 
+/// Nor is another file under its name taken for it, on Windows too.
+#[test]
+fn a_file_replaced_after_the_walk_fails_the_export() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    let _hook = hook_lock();
+    let hook_dir = dir.clone();
+    *super::export_bundle::AFTER_LIST.lock().unwrap() = Some((
+        dir.clone(),
+        Box::new(move |_| {
+            let file = hook_dir.join("attachments/app.perfetto-trace");
+            std::fs::rename(&file, hook_dir.join("attachments/was")).unwrap();
+            std::fs::write(&file, b"cmdline attach-secret").unwrap();
+        }),
+    ));
+    let out = rig.root.join("out.tar");
+    let result = export(&rig, &id, &out, json!({"reveal": true}));
+    *super::export_bundle::AFTER_LIST.lock().unwrap() = None;
+    let err = result.unwrap_err();
+    assert!(err.contains("attachments/app.perfetto-trace"), "{err}");
+    assert!(!out.exists());
+}
+
 /// The leaf itself swapped for a link to an outside file after the walk fails the same way.
 #[cfg(unix)]
 #[test]
@@ -866,6 +889,52 @@ fn a_plain_manifest_is_redacted_as_the_bundles_is() {
     assert_eq!((&shown_m.redaction.state, shown_m.redaction.rules), (&bundled.redaction.state, bundled.redaction.rules));
     let names = |m: &Manifest| m.tracks.client.iter().map(|t| (t.file.clone(), t.label.clone())).collect::<Vec<_>>();
     assert_eq!(names(&shown_m), names(&bundled));
+}
+
+/// `recording` answers the manifest by those rules, and as recorded with `reveal`; the other methods that say what a
+/// manifest does have no more in them.
+#[test]
+fn recording_answers_the_redacted_manifest_unless_revealed() {
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    let raw = |m: &mut Manifest| {
+        m.warnings.push("error: logs: /Users/zelda/simee/logs.jsonl: denied".into());
+        m.label = Some("demo in /home/zelda/x".into());
+        m.tracks.extra.insert("newer".into(), json!({"file": "newer/a.jsonl", "label": "password=hunter2"}));
+        m.clone()
+    };
+    let recorded = rig.rec.store.update("pixel", &id, raw).unwrap();
+    let ask = |method: &str, more: Value| {
+        let mut p = json!({"id": id});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        rig.call(method, p).unwrap()
+    };
+    let shown = ask("recording", json!({}));
+    let plain = plain_manifest(&dir, &std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    let mut same = shown.clone();
+    same.as_object_mut().unwrap().remove("files_cursor").expect("still there");
+    assert_eq!(same, serde_json::from_slice::<Value>(&plain).unwrap());
+    assert_eq!(
+        (&shown["redaction"]["state"], &shown["attachments"], &shown["label"]),
+        (&json!("redacted"), &json!([]), &json!("demo in ~/x"))
+    );
+    assert_eq!((&shown["id"], &shown["device"]["id"]), (&json!(id), &json!("pixel")), "what a caller goes on with");
+    assert_eq!(ask("recording", json!({"reveal": false}))["redaction"]["state"], "redacted");
+    // `keep` and `label` answer the same, and write the manifest as it was.
+    assert_eq!(ask("recording", json!({"keep": true}))["attachments"], json!([]));
+
+    let revealed = ask("recording", json!({"reveal": true}));
+    let read: Manifest = serde_json::from_value(revealed).unwrap();
+    assert_eq!((&read.label, &read.warnings, &read.attachments), (&recorded.label, &recorded.warnings, &recorded.attachments));
+    assert_eq!((read.redaction.state.as_str(), read.tracks.extra.contains_key("newer"), read.attachments.len()), ("raw", true, 1));
+
+    assert_eq!(ask("record_stop", json!({}))["redaction"]["state"], "redacted", "a stopped one again");
+    for answer in [shown, ask("record_stop", json!({})), ask("record_status", json!({})), rig.call("recordings", json!({})).unwrap()] {
+        let text = answer.to_string();
+        assert!(!text.contains("zelda") && !text.contains("hunter2") && text.contains(&id), "{text}");
+    }
+    let err = rig.call("recording", json!({"id": id, "reveal": "yes"})).unwrap_err();
+    assert!(err.contains("reveal"), "{err}");
 }
 
 #[test]

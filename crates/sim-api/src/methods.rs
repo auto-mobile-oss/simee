@@ -1262,7 +1262,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "record_stop",
         "id | device; Android: backend?(auto|native|stock); iOS: set?",
-        "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
+        "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns redacted, as `recording` does (stopping a stopped \
          recording returns it again). With device instead of id it stops the device's newest running recording (the one record_mark \
          {device} marks; older ones are stopped by id), and with none running it answers {already: true} (a ring is disarmed with record_ring {device, seconds: 0}). Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to \
          its `screenrecord` (which finalizes the file), the pull and the cut into segments, and the answer says backend_used",
@@ -1307,8 +1307,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording",
-        "id, keep?, label?",
-        "A recording's whole manifest (readable while it is written), with files_cursor as record_status has it; keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
+        "id, keep?, label?, reveal?",
+        "A recording's manifest (readable while it is written), with files_cursor as record_status has it. It is redacted, as in a `bundle`: no attachments \
+         (recording_files lists their files), no tracks of a newer simee, tokens and passwords out of client tracks' labels, home directories as `~`; \
+         reveal: true answers it as recorded, which a read-only client can't ask for and everyone else confirms. keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
     ),
     (
         "recording_events",

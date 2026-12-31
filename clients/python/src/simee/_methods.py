@@ -650,7 +650,7 @@ class Methods:
         return self.call("record_start", {k: v for k, v in params.items() if v is not None})
 
     def record_stop(self, *, backend: Optional[Literal["auto", "native", "stock"]] = None, device: Optional[str] = None, id: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
-        """Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped recording returns it again). With device instead of id it stops the device's newest running recording (the one record_mark {device} marks; older ones are stopped by id), and with none running it answers {already: true} (a ring is disarmed with record_ring {device, seconds: 0}). Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to its `screenrecord` (which finalizes the file), the pull and the cut into segments, and the answer says backend_used Platforms: Android, iOS."""
+        """Stop a recording started in this process: seals its last segment and completes the manifest, which it returns redacted, as `recording` does (stopping a stopped recording returns it again). With device instead of id it stops the device's newest running recording (the one record_mark {device} marks; older ones are stopped by id), and with none running it answers {already: true} (a ring is disarmed with record_ring {device, seconds: 0}). Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to its `screenrecord` (which finalizes the file), the pull and the cut into segments, and the answer says backend_used Platforms: Android, iOS."""
         params: Dict[str, Any] = {"backend": backend, "device": device, "id": id, "platform": platform, "set": set}
         params.update(extra)
         return self.call("record_stop", {k: v for k, v in params.items() if v is not None})
@@ -691,9 +691,9 @@ class Methods:
         params.update(extra)
         return self.call("recordings", {k: v for k, v in params.items() if v is not None})
 
-    def recording(self, *, id: str, keep: Optional[bool] = None, label: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
-        """A recording's whole manifest (readable while it is written), with files_cursor as record_status has it; keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"id": id, "keep": keep, "label": label}
+    def recording(self, *, id: str, keep: Optional[bool] = None, label: Optional[str] = None, reveal: Optional[bool] = None, **extra: Any) -> Dict[str, Any]:
+        """A recording's manifest (readable while it is written), with files_cursor as record_status has it. It is redacted, as in a `bundle`: no attachments (recording_files lists their files), no tracks of a newer simee, tokens and passwords out of client tracks' labels, home directories as `~`; reveal: true answers it as recorded, which a read-only client can't ask for and everyone else confirms. keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name) Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"id": id, "keep": keep, "label": label, "reveal": reveal}
         params.update(extra)
         return self.call("recording", {k: v for k, v in params.items() if v is not None})
 
@@ -2818,7 +2818,7 @@ METHOD_HASHES: Dict[str, int] = {
     "record_ring": 0x6bb14809e4487545,
     "record_save": 0x8cf327bdc940cf66,
     "recordings": 0xe0f543d26f87b420,
-    "recording": 0xd999a8684d0b1098,
+    "recording": 0x7dcbd578a67fd1e7,
     "recording_events": 0xe36eacc9a9231b2f,
     "recording_frame": 0xd185cabec6160843,
     "recording_attach": 0xea3d6cc973511937,

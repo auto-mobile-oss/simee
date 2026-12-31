@@ -49,7 +49,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sim_core::hostfs::{FileExt, MetadataExt, Unlocking};
+use sim_core::hostfs::{self, FileExt, MetadataExt, Unlocking};
 use sim_core::perf::{private_file, replace_file};
 
 use super::manifest::{Manifest, State, VideoState, valid_relative_path};
@@ -329,6 +329,11 @@ impl Walk {
 
 /// Opens the file at `path` in `dir` when it is a regular one reached through no link.
 pub(super) fn open_own(dir: &Path, path: &str) -> io::Result<File> {
+    open_own_after(dir, path, || {})
+}
+
+/// [`open_own`], which calls `looked` between its look at the file and the open, for a test to change the file there.
+fn open_own_after(dir: &Path, path: &str, looked: impl FnOnce()) -> io::Result<File> {
     let refused = || io::Error::new(io::ErrorKind::InvalidInput, format!("{path:?} isn't a file of the recording"));
     if !valid_relative_path(path) {
         return Err(refused());
@@ -347,14 +352,15 @@ pub(super) fn open_own(dir: &Path, path: &str) -> io::Result<File> {
     };
     parents()?;
     let full = dir.join(path);
-    let named = fs::symlink_metadata(&full)?;
-    if !named.is_file() {
+    if !fs::symlink_metadata(&full)?.is_file() {
         return Err(refused());
     }
+    let named = hostfs::path_id(&full)?;
+    looked();
     let file = File::open(&full)?;
-    let opened = file.metadata()?;
+    let opened = hostfs::file_id(&file)?;
     parents()?;
-    if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+    if opened != named {
         return Err(refused());
     }
     Ok(file)

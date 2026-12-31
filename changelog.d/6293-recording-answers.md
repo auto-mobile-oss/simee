@@ -1,0 +1,4 @@
+---
+kind: changed
+---
+`recording` answers the redacted manifest, the one a `bundle` export has: `attachments` is empty, a newer simee's tracks aren't named, client tracks' labels have no tokens or passwords, home directories are `~` and `redaction.state` is `redacted`. `recording {id, reveal: true}`, or `simee recording show <id> --reveal`, answers the manifest as recorded; over MCP a person confirms it and a read-only client is refused it. `record_stop` answers the redacted manifest too, and `recordings` and a finished recording's `record_status` have home directories as `~`. Also, a slow viewer of the device view's video ends when one picture takes over 10 s to send, and the server's stop and the ticket's end are seen while a picture is being sent; and a recording's files are told apart on Windows by volume and file index. (#6293)

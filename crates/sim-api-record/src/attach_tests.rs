@@ -134,7 +134,7 @@ fn an_attached_signpost_collection_is_drawn_in_the_perfetto_export() {
 }
 
 fn manifest(rig: &Rig, id: &str) -> Manifest {
-    serde_json::from_value(rig.call("recording", json!({"id": id})).unwrap()).unwrap()
+    serde_json::from_value(rig.call("recording", json!({"id": id, "reveal": true})).unwrap()).unwrap()
 }
 
 fn host_file(rig: &Rig, name: &str, body: &str) -> PathBuf {
@@ -587,6 +587,30 @@ fn a_source_that_is_a_link_is_not_opened() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     assert!(attach::open_plain(&link).unwrap_err().contains("not a link"));
     assert!(attach::open_plain(&real).is_ok());
+}
+
+/// By what they are, not by their names: on Windows too.
+#[test]
+fn a_file_or_directory_replaced_after_it_was_looked_at_is_another() {
+    let rig = Rig::new();
+    let file = host_file(&rig, "one", "same");
+    let other = host_file(&rig, "two", "same");
+    // The first stays, under another name: its number isn't given to the second.
+    let swap = || {
+        std::fs::rename(&file, rig.root.join("was")).unwrap();
+        std::fs::rename(&other, &file).unwrap();
+    };
+    assert!(attach::open_plain_after(&file, swap).unwrap_err().contains("not a link"));
+    assert!(attach::open_plain(&file).is_ok(), "the next look finds the new one");
+
+    let (dir, new) = (rig.root.join("tree"), rig.root.join("new"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(&new).unwrap();
+    let id = sim_core::hostfs::path_id(&dir).unwrap();
+    assert!(attach::still_the_dir(&dir, id).unwrap());
+    std::fs::rename(&dir, rig.root.join("tree-was")).unwrap();
+    std::fs::rename(&new, &dir).unwrap();
+    assert!(!attach::still_the_dir(&dir, id).unwrap());
 }
 
 #[cfg(unix)]

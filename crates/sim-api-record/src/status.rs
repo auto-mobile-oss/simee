@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use serde_json::{Value, json};
+use sim_core::redact;
 use sim_recording::recording::Manifest;
 
 use super::take::Take;
@@ -72,7 +73,7 @@ pub(crate) fn of_manifest(m: &Manifest, elsewhere: bool) -> Value {
     if elsewhere {
         v["elsewhere"] = json!(true);
     }
-    v
+    without_home(v)
 }
 
 /// One line of `recordings`.
@@ -96,5 +97,11 @@ pub(super) fn summary(m: &Manifest) -> Value {
     if let Some(p) = crate::transcode::progress_of(&m.id) {
         v["video"]["progress"] = json!((p * 1000.0).round() / 1000.0);
     }
+    without_home(v)
+}
+
+/// A manifest's fields as `recording` has them: warnings name files, and a label or a device's name may be a path.
+fn without_home(mut v: Value) -> Value {
+    redact::mask_home_in(&mut v, redact::Home::host());
     v
 }

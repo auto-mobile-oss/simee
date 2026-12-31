@@ -3064,6 +3064,12 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `max_duration`, and `record_stop` then answers its manifest. With it `lease_s` defaults to none.
   `video.quality` names AutoMobile's presets: `low` is 15 fps, `max_size` 720 and 1 Mbit/s, `medium` the defaults
   (30 fps, 1280, 2.5 Mbit/s), `high` 60 fps, full size and 8 Mbit/s; an `fps`, `max_size` or `bitrate` beside it wins.
+- **The manifest in an answer.** `recording {id}` and `record_stop` answer the redacted manifest, the one a
+  `bundle` export has (`redaction.state` is `redacted`): `attachments` is empty (`recording_files` lists their files), a
+  newer simee's tracks aren't named, a client track's label has no tokens or passwords, and home directories are `~`.
+  `recording {id, reveal: true}` (CLI: `simee recording show <id> --reveal`) answers it as recorded and is `Danger`: a
+  read-only MCP client is refused it and every other confirms it. `recordings` and a finished recording's
+  `record_status` have home directories as `~` too. The file on disk stays as recorded.
 - **Leases.** `record_start` answers with a random `lease_token`. Only `record_status {id,
   lease_token}` renews the lease (`lease_s`, default 120, at most 86400; 0 is no lease): a status by
   `device`, or by `id` without the token, only reads, so a poller can't keep an abandoned recording
@@ -3172,7 +3178,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   process group, background priority, the hidden `simee transcode-worker`) when it stops its take
   and returns without waiting. `farm_status` shows the use as `recordings`.
 - **Reading.** `recordings` lists manifests' summaries newest first (`device` filters, `limit` and
-  `cursor` page: pass `next_cursor` back); `recording {id}` is the whole manifest, readable while
+  `cursor` page: pass `next_cursor` back); `recording {id}` is the manifest (redacted, as above), readable while
   the recording is written (every file is append-only: a torn last line is skipped by readers);
   `recording {id, keep}` pins (`true`, the default for a take) or unpins it against pruning.
   `recording_delete` removes the directory and refuses a recording that is recording or

@@ -301,18 +301,24 @@ impl Model {
         Ok(Op::Attach { id: id.clone(), path: path.to_owned(), kind: kind.to_owned() })
     }
 
+    /// The name of `id`, as listed; empty when it has none.
+    fn name_of(&self, id: &str) -> String {
+        self.row(id).filter(|r| r.is_named()).map(|r| r.title().to_owned()).unwrap_or_default()
+    }
+
     /// Starts renaming `id`, the field holding its name now.
     pub fn begin_rename(&mut self, id: &str) {
-        let current = self.row(id).filter(|r| r.is_named()).map(|r| r.title().to_owned()).unwrap_or_default();
-        self.rename = TextEdit::new(current);
+        self.rename = TextEdit::new(self.name_of(id));
         self.editing = Some(id.to_owned());
         self.select(id);
     }
 
-    /// The rename the field says, ending the edit: `None` when nothing is being renamed.
+    /// The rename the field says, ending the edit: `None` when nothing is being renamed, or the name is the one listed
+    /// (whose home directory is `~`: sent back, it would replace the recorded one).
     pub fn commit_rename(&mut self) -> Option<Op> {
         let id = self.editing.take()?;
-        Some(Op::Rename(id, self.rename.text.trim().to_owned()))
+        let name = self.rename.text.trim();
+        (name != self.name_of(&id)).then(|| Op::Rename(id, name.to_owned()))
     }
 
     pub fn cancel_rename(&mut self) {
@@ -1097,6 +1103,10 @@ mod tests {
         press(&mut rt, "recording-rename-cancel");
         assert!(rt.state.debug.recordings.editing.is_none() && info(&rt, "recording-rename").is_none());
         assert_eq!(rt.state.actions.len(), 1, "Cancel sends nothing");
+        press(&mut rt, "recording-20261201-110000-rename");
+        press(&mut rt, "recording-rename-save");
+        assert!(rt.state.debug.recordings.editing.is_none());
+        assert_eq!(rt.state.actions.len(), 1, "nor does Save with the name as it was");
     }
 
     #[test]

@@ -28,6 +28,8 @@ use std::io;
 use std::path::Path;
 
 use serde_json::{Value, json};
+#[cfg(not(unix))]
+use sim_core::hostfs;
 use sim_core::redact;
 use sim_recording::recording::client;
 use sim_recording::recording::device_state::{self, DeviceStates};
@@ -313,24 +315,39 @@ fn redact_manifest(m: &mut Manifest) {
     }
 }
 
-/// `m` as a file, without home directories unless `reveal`.
-fn manifest_bytes(m: &Manifest, reveal: bool) -> Result<Vec<u8>, String> {
+/// `m` as JSON, without home directories unless `reveal`.
+fn manifest_value(m: &Manifest, reveal: bool) -> Result<Value, String> {
     let mut manifest = serde_json::to_value(m).map_err(|e| format!("manifest: {e}"))?;
     if !reveal {
         // Warnings name files; a device's name or a label may be a path.
         redact::mask_home_in(&mut manifest, redact::Home::host());
     }
-    serde_json::to_vec_pretty(&manifest).map_err(|e| format!("manifest: {e}"))
+    Ok(manifest)
+}
+
+/// [`manifest_value`] as a file.
+fn manifest_bytes(m: &Manifest, reveal: bool) -> Result<Vec<u8>, String> {
+    serde_json::to_vec_pretty(&manifest_value(m, reveal)?).map_err(|e| format!("manifest: {e}"))
 }
 
 /// The manifest `raw` of the recording at `dir` as a redacted bundle would have it, but for what a bundle counts and leaves out
 /// itself: all the tracks this simee knows stay named.
 pub(super) fn plain_manifest(dir: &Path, raw: &[u8]) -> Result<Vec<u8>, String> {
-    let mut m = Manifest::parse(raw).map_err(|e| format!("manifest.json: {e}"))?;
+    let m = Manifest::parse(raw).map_err(|e| format!("manifest.json: {e}"))?;
+    manifest_bytes(&without_details(dir, m)?, false)
+}
+
+/// The manifest `m` of the recording at `dir` as a method answers it: as [`plain_manifest`] has it, or with `reveal` as recorded.
+pub(super) fn answered_manifest(dir: &Path, m: Manifest, reveal: bool) -> Result<Value, String> {
+    let m = if reveal { m } else { without_details(dir, m)? };
+    manifest_value(&m, reveal)
+}
+
+fn without_details(dir: &Path, mut m: Manifest) -> Result<Manifest, String> {
     redact_manifest(&mut m);
     let known = client_tracks(&m).map(|t| t.file.clone()).collect();
     leave_tracks(dir, &mut m, &known, &mut LeftOut::default())?;
-    manifest_bytes(&m, false)
+    Ok(m)
 }
 
 /// Names what `video/` or `audio/` (with `files` in it) has lost: its index, or what the index names.
@@ -593,7 +610,7 @@ fn count_tracks(m: &mut Manifest, tracks: &[Track], left: &mut LeftOut) {
 }
 
 /// One entry of an attachment's tree, named relative to the recording. A file carries the
-/// `(dev, ino)` the walk saw: the write opens that file and nothing else.
+/// `(dev, ino)` the walk saw (`hostfs::file_id`): the write opens that file and nothing else.
 enum Item {
     Dir(String),
     File(String, (u64, u64)),
@@ -612,7 +629,6 @@ fn attachment_items(dir: &Path, top: &str, name: &str, items: &mut Vec<Item>, sk
     }
     #[cfg(not(unix))]
     {
-        use sim_core::hostfs::MetadataExt as _;
         let path = inside(dir, name)?;
         // The attachment's own path is simee's: a missing one fails, naming it.
         let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
@@ -624,7 +640,7 @@ fn attachment_items(dir: &Path, top: &str, name: &str, items: &mut Vec<Item>, sk
             items.push(Item::Dir(name.to_owned()));
             walk(&path, top, name, 1, items, skipped).map_err(|e| format!("{name}: {e}"))
         } else if meta.is_file() && meta.len() <= tar::MAX_SIZE && tar::fits(&format!("{top}/{name}")) {
-            items.push(Item::File(name.to_owned(), (meta.dev(), meta.ino())));
+            items.push(Item::File(name.to_owned(), hostfs::path_id(&path).map_err(|e| format!("{name}: {e}"))?));
             Ok(())
         } else {
             skipped.push(name.to_owned());
@@ -635,7 +651,6 @@ fn attachment_items(dir: &Path, top: &str, name: &str, items: &mut Vec<Item>, sk
 
 #[cfg(not(unix))]
 fn walk(path: &Path, top: &str, name: &str, depth: usize, items: &mut Vec<Item>, skipped: &mut Vec<String>) -> io::Result<()> {
-    use sim_core::hostfs::MetadataExt as _;
     if depth > MAX_DEPTH {
         skipped.push(format!("{name}/…"));
         return Ok(());
@@ -659,7 +674,7 @@ fn walk(path: &Path, top: &str, name: &str, depth: usize, items: &mut Vec<Item>,
             && let meta = e.metadata()?
             && meta.len() <= tar::MAX_SIZE
         {
-            items.push(Item::File(rel, (meta.dev(), meta.ino())));
+            items.push(Item::File(rel, hostfs::path_id(&e.path())?));
         } else {
             skipped.push(rel);
         }
@@ -676,10 +691,12 @@ fn open_item(recording: &Path, name: &str, id: (u64, u64)) -> io::Result<(File, 
     return at::open_file(recording, name, id);
     #[cfg(not(unix))]
     {
-        // No inode on Windows to compare: `open_plain`'s checks, as before #1775.
-        let _ = id;
         let path = inside(recording, name).map_err(io::Error::other)?;
-        open_plain(&path).map_err(io::Error::other)
+        let (file, len) = open_plain(&path).map_err(io::Error::other)?;
+        if hostfs::file_id(&file)? != id {
+            return Err(io::Error::other("the file changed while the recording was read"));
+        }
+        Ok((file, len))
     }
 }
 

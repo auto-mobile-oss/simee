@@ -853,8 +853,8 @@ impl Recorders {
             crate::transcode::kick(self.store.root().to_owned());
         }
         crate::files::settle_soon(&self.store, &take.device, id);
-        let (_, manifest) = self.read(id)?;
-        serde_json::to_value(manifest).map_err(|e| e.to_string())
+        let (device, manifest) = self.read(id)?;
+        self.answered(&device, manifest, false)
     }
 
     /// Cuts the pulled `files` into `video/` and completes the manifest; with nothing to cut, the

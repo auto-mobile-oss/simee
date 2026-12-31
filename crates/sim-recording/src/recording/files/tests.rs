@@ -477,6 +477,23 @@ fn a_crash_after_any_step_leaves_what_the_next_settle_completes() {
     assert!(mended.files.iter().any(|f| f.path == "events.jsonl" && f.version > 0), "it isn't what was copied: {mended:#?}");
 }
 
+/// By what the file is, not by its name or its size: on Windows too.
+#[test]
+fn a_file_replaced_before_it_is_opened_is_not_the_one_that_was_looked_at() {
+    let root = Scratch::new("files-replaced");
+    let dir = root.path();
+    fs::write(dir.join("a.jsonl"), b"one\n").unwrap();
+    assert!(open_own_after(dir, "a.jsonl", || {}).is_ok());
+    let replace = || {
+        fs::write(dir.join("b.jsonl"), b"two\n").unwrap();
+        // The first stays, under another name: its number isn't given to the second.
+        fs::rename(dir.join("a.jsonl"), dir.join("was.jsonl")).unwrap();
+        fs::rename(dir.join("b.jsonl"), dir.join("a.jsonl")).unwrap();
+    };
+    assert_eq!(open_own_after(dir, "a.jsonl", replace).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert!(open_own(dir, "a.jsonl").is_ok(), "the next look finds the new one");
+}
+
 /// No name in the directory or the journal leads out of the recording, or is written through.
 #[cfg(unix)]
 #[test]

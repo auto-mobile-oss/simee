@@ -118,7 +118,7 @@ var methodHashes = [...]uint64{
 	0x6bb14809e4487545, // record_ring
 	0x8cf327bdc940cf66, // record_save
 	0xe0f543d26f87b420, // recordings
-	0xd999a8684d0b1098, // recording
+	0x7dcbd578a67fd1e7, // recording
 	0xe36eacc9a9231b2f, // recording_events
 	0xd185cabec6160843, // recording_frame
 	0xea3d6cc973511937, // recording_attach
