@@ -179,7 +179,9 @@ impl Tlb {
     fn sync(&mut self, cpu: &CpuState) {
         let s = &cpu.sys;
         let registers = [s.tcr, s.ttbr0, s.ttbr1, s.sctlr, s.mair];
-        if registers != self.registers {
+        // Word by word: the array's `!=` is a call of `bcmp`.
+        let r = &self.registers;
+        if (registers[0] ^ r[0]) | (registers[1] ^ r[1]) | (registers[2] ^ r[2]) | (registers[3] ^ r[3]) | (registers[4] ^ r[4]) != 0 {
             self.registers = registers;
             self.translation = None;
             self.epoch += 1;
