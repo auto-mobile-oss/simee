@@ -153,7 +153,7 @@ impl Translator {
     pub fn flush_tlb(&mut self) {
         for view in 0..area::VIEWS {
             for entry in 0..area::JUMPS {
-                self.area.set(area::jump_cache(view) + 16 * entry, area::NO_JUMP);
+                self.area.set(area::jump_cache(view) + 16 * entry, area::empty_jump(entry));
             }
             for write in [false, true] {
                 for slot in 0..area::PAGES {
@@ -283,7 +283,7 @@ impl Translator {
         if !ram.view.read(offset, &mut bytes[..room]) {
             return None;
         }
-        let words: Vec<u32> = bytes[..room].chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+        let words: Vec<u32> = bytes[..room].as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
         let mut made = emu_a64gen::block(pc, &words, key.mode, self.next as u32, self.exit);
         if made.as_ref().is_some_and(|b| self.next + b.code.len() > self.code.words()) {
             self.flush_code();

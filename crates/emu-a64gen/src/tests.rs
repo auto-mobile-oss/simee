@@ -134,3 +134,47 @@ fn a_copy_is_the_same_operation_on_the_guests_registers_homes() {
         assert!(made.code.iter().any(|&host| decode(host).is_some_and(|h| h.op == guest.op)), "{word:#010x}");
     }
 }
+
+/// Every size generated code checks.
+const SIZES: [u32; 6] = [1, 2, 4, 8, 16, 64];
+
+#[test]
+fn no_access_passes_an_empty_slot() {
+    for slot in 0..area::PAGES {
+        let tag = area::empty_page(slot);
+        for size in SIZES {
+            // Every address of this slot that could match: the tag's other bits, or their
+            // complement, around the slot's number.
+            for upper in [0, u64::MAX, tag, !tag] {
+                for low in [0, 1, 0x800, 0xfc0, 0xff8, 0xfff] {
+                    let address = (upper & !0xf_ffff) | (u64::from(slot) << 12) | low;
+                    assert!(!area::passes(tag, address, size), "slot {slot}, size {size}, address {address:#x}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_access_passes_its_own_page_only_when_it_ends_in_it() {
+    for page in [0, 0x8_0000, 0x4012_7000, 0xffff_ffc0_0801_2000, 0xffff_ffff_ffff_f000u64] {
+        for size in SIZES {
+            for low in 0..4096u64 {
+                assert_eq!(area::passes(page, page | low, size), low + u64::from(size) <= 4096, "{page:#x} {low:#x} {size}");
+            }
+            // No page that shares the slot, the complement among them.
+            for other in [page ^ 0x10_0000, page ^ (1 << 63), !page & !0xfff] {
+                if area::page_index(other) == area::page_index(page) {
+                    assert!(!area::passes(page, other | 0xfff, size), "{page:#x} {other:#x} {size}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn no_branch_matches_an_empty_jump() {
+    for entry in 0..area::JUMPS {
+        assert_ne!(area::jump_index(area::empty_jump(entry)), entry);
+    }
+}

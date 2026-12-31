@@ -10,11 +10,10 @@ use emu_hvf::{GuestRam, RamRange};
 
 use super::*;
 
-/// Guest RAM: the tables, then the code, then the data.
+/// Guest RAM: the tables, then the code, then from 1 MiB the data.
 const BASE: u64 = 0x4000_0000;
 const SIZE: u64 = 4 << 20;
 const CODE: u64 = BASE + 0x1_0000;
-const DATA: u64 = BASE + 0x10_0000;
 /// Where the pointer registers point: the middle of the data.
 const MIDDLE: u64 = BASE + 0x28_0000;
 const HVC: u32 = 0xd400_0002;
@@ -367,6 +366,23 @@ fn a_fault_is_the_interpreters() {
     pointers(&mut cpu, &mut random);
     cpu.x[2] = 0x1234_5000;
     compare(&program, cpu, &mut translator, "a fault");
+}
+
+/// Addresses that an empty TLB slot or jump cache entry could be taken for.
+#[test]
+fn an_address_nothing_has_matches_nothing() {
+    let mut translator = Translator::new().unwrap();
+    let mut random = Random(7);
+    let addresses = [u64::MAX, !0x8_0000, !0x8_0000 | 0xfff, 0x8_0000, 0x7_ffff, 0xf_ffff, 0, 1, 4];
+    for address in addresses {
+        // add x0, x0, #1; ldr x1, [x2] and str x1, [x2]; br x2: each after a block has been
+        // entered, so the fault or the branch comes from translated code.
+        for last in [0xf940_0041, 0xb940_0041, 0x7940_0041, 0x3940_0041, 0xf900_0041, 0xd61f_0040] {
+            let mut cpu = cpu(&mut random);
+            cpu.x[2] = address;
+            compare(&[0x9100_0400, last, HVC], cpu, &mut translator, &format!("{address:#x} {last:#x}"));
+        }
+    }
 }
 
 /// Not a check: how fast each runs the loop. `cargo test --release -p simee-emu-a64run -- --ignored --nocapture speed`
