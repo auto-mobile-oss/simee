@@ -575,7 +575,9 @@ ones); one that isn't running is an internal error that says so.
 A result over 64 KiB of JSON is kept as a file (#4774). The answer then has a line of text saying so,
 a `resource_link` to `simee://outputs/{id}`, and a `structuredContent` that still matches the tool's
 output schema, with its lists emptied and its long texts cut. `SIMEE_MCP_INLINE_MAX_BYTES` sets the
-size; `0` sends every result inline. An answer that is a picture is always sent whole.
+size; `0` sends every result inline. An answer that is a picture is always sent whole. The same call
+by the same client with the same result, `help` for one, gets the link and file it got before: nothing
+is written again, and the file is kept an hour from then.
 
 A picture is kept as a file too (#5507): beside its image block, `structuredContent` of `screenshot`,
 `recording_frame`, `thumbnail`, `wait_idle` and `scene_render`, and `screenshot` in that of `observe` and

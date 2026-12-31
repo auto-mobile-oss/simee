@@ -17,6 +17,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use emu_stubproto::{Thread, VectorStatus};
+
 use crate::layout::{self, mailbox, request};
 use crate::regs::{Regs, el0_pstate};
 use crate::{asm, elf, filter};
@@ -254,16 +256,12 @@ pub struct Event {
 #[derive(Clone, Copy, Default)]
 struct Vcpu {
     tid: i32,
-    /// The supervisor traces the thread and has not heard that it ended.
-    traced: bool,
-    /// The thread is in a `ptrace` stop.
-    stopped: bool,
-    /// The status of a stop no [`Stub::wait`] has taken yet.
-    unread: Option<i32>,
+    /// Traced or not, and in a stop or not.
+    thread: Thread,
     /// What the thread's vector registers and `TPIDR_EL0` were at its last stop, so that a resume with the same ones
     /// writes neither.
     v: [[u64; 2]; 32],
-    status: (u32, u32),
+    status: VectorStatus,
     tpidr: u64,
 }
 
@@ -542,21 +540,19 @@ impl Stub {
             let at = self.mailbox(i);
             let start = Instant::now();
             // No thread of this process has run guest code yet: what the mailbox says is the stub's own code.
-            while self.channel.word32(at + mailbox::READY).load(Ordering::Acquire) == 0 {
+            while !emu_stubproto::ready(self.channel.word32(at + mailbox::READY).load(Ordering::Acquire)) {
                 self.alive()?;
                 if start.elapsed() > Duration::from_secs(10) {
                     return Err(Error::Timeout);
                 }
                 std::thread::yield_now();
             }
-            let tid = self.channel.word32(at + mailbox::TID).load(Ordering::Relaxed) as i32;
-            if tid <= 0 {
-                return Err(Error::Refused);
-            }
+            let word = self.channel.word32(at + mailbox::TID).load(Ordering::Relaxed);
+            let Some(tid) = emu_stubproto::thread_id(word) else { return Err(Error::Refused) };
             const PTRACE_O_EXITKILL: usize = 0x10_0000;
             // SAFETY: a request with integer arguments.
             check(unsafe { libc::ptrace(libc::PTRACE_SEIZE, tid, 0, PTRACE_O_EXITKILL) })?;
-            self.vcpus[i] = Vcpu { tid, traced: true, ..Vcpu::default() };
+            self.vcpus[i] = Vcpu { tid, thread: Thread::default().seized(), ..Vcpu::default() };
             // SAFETY: a request with no pointers.
             check(unsafe { libc::ptrace(libc::PTRACE_INTERRUPT, tid, 0, 0) })?;
             let mut status = 0;
@@ -572,11 +568,10 @@ impl Stub {
                 }
                 std::thread::yield_now();
             }
-            if !libc::WIFSTOPPED(status) {
-                self.vcpus[i].traced = false;
+            self.vcpus[i].thread = self.vcpus[i].thread.first_stop(status);
+            if !self.vcpus[i].thread.may_resume() {
                 return Err(Error::Refused);
             }
-            self.vcpus[i].stopped = true;
             let mut general = [0; 34];
             regset(libc::PTRACE_GETREGSET, tid, NT_PRSTATUS, &mut general)?;
             // Read once so that the first resume knows what the thread has.
@@ -617,10 +612,8 @@ impl Stub {
             }
         }
         // Written before the new process had any thread that runs guest code.
-        let pid = child.channel.word32(layout::SHARED_LEN + mailbox::PID).load(Ordering::Acquire) as i32;
-        if pid <= 0 || pid as u32 == self.pid() {
-            return Err(Error::Refused);
-        }
+        let word = child.channel.word32(child.mailbox(0) + mailbox::PID).load(Ordering::Acquire);
+        let Some(pid) = emu_stubproto::forked_id(word, self.pid()) else { return Err(Error::Refused) };
         child.process = Process::Forked { pid, ended: None };
         child.started()?;
         Ok(child)
@@ -639,28 +632,23 @@ impl Stub {
     }
 
     fn mailbox(&self, vcpu: usize) -> u64 {
-        layout::SHARED_LEN + ((vcpu as u64) << layout::MAILBOX_SHIFT)
+        emu_stubproto::mailbox_at(vcpu as u64).expect("a vCPU the stub has")
     }
 
     /// What the kernel has to say of a traced thread: a stop, kept for [`Stub::wait`], or its end.
     fn poll(&mut self, vcpu: usize) {
         let v = &mut self.vcpus[vcpu];
-        if !v.traced {
+        if !v.thread.traced() {
             return;
         }
         let mut status = 0;
         // SAFETY: a status in a local.
         let r = unsafe { libc::waitpid(v.tid, &mut status, libc::__WALL | libc::WNOHANG) };
-        if r < 0 || (r == v.tid && !libc::WIFSTOPPED(status)) {
-            (v.traced, v.stopped, v.unread) = (false, false, None);
-        } else if r == v.tid {
-            if status >> 16 == 0 {
-                (v.stopped, v.unread) = (true, Some(status));
-            } else {
-                // A group stop, which no event of the guest's is.
-                // SAFETY: a request with integer arguments.
-                unsafe { libc::ptrace(libc::PTRACE_CONT, v.tid, 0, 0) };
-            }
+        let heard = v.thread.heard(emu_stubproto::report(r, v.tid, status));
+        v.thread = heard.thread;
+        if heard.go_on {
+            // SAFETY: a request with integer arguments.
+            unsafe { libc::ptrace(libc::PTRACE_CONT, v.tid, 0, 0) };
         }
     }
 
@@ -686,8 +674,10 @@ impl Stub {
         let mut nap = Duration::from_micros(1);
         loop {
             self.poll(vcpu);
-            if let Some(status) = self.vcpus[vcpu].unread.take() {
-                return self.event(vcpu, libc::WSTOPSIG(status));
+            let taken = self.vcpus[vcpu].thread.take();
+            self.vcpus[vcpu].thread = taken.thread;
+            if let Some(signal) = taken.signal {
+                return self.event(vcpu, signal);
             }
             spins = spins.saturating_add(1);
             if spins < self.config.spin {
@@ -703,7 +693,7 @@ impl Stub {
                 nap = (nap * 2).min(Duration::from_millis(1));
             }
             self.alive()?;
-            if start.elapsed() > limit && self.vcpus[vcpu].unread.is_none() {
+            if start.elapsed() > limit && self.vcpus[vcpu].thread.take().signal.is_none() {
                 return Err(Error::Timeout);
             }
         }
@@ -711,7 +701,6 @@ impl Stub {
 
     fn event(&mut self, vcpu: usize, signal: i32) -> Result<Event, Error> {
         let tid = self.vcpus[vcpu].tid;
-        // `siginfo_t`: signo, errno and code, then at 16 the fault's address or the call's, and at 24 its number.
         let mut info = [0u64; 16];
         // SAFETY: the kernel writes one `siginfo_t`, 128 bytes, into a local of that size.
         check(unsafe { libc::ptrace(libc::PTRACE_GETSIGINFO, tid, 0, info.as_mut_ptr()) })?;
@@ -720,15 +709,11 @@ impl Stub {
         let sve = self.read_rest(vcpu)?;
         let v = &self.vcpus[vcpu];
         let mut regs = Regs { v: v.v, tpidr: v.tpidr, ..Regs::default() };
-        (regs.fpsr, regs.fpcr) = v.status;
+        (regs.fpsr, regs.fpcr) = (v.status.fpsr, v.status.fpcr);
         regs.x.copy_from_slice(&general[..31]);
-        (regs.sp, regs.pc, regs.pstate) = (general[31], general[32], general[33]);
-        let syscall = if signal == libc::SIGSYS { info[3] as u32 } else { 0 };
-        // The kernel may have set the PC back for a call it takes to be restarted.
-        if signal == libc::SIGSYS {
-            regs.pc = info[2];
-        }
-        Ok(Event { signal, code: info[1] as i32, address: info[2], syscall, sve, regs })
+        let t = emu_stubproto::trapped(signal, &info, &general);
+        (regs.sp, regs.pc, regs.pstate) = (t.sp, t.pc, t.pstate);
+        Ok(Event { signal: t.signal, code: t.code, address: t.address, syscall: t.syscall, sve, regs })
     }
 
     /// Reads a stopped thread's vector registers and `TPIDR_EL0`, and says whether it holds SVE state.
@@ -741,7 +726,7 @@ impl Stub {
         regset(libc::PTRACE_GETREGSET, tid, NT_ARM_TLS, &mut tls)?;
         let v = &mut self.vcpus[vcpu];
         v.v.as_flattened_mut().copy_from_slice(&vector[..64]);
-        v.status = (vector[64] as u32, (vector[64] >> 32) as u32);
+        v.status = emu_stubproto::vector_status(vector[64]);
         v.tpidr = tls[0];
         if hwcaps().0 & (1 << 22) == 0 {
             return Ok(false);
@@ -749,7 +734,7 @@ impl Stub {
         // `struct user_sve_header`: size, max_size, vl, max_vl, flags. Flag 1: the payload is SVE's, not FP and SIMD's.
         let mut header = [0u64; 2];
         regset(libc::PTRACE_GETREGSET, tid, NT_ARM_SVE, &mut header)?;
-        Ok(header[1] >> 32 & 1 != 0)
+        Ok(emu_stubproto::holds_sve(header[1]))
     }
 
     /// Writes a stopped thread's registers.
@@ -761,10 +746,11 @@ impl Stub {
         general[31..].copy_from_slice(&[regs.sp, regs.pc, el0_pstate(regs.pstate)]);
         regset(libc::PTRACE_SETREGSET, v.tid, NT_PRSTATUS, &mut general)?;
         // Writing these clears what SVE has beyond them, so a host with SVE has them written every time.
-        if hwcap & (1 << 22) != 0 || regs.v != v.v || (regs.fpsr, regs.fpcr) != v.status {
+        let status = VectorStatus { fpsr: regs.fpsr, fpcr: regs.fpcr };
+        if hwcap & (1 << 22) != 0 || regs.v != v.v || status != v.status {
             let mut vector = [0u64; 66];
             vector[..64].copy_from_slice(regs.v.as_flattened());
-            vector[64] = u64::from(regs.fpsr) | u64::from(regs.fpcr) << 32;
+            vector[64] = emu_stubproto::vector_word(status);
             regset(libc::PTRACE_SETREGSET, v.tid, NT_PRFPREG, &mut vector)?;
         }
         if regs.tpidr != v.tpidr {
@@ -781,14 +767,13 @@ impl Stub {
     /// as the next wait says.
     pub fn resume(&mut self, vcpu: usize, regs: &Regs) {
         let v = self.vcpus[vcpu];
-        let done = v.stopped
-            && v.unread.is_none()
+        let done = v.thread.may_resume()
             && self.load(vcpu, regs).is_ok()
             // The signal that stopped it is not delivered: it was the supervisor's to hear of.
             // SAFETY: a request with integer arguments.
             && check(unsafe { libc::ptrace(libc::PTRACE_CONT, v.tid, 0, 0) }).is_ok();
         if done {
-            self.vcpus[vcpu].stopped = false;
+            self.vcpus[vcpu].thread = v.thread.resumed();
         } else {
             self.process.kill();
         }
@@ -802,8 +787,8 @@ impl Stub {
             let mut value = 0u64;
             // SAFETY: eight bytes of a local, from an eventfd.
             let n = unsafe { libc::read(self.ack.as_raw_fd(), (&raw mut value).cast(), 8) };
-            if n == 8 {
-                return if value == 1 { Ok(()) } else { Err(Error::Refused) };
+            if let Some(worked) = emu_stubproto::acknowledged(n as i64, value) {
+                return if worked { Ok(()) } else { Err(Error::Refused) };
             }
             spins += 1;
             if spins >= self.config.spin.min(1 << 14) {
@@ -895,10 +880,10 @@ impl Drop for Stub {
     fn drop(&mut self) {
         self.process.kill();
         for v in &self.vcpus {
-            if v.traced {
+            if v.thread.traced() {
                 let mut status = 0;
                 // SAFETY: a status in a local. The thread was killed, so each wait ends.
-                while unsafe { libc::waitpid(v.tid, &mut status, libc::__WALL) } == v.tid && libc::WIFSTOPPED(status) {}
+                while unsafe { libc::waitpid(v.tid, &mut status, libc::__WALL) } == v.tid && emu_stubproto::is_stop(status) {}
             }
         }
         self.process.reap();
@@ -908,4 +893,19 @@ impl Drop for Stub {
 fn futex_wake(word: &AtomicU32) {
     // SAFETY: the word outlives the call.
     unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), libc::FUTEX_WAKE, 1) };
+}
+
+#[cfg(test)]
+mod tests {
+    /// What `emu-stubproto` states of the host, held to `libc`'s word for it.
+    #[test]
+    fn the_protocols_numbers_are_the_hosts() {
+        assert_eq!(emu_stubproto::SIGSYS, libc::SIGSYS);
+        for status in (0..=0xffff).flat_map(|low| [low, low | 128 << 16]) {
+            assert_eq!(emu_stubproto::is_stop(status), libc::WIFSTOPPED(status), "{status:#x}");
+            if libc::WIFSTOPPED(status) {
+                assert_eq!(emu_stubproto::stop_signal(status), libc::WSTOPSIG(status), "{status:#x}");
+            }
+        }
+    }
 }

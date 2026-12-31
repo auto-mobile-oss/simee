@@ -19,6 +19,7 @@ on:
       - docs/research/arm64-translator/guest-bench.c
       - crates/emu-a64*/**
       - crates/emu-arm64stub/**
+      - crates/emu-stubproto/**
       - crates/emu-gicv3/**
       - crates/emu-vmm/src/hv/**
 

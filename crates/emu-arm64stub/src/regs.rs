@@ -28,14 +28,7 @@ pub const fn guest_hwcaps(hwcap: u64, hwcap2: u64) -> (u64, u64) {
     (hwcap & !(HWCAP_SVE | HWCAP_CPUID), hwcap2 & HWCAP2_KEPT)
 }
 
-/// The bits of `pstate` a guest's user code owns: N, Z, C and V, and `DIT`, `SSBS`, `BTYPE` and `TCO`.
-pub const PSTATE_USER: u64 = 0xf000_0000 | (1 << 24) | (1 << 12) | (3 << 10) | (1 << 25);
-
-/// `pstate` as the guest's kernel may see it as the saved state of EL0. Without this a guest process could claim
-/// to have trapped from EL1 and be returned there.
-pub const fn el0_pstate(pstate: u64) -> u64 {
-    pstate & PSTATE_USER
-}
+pub use emu_stubproto::{PSTATE_USER, el0_pstate};
 
 #[cfg(test)]
 mod tests {
