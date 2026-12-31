@@ -4,7 +4,7 @@
 //! - `segments`: H.264 segments that wait for their transcode.
 //! - `segments-init-change`: the phone turns, so its picture has another size and a second init segment.
 //! - `transcoding`: a transcode that died: its state, its part of a WebM and its working files are left.
-//! - `webm`: what a player usually gets, with sound.
+//! - `webm`: what a player usually gets, with sound, and two tracks of the program that drove the phone (#6296).
 //! - `failed`: the transcode failed, so the segments are the video for good.
 //! - `partial`: the recorder died: torn last lines, a segment no line names, indexes missing or cut short.
 //! - `ring-save`: saved from a ring, so the segments' own times start far from 0.
@@ -12,7 +12,7 @@
 //! - `both-video-forms`: a WebM, and the segments it was made of, which nothing has removed yet.
 //! - `unknown-fields`: what a newer simee may add: fields everywhere, a track, an event and an attachment.
 
-use simee_recording::recording::audio;
+use simee_recording::recording::{Clock, audio, client};
 
 use super::*;
 
@@ -136,6 +136,7 @@ fn one(ffmpeg: &Path, root: &Path, name: &'static str, id: &str) -> Res<()> {
         "webm" => {
             webm(&mut m);
             m["audio"] = json!({"state": "webm", "codec": "opus", "bitrate_bps": 48_000, "offset_ms": 55});
+            add_client(&dir, &mut m, span_ns)?;
         }
         "both-video-forms" => webm(&mut m),
         "failed" => {
@@ -310,6 +311,68 @@ fn manifest(dir: &Path, name: &str, id: &str, ios: bool, span_ns: i64) -> Res<Va
         },
         "attachments": [], "markers": 1, "redaction": {"state": "raw", "rules": 0}, "warnings": [],
     }))
+}
+
+/// The tracks of an agent, sent while it recorded, and of a test, imported after: every kind of row, an open
+/// span that is closed and one that never is, late rows, a value marked secret and two that weren't.
+fn add_client(dir: &Path, m: &mut Value, span_ns: i64) -> Res<()> {
+    // The time of each call, and its rows.
+    let calls = [
+        (140, vec![json!({"kind": "text", "role": "user", "body": "Check that the settings are saved."})]),
+        (150, vec![json!({"kind": "span", "id": "run", "title": "Save the settings", "open": true})]),
+        (690, vec![json!({"kind": "call", "id": "c1", "parent": "run", "title": "tap", "open": true, "args": {"x": 540, "y": 900}})]),
+        (715, vec![json!({"kind": "end", "id": "c1", "ok": true, "result": {"changed": true}})]),
+        (
+            1_050,
+            vec![json!({
+                "kind": "call", "id": "c2", "parent": "run", "title": "type", "t_ns": 1_000 * MS, "d_ns": 40 * MS, "ok": true,
+                "args": {"field": "password", "text": "open-sesame"}, "secret": ["/args/text"],
+            })],
+        ),
+        (
+            1_100,
+            vec![json!({"kind": "log", "level": "warn", "source": "harness", "t_ns": 980 * MS, "body": "retry with token=not-marked-1"})],
+        ),
+        (
+            1_700,
+            vec![json!({
+                "kind": "call", "id": "c3", "parent": "run", "title": "get", "t_ns": 1_490 * MS, "d_ns": 110 * MS, "ok": false,
+                "args": {"url": "https://api.example.com/v1/missing", "headers": {"api_key": "not-marked-2"}}, "error": "404",
+            })],
+        ),
+        (2_000, vec![json!({"kind": "text", "role": "assistant", "title": "Result", "body": "The settings were not saved."})]),
+        (2_050, vec![json!({"kind": "end", "id": "run", "ok": false, "error": "not saved"})]),
+        (2_100, vec![json!({"kind": "span", "id": "wait", "title": "Wait for the next task", "open": true})]),
+    ];
+    let mut agent = client::Batch::default();
+    for (now, rows) in calls {
+        let rows = rows.iter().map(|r| client::check(r, client::Stamps::Recording, client::Place::Rows(0))).collect::<Result<_, _>>()?;
+        let more = agent.after.place(rows, now * MS)?;
+        agent.redacted += more.redacted;
+        agent.lines.extend(more.lines);
+        agent.after = more.after;
+    }
+    let steps = [
+        json!({"kind": "span", "id": "s2", "title": "2: save", "t_ns": 600 * MS, "d_ns": 1_500 * MS, "ok": false}),
+        json!({"kind": "span", "id": "s1", "title": "1: open the app", "t_ns": 100 * MS, "d_ns": 300 * MS, "ok": true}),
+        json!({"kind": "span", "parent": "s2", "title": "type the password", "t_ns": 990 * MS, "d_ns": 60 * MS, "ok": true}),
+        json!({"kind": "point", "title": "failed", "t_ns": 2_100 * MS, "data": {"expected": 200, "got": 404}}),
+        json!({"kind": "point", "title": "report written", "t_ns": span_ns + 200 * MS}),
+    ];
+    let clock: Clock = serde_json::from_value(m["clock"].clone())?;
+    let on = client::Timeline { map: clock.map(), origin_mono_ns: clock.origin_mono_ns, end_ns: span_ns as u64 };
+    let stamps = client::Stamps::Recording;
+    let steps = client::arrange(steps.iter().map(|r| client::check(r, stamps, client::Place::Rows(0))), stamps, &on)?;
+
+    let mut tracks = Vec::new();
+    for (name, label, color, batch) in [("agent", "Agent", "#3366ff", agent), ("steps", "Test steps", "#22aa66", steps)] {
+        let count = write_track(&dir.join(client::file(name)), batch.lines.into_iter().map(Ok))?;
+        tracks.push(json!({
+            "name": name, "label": label, "color": color, "file": client::file(name), "count": count, "redacted_fields": batch.redacted,
+        }));
+    }
+    m["tracks"]["client"] = tracks.into();
+    Ok(())
 }
 
 /// A line of a track from its value, `t` first.

@@ -21,13 +21,13 @@ epic #151, #155 (several devices in one scene), #156 (the scene through the API 
 
 | Piece | Where |
 | --- | --- |
-| The 3D device view: bodies, live screen as a GPU texture, 4x MSAA, depth, environments | `desktop/src/scene/mod.rs:1-31`, `desktop/src/scene/gpu.rs:1-8` |
+| The 3D device view: bodies, live screen as a GPU texture, 4x MSAA, depth, environments | `desktop/src/scene/mod.rs:1-31`, `desktop/src/scene/gpu.rs:1-11`, `desktop/src/scene/gpu/compositor.rs:1-12` |
 | The scene owned by the API, followed by the window | `crates/sim-body/src/scene/mod.rs:213-225`, `desktop/src/scene/follow.rs:35-44`, `desktop/src/main.rs:2421-2423` |
 | Scripted timelines: steps with `at_ms`, `with_previous`, `wait_ms`, per-device steps, built-in demos, `dry_run`, `status`, `stop` | `crates/sim-body/src/scene/timeline.rs:1-70`, `crates/sim-api/src/scene_play.rs`, docs/api.md "Scripted runs" |
 | `scene_play` as an MCP task | `crates/sim-mcp/src/tools.rs:73` (`LONG_RUNNING`) |
 | A software render of the scene with no window or GPU, optionally on a transparent background | `crates/sim-body/src/scene/raster.rs:32-41,241`, `crates/sim-api/src/scene_view.rs` (`scene_render`) |
 | Taps through the projection (`scene_locate`, `scene_tap`, the window's pointer) | `crates/sim-body/src/scene/pick.rs` |
-| Background bokeh: the environment's backdrop blurred as a 52 mm f/2.8 lens focused on the device would | `desktop/src/scene/environment.rs:708-730`, `desktop/src/scene/environment.wgsl:161-172` |
+| Background bokeh: the environment's backdrop blurred as a 52 mm f/2.8 lens focused on the device would | `desktop/src/scene/environment.rs:488-511`, `desktop/src/scene/environment.wgsl:161-172` |
 | Lighting and material controls through the API: `environment` (place, time of day, weather, coating, brightness, `motion_time`, `render_quality`) and `device_finish` (case color) | docs/api.md `environment`, `device_finish` |
 | Easing curves and interruptible motion, read at any clock time | `desktop/src/scene/motion.rs:58-79` (`Ease`), `:99` (`Motion::at`), `:128` (`Motion::go_with`) |
 | Headless capture on a virtual clock: `--script` (timestamped input), `--at`, `--fps`, `--frames`, `--out` (PNGs), `--video` (ffmpeg), `--scale`, `--pointer` (press ripples) | Rune `crates/rune/src/tooling/flags.rs:169-242` (checkout `3592b1e`) |
@@ -43,12 +43,12 @@ not together: the virtual clock is Rune's headless tooling, and the timeline is 
 
 **What is there.** Only the backdrop behind the device is defocused, by a constant circle of
 confusion from fixed lens constants (`BACKDROP_LENS_MM`, `BACKDROP_F_NUMBER`, `BACKDROP_M`;
-`desktop/src/scene/environment.rs:708-730`), and only when an environment is on
-(`desktop/src/scene/gpu.rs:1305-1311`). The body itself is always sharp. The camera has no lens:
+`desktop/src/scene/environment.rs:488-511`), and only when an environment is on
+(`desktop/src/scene/gpu.rs:1214-1220`). The body itself is always sharp. The camera has no lens:
 the vertical field of view is a constant 24 degrees (`crates/sim-body/src/scene/camera.rs:120`,
 used at `:253`), and the face-on 1:1 framing is solved from it. The studio that lights a body is
 WGSL constants fixed to the camera (`desktop/src/scene/scene.wgsl:111-117`). The MSAA depth
-target is discarded at the end of the pass (`gpu.rs:1298`), so no later pass can read depth.
+target is discarded at the end of the pass (`gpu.rs:1207`), so no later pass can read depth.
 
 **Options.**
 
@@ -85,7 +85,7 @@ capture (option 2), and leave live DoF (option 1) until a demo needs it in the w
 
 **What is there.** The 3D view already samples Rune's own pixels: it puts an effect slot over the
 stage with `El::effect_backdrop(true)` and samples the flat screen element's rect of that copy
-(`desktop/src/scene/mod.rs:5-12`, `gpu.rs:675`, `:1118-1137`). Rune's backdrop is a viewport-size
+(`desktop/src/scene/mod.rs:5-12`, `gpu/compositor.rs:143`, `gpu.rs:779`). Rune's backdrop is a viewport-size
 copy of everything painted before the slot (Rune `render.rs:281`), and `Frame::ui` can draw
 complete painter scopes into any target (Rune `compose.rs:114-118`,
 `Renderer::draw_target_range_with`, `render.rs:566`). So a compositor can already render the
@@ -137,7 +137,7 @@ when the first cut hits them; 3 belongs with gap 4.
 recording can open (`desktop/src/player.rs:605,622`). `scene_play` runs on the wall clock
 (`crates/sim-api/src/scene_play.rs:132-183`, `Instant::now()`), and the window eases each change
 on its own clock from whenever it polls. The environment's sway runs on the wall clock too
-(`desktop/src/scene/environment.rs:634-636`, `started.elapsed()`) unless `motion_time` pins it,
+(`desktop/src/scene/envfx.rs:210-213`, `started.elapsed()`) unless `motion_time` pins it,
 and `render_quality: auto` lets the governor change quality with frame time. A live device runs
 in real time; Android's guest clock control (#187) is open and iOS has none.
 

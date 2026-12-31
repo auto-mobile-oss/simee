@@ -681,6 +681,9 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
         "recording_attach",
         "recording_track_import",
         "recording_export",
+        "recording_files",
+        "recording_hold",
+        "recording_release",
         "recording_delete",
     ];
     for method in record {
@@ -704,6 +707,8 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
     let by = |n: &str| both.iter().find(|t| t["name"] == n).expect(n)["annotations"].clone();
     assert_eq!(by("recording_delete")["destructiveHint"], true);
     assert_eq!(by("record_status")["readOnlyHint"], true);
+    assert_eq!(by("recording_files")["readOnlyHint"], true);
+    assert_eq!((&by("recording_hold")["readOnlyHint"], &by("recording_hold")["destructiveHint"]), (&json!(false), &json!(false)));
     assert_eq!(by("record_start")["readOnlyHint"], false);
     assert_eq!(by("record_start")["destructiveHint"], false);
 }

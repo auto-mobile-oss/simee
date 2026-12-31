@@ -514,10 +514,7 @@ impl Recorders {
                     let was = r.settings().logs;
                     r.resize(settings);
                     match (was, settings.logs) {
-                        (false, true) => r.start_logs(
-                            self.guest_pair_for(&target.udid, target.platform),
-                            self.log_sources_for(&target.udid, target.platform),
-                        ),
+                        (false, true) => r.start_logs(self.guest_pair_for(&target.udid, target.platform), self.log_sources_for(&target)),
                         (true, false) => r.stop_logs(),
                         _ => {}
                     }
@@ -612,7 +609,7 @@ impl Recorders {
             Err(e) => ring.log_note(e),
         }
         if settings.logs {
-            ring.start_logs(self.guest_pair_for(&target.udid, target.platform), self.log_sources_for(&target.udid, target.platform));
+            ring.start_logs(self.guest_pair_for(&target.udid, target.platform), self.log_sources_for(&target));
         }
         Ok(ring.status())
     }
@@ -679,6 +676,7 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
+            displays: states.as_ref().map(|s| s.displays.clone()).unwrap_or_default(),
             ..Default::default()
         };
         let origin = Origin { kind: OriginKind::RingSave, reason: label.map(str::to_owned), ..Default::default() };

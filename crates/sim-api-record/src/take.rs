@@ -61,6 +61,8 @@ pub(super) struct Progress {
 pub(super) struct Setup {
     pub id: String,
     pub device: String,
+    /// A simulator's device set: `None` is the default one.
+    pub set: Option<String>,
     pub name: String,
     pub dir: PathBuf,
     pub token: String,
@@ -88,6 +90,8 @@ pub(super) struct Setup {
 pub(super) struct Take {
     pub id: String,
     pub device: String,
+    /// A simulator's device set, which its samples are read in.
+    pub set: Option<String>,
     pub name: String,
     pub dir: PathBuf,
     pub lease: Option<Duration>,
@@ -179,6 +183,7 @@ impl Take {
         Take {
             id: setup.id,
             device: setup.device,
+            set: setup.set,
             name: setup.name,
             dir: setup.dir,
             lease: setup.lease,
@@ -871,8 +876,8 @@ impl Take {
                 .collect()
         };
         let device_state = self.device_state.lock().unwrap_or_else(|p| p.into_inner()).take();
-        let (device_state, state_warnings) = device_state.map(|track| track.finish(ended)).unwrap_or_default();
-        for w in state_warnings {
+        let held = device_state.map(|track| track.finish(ended)).unwrap_or_default();
+        for w in held.warnings {
             self.warn(w);
         }
         let audio = self.audio.lock().unwrap_or_else(|p| p.into_inner()).take().map(|tap| tap.finish());
@@ -924,7 +929,10 @@ impl Take {
                 m.tracks.logs.retain(|l| l.source != track.source);
                 m.tracks.logs.push(track);
             }
-            m.tracks.device_state = device_state;
+            m.tracks.device_state = held.track;
+            if !held.displays.is_empty() {
+                m.device.displays = held.displays;
+            }
             name_pictures(&self.dir, m);
             m.clock.snapshots = snapshots;
             crate::client_tracks::recount(&self.dir, m);

@@ -172,7 +172,8 @@ fn a_track_is_written_as_the_fixtures_have_it() {
     }
     // As the take ends the source goes on for a moment.
     readings.push(6501 * MS, hinge(90.0, false));
-    let (entry, warnings) = track.finish(6500 * MS as i64);
+    let Ended { track: entry, displays, warnings } = track.finish(6500 * MS as i64);
+    assert_eq!(displays, []);
     assert_eq!(std::fs::read_to_string(rig.dir(&id).join(FILE)).unwrap(), DUO);
     let entry = entry.unwrap();
     assert_eq!((entry.file.as_str(), entry.count, entry.source.as_str()), ("device_state.jsonl", 10, "pose_log"));
@@ -220,6 +221,50 @@ fn a_takes_and_a_saves_video_name_the_screen_they_show() {
     let saved = rig.call("record_save", json!({"device": "pixel"}));
     let m = rig.manifest(saved["id"].as_str().unwrap());
     assert_eq!(shown(&m), [(0, "outer".to_owned(), 96, 160)]);
+}
+
+/// A foldable's source says its two screens, and their shape alone names the pictures: no row says which one shows.
+#[test]
+fn a_foldables_recordings_have_its_two_screens_and_they_name_its_pictures() {
+    let rig = Rig::new();
+    // The media's pictures are 96x160: the outer screen's shape, at another scale.
+    let (outer, inner) = ((1080, 1800), (2208, 1840));
+    rig.sources(move |_, into| {
+        into.displays(outer, inner);
+        Ok(Some(Source { name: "console".into(), stop: Box::new(|| ()) }))
+    });
+    let check = |m: &Manifest| {
+        let screens: Vec<_> = m.device.displays.iter().map(|d| (d.name.as_str(), (d.width, d.height))).collect();
+        assert_eq!(screens, [("outer", outer), ("inner", inner)]);
+        let pictures = &m.video.as_ref().unwrap().pictures;
+        assert_eq!(pictures.iter().map(|p| (p.display.as_deref(), p.width)).collect::<Vec<_>>(), [(Some("outer"), 96)]);
+        assert!(m.tracks.device_state.is_none() && m.warnings.is_empty(), "{:?}", m.warnings);
+    };
+    let id = rig.start();
+    assert_eq!(rig.manifest(&id).device.displays.len(), 2, "from the start");
+    check(&rig.stop(&id));
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 5}));
+    wait_until("a segment", || rig.call("record_ring", json!({"device": "pixel"}))["segments"].as_u64() >= Some(1));
+    let saved = rig.call("record_save", json!({"device": "pixel"}));
+    check(&rig.manifest(saved["id"].as_str().unwrap()));
+}
+
+/// A source that connects first says the screens later: a running take's manifest gets them then, and one that
+/// ends before its next tick has them all the same.
+#[test]
+fn screens_said_late_are_in_the_manifest() {
+    let rig = Rig::new();
+    let script = rig.script();
+    let readings = || lock(&script).as_ref().unwrap().readings.clone();
+    let id = rig.start();
+    assert_eq!(rig.manifest(&id).device.displays, []);
+    readings().displays((3, 5), (7, 6));
+    wait_until("the screens", || rig.manifest(&id).device.displays.len() == 2);
+    rig.stop(&id);
+    let target = pixel(&Value::Null, false).unwrap();
+    let track = rig.rec.device_state_track(&target, &id, &rig.dir(&id), 0).unwrap().unwrap();
+    readings().displays((3, 5), (7, 6));
+    assert_eq!(track.finish(1).displays.len(), 2);
 }
 
 /// The frames' times, as a reader gets them from the recording's files.

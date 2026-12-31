@@ -3012,6 +3012,44 @@ that are copied along with one (#4837), about the first two again: starts of `tr
 rounds on each), and on three with an Intel CPU 0.84, 0.86 and 0.89, and 0.85, 0.85 and 0.85 ([run 52682046744](https://github.com/auto-mobile-oss/simee/actions/runs/52682046744),
 two Xeon 6975P-C and a Xeon Platinum 8370C, 2026-12-30, the same way). None of them has been measured against QEMU by these rules.
 
+### Linux arm64 without KVM: what a trapped system call and a page fault cost in native guest code (#6234)
+
+Native guest user code (`EMU_ARM_NATIVE=1`, off by default) with two versions of its stub, **before** (a signal handler in the stub, 5c2caede04) and
+**traced** (`ptrace`, [#6374](https://github.com/auto-mobile-oss/simee/pull/6374)), and the same guest **interpreted**. 2026-12-31, six `ubuntu-24.04-arm`
+runners (image 20261213.212.1, kernel 7.0, 4 vCPUs, 4 KiB pages; 4 Neoverse-N2, 2 Neoverse-V3), 30 pairs for each row: 5 rounds on each, every arm in turn,
+each round starting one arm later. The guest is API 36's `default` arm64 kernel with [a static program](research/arm64-translator/guest-bench.c) as `/init`.
+[Run 52955224487](https://github.com/auto-mobile-oss/simee/actions/runs/52955224487) at 17a306a13, by `.github/workflows/arm64-trap-bench.yml`:
+`scripts/bench/arm64-trap.sh --image <system-images/android-36/default/arm64-v8a> --rounds 5` on each, the table by `scripts/bench/paired.py --base traced`.
+
+"Traced against" is how much the traced stub is above (+) or below (-) the other arm, with its 95% interval.
+
+| Measure | before | traced | traced against before | interpreted | traced against interpreted |
+| --- | --- | --- | --- | --- | --- |
+| In the guest: a system call (`getpid`), µs | 30.2 | 33.0 | +10% (+9 to +11) | 19.7 | +73% (+66 to +80) |
+| In the guest: a first touch of a page, µs | 300 | 305 | +2% (+2 to +3) | 252 | +23% (+21 to +25) |
+| In the guest, host pinned to one processor: a system call, µs | 44.3 | 32.6 | -25% (-29 to -21) | 19.7 | +60% (+49 to +71) |
+| In the guest, one processor: a first touch of a page, µs | 402 | 356 | -11% (-12 to -9) | 252 | +37% (+28 to +45) |
+| The stub alone, placed by the host: a trapped call, ns | 2,311 | 11,272 | +401% (+370 to +433) | | |
+| The stub alone, placed by the host: a page fault, ns | 7,524 | 23,717 | +209% (+190 to +230) | | |
+| The stub alone, on two processors: a trapped call, ns | 2,353 | 11,258 | +394% (+365 to +426) | | |
+| The stub alone, on two processors: a page fault, ns | 28,941 | 27,331 | no clear change (-11 to +4) | | |
+| The stub alone, on one processor: a trapped call, ns | 28,017 | 7,113 | -75% (-77 to -73) | | |
+| The stub alone, on one processor: a page fault, ns | 70,982 | 57,632 | -24% (-31 to -16) | | |
+
+- **Worse with the traced stub:** a system call and a first touch in the guest, a trapped call and a fault of the stub alone placed by the host, and a
+  call across two processors. Better with everything on one processor, in the guest and alone.
+- **The stub alone repeats a trap with no work between.** In the guest the kernel's work comes between, and tracing adds 2.8 µs to a system call, not 9.
+  The likely reason is that back to back, neither side of the old stub ever stops looking for the other; that was not measured.
+- **The noise:** the traced binaries ran twice in every round. The two differed by no clear change on every row: within 1% on all but the one-processor
+  call (-9 to +4) and the two-processor fault (-3 to +5).
+- **The whole run repeats:** [run 52976676386](https://github.com/auto-mobile-oss/simee/actions/runs/52976676386), the same day at a5e241d3f on six other
+  runners (5 Neoverse-N2, 1 Neoverse-V3), gave +10%, +2%, -26% and -11% for the four guest rows, in the table's order.
+- **No guest run failed and no pair was dropped.** Every native guest run is refused unless `emu` counted at least the system calls and faults the guest
+  made: 100,037 calls for 100,000, and 32,812 faults for 16,384 first touches (two for each).
+- **Spread inside a runner:** the interquartile range over the median of 5 rounds was under 0.03 on every guest row. Four stub values on three runners were
+  over the 0.10 budget: a one-processor call (0.27 traced on one, 0.23 before on another), a two-processor fault (0.14, the second traced arm) and, on one,
+  before's fault placed by the host (0.58).
+
 ## Not yet measured
 
 The claims nobody has run yet are in [benchmarks-pending.md](benchmarks-pending.md), one bullet

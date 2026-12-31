@@ -186,7 +186,8 @@ fn a_bundle_names_the_tracks_it_has_not_got() {
     use sim_recording::recording::{ClientTrack, DeviceStateTrack};
     let rig = Rig::new();
     let (id, dir) = fixture(&rig);
-    write_track(&dir.join("client/a.jsonl"), &[json!({"t": 1})]);
+    // simee's own list of the finished files is no part of the recording, and isn't said to be left out.
+    std::fs::write(dir.join("files.jsonl"), "{}\n").unwrap();
     rig.rec
         .store
         .update("pixel", &id, |m| {
@@ -199,14 +200,57 @@ fn a_bundle_names_the_tracks_it_has_not_got() {
         let answer = export(&rig, &id, &out, json!({"reveal": reveal})).unwrap();
         let files = files(&out, &id);
         let m: Manifest = serde_json::from_slice(file(&files, "manifest.json")).unwrap();
-        for (name, why) in [("client/a.jsonl", "unsupported"), ("device_state.jsonl", "missing")] {
+        for (name, why) in [("client/a.jsonl", "missing"), ("device_state.jsonl", "missing")] {
             assert_eq!((&answer["omitted_why"][name], &m.redaction.extra["omitted_why"][name]), (&json!(why), &json!(why)));
             assert!(m.redaction.omitted.iter().any(|o| o == name), "{:?}", m.redaction.omitted);
             assert!(answer["omitted"].as_array().unwrap().iter().any(|o| o == name), "{answer}");
             assert!(files.iter().all(|(n, _)| n != name));
         }
         assert!(m.tracks.client.is_empty() && m.tracks.device_state.is_none());
+        assert!(files.iter().all(|(n, _)| n != "files.jsonl") && !answer["omitted"].to_string().contains("files.jsonl"), "{answer}");
     }
+}
+
+/// #6296: a client's rows are bounded and redacted, an open row and its end stay together, and the manifest
+/// counts what is there.
+#[test]
+fn a_bundles_client_tracks_are_cut_whole_redacted_and_counted() {
+    use sim_recording::recording::ClientTrack;
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    let marked = json!({"t": ms(3), "kind": "call", "id": "c", "title": "log_in", "open": true,
+        "args": {"password": "[redacted]", "token": "tok-args"}, "redacted": ["/args/password"]});
+    write_track(
+        &dir.join("client/a.jsonl"),
+        &[
+            json!({"t": ms(1), "kind": "point", "title": "before", "data": [1], "redacted": ["/body"]}),
+            marked,
+            json!({"t": ms(20), "kind": "log", "level": "info", "body": "password=pw-body at /Users/ann/x"}),
+            json!({"t": ms(90), "kind": "end", "id": "c", "ok": true}),
+            json!({"t": ms(95), "kind": "point", "title": "after"}),
+        ],
+    );
+    let track = ClientTrack { name: "a".into(), file: "client/a.jsonl".into(), count: 5, redacted_fields: 2, ..Default::default() };
+    // The same file named twice is one file of the bundle.
+    rig.rec.store.update("pixel", &id, |m| m.tracks.client = vec![track.clone(), track]).unwrap();
+    let ask = |name: &str, extra: Value| {
+        let out = rig.root.join(name);
+        let answer = export(&rig, &id, &out, extra).unwrap();
+        let files = files(&out, &id);
+        assert_eq!(files.iter().filter(|(n, _)| n == "client/a.jsonl").count(), 1);
+        let m: Manifest = serde_json::from_slice(file(&files, "manifest.json")).unwrap();
+        (answer, rows(file(&files, "client/a.jsonl")), m)
+    };
+    let (answer, rows, m) = ask("cut.tar", json!({"range": {"from_ns": ms(10), "to_ns": ms(30)}}));
+    let kinds: Vec<_> = rows.iter().map(|r| r["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["call", "log", "end"], "the call began before the range and ends after it");
+    assert_eq!(rows[0]["args"], json!({"password": "[redacted]", "token": "[redacted]"}));
+    assert_eq!(rows[1]["body"], "password=[redacted] at ~/x");
+    assert_eq!((m.tracks.client[0].count, m.tracks.client[0].redacted_fields, &answer["rows"]["client/a.jsonl"]), (3, 1, &json!(3)));
+    assert!(m.redaction.tracks.iter().any(|t| t == "client"), "{:?}", m.redaction.tracks);
+    let (_, rows, m) = ask("all.tar", json!({"reveal": true}));
+    assert_eq!((rows.len(), m.tracks.client[0].redacted_fields, m.redaction.tracks.len()), (5, 2, 0));
+    assert_eq!((&rows[1]["args"]["token"], &rows[2]["body"]), (&json!("tok-args"), &json!("password=pw-body at /Users/ann/x")));
 }
 
 #[test]

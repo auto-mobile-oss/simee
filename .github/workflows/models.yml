@@ -16,6 +16,8 @@ on:
       - scripts/tlala-fetch.sh
       - crates/emu-vmm/src/vcpu.rs
       - crates/emu-vmm/src/hv/**
+      - crates/emu-arm64stub/src/**
+      - crates/emu-stubproto/src/**
       - crates/emu-kvm/src/kick*.rs
       - crates/sim-api/src/observe.rs
       - crates/sim-a11y/src/wire.rs
@@ -34,6 +36,8 @@ on:
       - scripts/tlala-fetch.sh
       - crates/emu-vmm/src/vcpu.rs
       - crates/emu-vmm/src/hv/**
+      - crates/emu-arm64stub/src/**
+      - crates/emu-stubproto/src/**
       - crates/emu-kvm/src/kick*.rs
       - crates/sim-api/src/observe.rs
       - crates/sim-a11y/src/wire.rs

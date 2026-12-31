@@ -14,8 +14,9 @@ pub fn peek<E: Env>(cpu: &mut CpuState, mmu: &mut Mmu, env: &mut E, va: u64, int
         return false;
     }
     let access = Access { reach: Reach::Read, unprivileged: cpu.pstate.el == 0 };
-    let mut cx = Cx { cpu, mmu, env };
-    match cx.translate(va, access) {
+    let mut cx = Cx { cpu, mmu: mmu.parts().1, env };
+    // Not `translate`: between instructions the translation registers have not been compared yet.
+    match cx.translate_page(va, access) {
         Ok(mapped) if !mapped.device => cx.env.read(mapped.address, into),
         _ => false,
     }

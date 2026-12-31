@@ -1,0 +1,57 @@
+name: arm64 interpreter speed
+
+# The arm64 interpreter's guest instructions a second on a hosted arm64 runner, before and after a change
+# (crates/emu-a64interp/tests/ips.rs, scripts/a64-ips-compare.sh): the base and the head built in one job and
+# run alternately. A shared VM, so the numbers say which way a change moved and by how much on that run, and
+# are not publishable (docs/research/bench-protocol.md). Never a required check.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/a64-ips.yml
+      - scripts/a64-ips-*
+      - crates/emu-a64interp/**
+      - crates/emu-a64walk/**
+      - crates/emu-a64dec/**
+      - crates/emu-a64cpu/**
+
+concurrency:
+  group: a64-ips-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  rate:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: The host
+        run: |
+          lscpu
+          uname -r
+          uptime
+      - name: Before and after
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          # Without a pull request the base is the head's first parent, so a manual run compares the last commit.
+          base=$BASE_SHA
+          if [ "$base" = "$(git rev-parse HEAD)" ]; then base=$(git rev-parse HEAD~1); fi
+          scripts/a64-ips-compare.sh "$base" 7 | tee ips.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: a64-ips
+          path: ips.txt
+          if-no-files-found: ignore

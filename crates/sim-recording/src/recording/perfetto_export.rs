@@ -20,6 +20,10 @@
 //!   name) as the counter's `unit_name`.
 //! - `signposts pid <n>`: the intervals and events of a signpost collection attached to the
 //!   recording (#3305), read from its own trace by [`signposts`], one track per process.
+//! - `client <name>` (and its label): a track the client added (#6296). A span or call is a slice from its
+//!   start to its end, an open one joined to its `end` row, or to the recording's end when it has none
+//!   (`open` in its annotations); any other row is an instant. A slice inside another nests in it, and
+//!   one that overlaps another goes to a `#2`, `#3`… lane, up to 64 lanes; then it is an instant with its `end`.
 //! - `attachments`: a slice per attached capture, `video`: a slice per sealed video segment with
 //!   an instant for each of its IDRs, so a frame's place on the timeline is visible.
 //!
@@ -30,6 +34,7 @@
 //! Unix time, one more snapshot per [`Clock::snapshots`] entry after the first. A viewer shows wall
 //! time and lines the trace up with others from the same host.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +42,7 @@ use serde_json::Value;
 use sim_core::perfetto::{Phase, Trace, TrackEvent};
 
 use super::Clock;
+use super::client::{ClientRow, Joined};
 use super::events::{Event, Flow, LogLine, Sample};
 use super::manifest::Attachment;
 
@@ -89,6 +95,21 @@ const SEQUENCE: u64 = 1;
 
 /// The longest slice or instant name kept: a log line is not a title.
 const MAX_NAME: usize = 200;
+
+/// The most bytes a row's annotations take: four times the row's own, in these bounds.
+const MIN_ARGS: usize = 1 << 10;
+const MAX_ARGS: usize = 64 << 10;
+/// The longest flat key (`args.form.0.name`).
+const MAX_KEY: usize = 256;
+/// What an annotation takes besides its key and a string's text, at most.
+const ANNOTATION: usize = 24;
+/// The digits an array's index is counted as.
+const DIGITS: usize = 6;
+/// How many objects and arrays deep a value is flattened. Nothing a client sends is nested this deep on purpose.
+const MAX_DEPTH: usize = 8;
+
+/// The most lanes a client's track is drawn on.
+const MAX_LANES: usize = 64;
 
 /// A video segment's place on the timeline (a line of `video/index.jsonl`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,6 +184,8 @@ pub struct Input {
     pub flows: Vec<Flow>,
     pub samples: Vec<Sample>,
     pub signposts: Vec<Signpost>,
+    /// Each client track's name, its label among it, and rows ([`super::client::join`]).
+    pub client: Vec<(String, Vec<Joined>)>,
     pub attachments: Vec<Attachment>,
     pub segments: Vec<Segment>,
 }
@@ -285,8 +308,62 @@ fn clock_snapshot(clock_ids: &[(u64, u64)], first: bool) -> Vec<u8> {
     })
 }
 
+/// `text` cut to `max` bytes, `…` after what is left.
+fn cut(text: &str, max: usize) -> Cow<'_, str> {
+    if text.len() <= max {
+        return text.into();
+    }
+    format!("{}…", &text[..text.floor_char_boundary(max)]).into()
+}
+
+/// Whether `value` flattened under a key of `key` bytes fits in `left`, less what it takes.
+fn fits_flat(value: &Value, key: usize, depth: usize, left: &mut usize) -> bool {
+    let own = match value {
+        Value::Null => return true,
+        Value::Array(items) if depth < MAX_DEPTH => {
+            return key <= MAX_KEY && items.iter().all(|v| fits_flat(v, key + 1 + DIGITS, depth + 1, left));
+        }
+        Value::Object(map) if depth < MAX_DEPTH => {
+            return key <= MAX_KEY && map.iter().all(|(k, v)| fits_flat(v, key + 1 + k.len(), depth + 1, left));
+        }
+        Value::String(s) => s.len(),
+        _ => 0,
+    };
+    let fits = key <= MAX_KEY && key + own + ANNOTATION <= *left;
+    *left = left.saturating_sub(key + own + ANNOTATION);
+    fits
+}
+
+/// `value`'s annotations in at most `room` bytes, less what they take. Flat keys repeat their whole path, so an
+/// array that doesn't fit, or a key that would be too long, is one string of JSON; what still doesn't fit is cut, with `…`.
+fn annotate(out: &mut Vec<u8>, key: &str, value: &Value, depth: usize, room: &mut usize) {
+    if *room == 0 {
+        return;
+    }
+    let mut left = *room;
+    if fits_flat(value, key.len(), depth, &mut left) {
+        *room = left;
+        return flatten(out, key, value, depth);
+    }
+    if let Value::Object(map) = value
+        && depth < MAX_DEPTH
+        && map.keys().all(|k| key.len() + 1 + k.len() <= MAX_KEY)
+    {
+        return map.iter().for_each(|(k, v)| annotate(out, &format!("{key}.{k}"), v, depth + 1, room));
+    }
+    let key = cut(key, MAX_KEY);
+    let text = value.as_str().map_or_else(|| value.to_string().into(), Cow::from);
+    let space = room.saturating_sub(key.len() + ANNOTATION);
+    if space < ANNOTATION {
+        *room = 0;
+        return flatten(out, "…", &"…".into(), depth);
+    }
+    *room = space.saturating_sub(text.len());
+    flatten(out, &key, &cut(&text, space).into(), depth);
+}
+
 /// A debug annotation per scalar in `value`, nested objects and arrays flattened to `a.b`, `a.0`.
-fn annotate(out: &mut Vec<u8>, key: &str, value: &Value, depth: usize) {
+fn flatten(out: &mut Vec<u8>, key: &str, value: &Value, depth: usize) {
     let mut one = |fill: &dyn Fn(&mut Vec<u8>)| {
         let mut a = Vec::new();
         text(&mut a, ANNOTATION_NAME, key);
@@ -303,10 +380,9 @@ fn annotate(out: &mut Vec<u8>, key: &str, value: &Value, depth: usize) {
             (None, None) => {}
         },
         Value::String(s) => one(&|a| text(a, ANNOTATION_STRING, s)),
-        // Nothing a client sends is nested this deep on purpose.
-        Value::Array(_) | Value::Object(_) if depth >= 8 => one(&|a| text(a, ANNOTATION_STRING, "…")),
-        Value::Array(items) => items.iter().enumerate().for_each(|(i, v)| annotate(out, &format!("{key}.{i}"), v, depth + 1)),
-        Value::Object(map) => map.iter().for_each(|(k, v)| annotate(out, &format!("{key}.{k}"), v, depth + 1)),
+        Value::Array(_) | Value::Object(_) if depth >= MAX_DEPTH => one(&|a| text(a, ANNOTATION_STRING, "…")),
+        Value::Array(items) => items.iter().enumerate().for_each(|(i, v)| flatten(out, &format!("{key}.{i}"), v, depth + 1)),
+        Value::Object(map) => map.iter().for_each(|(k, v)| flatten(out, &format!("{key}.{k}"), v, depth + 1)),
     }
 }
 
@@ -331,8 +407,10 @@ fn track_event(ts: u64, ev: &Ev<'_>) -> Vec<u8> {
         if let Some(name) = ev.name {
             text(&mut e, EVENT_NAME, name);
         }
+        let size: usize = ev.args.iter().map(|(k, v)| k.len() + v.to_string().len()).sum();
+        let mut room = size.saturating_mul(4).clamp(MIN_ARGS, MAX_ARGS);
         for (key, value) in &ev.args {
-            annotate(&mut e, key, value, 0);
+            annotate(&mut e, key, value, 0, &mut room);
         }
         if let Some(v) = ev.counter {
             if v.fract() == 0.0 && v.abs() < 9e15 {
@@ -436,6 +514,11 @@ pub fn unit_of(metric: &str) -> Option<&'static str> {
 
 /// The trace of `input` restricted to `range`.
 pub fn write(input: &Input, range: Range) -> Vec<u8> {
+    write_noting(input, range, &mut Vec::new())
+}
+
+/// [`fn@write`], with what couldn't be drawn as it is added to `warnings`.
+pub fn write_noting(input: &Input, range: Range, warnings: &mut Vec<String>) -> Vec<u8> {
     let mut p = Packets::default();
     // The snapshot is the first packet, so every timestamp after it resolves. Without a clock the
     // recording clock is the boot clock from zero.
@@ -462,6 +545,14 @@ pub fn write(input: &Input, range: Range) -> Vec<u8> {
     }
     perf(&mut p, root, &input.samples, range);
     signpost_tracks(&mut p, root, &input.signposts, range);
+    for (name, rows) in &input.client {
+        let crowded = client(&mut p, root, name, rows, range);
+        if crowded > 0 {
+            warnings.push(format!(
+                "crowded:client: {crowded} spans of `{name}` cross those on all {MAX_LANES} lanes and are instants, with their `end`"
+            ));
+        }
+    }
     attachments(&mut p, root, &input.attachments, range);
     video(&mut p, root, &input.segments, range);
 
@@ -593,6 +684,73 @@ fn signpost_tracks(p: &mut Packets, root: u64, rows: &[Signpost], range: Range) 
             }
         }
     }
+}
+
+/// What a client's row is called: its title, or what it says.
+fn client_title(row: &ClientRow) -> String {
+    let said = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let body = || match (&row.role, said(&row.body)) {
+        (Some(role), Some(body)) => Some(format!("{role}: {body}")),
+        (_, body) => body,
+    };
+    short(&said(&row.title).or_else(body).unwrap_or_else(|| row.kind.clone()))
+}
+
+/// Draws a client's track, and says how many of its spans had no lane left.
+fn client(p: &mut Packets, root: u64, name: &str, rows: &[Joined], range: Range) -> usize {
+    let rows: Vec<&Joined> = rows.iter().filter(|j| range.overlaps(j.t, j.end.unwrap_or(j.t))).collect();
+    if rows.is_empty() {
+        return 0;
+    }
+    let mut crowded = 0;
+    let base = format!("client {name}");
+    let mut tracks = vec![p.track(&base, Some(root), None)];
+    // The ends of the slices open on each lane at the time reached, the innermost last.
+    let mut lanes: Vec<Vec<u64>> = vec![Vec::new()];
+    // By start, and of two that start together the longer first: it is the outer one.
+    let mut order: Vec<(u64, u64, &Joined)> = rows
+        .iter()
+        .map(|j| {
+            let from = ns(j.t);
+            (from, j.end.map_or(from, |end| ns(end).max(from.saturating_add(1))), *j)
+        })
+        .collect();
+    order.sort_by_key(|(from, to, _)| (*from, std::cmp::Reverse(*to)));
+    for (from, to, j) in order {
+        let Ok(Value::Object(mut fields)) = serde_json::to_value(&j.row) else { continue };
+        for place in ["t", "at", "d"] {
+            fields.remove(place);
+        }
+        if let Some(data) = &j.end_data {
+            fields.insert("end.data".into(), data.clone());
+        }
+        let mut args: Vec<_> = fields.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let title = client_title(&j.row);
+        if j.end.is_none() {
+            p.instant(from, tracks[0], "client", &title, args);
+            continue;
+        }
+        let fits = |open: &mut Vec<u64>| {
+            while open.last().is_some_and(|&end| end <= from) {
+                open.pop();
+            }
+            open.last().is_none_or(|&end| to <= end)
+        };
+        let lane = lanes.iter_mut().position(fits).unwrap_or(lanes.len());
+        if lane == MAX_LANES {
+            crowded += 1;
+            args.push(("end", to.into()));
+            p.instant(from, tracks[0], "client", &title, args);
+            continue;
+        }
+        if lane == lanes.len() {
+            lanes.push(Vec::new());
+            tracks.push(p.track(&lane_name(&base, lane), Some(root), None));
+        }
+        lanes[lane].push(to);
+        p.slice(from, to, tracks[lane], "client", &title, args);
+    }
+    crowded
 }
 
 fn attachments(p: &mut Packets, root: u64, rows: &[Attachment], range: Range) {

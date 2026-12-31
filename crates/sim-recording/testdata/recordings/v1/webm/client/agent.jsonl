@@ -1,0 +1,10 @@
+{"t":140000000,"kind":"text","role":"user","body":"Check that the settings are saved."}
+{"t":150000000,"kind":"span","id":"run","open":true,"title":"Save the settings"}
+{"t":690000000,"kind":"call","id":"c1","parent":"run","open":true,"title":"tap","args":{"x":540,"y":900}}
+{"t":715000000,"kind":"end","id":"c1","ok":true,"result":{"changed":true}}
+{"t":1000000000,"kind":"call","id":"c2","parent":"run","d":40000000,"title":"type","ok":true,"args":{"field":"password","text":"[redacted]"},"redacted":["/args/text"]}
+{"t":1000000000,"kind":"log","level":"warn","source":"harness","body":"retry with token=not-marked-1","at":980000000}
+{"t":1490000000,"kind":"call","id":"c3","parent":"run","d":110000000,"title":"get","ok":false,"args":{"headers":{"api_key":"not-marked-2"},"url":"https://api.example.com/v1/missing"},"error":"404"}
+{"t":2000000000,"kind":"text","title":"Result","role":"assistant","body":"The settings were not saved."}
+{"t":2050000000,"kind":"end","id":"run","ok":false,"error":"not saved"}
+{"t":2100000000,"kind":"span","id":"wait","open":true,"title":"Wait for the next task"}
