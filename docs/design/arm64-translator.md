@@ -181,6 +181,9 @@ here routes a call by its instruction's address: a guest thread's traps them all
 - **The supervisor** treats the registers as hostile and clears `pstate` to EL0's bits before the guest's kernel sees
   it (`regs::el0_pstate`), or a process could claim to have trapped from EL1. A mailbox carries only what a thread says
   as it starts, before any guest code runs in its process.
+- **The protocol is data** (`crates/emu-stubproto`): the start-up words, what a `waitpid` status says, the states a
+  traced thread goes through, a stop's fields and which mappings are allowed. `verify/` proves it
+  ([verification.md](../verification.md)); `stub.rs` makes the system calls and hands their answers to it.
 - **Interrupts.** The supervisor kicks a thread with `SIGUSR1`, which stops a traced thread whatever it does.
 - **`ptrace` is required**, of the supervisor's own children. Without it no stub starts. All of a stub's requests come
   from the thread that made it.

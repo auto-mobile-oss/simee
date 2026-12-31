@@ -10,18 +10,15 @@
 //! The assembly in `asm.rs` takes these as constants. A guest can write a mailbox, so the supervisor reads one
 //! only before its process runs guest code.
 
+pub use emu_stubproto::{MAILBOX_SHIFT, MAP_MAX, SHARED_LEN, VCPUS_MAX, mappable};
+
 /// The region's size. The guest can have nothing in it, nor in the [`MAP_MAX`] bytes below it.
 pub const REGION: u64 = 0x100_0000;
 pub const CODE_MAX: u64 = 0x1_0000;
 pub const REQUEST: u64 = 0x1_0000;
 pub const MAILBOXES: u64 = 0x2_0000;
-pub const SHARED_LEN: u64 = 0x1_0000;
 /// Read and write in the stub and private to it: the forker's `msghdr`, the one memory of its own it uses.
 pub const FORK_PAGE: u64 = 0x3_0000;
-pub const MAILBOX_SHIFT: u32 = 12;
-pub const VCPUS_MAX: u64 = 8;
-/// The most one mapping request covers.
-pub const MAP_MAX: u64 = 0x20_0000;
 
 /// The base on a host with more than 39 bits of addresses: above everything a guest with 39-bit addresses can map.
 pub const BASE_HIGH: u64 = 1 << 40;
@@ -95,16 +92,7 @@ pub const fn low_top(base: u64) -> u64 {
 /// The first address above the region a guest can have. The region's base is 4 GiB aligned, and the filter compares
 /// halves of addresses.
 pub const fn high_bottom(base: u64) -> u64 {
-    base + (1 << 32)
-}
-
-/// Whether a guest mapping of `len` bytes at `addr` is one the mapper does: whole pages, at most [`MAP_MAX`], outside
-/// the region.
-pub fn mappable(base: u64, task_top: u64, page: u64, addr: u64, len: u64) -> bool {
-    let aligned = addr.is_multiple_of(page) && len.is_multiple_of(page);
-    let low = addr <= low_top(base);
-    let high = addr >= high_bottom(base) && addr <= task_top.saturating_sub(MAP_MAX);
-    aligned && len > 0 && len <= MAP_MAX && (low || high)
+    base + emu_stubproto::WINDOW
 }
 
 #[cfg(test)]
@@ -115,14 +103,10 @@ mod tests {
     fn a_mapping_never_reaches_the_region() {
         for base in [BASE_39, BASE_HIGH] {
             let top = 1 << 48;
-            assert!(mappable(base, top, 4096, base - MAP_MAX, MAP_MAX));
-            assert!(!mappable(base, top, 4096, base - MAP_MAX + 4096, 4096));
+            assert!(mappable(base, top, 4096, low_top(base), MAP_MAX));
             assert!(!mappable(base, top, 4096, base, 4096));
             assert!(!mappable(base, top, 4096, base + REGION, 4096));
-            assert!(mappable(base, top, 4096, base + (1 << 32), 4096));
-            assert!(!mappable(base, top, 4096, top - 4096, 4096));
-            assert!(!mappable(base, top, 4096, 4096, MAP_MAX + 4096));
-            assert!(!mappable(base, top, 4096, 4095, 4096));
+            assert!(mappable(base, top, 4096, high_bottom(base), 4096));
         }
     }
 }
