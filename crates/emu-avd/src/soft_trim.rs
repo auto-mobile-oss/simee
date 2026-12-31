@@ -16,16 +16,10 @@ pub const ENV: &str = "EMU_ARM_TRIMS";
 pub enum Trim {
     /// SurfaceFlinger doesn't start `bootanim`: its frames cost the guest's graphics stack the whole time the system server starts.
     BootAnimation,
-    /// The package manager's first-boot dexopt only extracts each package's dex (`pm.dexopt.first-boot=extract`) instead of verifying
-    /// it with `dex2oat`. On the API 36 `default` image it ran `dex2oat` for 20 packages that live in updatable modules, 90 to 140 s
-    /// each, while the system server's boot waited.
-    FirstBootDexopt,
-    /// Zygote doesn't load the graphics driver before it forks (`ro.zygote.disable_gl_preload`).
-    GlPreload,
 }
 
 /// Every trim, in the order a boot says them.
-pub const ALL: [Trim; 3] = [Trim::BootAnimation, Trim::FirstBootDexopt, Trim::GlPreload];
+pub const ALL: [Trim; 1] = [Trim::BootAnimation];
 
 /// The trims a boot has when `EMU_ARM_TRIMS` says nothing.
 pub const DEFAULT: [Trim; 1] = [Trim::BootAnimation];
@@ -35,8 +29,6 @@ impl Trim {
     pub const fn name(self) -> &'static str {
         match self {
             Trim::BootAnimation => "boot-animation",
-            Trim::FirstBootDexopt => "first-boot-dexopt",
-            Trim::GlPreload => "gl-preload",
         }
     }
 
@@ -44,7 +36,6 @@ impl Trim {
     pub const fn bootconfig(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Trim::BootAnimation => &[("androidboot.debug.sf.nobootanimation", "1")],
-            Trim::FirstBootDexopt | Trim::GlPreload => &[],
         }
     }
 
@@ -52,12 +43,6 @@ impl Trim {
     pub const fn props(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Trim::BootAnimation => &[],
-            Trim::FirstBootDexopt => &[
-                ("pm.dexopt.first-boot", "extract"),
-                ("pm.dexopt.boot-after-ota", "extract"),
-                ("pm.dexopt.boot-after-mainline-update", "extract"),
-            ],
-            Trim::GlPreload => &[("ro.zygote.disable_gl_preload", "true")],
         }
     }
 
@@ -65,10 +50,6 @@ impl Trim {
     pub const fn loses(self) -> &'static str {
         match self {
             Trim::BootAnimation => "the boot animation, which no window shows in a `-no-window` boot anyway (the same as `-no-boot-anim`)",
-            Trim::FirstBootDexopt => {
-                "the verification the boot's dexopt does for apps in updatable modules: their first start verifies classes as they load"
-            }
-            Trim::GlPreload => "zygote's head start on the graphics driver: each app loads it when it first draws",
         }
     }
 }
@@ -126,7 +107,6 @@ mod tests {
     fn names_are_taken_once_and_in_the_order_given() {
         assert_eq!(parse(Some("boot-animation, boot-animation")), Ok(vec![Trim::BootAnimation]));
         assert_eq!(parse(Some("default,boot-animation")), Ok(DEFAULT.to_vec()));
-        assert_eq!(parse(Some("first-boot-dexopt,boot-animation")), Ok(vec![Trim::FirstBootDexopt, Trim::BootAnimation]));
     }
 
     #[test]
@@ -142,7 +122,6 @@ mod tests {
             assert!(!t.loses().is_empty());
             assert!(ALL[i + 1..].iter().all(|u| u.name() != t.name()));
             assert!(t.bootconfig().iter().all(|(k, _)| k.starts_with("androidboot.")), "{t}");
-            assert!(!t.bootconfig().is_empty() || !t.props().is_empty(), "{t} changes nothing");
         }
         assert!(DEFAULT.iter().all(|t| ALL.contains(t)));
     }
