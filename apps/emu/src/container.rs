@@ -104,10 +104,16 @@ fn lavapipe(sdk_root: Option<&Path>, fetch: image::Fetch) -> Result<PathBuf> {
     Ok(sdk.install_guest_lavapipe(&pin, emu_sdk::renderer::host(), &emu_sdk::fork::lavapipe_base_url())?)
 }
 
+/// The system image an AVD made for a container names: the SDK's like it, which needn't be installed.
+pub fn sysdir() -> String {
+    let abi = if std::env::consts::ARCH == "aarch64" { "arm64-v8a" } else { std::env::consts::ARCH };
+    format!("system-images/android-{}/default/{abi}", ANDROID.1)
+}
+
 /// Why this AVD can't be what the container runs.
 fn refuse(avd: &emu_avd::Avd) -> Result<()> {
     let (android, api) = ANDROID;
-    match avd.api_level() {
+    match avd.api_level().or_else(|| avd.named_api_level()) {
         Some(level) if level == api => Ok(()),
         level => anyhow::bail!(
             "-backend container runs Android {android} (API {api}), and {} is {}: use an API {api} AVD",
@@ -131,6 +137,62 @@ fn display(avd: &emu_avd::Avd) -> Display {
     Display { width, height, dpi, fps: Some(avd.vsync_hz()) }
 }
 
+/// `-dry-run`: what a boot would run, and what it would download first. It writes nothing.
+pub fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
+    let avd = opts.load_imageless(env, name)?;
+    refuse(&avd)?;
+    let (usable, host) = check();
+    let cache = images(avd.sdk_root.as_deref())?;
+    let (img, pin) = image::pinned(ANDROID.0, std::env::consts::ARCH).context("no container image for this host")?;
+    let paths = image::paths(&cache, img, pin);
+    let step = image::next_step(&paths, pin, image::Fetch::Allowed)?;
+    let driver = if wants_lavapipe(opts.gpu.as_deref(), avd.get("hw.gpu.mode")) {
+        let pin = emu_sdk::fork::guest_lavapipe_pin()?;
+        let there = avd.sdk_root.as_deref().and_then(|root| emu_sdk::fork::guest_lavapipe(root, &pin)).is_some();
+        Some((pin.release, there))
+    } else {
+        None
+    };
+    // As the boot would without leave to download.
+    let needs = step == image::Step::Pull || driver.as_ref().is_some_and(|(_, there)| !there);
+    println!("{}", plan_text(&avd, opts, &paths.rootfs, (step, pin.layer_size), driver.as_ref().map(|(r, there)| (r.as_str(), *there))));
+    println!("{host}");
+    if needs && !opts.container_pull {
+        eprintln!("emu: a boot needs -container-pull for what isn't downloaded yet");
+    }
+    Ok(if usable && (!needs || opts.container_pull) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// [`dry_run`]'s lines about the device: `step` is what its image needs, with the size of a download, and `driver`
+/// the lavapipe release a guest draws with and whether it is there.
+fn plan_text(avd: &emu_avd::Avd, opts: &args::Opts, rootfs: &Path, step: (image::Step, u64), driver: Option<(&str, bool)>) -> String {
+    let image = match step {
+        (image::Step::Ready, _) => "ready".to_owned(),
+        (image::Step::Unpack, _) => "downloaded, unpacked by the boot".into(),
+        (image::Step::Pull, size) => format!("not here: a {} MB download", size / 1_000_000),
+    };
+    let screen = display(avd);
+    let or = |limit: Option<String>, none: &str| limit.unwrap_or_else(|| none.into());
+    [
+        ("backend", "container".to_owned()),
+        ("android", format!("{} (API {})", ANDROID.0, ANDROID.1)),
+        ("image", format!("{} ({image})", rootfs.display())),
+        ("data", avd.dir.join("simee/container").display().to_string()),
+        ("screen", format!("{}x{} at {} dpi, {} Hz", screen.width, screen.height, screen.dpi, avd.vsync_hz())),
+        (
+            "graphics",
+            match driver {
+                None => "SwiftShader, on the CPU".into(),
+                Some((release, there)) => format!("{release}, on the CPU ({})", if there { "ready" } else { "not here: a 21 MB download" }),
+            },
+        ),
+        ("memory", or(opts.memory_mb.map(|mb| format!("at most {mb} MB")), "no limit")),
+        ("processors", or(opts.cores.map(|n| format!("at most the time of {n}")), "no limit")),
+    ]
+    .map(|(what, value)| format!("{what}: {value}"))
+    .join("\n")
+}
+
 /// Boots the AVD in a container and runs it until it ends, the console's `kill` or a signal.
 pub fn boot(
     env: &emu_avd::Env,
@@ -139,7 +201,7 @@ pub fn boot(
     signals: std::sync::mpsc::Receiver<i32>,
     launched: Instant,
 ) -> Result<ExitCode> {
-    let avd = opts.load(env, name)?;
+    let avd = opts.load_imageless(env, name)?;
     let abi = avd.get("abi.type").unwrap_or("");
     let other = || Err("another backend".to_owned());
     select::choose(Some(select::Backend::Container), abi, other(), other())?;
@@ -321,6 +383,35 @@ mod tests {
         let empty = std::env::temp_dir().join(format!("emu-no-lavapipe-{}", std::process::id()));
         let refused = lavapipe(Some(&empty), image::Fetch::Denied).expect_err("nothing there").to_string();
         assert!(refused.contains("-container-pull") && refused.contains("android-lavapipe-"), "{refused}");
+    }
+
+    #[test]
+    fn an_avd_made_for_a_container_is_one_it_runs() {
+        let root = std::env::temp_dir().join(format!("emu-container-avd-{}", std::process::id()));
+        let env = emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
+        let opts = args::Opts { memory_mb: Some(3072), ..Default::default() };
+        let make = |name: &str, sysdir: &str| {
+            env.create_avd(&emu_avd::NewAvd::for_image(name, sysdir)).expect("create");
+            opts.load_imageless(&env, name).expect("load")
+        };
+        let avd = make("box", &sysdir());
+        refuse(&avd).expect("its own");
+        let newer = refuse(&make("newer", "system-images/android-36/default/x86_64")).expect_err("another Android").to_string();
+        assert!(newer.contains("newer is API 36") && newer.contains("API 35 AVD"), "{newer}");
+
+        let missing = plan_text(&avd, &opts, Path::new("/c/rootfs"), (image::Step::Pull, 730_000_000), Some(("rel-1", false)));
+        for line in [
+            "image: /c/rootfs (not here: a 730 MB download)",
+            "graphics: rel-1, on the CPU (not here: a 21 MB download)",
+            "memory: at most 3072 MB",
+            "processors: no limit",
+        ] {
+            assert!(missing.lines().any(|l| l == line), "{line} in {missing}");
+        }
+        let ready = plan_text(&avd, &opts, Path::new("/c/rootfs"), (image::Step::Ready, 0), None);
+        assert!(ready.contains("/c/rootfs (ready)") && ready.contains("SwiftShader"), "{ready}");
+        assert!(!avd.dir.join("simee").exists(), "a plan writes nothing");
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
     #[test]

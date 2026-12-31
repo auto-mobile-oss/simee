@@ -409,6 +409,21 @@ impl Env {
         self.load_in(name, dir)
     }
 
+    /// [`Env::load`] for a boot that doesn't read the AVD's system image (a container): one that isn't installed is
+    /// no error, and [`Avd::sysdir`] is then where `config.ini` says it would be.
+    pub fn load_imageless(&self, name: &str) -> Result<Avd> {
+        let dir = self.content_dir(name)?;
+        match self.load_in(name, dir.clone()) {
+            Err(Error::MissingImage(_)) => {
+                let path = dir.join("config.ini");
+                let config = cache::ini(&path)?.ok_or_else(|| Error::Io(path, std::io::ErrorKind::NotFound.into()))?;
+                let sysdir = sysdirs(&config, self.sdk_root.as_deref()).next().unwrap_or_default();
+                Ok(Avd { name: name.into(), dir, config, sysdir, sdk_root: self.sdk_root.clone(), features: Arc::default() })
+            }
+            loaded => loaded,
+        }
+    }
+
     /// [`Env::load`] for an AVD whose directory the caller resolved ([`Env::content_dir`]).
     pub fn load_in(&self, name: &str, content_dir: PathBuf) -> Result<Avd> {
         let path = content_dir.join("config.ini");
@@ -745,18 +760,19 @@ fn has_image(sysdir: &Path) -> bool {
     sysdir.join("kernel-ranchu").is_file() || sysdir.join("system.img").is_file()
 }
 
+/// The system image directories `config.ini` names, in order.
+fn sysdirs<'a>(config: &'a BTreeMap<String, String>, sdk_root: Option<&'a Path>) -> impl Iterator<Item = PathBuf> + 'a {
+    (1..=3).filter_map(|i| config.get(&format!("image.sysdir.{i}"))).map(move |rel| match sdk_root {
+        Some(root) if Path::new(rel).is_relative() => root.join(rel),
+        _ => PathBuf::from(rel),
+    })
+}
+
 impl Avd {
     fn new(name: &str, dir: PathBuf, config: Arc<BTreeMap<String, String>>, sdk_root: Option<&Path>) -> Result<Avd> {
-        let sysdir = (1..=3)
-            .filter_map(|i| config.get(&format!("image.sysdir.{i}")))
-            .map(|rel| match sdk_root {
-                Some(root) if Path::new(rel).is_relative() => root.join(rel),
-                _ => PathBuf::from(rel),
-            })
-            .find(|p| has_image(p))
-            .ok_or_else(|| {
-                Error::MissingImage(format!("{name}: no system image found (image.sysdir.N in config.ini, SDK root {sdk_root:?})"))
-            })?;
+        let sysdir = sysdirs(&config, sdk_root).find(|p| has_image(p)).ok_or_else(|| {
+            Error::MissingImage(format!("{name}: no system image found (image.sysdir.N in config.ini, SDK root {sdk_root:?})"))
+        })?;
         Ok(Avd { name: name.to_string(), dir, config, sysdir, sdk_root: sdk_root.map(Path::to_path_buf), features: Arc::default() })
     }
 
@@ -987,6 +1003,14 @@ impl Avd {
     pub fn api_level(&self) -> Option<u32> {
         let props = std::fs::read_to_string(self.sysdir.join("source.properties")).ok()?;
         major_api(parse_ini(&props).get("AndroidVersion.ApiLevel")?)
+    }
+
+    /// The major API level the image's directory is named by (`system-images/android-35/...`), for an image that
+    /// isn't installed ([`Env::load_imageless`]).
+    pub fn named_api_level(&self) -> Option<u32> {
+        let mut parts = self.sysdir.components().map(|c| c.as_os_str().to_string_lossy());
+        parts.find(|p| p == "system-images")?;
+        major_api(parts.next()?.strip_prefix("android-")?)
     }
 
     /// Extra kernel command line the image ships (`kernel_cmdline.txt`).
@@ -1917,6 +1941,28 @@ fn uwb_service_opens_uwb0(rc: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_avd_loads_without_its_image_only_for_a_boot_that_reads_none() {
+        let root = std::env::temp_dir().join(format!("emu-avd-imageless-{}", std::process::id()));
+        let env = Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
+        env.create_avd(&NewAvd::for_image("box", "system-images/android-35/default/x86_64")).expect("create");
+        assert!(matches!(env.load("box"), Err(Error::MissingImage(_))));
+        let avd = env.load_imageless("box").expect("load");
+        assert_eq!(avd.sysdir, root.join("sdk/system-images/android-35/default/x86_64"));
+        assert_eq!((avd.api_level(), avd.named_api_level(), avd.get("abi.type")), (None, Some(35), Some("x86_64")));
+        // An installed one is read as ever.
+        std::fs::create_dir_all(&avd.sysdir).expect("dir");
+        std::fs::write(avd.sysdir.join("system.img"), "").expect("write");
+        assert_eq!(env.load("box").expect("load").sysdir, env.load_imageless("box").expect("load").sysdir);
+        for (dir, want) in
+            [("/x/system-images/android-36-ext17/t/a", Some(36)), ("/x/system-images/android-CANARY/t/a", None), ("/img", None)]
+        {
+            assert_eq!(Avd { sysdir: dir.into(), ..avd.clone() }.named_api_level(), want, "{dir}");
+        }
+        assert!(matches!(env.load_imageless("none"), Err(Error::UnknownAvd(..))));
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
 
     /// A variable reader over `pairs`, as `from_env` reads the process's.
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
