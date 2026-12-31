@@ -2012,8 +2012,7 @@ impl BootPlan {
     }
 
     /// For a guest on simee's own arm64 CPU (#6233): tells it not to do what `emu_avd::soft_trim` lists, `var` being `EMU_ARM_TRIMS`'s
-    /// value. Not on an image that boots as shipped, and not on API 30 and older, which take no bootconfig. A `-prop` of the same name as a
-    /// trim's property wins.
+    /// value. Not on an image that boots as shipped, and not on API 30 and older, which take no bootconfig.
     pub fn trim_boot(&mut self, var: Option<&str>) -> std::result::Result<(), String> {
         let trims = emu_avd::soft_trim::parse(var)?;
         if self.unmodified.is_some() || !self.ramdisk_props {
@@ -2022,11 +2021,6 @@ impl BootPlan {
         for trim in &trims {
             for &(k, v) in trim.bootconfig() {
                 self.bootconfig.set(k, v);
-            }
-            for (k, v) in trim.props() {
-                if !self.boot_props.iter().any(|(name, _)| name == k) {
-                    self.boot_props.push((k.to_string(), v.to_string()));
-                }
             }
         }
         self.trims = trims;
@@ -4766,7 +4760,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(said(None, true, Some(true)), "", "KVM or no boot");
     }
 
-    /// #6233: a guest on simee's own arm64 CPU is told what to leave out, by bootconfig and boot properties; other CPUs aren't.
+    /// #6233: a guest on simee's own arm64 CPU is told what to leave out, by bootconfig; other CPUs aren't.
     #[test]
     fn a_boot_on_simees_arm_cpu_leaves_out_its_trims() {
         let s = sdk("soft-trims");

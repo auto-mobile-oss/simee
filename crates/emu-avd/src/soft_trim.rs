@@ -1,8 +1,9 @@
 //! What a boot on simee's own arm64 CPU leaves out (`EMU_ARM_CPU=interpreter`, #6233). That CPU runs the guest's kernel one
 //! instruction at a time, so an Android first boot takes about an hour of guest time on a hosted runner, and what the guest does
 //! that nobody waits for takes that hour too. Each [`Trim`] is something the guest is told not to do, by a bootconfig entry
-//! (`androidboot.*`, which init turns into `ro.boot.*`) or a boot property (what stock's `qemu-props` service sets before
-//! zygote starts). No image file is changed, and no other CPU gets any of them.
+//! (`androidboot.*`, which init turns into `ro.boot.*`). No image file is changed, and no other CPU gets any of them. (Stock's
+//! `qemu-props` service can't carry others: the guest's SELinux lets it set only `vendor.` names, so a trim that needs another
+//! property would go in the ramdisk's `build.prop`, as `slow_guest.rs`'s does.)
 //!
 //! [`DEFAULT`] holds the trims that cost the user no security feature. What would turn one off isn't in it.
 
@@ -36,13 +37,6 @@ impl Trim {
     pub const fn bootconfig(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Trim::BootAnimation => &[("androidboot.debug.sf.nobootanimation", "1")],
-        }
-    }
-
-    /// The boot properties it adds. A `-prop` of the same name wins.
-    pub const fn props(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Trim::BootAnimation => &[],
         }
     }
 
