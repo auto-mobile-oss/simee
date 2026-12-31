@@ -12,6 +12,10 @@ mod authorize;
 // Hypervisor.framework on Apple silicon, KVM on arm64 Linux); elsewhere `emu` still lists,
 // creates and provisions AVDs. The renderer is Apple silicon only so far.
 mod console;
+#[cfg(all(unix, boots))]
+mod container;
+#[cfg(all(unix, boots))]
+mod container_screen;
 // Builds and tests everywhere; only a boot serves it.
 #[cfg_attr(not(hv), allow(dead_code))]
 mod display_server;
@@ -384,6 +388,10 @@ impl Exiting for Forced<'_> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(all(unix, boots))]
+    if let Some(code) = container::helper(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        return code;
+    }
     // Before any thread has a heap of its own.
     #[cfg(target_os = "linux")]
     emu_hvf::host::share_heaps();
@@ -495,6 +503,16 @@ fn require_image(env: &emu_avd::Env, name: &str, sysdir: &str) -> Result<()> {
 }
 
 fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -> Result<()> {
+    // Refuse before writing anything, not after: an AVD whose image is missing can't boot.
+    require_image(env, name, sysdir)?;
+    write_avd(env, name, sysdir, opts)?;
+    // Started from its image's settled user data (booting the image once if it has none): after
+    // the AVD is reported created, which it is whatever happens next.
+    golden::start_from_golden(env, name, opts)
+}
+
+/// The AVD's files, whether or not its image is installed.
+fn write_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -> Result<()> {
     let mut spec = env.new_avd_for_image(name, sysdir);
     // The profile first, so an explicit -lcd, -cores or -memory still wins over it.
     if let Some(profile) = &opts.profile {
@@ -509,13 +527,9 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
     if let Some(m) = opts.memory_mb {
         spec.ram_mb = m;
     }
-    // Refuse before writing anything, not after: an AVD whose image is missing can't boot.
-    require_image(env, name, sysdir)?;
     let dir = env.create_avd(&spec)?;
     println!("created {name} at {}", dir.display());
-    // Started from its image's settled user data (booting the image once if it has none): after
-    // the AVD is reported created, which it is whatever happens next.
-    golden::start_from_golden(env, name, opts)
+    Ok(())
 }
 
 fn real_main() -> Result<ExitCode> {
@@ -604,6 +618,11 @@ fn real_main() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(name) = &opts.create_avd {
+        #[cfg(target_os = "linux")]
+        if opts.container && opts.sysdir.is_none() {
+            write_avd(&env, name, &container::sysdir(), &opts)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         let sysdir = opts.sysdir.clone().context("-create-avd needs -sysdir system-images/<target>/<tag>/<abi>")?;
         create_avd(&env, name, &sysdir, &opts)?;
         return Ok(ExitCode::SUCCESS);
@@ -619,12 +638,25 @@ fn real_main() -> Result<ExitCode> {
         println!("deleted {name}");
         return Ok(ExitCode::SUCCESS);
     }
+    #[cfg(target_os = "linux")]
+    if opts.accel_check && opts.container {
+        let (ok, what) = container::check();
+        println!("{what}");
+        return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+    }
     if opts.accel_check {
         let (ok, what) = accel_check(opts.accel);
         println!("accel:\n{}\n{what}\naccel", if ok { 0 } else { 1 });
         return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     let name = opts.avd.clone().context("no AVD given (use -avd NAME, or -list-avds)")?;
+    #[cfg(target_os = "linux")]
+    if opts.container {
+        if opts.dry_run {
+            return container::dry_run(&env, &name, &opts);
+        }
+        return container::boot(&env, &name, &opts, signals, launched);
+    }
     pin(&env, &name, &mut opts)?;
     // An override that can't work is an error, never a quiet other renderer.
     emu_sdk::renderer::check_env_override().map_err(anyhow::Error::msg)?;
@@ -718,6 +750,9 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     }
     let (times, when) = instance::dry_run_timeouts(opts)?;
     plan.stretch_timeouts(times, when);
+    if plan.x86_board == Some(instance::X86Board::Soft) {
+        plan.larger_heap(instance::java_heap_var().as_deref()).map_err(anyhow::Error::msg)?;
+    }
     print!("{plan}");
     if let Some(why) = &no_board {
         eprintln!("emu: {why}");

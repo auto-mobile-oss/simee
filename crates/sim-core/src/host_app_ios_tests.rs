@@ -105,6 +105,8 @@ fn paths() -> Paths<'static> {
         program: Path::new("/a \"b\"/X.app/X"),
         library: Path::new("/n/app.dylib"),
         compiler_library: Path::new("/n/compiler.dylib"),
+        trust_library: Path::new("/n/trustd.dylib"),
+        trust_home: Path::new("/w/trustd"),
         run: Path::new("/w/run"),
         compiler_tmp: Path::new("/w/compiler"),
         shader_cache: Path::new("/s"),

@@ -3,14 +3,14 @@
 //! GICv3 and the generic timer (`emu-gicv3`), PSCI and `wfi`. One vCPU, interpreted. Nothing in it is
 //! the host's, so it builds and tests on every host.
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use emu_a64cpu::{CpuState, Vector, class, reg};
 use emu_a64interp::{Env, Mmu, Step, step};
 use emu_gicv3::{Cpu, DIST_SIZE, Distributor, GenericTimers, IccEffect, IccReg, REDIST_STRIDE, SPI_COUNT, TimerReg};
-use emu_hvf::GuestRam;
+use emu_hvf::{GuestRam, HostMemory, HostView};
 
 use super::GicInfo;
 use super::psci::{self, CpuSlot, Power};
@@ -37,6 +37,84 @@ struct Shared {
     wake: Condvar,
     /// The vCPU has to ask the GIC again.
     changed: AtomicBool,
+    /// Host memory mapped into the guest beside its RAM (the GPU's blobs).
+    mapped: HostMap,
+}
+
+/// Host memory at guest addresses: what a hypervisor's stage 2 holds for it.
+#[derive(Default)]
+pub(crate) struct HostMap {
+    /// Address and memory. No two overlap.
+    ranges: RwLock<Vec<(u64, HostView)>>,
+}
+
+impl HostMap {
+    pub(crate) fn map(&self, host: Arc<dyn HostMemory>, at: u64) -> anyhow::Result<()> {
+        let view = HostView::new(host);
+        let end = at.checked_add(view.len() as u64).ok_or_else(|| anyhow::anyhow!("past the end of the address space"))?;
+        let mut ranges = self.ranges.write().unwrap_or_else(PoisonError::into_inner);
+        anyhow::ensure!(!ranges.iter().any(|(a, v)| *a < end && at < a + v.len() as u64), "something is mapped at {at:#x}");
+        ranges.push((at, view));
+        Ok(())
+    }
+
+    /// Removes the mapping of exactly `len` bytes at `at`. No vCPU reaches it once this returns.
+    pub(crate) fn unmap(&self, at: u64, len: usize) -> anyhow::Result<()> {
+        let mut ranges = self.ranges.write().unwrap_or_else(PoisonError::into_inner);
+        let found = ranges.iter().position(|(a, v)| *a == at && v.len() == len);
+        let found = found.ok_or_else(|| anyhow::anyhow!("no mapping of {len:#x} bytes at {at:#x}"))?;
+        ranges.swap_remove(found);
+        Ok(())
+    }
+
+    /// `f` on the mapping that `address` is in, with the offset in it.
+    fn with<T>(&self, address: u64, f: impl FnOnce(&HostView, u64) -> T) -> Option<T> {
+        let ranges = self.ranges.read().unwrap_or_else(PoisonError::into_inner);
+        let (at, view) = ranges.iter().find(|(a, v)| address >= *a && address - *a < v.len() as u64)?;
+        Some(f(view, address - at))
+    }
+}
+
+/// The running machine, for host memory mapped from any thread.
+static CURRENT: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
+/// Whether simee's own CPU runs this process's arm64 guest.
+#[cfg_attr(not(hv), allow(dead_code))]
+pub(super) enum Running {
+    Yes(Mapper),
+    /// It did, and is gone.
+    Ended,
+    Never,
+}
+
+#[cfg_attr(not(hv), allow(dead_code))]
+pub(super) fn running() -> Running {
+    let current = CURRENT.lock().unwrap_or_else(PoisonError::into_inner);
+    match current.upgrade() {
+        Some(shared) => Running::Yes(Mapper(shared)),
+        None if current.ptr_eq(&Weak::new()) => Running::Never,
+        None => Running::Ended,
+    }
+}
+
+/// Before another guest of this process.
+#[cfg_attr(not(hv), allow(dead_code))]
+pub(super) fn forget() {
+    *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Weak::new();
+}
+
+/// The running machine's [`HostMap`].
+pub(super) struct Mapper(Arc<Shared>);
+
+#[cfg_attr(not(hv), allow(dead_code))]
+impl Mapper {
+    pub(super) fn map(&self, host: Arc<dyn HostMemory>, at: u64) -> anyhow::Result<()> {
+        self.0.mapped.map(host, at)
+    }
+
+    pub(super) fn unmap(&self, at: u64, len: usize) -> anyhow::Result<()> {
+        self.0.mapped.unmap(at, len)
+    }
 }
 
 impl Shared {
@@ -69,10 +147,21 @@ impl Hypervisor {
     pub fn new() -> Hypervisor {
         let gic = Gic { dist: Distributor::new(), cpu: Cpu::new(0, 0, true) };
         Hypervisor {
-            shared: Arc::new(Shared { gic: Mutex::new(gic), wake: Condvar::new(), changed: AtomicBool::new(true) }),
+            shared: Arc::new(Shared {
+                gic: Mutex::new(gic),
+                wake: Condvar::new(),
+                changed: AtomicBool::new(true),
+                mapped: HostMap::default(),
+            }),
             ram: Mutex::new(Vec::new()),
             gic_at: OnceLock::new(),
         }
+    }
+
+    /// Has [`super::map_memory`] map into this machine.
+    #[cfg_attr(not(hv), allow(dead_code))]
+    pub(super) fn host_memory_goes_here(&self) {
+        *CURRENT.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&self.shared);
     }
 
     pub fn map_ram(&self, ram: &Arc<GuestRam>) {
@@ -285,6 +374,9 @@ impl Env for Board<'_> {
                 return true;
             }
         }
+        if let Some(ok) = self.shared.mapped.with(address, |view, at| view.read(at, into)) {
+            return ok;
+        }
         let size = into.len().min(8) as u8;
         let value = match self.frame(address) {
             Some(Frame::Distributor(at)) => self.shared.gic().dist.read(at, size),
@@ -310,6 +402,9 @@ impl Env for Board<'_> {
                 return true;
             }
         }
+        if let Some(ok) = self.shared.mapped.with(address, |view, at| view.write(at, from)) {
+            return ok;
+        }
         let size = from.len().min(8);
         let mut bytes = [0; 8];
         bytes[..size].copy_from_slice(&from[..size]);
@@ -327,7 +422,10 @@ impl Env for Board<'_> {
     }
 
     fn compare_exchange(&mut self, address: u64, size: u8, current: u128, new: u128) -> Option<bool> {
-        self.ram.iter().find_map(|ram| ram.compare_exchange(address, size, current, new))
+        self.ram
+            .iter()
+            .find_map(|ram| ram.compare_exchange(address, size, current, new))
+            .or_else(|| self.shared.mapped.with(address, |view, at| view.compare_exchange(at, size, current, new)).flatten())
     }
 
     fn read_register(&mut self, number: u16) -> Option<u64> {

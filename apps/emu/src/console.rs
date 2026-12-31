@@ -1233,7 +1233,32 @@ fn write_atomically(path: &std::path::Path, contents: &str) -> std::io::Result<(
     written
 }
 
-pub fn serve(port: u16, info: ConsoleInfo) -> Result<()> {
+/// What a console serves: the device behind the commands.
+pub trait Served: Send + Sync + 'static {
+    /// The answer to one authenticated command line, split into words ([`command`]).
+    fn command(&self, words: &[&str]) -> String;
+    /// `kill`: stops the device.
+    fn kill(&self);
+}
+
+impl Served for ConsoleInfo {
+    fn command(&self, words: &[&str]) -> String {
+        command(self, words)
+    }
+
+    fn kill(&self) {
+        // While the guest still runs: a folded foldable's forced size goes with emu.
+        if let Some(fold) = &self.fold {
+            fold.release();
+        }
+        #[cfg(boots)]
+        emu_vmm::request_stop(&self.stop);
+        #[cfg(not(boots))]
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub fn serve(port: u16, info: impl Served) -> Result<()> {
     serve_with(port, info, token_path()).map(|_| ())
 }
 
@@ -1241,7 +1266,7 @@ pub fn serve(port: u16, info: ConsoleInfo) -> Result<()> {
 /// one). The token file exists before the port is bound, as stock makes it at startup: a client
 /// that connects the moment the port opens reads the token first, and a file made by its own
 /// connection would leave it unauthenticated (every command then answers `KO: unknown command`).
-fn serve_with(port: u16, info: ConsoleInfo, token_file: Option<PathBuf>) -> Result<u16> {
+fn serve_with(port: u16, info: impl Served, token_file: Option<PathBuf>) -> Result<u16> {
     if let Some(path) = &token_file {
         let _ = token_at(path);
     }
@@ -1336,7 +1361,7 @@ const TOO_MANY: &str = "KO: too many console connections\r\n";
 
 /// Serves on a listener already bound, authenticating with the token file at `token_file`, which
 /// the caller has created before binding (see [`serve_with`]).
-fn serve_on(listener: TcpListener, info: ConsoleInfo, token_file: Option<PathBuf>, limits: Limits) -> Result<()> {
+fn serve_on(listener: TcpListener, info: impl Served, token_file: Option<PathBuf>, limits: Limits) -> Result<()> {
     let info = Arc::new(info);
     let slots = Arc::new(Slots::default());
     std::thread::Builder::new().name("console".into()).spawn(move || {
@@ -1351,7 +1376,7 @@ fn serve_on(listener: TcpListener, info: ConsoleInfo, token_file: Option<PathBuf
             let info = info.clone();
             let token_file = token_file.clone();
             let _ = std::thread::Builder::new().name("console-session".into()).spawn(move || {
-                let _ = session(stream, &info, token_file.as_deref(), &slot);
+                let _ = session(stream, &*info, token_file.as_deref(), &slot);
             });
         }
     })?;
@@ -1432,7 +1457,7 @@ fn end_refused(sock: &mut TcpStream) {
     }
 }
 
-fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path::Path>, slot: &Slot) -> std::io::Result<()> {
+fn session(stream: TcpStream, info: &impl Served, token_file: Option<&std::path::Path>, slot: &Slot) -> std::io::Result<()> {
     // Replies are small and the client waits for each: no Nagle delay behind a delayed ACK.
     stream.set_nodelay(true)?;
     let mut out = stream.try_clone()?;
@@ -1486,17 +1511,10 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
             (_, false) => "KO: unknown command, try 'help'".to_string(),
             (kill, true) if kill == sim_core::console::KILL => {
                 out.write_all(b"OK: killing emulator, bye bye\r\n")?;
-                // While the guest still runs: a folded foldable's forced size goes with emu.
-                if let Some(fold) = &info.fold {
-                    fold.release();
-                }
-                #[cfg(boots)]
-                emu_vmm::request_stop(&info.stop);
-                #[cfg(not(boots))]
-                info.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                info.kill();
                 return Ok(());
             }
-            (_, true) => command(info, &words),
+            (_, true) => info.command(&words),
         };
         let mut reply = reply;
         reply.push_str("\r\n");
@@ -1733,6 +1751,12 @@ const STOCK_COMMANDS: &[&str] = &[
 
 /// The answer to a command no arm dispatches (#4205): a stock command simee hasn't built yet says
 /// so; a name that is no command at all gets the stock console's own `unknown command` answer.
+/// Whether `name` is a command of a machine's console, simee's own ones included.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn is_command(name: &str) -> bool {
+    STOCK_COMMANDS.contains(&name) || HELP.iter().any(|(names, _)| names.split('|').any(|n| n == name))
+}
+
 fn not_dispatched(name: &str) -> String {
     if STOCK_COMMANDS.contains(&name) {
         format!("KO: '{name}' is not implemented in simee yet")

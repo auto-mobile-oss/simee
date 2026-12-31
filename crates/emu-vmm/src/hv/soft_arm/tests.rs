@@ -102,3 +102,26 @@ fn the_virtual_timer_ends_a_wait() {
     assert_eq!(board.sample().0, Some(Vector::Irq));
     assert_eq!(board.read_register(number(12, 0)), Some(27));
 }
+
+#[test]
+fn host_memory_is_reached_while_it_is_mapped() {
+    const AT: u64 = 0x10_0000_0000;
+    const LEN: usize = 0x4000;
+    let (hv, cpus, ..) = machine();
+    let blob = Arc::new(GuestRam::new(0, LEN as u64).expect("ram"));
+    let owner = || Arc::new(emu_hvf::RamRange::new(blob.clone(), 0, LEN).expect("all of it"));
+    hv.shared.mapped.map(owner(), AT).expect("mapped");
+    assert!(hv.shared.mapped.map(owner(), AT + 8).is_err(), "something is there");
+    let mut board = hv.board(&cpus);
+    assert!(board.write(AT + 8, &7u64.to_le_bytes()));
+    assert_eq!(blob.read_u64(8).expect("in it"), 7);
+    assert_eq!(board.compare_exchange(AT + 8, 8, 7, 9), Some(true));
+    let mut four = [0; 4];
+    assert!(board.read(AT + 8, &mut four));
+    assert_eq!(u32::from_le_bytes(four), 9);
+    assert!(!board.write(AT + LEN as u64 - 4, &[0; 8]), "past its end");
+    assert!(hv.shared.mapped.unmap(AT, LEN / 2).is_err(), "not the whole mapping");
+    hv.shared.mapped.unmap(AT, LEN).expect("unmapped");
+    assert_eq!(Arc::strong_count(&blob), 1);
+    assert_eq!(board.compare_exchange(AT + 8, 8, 9, 7), None);
+}

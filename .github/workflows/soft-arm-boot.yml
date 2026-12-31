@@ -1,13 +1,15 @@
 name: arm64 boot without KVM
 
-# An arm64 Android image's kernel on simee's own arm64 CPU, on a hosted arm64 runner, which has no
-# /dev/kvm (scripts/soft-arm-boot.sh, #6233). Never a required check.
+# Android on simee's own arm64 CPU, on a hosted arm64 runner, which has no /dev/kvm (#6233): an
+# image's kernel (scripts/soft-arm-boot.sh), and, run by hand, a whole boot (scripts/soft-arm-android.sh),
+# which takes hours. Never required checks.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/soft-arm-boot.yml
       - scripts/soft-arm-boot.sh
+      - scripts/soft-arm-android.sh
       - crates/emu-a64*/**
       - crates/emu-gicv3/**
       - crates/emu-vmm/src/hv/**
@@ -50,4 +52,38 @@ jobs:
         with:
           name: soft-arm-boot-log
           path: target/soft-arm-boot/boot.log
+          if-no-files-found: ignore
+
+  android:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 355
+    env:
+      ANDROID_AVD_HOME: ${{ github.workspace }}/target/avd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # The interpreter is about 40 % faster with `dist`'s link time optimization.
+      - name: Build emu
+        run: cargo build --locked --profile dist -p simee-emu
+      # What the renderer, provisioned below, links to.
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+      - name: The AVD
+        run: |
+          export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
+          target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd soft -no-golden
+      - name: Boot Android
+        run: |
+          export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
+          scripts/soft-arm-android.sh target/dist/emu soft 20000
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: soft-arm-android-log
+          path: target/soft-arm-boot/android.log
           if-no-files-found: ignore
