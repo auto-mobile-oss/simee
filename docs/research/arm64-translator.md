@@ -168,9 +168,10 @@ the guest's clock.
 - A run of the benchmark makes 32,139 system calls and 17,200 faults in 22 stubs, with 18,100 invalidations, 8 of them
   of everything. No stub was ended for failing.
 
-A second run on another runner of the same kind gave each system call, first touch and pipe figure within 3% of these,
-user code at 1.10 to 1.16 times the host's time, and the same order below, except that the pipe without end of spinning
-took 1.3 ms, not 5.5.
+A second run on another runner of the same kind gave the one-guest system call, first touch and pipe figures within 3%
+of these, and user code at 1.10 to 1.16 times the host's time. Below, two things moved: without end of spinning a pipe
+took 1.3 ms, not 5.5, and with four guests a system call took about 40 µs (spin 20,000) and 39 µs (spin 0), so twice an
+interpreted one, not 2.4 times.
 
 **Spinning** (`EMU_ARM_NATIVE_SPIN`: how many loads each side makes before it sleeps on a futex), one round each:
 
