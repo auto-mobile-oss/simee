@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
-use emu_a64interp::{Env, Tlbi};
 use emu_a64cpu::Vector;
+use emu_a64interp::{Env, Tlbi};
 
 use super::smp::Inbox;
 use super::*;

@@ -219,8 +219,26 @@ unsafe fn exchange_16(p: *mut u8, current: u128, new: u128) -> bool {
 #[cfg(target_arch = "x86_64")]
 unsafe fn exchange_16(p: *mut u8, current: u128, new: u128) -> bool {
     if std::arch::is_x86_feature_detected!("cmpxchg16b") {
-        // SAFETY: the caller's `p`, and the CPU has the instruction.
-        return unsafe { core::arch::x86_64::cmpxchg16b(p.cast(), current, new, Ordering::SeqCst, Ordering::SeqCst) } == current;
+        let same: u8;
+        // Not the `cmpxchg16b` intrinsic: built unoptimized it is a call to `libatomic`.
+        // SAFETY: the caller's `p`, and the CPU has the instruction. `rbx`, which the compiler
+        // keeps for itself, holds the new low half for the one instruction and is put back.
+        unsafe {
+            std::arch::asm!(
+                "xchg {low}, rbx",
+                "lock cmpxchg16b [{p}]",
+                "sete {same}",
+                "mov rbx, {low}",
+                p = in(reg) p,
+                low = inout(reg) new as u64 => _,
+                in("rcx") (new >> 64) as u64,
+                inout("rax") current as u64 => _,
+                inout("rdx") (current >> 64) as u64 => _,
+                same = out(reg_byte) same,
+                options(nostack),
+            );
+        }
+        return same != 0;
     }
     // SAFETY: the caller's.
     unsafe { exchange_16_locked(p, current, new) }

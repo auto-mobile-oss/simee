@@ -2853,6 +2853,9 @@ dependencies = [
 [[package]]
 name = "simee-emu-shootdown"
 version = "0.7.1"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "simee-emu-sparse"
