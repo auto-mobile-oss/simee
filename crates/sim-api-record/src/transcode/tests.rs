@@ -1415,10 +1415,13 @@ fn a_failing_retry_keeps_the_audio_and_is_bounded() {
     assert!(dir.join("audio").is_dir() && is_audio_pending(&m));
     repair();
     // ffmpeg fails: the same.
+    // An earlier retry was cut off after it put its WebM in place: the manifest is made to say so (#6298).
+    fs::OpenOptions::new().append(true).open(dir.join(WEBM)).unwrap().write_all(b"more").unwrap();
     let webm = fs::read(dir.join(WEBM)).unwrap();
     rig.flag("fail");
     assert!(matches!(retry_audio(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Failed(_)));
     let m = rig.manifest("dev", &id);
+    assert_eq!(m.video.as_ref().unwrap().bytes, webm.len() as u64);
     assert_eq!(m.audio.map(|a| a.state), Some(VideoState::Segments));
     assert!(m.warnings.iter().any(|w| w.starts_with("audio_kept:")));
     assert!(dir.join("audio").is_dir());
@@ -1430,6 +1433,31 @@ fn a_failing_retry_keeps_the_audio_and_is_bounded() {
     assert_eq!(m.warnings.iter().filter(|w| w.starts_with("audio_retry_failed:")).count(), MAX_AUDIO_RETRIES);
     assert!(!is_audio_pending(&m) && !has_work(&rig.store).unwrap());
     assert!(dir.join("audio").is_dir(), "kept for a person");
+}
+
+/// #6298: a retry cut off after its rename left a WebM the manifest doesn't describe. The recording still
+/// ends complete when ffmpeg is gone by then, and when the next retry finds no sound to put in.
+#[test]
+fn a_retry_cut_off_after_its_rename_is_made_up_for() {
+    for no_ffmpeg in [true, false] {
+        let rig = Rig::new();
+        let (id, dir, repair) = kept_take(&rig);
+        repair();
+        let bytes = || rig.manifest("dev", &id).video.unwrap().bytes;
+        let was = bytes();
+        fs::write(dir.join(WEBM), b"the new webm, with the sound in it").unwrap();
+        rig.store.settle("dev", &id).unwrap();
+        assert!(!rig.store.files("dev", &id).unwrap().complete);
+        if no_ffmpeg {
+            assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 0);
+        } else {
+            fs::remove_file(dir.join("audio").join(sim_recording::recording::audio::segment_file(0))).unwrap();
+            assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+            assert_eq!(rig.manifest("dev", &id).audio, None);
+        }
+        assert!(bytes() != was && bytes() == fs::metadata(dir.join(WEBM)).unwrap().len());
+        assert!(rig.store.files("dev", &id).unwrap().complete, "no ffmpeg: {no_ffmpeg}");
+    }
 }
 
 #[test]
@@ -1451,4 +1479,60 @@ fn drain_jobs_runs_the_given_job_once_per_pending_recording_and_skips_a_live_own
     };
     assert_eq!(drain_jobs(&rig.store, &rig.env, &|| {}, &job).unwrap(), 1);
     assert_eq!(*ran.lock().unwrap(), vec![("dev".to_owned(), first, false)]);
+}
+
+/// #6298: a recording's video is offered once, as what it stays: the WebM a job commits, or the segments
+/// when there will be none. The sound the WebM took in is said to be there now.
+#[test]
+fn a_worker_seals_the_video_in_its_final_form() {
+    use sim_recording::recording::files::Promise;
+    let listed = |rig: &Rig, id: &str| {
+        let listing = rig.store.files("dev", id).unwrap();
+        let sealed = |f: &&sim_recording::recording::files::Listed| matches!(f.promise, Promise::Sealed { .. });
+        let paths: Vec<String> = listing.files.iter().filter(sealed).map(|f| f.path.clone()).collect();
+        (listing, paths)
+    };
+    let segments = ["video/index.jsonl", "video/init.mp4", "video/seg-000000.m4s", "video/seg-000001.m4s", "video/seg-000002.m4s"];
+
+    let rig = Rig::new();
+    let (id, _) = with_audio(&rig, 48_000, 1);
+    rig.store.settle("dev", &id).unwrap();
+    assert_eq!(listed(&rig, &id).1, ["audio/index.jsonl", "audio/seg-000000.pcm"]);
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    let (listing, paths) = listed(&rig, &id);
+    assert!(listing.complete);
+    assert_eq!(paths, [WEBM, "manifest.json"]);
+    let gone: Vec<_> = listing.superseded.iter().map(|s| (s.path.as_str(), s.by.as_deref())).collect();
+    assert_eq!(gone, [("audio/", Some(WEBM))]);
+
+    // Sound that couldn't be read holds nothing back, whether or not a worker ever tries again: the video is
+    // sealed as it is and the manifest says why. A retry that gets the sound in makes another file.
+    let rig = Rig::new();
+    let (id, _, repair) = kept_take(&rig);
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 0);
+    rig.store.settle("dev", &id).unwrap();
+    let version = |l: &sim_recording::recording::files::Listing| l.files.iter().find(|f| f.path == WEBM).unwrap().version;
+    let (without, paths) = listed(&rig, &id);
+    assert!(without.complete && paths.contains(&WEBM.to_owned()), "{without:#?}");
+    assert!(rig.manifest("dev", &id).warnings.iter().any(|w| w.starts_with("audio_kept:")));
+    repair();
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    let (with, paths) = listed(&rig, &id);
+    assert_eq!(paths, [WEBM, "manifest.json"]);
+    assert!(with.complete && version(&with) > version(&without), "{with:#?}");
+
+    for no_ffmpeg in [false, true] {
+        let rig = Rig::new();
+        let id = rig.recording("dev", VideoState::Segments);
+        if no_ffmpeg {
+            assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 1);
+        } else {
+            rig.flag("fail");
+            assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+        }
+        let (listing, mut paths) = listed(&rig, &id);
+        assert!(listing.complete, "{listing:#?}");
+        assert_eq!(paths.pop().as_deref(), Some("manifest.json"));
+        assert_eq!(paths, segments);
+    }
 }

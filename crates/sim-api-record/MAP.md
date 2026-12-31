@@ -22,6 +22,7 @@
 - `export_tests.rs` (`recording_export` on fixture recordings: the `har` format's file, its redaction, its range and the refusals (an unknown format, `redact: false`, a recording without flows))
 - `export_webm.rs` (`recording_export` format `webm` (#1067, design: docs/design/record-playback.md, section 6): the recording's video (and audio) as the WebM the transcode kept (#1048), trimmed to `range`)
 - `feed.rs` (`record_feed`'s sending queue)
+- `files.rs` (seals a stopped recording's files on a thread of its own, #6298)
 - `format_tests.rs` (what this crate writes beside `sim-recording`'s types, held to the format's snapshot (`crates/sim-recording/testdata/format-v1.json`, #6294): the segment index, log rows, a flow's `seq`, `closed` and `clipped`, `video.backend`)
 - `frame.rs` (`recording_frame` (the segments' GOP decode or the WebM through ffmpeg, the 8-frame cache; `display`: the last frame one screen of a foldable had, #6295))
 - `host.rs` (`Host`, what the recordings ask of the process they run in: a session, the build, the wire, the catalog; `simee-api` fills it in, #4336)

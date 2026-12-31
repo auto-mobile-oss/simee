@@ -18,6 +18,8 @@ doctest = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# The checksums of a recording's files.
+sha2.workspace = true
 sim-core.workspace = true
 
 [lints]

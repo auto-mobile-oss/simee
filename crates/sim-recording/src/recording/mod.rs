@@ -15,7 +15,7 @@
 //! changed (a transcode's `video.state: "webm"` is not undone by a writer that started before it).
 //! The track files (`events.jsonl`, logs, flows) are [`track`]'s, their lines [`events`]'; the
 //! device audio's PCM segments are [`audio`]'s, a client's own tracks [`client`]'s, and how the device was
-//! held is [`device_state`]'s. An
+//! held is [`device_state`]'s. [`files`] says which files a client may copy, while it records and after. An
 //! export's bundle is a [`tar`] archive.
 //!
 //! Like [`sim_core::perf`], this module reads and writes files, is tested against temporary
@@ -30,6 +30,7 @@ pub mod client;
 pub mod device_state;
 pub mod events;
 pub mod feed;
+pub mod files;
 pub mod har;
 pub mod host_text;
 pub mod listing;

@@ -50,6 +50,7 @@ mod export_plan_tests;
 mod export_tests;
 mod export_webm;
 mod feed;
+mod files;
 #[cfg(test)]
 mod format_tests;
 mod frame;
@@ -1160,6 +1161,7 @@ impl Recorders {
                 let _ = self.store.prune(limits.quota);
             }
             self.release_if_idle(&take.device);
+            take.settle_files();
         }
         let (_, manifest) = self.read(id)?;
         if !ours && manifest.state.is_live() {
