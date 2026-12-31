@@ -64,6 +64,9 @@ impl console::Served for Console {
             ["avd", "name", ..] => format!("{}\r\nOK", self.avd_name),
             ["avd", "id", ..] => format!("{}\r\nOK", self.instance_id.as_ref().unwrap_or(&self.avd_name)),
             ["avd", "status", ..] => "virtual device is running\r\nOK".into(),
+            ["avd", what, ..] => {
+                format!("KO: 'avd {what}' isn't available on a device in a container (docs/android.md, \"Container backend\")")
+            }
             ["event", event @ ..] => match self.screen.event(event) {
                 Ok(()) => "OK".into(),
                 Err(why) => format!("KO: {why}"),
@@ -376,6 +379,8 @@ mod tests {
             let reply = c.command(&[hardware, "x"]);
             assert!(reply.starts_with("KO: ") && reply.contains("in a container"), "{hardware}: never a false OK: {reply}");
         }
+        let snapshot = c.command(&["avd", "snapshot", "save", "x"]);
+        assert!(snapshot.starts_with("KO: 'avd snapshot'") && snapshot.contains("in a container"), "{snapshot}");
         let early = c.command(&["event", "send", "EV_KEY:102:1"]);
         assert!(early.starts_with("KO: ") && early.contains("starting"), "no guest yet: {early}");
         assert!(c.command(&["event", "send", "EV_KEY:nope:1"]).contains("unknown key"));

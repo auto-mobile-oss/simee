@@ -10,6 +10,8 @@ on:
         type: choice
         options: [all, harness]
         default: all
+  schedule:
+    - cron: '20 7 * * 3'
   pull_request:
     paths:
       - .github/workflows/container-launch.yml
@@ -109,9 +111,9 @@ jobs:
           retention-days: 7
           path: ${{ runner.temp }}/out
 
-  # AutoMobile's harness on Android in a container (scripts/ci/x86-harness.sh). On dispatch.
+  # AutoMobile's harness on Android in a container (scripts/ci/x86-harness.sh). Weekly and on dispatch.
   harness:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     name: AutoMobile on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45

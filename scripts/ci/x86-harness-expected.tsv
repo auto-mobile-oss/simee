@@ -6,7 +6,7 @@
 # docs/automobile-tool-matrix.md names. A failure that isn't here, or doesn't match, fails the job; so does a step here that passes.
 
 # What emu doesn't do on any host.
-*	deviceSnapshot --action capture --snapshotName simee-harness	always	Unable to save snapshot: This feature is not currently supported	no VM snapshots (#173)
+*	deviceSnapshot --action capture --snapshotName simee-harness	always	Unable to save snapshot: This feature is not currently supported|'avd snapshot' isn't available on a device in a container	no VM snapshots (#173)
 
 # What the device doesn't have: AutoMobile says so and does nothing.
 tv,watch,auto	rotate --orientation landscape --lockOrientation true	always	rotate is not supported on	a fixed display
@@ -25,3 +25,20 @@ watch	systemTray --action open	always	Could not return to the watch face from th
 tv	systemTray --action open	always	the tray remained closed	AutoMobile doesn't see that the TV's notification panel is open	mCurrentFocus=.*NotificationsSidePanelHandler\}
 auto	systemTray --action open	always	the tray remained closed	AutoMobile doesn't see that the car's notification screen is open	mCurrentFocus=.* SystemUIOverlayWindow\}
 auto	recentApps	always	recent apps overview could not be verified	AutoMobile doesn't see that the car's recent apps are open	mCurrentFocus=.*CarRecentsActivity\}
+
+# A phone in a container (docs/android.md, "Container backend"): it has none of the hardware emu gives a virtual machine.
+container	setSensor --sensor light --value [123]	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
+container	setSensor --sensor acceleration --value [0,9.8,0]	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
+container	setSensor --sensor light --reset true	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
+container	shake --duration 500	always	'sensor' isn't available on a device in a container	no sensors in a container (#210)
+container	biometricAuth --action match --modality fingerprint	always	does not support 'emu finger' commands	no fingerprint reader in a container (#210)
+container	sendSms --phoneNumber 5551234 --message hello	always	'sms' isn't available on a device in a container	no modem in a container (#210)
+container	phoneCall --action call --phoneNumber 5551234	always	'gsm' isn't available on a device in a container	no modem in a container (#210)
+container	phoneCall --action cancel --phoneNumber 5551234	always	'gsm' isn't available on a device in a container	no modem in a container (#210)
+container	setDeviceState --location {"mode":"static","latitude":37.422,"longitude":-122.084}	always	'geo' isn't available on a device in a container	no GPS in a container (#210)
+container	setDeviceState --networkCondition {"profile":"3g"}	always	'(gsm|network)' isn't available on a device in a container	no network shaping in a container yet (#210)
+container	setDeviceState --networkCondition {"reset":true}	always	'(gsm|network)' isn't available on a device in a container	no network shaping in a container yet (#210)
+container	videoRecording --action start	always	Encoder failed \(err=-38\)	the container's image has no working video encoder (#210)
+container	videoRecording --action stop	always	No active video recording found	nothing to stop: the recording didn't start
+container	captureAudio --seconds 1	always	audio_capture_unsupported	no gRPC service for a container yet (#210)
+container	injectAudioInput --tone {"frequencyHz":440,"durationMs":500}	always	audio_injection_unsupported	no gRPC service for a container yet (#210)
