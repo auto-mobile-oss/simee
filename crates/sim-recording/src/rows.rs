@@ -240,12 +240,14 @@ impl Loader {
             if f.problem.is_some() {
                 return Ok(());
             }
-            self.trace_bytes = self.trace_bytes.saturating_add(bytes.len());
-            if text.bytes.len().saturating_add(bytes.len()) > MAX_TRACE_BYTES || self.trace_bytes > MAX_TRACES_BYTES {
+            // A piece that is refused doesn't count: it would cost the other traces their signposts too.
+            let all = self.trace_bytes.saturating_add(bytes.len());
+            if text.bytes.len().saturating_add(bytes.len()) > MAX_TRACE_BYTES || all > MAX_TRACES_BYTES {
                 text.bytes = Vec::new();
                 let (one, all) = (MAX_TRACE_BYTES >> 20, MAX_TRACES_BYTES >> 20);
                 f.problem = Some(Error::Limit(format!("{} is larger than {one} MiB, or all signpost traces than {all} MiB", f.path)));
             } else {
+                self.trace_bytes = all;
                 text.bytes.extend_from_slice(bytes);
             }
             return Ok(());
@@ -797,6 +799,7 @@ mod tests {
         l.feed(1, &part).unwrap();
         l.end(1).unwrap();
         assert_eq!(l.files()[1].problem.as_ref().map(Error::kind), Some("limit"), "it costs its own signposts alone");
+        assert_eq!(l.trace_bytes, part.len(), "what was refused leaves the others their share");
         l.count = MAX_ROWS - 1;
         l.feed(0, b"{\"t\":1}\n").unwrap();
         assert_eq!(l.feed(0, b"{\"t\":1}\n").unwrap_err().kind(), "limit");
