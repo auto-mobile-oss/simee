@@ -2984,6 +2984,8 @@ each round starting one arm later. The guest is API 36's `default` arm64 kernel 
   The likely reason is that back to back, neither side of the old stub ever stops looking for the other; that was not measured.
 - **The noise:** the traced binaries ran twice in every round. The two differed by no clear change on every row: within 1% on all but the one-processor
   call (-9 to +4) and the two-processor fault (-3 to +5).
+- **The whole run repeats:** [run 52976676386](https://github.com/auto-mobile-oss/simee/actions/runs/52976676386), the same day at a5e241d3f on six other
+  runners (5 Neoverse-N2, 1 Neoverse-V3), gave +10%, +2%, -26% and -11% for the four guest rows, in the table's order.
 - **No guest run failed and no pair was dropped.** Every native guest run is refused unless `emu` counted at least the system calls and faults the guest
   made: 100,037 calls for 100,000, and 32,812 faults for 16,384 first touches (two for each).
 - **Spread inside a runner:** the interquartile range over the median of 5 rounds was under 0.03 on every guest row. Four stub values on three runners were

@@ -116,6 +116,11 @@ How precisely it measures, in run [52955224487](https://github.com/auto-mobile-o
 - **The same binaries twice**, over 30 pairs, differed by at most 0.5% for the guest's system call and first touch, so a
   change of 1% there is a real one. The stub alone is within 1% too, except its one-processor call (-9 to +4%) and
   two-processor fault (-3 to +5%).
+- **A second run** of all six jobs ([52976676386](https://github.com/auto-mobile-oss/simee/actions/runs/52976676386),
+  other runners) put the change from before to traced within 1 point of the first on every guest row, and within 10 points
+  on the stub rows.
+- **The one-processor call** of the stub is its least steady value: in both runs a runner or two had it over the 0.10
+  budget (up to 0.27).
 - **Between kinds of runner** the absolute figures differ widely: a guest system call, traced, is 33.2 µs on
   Neoverse-N2 and 25.6 µs on Neoverse-V3, and a fault of the stub alone on one processor 58 µs and 26 µs. Only arms of
   one job are compared.
