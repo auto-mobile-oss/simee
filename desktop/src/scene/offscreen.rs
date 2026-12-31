@@ -19,8 +19,7 @@
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use rune::wgpu;
-use sim_body::body::{Body, Detail, Face, HingeAxis};
+use sim_body::body::{Body, Detail, Face};
 use sim_body::environment::Quality;
 use sim_body::scene::frame::{self, Subject};
 use sim_body::scene::glasses::Glasses;
@@ -29,8 +28,9 @@ use sim_body::scene::record::Pose;
 use sim_core::frame::{Frame, mip_chain};
 use sim_core::rotation::Rotation;
 
-use super::{Gpu, Job, Other, Placement, Stage, facing_back, stage_color};
-use crate::scene::environment::Draw;
+use super::super::environment::Draw;
+use super::super::wgpu;
+use super::{Gpu, Job, Other, Placement, Shot, Stage};
 
 /// What an offscreen take is drawn in: half floats, linear light.
 pub const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -54,6 +54,8 @@ pub struct Take<'a> {
     pub glasses: Option<(&'a Glasses, Option<&'a Frame>)>,
     /// The environment's pack at the take's quality and seconds (`environment::pack`).
     pub env: Option<&'a Draw>,
+    /// The stage's color, linear, where no environment tints it.
+    pub bg: [f32; 3],
 }
 
 /// A drawn take: linear RGBA floats and the 8-bit sRGB picture they make.
@@ -108,7 +110,7 @@ impl Offscreen {
         }))
         .map_err(|e| format!("no GPU device: {e}"))?;
         let max_side = device.limits().max_texture_dimension_2d;
-        let gpu = Gpu::new(&device, None, COLOR, true);
+        let gpu = Gpu::new(&device, COLOR, true);
         let max_buffer = device.limits().max_buffer_size;
         Ok(Offscreen {
             device,
@@ -146,7 +148,7 @@ impl Offscreen {
             flat: flat_center(flat_screen(&job, take.size, shown), take.size),
             // The texture's own format decodes: the sampler hands the shader linear values.
             srgb: false,
-            bg: stage_color(),
+            bg: take.bg,
             other: second.as_ref().map(|(glass, view)| Other { screen: view, glass: *glass }),
         };
         self.draw_stage(&stage, &job, take.env)
@@ -264,7 +266,7 @@ fn dark() -> Frame {
 }
 
 /// The job for `take`: its body placed on the screen of the frame's shape, under the pose's
-/// camera, turn, studio and hinge (the window's `Job::from_state` for a pose).
+/// camera, turn, studio and hinge (what a window reads from its state, for a pose).
 fn job_of(take: &Take<'_>) -> Result<Job, String> {
     let body = &take.body;
     let raw = match take.glasses {
@@ -274,23 +276,19 @@ fn job_of(take: &Take<'_>) -> Result<Job, String> {
             frame::place(body, shown, Rotation::Deg0).ok_or_else(|| format!("{} has no screen to show a frame on", body.name))?
         }
     };
-    let mesh = sim_body::body::cached_mesh_at(body, take.detail);
-    let back = facing_back(body, &raw);
-    Ok(Job {
+    Ok(Job::new(Shot {
         body: body.clone(),
-        mesh,
-        placement: Placement { hinge: HingeAxis::FLAT, ..raw },
-        hinge: take.glasses.map_or_else(|| take.pose.hinge.unwrap_or(raw.hinge), |(g, _)| g.hinge),
-        rest: raw.hinge,
+        mesh: sim_body::body::cached_mesh_at(body, take.detail),
+        placement: raw,
+        hinge: take.glasses.map_or(take.pose.hinge, |(g, _)| Some(g.hinge)),
         device: String::new(),
         camera: take.pose.camera,
         turn: take.pose.turn,
         studio: take.pose.studio,
-        back,
         mate: None,
         hold: Default::default(),
         quality: take.quality,
-    })
+    }))
 }
 
 /// The size of the upright picture the screen shows: the frame's, else the body's first front
@@ -457,11 +455,13 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::environment::{DARK, pack_on_dark};
+    use super::super::Slot;
     use super::*;
-    use crate::scene::camera::{Camera, Preset, Studio, Turn};
     use sim_body::environment::Settings;
+    use sim_body::scene::camera::{Camera, Turn};
     use sim_body::scene::describe::{self, Ask};
-    use sim_body::scene::{CameraPose, Turn as SceneTurn};
+    use sim_body::scene::{CameraPose, Studio, Turn as SceneTurn, View as Preset};
 
     #[test]
     fn a_half_float_converts_to_its_value() {
@@ -553,7 +553,7 @@ mod tests {
 
     fn night_city() -> Draw {
         let r = Settings { name: "night_city".into(), quality: Some(Quality::High), ..Settings::default() }.resolve().unwrap().unwrap();
-        crate::scene::environment::pack(&r, Quality::High, 0.0)
+        pack_on_dark(&r, Quality::High, 0.0)
     }
 
     fn take<'a>(id: &str, pose: &'a Pose, size: (u32, u32), frame: Option<&'a Frame>, env: Option<&'a Draw>) -> Take<'a> {
@@ -566,6 +566,7 @@ mod tests {
             frame,
             glasses: None,
             env,
+            bg: DARK,
         }
     }
 
@@ -743,7 +744,7 @@ mod tests {
     #[test]
     fn the_window_and_a_take_draw_the_same_picture_from_the_same_screen() {
         let Some(mut gpu) = gpu() else { return };
-        let mut window = Gpu::new(&gpu.device, None, super::super::COLOR, true);
+        let mut window = Gpu::new(&gpu.device, super::super::COLOR, true);
         let size = (400, 640);
         let frame = picture((220, 478));
         let city = night_city();
@@ -757,12 +758,13 @@ mod tests {
                 let [across, _, up] = job.bleed();
                 let data = [0.0, frame.width as f32 / frame.height as f32, across, up];
                 let (w, h) = (size.0 as f32, size.1 as f32);
+                let slot = Slot { rect: [0.0, 0.0, w, h], scale: 1.0, data, origin: [0.0, 0.0], srgb };
                 let probe = gpu.backdrop(&Frame { width: 1, height: 1, rgba: vec![0; 4] }, size, [0, 0], srgb);
-                let [fx, fy, ..] = Stage::slot([0.0, 0.0, w, h], 1.0, data, [0.0, 0.0], srgb, &probe, &job).rect;
+                let [fx, fy, ..] = Stage::slot(&slot, &probe, &job, DARK).rect;
                 // Rune scales the frame into the rect; here it is the rect's own size.
                 let at = [fx.round() as u32, fy.round() as u32];
                 let backdrop = gpu.backdrop(&frame, size, at, srgb);
-                let mut stage = Stage::slot([0.0, 0.0, w, h], 1.0, data, [0.0, 0.0], srgb, &backdrop, &job);
+                let mut stage = Stage::slot(&slot, &backdrop, &job, DARK);
                 stage.rect = [at[0] as f32, at[1] as f32, frame.width as f32, frame.height as f32];
                 let from_window = gpu.draw_window(&mut window, &stage, &job, env).unwrap();
                 let corners = job.solve(size, stage.flat).screen.expect("the screen faces the camera");

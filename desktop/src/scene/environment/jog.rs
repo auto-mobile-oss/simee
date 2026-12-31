@@ -1,12 +1,9 @@
 //! Jogging (#1383) in the 3D view: the run's block of the uniform for `environment_jog.wgsl`
-//! (the trail drawn behind the device), the runner's readout, and the scenes.
-
-use std::time::Instant;
+//! (the trail drawn behind the device), the runner's readout, and the scenes' settings.
 
 use sim_body::environment::{Gait, Hold, Quality, Resolved, Settings};
 
-use super::{scene_on, scene_with, verdict};
-use crate::State;
+use super::verdict;
 
 /// The shared block's tag on a run (environment_jog.wgsl's `JOG_KIND`).
 pub const KIND: u32 = 4;
@@ -48,41 +45,8 @@ pub fn readout(r: &Resolved, g: Gait, seconds: f32) -> String {
     format!("{light}{glance} · contrast {c:.1}:1 · {}", verdict(c))
 }
 
-/// Jogging on the trail with a phone in the hand, paused mid-run in the sun (the trail's streak
-/// at that phase behind a sharp screen).
-pub fn jogging_scene(s: &mut State) {
-    scene_with(s, jogging(Hold::Hand, 5.0, Quality::High));
-}
-
-/// The same run a few seconds earlier, under the trees: the glass in shade.
-pub fn jogging_shade_scene(s: &mut State) {
-    scene_with(s, jogging(Hold::Hand, 1.5, Quality::High));
-}
-
-/// The same run at quality low, for the cost's comparison: one sharp sample of the trail.
-pub fn jogging_low_scene(s: &mut State) {
-    scene_with(s, jogging(Hold::Hand, 5.0, Quality::Low));
-}
-
-/// An Apple Watch raised for a glance, in the sun.
-pub fn jogging_watch_scene(s: &mut State) {
-    scene_on(s, crate::bodies::apple_watch_scene, jogging(Hold::Wrist, 9.0, Quality::High));
-}
-
-/// The watch between glances: the arm swinging, the wrist turned away and the trail smeared.
-pub fn jogging_watch_swing_scene(s: &mut State) {
-    scene_on(s, crate::bodies::apple_watch_scene, jogging(Hold::Wrist, 6.0, Quality::High));
-}
-
-/// The run going, at the quality the governor holds: what the frame-time numbers are measured on
-/// (`--frames`).
-pub fn jogging_moving_scene(s: &mut State) {
-    scene_with(s, Settings { name: "jogging".into(), hold: Some(Hold::Hand), ..Settings::default() });
-    s.scene.envfx.started = Some(Instant::now());
-}
-
 /// `jogging` paused `at` seconds into the run.
-pub(super) fn jogging(hold: Hold, at: f32, quality: Quality) -> Settings {
+pub fn jogging(hold: Hold, at: f32, quality: Quality) -> Settings {
     Settings {
         name: "jogging".into(),
         hold: Some(hold),
@@ -95,7 +59,7 @@ pub(super) fn jogging(hold: Hold, at: f32, quality: Quality) -> Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{EXTRA_AT as BASE, contrast_text, pack as pack_all};
+    use super::super::{EXTRA_AT as BASE, contrast_text, pack_on_dark as pack_all};
     use super::*;
 
     fn resolved(s: Settings) -> Resolved {

@@ -102,8 +102,9 @@ a live 3D scene would add to it.
 
 `sim-body` (bodies, meshes, scene, hinges, finishes) builds for `wasm32-unknown-unknown`, and
 `scripts/check.sh` and `cargo xtask check` check it there with `sim-core` (#3655), so the pure half of
-the scene stays liftable. The compositor (`desktop/src/scene/gpu.rs`) still depends on the desktop's
-`State` and `sim_api`; moving its state-free core into a wasm-buildable crate is the next step.
+the scene stays liftable. The renderer (`desktop/src/scene/gpu.rs`, `environment.rs`, `offscreen.rs`) takes
+plain data, nothing of the desktop's `State` or `sim_api` (#6293); moving it into a wasm-buildable crate
+is the next step.
 
 Estimates (not measurements):
 

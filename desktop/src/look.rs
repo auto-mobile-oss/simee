@@ -9,7 +9,7 @@
 //! - **Environment:** off, daylight, direct sunlight, the night city or a highway drive, and the knobs that matter for each: time of
 //!   day, sun angle (the heading), cloud cover and render quality. It is the API's `environment`,
 //!   saved per device under `<state dir>/environment/`; the 3D view reads it from there
-//!   (`scene::environment`).
+//!   (`scene::envfx`).
 //!
 //! The panel lives apart from the scene and the toolbar: [`Look`] in the window's state, [`poll`]
 //! beside the environment's, [`overlay`] in the stage and [`styled`] in the scene's job are its
@@ -325,7 +325,7 @@ fn toggle_pause(s: &mut State) {
     if paused(&e) {
         (e.paused, e.motion_time) = (Some(false), None);
     } else {
-        let now = crate::scene::environment::elapsed(s).clamp(0.0, environment::MAX_MOTION_TIME);
+        let now = crate::scene::envfx::elapsed(s).clamp(0.0, environment::MAX_MOTION_TIME);
         (e.paused, e.motion_time) = (Some(true), Some((now * 100.0).round() / 100.0));
     }
     set_env(s, Some(e));
