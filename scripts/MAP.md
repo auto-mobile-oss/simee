@@ -2,6 +2,8 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
+- `a64-ips-asm.py` (assembles `crates/emu-a64interp/tests/ips/*.S`, the arm64 interpreter's kernel-like benchmark programs, into `programs.rs` with each instruction beside its word; `--check` for staleness; needs clang with its AArch64 target)
+- `a64-ips-compare.sh` (the arm64 interpreter's guest instructions a second before and after a change on this host: the base ref in a worktree with the benchmark copied in, both built, run alternately, medians and ratios per program; `.github/workflows/a64-ips.yml` runs it on a hosted arm64 runner)
 - `adb-build.sh` (adb and fastboot for arm64 Linux from AOSP's platform-tools sources, static, packed as the `platform-tools` package; `crates/emu-sdk/adb-pin.txt` is its one pin; `.github/workflows/adb-arm64.yml` runs it, #2238)
 - `am-checkout.sh` (sourced: `am_checkout` prints the AutoMobile checkout's path (the argument, `$AUTO_MOBILE_DIR`, then `../auto-mobile`) and `am_require_xcode` stops with the fix when `xcode-select` points at an Xcode that is gone)
 - `android-bench-summary.sh` (summarizes `android-bench.sh` results and flags CPU-starved runs by comparing each run's `vcpu0_runs` with the median of its kind, boot type and group)
