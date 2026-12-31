@@ -5,7 +5,7 @@
 //! | | native | stock |
 //! |---|---|---|
 //! | hinge | emu's `fold status`, over one console connection | `adb emu sensor get hinge-angle0`; posture and lit screen by the AVD's own hinge ranges |
-//! | rotation | emu's `rotation` | `dumpsys window` |
+//! | rotation | emu's `rotation`, `dumpsys window` where emu doesn't know it (API 30) | `dumpsys window` |
 //! | screen | `dumpsys power` and `window policy` over simee's adb client | the same over the `adb` binary |
 //!
 //! Native is tried first. The stock path is for an emulator that has no `fold status` (the stock
@@ -14,7 +14,8 @@
 //!
 //! **At rest** the console is asked a few times a second and the guest nothing: what `dumpsys` says
 //! is read again only after the guest logged a change of it (its `events` log, which one waiting
-//! `logcat` reads).
+//! `logcat` reads). A `dumpsys` that doesn't answer is asked again: until then the rows go on with what
+//! was known last, and past [`MISSED`] the recording warns.
 //!
 //! **A jump or a ramp.** `fold` moves emu's hinge in one step; only a caller that moves it bit by bit
 //! makes a ramp. One changed angle looks the same in both, so it is held back until the next change
@@ -53,13 +54,26 @@ const CONFIRM: Duration = Duration::from_millis(700);
 /// ends by itself when that times out.
 const STOP_WAIT: Duration = Duration::from_millis(700);
 
-/// What the guest logs when its screen goes on or off or its lock screen comes or goes.
-const SCREEN_TAGS: &str = "screen_toggled power_screen_state wm_set_keyguard_shown";
+/// The first wait before a `dumpsys` that failed is asked again; each next one is twice as long.
+const AGAIN: Duration = Duration::from_secs(1);
+/// The longest of those.
+const AGAIN_MAX: Duration = Duration::from_secs(30);
+/// What a `dumpsys` says this long after the change can't be said to have been so since.
+const MISSED: Duration = Duration::from_secs(5);
 
-/// The guest's log of `tags`, a line for each. A `logcat` whose reader has gone waits on until it has
+/// What the guest logs when its screen goes on or off, its lock screen comes or goes, or its display
+/// turns.
+const TAGS: &str = "screen_toggled power_screen_state wm_set_keyguard_shown wm_set_keyguard_occluded configuration_changed";
+/// What it logs when another activity comes to the front. While the lock screen is up that may be one
+/// over it (the camera), or its end, which older guests (API 30) log no other way; else it says nothing
+/// of the screen.
+const FRONT_TAGS: [&str; 3] = ["wm_set_resumed_activity", "wm_resume_activity", "wm_pause_activity"];
+
+/// The guest's log of those, a line for each. A `logcat` whose reader has gone waits on until it has
 /// something to write, maybe for days: the line every 30 s finds that out and ends it.
-fn log_command(tags: &str) -> String {
-    format!("trap '' PIPE; logcat -b events -v brief -T 1 -s {tags} & while echo ----- 2>/dev/null; do sleep 30; done; kill $!")
+fn log_command() -> String {
+    let front = FRONT_TAGS.join(" ");
+    format!("trap '' PIPE; logcat -b events -v brief -T 1 -s {TAGS} {front} & while echo ----- 2>/dev/null; do sleep 30; done; kill $!")
 }
 
 /// Which way a device is read.
@@ -89,7 +103,17 @@ fn source_on(android: Android, target: &Target, into: Readings, path: Path) -> R
     // Held by both threads: it closes when the last one ends.
     let (alive, ended) = channel::<()>();
     let device = target.udid.clone();
-    let follower = Follower { android: android.clone(), device: device.clone(), path, shared: shared.clone(), tell: tell.clone() };
+    let follower = Follower {
+        android: android.clone(),
+        device: device.clone(),
+        path,
+        into: into.clone(),
+        shared: shared.clone(),
+        tell: tell.clone(),
+        known: Guest::default(),
+        unread: None,
+        again: AGAIN,
+    };
     let reader = Reader {
         android,
         device,
@@ -99,6 +123,7 @@ fn source_on(android: Android, target: &Target, into: Readings, path: Path) -> R
         shared: shared.clone(),
         told,
         guest: None,
+        lost: false,
         motion: Motion::default(),
         changed: None,
     };
@@ -140,6 +165,10 @@ struct Shared {
     asked: AtomicU64,
     /// The reader has pushed all it will.
     read_all: AtomicBool,
+    /// The console says the rotation, so the guest needn't.
+    emu_rotates: AtomicBool,
+    /// The guest said that its lock screen isn't up.
+    unlocked: AtomicBool,
 }
 
 #[derive(Default)]
@@ -185,6 +214,8 @@ impl Shared {
 enum Told {
     /// The guest was so at this time.
     Guest(u64, Guest),
+    /// Nothing says any more when that changes: the guest may be gone.
+    Lost,
     Stop,
 }
 
@@ -192,7 +223,7 @@ enum Told {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Guest {
     screen: Option<Screen>,
-    /// Used on the stock path alone: emu says it on its console.
+    /// Used where emu's console doesn't say it.
     rotation: Option<u16>,
 }
 
@@ -200,9 +231,10 @@ impl From<Foreground> for Guest {
     fn from(f: Foreground) -> Guest {
         let screen = match (f.screen_on, f.locked) {
             (Some(true), Some(true)) => Some(Screen::Locked),
-            (Some(true), _) => Some(Screen::On),
+            (Some(true), Some(false)) => Some(Screen::On),
             (Some(false), _) => Some(Screen::Off),
-            (None, _) => None,
+            // One of the two dumps failed: it may be locked.
+            (Some(true), None) | (None, _) => None,
         };
         Guest { screen, rotation: f.rotation.and_then(|r| u16::try_from(r).ok()) }
     }
@@ -213,12 +245,20 @@ struct Follower {
     android: Android,
     device: String,
     path: Path,
+    into: Readings,
     shared: Arc<Shared>,
     tell: Sender<Told>,
+    /// What it said last.
+    known: Guest,
+    /// Since when a part of it is unread.
+    unread: Option<u64>,
+    /// How long to wait before asking again for what is unread.
+    again: Duration,
 }
 
 impl Follower {
-    fn run(&self) {
+    fn run(mut self) {
+        self.unread_since(sim_hostclock::mono_ns());
         loop {
             // The log ends with the emulator, with adb's server, or never began.
             let _ = self.follow();
@@ -228,59 +268,110 @@ impl Follower {
         }
     }
 
-    fn adb(&self) -> Result<(Adb, bool), String> {
+    fn adb(&self) -> Result<Adb, String> {
         let device = self.android.avd_device(&self.device)?;
         let native = self.path == Path::Auto && device.running.as_ref().is_some_and(|r| r.simee);
-        let adb = if native { device.adb(&self.android) } else { device.adb_stock(&self.android) };
-        Ok((adb?, native))
+        if native { device.adb(&self.android) } else { device.adb_stock(&self.android) }
     }
 
-    fn follow(&self) -> Result<(), String> {
-        let (adb, native) = self.adb()?;
-        // A turned display is a configuration change; emu tells its console of it.
-        let turns = if native { "" } else { " configuration_changed" };
+    fn follow(&mut self) -> Result<(), String> {
+        let adb = self.adb()?;
         // The log first: what changes while the first reading is made is read again.
-        let log = adb.shell_stream(&log_command(&format!("{SCREEN_TAGS}{turns}")))?;
+        let log = adb.shell_stream(&log_command())?;
         if !self.shared.keep(&log.handle) {
             log.handle.stop();
             return Ok(());
         }
         let (line, lines) = channel();
-        let reader = log.reader;
-        std::thread::Builder::new().name("simee-screen-log".into()).spawn(move || arrivals(reader, &line)).map_err(|e| e.to_string())?;
-        self.read(&adb, sim_hostclock::mono_ns());
-        while let Ok(at) = lines.recv() {
-            let mut at = lines.try_iter().last().unwrap_or(at);
-            loop {
-                self.read(&adb, at);
-                match lines.recv_timeout(CONFIRM) {
-                    Ok(next) => at = lines.try_iter().last().unwrap_or(next),
-                    Err(_) => break,
+        let (reader, shared) = (log.reader, self.shared.clone());
+        let heed = move |tag: &str| !FRONT_TAGS.contains(&tag) || !shared.unlocked.load(Ordering::SeqCst);
+        std::thread::Builder::new()
+            .name("simee-screen-log".into())
+            .spawn(move || arrivals(reader, heed, &line))
+            .map_err(|e| e.to_string())?;
+        // Until the first answer it isn't known whether the lock screen is up.
+        self.shared.unlocked.store(false, Ordering::SeqCst);
+        let mut at = sim_hostclock::mono_ns();
+        self.read(&adb, at);
+        loop {
+            let line = match self.unread {
+                Some(_) => lines.recv_timeout(self.again),
+                None => lines.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match line {
+                Ok(line) => {
+                    at = lines.try_iter().last().unwrap_or(line);
+                    loop {
+                        self.read(&adb, at);
+                        match lines.recv_timeout(CONFIRM) {
+                            Ok(next) => at = lines.try_iter().last().unwrap_or(next),
+                            Err(_) => break,
+                        }
+                    }
+                    if self.unread.is_none() {
+                        at = sim_hostclock::mono_ns();
+                    }
+                    self.read(&adb, at);
                 }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.again = (self.again * 2).min(AGAIN_MAX);
+                    self.read(&adb, at);
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
             }
-            self.read(&adb, sim_hostclock::mono_ns());
         }
         // The log is gone, and with it what would say of a change; a stop ends it too.
         if !self.shared.stops_within(Duration::ZERO) {
-            let _ = self.tell.send(Told::Guest(sim_hostclock::mono_ns(), Guest::default()));
+            self.unread_since(sim_hostclock::mono_ns());
+            let _ = self.tell.send(Told::Lost);
         }
         Ok(())
     }
 
-    fn read(&self, adb: &Adb, at: u64) {
-        if !self.shared.stops_within(Duration::ZERO) {
-            let _ = self.tell.send(Told::Guest(at, adb.foreground().map(Guest::from).unwrap_or_default()));
+    fn unread_since(&mut self, at: u64) {
+        if self.unread.is_none() {
+            self.unread = Some(at);
+            self.into.stale(at);
+        }
+    }
+
+    /// Asks the guest how it is since `at`. What it doesn't answer stays as it was, and is asked again.
+    fn read(&mut self, adb: &Adb, at: u64) {
+        if self.shared.stops_within(Duration::ZERO) {
+            return;
+        }
+        let front = adb.foreground().unwrap_or_default();
+        self.shared.unlocked.store(front.keyguard_showing == Some(false), Ordering::SeqCst);
+        let said = Guest::from(front);
+        self.known = Guest { screen: said.screen.or(self.known.screen), rotation: said.rotation.or(self.known.rotation) };
+        let mut at = at;
+        if said.screen.is_some() && (said.rotation.is_some() || self.shared.emu_rotates.load(Ordering::SeqCst)) {
+            self.again = AGAIN;
+            if let Some(since) = self.unread.take() {
+                let now = sim_hostclock::mono_ns();
+                let missed = now.saturating_sub(since) > MISSED.as_nanos() as u64;
+                self.into.fresh(missed.then_some(now));
+                at = if missed { now } else { at };
+            }
+        } else {
+            self.unread_since(at);
+        }
+        if said != Guest::default() {
+            let _ = self.tell.send(Told::Guest(at, self.known));
         }
     }
 }
 
-/// Says when each line of `log` came, until it ends or nobody listens.
-fn arrivals(log: impl Read, line: &Sender<u64>) {
+/// Says when each line of `log` came whose tag is one to `heed`, until it ends or nobody listens.
+fn arrivals(log: impl Read, heed: impl Fn(&str) -> bool, line: &Sender<u64>) {
     let mut log = BufReader::new(log);
     let mut buf = Vec::new();
     while log.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
-        // `--------- beginning of events` is logcat's own, `-----` [`log_command`]'s.
-        if !buf.starts_with(b"-----") && line.send(sim_hostclock::mono_ns()).is_err() {
+        // `--------- beginning of events` is logcat's own, `-----` [`log_command`]'s; a line is
+        // `I/screen_toggled(  600): 0`.
+        let text = String::from_utf8_lossy(&buf);
+        let tag = text.split('(').next().and_then(|t| t.split_once('/')).map_or("", |(_, tag)| tag.trim());
+        if !text.starts_with("-----") && heed(tag) && line.send(sim_hostclock::mono_ns()).is_err() {
             return;
         }
         buf.clear();
@@ -330,6 +421,8 @@ struct Reader {
     told: Receiver<Told>,
     /// What the guest said last; `None` until it did.
     guest: Option<Guest>,
+    /// Nothing says when that changes, since then.
+    lost: bool,
     motion: Motion,
     /// When the hinge or the lit screen last changed.
     changed: Option<Instant>,
@@ -337,6 +430,7 @@ struct Reader {
 
 impl Reader {
     fn run(mut self) {
+        let began = sim_hostclock::mono_ns();
         let mut gone = false;
         loop {
             let since = sim_hostclock::mono_ns();
@@ -351,11 +445,15 @@ impl Reader {
                 self.into.gap(at);
                 self.motion = Motion::default();
             }
-            if self.stopped_within(RETRY) {
+            if self.shared.stops_within(Duration::ZERO) || self.stopped_within(RETRY) {
                 break;
             }
         }
         self.push_held();
+        if !gone && self.motion.last.is_none() {
+            // Stopped before the first reading.
+            self.into.gap(began);
+        }
         self.shared.read_all.store(true, Ordering::SeqCst);
     }
 
@@ -376,11 +474,14 @@ impl Reader {
 
     /// Reads until the stop (`None`) or until the device can't be read: since when.
     fn poll(&mut self, mut link: Link, gone: &mut bool) -> Option<u64> {
+        if *gone && self.lost {
+            // It may have started anew.
+            self.guest = None;
+        }
         let first = Instant::now() + FIRST;
-        while self.guest.is_none() && Instant::now() < first {
-            if self.stopped_within(first.saturating_duration_since(Instant::now())) {
-                return None;
-            }
+        let mut stopping = false;
+        while self.guest.is_none() && Instant::now() < first && !stopping {
+            stopping = self.stopped_within(first.saturating_duration_since(Instant::now()));
         }
         loop {
             let asked = sim_hostclock::mono_ns();
@@ -393,15 +494,21 @@ impl Reader {
                 self.changed = Some(Instant::now());
             }
             self.motion.read(at, state, |t, s| self.into.push(t, s));
+            self.into.pending(&self.motion.held);
+            if stopping {
+                return None;
+            }
             let alert = self.changed.is_some_and(|at| at.elapsed() < ALERT);
             let next = Instant::now() + if alert { link.moving() } else { link.rest() };
             loop {
                 match self.told.recv_timeout(next.saturating_duration_since(Instant::now())) {
                     Ok(Told::Guest(at, guest)) => {
-                        self.guest = Some(guest);
-                        let rotates = matches!(link, Link::Adb(_));
+                        self.heard(guest);
+                        let rotates = !self.shared.emu_rotates.load(Ordering::SeqCst);
                         self.motion.guest(at, guest, rotates, |t, s| self.into.push(t, s));
+                        self.into.pending(&self.motion.held);
                     }
+                    Ok(Told::Lost) => self.lost = true,
                     Err(RecvTimeoutError::Timeout) => break,
                     Ok(Told::Stop) | Err(RecvTimeoutError::Disconnected) => return None,
                 }
@@ -413,7 +520,11 @@ impl Reader {
     fn stopped_within(&mut self, limit: Duration) -> bool {
         match self.told.recv_timeout(limit) {
             Ok(Told::Guest(_, guest)) => {
-                self.guest = Some(guest);
+                self.heard(guest);
+                false
+            }
+            Ok(Told::Lost) => {
+                self.lost = true;
                 false
             }
             Err(RecvTimeoutError::Timeout) => false,
@@ -421,8 +532,14 @@ impl Reader {
         }
     }
 
+    fn heard(&mut self, guest: Guest) {
+        self.guest = Some(guest);
+        self.lost = false;
+    }
+
     fn push_held(&mut self) {
         self.motion.rest(|t, s| self.into.push(t, s));
+        self.into.pending(&[]);
     }
 
     fn read(&self, link: &mut Link) -> Result<State, String> {
@@ -432,16 +549,18 @@ impl Reader {
             Link::Console(console) => {
                 let fold = FoldState::parse(&console.command("fold status")?).ok_or("no hinge in emu's `fold status`")?;
                 let rotation = match console.command("rotation") {
-                    // `rotation: unknown` where emu doesn't follow the guest's.
+                    // `rotation: unknown` where emu doesn't follow the guest's (API 29 and 30).
                     Ok(lines) => lines.iter().find_map(|l| l.strip_prefix("rotation: ")?.trim().parse().ok()),
                     Err(e) if broke(&e) => return Err(e),
                     Err(_) => None,
                 };
+                self.shared.emu_rotates.store(rotation.is_some(), Ordering::SeqCst);
                 // The guest hasn't drawn on the other screen yet: frames still show this one.
                 let before = self.motion.last.as_ref().and_then(|(_, s)| s.display).filter(|_| fold.waiting());
-                (fold.angle, fold.posture, before.or_else(|| shown(fold.folded)), rotation)
+                (fold.angle, fold.posture, before.or_else(|| shown(fold.folded)), rotation.or(guest.rotation))
             }
             Link::Adb(adb) => {
+                self.shared.emu_rotates.store(false, Ordering::SeqCst);
                 let lines = adb.emu("sensor get hinge-angle0", ADB_LIMIT)?;
                 let angle = sensor_angle(&lines).ok_or_else(|| format!("no hinge angle in {lines:?}"))?;
                 (angle, self.hinge.posture_at(angle), shown(self.hinge.folded_at(angle)), guest.rotation)

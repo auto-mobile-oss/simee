@@ -91,7 +91,7 @@ fn the_consoles_hinge_angle_is_read_as_emu_and_stock_print_it() {
 fn a_screen_the_guest_does_not_tell_of_is_absent() {
     let guest = |screen_on, locked| Guest::from(Foreground { screen_on, locked, ..Foreground::default() }).screen;
     assert_eq!(guest(Some(true), Some(false)), Some(Screen::On));
-    assert_eq!(guest(Some(true), None), Some(Screen::On));
+    assert_eq!(guest(Some(true), None), None, "it may be locked");
     assert_eq!(guest(Some(true), Some(true)), Some(Screen::Locked));
     assert_eq!(guest(Some(false), Some(true)), Some(Screen::Off));
     assert_eq!(guest(None, Some(true)), None);
@@ -138,6 +138,8 @@ mod scripted {
         waiting: bool,
         /// An emulator without simee's own commands.
         stock: bool,
+        /// Emu doesn't know which way the guest is turned (API 30).
+        unturned: bool,
         /// Takes commands and answers none.
         wedged: bool,
         sessions: Vec<TcpStream>,
@@ -167,9 +169,9 @@ mod scripted {
             android.create("pixel", IMAGE, Some(kind)).unwrap();
             let script = r#"cd "${0%/*}"
 case "$*" in
-  *"exec-out trap"*"logcat -b events"*) echo x >> logs; exec tail -n 0 -f events;;
+  *"exec-out trap"*"logcat -b events"*) echo "$*" >> logs; exec tail -n +1 -f events;;
   *"emu sensor get hinge-angle0"*) cat angle; echo OK;;
-  *dumpsys*) echo x >> dumps; cat front;;
+  *dumpsys*) if [ -e broken ]; then echo x >> dumps; exit 1; fi; echo x >> dumps; [ -e hung ] && exec sleep 3; cat front;;
   *) exit 1;;
 esac
 "#;
@@ -202,10 +204,11 @@ esac
             );
         }
 
-        /// The guest logs a change of its screen.
-        fn log(&self) {
+        /// The guest logs an event, which a `logcat` that asked for its tag prints.
+        fn log(&self, tag: &str) {
+            wait_until("the guest's log", || rig_asks(&self.tool("logs"), tag));
             let mut events = std::fs::OpenOptions::new().append(true).open(self.tool("events")).unwrap();
-            events.write_all(b"I/screen_toggled(  600): 0\n").unwrap();
+            events.write_all(format!("I/{tag}(  600): 0\n").as_bytes()).unwrap();
         }
 
         fn count(&self, file: &str) -> usize {
@@ -254,6 +257,11 @@ esac
         }
     }
 
+    /// Whether the last `logcat` started asked for `tag`.
+    fn rig_asks(logs: &std::path::Path, tag: &str) -> bool {
+        std::fs::read_to_string(logs).is_ok_and(|l| l.lines().last().is_some_and(|l| l.split_whitespace().any(|w| w == tag)))
+    }
+
     impl Drop for Rig {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(self.ad());
@@ -265,10 +273,10 @@ esac
         let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
         for line in BufReader::new(stream).lines().map_while(Result::ok) {
             let mut c = console.lock().unwrap();
+            c.asked += 1;
             if c.wedged {
                 continue;
             }
-            c.asked += 1;
             let (posture, visible, size) = if c.folded { (1, "949x1840+629+0", "1080x2092") } else { (3, "2208x1840+0+0", "2208x1840") };
             let reply = match line.trim() {
                 l if l.starts_with("auth") => "OK".to_owned(),
@@ -278,6 +286,7 @@ esac
                     c.folded,
                     if c.waiting { "waiting" } else { "shown" }
                 ),
+                "rotation" if c.unturned => "rotation: unknown\r\nOK".to_owned(),
                 "rotation" if !c.stock => "rotation: 0\r\nOK".to_owned(),
                 _ => "KO: unknown command".to_owned(),
             };
@@ -328,10 +337,10 @@ esac
         let dumps = rig.count("dumps");
         assert_eq!(dumps, 1, "folding asks the guest nothing");
         rig.guest("Asleep", true, 0);
-        rig.log();
+        rig.log("screen_toggled");
         wait_for(&into, "the screen off", |r| r.state.screen == Some(Screen::Off));
         rig.guest("Awake", true, 0);
-        rig.log();
+        rig.log("screen_toggled");
         wait_for(&into, "the lock screen", |r| r.state.screen == Some(Screen::Locked));
         (source.stop)();
         let rows = ended(&into);
@@ -348,7 +357,7 @@ esac
             wait_for(&into, "the open device", |r| held(r) == open());
             rig.file("angle", "hinge-angle0 = 0:0:0\n");
             rig.guest("Awake", false, 1);
-            rig.log();
+            rig.log("configuration_changed");
             wait_for(&into, "the shut, turned device", |r| {
                 (r.state.angle, r.state.display, r.state.posture) == (Some(0.0), Some(Display::Outer), Some(Posture::Closed))
                     && r.state.rotation.is_some_and(|r| r != 0)
@@ -377,15 +386,110 @@ esac
         let rig = Rig::new(FormFactor::Foldable);
         let (into, source) = rig.start(Path::Auto).unwrap();
         wait_for(&into, "a reading", |_| true);
-        rig.console.lock().unwrap().wedged = true;
-        let asked = rig.console.lock().unwrap().asked;
-        // Past the next question.
-        std::thread::sleep(Duration::from_millis(600));
-        assert!(rig.console.lock().unwrap().asked <= asked + 1);
+        let asked = {
+            let mut c = rig.console.lock().unwrap();
+            c.wedged = true;
+            c.asked
+        };
+        // Past the next question, which is the last until it is answered.
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(rig.console.lock().unwrap().asked, asked + 1);
         let began = Instant::now();
         (source.stop)();
         assert!(began.elapsed() < STOP_WAIT + Duration::from_secs(2), "{:?}", began.elapsed());
         assert!(STOP_WAIT < crate::logs::STOP_WAIT, "the recording waits longer than the source");
+        assert!(into.close(i64::MAX).last().unwrap().state.unknown);
+        rig.quit();
+    }
+
+    #[test]
+    fn a_guest_that_does_not_answer_keeps_its_last_state_and_is_asked_again() {
+        let rig = Rig::new(FormFactor::Foldable);
+        rig.fold(180.0, false, false);
+        let (into, source) = rig.start(Path::Auto).unwrap();
+        wait_for(&into, "the open device", |r| held(r) == open());
+        rig.guest("Asleep", true, 0);
+        rig.file("broken", "");
+        let dumps = rig.count("dumps");
+        rig.log("screen_toggled");
+        // One for the event and one to confirm it; both fail.
+        wait_until("two failed dumpsys", || rig.count("dumps") >= dumps + 2);
+        wait_until("the warning", || !into.warnings(false, i64::MIN, i64::MAX).is_empty());
+        assert!(into.warnings(false, i64::MIN, i64::MAX)[0].starts_with("stale:device_state"));
+        assert_eq!(so_far(&into).last().unwrap().state.screen, Some(Screen::On));
+        // The guest logs nothing more.
+        std::fs::remove_file(rig.tool("broken")).unwrap();
+        wait_for(&into, "the screen off", |r| r.state.screen == Some(Screen::Off));
+        (source.stop)();
+        assert!(into.close(i64::MAX).iter().all(|r| r.state.screen.is_some()), "no row lost the screen");
+    }
+
+    #[test]
+    fn a_rotation_emu_does_not_know_is_the_guests() {
+        let rig = Rig::new(FormFactor::Foldable);
+        rig.fold(180.0, false, false);
+        rig.console.lock().unwrap().unturned = true;
+        let (into, source) = rig.start(Path::Auto).unwrap();
+        wait_for(&into, "the open device", |r| held(r) == open());
+        rig.guest("Awake", false, 1);
+        rig.log("configuration_changed");
+        wait_for(&into, "the turned device", |r| r.state.rotation.is_some_and(|r| r != 0));
+        (source.stop)();
+        ended(&into);
+    }
+
+    #[test]
+    fn an_activity_over_the_lock_screen_is_a_screen_that_is_on() {
+        let rig = Rig::new(FormFactor::Foldable);
+        rig.fold(180.0, false, false);
+        rig.guest("Awake", true, 0);
+        let (into, source) = rig.start(Path::Auto).unwrap();
+        wait_for(&into, "the lock screen", |r| r.state.screen == Some(Screen::Locked));
+        rig.guest("Awake", false, 0);
+        rig.log("wm_set_resumed_activity");
+        wait_for(&into, "the camera", |r| r.state.screen == Some(Screen::On));
+        // Unlocked, an activity that comes to the front is no reason to ask.
+        std::thread::sleep(CONFIRM * 3);
+        let dumps = rig.count("dumps");
+        rig.log("wm_set_resumed_activity");
+        std::thread::sleep(CONFIRM);
+        assert_eq!(rig.count("dumps"), dumps);
+        (source.stop)();
+        ended(&into);
+    }
+
+    #[test]
+    fn a_recording_that_ends_right_after_a_fold_has_it() {
+        let rig = Rig::new(FormFactor::Foldable);
+        rig.fold(180.0, false, false);
+        let (into, source) = rig.start(Path::Auto).unwrap();
+        wait_for(&into, "the open device", |r| held(r) == open());
+        rig.fold(0.0, true, false);
+        wait_until("the fold read", || !crate::device_state::lock(&into.staged).pending.is_empty());
+        assert_eq!(so_far(&into).last().unwrap().state.angle, Some(180.0), "not clear yet");
+        assert_eq!(into.close(i64::MAX).last().unwrap().state.angle, Some(0.0));
+        (source.stop)();
+    }
+
+    #[test]
+    fn a_take_stopped_before_the_guest_answered_has_the_hinge_and_a_warning() {
+        let rig = Rig::new(FormFactor::Foldable);
+        rig.fold(180.0, false, false);
+        rig.file("hung", "");
+        let (into, source) = rig.start(Path::Auto).unwrap();
+        wait_until("dumpsys", || rig.count("dumps") == 1);
+        (source.stop)();
+        let rows = into.close(i64::MAX);
+        assert_eq!(rows.iter().map(|r| (r.state.angle, r.state.screen)).collect::<Vec<_>>(), [(Some(180.0), None)]);
+        assert!(into.warnings(false, i64::MIN, i64::MAX)[0].starts_with("stale:device_state"));
+    }
+
+    #[test]
+    fn a_take_stopped_before_anything_was_read_is_a_gap() {
+        let rig = Rig::new(FormFactor::Foldable);
+        rig.console.lock().unwrap().wedged = true;
+        let (into, source) = rig.start(Path::Auto).unwrap();
+        (source.stop)();
         assert!(into.close(i64::MAX).last().unwrap().state.unknown);
         rig.quit();
     }
