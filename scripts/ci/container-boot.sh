@@ -21,19 +21,13 @@ finish() {
 }
 trap finish EXIT
 
-# An AVD as emu wants it. Its system image is never read: the container runs its own.
+# An AVD made for a container: the SDK has no system image at all.
 export ANDROID_HOME=$work/sdk ANDROID_AVD_HOME=$work/avd
 unset ANDROID_SDK_ROOT
-abi=x86_64
-[ "$(uname -m)" = x86_64 ] || abi=arm64-v8a
-image=system-images/android-35/default/$abi avd=$work/avd/box.avd log=$work/avd/box.avd/simee/container.log
-mkdir -p "$ANDROID_HOME/$image" "$avd"
-touch "$ANDROID_HOME/$image/system.img"
-echo AndroidVersion.ApiLevel=35 >"$ANDROID_HOME/$image/source.properties"
-printf '%s\n' "abi.type=$abi" "image.sysdir.1=$image/" hw.lcd.width=720 hw.lcd.height=1280 hw.lcd.density=320 >"$avd/config.ini"
-printf 'path=%s\n' "$avd" >"$work/avd/box.ini"
-
+mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME"
+avd=$work/avd/box.avd log=$work/avd/box.avd/simee/container.log
 emu=target/release/emu
+"$emu" -create-avd box -backend container -lcd 720x1280@320
 "$emu" -backend container -accel-check
 # Without leave to download, it says what it would and stops.
 if "$emu" -avd box -backend container -port "$port" >"$out/refused.txt" 2>&1; then
@@ -41,8 +35,16 @@ if "$emu" -avd box -backend container -port "$port" >"$out/refused.txt" 2>&1; th
 fi
 grep -q -- '-container-pull' "$out/refused.txt" || { cat "$out/refused.txt" && echo "::error::no word of -container-pull" && exit 1; }
 
+# A dry run says the same and leaves nothing behind.
+if "$emu" -avd box -backend container -dry-run >"$out/plan.txt" 2>&1; then
+  echo "::error::the dry run says a boot without its image would work" && exit 1
+fi
+cat "$out/plan.txt"
+"$emu" -avd box -backend container -dry-run -container-pull >/dev/null
+[ -z "$(find "$ANDROID_HOME" -type f)" ] || { echo "::error::the dry run wrote into the SDK" && exit 1; }
+
 adb start-server >/dev/null 2>&1
-"$emu" -avd box -backend container -container-pull -port "$port" -verbose >"$out/launcher.txt" 2>&1 &
+"$emu" -avd box -backend container -container-pull -memory 3072 -cores 4 -port "$port" -verbose >"$out/launcher.txt" 2>&1 &
 pid=$!
 for _ in $(seq 1200); do
   grep -q 'on emulator-' "$out/launcher.txt" && break
@@ -66,6 +68,12 @@ grep -q '^uid=' "$out/id.txt" || { echo "::error::adb shell doesn't work" && exi
 # Without an address of its own the guest has no network at all.
 ash ip -4 addr show eth0 >"$out/net.txt" || true
 grep -q 'inet ' "$out/net.txt" || { echo "::error::no address on eth0" && exit 1; }
+
+# What -memory and -cores set, from outside the container.
+group=$(find /sys/fs/cgroup -type d -name "simee-container-$pid-*.scope" | head -1)
+limits="$(cat "$group/memory.max") $(cat "$group/cpu.max")"
+[ "$limits" = '3221225472 400000 100000' ] || { echo "::error::the container's limits are '$limits'" && exit 1; }
+echo "limits: $limits; in use after booting: $(($(cat "$group/memory.current") / 1048576)) MB, of it files $(($(sed -n 's/^file //p' "$group/memory.stat") / 1048576)) MB"
 
 # A screen that was drawn holds more than one color, so its PNG isn't tiny.
 shot() {
@@ -111,4 +119,5 @@ first=$(sed -n "s/^$USER:\([0-9]*\):.*/\1/p" /etc/subuid | head -1)
 left=$(ps -eo uid=,pid=,ppid=,stat=,args= | awk -v a="$first" '$1 >= a && $1 < a + 65536 && $4 !~ /^Z/')
 [ -z "$left" ] || { echo "$left" && echo "::error::processes of the container are left" && exit 1; }
 pid=''
+scripts/ci/container-gpu.sh "$out"
 echo "ANDROID WORKS IN THE CONTAINER"

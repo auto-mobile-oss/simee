@@ -250,6 +250,11 @@ fn timeouts_var() -> Option<String> {
     std::env::var_os(emu_avd::slow_guest::MULTIPLIER_ENV).map(|v| v.to_string_lossy().into_owned())
 }
 
+/// `EMU_GUEST_HEAP`'s value; what isn't UTF-8 is the boot's to refuse.
+pub fn java_heap_var() -> Option<String> {
+    std::env::var_os(emu_avd::java_heap::ENV).map(|v| v.to_string_lossy().into_owned())
+}
+
 /// How many times a boot would stretch Android's timeouts, and when, for `-dry-run`; a value the boot refuses is an error.
 pub fn dry_run_timeouts(opts: &Opts) -> anyhow::Result<(u32, &'static str)> {
     timeouts_of(timeouts_var().as_deref(), cfg!(soft), opts.accel)
@@ -714,6 +719,10 @@ impl Instance {
         self.new_disks.watch();
         let mut plan = self.plan(opts);
         plan.stretch_timeouts(emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?, "");
+        // Only simee's own x86-64 CPU is emulated: every other guest's heap is the image's.
+        if emulated {
+            plan.larger_heap(java_heap_var().as_deref()).map_err(anyhow::Error::msg)?;
+        }
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
@@ -1422,6 +1431,9 @@ pub struct BootPlan {
     /// What makes Android's timeouts longer for this boot ([`BootPlan::stretch_timeouts`]). None
     /// unless simee's own CPU runs the guest, or `EMU_TIMEOUT_MULTIPLIER` says otherwise.
     pub timeouts: Option<Timeouts>,
+    /// The Java heap a guest on simee's own CPU starts with ([`BootPlan::larger_heap`]). None on every other CPU, which gets
+    /// the image's.
+    pub java_heap: Option<JavaHeap>,
     /// What keeps adb on in an API 36 Wear image (#5275, `emu_avd::watch_adb`): the archive that goes after the ramdisk, or why there is
     /// none (the boot goes on as the image has it). None on other images and for `-debug-boot`, which turns adb on in the framework.
     pub watch_adb: Option<std::result::Result<Vec<u8>, String>>,
@@ -1441,6 +1453,32 @@ pub struct Timeouts {
     archive: std::result::Result<Vec<u8>, String>,
     /// The image's own lines that would win over it, or why they weren't looked for.
     own: std::result::Result<emu_avd::slow_guest::OwnLines, String>,
+}
+
+/// What a boot on simee's own CPU does about the Java heap (`emu_avd::java_heap`).
+#[derive(Clone, Debug)]
+pub enum JavaHeap {
+    /// `EMU_GUEST_HEAP=stock`.
+    Stock,
+    /// The image's, as it can't be changed, and why.
+    Kept(String),
+    /// Ours: what the image's lines said, and what goes after the ramdisk when no archive of the timeouts' has the lines.
+    Large { had: Vec<String>, archive: Option<Vec<u8>> },
+}
+
+impl std::fmt::Display for JavaHeap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env = emu_avd::java_heap::ENV;
+        match self {
+            JavaHeap::Stock => write!(f, "the image's own ({env}=stock)"),
+            JavaHeap::Kept(why) => write!(f, "the image's own: {why}"),
+            JavaHeap::Large { had, .. } => {
+                let ours = emu_avd::java_heap::PROPERTIES.map(|(name, value)| format!("{name}={value}")).join(", ");
+                let had = if had.is_empty() { "none".to_string() } else { had.join(", ") };
+                write!(f, "{ours} for simee's own CPU, in memory; the image's were {had} ({env}=stock keeps those)")
+            }
+        }
+    }
 }
 
 /// What runs an x86_64 image's guest. Finding out asks KVM, so only `-dry-run` does
@@ -1582,6 +1620,7 @@ impl BootPlan {
                 .then(|| emu_avd::balloon_driver::input(&avd.sysdir).map_err(|e| e.to_string())),
             init: None,
             timeouts: None,
+            java_heap: None,
             watch_adb: None,
             ramdisk_props: takes_bootconfig(avd),
             patch_source,
@@ -1737,8 +1776,15 @@ impl BootPlan {
             }
         }
         initrd.extend(balloon.unwrap_or_default());
-        // The first has the second's lines too: of two such archives the kernel would keep only the last one's file.
-        if let (Some(Timeouts { archive: Ok(archive), .. }), _) | (_, Some(Ok(archive))) = (&self.timeouts, &self.watch_adb) {
+        // Each has the later ones' lines too: of two such archives the kernel would keep only the last one's file.
+        let heap = match &self.java_heap {
+            Some(JavaHeap::Large { archive, .. }) => archive.as_ref(),
+            _ => None,
+        };
+        if let Some(archive) = match (&self.timeouts, heap, &self.watch_adb) {
+            (Some(Timeouts { archive: Ok(archive), .. }), ..) | (_, Some(archive), _) | (.., Some(Ok(archive))) => Some(archive),
+            _ => None,
+        } {
             initrd.extend_from_slice(archive);
         }
         match &self.init {
@@ -1883,6 +1929,9 @@ impl BootPlan {
         if let Some(Err(why)) = &self.watch_adb {
             eprintln!("emu: adb may stay offline on this boot (#5275): the watch's USB properties aren't set: {why}");
         }
+        if let Some(heap) = &self.java_heap {
+            eprintln!("emu: Java heap: {heap}");
+        }
         match &self.timeouts {
             None => {}
             Some(Timeouts { archive: Err(why), .. }) => eprintln!("emu: Android's timeouts stay as the image has them: {why}"),
@@ -1927,6 +1976,45 @@ impl BootPlan {
             }
         }
         self.timeouts = Some(Timeouts { times, when, archive, own });
+    }
+
+    /// For a guest on simee's own x86-64 CPU: starts Android's Java heap larger (#4837, `emu_avd::java_heap`), `var` being
+    /// `EMU_GUEST_HEAP`'s value. Not on an image that boots as shipped. Comes after [`BootPlan::stretch_timeouts`], whose archive
+    /// gets the lines and whose change of a `vendor` file this one starts from.
+    pub fn larger_heap(&mut self, var: Option<&str>) -> std::result::Result<(), String> {
+        if !emu_avd::java_heap::wanted(var)? {
+            self.java_heap = self.unmodified.is_none().then_some(JavaHeap::Stock);
+        } else if self.unmodified.is_none() {
+            self.java_heap = Some(match self.lay_larger_heap() {
+                Ok(heap) => heap,
+                Err(why) => JavaHeap::Kept(why),
+            });
+        }
+        Ok(())
+    }
+
+    /// The lines in the ramdisk's properties and the image's own turned off: both, or an error and neither.
+    fn lay_larger_heap(&mut self) -> std::result::Result<JavaHeap, String> {
+        if !self.ramdisk_props {
+            return Err("init of API 30 and older doesn't read the ramdisk's properties".into());
+        }
+        let ramdisk = std::fs::read(&self.ramdisk).map_err(|e| format!("{}: {e}", self.ramdisk.display()))?;
+        let mut lines = if self.watch_adb.is_some() { emu_avd::watch_adb::LINES.to_string() } else { String::new() };
+        lines.push_str(&emu_avd::java_heap::lines());
+        let stretched = match &self.timeouts {
+            Some(Timeouts { times, archive: Ok(_), .. }) => emu_avd::slow_guest::archive(&ramdisk, *times, &lines)?,
+            _ => None,
+        };
+        let alone = match stretched {
+            Some(_) => None,
+            None => Some(emu_avd::ramdisk_props::archive(&ramdisk, &lines)?),
+        };
+        let own = emu_avd::java_heap::own_lines(&self.patch_source, &self.over_system())?;
+        self.lay_over_system(emu_avd::vendor_fix::Patch { writes: own.writes, fixed: Vec::new() });
+        if let (Some(archive), Some(timeouts)) = (stretched, &mut self.timeouts) {
+            timeouts.archive = Ok(archive);
+        }
+        Ok(JavaHeap::Large { had: own.had, archive: alone })
     }
 }
 
@@ -1996,6 +2084,9 @@ impl std::fmt::Display for BootPlan {
             None => {}
             Some(Ok(_)) => writeln!(f, "adb       USB properties set so that Android doesn't stop adbd as it boots (+ ramdisk archive)")?,
             Some(Err(why)) => writeln!(f, "adb       may stay offline, USB properties not set: {why}")?,
+        }
+        if let Some(heap) = &self.java_heap {
+            writeln!(f, "java heap {heap}")?;
         }
         match &self.timeouts {
             None => {}
@@ -4415,6 +4506,59 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         std::fs::write(dir.join("ramdisk.img"), b"\x1f\x8b gzip").expect("ramdisk");
         let (plan, patch, _) = stretched(&avd, &Opts::default(), 10, None);
         assert!(patch.is_none() && plan.contains("timeouts  Android's stay as the image has them"), "{plan}");
+    }
+
+    /// Only a boot that asks for it, which is simee's own CPU's, starts the Java heap larger: one archive with the timeouts' line.
+    #[test]
+    fn a_larger_java_heap_goes_in_beside_the_longer_timeouts() {
+        let s = sdk("java-heap");
+        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
+        let ramdisk = emu_avd::testing::ramdisk("", "");
+        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
+        let vendor = "ro.hw_timeout_multiplier=3\ndalvik.vm.heapstartsize=8m\n";
+        emu_avd::testing::system_img_props(&dir, vendor, "ro.product.b=1\n");
+        let avd = s.env.load("x86").expect("load");
+        let writes = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone().map_or(0, |w| w.len());
+        let plan = |times, var: Option<&str>| {
+            let mut p = BootPlan::new(&avd, &Opts::default(), None);
+            p.stretch_timeouts(times, "");
+            if let Some(var) = var {
+                p.larger_heap(Some(var)).expect("a good value");
+            }
+            p
+        };
+        // What the initrd has after the image's ramdisk, unpacked far enough to read the property file.
+        let props = |p: &BootPlan| {
+            let initrd = p.initrd().expect("initrd");
+            let added = &initrd[ramdisk.len()..];
+            let cpio = emu_avd::debug_boot::unlz4_legacy(added).unwrap_or_default();
+            String::from_utf8_lossy(&cpio).into_owned()
+        };
+        // Never asked (a guest on any other CPU), and `stock`: nothing of the heap.
+        for (var, said) in [(None, false), (Some("stock"), true)] {
+            let p = plan(1, var);
+            assert_eq!((writes(&p), p.to_string().contains("\njava heap the image's own")), (0, said), "{p}");
+        }
+        let stretched = plan(10, Some("stock"));
+        assert_eq!(writes(&stretched), 1);
+        for (times, lines, turned_off) in [(10, true, 2), (1, false, 1)] {
+            let p = plan(times, Some("large"));
+            let said = p.to_string();
+            assert!(said.contains("java heap dalvik.vm.heapstartsize=32m, dalvik.vm.heapminfree=8m, dalvik.vm.heapmaxfree=32m"), "{said}");
+            assert!(said.contains("the image's were dalvik.vm.heapstartsize=8m"), "{said}");
+            assert_eq!(writes(&p), turned_off, "{said}");
+            let initrd = p.initrd().expect("initrd");
+            let heap = emu_avd::ramdisk_props::archive(
+                &ramdisk,
+                &(emu_avd::java_heap::lines() + if lines { "ro.hw_timeout_multiplier=10\n" } else { "" }),
+            )
+            .expect("archive");
+            assert!(initrd.windows(heap.len()).any(|w| w == heap), "one archive with every line: {}", props(&p));
+        }
+        let mut shipped = BootPlan::new(&avd, &Opts { unmodified_image: true, ..Opts::default() }, None);
+        shipped.larger_heap(None).expect("unset");
+        assert!(shipped.java_heap.is_none() && writes(&shipped) == 0);
+        assert!(BootPlan::new(&avd, &Opts::default(), None).larger_heap(Some("big")).is_err());
     }
 
     /// Everything that emu changes by itself is there in the first plan and gone from the second, with the flag or the AVD's setting.

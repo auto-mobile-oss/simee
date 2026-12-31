@@ -14,6 +14,7 @@ usage: emu -avd NAME [options]
        emu -create-avd NAME -sysdir system-images/android-36/google_apis/arm64-v8a [-lcd 720x1280@320] [-cores N] [-memory MB] [-profile software-lite]
                   (-create-avd boots the first AVD of an image to settle it and keeps its settled user data to
                    start the image's later AVDs from; -no-golden skips that for a pristine first boot)
+       emu -create-avd NAME -backend container [-lcd WxH@DPI]   (Linux: an AVD for a container; no system image needed)
        emu -clone-avd NAME -from GOLDEN   (copy-on-write clone of a stopped AVD's settled simee disks)
        emu -delete-avd NAME               (refused while any emulator, simee or stock, runs it)
        emu -provision API [-tag google_apis] [-abi arm64-v8a] [-no-renderer] [-dry-run] [-create-avd NAME [-lcd WxH@DPI] [-cores N] [-memory MB] [-profile software-lite]]
@@ -81,8 +82,10 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -list-images      system images available for this host (all tags unless -tag)
 
 options:
-  -cores N          vCPUs (default: hw.cpu.ncore)
-  -memory MB        guest RAM (default: hw.ramSize)
+  -cores N          vCPUs (default: hw.cpu.ncore); in a container, how many processors' time it may
+                    use (default: no limit)
+  -memory MB        guest RAM (default: hw.ramSize); in a container, the most it may use (default:
+                    no limit)
   -port N           console port; adb uses N+1
   -ports C,A        console port C and adb port A, independent of each other (the later of -port and -ports wins)
   -id NAME          the instance id discovery files (avd.id) and the console's `avd id` show
@@ -154,9 +157,10 @@ options:
   -backend MODE     auto (default: a virtual machine) or container (Linux, experimental): Android 15's
                     own programs on the host's kernel, with no virtual machine. For an API 35 AVD of
                     the host's architecture; it runs simee's pinned container image, not the AVD's
-                    system image (docs/android.md, \"Container backend\"). With -accel-check: what
+                    system image, which needn't be installed (docs/android.md, \"Container backend\"). With -accel-check: what
                     this host lacks for it
-  -container-pull   with -backend container: download that image if it isn't there (about 730 MB)
+  -container-pull   with -backend container: download that image if it isn't there (about 730 MB),
+                    and with -gpu lavapipe its driver (about 21 MB)
   -disk-cache MODE  auto (default: what the guest flushes is on the drive, once the device's
                     first boot is over; a power cut before that starts it over), fsync
                     (from the start) or unsafe (never: the disks sync once when the machine
@@ -177,7 +181,9 @@ options:
                     isn't given; the flag wins.
                     On Linux hosts every mode but swiftshader runs simee's lavapipe, where its
                     renderer is installed (-provision-renderer) and the host has the X11
-                    libraries it links; otherwise SwiftShader.
+                    libraries it links; otherwise SwiftShader. In a container (-backend container)
+                    lavapipe, swangle and angle_indirect run simee's lavapipe for Android; every
+                    other mode, auto included, is the image's SwiftShader.
   -gpu-driver FILE  x86_64 Linux: the Vulkan driver gfxstream loads, by its manifest (for example
                     /usr/share/vulkan/icd.d/radeon_icd.json), instead of the mode's;
                     ANDROID_EMU_VK_SELECT_GPU picks a device on it
@@ -935,12 +941,22 @@ impl Opts {
     /// The AVD `name` with this launch's image features: `ANDROID_EMULATOR_FEATURES`'s, then
     /// `-feature`'s, and the `config.ini` values its flags replace (in memory only).
     pub fn load(&self, env: &emu_avd::Env, name: &str) -> Result<emu_avd::Avd> {
+        Ok(self.flagged(env.load(name)?))
+    }
+
+    /// [`Opts::load`] whether or not the AVD's system image is installed ([`emu_avd::Env::load_imageless`]).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn load_imageless(&self, env: &emu_avd::Env, name: &str) -> Result<emu_avd::Avd> {
+        Ok(self.flagged(env.load_imageless(name)?))
+    }
+
+    fn flagged(&self, avd: emu_avd::Avd) -> emu_avd::Avd {
         let (named, _) = guest_flags::split_features(env_features());
-        let mut avd = env.load(name)?.with_features(named.into_iter().chain(self.features.iter().cloned()));
+        let mut avd = avd.with_features(named.into_iter().chain(self.features.iter().cloned()));
         if !self.hw.is_empty() {
             std::sync::Arc::make_mut(&mut avd.config).extend(self.hw.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
         }
-        Ok(avd)
+        avd
     }
 
     /// What each camera links to at start: its flag, else `hw.camera.back` / `hw.camera.front`
