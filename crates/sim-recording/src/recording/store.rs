@@ -192,9 +192,17 @@ impl RecordingStore {
     }
 
     /// Reads one recording's manifest. A manifest from a newer simee is `Unsupported`, naming it.
+    /// The caller must not hold `manifest.lock` ([`Self::open_held`]).
     pub fn open(&self, device: &str, id: &str) -> io::Result<Recording> {
         let dir = self.dir(device, id)?;
         let manifest = read_settled(&dir)?;
+        Ok(Recording { manifest, dir })
+    }
+
+    /// [`Self::open`] for a caller that holds the recording's `manifest.lock`.
+    pub fn open_held(&self, device: &str, id: &str) -> io::Result<Recording> {
+        let dir = self.dir(device, id)?;
+        let manifest = read_manifest(&dir)?;
         Ok(Recording { manifest, dir })
     }
 
@@ -308,7 +316,7 @@ impl RecordingStore {
             .entries(device)?
             .into_iter()
             .map(|(device, id, dir)| {
-                let manifest = read_manifest(&dir).ok();
+                let manifest = read_settled(&dir).ok();
                 Usage {
                     device,
                     id,
@@ -710,6 +718,16 @@ mod tests {
         assert_eq!(store.delete("dev-a", &a.manifest.id).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(store.update("dev-a", &a.manifest.id, |_| ()).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(store.list(None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_holder_of_the_lock_is_told_at_once_that_a_manifest_is_missing() {
+        let tmp = Tmp::new("held");
+        let store = tmp.store();
+        let made = make(&store, "d", 1_795_000_000, OriginKind::Manual);
+        let _lock = open_lock(&made.dir, false).unwrap();
+        fs::remove_file(made.dir.join(MANIFEST)).unwrap();
+        assert_eq!(store.open_held("d", &made.manifest.id).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
