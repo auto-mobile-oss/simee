@@ -52,14 +52,14 @@ pub(super) fn containers(s: &mut Session, p: &Value) -> Result<Value, String> {
         p,
         s,
         |_| None,
-        (|s: &mut Session| s.device(p), |_: &mut Session, d: Device| list(&d, &crate::db::container_id)),
+        (|s: &mut Session| s.device(p), |_: &mut Session, d: Device| list(&d, &crate::containers::container_id)),
         (|s: &mut Session| stock_check(s, p, PLUTIL), |_: &mut Session, d: Device| list(&d, &plutil_id)),
     )
 }
 
 /// A container's identifier from `plutil` (one spawn per container).
 fn plutil_id(dir: &Path) -> Option<String> {
-    let file = dir.join(crate::db::METADATA);
+    let file = dir.join(crate::containers::METADATA);
     if !file.is_file() {
         return None;
     }
@@ -173,15 +173,18 @@ mod tests {
         let path = base.join(dir);
         std::fs::create_dir_all(&path).expect("container");
         std::fs::write(
-            path.join(crate::db::METADATA),
+            path.join(crate::containers::METADATA),
             format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>MCMMetadataIdentifier</key>\
                  <string>{id}</string></dict></plist>"
             ),
         )
         .expect("plist");
-        let status =
-            std::process::Command::new(PLUTIL).args(["-convert", "binary1"]).arg(path.join(crate::db::METADATA)).status().expect("plutil");
+        let status = std::process::Command::new(PLUTIL)
+            .args(["-convert", "binary1"])
+            .arg(path.join(crate::containers::METADATA))
+            .status()
+            .expect("plutil");
         assert!(status.success(), "plutil -convert binary1");
     }
 
@@ -192,7 +195,7 @@ mod tests {
         container(&dir, "B2", "com.example.two");
         std::fs::create_dir_all(dir.join("C3")).expect("no metadata");
         let (native, stock): (Vec<_>, Vec<_>) =
-            ["A1", "B2", "C3"].iter().map(|d| (crate::db::container_id(&dir.join(d)), plutil_id(&dir.join(d)))).unzip();
+            ["A1", "B2", "C3"].iter().map(|d| (crate::containers::container_id(&dir.join(d)), plutil_id(&dir.join(d)))).unzip();
         assert_eq!(native, vec![Some("com.example.one".to_owned()), Some("com.example.two".to_owned()), None]);
         let (n, s) = (json!(native), json!(stock));
         assert!(tool::disagreements(&n, &s).is_empty(), "{:?}", tool::disagreements(&n, &s));
