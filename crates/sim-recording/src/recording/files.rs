@@ -31,6 +31,12 @@
 //! A file that may be replaced (a client's track imported again) is taken back with [`withdraw`] first.
 //! That raises its [`Listed::version`], so nobody takes the new file for a longer or an unchanged old one.
 //!
+//! **Locks.** `seal.lock` comes before `manifest.lock`: a settle holds the first throughout and takes the
+//! second for moments, never while it hashes. Nobody waits for `seal.lock` ([`RecordingStore::hold_seals`]
+//! only tries it, under `manifest.lock`), so the two can't deadlock. [`withdraw`] and the change it is for
+//! are under one hold of `manifest.lock`, and so are a settle's look at the journal and at the files: it
+//! sees both as they were before a replacement or as they are after it.
+//!
 //! [`RecordingStore::settle`] seals what a finished recording has left, and can be run again at any
 //! time: after a crash, a full disk, or on a recording made before this. The journal is never the only
 //! place a fact is: a file whose size isn't its line's, or a manifest whose hash isn't, isn't sealed.
@@ -610,10 +616,10 @@ impl RecordingStore {
                 return Ok(Settled::Live);
             }
             let Some(lock) = self.hold_seals(device, id)? else { return Ok(Settled::Busy) };
-            let Some(seen) = settle_once(&dir)? else { continue };
+            let Some(pass) = settle_once(&dir)? else { continue };
             drop(lock);
-            // Whoever changed the manifest while the lock was held found it taken and went away.
-            if fs::read(dir.join(MANIFEST))? == seen {
+            // Whoever changed something while the lock was held found it taken and went away.
+            if pass.still_holds(&dir)? {
                 return Ok(Settled::Done);
             }
         }
@@ -704,21 +710,39 @@ fn note_read(dir: &Path, seen: &Journal, mut sealed: Vec<Sealed>) -> io::Result<
     Ok(all)
 }
 
-/// One pass of [`RecordingStore::settle`], the seal lock held: the manifest's bytes it went by, or
-/// `None` when a file was replaced meanwhile and it is to be done again.
-fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
+/// What a pass of [`RecordingStore::settle`] went by.
+struct Pass {
+    manifest: Vec<u8>,
+    journal: Journal,
+}
+
+impl Pass {
+    /// Whether the manifest is the same and no file was taken back since. A file replaced by one with as
+    /// many rows leaves the manifest as it was.
+    fn still_holds(&self, dir: &Path) -> io::Result<bool> {
+        let _lock = lock_present(dir)?;
+        let now = Journal::read(dir)?;
+        let same = (now.start, &now.versions) == (self.journal.start, &self.journal.versions);
+        Ok(same && fs::read(dir.join(MANIFEST))? == self.manifest)
+    }
+}
+
+/// One pass of [`RecordingStore::settle`], the seal lock held, or `None` when the recording changed
+/// meanwhile and it is to be done again.
+fn settle_once(dir: &Path) -> io::Result<Option<Pass>> {
     let note = |notes: &[Note]| -> io::Result<()> {
         let _lock = lock_present(dir)?;
         append(dir, notes)
     };
+    // Until the files are hashed: a replacement is before this look or after it, and then `note_read` sees it.
+    let lock = lock_present(dir)?;
     let seen = fs::read(dir.join(MANIFEST))?;
     let m = Manifest::parse(&seen)?;
     if m.state.is_live() {
-        return Ok(Some(seen));
+        return Ok(None);
     }
     let mut journal = Journal::read(dir)?;
     if journal.damaged {
-        let _lock = lock_present(dir)?;
         reset(dir)?;
         journal = Journal::read(dir)?;
     }
@@ -734,7 +758,7 @@ fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
         .iter()
         .filter(|(p, (s, _))| *p != MANIFEST && belongs(&m, p) && walk.files.get(*p).is_some_and(|size| *size != s.bytes));
     gone.extend(missing.chain(other.map(|(p, _)| p)).map(|p| Note::Superseded { path: p.clone(), by: None }));
-    note(&gone)?;
+    append(dir, &gone)?;
     let left: Vec<&String> = walk
         .files
         .iter()
@@ -745,6 +769,7 @@ fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     if !gone.is_empty() {
         journal = Journal::read(dir)?;
     }
+    drop(lock);
     let mut changed = !gone.is_empty();
     for batch in left.chunks(BATCH) {
         let mut sealed = Vec::new();
@@ -781,7 +806,7 @@ fn settle_once(dir: &Path) -> io::Result<Option<Vec<u8>>> {
             append(dir, &[Note::Sealed(now)])?;
         }
     }
-    Ok(Some(seen))
+    Ok(Some(Pass { manifest: seen, journal }))
 }
 
 #[cfg(test)]

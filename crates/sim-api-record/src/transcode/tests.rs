@@ -1272,6 +1272,31 @@ fn a_failing_retry_keeps_the_audio_and_is_bounded() {
     assert!(dir.join("audio").is_dir(), "kept for a person");
 }
 
+/// #6298: a retry cut off after its rename left a WebM the manifest doesn't describe. The recording still
+/// ends complete when ffmpeg is gone by then, and when the next retry finds no sound to put in.
+#[test]
+fn a_retry_cut_off_after_its_rename_is_made_up_for() {
+    for no_ffmpeg in [true, false] {
+        let rig = Rig::new();
+        let (id, dir, repair) = kept_take(&rig);
+        repair();
+        let bytes = || rig.manifest("dev", &id).video.unwrap().bytes;
+        let was = bytes();
+        fs::write(dir.join(WEBM), b"the new webm, with the sound in it").unwrap();
+        rig.store.settle("dev", &id).unwrap();
+        assert!(!rig.store.files("dev", &id).unwrap().complete);
+        if no_ffmpeg {
+            assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 0);
+        } else {
+            fs::remove_file(dir.join("audio").join(sim_recording::recording::audio::segment_file(0))).unwrap();
+            assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+            assert_eq!(rig.manifest("dev", &id).audio, None);
+        }
+        assert!(bytes() != was && bytes() == fs::metadata(dir.join(WEBM)).unwrap().len());
+        assert!(rig.store.files("dev", &id).unwrap().complete, "no ffmpeg: {no_ffmpeg}");
+    }
+}
+
 #[test]
 fn drain_jobs_runs_the_given_job_once_per_pending_recording_and_skips_a_live_owner() {
     let rig = Rig::new();

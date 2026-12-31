@@ -626,6 +626,8 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
     let dest = dir.join(format!("{}.jsonl", named.name));
     // Whether a track of that name was there, once this one is in its place.
     let mut placed = None;
+    // Whether the old rows lost their seal, also when they are still there.
+    let mut withdrawn = false;
     let updated = store.update(device, id, |m| -> Result<(bool, bool), String> {
         if m.state.is_live() {
             return Err(still_live(id));
@@ -645,6 +647,7 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
         if fs::symlink_metadata(&dest).is_ok() {
             // Whoever copied the old rows is told that these are others.
             withdraw(&recording, &client::file(&named.name)).map_err(|e| format!("files.jsonl: {e}"))?;
+            withdrawn = true;
         }
         // The old index goes first: a reader does without one, but not with another track's.
         remove_file_if_there(&index_path(&dest))
@@ -655,7 +658,7 @@ pub(super) fn import(store: &RecordingStore, device: &str, id: &str, named: &Nam
         placed = Some(old.is_some());
         Ok((old.is_some(), false))
     });
-    if placed.is_some() {
+    if placed.is_some() || withdrawn {
         crate::files::settle_soon(store, device, id);
     }
     let (replaced, unchanged) = match updated {

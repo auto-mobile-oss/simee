@@ -532,7 +532,8 @@ fn work(root: &Path) {
 /// With no usable ffmpeg, what is queued stays H.264: `transcode_off`, with the reason (the
 /// install hint) in `warnings`, so it isn't pending forever or counted in the backlog. Returns how many.
 /// It takes the host lock (the transcoding process owns what it is encoding); another process
-/// holding it runs the queue, so nothing is marked then.
+/// holding it runs the queue, so nothing is marked then. A WebM whose sound was kept is final as it is,
+/// and its manifest is made to say so when a retry was cut off.
 pub(crate) fn mark_unavailable(store: &RecordingStore, why: &str) -> io::Result<usize> {
     let Some(_lock) = host_lock(store.root())? else { return Ok(0) };
     let mut marked = 0;
@@ -549,6 +550,16 @@ pub(crate) fn mark_unavailable(store: &RecordingStore, why: &str) -> io::Result<
         })?;
         let _ = store.settle(&m.device.id, &m.id);
         marked += 1;
+    }
+    for m in store.list(None)?.into_iter().filter(is_audio_pending) {
+        let (device, id) = (&m.device.id, &m.id);
+        let dir = store.dir(device, id)?;
+        let said = m.video.as_ref().map(|v| v.bytes);
+        if fs::metadata(dir.join(WEBM)).ok().map(|f| f.len()) == said || crate::has_live_owner(store, device, id) {
+            continue;
+        }
+        store.update(device, id, |m| measure_webm(m, &dir))?;
+        let _ = store.settle(device, id);
     }
     Ok(marked)
 }
@@ -812,19 +823,15 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
     let _ = fs::remove_dir_all(dir.join(WORK));
     let failed = |why: String| -> Result<Outcome, String> {
         let warning = format!("{AUDIO_RETRY_FAILED}{}", masked(&why, Some(&dir)));
-        let size = fs::metadata(dir.join(WEBM)).map(|f| f.len());
         let change = |m: &mut Manifest| {
             m.warnings.push(warning);
-            // A retry that a crash or an error cut off may have left its WebM in the old one's place.
-            if let (Some(v), Ok(size)) = (m.video.as_mut(), size) {
-                v.bytes = size;
-            }
+            measure_webm(m, &dir);
         };
         store.update(device, id, change).map_err(|e| e.to_string())?;
         Ok(Outcome::Failed(why))
     };
     match result {
-        Ok((bytes, fate)) => {
+        Ok(fate) => {
             let warnings = match &fate {
                 AudioFate::Muxed(warnings) => warnings.clone(),
                 AudioFate::Dropped(why) => why.iter().cloned().collect(),
@@ -833,9 +840,7 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
             };
             store
                 .update(device, id, |m| {
-                    if let Some(v) = m.video.as_mut().filter(|_| bytes > 0) {
-                        v.bytes = bytes;
-                    }
+                    measure_webm(m, &dir);
                     m.audio = if matches!(fate, AudioFate::Muxed(_)) { Some(Audio::in_webm(m.audio.as_ref())) } else { None };
                     m.warnings.retain(|w| !w.starts_with(AUDIO_KEPT));
                     for w in warnings.iter().map(|w| masked(w, Some(&dir))) {
@@ -853,9 +858,16 @@ pub(crate) fn retry_audio(store: &RecordingStore, env: &Env, device: &str, id: &
     }
 }
 
-/// Muxes `audio/` into a copy of the WebM and swaps the copy in: the new size (0 when nothing was
-/// muxed) and what became of the audio.
-fn remux_audio(store: &RecordingStore, env: &Env, dir: &Path, m: &Manifest, id: &str) -> Result<(u64, AudioFate), Stop> {
+/// Makes the manifest say the size of the WebM that is there: a retry that a crash or an error cut off may
+/// have left its own in the old one's place.
+fn measure_webm(m: &mut Manifest, dir: &Path) {
+    if let (Some(v), Ok(file)) = (m.video.as_mut(), fs::metadata(dir.join(WEBM))) {
+        v.bytes = file.len();
+    }
+}
+
+/// Muxes `audio/` into a copy of the WebM and swaps the copy in: what became of the audio.
+fn remux_audio(store: &RecordingStore, env: &Env, dir: &Path, m: &Manifest, id: &str) -> Result<AudioFate, Stop> {
     reap_stale(dir);
     let _ = fs::remove_file(dir.join(PART));
     let _ = fs::remove_dir_all(dir.join(WORK));
@@ -865,10 +877,10 @@ fn remux_audio(store: &RecordingStore, env: &Env, dir: &Path, m: &Manifest, id: 
     let (audio_pcm, fate) = assemble_audio(dir, m, &work, offset_ns, m.span.t1_ns);
     let encoder = env.ffmpeg.audio_args();
     let Some((pcm_path, rate)) = audio_pcm else {
-        return Ok((0, fate));
+        return Ok(fate);
     };
     if encoder.is_empty() {
-        return Ok((0, AudioFate::Kept("audio_kept:no Opus encoder".into())));
+        return Ok(AudioFate::Kept("audio_kept:no Opus encoder".into()));
     }
     let webm_path = dir.join(WEBM);
     let out = dir.join(PART);
@@ -893,13 +905,12 @@ fn remux_audio(store: &RecordingStore, env: &Env, dir: &Path, m: &Manifest, id: 
     )?;
     let fps = m.video.as_ref().map_or(30, |v| v.fps_max).max(1);
     (env.verify)(&out, m.span.t1_ns, offset_ns, 1_000_000_000 / u64::from(fps))?;
-    let bytes = fs::metadata(&out).map_err(|e| format!("{PART}: {e}"))?.len();
     (env.sync)(&out).map_err(|e| format!("fsync {PART}: {e}"))?;
     // The one without the sound was sealed (`files.jsonl`): this is another file.
     let replace = |_: &mut Manifest| withdraw(dir, WEBM).and_then(|()| fs::rename(&out, &webm_path));
     store.update(&m.device.id, id, replace).and_then(|r| r).map_err(|e| format!("rename: {e}"))?;
     (env.sync)(dir).map_err(|e| format!("fsync {}: {e}", dir.display()))?;
-    Ok((bytes, fate))
+    Ok(fate)
 }
 
 /// Keeps the segments and records why the transcode failed.

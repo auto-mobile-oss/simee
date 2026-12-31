@@ -431,6 +431,22 @@ fn an_import_in_a_tracks_place_is_another_version_and_is_sealed() {
     let now = std::fs::read(dir.join("client/steps.jsonl")).unwrap();
     assert_eq!(sha256, Sealed::of_bytes("", &now).sha256);
 
+    // A replacement that fails halfway leaves the old rows, and they are sealed again.
+    let index = dir.join("client/steps.idx");
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    let was = listed(&rig, &id, "client/steps.jsonl").version;
+    let p = json!({"id": id, "track": "steps", "replace": true, "rows": [{"kind": "point", "title": "c", "t_ns": 1}]});
+    assert!(rig.call(IMPORT, p).unwrap_err().contains("client/steps.jsonl"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !rig.rec.store.files("pixel", &id).unwrap().complete {
+        assert!(std::time::Instant::now() < deadline, "the old rows weren't sealed again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(listed(&rig, &id, "client/steps.jsonl").version > was);
+    assert_eq!(std::fs::read(dir.join("client/steps.jsonl")).unwrap(), now);
+    std::fs::remove_dir(&index).unwrap();
+
     // Where that can't be said, the old rows stay.
     let journal = dir.join("files.jsonl");
     std::fs::remove_file(&journal).unwrap();

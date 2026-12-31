@@ -772,6 +772,59 @@ fn a_file_replaced_while_it_was_read_isnt_sealed_as_the_old_one() {
     assert!(matches!(promise(&listing, "events.jsonl"), Promise::Sealed { .. }));
 }
 
+/// #6298: a settle that comes between a replacement's `withdraw` and its rename waits for the new file: it
+/// would find the journal as it is after the one, and the file as it was before the other.
+#[test]
+fn a_settle_between_a_withdraw_and_its_rename_waits_for_the_new_file() {
+    let root = Scratch::new("files-between");
+    let mut take = Take::new(root.path());
+    take.step();
+    let file = take.client("steps", b"{\"t\":1}\n");
+    drop(take.finish());
+    take.store.update(DEV, &take.id, |m| m.video = Some(video(VideoState::Failed))).unwrap();
+    take.settle();
+    let (withdrawn, wait) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let replace = |_: &mut Manifest| {
+                withdraw(&take.dir, "client/steps.jsonl").unwrap();
+                withdrawn.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                fs::write(&file, b"{\"t\":2}\n").unwrap();
+            };
+            take.store.update(DEV, &take.id, replace).unwrap();
+        });
+        wait.recv().unwrap();
+        // The pass itself: `settle` would wait at its start for the same lock.
+        settle_once(&take.dir).unwrap();
+    });
+    take.settle();
+    let listing = take.files();
+    assert!(listing.complete);
+    let Promise::Sealed { sha256, .. } = promise(&listing, "client/steps.jsonl") else { panic!("{listing:#?}") };
+    assert_eq!(*sha256, Sealed::of_bytes("", b"{\"t\":2}\n").sha256);
+}
+
+/// #6298: a file replaced after a pass was done with it, whose own settle found the seal lock taken, is
+/// noticed also when the manifest is the same to the byte.
+#[test]
+fn a_file_replaced_behind_a_pass_makes_the_settle_go_on() {
+    let root = Scratch::new("files-behind");
+    let mut take = Take::new(root.path());
+    take.step();
+    let file = take.client("steps", b"{\"t\":1}\n");
+    drop(take.finish());
+    let pass = settle_once(&take.dir).unwrap().unwrap();
+    assert!(pass.still_holds(&take.dir).unwrap());
+    let replace = |_: &mut Manifest| {
+        withdraw(&take.dir, "client/steps.jsonl").unwrap();
+        fs::write(&file, b"{\"t\":2}\n").unwrap();
+    };
+    take.store.update(DEV, &take.id, replace).unwrap();
+    assert_eq!(fs::read(take.dir.join(MANIFEST)).unwrap(), pass.manifest);
+    assert!(!pass.still_holds(&take.dir).unwrap());
+}
+
 /// A row being written, or taken back after a full disk, is never counted: the length is read under the
 /// lock a client's rows are written under.
 #[test]
