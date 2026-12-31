@@ -1919,7 +1919,9 @@ impl BootPlan {
         });
         let changed = self.lay_over_system(patch);
         if changed {
-            eprintln!("emu: Android's graphics driver is changed in memory: it no longer tells a thread of a half-filled list of extensions");
+            eprintln!(
+                "emu: Android's graphics driver is changed in memory: it no longer tells a thread of a half-filled list of extensions"
+            );
         }
         changed
     }
