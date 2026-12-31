@@ -54,6 +54,8 @@ pub struct Request<'a> {
     pub image: Option<&'a Path>,
     /// More of the runtime's own options.
     pub options: &'a [std::ffi::OsString],
+    /// Variables of its own, over the runtime's.
+    pub env: &'a [(std::ffi::OsString, std::ffi::OsString)],
     /// The directory the process runs in (a module's own, as Gradle runs its tests).
     pub cwd: Option<&'a Path>,
     /// Makes of the command the one that is started, or stops the run ([`crate::sandbox`]).
@@ -365,6 +367,7 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
             std::env::join_paths(own.into_iter().chain([dir.to_owned()])).map_err(|e| Error::Setup(format!("{}: {e}", dir.display())))?;
         command.env(name, path);
     }
+    command.envs(req.env.iter().map(|(k, v)| (k, v)));
     if let Some(cwd) = req.cwd {
         command.current_dir(cwd);
     }
@@ -521,6 +524,7 @@ mod tests {
             libraries: None,
             image: None,
             options: &[],
+            env: &[],
             cwd: None,
             confine: None,
             stdin: None,
@@ -585,6 +589,7 @@ echo hello from a test
             libraries: None,
             image: None,
             options: &[],
+            env: &[],
             cwd: Some(&dir),
             confine: None,
             stdin: None,
@@ -719,6 +724,7 @@ echo hello from a test
             libraries: None,
             image: None,
             options: &[],
+            env: &[],
             cwd: None,
             confine: None,
             stdin: None,
@@ -801,6 +807,7 @@ echo hello from a test
                 libraries: None,
                 image: None,
                 options: &[],
+                env: &[],
                 cwd: None,
                 confine: None,
                 stdin: None,
@@ -829,6 +836,7 @@ echo hello from a test
             libraries: None,
             image: None,
             options: &[],
+            env: &[],
             cwd: None,
             confine: None,
             stdin: None,

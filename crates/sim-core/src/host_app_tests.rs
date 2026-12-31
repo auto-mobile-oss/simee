@@ -197,29 +197,35 @@ fn dns_is_names_and_servers_as_lines() {
 }
 
 #[test]
-fn a_network_step_says_what_network_shape_takes_and_whether_the_network_is_then_gone() {
-    let step = |l: &str| match Step::parse(l).expect(l) {
-        Step::Network { asked, offline } => (asked, offline),
+fn a_network_step_says_what_network_shape_takes() {
+    let asked = |l: &str| match Step::parse(l).expect(l) {
+        Step::Network { asked, shape: None } => asked,
         other => panic!("{l}: {other:?}"),
     };
-    assert_eq!(step("network offline"), (json!({"preset": "offline"}), Some(true)));
-    assert_eq!(step("network online"), (json!({"offline": false}), Some(false)));
-    assert_eq!(step("network none"), (json!({"preset": "none"}), Some(false)));
-    // A preset's name is `sim-api`'s to judge, with that method's checks, as a field's value is.
-    assert_eq!(step("network 3g"), (json!({"preset": "3g"}), Some(false)));
-    assert_eq!(step("network offline=true"), (json!({"offline": true}), Some(true)));
-    assert_eq!(step("network preset=offline offline=false"), (json!({"preset": "offline", "offline": false}), Some(false)));
-    assert_eq!(step("network latency_ms=800 loss_pct=5"), (json!({"latency_ms": 800, "loss_pct": 5}), None));
+    assert_eq!(asked("network offline"), json!({"offline": true}));
+    assert_eq!(asked("network online"), json!({"offline": false}));
+    assert_eq!(asked("network none"), json!({"preset": "none"}));
+    // A preset's name, a field's name and its value are `sim-api`'s to judge, with that method's checks.
+    assert_eq!(asked("network 3g"), json!({"preset": "3g"}));
+    assert_eq!(asked("network offline=true"), json!({"offline": true}));
+    assert_eq!(asked("network preset=offline offline=false"), json!({"preset": "offline", "offline": false}));
+    assert_eq!(asked("network latency_ms=800 loss_pct=5"), json!({"latency_ms": 800, "loss_pct": 5}));
+    assert_eq!(asked("network speed=5"), json!({"speed": 5}));
+    assert_eq!(
+        asked(r#"network fail={"kind":"dns","host":"a.test","limit":2} rules=[{"pattern":"b.test","offline":false}]"#),
+        json!({"fail": {"kind": "dns", "host": "a.test", "limit": 2}, "rules": [{"pattern": "b.test", "offline": false}]})
+    );
     for (line, why) in [
         ("network", "says nothing"),
-        ("network speed=5", "no field `speed`"),
         ("network offline latency_ms=5", "isn't FIELD=VALUE"),
         ("network offline=true offline=false", "twice"),
     ] {
         let e = Step::parse(line).expect_err(line);
         assert!(e.contains(why) && e.contains(line), "{line}: {e}");
     }
-    let j = |l: &str| Step::parse(l).expect(l).to_json("/w/1.png");
-    assert_eq!(j("network offline"), json!({"do": "network", "offline": true}));
-    assert_eq!(j("network latency_ms=0"), json!({"do": "network"}));
+    let shape = Shape { flight: true, conf: "offline=1\n".into(), fail: Some("dns * 2 0".into()), set_fail: true, error: None };
+    assert_eq!(
+        Step::Network { asked: Value::Null, shape: Some(shape) }.to_json("/w/1.png"),
+        json!({"do": "network", "shape": {"flight": true, "conf": "offline=1\n", "fail": "dns * 2 0", "set_fail": true, "error": null}})
+    );
 }

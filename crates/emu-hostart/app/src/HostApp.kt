@@ -145,7 +145,7 @@ object HostApp {
         WiFi.servers = config.lines().filter { l -> l.startsWith("server ") }.map { l -> l.removePrefix("server ").substringBeforeLast(':').trim('[', ']') }
       }
     }
-    if (WiFi.on && File(work, "offline").exists()) WiFi.turn(true)
+    File(work, "shape.json").takeIf { WiFi.on && it.isFile }?.let { Shaper.apply(work, JSONObject(it.readText())) }
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
@@ -164,7 +164,7 @@ object HostApp {
     // As ActivityThread does once the first screen is up: ART drops what only a start needs, and records what one used.
     method(dalvik.system.VMRuntime::class.java, "notifyStartupCompleted", 0).on(dalvik.system.VMRuntime.getRuntime())
     write("started", JSONObject().put("package", app.name).put("activity", component.className).put("ms", ms(began)).put("stood_in", StoodIn.take()))
-    val session = Session(screen)
+    val session = Session(screen, work)
     for (step in steps) if (!Spans.of("step") { perform(step, session, stack, screen) }) return
     live?.serve(screen) { crash?.let { error("the app crashed $it") } }
   }
@@ -198,6 +198,7 @@ object HostApp {
     answer.put("ok", ok).put("ms", ms(at)).put("activities", JSONArray(stack.names)).put("home", stack.home).put("width", screen().width()).put("height", screen().height())
       .put("texts", JSONArray(screen.texts()))
       .put("stood_in", StoodIn.take())
+    if (Shaper.on) answer.put("net", Shaper.seen())
     write("step", answer)
     return ok
   }
@@ -228,7 +229,6 @@ object HostApp {
     if (WiFi.on) WiFi.trust(File(File(work, "online").readText()))
     if (WiFi.on) check(Natives.oneNetwork(Class.forName("android.net.NetworkUtils"))) { "NetworkUtils's natives were not replaced" }
     if (WiFi.on) check(Natives.resolver(Class.forName("android.net.NetworkUtils"), Resolver::class.java)) { "NetworkUtils's resolver was not replaced" }
-    if (WiFi.on) WiFi.wrapNio()
     libcore.io.Libcore.os = if (WiFi.on) HostNetwork(libcore.io.Libcore.os, work.path, mac) else Offline(libcore.io.Libcore.os, work.path)
     // What java.lang.System read of the kernel before: libraries tell Android from others by it.
     val kernel = libcore.io.Libcore.os.uname()
@@ -288,7 +288,7 @@ object HostApp {
 }
 
 /** The steps, one at a time. */
-class Session(private val screen: Screen) {
+class Session(private val screen: Screen, private val work: String) {
   /** Does [step], and puts what it has to show in [answer]. */
   fun run(step: JSONObject, answer: JSONObject) {
     fun number(k: String) = step.getDouble(k).toFloat()
@@ -305,7 +305,9 @@ class Session(private val screen: Screen) {
       "back" -> screen.back()
       "network" -> {
         if (!WiFi.on) throw StepError("the run has no network")
-        if (step.has("offline")) WiFi.turn(step.getBoolean("offline"))
+        val shape = step.getJSONObject("shape")
+        if (!shape.isNull("error")) throw StepError(shape.getString("error"))
+        Shaper.apply(work, shape)
       }
       else -> throw StepError("no step `$name`")
     }

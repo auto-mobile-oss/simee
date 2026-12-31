@@ -1432,11 +1432,13 @@ fn a_bundle_is_one_app() {
     assert!(texts.iter().any(|t| t == library), "{v:#}");
 }
 
-/// A server on 127.0.0.1 that answers every line of a connection with "got " before it, and keeps the connection.
+/// A server on 127.0.0.1 and ::1 that answers every line of a connection with "got " before it, and keeps the connection;
+/// the line "load" it answers with 1,000,000 bytes.
 fn keeping_echo() -> u16 {
     use std::io::{BufRead as _, BufReader, Write as _};
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let port = tcp.local_addr().expect("bound").port();
+    let six = std::net::TcpListener::bind(("::1", port)).expect("the same port on ::1");
     let udp = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("the same port");
     std::thread::spawn(move || {
         let mut b = [0; 64];
@@ -1444,16 +1446,19 @@ fn keeping_echo() -> u16 {
             let _ = udp.send_to(&[b"got ", &b[..n]].concat(), from);
         }
     });
-    std::thread::spawn(move || {
-        for one in tcp.incoming().flatten() {
-            std::thread::spawn(move || {
-                for line in BufReader::new(&one).lines() {
-                    let Ok(line) = line else { break };
-                    let _ = (&one).write_all(format!("got {line}\n").as_bytes());
-                }
-            });
-        }
-    });
+    for listener in [tcp, six] {
+        std::thread::spawn(move || {
+            for one in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    for line in BufReader::new(&one).lines() {
+                        let Ok(line) = line else { break };
+                        let answer = if line == "load" { vec![b'x'; 1_000_000] } else { format!("got {line}\n").into_bytes() };
+                        let _ = (&one).write_all(&answer);
+                    }
+                });
+            }
+        });
+    }
     port
 }
 
@@ -1463,15 +1468,9 @@ fn said_at(v: &Value, i: usize) -> Vec<String> {
     texts.filter(|t| t.starts_with("SHAPING")).flat_map(str::lines).map(str::to_owned).collect()
 }
 
-/// The network goes and comes back between two steps (#6177), for Java, Kotlin and the app's own library, against a
-/// server on this host.
-#[test]
-#[ignore = "needs host ART, a system image and the SDK's build tools"]
-fn the_network_goes_and_comes_back() {
-    let Some(_) = sdk() else { return };
-    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-shaping");
-    let at = keeping_echo();
-    std::fs::write(dir.join("port"), at.to_string()).expect("written");
+/// The shaping fixture, packed with the server's port, and a run of it with `hosts` for its names.
+fn shaping(dir: &sim_core::scratch::Scratch, hosts: Value) -> impl Fn(&[&str], &[&str]) -> Value {
+    std::fs::write(dir.join("port"), keeping_echo().to_string()).expect("written");
     let apk = dir.join("app.apk");
     let files = [
         ("classes.dex", fixture().join("Broadcasts.dex")),
@@ -1480,8 +1479,8 @@ fn the_network_goes_and_comes_back() {
         ("lib/x86_64/libnetwork.so", fixture().join("libnetwork.x86_64.so")),
     ];
     pack(&fixture().join("AndroidManifest.xml"), &files, &apk).expect("an APK");
-    let dns = json!({"hosts": {"api.simee.invalid": "127.0.0.1"}}).to_string();
-    let run = |more: &[&str], steps: &[&str]| {
+    let dns = json!({"hosts": hosts}).to_string();
+    move |more: &[&str], steps: &[&str]| {
         let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
         simee.arg("host-app").arg(&apk).args(["--activity", "simee.fixture.broadcasts.Shaping", "--json", "--no-sandbox", "--dns", &dns]);
         simee.args(more);
@@ -1489,10 +1488,85 @@ fn the_network_goes_and_comes_back() {
             simee.args(["--step", step]);
         }
         let out = simee.output().expect("simee runs");
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-        assert!(out.status.success(), "{v:#}");
-        v
-    };
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)))
+    }
+}
+
+/// The last line of the fixture's screen at step `i` that starts with `what`, after it.
+fn last_said(v: &Value, i: usize, what: &str) -> String {
+    let lines = said_at(v, i);
+    let found = lines.iter().rev().find_map(|l| l.strip_prefix(what));
+    found.unwrap_or_else(|| panic!("step {i} lacks {what:?}: {lines:#?}\n{v:#}")).trim().to_owned()
+}
+
+/// Latency, rate, loss, `fail` and `rules` (#6177), seen from Java, Kotlin and the app's own library, against a server on
+/// this host.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's build tools"]
+fn the_network_is_shaped() {
+    let Some(_) = sdk() else { return };
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-shaped");
+    let hosts = json!({"api.simee.invalid": "127.0.0.1", "a.simee.invalid": "::1", "b.simee.invalid": "127.0.0.1"});
+    let run = shaping(&dir, hosts);
+    let number = |v: &Value, i: usize, what: &str| last_said(v, i, what).parse::<f64>().unwrap_or_else(|e| panic!("{what}: {e}: {v:#}"));
+
+    // What an answer takes unshaped, then with 500 ms more: one round trip, and on a new connection two.
+    let v = run(&[], &["tap Open", "tap Time", "network latency_ms=500", "tap Time"]);
+    for (what, round_trips) in [("time java ", 1.0), ("time lib ", 1.0), ("time fresh ", 2.0)] {
+        let added = number(&v, 3, what) - number(&v, 1, what);
+        let want = 500.0 * round_trips;
+        assert!((added - want).abs() <= want / 10.0, "{what}: {added} ms added, not {want}: {v:#}");
+    }
+    assert_eq!(v["steps"][3]["network"]["profile"]["latency_ms"], 500, "{v:#}");
+    assert_eq!(v["steps"][1].get("network"), None, "{v:#}");
+
+    // 1,000,000 bytes at 256 kbit/s are 31.25 s.
+    // The tap blocks the app's main thread for both, so what it says is on the screen once another step has run the app.
+    let v = run(&["--network-shape", r#"{"down_kbps": 256}"#, "--timeout-s", "200"], &["tap Load", "tap State"]);
+    for what in ["load java ", "load lib "] {
+        let took = number(&v, 1, what);
+        assert!((took - 31_250.0).abs() <= 3_125.0, "{what}: {took} ms: {v:#}");
+    }
+
+    // Every datagram dropped, then none.
+    let v = run(&["--network-shape", r#"{"loss_pct": 100}"#], &["tap Drop", "network loss_pct=0", "tap Drop"]);
+    for what in ["drop java ", "drop lib "] {
+        assert_eq!((number(&v, 0, what), number(&v, 2, what)), (0.0, 20.0), "{what}: {v:#}");
+    }
+
+    // Two lookups of one host fail, and then it answers.
+    let fail = r#"network fail={"kind":"dns","host":"api.simee.invalid","limit":2}"#;
+    let v = run(&[], &[fail, "tap Look", fail, "tap LookLib"]);
+    assert_eq!(last_said(&v, 1, "look java "), "UnknownHostException UnknownHostException 127.0.0.1", "{v:#}");
+    assert_eq!(last_said(&v, 3, "look lib "), "1 1 0", "{v:#}");
+    for i in [1, 3] {
+        assert_eq!(v["steps"][i]["network"]["hits"], 2, "{v:#}");
+        assert_eq!(v["steps"][i]["network"]["fail"]["ended"], true, "{v:#}");
+    }
+
+    // One host stays online: the phone keeps its network, and only the others can't be reached.
+    let rules = r#"network offline=true rules=[{"pattern":"a.simee.invalid","offline":false}]"#;
+    let v = run(&[], &[rules, "tap State", "tap Hosts"]);
+    assert!(last_said(&v, 1, "state ").starts_with("active true"), "{v:#}");
+    assert_eq!(last_said(&v, 2, "host a.simee.invalid "), "got h", "{v:#}");
+    assert_eq!(last_said(&v, 2, "host b.simee.invalid "), "UnknownHostException", "{v:#}");
+    assert_eq!(last_said(&v, 2, "host 127.0.0.1 "), "ConnectException", "{v:#}");
+
+    // A step that is refused ends the run at it.
+    let v = run(&[], &["tap State", "network loss_pct=200", "tap State"]);
+    assert_eq!(v["status"], "step_failed", "{v:#}");
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("out of range")), "{v:#}");
+    assert_eq!(v["steps"].as_array().map(Vec::len), Some(2), "{v:#}");
+}
+
+/// The network goes and comes back between two steps (#6177), for Java, Kotlin and the app's own library, against a
+/// server on this host.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's build tools"]
+fn the_network_goes_and_comes_back() {
+    let Some(_) = sdk() else { return };
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-shaping");
+    let run = shaping(&dir, json!({"api.simee.invalid": "127.0.0.1"}));
     let steps = [
         "tap State",
         "tap Open",
@@ -1531,7 +1605,7 @@ fn the_network_goes_and_comes_back() {
         "ask java ConnectException",
         "ask nio ConnectException",
         "ask udp ",
-        "ask nio udp ConnectException",
+        "ask nio udp SocketException",
         "ask name UnknownHostException",
         "ask lib tcp errno 101; udp errno 101; name 7",
     ] {
