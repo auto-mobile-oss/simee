@@ -41,11 +41,6 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `screen_awake` (#2463). Native: simee's guest agent writes the settings, from API 30. Stock:
     // adb's `svc power stayon` and `settings`. iOS has one path (nothing changes) and refuses `backend`.
     ("screen_awake", Platform::Android, Support::Since(30), Support::All),
-    // `locale` (#5160). Native: simee's guest agent hands the framework the languages, or its own again for
-    // right-to-left (`updatePersistentConfiguration`, what Settings calls), and open apps keep running. Stock: adb's
-    // `settings` and `am restart`, which stops every app. The other settings are adb's commands, by stock only.
-    // iOS has one path and refuses `backend`.
-    ("locale", Platform::Android, Support::Since(30), Support::All),
     // `content` (#2476, #2775). Native: simee's guest agent (the settings agent, an app_process
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.
@@ -130,8 +125,6 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `android_test` (#5475): the same `am instrument` lines on each device, native over simee's own adb
     // client (devices simee's emu runs), stock through the `adb` binary.
     ("android_test", Platform::Android, Support::All, Support::All),
-    // `car_prepare` (#3354) installs the splits it picked through `install`'s two paths.
-    ("car_prepare", Platform::Android, Support::All, Support::All),
     // `ble_peripheral` (#2524). Native: emu's console `ble`, a peripheral on the netsimd the guest's Bluetooth joined. Stock:
     // none; neither adb nor the stock emulator's console can start one, so `backend: stock` answers `unsupported`.
     ("ble_peripheral", Platform::Android, Support::All, Support::Missing),
@@ -300,10 +293,6 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // it with `xcodebuild test-without-building`, the one way an XCUITest runs (simee has no
     // testmanagerd client), and read `/health` on the host's loopback.
     ("ctrlproxy", Platform::Ios, Support::All, Support::All),
-    // `ctrlproxy` on Android (#3324): CtrlProxy's APK and accessibility service. Both paths are adb's
-    // `install -r`, `settings` and `dumpsys`: native over simee's own adb client (a device simee's emu
-    // runs), stock through the `adb` binary. The status probe's port forward is the binary's on both.
-    ("ctrlproxy", Platform::Android, Support::All, Support::All),
     // `containers`, `certs` and `cert_remove` on iOS (#2743). Native: the in-process bplist reader
     // for each container's metadata and rusqlite on trustd's `TrustStore.sqlite3`, no host tool.
     // Stock: the host's `plutil` per container and the `sqlite3` CLI. Android's have one path (adb)
@@ -530,8 +519,6 @@ mod tests {
                         include_str!("screen_reader_nav.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("android.rs"),
-                        include_str!("android_locale.rs"),
-                        include_str!("android_ctrlproxy.rs"),
                         include_str!("prototype.rs"),
                         include_str!("ble_peripheral.rs"),
                         include_str!("add_files.rs"),
@@ -540,7 +527,6 @@ mod tests {
                         include_str!("host_app.rs"),
                         include_str!("host_test.rs"),
                         include_str!("android_test.rs"),
-                        include_str!("android_car_prepare.rs"),
                         include_str!("system_alert.rs")
                     )
                 }

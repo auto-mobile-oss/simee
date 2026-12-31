@@ -6,6 +6,10 @@
    crates/emu-vmm/src/hv/soft_arm/native_el0.rs, as docs/design/arm64-translator.md "The stub"
    describes them. Configs and how to run: docs/specs/README.md.
 
+   What one thread's reports, takes and resumes may do is data in crates/emu-stubproto, proved in
+   verify/. This model is about what that proof leaves out: the order of the calls and the other
+   threads and processes.
+
    One supervisor thread makes every `ptrace` request, so it is in one call at a time (`op`).
    Stub 1 is spawned; stub 2 is a fork of it. A thread of a stub runs its start-up code, says so in
    its mailbox and spins. The supervisor traces it, and from then on it runs guest code only between

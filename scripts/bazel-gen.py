@@ -36,6 +36,7 @@ ROOTS = [
     "simee-emu-pciaddr",
     "simee-emu-peermem",
     "simee-emu-pipeframe",
+    "simee-emu-stubproto",
     "simee-emu-ticks",
     "simee-emu-virtq",
     "simee-emu-vsockcredit",

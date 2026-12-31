@@ -141,7 +141,9 @@ Bounds: 2 keys with 2 values, 5 reads, and one each of restart, dropped diff and
 `NativeStub.tla` models the events and requests between the supervisor and its stub processes, for native arm64 user
 code ([docs/design/arm64-translator.md](../design/arm64-translator.md) "The stub"; #6234): `spawn`, `started`,
 `fork`, `wait`, `resume`, `kick`, the mapper requests and `Drop` in `crates/emu-arm64stub`, and the run loop and the
-board's request in `crates/emu-vmm/src/hv/soft_arm`.
+board's request in `crates/emu-vmm/src/hv/soft_arm`. What one thread's reports, takes and resumes may do is data in
+`crates/emu-stubproto`, proved in `verify/` ([docs/verification.md](../verification.md)); this model covers what that
+proof leaves out, the order of the calls and the other threads and processes.
 
 What is modeled: one supervisor thread, in one call at a time; a stub and one fork of it; start-up up to the first
 stop of each vCPU thread; stops and resumes; a kick, pending on a stopped thread; group stops; the wait's time limit

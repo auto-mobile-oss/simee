@@ -18,6 +18,7 @@ import Simee.Ticks.Proofs
 import Simee.Peermem.Proofs
 import Simee.Pipeframe.Proofs
 import Simee.Virtq.Proofs
+import Simee.Stubproto.Proofs
 import Simee.Vsockcredit.Proofs
 import Simee.X86math.Proofs
 import Simee.Erofsmath.Proofs
