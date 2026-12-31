@@ -2,27 +2,27 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::android_mem::*;
-    pub(super) use std::path::{Path, PathBuf};
-    pub(super) use std::time::Duration;
+    pub(super) use crate::params::{opt_bool, str_param};
     pub(super) use serde_json::{Map, Value, json};
     pub(super) use sim_android::mem::{Scan, Target};
     pub(super) use sim_android::mem_wedge::{self, Recovery, WedgeLog};
     pub(super) use sim_android::{Android, Device};
+    pub(super) use sim_api_engine::android_mem::*;
     pub(super) use sim_core::perf::record::{Manifest, Records};
     pub(super) use sim_core::perf::store::{Store, wall_ms};
     pub(super) use sim_core::platform::Platform;
     pub(super) use sim_trace::androidmem::{meminfo, native_heap, smaps, unreachable};
-    pub(super) use crate::params::{opt_bool, str_param};
+    pub(super) use std::path::{Path, PathBuf};
+    pub(super) use std::time::Duration;
 }
 use of_source::*;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+use crate::methods::{Session, call};
 use serde_json::{Value, json};
 use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
-use crate::methods::{Session, call};
 
 thread_local! {
     /// The AVD the test on this thread made: each test has its own, so the records of one (kept in the
@@ -867,7 +867,10 @@ fn a_dump_the_disk_cant_hold_is_refused_with_where_and_what_to_do() {
     let dir = PathBuf::from("/tmp").join(format!("sa-room-{}", std::process::id()));
     let e = sim_api_engine::android_mem::room(&dir, u64::MAX / 2, u64::MAX, 0).expect_err("no room");
     assert!(e.contains("free where simee keeps records") && e.contains("SIMEE_PERF_DIR") && e.contains(&dir.display().to_string()), "{e}");
-    assert!(sim_api_engine::android_mem::room(&dir, 1, u64::MAX, 0).is_ok(), "a root that doesn't exist yet is judged by its nearest parent");
+    assert!(
+        sim_api_engine::android_mem::room(&dir, 1, u64::MAX, 0).is_ok(),
+        "a root that doesn't exist yet is judged by its nearest parent"
+    );
     // The headroom is kept free too.
     assert!(sim_api_engine::android_mem::room(&dir, u64::MAX / 4, u64::MAX, u64::MAX / 2).is_err());
 }
@@ -883,18 +886,32 @@ fn a_dump_over_the_stores_record_budget_is_refused_before_it_is_pulled() {
     own.set_retention(&Retention { records_gb: 1e-7, ..Retention::default() }).expect("retention");
     let android = s.android.backend().clone();
     let d = android.device(&device()).expect("device");
-    let e = sim_api_engine::android_mem::heap(&android, &d, &json!({"pid": 4321}), &sim_api_engine::android_mem::options("mem_heap", &json!({})).expect("options"), &own)
-        .expect_err("over budget");
+    let e = sim_api_engine::android_mem::heap(
+        &android,
+        &d,
+        &json!({"pid": 4321}),
+        &sim_api_engine::android_mem::options("mem_heap", &json!({})).expect("options"),
+        &own,
+    )
+    .expect_err("over budget");
     assert!(e.contains("records_gb") && e.contains("perf_retention") && e.contains("deleted as it is added"), "{e}");
     assert!(!adb.calls().iter().any(|c| c.starts_with("pull ")), "nothing was pulled");
     assert!(std::fs::read_dir(own.root().join("records").join(device())).map_or(true, |d| d.count() == 0), "no record directory is left");
     // The same dump under the default budget is kept.
     own.set_retention(&Retention::default()).expect("retention");
-    let kept =
-        sim_api_engine::android_mem::heap(&android, &d, &json!({"pid": 4321}), &sim_api_engine::android_mem::options("mem_heap", &json!({})).expect("options"), &own).expect("kept");
+    let kept = sim_api_engine::android_mem::heap(
+        &android,
+        &d,
+        &json!({"pid": 4321}),
+        &sim_api_engine::android_mem::options("mem_heap", &json!({})).expect("options"),
+        &own,
+    )
+    .expect("kept");
     assert_eq!(kept["record"]["kind"], "hprof");
     // The budget is the store's `records_gb`, in bytes; a dump of exactly that fits.
-    assert!(sim_api_engine::android_mem::room(&root, 100, 100, 0).is_ok() && sim_api_engine::android_mem::room(&root, 101, 100, 0).is_err());
+    assert!(
+        sim_api_engine::android_mem::room(&root, 100, 100, 0).is_ok() && sim_api_engine::android_mem::room(&root, 101, 100, 0).is_err()
+    );
     std::fs::remove_dir_all(root).ok();
 }
 

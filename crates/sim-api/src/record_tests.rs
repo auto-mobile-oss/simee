@@ -45,6 +45,7 @@ fn a_request_to_the_owner_is_looked_up_in_the_device_set_it_names() {
 #[cfg(unix)]
 #[test]
 fn the_owners_socket_speaks_the_apis_lines_both_ways() {
+    crate::table::register_table();
     let dir = sim_core::scratch::Scratch::short("sa-owner");
     let socket = dir.join("o.sock");
     let listener = sim_api_core::transport::Listener::bind(&socket).unwrap();
@@ -149,6 +150,7 @@ impl crate::stream::Media for OneFrame {
 /// The dispatcher itself: a real `tap` on a fake running device, with a fake take on it.
 #[test]
 fn the_dispatcher_writes_the_event_of_a_real_call_and_nothing_for_a_read_or_another_device() {
+    crate::table::register_table();
     use std::sync::Arc;
 
     use sim_android::testing::fake_emulator;

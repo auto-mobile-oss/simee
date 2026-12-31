@@ -2,17 +2,16 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::links::*;
-    pub(super) use sim_prefs_links::links::*;
-    pub(super) use serde_json::{Value, json};
-    pub(super) use sim_core::link::{self, Pair, Record};
-    pub(super) use sim_core::platform::Platform;
     pub(super) use crate::params::{str_param, strings};
     pub(super) use crate::session::Session;
+    pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_engine::links::*;
+    pub(super) use sim_core::link::{self, Pair, Record};
+    pub(super) use sim_core::platform::Platform;
     pub(super) use sim_prefs_links::links::records::{Dev, RecordHost};
+    pub(super) use sim_prefs_links::links::*;
 }
 use of_source::*;
-
 
 #[test]
 fn the_docs_and_schemas_agree_with_the_method_table() {

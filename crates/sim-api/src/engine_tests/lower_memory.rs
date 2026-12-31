@@ -2,10 +2,10 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::lower_memory::*;
     pub(super) use crate::Session;
     pub(super) use crate::params::opt_bool;
     pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_engine::lower_memory::*;
     pub(super) use sim_core::lower_memory::{Answer, Choice, ENV, FLAG, Host, LOWER_MB, SIZE_ENV, choice, decide, question};
 }
 use of_source::*;

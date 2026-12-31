@@ -1,12 +1,12 @@
 //! [`Session`]: what one caller of the method table keeps between its calls. Below the table
 //! (`methods`), so the drivers name it without naming the table (#2633).
 
+#[cfg(all(any(test, feature = "testing"), unix))]
+use crate::progress::BootHook;
 #[cfg(any(test, feature = "testing"))]
 use serde_json::{Value, json};
 #[cfg(all(any(test, feature = "testing"), unix))]
 use sim_core::platform::Platform;
-#[cfg(all(any(test, feature = "testing"), unix))]
-use crate::progress::BootHook;
 
 /// Per-connection state: each backend's service connection, created on first use.
 #[cfg_attr(not(any(test, feature = "testing")), derive(Default))]
@@ -188,8 +188,7 @@ pub fn android_session_at(root: &std::path::Path) -> Session {
         let d = sdk.join("system-images").join(dir);
         std::fs::create_dir_all(&d).expect("image dir");
         std::fs::write(d.join("system.img"), b"s").expect("system.img");
-        std::fs::write(d.join("source.properties"), format!("AndroidVersion.ApiLevel=36\nSystemImage.TagId={image_tag}\n"))
-            .expect("props");
+        std::fs::write(d.join("source.properties"), format!("AndroidVersion.ApiLevel=36\nSystemImage.TagId={image_tag}\n")).expect("props");
     }
     let env = emu_avd::Env { sdk_root: Some(sdk), avd_home: root.join("avd") };
     let mut android = sim_android::Android::new(env);

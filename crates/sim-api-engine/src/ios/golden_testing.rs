@@ -1,10 +1,10 @@
 //! A fake of the devices a golden is built on, for this module's tests and the table's.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use super::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use super::*;
 
 /// Simulators by UDID, on or off, whose boots come up at once and settle or never do. The
 /// settle wait is the real one, on [`never_quiet`](crate::settle::testing::never_quiet)'s tree.

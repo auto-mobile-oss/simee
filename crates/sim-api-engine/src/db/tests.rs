@@ -881,7 +881,6 @@ fn the_android_scripts_run_under_a_posix_shell() {
     assert_eq!(outcome(&ran, None), Err("path escapes the container".into()));
 }
 
-
 #[test]
 fn root_reads_a_copy_and_only_reads() {
     assert!(!root_param("db_query", &json!({})).expect("takes root"));

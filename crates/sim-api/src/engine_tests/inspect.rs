@@ -2,18 +2,16 @@
 
 mod of_source {
     #![allow(unused_imports)]
+    pub(super) use serde::{Deserialize, Serialize};
+    pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_core::owner_files::write_owner_only;
+    pub(super) use sim_api_core::process::alive;
     pub(super) use sim_api_engine::inspect::*;
+    pub(super) use sim_netshape::proxy::Proxy;
     pub(super) use std::collections::{HashMap, HashSet};
     pub(super) use std::path::PathBuf;
     pub(super) use std::sync::{Mutex, PoisonError};
-    pub(super) use serde::{Deserialize, Serialize};
-    pub(super) use serde_json::{Value, json};
-    pub(super) use sim_netshape::proxy::Proxy;
-    pub(super) use sim_api_core::owner_files::write_owner_only;
-    pub(super) use sim_api_core::process::alive;
 }
-
-
 
 #[test]
 fn body_limits_and_listings() {
@@ -23,7 +21,9 @@ fn body_limits_and_listings() {
     assert!(sim_api_engine::inspect::body_limit(&json!({"body_limit": 10})).is_err());
     assert!(sim_api_engine::inspect::body_limit(&json!({"body_limit": "big"})).is_err());
     assert_eq!(sim_api_engine::inspect::flows("none-such", &json!({}), "no proxy"), Err("no proxy".into()));
-    assert!(sim_api_engine::inspect::flows("none-such", &json!({"bodies": true}), "no proxy").expect_err("bodies").contains("reveal: true"));
+    assert!(
+        sim_api_engine::inspect::flows("none-such", &json!({"bodies": true}), "no proxy").expect_err("bodies").contains("reveal: true")
+    );
     assert_eq!(sim_api_engine::inspect::state("none-such"), (false, Vec::new()));
     assert!(!sim_api_engine::inspect::stop("none-such"));
     sim_api_engine::inspect::set_owned("k", true);
@@ -90,7 +90,11 @@ fn mock_rules_are_set_listed_and_cleared() {
     sim_api_engine::inspect::mock("mock-dev", &json!({"rules": [a], "expect": seen}), "no proxy").expect("fresh listing");
     let stale = sim_api_engine::inspect::mock("mock-dev", &json!({"rules": [], "expect": seen}), "no proxy").expect_err("stale listing");
     assert!(stale.contains("changed since"), "{stale}");
-    assert_eq!(sim_api_engine::inspect::mocks("mock-dev", "no proxy").expect("list")["rules"], json!([a]), "a refused set leaves the rules");
+    assert_eq!(
+        sim_api_engine::inspect::mocks("mock-dev", "no proxy").expect("list")["rules"],
+        json!([a]),
+        "a refused set leaves the rules"
+    );
     assert!(err(json!({"expect": []})).contains("goes with `rules`"));
     sim_api_engine::inspect::mock("mock-dev", &json!({"rules": [], "expect": [a]}), "no proxy").expect("clear against what is there");
     // `/dev/zero` as the rules file is refused, not read without end.
@@ -231,8 +235,7 @@ fn an_open_websocket_lists_its_frames_and_a_cursor_reads_only_the_new_ones() {
     f.status = Some(101);
     f.ws_open = true;
     f.ws_dropped = 4;
-    f.ws_frames =
-        (0..3).map(|n| WsFrame { at_ms: n, dir: "down".into(), opcode: "text".into(), size: 1, ..WsFrame::default() }).collect();
+    f.ws_frames = (0..3).map(|n| WsFrame { at_ms: n, dir: "down".into(), opcode: "text".into(), size: 1, ..WsFrame::default() }).collect();
     px.record_flow(f);
     sim_api_engine::inspect::with_proxies(|m| m.insert("ws-open".into(), px));
     let first = sim_api_engine::inspect::flows("ws-open", &json!({}), "none").expect("list");
@@ -290,7 +293,8 @@ fn har_exports_are_private_and_hold_secrets_only_when_asked() {
     assert_eq!(har["log"]["entries"][0]["request"]["url"], "https://api.test/item/2?token=[redacted]");
     assert_eq!(har["log"]["_simee"]["flows_dropped"], 3);
     // Asked for: bodies and credentials as sent.
-    let out = sim_api_engine::inspect::har("har", "dev", &json!({"path": path.to_str(), "bodies": true, "reveal": true}), "x").expect("har");
+    let out =
+        sim_api_engine::inspect::har("har", "dev", &json!({"path": path.to_str(), "bodies": true, "reveal": true}), "x").expect("har");
     assert_eq!((out["bodies"].as_bool(), out["reveal"].as_bool()), (Some(true), Some(true)));
     let har: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
     assert_eq!(har["log"]["entries"][0]["response"]["content"]["text"], "body");
@@ -383,10 +387,16 @@ fn replays_go_through_the_proxy_and_answer() {
 fn start_times_are_compared_with_a_tolerance() {
     let t = "Thu Jan  1 00:10:00 1970";
     assert!(sim_api_engine::inspect::same_start(t, t) && sim_api_engine::inspect::same_start(t, "Thu Jan 1 00:10:00 1970"));
-    assert!(sim_api_engine::inspect::same_start(t, "Thu Jan  1 00:10:03 1970") && sim_api_engine::inspect::same_start(t, "Thu Jan  1 00:09:57 1970"));
+    assert!(
+        sim_api_engine::inspect::same_start(t, "Thu Jan  1 00:10:03 1970")
+            && sim_api_engine::inspect::same_start(t, "Thu Jan  1 00:09:57 1970")
+    );
     assert!(sim_api_engine::inspect::same_start("Wed Dec 31 23:59:59 1969", "Thu Jan  1 00:00:02 1970"), "across midnight");
     assert!(sim_api_engine::inspect::same_start("Fri Feb 28 23:59:59 2025", "Sat Mar  1 00:00:02 2025"), "across a month");
-    assert!(!sim_api_engine::inspect::same_start(t, "Thu Jan  1 00:10:30 1970") && !sim_api_engine::inspect::same_start(t, "Thu Jan  1 01:10:00 1970"));
+    assert!(
+        !sim_api_engine::inspect::same_start(t, "Thu Jan  1 00:10:30 1970")
+            && !sim_api_engine::inspect::same_start(t, "Thu Jan  1 01:10:00 1970")
+    );
     assert!(!sim_api_engine::inspect::same_start(t, "Fri Jan  2 00:10:00 1970"));
     // What doesn't parse is compared as text, as before.
     assert!(sim_api_engine::inspect::same_start("unreadable", "unreadable") && !sim_api_engine::inspect::same_start("unreadable", t));
@@ -409,9 +419,7 @@ fn listings_redact_what_is_secret_and_show_what_is_not() {
     let listed = sim_api_engine::inspect::flows("precise", &json!({}), "none").expect("list");
     assert_eq!(
         listed[0]["url"],
-        json!(
-            "https://api.test/p?author=ann&sort_key=n&session_id=[redacted]&sid=[redacted]&ticket=[redacted]&next=[redacted]&code=US"
-        )
+        json!("https://api.test/p?author=ann&sort_key=n&session_id=[redacted]&sid=[redacted]&ticket=[redacted]&next=[redacted]&code=US")
     );
     assert_eq!(listed[0]["request_headers"], json!([["X-Goog-AuthUser", "1"], ["WWW-Authenticate", "Bearer"]]));
     sim_api_engine::inspect::with_proxies(|m| m.remove("precise"));
@@ -439,7 +447,11 @@ fn records_survive_their_process_and_are_leftovers_once_it_is_gone() {
     assert!(sim_api_engine::inspect::state_json(key).get("stale").is_some());
     // Written by a process that is alive: not ours to call stale.
     let ppid = std::os::unix::process::parent_id();
-    let parent = sim_api_engine::inspect::Record { pid: ppid, pid_start: sim_api_engine::inspect::process_start(ppid).unwrap_or_default(), ..r.clone() };
+    let parent = sim_api_engine::inspect::Record {
+        pid: ppid,
+        pid_start: sim_api_engine::inspect::process_start(ppid).unwrap_or_default(),
+        ..r.clone()
+    };
     sim_api_engine::inspect::write_record(key, &parent).expect("write");
     assert!(sim_api_engine::inspect::state_json(key).get("stale").is_none());
     assert_eq!(sim_api_engine::inspect::state_json(key)["inspected_by"], serde_json::json!(parent.pid));

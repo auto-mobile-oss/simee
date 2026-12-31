@@ -52,11 +52,7 @@ pub fn wanted(p: &Value) -> Result<bool, String> {
     Ok(opt_bool(p, "highlights")?.unwrap_or(false))
 }
 
-pub fn screenshot(
-    s: &mut Session,
-    p: &Value,
-    shoot: impl FnOnce(&mut Session, &Value) -> Result<Value, String>,
-) -> Result<Value, String> {
+pub fn screenshot(s: &mut Session, p: &Value, shoot: impl FnOnce(&mut Session, &Value) -> Result<Value, String>) -> Result<Value, String> {
     let (_, device) = crate::table::resolve(s, p)?;
     let store = store()?;
     shot_with(&store, &device, now_ms(), p, |p| shoot(s, p))

@@ -2,11 +2,11 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::android_notify::*;
+    pub(super) use crate::params::{need_str, opt_bool, str_param};
     pub(super) use serde_json::{Map, Value, json};
     pub(super) use sim_android::notify::{Extra, FcmMessage, NOMATCH_FINGER};
     pub(super) use sim_android::{Android, Device};
-    pub(super) use crate::params::{need_str, opt_bool, str_param};
+    pub(super) use sim_api_engine::android_notify::*;
 }
 use of_source::*;
 
@@ -171,9 +171,19 @@ fn a_match_with_nothing_enrolled_says_so() {
     let none = sim_api_engine::android_notify::touched("match", 1, Some(0));
     assert_eq!(none["enrolled_count"], json!(0));
     assert!(none["note"].as_str().expect("note").contains("no fingerprint is enrolled"), "{none}");
-    assert_eq!(sim_api_engine::android_notify::touched("match", 2, Some(1)), json!({"action": "match", "finger_id": 2, "enrolled_count": 1}));
-    assert_eq!(sim_api_engine::android_notify::touched("nomatch", 99, Some(0)), json!({"action": "nomatch", "finger_id": 99, "enrolled_count": 0}));
-    assert_eq!(sim_api_engine::android_notify::touched("match", 1, None), json!({"action": "match", "finger_id": 1}), "a count that can't be read");
+    assert_eq!(
+        sim_api_engine::android_notify::touched("match", 2, Some(1)),
+        json!({"action": "match", "finger_id": 2, "enrolled_count": 1})
+    );
+    assert_eq!(
+        sim_api_engine::android_notify::touched("nomatch", 99, Some(0)),
+        json!({"action": "nomatch", "finger_id": 99, "enrolled_count": 0})
+    );
+    assert_eq!(
+        sim_api_engine::android_notify::touched("match", 1, None),
+        json!({"action": "match", "finger_id": 1}),
+        "a count that can't be read"
+    );
 }
 
 #[test]

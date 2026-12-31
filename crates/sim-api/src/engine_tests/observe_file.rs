@@ -2,30 +2,30 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::observe::*;
-    pub(super) use std::collections::{HashMap, VecDeque};
-    pub(super) use std::path::PathBuf;
-    pub(super) use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-    pub(super) use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
-    pub(super) use std::time::{Duration, Instant};
+    pub(super) use crate::params::{need_str, opt_bool, str_param};
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_a11y::act::{Act, Acted, Global};
     pub(super) use sim_a11y::observe_view::{self, DisplaySel, ViewKey};
     pub(super) use sim_a11y::wire::{Frame, ObserveFrame};
     pub(super) use sim_android::Android;
-    pub(super) use sim_core::platform::Platform;
-    pub(super) use sim_core::ui_events::{Dedupe, Kind, UiEvent};
+    pub(super) use sim_api_engine::observe::*;
     pub(super) use sim_core::backend::Requested;
     pub(super) use sim_core::frame_stamp::{Prints, Stamp};
-    pub(super) use crate::params::{need_str, opt_bool, str_param};
+    pub(super) use sim_core::platform::Platform;
+    pub(super) use sim_core::ui_events::{Dedupe, Kind, UiEvent};
+    pub(super) use std::collections::{HashMap, VecDeque};
+    pub(super) use std::path::PathBuf;
+    pub(super) use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    pub(super) use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+    pub(super) use std::time::{Duration, Instant};
 }
 mod of_file {
     #![allow(unused_imports)]
     pub(super) use super::of_source::*;
+    pub(super) use crate::methods;
+    pub(super) use sim_core::ui_events::{Kind, UiEvent};
     pub(super) use std::sync::atomic::AtomicUsize;
     pub(super) use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-    pub(super) use sim_core::ui_events::{Kind, UiEvent};
-    pub(super) use crate::methods;
 }
 use of_file::*;
 
@@ -38,8 +38,8 @@ fn every_method_is_listed_for_its_platforms() {
     }
 }
 
-use sim_api_engine::observe::testing::*;
 use sim_api_engine::observe::METHODS;
+use sim_api_engine::observe::testing::*;
 
 /// A session with one Android AVD, `pixel`, not running.
 fn avd_session(tag: &str) -> (methods::Session, std::path::PathBuf) {

@@ -2,20 +2,19 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::refuse_early::*;
-    pub(super) use std::time::Duration;
-    pub(super) use serde_json::{Value, json};
-    pub(super) use sim_core::duo::Display;
-    pub(super) use sim_core::gesture::ScreenEdge;
-    pub(super) use sim_core::ios_status_bar::StatusBar;
-    pub(super) use sim_core::platform::Platform;
     pub(super) use crate::params::{
         button, crown_delta, display, need_bool, need_f64, need_str, opt_bool, opt_edge, opt_u64, pencil_request, pointer_request,
         remote_swipe_samples, scroll_params, str_param, swipe_samples, tap_samples, touch_sample,
     };
+    pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_engine::refuse_early::*;
+    pub(super) use sim_core::duo::Display;
+    pub(super) use sim_core::gesture::ScreenEdge;
+    pub(super) use sim_core::ios_status_bar::StatusBar;
+    pub(super) use sim_core::platform::Platform;
+    pub(super) use std::time::Duration;
 }
 use of_source::*;
-
 
 #[test]
 fn a_status_bar_value_given_alone_is_applied_over_what_is_held() {
@@ -177,8 +176,7 @@ fn android_refuses_the_calls_its_handlers_refuse_by_parameters_and_nothing_valid
     assert!(refused("port_reverse", json!({"action": "add"})).contains("add needs `device_port`"));
     assert!(refused("port_reverse", json!({"action": "remove"})).contains("remove needs `device_port`"));
     assert!(
-        refused("port_reverse", json!({"action": "remove", "device_port": 1, "host_port": 2}))
-            .contains("remove takes `device_port` only")
+        refused("port_reverse", json!({"action": "remove", "device_port": 1, "host_port": 2})).contains("remove takes `device_port` only")
     );
     assert!(refused("port_reverse", json!({"action": "swap"})).contains("takes add, list or remove"));
     for ok in [
@@ -270,9 +268,7 @@ fn android_certificates_db_and_files_are_refused_by_parameters_alone() {
     assert!(refused("db_query", with(json!({"path": "a.db", "sql": ""}))).contains("`sql` is empty"));
     assert!(refused("db_query", with(json!({"path": "a.db", "sql": ".tables"}))).contains("dot-commands"));
     assert!(refused("db_query", with(json!({"path": "a.db", "sql": "select 1", "limit": 0}))).contains("`limit`"));
-    assert!(
-        refused("db_query", with(json!({"path": "a.db", "sql": "select 1", "params": [1]}))).contains("`params` must be an object")
-    );
+    assert!(refused("db_query", with(json!({"path": "a.db", "sql": "select 1", "params": [1]}))).contains("`params` must be an object"));
     assert!(refused("db_query", with(json!({"path": "a.db", "sql": "select 1", "if_changed": 3}))).contains("`if_changed`"));
     assert!(refused("db_query", with(json!({"sql": "select 1"}))).contains("`path`"));
     assert!(
@@ -348,8 +344,7 @@ fn ios_refuses_certificates_db_files_and_clone_by_parameters_alone() {
     assert!(refused("write", json!({"path": "a"})).contains("give `text` or `base64`"));
     assert!(refused("db_list", json!({"bundle_id": "a.b", "root": true})).contains("`root` is Android's"));
     assert!(
-        refused("db_exec", json!({"bundle_id": "a.b", "path": "a.db", "sql": "x", "stop_app": true}))
-            .contains("`stop_app` is Android's")
+        refused("db_exec", json!({"bundle_id": "a.b", "path": "a.db", "sql": "x", "stop_app": true})).contains("`stop_app` is Android's")
     );
     assert!(refused("db_query", json!({"bundle_id": "a.b", "path": "a.db", "sql": "x", "limit": 0})).contains("`limit`"));
     for ok in [
@@ -408,7 +403,10 @@ fn unparking_with_parameters() -> Vec<(&'static str, &'static [Platform])> {
 /// Methods whose parameter-only refusals are still made after the unpark (a baseline that only
 /// shrinks: `refuse_early_later.txt`).
 fn later() -> Vec<&'static str> {
-    sim_api_engine::SOURCE_REFUSE_EARLY_LATER_TXT.lines().filter_map(|l| Some(l.split('#').next()?.trim()).filter(|n| !n.is_empty())).collect()
+    sim_api_engine::SOURCE_REFUSE_EARLY_LATER_TXT
+        .lines()
+        .filter_map(|l| Some(l.split('#').next()?.trim()).filter(|n| !n.is_empty()))
+        .collect()
 }
 
 #[test]
@@ -433,10 +431,7 @@ fn every_unparking_method_with_parameters_is_checked_early_or_listed_as_later() 
         .copied()
         .filter(|m| known.iter().find(|(k, _)| k == m).is_none_or(|(k, platforms)| platforms.iter().all(|pl| covered(*pl, k))))
         .collect();
-    assert!(
-        stale.is_empty(),
-        "delete these from `refuse_early_later.txt`: they are checked early now, or not a device method: {stale:?}"
-    );
+    assert!(stale.is_empty(), "delete these from `refuse_early_later.txt`: they are checked early now, or not a device method: {stale:?}");
     let mut sorted = later.clone();
     sorted.sort_unstable();
     assert_eq!(sorted, later, "keep `refuse_early_later.txt` sorted");

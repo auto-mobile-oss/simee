@@ -14,7 +14,6 @@ use sim_prototype::web_page::{PageImage, render_page};
 use crate::params::{need_str, opt_bool, str_param};
 use crate::prototype::{Kept, kept};
 use crate::session::Session;
-use crate::table::resolve;
 
 pub const METHODS: &[&str] = &["prototype_export"];
 
@@ -23,6 +22,12 @@ pub fn is_method(method: &str) -> bool {
 }
 
 pub fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
+    call_with(crate::table::resolve, s, p)
+}
+
+/// [`call`] resolving a named `device` with `resolve`.
+#[doc(hidden)]
+pub(crate) fn call_with(resolve: crate::table::Resolve, s: &mut Session, p: &Value) -> Result<Value, String> {
     let bad = |why: &str| Err(coded("bad_request", why));
     let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
     need_str(p, "format")?;

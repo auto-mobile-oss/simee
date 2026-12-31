@@ -2,17 +2,17 @@
 
 mod of_source {
     #![allow(unused_imports)]
+    pub(super) use crate::device_queue::{self, Ticket};
+    pub(super) use crate::params::str_param;
+    pub(super) use crate::session::Session;
+    pub(super) use serde_json::{Value, json};
     pub(super) use sim_api_engine::lease::*;
+    pub(super) use sim_core::device_lease::{self, Caller, ConnId, Holder, Leases};
+    pub(super) use sim_core::device_lease_store::{Store, UpdateError, now_ms};
     pub(super) use std::cell::Cell;
     pub(super) use std::collections::{BTreeMap, HashSet};
     pub(super) use std::sync::atomic::{AtomicU32, Ordering};
     pub(super) use std::sync::{Mutex, OnceLock};
-    pub(super) use serde_json::{Value, json};
-    pub(super) use sim_core::device_lease::{self, Caller, ConnId, Holder, Leases};
-    pub(super) use sim_core::device_lease_store::{Store, UpdateError, now_ms};
-    pub(super) use crate::device_queue::{self, Ticket};
-    pub(super) use crate::params::str_param;
-    pub(super) use crate::session::Session;
 }
 use of_source::*;
 
@@ -204,6 +204,7 @@ fn calls_inside_an_admitted_call_are_not_refused() {
 /// Only the short input methods queue: a long-running or streaming one never holds a device's turn.
 #[test]
 fn only_input_methods_are_ordered() {
+    crate::table::register_table();
     for m in ORDERED {
         assert_eq!(crate::catalog::group(m), Some(crate::catalog::Group::Input), "{m}");
         assert!(takes_device(m), "{m}");
@@ -228,22 +229,19 @@ fn parameters_are_checked() {
     let mut s = Session::default();
     assert!(call(&mut s, "device_lease", &json!({"device": d, "action": "acquire"})).expect_err("owner").contains("needs `owner`"));
     assert!(
-        call(&mut s, "device_lease", &json!({"device": d, "action": "grab", "owner": "a"}))
-            .expect_err("action")
-            .contains("unknown action")
+        call(&mut s, "device_lease", &json!({"device": d, "action": "grab", "owner": "a"})).expect_err("action").contains("unknown action")
     );
     assert!(call(&mut s, "device_lease", &json!({"device": d, "action": "acquire", "owner": "a", "ttl_s": 0})).is_err());
     assert!(call(&mut s, "device_lease", &json!({"device": d, "action": "acquire", "owner": "a", "ttl_s": 99999})).is_err());
     // Observers need a connection of their own.
     assert!(
-        call(&mut s, "device_lease", &json!({"device": d, "action": "observe"}))
-            .expect_err("no connection")
-            .contains("socket connection")
+        call(&mut s, "device_lease", &json!({"device": d, "action": "observe"})).expect_err("no connection").contains("socket connection")
     );
 }
 
 #[test]
 fn a_method_without_a_device_is_never_gated() {
+    crate::table::register_table();
     assert!(!takes_device("prototype_export"), "it reads and writes only the host");
     assert!(!takes_device("farm_ceiling") && !takes_device("create") && !takes_device("devices"));
     assert!(takes_device("tap") && takes_device("boot") && takes_device("device_lease"));
@@ -253,6 +251,7 @@ fn a_method_without_a_device_is_never_gated() {
 /// from elsewhere waits, and a read never does.
 #[test]
 fn a_mutating_call_holds_its_devices_turn() {
+    crate::table::register_table();
     let d = udid(8);
     let p = json!({"device": d, "x": 1, "y": 1});
     let mut s = Session::default();
@@ -340,11 +339,8 @@ fn many_clients_share_one_table_through_lease_renew_expiry_force_and_serializati
     let d = udid(9);
     let path = crate::transport::test_endpoint(&format!("simee-lease-e2e-{}.sock", std::process::id()));
     crate::serve_in_background(path.clone()).expect("bind");
-    let (mut a, mut b, mut c) = (
-        crate::Client::connect(&path).expect("a"),
-        crate::Client::connect(&path).expect("b"),
-        crate::Client::connect(&path).expect("c"),
-    );
+    let (mut a, mut b, mut c) =
+        (crate::Client::connect(&path).expect("a"), crate::Client::connect(&path).expect("b"), crate::Client::connect(&path).expect("c"));
     let mut local = Session::default();
     let tap = json!({"device": d, "x": 1, "y": 1});
     let refused = |e: &str, who: &str| e.starts_with("device_owned_by_other:") && e.contains(&format!("`{who}`"));

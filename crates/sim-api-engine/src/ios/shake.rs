@@ -78,5 +78,4 @@ mod tests {
         let why = refuse_android_params(&json!({"device": "x", "duration_ms": 500})).expect_err("refused");
         assert!(why.contains("`duration_ms` is Android's"), "{why}");
     }
-
 }

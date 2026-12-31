@@ -2,15 +2,15 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::highlight::*;
-    pub(super) use std::sync::Mutex;
-    pub(super) use serde_json::{Value, json};
-    pub(super) use sim_core::highlight::{self, MAX_SHAPES, Shape};
-    pub(super) use sim_core::highlight_store::{Active, Store, now_ms};
-    pub(super) use sim_core::platform::Platform;
     pub(super) use crate::observe::{code, coded};
     pub(super) use crate::params::{opt_bool, opt_u64, str_param};
     pub(super) use crate::session::Session;
+    pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_engine::highlight::*;
+    pub(super) use sim_core::highlight::{self, MAX_SHAPES, Shape};
+    pub(super) use sim_core::highlight_store::{Active, Store, now_ms};
+    pub(super) use sim_core::platform::Platform;
+    pub(super) use std::sync::Mutex;
 }
 use of_source::*;
 
@@ -155,8 +155,7 @@ fn gray_shot(p: &Value) -> Result<Value, String> {
 }
 
 fn red_pixels(result: &Value, key: &str) -> usize {
-    let bytes =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, result[key].as_str().expect("image")).expect("base64");
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, result[key].as_str().expect("image")).expect("base64");
     let frame = if key == "png" { sim_core::frame::decode_png(&bytes).expect("png") } else { panic!("only png here") };
     frame.rgba.chunks(4).filter(|px| px[0] > 150 && px[1] < 90).count()
 }
@@ -181,8 +180,12 @@ fn a_screenshot_with_highlights_has_the_live_shapes_drawn_and_without_them_it_is
 #[test]
 fn highlights_are_drawn_before_the_screenshot_is_shaped_and_written() {
     let st = temp("shape");
-    go(&st, json!({"shapes": [{"type": "rect", "bounds": {"x": 2, "y": 2, "width": 12, "height": 8}, "stroke_width": 2, "color": "#ff0000"}]}), 0)
-        .expect("set");
+    go(
+        &st,
+        json!({"shapes": [{"type": "rect", "bounds": {"x": 2, "y": 2, "width": 12, "height": 8}, "stroke_width": 2, "color": "#ff0000"}]}),
+        0,
+    )
+    .expect("set");
     let file = std::env::temp_dir().join(format!("simee-highlight-shot-{}.png", std::process::id()));
     let p = json!({"highlights": true, "path": file.to_str().expect("utf8"), "scale": 0.5});
     let out = shot_with(&st, "A1", 0, &p, |q| {

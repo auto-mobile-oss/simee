@@ -186,7 +186,6 @@ fn press_must_be_a_non_empty_string() {
     assert!(press_arg(&json!({"press": 3})).is_err());
 }
 
-
 /// Camera's location prompt on one API 36 emulator, read by simee's reader and by `uiautomator
 /// dump` (#2431): the parity harness finds no difference once each path's own window ids and node
 /// keys (`parity_ignored`) are left out, for a read and for each press.

@@ -827,9 +827,6 @@ fn a_caller_back_after_its_feed_went_idle_reads_that_it_ended() {
     assert_eq!(call(json!({"cursor": c0}))["ended"], true);
 }
 
-
-
-
 #[test]
 fn act_checks_its_action_and_answers_whether_it_was_accepted() {
     let fake = Fake::default();

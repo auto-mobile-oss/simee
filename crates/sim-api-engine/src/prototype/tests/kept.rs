@@ -1,5 +1,7 @@
 //! `prototype_export {id}` (#2533): shown prototypes found by id, on fake CtrlProxies.
 
+use sim_core::platform::Platform;
+
 use crate::session::Session;
 
 use super::*;
@@ -14,6 +16,11 @@ fn show(device: &str, text: &str) {
     run(&mut state, device, plan, || Err("nothing to connect to".into()), 1).unwrap();
 }
 
+/// What the table resolves a named device to here: itself.
+fn named(_: &mut Session, p: &Value) -> Result<(Platform, String), String> {
+    Ok((Platform::Ios, p["device"].as_str().ok_or("no device")?.to_owned()))
+}
+
 fn within(devices: &[&str]) -> Value {
     json!({"devices": devices})
 }
@@ -25,7 +32,7 @@ fn a_shown_prototype_is_exported_by_its_id() {
     let export = |more: Value| {
         let mut p = json!({"id": "home", "format": "embed", crate::WITHIN: within(&[DEVICE])});
         p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        crate::prototype_export::call(&mut Session::default(), &p)
+        crate::prototype_export::call_with(named, &mut Session::default(), &p)
     };
     assert!(export(json!({})).unwrap_err().contains("Known prototypes: none"));
     show(DEVICE, "First words");
@@ -58,7 +65,11 @@ fn an_id_on_several_devices_needs_one_named_and_one_out_of_reach_was_never_shown
     show(MINE, "Mine");
     show(OTHER, "Theirs");
     let export = |device: Option<&str>, within: Value| {
-        crate::prototype_export::call(&mut Session::default(), &json!({"id": "home", "format": "embed", "device": device, crate::WITHIN: within}))
+        crate::prototype_export::call_with(
+            named,
+            &mut Session::default(),
+            &json!({"id": "home", "format": "embed", "device": device, crate::WITHIN: within}),
+        )
     };
     let e = export(None, within(&[MINE, OTHER])).unwrap_err();
     assert!(e.contains("name one with `device`") && e.contains(MINE) && e.contains(OTHER), "{e}");

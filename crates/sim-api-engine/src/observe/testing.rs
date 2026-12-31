@@ -2,10 +2,10 @@
 
 use super::*;
 use serde_json::{Value, json};
+use sim_core::ui_events::UiEvent;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use sim_core::ui_events::UiEvent;
 
 /// An observe frame of one window whose root's label is `label`, read `seq`.
 pub fn frame(seq: u64, label: &str) -> Value {

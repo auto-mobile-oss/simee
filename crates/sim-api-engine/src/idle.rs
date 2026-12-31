@@ -469,11 +469,7 @@ pub fn native_pick<'a>(picked: &mut Picked<'a>, mut counter: sim_android::FrameC
 }
 
 /// The stock path's check: adb, and the app whose frames count (`bundle_id`, else the one in front).
-pub fn stock_check(
-    android: &sim_android::Android,
-    d: &sim_android::Device,
-    p: &Value,
-) -> Result<(sim_android::apps::Adb, String), String> {
+pub fn stock_check(android: &sim_android::Android, d: &sim_android::Device, p: &Value) -> Result<(sim_android::apps::Adb, String), String> {
     let adb = d.adb(android)?;
     let package = match str_param(p, "bundle_id") {
         Some(b) => b.to_owned(),
@@ -484,11 +480,7 @@ pub fn stock_check(
 
 /// The stock path: the app's `dumpsys gfxinfo` count (its first read is the wait's baseline). With
 /// no `bundle_id` given it also reads which app is in front each time and follows a change.
-pub fn stock_pick<'a>(
-    picked: &mut Picked<'a>,
-    p: &Value,
-    (adb, package): (sim_android::apps::Adb, String),
-) -> Result<Value, String> {
+pub fn stock_pick<'a>(picked: &mut Picked<'a>, p: &Value, (adb, package): (sim_android::apps::Adb, String)) -> Result<Value, String> {
     let follow = str_param(p, "bundle_id").is_none();
     let (package, missing) = (Rc::new(RefCell::new(package)), Rc::new(Cell::new(false)));
     let (name, seen) = (package.clone(), missing.clone());

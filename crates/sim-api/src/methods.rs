@@ -18,9 +18,9 @@ use crate::park::Prior;
 use crate::places::{Coming, Place};
 use crate::prefs::SessionExt as _;
 use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, client_gone, has_call_hooks, interruptible_watching};
-pub use crate::session::Session;
 #[cfg(all(test, unix))]
 pub(crate) use crate::session::FakeBoots;
+pub use crate::session::Session;
 pub(crate) use sim_api_engine::table::{path_bytes, pick_simulator};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
@@ -5117,7 +5117,6 @@ pub(crate) fn scene_device_named(s: &mut Session, query: &str, p: &Value) -> Res
     if found { Ok(udid) } else { Err(format!("no device matches `{query}`")) }
 }
 
-
 /// The error for `m` called on a `platform` it doesn't reach: where it works, and why not here
 /// when the method has a specific reason.
 fn not_on_platform(platform: Platform, m: &str) -> String {
@@ -7269,7 +7268,6 @@ fn subject(method: &str, p: &Value) -> String {
     }
 }
 
-
 /// A [`STEPPED`] method for a caller that watches: a step as it starts and as it ends, checking
 /// for a cancel before the work starts (`install`: after measuring the bundle, its first phase).
 /// A canceled `import` deletes the device it made.
@@ -8294,6 +8292,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_session_is_the_table_a_crate_below_reaches_through_the_seam() {
+        crate::table::register_table();
         use sim_api_core::Methods as _;
         let mut s = Session::default();
         let seam = s.call("form_factors", &json!({}));
@@ -8333,6 +8332,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_device_stands_for_booted_only_where_a_device_is_meant() {
+        crate::table::register_table();
         for (method, p) in [
             ("scene_describe", json!({"body": "pixel_9"})),
             ("scene_render", json!({"body": "pixel_9", "device": null})),

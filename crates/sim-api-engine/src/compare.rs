@@ -423,7 +423,6 @@ fn screen_compare(capture: &mut dyn Capture, p: &Value) -> Result<Value, String>
 #[path = "compare_baseline.rs"]
 pub mod baseline;
 
-
 #[cfg(any(test, feature = "testing"))]
 #[path = "compare_testing.rs"]
 pub mod testing;

@@ -3,11 +3,10 @@
 #![allow(clippy::unwrap_used)]
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::failure::*;
     pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_engine::failure::*;
 }
 use of_source::*;
-
 
 fn failure(method: &str, p: Value, r: Value) -> Option<String> {
     mark(method, &p, r)["failure"].as_str().map(str::to_owned)
@@ -70,7 +69,8 @@ fn the_recording_note_is_off_unless_asked_and_names_the_running_take() {
     assert_eq!(hint_wanted(&json!({"recording_hint": true})), Ok(true));
     assert!(hint_wanted(&json!({"recording_hint": "yes"})).is_err());
     assert!(without_hint(&json!({"recording_hint": true, "device": "x"})).get(RECORDING_HINT).is_none());
-    let status = json!({"takes": [{"id": "r1", "state": "finalizing", "t_ns": 1}, {"id": "r2", "state": "recording", "t_ns": 5_000_000_000u64}]});
+    let status =
+        json!({"takes": [{"id": "r1", "state": "finalizing", "t_ns": 1}, {"id": "r2", "state": "recording", "t_ns": 5_000_000_000u64}]});
     assert_eq!(note_recording(json!({"ok": 1}), &status)["recording"], json!({"id": "r2", "elapsed_ms": 5000}));
     assert_eq!(note_recording(json!({"ok": 1}), &json!({"takes": []})), json!({"ok": 1}));
 }

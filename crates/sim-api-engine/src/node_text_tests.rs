@@ -334,7 +334,6 @@ fn secure_text_is_typed_as_a_secret() {
     assert_eq!(fake.log.last().map(String::as_str), Some("type pw"));
 }
 
-
 #[test]
 fn with_voiceover_on_the_field_is_pressed_once_and_then_typed_into() {
     let set = || req("set_text", json!({"text": "wifi"}));

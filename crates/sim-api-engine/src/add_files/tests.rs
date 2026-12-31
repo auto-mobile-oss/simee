@@ -156,7 +156,6 @@ impl Target for &Guest {
     }
 }
 
-
 #[test]
 fn a_pdf_and_a_text_file_land_in_download_and_the_media_store() {
     let f = Files::new("stock");

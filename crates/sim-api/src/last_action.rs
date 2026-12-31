@@ -67,6 +67,7 @@ mod tests {
 
     #[test]
     fn the_log_starts_at_the_last_call_that_acted_on_the_device() {
+        crate::table::register_table();
         let mut s = Session::default();
         let udid = "4785AAAA-0000-4000-8000-000000004785";
         let ask = json!({"device": udid, "platform": "ios", "since_last_action": true, "last": "10s"});

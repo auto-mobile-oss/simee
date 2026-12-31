@@ -2,20 +2,20 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::forward::*;
+    pub(super) use crate::Client;
+    pub(super) use crate::table::methods;
     pub(super) use crate::transport::{self, Stream};
+    pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_engine::forward::*;
     pub(super) use std::path::Path;
     pub(super) use std::sync::OnceLock;
     pub(super) use std::time::{Duration, Instant};
-    pub(super) use serde_json::{Value, json};
-    pub(super) use crate::Client;
-    pub(super) use crate::table::methods;
 }
 use of_source::*;
 
-
 #[test]
 fn the_methods_run_in_the_caller_are_pinned() {
+    crate::table::register_table();
     // Changing this list changes which process owns a device's emulator, proxy or audio
     // helper: see `IN_CALLER`.
     assert_eq!(
@@ -60,6 +60,7 @@ fn the_methods_run_in_the_caller_are_pinned() {
 
 #[test]
 fn the_recorders_methods_never_use_the_server_handshake_and_are_not_in_caller() {
+    crate::table::register_table();
     // They resolve the device's owner through its lock (`record::OWNER_ROUTED`), whichever
     // process that is: forwarding them to "a matching server" would start a second recorder.
     assert_eq!(
@@ -108,6 +109,7 @@ fn every_byte_of_the_method_table_and_where_a_text_ends_count() {
 
 #[test]
 fn identity_names_this_build_executable_and_environment() {
+    crate::table::register_table();
     let id = identity();
     assert_eq!(id["version"], env!("CARGO_PKG_VERSION"));
     assert!(id["build"].as_str().is_some_and(|b| b.starts_with(concat!(env!("CARGO_PKG_VERSION"), "+"))));

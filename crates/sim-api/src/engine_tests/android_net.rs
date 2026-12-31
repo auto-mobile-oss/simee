@@ -2,12 +2,12 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::android_net::*;
+    pub(super) use crate::params::shape_profile;
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_android::{Android, Device};
+    pub(super) use sim_api_engine::android_net::*;
     pub(super) use sim_core::network::Conditions;
     pub(super) use sim_netshape::Profile;
-    pub(super) use crate::params::shape_profile;
 }
 
 use serde_json::{Value, json};
@@ -64,10 +64,7 @@ fn network_inspect_trusts_the_ca_points_the_guest_and_off_undoes_both() {
     assert!(state.get("trust_note").is_none(), "{state}");
     assert_eq!(run(&mut s, "network_flows", json!({})), Ok(json!([])));
     let sums = run(&mut s, "network_stats", json!({"status": "failed"})).expect("stats");
-    assert_eq!(
-        (&sums["requests"], &sums["hosts"], &sums["next_seq"], &sums["p50_ms"]),
-        (&json!(0), &json!([]), &json!(1), &Value::Null)
-    );
+    assert_eq!((&sums["requests"], &sums["hosts"], &sums["next_seq"], &sums["p50_ms"]), (&json!(0), &json!([]), &json!(1), &Value::Null));
     for (p, why) in [
         (json!({"status": "bad"}), "5xx"),
         (json!({"limit": 0}), "count from 1"),
@@ -648,11 +645,7 @@ fn network_clear_succeeds_on_an_emu_that_has_no_loss_command() {
     run(&mut s, "network_shape", json!({"preset": "lte", "offline": true})).expect("shape");
     assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));
     assert!(!shaping(&emulator).iter().any(|c| c.starts_with("network loss")), "{:?}", shaping(&emulator));
-    assert!(
-        shaping(&emulator).ends_with(&["network speed full".to_owned(), "network delay none".to_owned()]),
-        "{:?}",
-        shaping(&emulator)
-    );
+    assert!(shaping(&emulator).ends_with(&["network speed full".to_owned(), "network delay none".to_owned()]), "{:?}", shaping(&emulator));
     assert_eq!(adb.calls().last().map(String::as_str), Some("shell cmd connectivity airplane-mode disable"));
     assert_eq!(run(&mut s, "network_state", json!({})).expect("state")["profile"], profile("none"));
     std::fs::remove_dir_all(root).ok();
@@ -896,7 +889,8 @@ fn port_reverse_probe_says_what_answers_on_the_host() {
     assert_eq!(probed[1], rows[1]);
     assert_eq!(probed[2]["reachable"], false);
     assert!(probed[2]["unreachable_reason"].as_str().is_some_and(|w| w.starts_with("closed")), "{probed}");
-    let e = sim_api_engine::android_net::reverse_request(&json!({"action": "remove", "device_port": 1, "probe": true})).err().expect("remove");
+    let e =
+        sim_api_engine::android_net::reverse_request(&json!({"action": "remove", "device_port": 1, "probe": true})).err().expect("remove");
     assert!(e.contains("takes no `probe`"), "{e}");
 }
 
@@ -965,7 +959,11 @@ fn port_reverse_on_a_stopped_device_records_for_the_next_boot_and_delete_clears_
     assert_eq!(added["reverses"], json!([row(8081, 8081, true, Value::Null)]));
     assert!(added["note"].as_str().is_some_and(|n| n.contains("next boot") || n.contains("boots it")), "{added}");
     assert!(adb.calls().is_empty(), "no adb for a stopped device");
-    assert_eq!(sim_api_engine::android_net::restore_reverses(&android, "stopped").len(), 1, "a stopped device has no adb to restore through");
+    assert_eq!(
+        sim_api_engine::android_net::restore_reverses(&android, "stopped").len(),
+        1,
+        "a stopped device has no adb to restore through"
+    );
     android.delete(&android.device("stopped").expect("device")).expect("delete");
     android.create("stopped", id, None).expect("create again");
     let list = reverse_call(&mut s, "stopped", json!({})).expect("list");

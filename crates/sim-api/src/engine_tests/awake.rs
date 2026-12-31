@@ -2,19 +2,18 @@
 
 mod of_source {
     #![allow(unused_imports)]
+    pub(super) use crate::params::{opt_bool, str_param};
+    pub(super) use crate::session::Session;
+    pub(super) use serde_json::{Value, json};
     pub(super) use sim_api_engine::awake::*;
+    pub(super) use sim_core::awake::{Ended, Ledger, Setting};
+    pub(super) use sim_core::platform::Platform;
     pub(super) use std::collections::BTreeMap;
     pub(super) use std::sync::atomic::{AtomicBool, Ordering};
     pub(super) use std::sync::{Mutex, MutexGuard};
     pub(super) use std::time::Duration;
-    pub(super) use serde_json::{Value, json};
-    pub(super) use sim_core::awake::{Ended, Ledger, Setting};
-    pub(super) use sim_core::platform::Platform;
-    pub(super) use crate::params::{opt_bool, str_param};
-    pub(super) use crate::session::Session;
 }
 use of_source::*;
-
 
 #[test]
 fn appearance_takes_mode_or_follow_host_but_not_both() {
@@ -41,6 +40,7 @@ fn the_host_appearance_reads_on_macos() {
 #[cfg(unix)]
 #[test]
 fn a_new_lease_keeps_its_appearance_over_an_ended_leases_restore() {
+    crate::table::register_table();
     use sim_android::testing::{fake_adb, fake_emulator};
     let dir = sim_core::scratch::Scratch::short("sa-awake-relet");
     let image = dir.join("sdk/system-images/android-36/google_apis/arm64-v8a");

@@ -2,14 +2,14 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::certs::*;
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_android::{Android, Device};
+    pub(super) use sim_api_engine::certs::*;
     pub(super) use sim_core::cert::{Cert, Store};
 }
 
-use sim_api_engine::certs::{Store, entry};
 use serde_json::{Value, json};
+use sim_api_engine::certs::{Store, entry};
 
 use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
 
@@ -111,10 +111,7 @@ fn android_lists_installs_and_removes_cas() {
     assert!(run(&mut s, "certphone", "cert_install", json!({"pem": LEAF})).expect_err("not a CA").contains("isn't a CA"));
 
     let got = run(&mut s, "certphone", "cert_install", json!({"pem": ROOT})).expect("install");
-    assert_eq!(
-        (got["store"].clone(), got["file"].clone(), got["already"].clone()),
-        (json!("system"), json!("0297e8ef.0"), json!(false))
-    );
+    assert_eq!((got["store"].clone(), got["file"].clone(), got["already"].clone()), (json!("system"), json!("0297e8ef.0"), json!(false)));
     let again = run(&mut s, "certphone", "cert_install", json!({"pem": ROOT, "scope": "system"})).expect("again");
     assert_eq!(again["already"], json!(true), "already trusted: nothing changes");
     let listed = run(&mut s, "certphone", "certs", json!({})).expect("certs");
@@ -136,9 +133,7 @@ fn android_lists_installs_and_removes_cas() {
     assert_eq!((listed["system"].clone(), listed["user"].clone(), listed["overlay"].clone()), (json!(1), json!(0), json!(false)));
     assert!(run(&mut s, "certphone", "cert_remove", json!({"fingerprint": ROOT_SHA})).expect_err("gone").contains("no CA"));
     assert!(run(&mut s, "certphone", "cert_remove", json!({"fingerprint": "abc"})).expect_err("bad").contains("16 to 64 hex"));
-    assert!(
-        run(&mut s, "certphone", "cert_install", json!({"pem": ROOT, "scope": "both"})).expect_err("scope").contains("unknown scope")
-    );
+    assert!(run(&mut s, "certphone", "cert_install", json!({"pem": ROOT, "scope": "both"})).expect_err("scope").contains("unknown scope"));
 }
 
 /// #1812: on API 34+ with `system.certs.enabled` (what a CA declared through the image sets),
@@ -164,11 +159,7 @@ fn android_lists_the_store_conscrypt_reads_and_marks_an_image_ca() {
     // After the guest booted with simee-ca.rc: what #1812's device printed.
     adb.put("extra-opts", b"  -Dsystem.certs.enabled=true");
     let listed = run(&mut s, "certimage", "certs", json!({})).expect("certs");
-    assert_eq!(
-        (listed["system_store"].clone(), listed["system"].clone()),
-        (json!("/system/etc/security/cacerts"), json!(2)),
-        "{listed}"
-    );
+    assert_eq!((listed["system_store"].clone(), listed["system"].clone()), (json!("/system/etc/security/cacerts"), json!(2)), "{listed}");
     let row = listed["certs"].as_array().expect("certs").iter().find(|c| c["sha256"] == ROOT_SHA).expect("the image CA is listed");
     assert_eq!(
         (row["store"].clone(), row["declared"].clone(), row["removable"].clone(), row["simee"].clone()),
@@ -235,9 +226,7 @@ fn android_without_root_lists_system_cas_and_installs_nothing() {
     adb.no_root();
     let listed = run(&mut s, "certnoroot", "certs", json!({})).expect("certs");
     assert!(listed["notes"][0].as_str().is_some_and(|n| n.contains("no su")), "{listed}");
-    assert!(
-        run(&mut s, "certnoroot", "cert_install", json!({"pem": ROOT, "scope": "user"})).expect_err("no su").contains("google_apis")
-    );
+    assert!(run(&mut s, "certnoroot", "cert_install", json!({"pem": ROOT, "scope": "user"})).expect_err("no su").contains("google_apis"));
     assert!(run(&mut s, "certnoroot", "cert_install", json!({"pem": ROOT})).expect_err("no su").contains("google_apis"));
     assert!(!adb.ca_trusted());
 }
@@ -276,7 +265,9 @@ fn removing_the_inspection_ca_warns_only_while_inspecting() {
         let px = sim_netshape::proxy::Proxy::start(dir.path().join("p.conf")).expect("proxy");
         crate::inspect::with_proxies(|m| m.insert(key.into(), px));
         crate::inspect::start(key, crate::inspect::ca().expect("ca"), 1024).expect("inspect");
-        assert!(sim_api_engine::certs::inspection_note(key, &ROOT_SHA.to_uppercase()).is_some_and(|n| n.contains("inspection is still on")));
+        assert!(
+            sim_api_engine::certs::inspection_note(key, &ROOT_SHA.to_uppercase()).is_some_and(|n| n.contains("inspection is still on"))
+        );
         assert_eq!(sim_api_engine::certs::inspection_note(key, &"0".repeat(64)), None, "another CA");
         crate::inspect::with_proxies(|m| m.remove(key));
     }

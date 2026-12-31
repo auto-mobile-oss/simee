@@ -2,16 +2,16 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::journal::*;
-    pub(super) use std::cell::Cell;
-    pub(super) use std::sync::{Mutex, MutexGuard};
-    pub(super) use serde_json::{Value, json};
-    pub(super) use sim_core::journal::{Change, Decision, Entry, Journal, Prior, State, Superseded};
-    pub(super) use sim_core::platform::Platform;
-    pub(super) use sim_core::rotation::Rotation;
     pub(super) use crate::journal_facets;
     pub(super) use crate::params::{opt_bool, opt_u64, str_param};
     pub(super) use crate::session::Session;
+    pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_engine::journal::*;
+    pub(super) use sim_core::journal::{Change, Decision, Entry, Journal, Prior, State, Superseded};
+    pub(super) use sim_core::platform::Platform;
+    pub(super) use sim_core::rotation::Rotation;
+    pub(super) use std::cell::Cell;
+    pub(super) use std::sync::{Mutex, MutexGuard};
 }
 use of_source::*;
 
@@ -74,6 +74,7 @@ fn lease(s: &mut Session) {
 
 #[test]
 fn coverage_names_each_setter_once_and_every_journaled_one_has_a_reader() {
+    crate::table::register_table();
     let mut seen = std::collections::BTreeSet::new();
     for (method, how) in COVERAGE {
         assert!(seen.insert(*method), "{method} twice");
@@ -395,8 +396,7 @@ fn a_lapsed_owners_change_is_undone_with_the_next_holders() {
     let (mut s, root, _adb, _emulator, _agent) = session("stacked");
     lease(&mut s);
     put(&mut s, "simee_s", "1", json!({})).expect("alice puts");
-    let key =
-        crate::lease::device_key(&mut s, &json!({"device": NAME.with(|n| n.borrow().clone()), "platform": "android"})).expect("key");
+    let key = crate::lease::device_key(&mut s, &json!({"device": NAME.with(|n| n.borrow().clone()), "platform": "android"})).expect("key");
     let alice = journal().entries(&key).remove(0);
     {
         // The next holder's change: a write the journal didn't make, then his entry.
@@ -431,8 +431,7 @@ fn a_revert_that_keeps_failing_backs_off_then_is_abandoned() {
     lease(&mut s);
     put(&mut s, "simee_g", "1", json!({})).expect("put");
     // Break the entry's address so every revert fails on the device.
-    let key =
-        crate::lease::device_key(&mut s, &json!({"device": NAME.with(|n| n.borrow().clone()), "platform": "android"})).expect("key");
+    let key = crate::lease::device_key(&mut s, &json!({"device": NAME.with(|n| n.borrow().clone()), "platform": "android"})).expect("key");
     {
         let mut j = journal();
         let e = j.entries(&key).remove(0);
@@ -470,6 +469,7 @@ fn a_revert_that_keeps_failing_backs_off_then_is_abandoned() {
 
 #[test]
 fn a_deleted_devices_entries_are_dropped_not_retried() {
+    crate::table::register_table();
     let key = "journal-test-gone-device";
     crate::awake::own_key_for_test(key);
     journal().record(sim_core::journal::Change {

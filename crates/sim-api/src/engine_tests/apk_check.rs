@@ -2,17 +2,16 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::apk_check::*;
-    pub(super) use std::path::{Path, PathBuf};
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_android::apps::Adb;
+    pub(super) use sim_api_engine::apk_check::*;
     pub(super) use sim_core::apk_check::{self as core, Apk, DeviceFacts, Report};
+    pub(super) use std::path::{Path, PathBuf};
 }
 use of_source::*;
 
 use sim_core::apk_check::testing::apk;
 use sim_core::axml::testing::{Element, Value as Attr};
-
 
 /// #6015: the version name beside the code, in the answer the schema describes.
 #[test]

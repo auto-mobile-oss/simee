@@ -2,21 +2,21 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::android_state::*;
+    pub(super) use crate::params::{need_bool, opt_bool, str_param};
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_android::state::{DemoStatusBar, Radio};
     pub(super) use sim_android::{Android, Device};
+    pub(super) use sim_api_engine::android_state::*;
     pub(super) use sim_core::{debug, input_check};
-    pub(super) use crate::params::{need_bool, opt_bool, str_param};
 }
 
 use serde_json::{Value, json};
 use sim_android::state::{DemoStatusBar, Radio};
 use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
 
-use sim_api_engine::android_state::demo_status_bar;
 use crate::session::Session;
 use crate::table::call;
+use sim_api_engine::android_state::demo_status_bar;
 
 const NAMES: [&str; 6] = sim_api_engine::android_state::METHODS;
 

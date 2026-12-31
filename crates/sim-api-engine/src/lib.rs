@@ -36,11 +36,11 @@ pub use sim_api_core::params;
 pub use sim_api_core::procgroup;
 pub use sim_api_core::progress;
 // Streams, below the table (#1656).
-pub use sim_api_stream as stream;
+pub use sim_api_camera::device::source_kind;
 pub use sim_api_core::transport;
 #[cfg(unix)]
 pub use sim_api_core::transport::hung_up;
-pub use sim_api_camera::device::source_kind;
+pub use sim_api_stream as stream;
 
 pub mod act_around;
 pub mod add_files;
@@ -64,8 +64,6 @@ pub mod awake;
 pub mod backend;
 pub mod ble_peripheral;
 pub mod by_selector;
-pub mod ui_state;
-pub mod wait_for;
 pub mod camera_host;
 pub mod carplay_shim;
 pub mod catalog;
@@ -74,11 +72,11 @@ pub mod compare;
 pub mod containers;
 pub mod content_seed;
 pub mod db;
+pub mod device_reset;
+pub mod device_snapshot;
 pub mod doctor;
 #[cfg(target_os = "macos")]
 pub mod duo;
-pub mod device_reset;
-pub mod device_snapshot;
 pub mod failure;
 pub mod focus_navigate;
 pub mod forward;
@@ -109,6 +107,8 @@ pub mod sdk_request;
 pub mod session;
 pub mod share_sheet;
 pub mod talkback_stock;
+pub mod ui_state;
+pub mod wait_for;
 // `app_links` on iOS (#3052): swcd's database; only the macOS glue calls it outside tests.
 pub mod ios_links;
 pub mod journal;
@@ -124,14 +124,14 @@ pub mod mem_artifacts;
 pub mod perf_query;
 pub mod perf_watch;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
+pub mod app_series;
+pub mod device_sampler;
 pub mod node_text;
 pub mod notification;
 pub mod observe;
 pub mod observe_handoff;
 #[cfg(target_os = "macos")]
 pub mod observe_ios;
-pub mod app_series;
-pub mod device_sampler;
 pub mod park;
 pub mod part_of_screen;
 pub mod perf;
@@ -162,15 +162,15 @@ pub mod ui_trace;
 pub mod ui_uikit;
 pub mod undo;
 // Only the iOS backend measures; the files and the runner are tested on every host.
-pub mod xctrace;
 pub mod table;
+pub mod xctrace;
 // The table under the name the drivers call it by.
-use table as methods;
-pub use host::*;
 pub use android_logs::end_all as end_android_log_streams;
 pub use forward::HANDSHAKE_TIMEOUT;
+pub use host::*;
 pub use session::Session;
 pub use sim_api_core::progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks, with_client_hooks};
+use table as methods;
 /// `ios.rs`, which a test of the table reads for what each arm takes.
 #[cfg(any(test, feature = "testing"))]
 pub const IOS_DISPATCH_SOURCE: &str = include_str!("ios.rs");
@@ -278,12 +278,15 @@ pub const SOURCE_SYSTEM_ALERT_RS: &str = include_str!("system_alert.rs");
 pub const SOURCE_TRACE_RS: &str = include_str!("trace.rs");
 /// `../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt`, for a test above the table that reads it.
 #[cfg(any(test, feature = "testing"))]
-pub const SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_LOGICAL_DISPLAYS_TXT: &[u8] = include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt");
+pub const SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_LOGICAL_DISPLAYS_TXT: &[u8] =
+    include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt");
 /// `../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt`, for a test above the table that reads it.
 #[cfg(any(test, feature = "testing"))]
-pub const SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_SURFACEFLINGER_DISPLAYS_TXT: &[u8] = include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
+pub const SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_SURFACEFLINGER_DISPLAYS_TXT: &[u8] =
+    include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
 #[cfg(all(test, unix))]
 mod android_locale_tests;
 /// `../../sim-a11y/testdata/a11y-observe-android-api36.jsonl`, for a test above the table that reads it.
 #[cfg(any(test, feature = "testing"))]
-pub const SOURCE_______SIM_A11Y_TESTDATA_A11Y_OBSERVE_ANDROID_API36_JSONL: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+pub const SOURCE_______SIM_A11Y_TESTDATA_A11Y_OBSERVE_ANDROID_API36_JSONL: &str =
+    include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");

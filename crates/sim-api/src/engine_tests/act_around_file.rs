@@ -2,30 +2,29 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::act_around::*;
-    pub(super) use std::time::{Duration, Instant};
+    pub(super) use crate::observe::{Automation, HELD, Reader, code, coded};
+    pub(super) use crate::params::str_param;
+    pub(super) use crate::session::Session;
     pub(super) use serde_json::{Map, Value, json};
+    pub(super) use sim_api_engine::act_around::*;
     pub(super) use sim_core::act_retry::{self, Clock, TapIo};
     pub(super) use sim_core::act_settle::{self, Options};
     pub(super) use sim_core::alert_policy::{self, Mode, Phase, Policy};
     pub(super) use sim_core::backend::Requested;
     pub(super) use sim_core::frame_stamp::{Stamp, stale_message};
     pub(super) use sim_core::platform::Platform;
-    pub(super) use crate::observe::{Automation, HELD, Reader, code, coded};
-    pub(super) use crate::params::str_param;
-    pub(super) use crate::session::Session;
+    pub(super) use std::time::{Duration, Instant};
 }
 use of_source::*;
-
 
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::observe::{Reader, Stream, code, coded};
 use serde_json::{Value, json};
 use sim_a11y::act::{Act, Acted};
 use sim_core::act_retry::Clock;
 use sim_core::act_settle;
-use crate::observe::{Reader, Stream, code, coded};
 
 const PIXEL: Target = Target { platform: Platform::Android, udid: "pixel" };
 const IPHONE: Target = Target { platform: Platform::Ios, udid: "00000000-0000-0000-0000-00000000000F" };
@@ -260,6 +259,7 @@ fn go(method: &str, p: Value, state: &Shared, effect: impl Fn(&mut State) + 'sta
 
 #[test]
 fn a_call_that_asks_nothing_is_sent_as_it_is_with_no_read() {
+    crate::table::register_table();
     let st = state();
     let r = go("tap", json!({"x": 1, "y": 2}), &st, nothing).expect("tap");
     assert_eq!(r, json!({"backend_used": "native"}));
@@ -268,6 +268,7 @@ fn a_call_that_asks_nothing_is_sent_as_it_is_with_no_read() {
 
 #[test]
 fn the_parameters_are_taken_off_the_call_the_gesture_receives() {
+    crate::table::register_table();
     let st = state();
     let seen = Arc::new(Mutex::new(Value::Null));
     let seen2 = seen.clone();
@@ -283,6 +284,7 @@ fn the_parameters_are_taken_off_the_call_the_gesture_receives() {
 
 #[test]
 fn wait_settled_reads_after_the_gesture_until_two_reads_agree() {
+    crate::table::register_table();
     let st = state();
     let r = go("tap", json!({"x": 1, "wait_settled": fast()}), &st, nothing).expect("tap");
     assert_eq!(log(&st), ["send 1", "observe", "observe"]);
@@ -295,6 +297,7 @@ fn wait_settled_reads_after_the_gesture_until_two_reads_agree() {
 
 #[test]
 fn wait_settled_true_uses_the_defaults_and_false_waits_for_nothing() {
+    crate::table::register_table();
     let st = state();
     let r = go("act", json!({"wait_settled": false}), &st, nothing).expect("act");
     assert!(r.get("settle").is_none());
@@ -303,6 +306,7 @@ fn wait_settled_true_uses_the_defaults_and_false_waits_for_nothing() {
 
 #[test]
 fn a_gesture_that_keeps_the_screen_moving_reports_unsettled_after_the_timeout() {
+    crate::table::register_table();
     let st = state();
     st.lock().expect("state").drift = true;
     let r = go("tap", json!({"x": 1, "wait_settled": {"lead_ms": 0, "poll_ms": 5, "timeout_ms": 60}}), &st, nothing)
@@ -316,6 +320,7 @@ fn a_gesture_that_keeps_the_screen_moving_reports_unsettled_after_the_timeout() 
 
 #[test]
 fn backend_stock_reads_through_uiautomator_and_auto_falls_back_to_it() {
+    crate::table::register_table();
     let st = state();
     let r = go("act", json!({"wait_settled": fast(), "backend": "stock"}), &st, nothing).expect("stock");
     assert_eq!(r["settle"]["via"], "uiautomator");
@@ -332,6 +337,7 @@ fn backend_stock_reads_through_uiautomator_and_auto_falls_back_to_it() {
 
 #[test]
 fn a_read_that_fails_is_a_field_of_the_result_not_a_failure_of_the_gesture() {
+    crate::table::register_table();
     let st = state();
     st.lock().expect("state").fail_reads = true;
     let r = go("tap", json!({"x": 1, "wait_settled": fast()}), &st, nothing).expect("the gesture was sent");
@@ -342,6 +348,7 @@ fn a_read_that_fails_is_a_field_of_the_result_not_a_failure_of_the_gesture() {
 
 #[test]
 fn a_gesture_that_fails_is_its_error_and_nothing_waits() {
+    crate::table::register_table();
     let st = state();
     let mut s = session(&st);
     let send = |_: &mut Session, _: &Value| Err::<Value, String>("tap refused".into());
@@ -352,6 +359,7 @@ fn a_gesture_that_fails_is_its_error_and_nothing_waits() {
 
 #[test]
 fn a_bad_setting_is_refused_before_anything_is_sent() {
+    crate::table::register_table();
     for bad in [
         json!({"wait_settled": "yes"}),
         json!({"wait_settled": {"poll_ms": 0}}),
@@ -369,6 +377,7 @@ fn a_bad_setting_is_refused_before_anything_is_sent() {
 
 #[test]
 fn a_tap_that_changed_nothing_is_tapped_once_more() {
+    crate::table::register_table();
     let st = state();
     let r = go("tap", json!({"x": 1, "retry_if_no_change": true}), &st, nothing).expect("tap");
     assert_eq!(gestures(&st), ["send 1", "send 1"]);
@@ -377,6 +386,7 @@ fn a_tap_that_changed_nothing_is_tapped_once_more() {
 
 #[test]
 fn a_tap_that_changed_the_screen_is_not_retried() {
+    crate::table::register_table();
     let st = state();
     let r = go("tap", json!({"x": 1, "retry_if_no_change": true}), &st, |st| st.rows.push("next".into())).expect("tap");
     assert_eq!(gestures(&st), ["send 1"]);
@@ -385,6 +395,7 @@ fn a_tap_that_changed_the_screen_is_not_retried() {
 
 #[test]
 fn a_retry_with_an_unreadable_tree_is_never_sent() {
+    crate::table::register_table();
     let st = state();
     st.lock().expect("state").fail_reads = true;
     let r = go("tap", json!({"x": 1, "retry_if_no_change": true}), &st, nothing).expect("tap");
@@ -395,6 +406,7 @@ fn a_retry_with_an_unreadable_tree_is_never_sent() {
 
 #[test]
 fn a_retry_with_a_wait_settles_after_the_second_tap_too() {
+    crate::table::register_table();
     let st = state();
     let r = go("tap", json!({"x": 1, "retry_if_no_change": true, "wait_settled": fast()}), &st, nothing).expect("tap");
     assert_eq!(r["retry"]["retried"], true);
@@ -420,6 +432,7 @@ fn only_a_tap_is_retried() {
 
 #[test]
 fn an_alert_before_the_gesture_is_answered_so_the_gesture_reaches_the_app() {
+    crate::table::register_table();
     let st = state();
     st.lock().expect("state").alert_up = true;
     let r = go("tap", json!({"x": 1, "system_alerts": "allow"}), &st, nothing).expect("tap");
@@ -432,6 +445,7 @@ fn an_alert_before_the_gesture_is_answered_so_the_gesture_reaches_the_app() {
 
 #[test]
 fn an_alert_the_gesture_raised_is_answered_after_the_wait() {
+    crate::table::register_table();
     let st = state();
     let r = go("tap", json!({"x": 1, "system_alerts": "deny", "wait_settled": fast()}), &st, |st| st.alert_up = true).expect("tap");
     assert_eq!(gestures(&st), ["send 1", "act 27 ffffffff0000001b click"], "Don't allow");
@@ -444,6 +458,7 @@ fn an_alert_the_gesture_raised_is_answered_after_the_wait() {
 
 #[test]
 fn report_mode_leaves_the_alert_and_says_so() {
+    crate::table::register_table();
     let st = state();
     st.lock().expect("state").alert_up = true;
     let r = go("act", json!({"system_alerts": "report"}), &st, nothing).expect("act");
@@ -454,6 +469,7 @@ fn report_mode_leaves_the_alert_and_says_so() {
 
 #[test]
 fn a_press_the_node_refuses_is_a_warning_and_the_gesture_still_runs() {
+    crate::table::register_table();
     let st = state();
     {
         let mut s = st.lock().expect("state");
@@ -468,6 +484,7 @@ fn a_press_the_node_refuses_is_a_warning_and_the_gesture_still_runs() {
 
 #[test]
 fn the_press_goes_by_the_path_that_read_the_alert() {
+    crate::table::register_table();
     let st = state();
     st.lock().expect("state").alert_up = true;
     go("tap", json!({"x": 1, "system_alerts": "allow", "backend": "stock"}), &st, nothing).expect("tap");
@@ -477,6 +494,7 @@ fn the_press_goes_by_the_path_that_read_the_alert() {
 
 #[test]
 fn no_alert_showing_is_a_quiet_report_with_one_read_each_side() {
+    crate::table::register_table();
     let st = state();
     let r = go("swipe", json!({"x1": 1, "system_alerts": "allow"}), &st, nothing).expect("swipe");
     assert_eq!(r["system_alerts"]["before"], json!({"answered": [], "warnings": [], "reads": 1}));
@@ -485,6 +503,7 @@ fn no_alert_showing_is_a_quiet_report_with_one_read_each_side() {
 
 #[test]
 fn a_devices_policy_applies_without_the_parameter_and_a_call_overrides_it() {
+    crate::table::register_table();
     let udid = "act-around-policy-device";
     crate::system_alert_policy::call(udid, &json!({"mode": "deny", "match": [{"text_contains": "location", "button": "Only this time"}]}))
         .expect("set");
@@ -518,6 +537,7 @@ fn a_devices_policy_applies_without_the_parameter_and_a_call_overrides_it() {
 /// #5480: a `leave` entry is said in the result, and nothing is pressed.
 #[test]
 fn a_leave_entry_leaves_the_prompt_and_the_gesture_runs() {
+    crate::table::register_table();
     let udid = "act-around-leave-device";
     crate::system_alert_policy::call(udid, &json!({"mode": "allow", "match": [{"text_contains": "location", "leave": true}]}))
         .expect("set");
@@ -554,6 +574,7 @@ fn only_input_on_the_main_display_is_wrapped() {
 /// alert that is up before it, and a button on iOS reports it.
 #[test]
 fn a_drag_and_a_button_see_alerts_too() {
+    crate::table::register_table();
     let st = state();
     st.lock().expect("state").alert_up = true;
     let mut s = session(&st);
@@ -580,6 +601,7 @@ fn on_iphone(method: &str, p: Value, state: &Shared, effect: impl Fn(&mut State)
 
 #[test]
 fn ios_waits_for_a_settled_tree_after_the_gesture() {
+    crate::table::register_table();
     for method in ["tap", "act"] {
         let st = iphone();
         let r = on_iphone(method, json!({"wait_settled": fast()}), &st, |st| st.rows.push("b".into())).expect("sent");
@@ -600,6 +622,7 @@ fn ios_waits_for_a_settled_tree_after_the_gesture() {
 /// and the result says so.
 #[test]
 fn ios_never_repeats_a_tap_and_says_so() {
+    crate::table::register_table();
     let st = iphone();
     let r = on_iphone("tap", json!({"x": 1, "retry_if_no_change": true}), &st, nothing).expect("tap");
     assert_eq!(log(&st), ["send 1"]);
@@ -611,6 +634,7 @@ fn ios_never_repeats_a_tap_and_says_so() {
 
 #[test]
 fn ios_reads_its_alerts_before_and_after_the_gesture() {
+    crate::table::register_table();
     let st = iphone();
     let r = on_iphone("swipe", json!({"x": 1, "system_alerts": "report"}), &st, |st| st.alert_up = true).expect("swipe");
     assert_eq!(log(&st), ["observe", "send 1", "observe"]);
@@ -622,6 +646,7 @@ fn ios_reads_its_alerts_before_and_after_the_gesture() {
 /// `simctl` reads no tree: the gesture refuses `stock` itself, and no alert is read or pressed first.
 #[test]
 fn ios_leaves_a_stock_call_to_the_gestures_own_refusal() {
+    crate::table::register_table();
     let st = iphone();
     st.lock().expect("state").alert_up = true;
     on_iphone("act", json!({"backend": "stock", "wait_settled": true, "system_alerts": "allow"}), &st, nothing).expect("the fake takes it");
@@ -648,6 +673,7 @@ const STALE: &str = "stale: Stale frame context for input/tap; observe a fresh f
 
 #[test]
 fn a_tap_that_names_the_frame_it_came_from_is_sent_while_the_screen_is_still_that_frame() {
+    crate::table::register_table();
     let st = state();
     let frame = stamped(&st, by_reader);
     st.lock().expect("state").log.clear();
@@ -659,6 +685,7 @@ fn a_tap_that_names_the_frame_it_came_from_is_sent_while_the_screen_is_still_tha
 
 #[test]
 fn a_tap_whose_frame_is_stale_is_refused_with_autos_error_and_nothing_is_sent() {
+    crate::table::register_table();
     let st = state();
     let frame = stamped(&st, by_reader);
     st.lock().expect("state").version += 1;
@@ -673,6 +700,7 @@ fn a_tap_whose_frame_is_stale_is_refused_with_autos_error_and_nothing_is_sent() 
 
 #[test]
 fn a_swipe_names_its_frame_too_and_says_swipe() {
+    crate::table::register_table();
     let st = state();
     let frame = stamped(&st, by_reader);
     let swipe = |frame: &Value| json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "frame": frame});
@@ -685,6 +713,7 @@ fn a_swipe_names_its_frame_too_and_says_swipe() {
 /// The method both ways: each path judges a frame of its own reads the same, and says which path it was.
 #[test]
 fn native_and_stock_agree_on_a_frame_still_current_and_on_one_that_is_not() {
+    crate::table::register_table();
     for (backend, read, via, asked) in [
         ("native", by_reader as fn(&mut Session) -> Result<Value, String>, "reader", "frame"),
         ("stock", by_stock, "uiautomator", "frame-stock"),
@@ -708,6 +737,7 @@ fn native_and_stock_agree_on_a_frame_still_current_and_on_one_that_is_not() {
 
 #[test]
 fn a_path_cannot_vouch_for_a_frame_the_other_read() {
+    crate::table::register_table();
     let st = state();
     let reader_frame = stamped(&st, by_reader);
     let stock_frame = stamped(&st, by_stock);
@@ -717,6 +747,7 @@ fn a_path_cannot_vouch_for_a_frame_the_other_read() {
 
 #[test]
 fn a_reader_that_cannot_start_leaves_a_gesture_unvouched_for_and_unsent() {
+    crate::table::register_table();
     let st = state();
     let frame = stamped(&st, by_reader);
     st.lock().expect("state").no_reader = true;
@@ -727,6 +758,7 @@ fn a_reader_that_cannot_start_leaves_a_gesture_unvouched_for_and_unsent() {
 
 #[test]
 fn a_frame_is_checked_after_the_alert_policy_and_beside_the_wait() {
+    crate::table::register_table();
     let st = state();
     let frame = stamped(&st, by_reader);
     st.lock().expect("state").log.clear();
@@ -744,6 +776,7 @@ fn a_frame_is_checked_after_the_alert_policy_and_beside_the_wait() {
 
 #[test]
 fn a_frame_names_a_tap_or_a_swipe_and_a_malformed_one_is_refused_before_anything_is_sent() {
+    crate::table::register_table();
     let st = state();
     let e = go("act", json!({"frame": {"epoch": "e", "seq": 1}}), &st, nothing).expect_err("act");
     assert!(e.contains("`frame` is for `tap` and `swipe`"), "{e}");
@@ -760,6 +793,7 @@ fn a_frame_names_a_tap_or_a_swipe_and_a_malformed_one_is_refused_before_anything
 
 #[test]
 fn a_frame_is_checked_on_any_display_and_never_on_ios() {
+    crate::table::register_table();
     let st = state();
     let frame = stamped(&st, by_reader);
     assert!(wanted("tap", &json!({"x": 1, "frame": frame, "display": "car"})), "the reader's count is the device's");
@@ -781,6 +815,7 @@ fn a_frame_is_checked_on_any_display_and_never_on_ios() {
 /// one poll and the reads. Run with `--nocapture` for the numbers `docs/benchmarks.md` quotes.
 #[test]
 fn default_wait_cost() {
+    crate::table::register_table();
     let mut costs = Vec::new();
     // What the same two sleeps (200 ms lead, 150 ms poll) take on this machine right now: a loaded runner
     // sleeps well past its time (#4592), so the bound follows it, and an extra poll still shows.
@@ -818,6 +853,7 @@ fn default_wait_cost() {
 /// gesture) still stops the tap: the cancel check comes after it.
 #[test]
 fn a_cancel_during_the_frame_check_sends_no_tap() {
+    crate::table::register_table();
     let st = state();
     let frame = stamped(&st, by_reader);
     st.lock().expect("state").log.clear();
@@ -837,6 +873,7 @@ fn a_cancel_during_the_frame_check_sends_no_tap() {
 /// stops the tap: nothing is sent, and the error says so for a caller to read (`NOT_SENT`).
 #[test]
 fn a_cancel_during_the_reads_before_a_tap_sends_no_tap() {
+    crate::table::register_table();
     let st = state();
     st.lock().expect("state").alert_up = true;
     let bound = sim_android::ui::StartBound { deadline: Instant::now() + std::time::Duration::from_secs(600), canceled: Box::new(|| true) };
@@ -854,6 +891,7 @@ fn a_cancel_during_the_reads_before_a_tap_sends_no_tap() {
 /// The retry tap isn't sent after a cancel either; the first tap's answer stands.
 #[test]
 fn a_cancel_after_the_first_tap_skips_the_retry() {
+    crate::table::register_table();
     let st = state();
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = flag.clone();
@@ -909,6 +947,7 @@ fn sent_at(state: &Shared) -> Vec<u64> {
 
 #[test]
 fn a_screen_that_changes_at_200_ms_is_not_retried_and_the_wait_adds_one_poll() {
+    crate::table::register_table();
     for (wait, added) in [(false, 300), (true, 450)] {
         let st = state();
         let r = tapped(wait, &st, changes_after(200)).expect("tap");
@@ -925,6 +964,7 @@ fn a_screen_that_changes_at_200_ms_is_not_retried_and_the_wait_adds_one_poll() {
 /// there, with `wait_settled` too (simee used to judge the tree the wait ended on).
 #[test]
 fn a_screen_that_changes_at_400_ms_is_tapped_again_100_ms_after_the_read_at_300() {
+    crate::table::register_table();
     for (wait, added) in [(false, 400), (true, 400 + 200 + 150)] {
         let st = state();
         let r = tapped(wait, &st, changes_after(400)).expect("tap");
@@ -940,6 +980,7 @@ fn a_screen_that_changes_at_400_ms_is_tapped_again_100_ms_after_the_read_at_300(
 
 #[test]
 fn a_screen_that_never_changes_is_tapped_once_more_and_no_more() {
+    crate::table::register_table();
     for wait in [false, true] {
         let st = state();
         let r = tapped(wait, &st, nothing).expect("tap");
@@ -951,6 +992,7 @@ fn a_screen_that_never_changes_is_tapped_once_more_and_no_more() {
 /// The judging read gets AutoMobile's 1500 ms; the wait's reads and the pre-tap read get the reader's own.
 #[test]
 fn a_judging_read_that_runs_out_is_no_retry_never_a_failed_tap() {
+    crate::table::register_table();
     for wait in [false, true] {
         let st = state();
         let r = tapped(wait, &st, |st| st.read_cost = 15_000).expect("the tap was sent: the call doesn't fail");
@@ -972,6 +1014,7 @@ fn a_judging_read_that_runs_out_is_no_retry_never_a_failed_tap() {
 /// sent to the place it was.
 #[test]
 fn a_target_that_is_gone_is_not_tapped_again() {
+    crate::table::register_table();
     for wait in [false, true] {
         let st = state();
         let r = tapped(wait, &st, |st| st.change = Some((st.now + 100, vec![]))).expect("tap");
@@ -982,6 +1025,7 @@ fn a_target_that_is_gone_is_not_tapped_again() {
 
 #[test]
 fn a_cancel_before_the_retry_sends_nothing_more_and_says_a_tap_was_sent() {
+    crate::table::register_table();
     for wait in [false, true] {
         let st = state();
         let seen = st.clone();
@@ -1001,6 +1045,7 @@ fn a_cancel_before_the_retry_sends_nothing_more_and_says_a_tap_was_sent() {
 /// Without the parameter, nothing about a tap changed: no read, no wait, the call as it came.
 #[test]
 fn a_tap_without_the_parameter_sends_and_reads_exactly_what_it_did() {
+    crate::table::register_table();
     let st = state();
     let mut s = session(&st);
     let r = run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &json!({"x": 1, "y": 2}), &gesture(&st, nothing)).expect("tap");
@@ -1021,6 +1066,7 @@ fn a_tap_without_the_parameter_sends_and_reads_exactly_what_it_did() {
 /// (`uiautomator`, an action not accepted) still pauses for the lead.
 #[test]
 fn a_held_act_needs_no_lead_of_its_own() {
+    crate::table::register_table();
     for (held, first_read, waited) in [(Some(80), 0, 80 + 150), (None, 200, 200 + 150)] {
         let st = state();
         let (state2, asked) = (st.clone(), Arc::new(Mutex::new(Value::Null)));
@@ -1056,6 +1102,7 @@ fn tapped_for(timeout_ms: u64, state: &Shared, effect: impl Fn(&mut State) + 'st
 /// The judging read is slow (cut at 1.5 s), the server then answers at once on a screen that holds still.
 #[test]
 fn a_slow_judging_read_then_a_settled_screen_lets_the_wait_settle() {
+    crate::table::register_table();
     let st = state();
     let r = tapped_for(3000, &st, |st| st.slow_next = 1).expect("the tap was sent");
     assert_eq!((&r["retry"]["judged"], &r["retry"]["retried"]), (&json!("unavailable"), &json!(false)));
@@ -1071,6 +1118,7 @@ fn a_slow_judging_read_then_a_settled_screen_lets_the_wait_settle() {
 
 #[test]
 fn a_hung_server_costs_a_wait_no_more_than_its_timeout() {
+    crate::table::register_table();
     let st = state();
     let r = tapped_for(2000, &st, |st| st.read_cost = 15_000).expect("tap");
     assert!(clock_now(&st) <= 300 + 2000, "{}", clock_now(&st));
@@ -1080,6 +1128,7 @@ fn a_hung_server_costs_a_wait_no_more_than_its_timeout() {
 
 #[test]
 fn no_wait_asked_for_a_cut_read_ends_the_call_at_1_5_s() {
+    crate::table::register_table();
     let st = state();
     let p = json!({"x": 1, "retry_if_no_change": true});
     let mut s = session(&st);
@@ -1112,13 +1161,17 @@ fn tapped_against(found: Option<Found>, backend: Option<&str>, state: &Shared, e
         p["backend"] = json!(b);
     }
     let mut s = session(state);
-    sim_api_engine::act_around::with_found(found, || run_on(&mut FakeClock(state.clone()), &mut s, PIXEL, "tap", &p, &gesture(state, effect))).expect("tap")
+    sim_api_engine::act_around::with_found(found, || {
+        run_on(&mut FakeClock(state.clone()), &mut s, PIXEL, "tap", &p, &gesture(state, effect))
+    })
+    .expect("tap")
 }
 
 /// For each path a target can be found by, an unchanged screen is `unchanged` and tapped once more, with no
 /// read before the tap: the frame found stands for it.
 #[test]
 fn an_unchanged_screen_is_unchanged_against_the_frame_found_by_each_path() {
+    crate::table::register_table();
     let cases: [Case; 4] = [
         ("native, auto", None, |st| found_on(st, READER), false),
         ("native, backend native", Some("native"), |st| found_on(st, READER), false),
@@ -1141,6 +1194,7 @@ fn an_unchanged_screen_is_unchanged_against_the_frame_found_by_each_path() {
 /// on, so it is `changed` and not tapped again (the read before the tap would have held the new rows).
 #[test]
 fn a_list_that_repopulates_between_lookup_and_tap_is_not_retried_for_each_path() {
+    crate::table::register_table();
     let cases: [Case; 3] = [
         ("native", None, |st| found_on(st, READER), false),
         ("stock", Some("stock"), |st| found_by_stock(st), false),
@@ -1167,6 +1221,7 @@ fn a_list_that_repopulates_between_lookup_and_tap_is_not_retried_for_each_path()
 /// A frame the judging read can't be compared with is not used: today's read before the tap stays.
 #[test]
 fn a_frame_found_by_the_other_path_is_not_used_and_the_read_before_the_tap_stays() {
+    crate::table::register_table();
     for (name, found, backend) in [
         ("stock found, native asked", found_by_stock as fn(&Shared) -> Found, "native"),
         ("reader found, stock asked", |st| found_on(st, READER), "stock"),
@@ -1183,6 +1238,7 @@ fn a_frame_found_by_the_other_path_is_not_used_and_the_read_before_the_tap_stays
 /// differ, and the answer says so (`unavailable`) rather than reading as a change that turns the retry off.
 #[test]
 fn a_judging_read_by_another_path_than_the_frame_is_unavailable_not_a_silent_change() {
+    crate::table::register_table();
     let st = state();
     let found = found_by_stock(&st);
     let r = tapped_against(Some(found), None, &st, nothing);
@@ -1193,7 +1249,9 @@ fn a_judging_read_by_another_path_than_the_frame_is_unavailable_not_a_silent_cha
     let found = found_by_stock(&st);
     let p = json!({"x": 1, "retry_if_no_change": true, "wait_settled": true});
     let mut s = session(&st);
-    let r = sim_api_engine::act_around::with_found(Some(found), || run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing)));
+    let r = sim_api_engine::act_around::with_found(Some(found), || {
+        run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing))
+    });
     assert_eq!(r.expect("tap")["settle"]["settled"], true);
 }
 
@@ -1201,12 +1259,15 @@ fn a_judging_read_by_another_path_than_the_frame_is_unavailable_not_a_silent_cha
 /// again, so a tap that then did nothing is still tapped once more.
 #[test]
 fn an_alert_answered_before_the_tap_is_not_the_taps_change() {
+    crate::table::register_table();
     let st = state();
     st.lock().expect("state").alert_up = true;
     let found = found_on(&st, READER);
     let p = json!({"x": 1, "retry_if_no_change": true, "system_alerts": "allow"});
     let mut s = session(&st);
-    let r = sim_api_engine::act_around::with_found(Some(found), || run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing)));
+    let r = sim_api_engine::act_around::with_found(Some(found), || {
+        run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing))
+    });
     assert_eq!(r.expect("tap")["retry"], json!({"judged": "unchanged", "retried": true}), "{:?}", log(&st));
 }
 
@@ -1226,6 +1287,7 @@ fn a_viewed_or_supplemented_frame_is_no_target() {
 /// The handed frame is for one tap: the next call reads before the tap again.
 #[test]
 fn a_frame_found_is_used_by_the_tap_it_was_given_to_and_no_other() {
+    crate::table::register_table();
     let st = state();
     let found = found_on(&st, READER);
     tapped_against(Some(found), None, &st, nothing);
@@ -1238,6 +1300,7 @@ fn a_frame_found_is_used_by_the_tap_it_was_given_to_and_no_other() {
 
 #[test]
 fn a_screen_readers_press_is_never_sent_again_by_the_retry() {
+    crate::table::register_table();
     let st = state();
     let sent = std::cell::Cell::new(0);
     let send = |_: &mut Session, _: &Value| {

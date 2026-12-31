@@ -2,21 +2,20 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::app_bundle::*;
-    pub(super) use std::path::Path;
+    pub(super) use crate::params::{need_str, opt_bool};
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_android::files::Allow;
     pub(super) use sim_android::{Android, Device};
+    pub(super) use sim_api_engine::app_bundle::*;
     pub(super) use sim_bundle::app::{AppInfo, Include};
     pub(super) use sim_bundle::app_ios::{Host, METADATA};
     pub(super) use sim_bundle::{Manifest, Reader, Summary};
     pub(super) use sim_core::platform::Platform;
-    pub(super) use crate::params::{need_str, opt_bool};
+    pub(super) use std::path::Path;
 }
 use of_source::*;
 
 use std::cell::RefCell;
-
 
 struct Recorded(RefCell<Vec<String>>);
 
@@ -162,8 +161,8 @@ mod android_tests {
         let to = f.root.join("release.tar");
         let to = to.to_string_lossy().into_owned();
         // `package` is the Android spelling of `bundle_id`.
-        let out = run(&mut f, "app_export", json!({"package": "com.example.release", "to": to, "include": ["binary", "data"]}))
-            .expect("export");
+        let out =
+            run(&mut f, "app_export", json!({"package": "com.example.release", "to": to, "include": ["binary", "data"]})).expect("export");
         assert_eq!(out["bundle_id"], "com.example.release");
         assert_eq!(out["access"], "su");
         assert_eq!(out["version"], "1.2.3");
@@ -191,11 +190,10 @@ mod android_tests {
         let to = f.root.join("x.tar").to_string_lossy().into_owned();
         let calls = |f: &Fixture| f.fake.calls().len();
         let before = calls(&f);
-        let keychain = run(&mut f, "app_export", json!({"bundle_id": "com.example.app", "to": to, "include": ["keychain"]}))
-            .expect_err("keychain");
+        let keychain =
+            run(&mut f, "app_export", json!({"bundle_id": "com.example.app", "to": to, "include": ["keychain"]})).expect_err("keychain");
         assert!(keychain.contains("no keychain"), "{keychain}");
-        let kind =
-            run(&mut f, "app_export", json!({"bundle_id": "com.example.app", "to": to, "include": "data"})).expect_err("not a list");
+        let kind = run(&mut f, "app_export", json!({"bundle_id": "com.example.app", "to": to, "include": "data"})).expect_err("not a list");
         assert!(kind.contains("`include` must be a list"), "{kind}");
         assert!(run(&mut f, "app_export", json!({"bundle_id": "com.example.app"})).expect_err("no to").contains("`to`"));
         assert!(run(&mut f, "app_import", json!({})).expect_err("no from").contains("`from`"));

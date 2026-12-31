@@ -2,16 +2,15 @@
 
 mod of_source {
     #![allow(unused_imports)]
+    pub(super) use crate::methods::Session;
     pub(super) use sim_api_engine::tooling_host::*;
-    pub(super) use std::path::PathBuf;
     pub(super) use sim_api_tooling::Ctx;
     pub(super) use sim_recording::recording::RecordingStore;
-    pub(super) use crate::methods::Session;
+    pub(super) use std::path::PathBuf;
 }
 use of_source::*;
 
 use serde_json::{Value, json};
-
 
 /// #6185: each method reads `os`, and refuses before it reads the host.
 #[test]

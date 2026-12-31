@@ -652,13 +652,7 @@ fn checked_in(frame: &ObserveFrame, target: &Target) -> Option<bool> {
     toggle(frame, &found).ok()?.checked
 }
 
-pub fn ensure_checked(
-    io: &mut dyn Io,
-    mut call: Map<String, Value>,
-    target: &Target,
-    search_ms: u64,
-    want: bool,
-) -> Result<Value, String> {
+pub fn ensure_checked(io: &mut dyn Io, mut call: Map<String, Value>, target: &Target, search_ms: u64, want: bool) -> Result<Value, String> {
     let seen = look(io, target, search_ms, Goal::Tap);
     let (mut seen, held) = hold(io, target, Goal::Tap, seen)?;
     let found = lookup::resolve(&seen.typed, &target.query, Intent::Tap).map_err(|e| lookup_error(&target.name, &e))?;

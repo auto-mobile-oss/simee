@@ -2,16 +2,16 @@
 
 mod of_source {
     #![allow(unused_imports)]
+    pub(super) use crate::bounded;
+    pub(super) use serde_json::{Value, json};
     pub(super) use sim_api_engine::doctor::*;
+    pub(super) use sim_core::doctor::{self as core, Facts};
+    pub(super) use sim_core::support::{self, Host, HostOs, Kvm, Version};
+    pub(super) use sim_core::volume::{Use, Volume};
     pub(super) use std::net::{SocketAddr, TcpListener, TcpStream};
     pub(super) use std::path::{Path, PathBuf};
     pub(super) use std::process::Command;
     pub(super) use std::time::Duration;
-    pub(super) use serde_json::{Value, json};
-    pub(super) use sim_core::doctor::{self as core, Facts};
-    pub(super) use sim_core::support::{self, Host, HostOs, Kvm, Version};
-    pub(super) use sim_core::volume::{Use, Volume};
-    pub(super) use crate::bounded;
 }
 use of_source::*;
 
@@ -110,6 +110,7 @@ fn a_platform_scopes_the_features() {
 /// The method on this host: the report holds every part, and each warning or failure a fix.
 #[test]
 fn the_report_on_this_host() {
+    crate::table::register_table();
     let mut s = crate::session::Session::default();
     let dir = sim_core::scratch::Scratch::new("simee-doctor-project");
     let file = dir.join("simee.toml");
@@ -118,10 +119,7 @@ fn the_report_on_this_host() {
     let r = call(&mut s, &json!({"recommend": true, "project_file": file})).expect("doctor");
     assert!(r["recommended"]["host_class"].is_string(), "{r:#}");
     let typo = r["findings"].as_array().and_then(|f| f.iter().find(|f| f["id"] == "project_file")).expect("the finding");
-    assert!(
-        typo["status"] == "fail" && typo["finding"].as_str().is_some_and(|f| f.contains("android.host.linux-x86_64.gpus")),
-        "{typo}"
-    );
+    assert!(typo["status"] == "fail" && typo["finding"].as_str().is_some_and(|f| f.contains("android.host.linux-x86_64.gpus")), "{typo}");
     let os = r["os"].as_str().expect("os");
     assert_eq!(
         os,

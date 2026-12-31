@@ -137,11 +137,7 @@ pub fn reveals_secrets(method: &str, p: &Value) -> bool {
 /// `None` when the scan failed. `app` is the app a process belongs to. A flow logged before
 /// any listing named its connection stays unnamed.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn attribute(
-    key: &str,
-    connections: impl FnOnce() -> Option<Vec<sim_debug::net::Connection>>,
-    app: impl Fn(i32) -> Option<String>,
-) {
+pub fn attribute(key: &str, connections: impl FnOnce() -> Option<Vec<sim_debug::net::Connection>>, app: impl Fn(i32) -> Option<String>) {
     let Some((port, pending)) = with_proxies(|m| m.get(key).map(|px| (px.port, px.pending_owners()))) else { return };
     if pending.is_empty() {
         return;

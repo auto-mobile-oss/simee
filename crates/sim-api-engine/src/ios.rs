@@ -6346,12 +6346,7 @@ pub fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::progress::
 
 /// [`boot_many_hooked`] of `clones`' planned clones (#2733): `p`'s `devices` are its reserved
 /// names (some or all of them), and each boot slot makes its clone before it boots it.
-pub fn boot_many_cloning(
-    s: &mut Session,
-    p: &Value,
-    hook: &dyn crate::progress::BootHook,
-    clones: &ClonePlan,
-) -> Result<Value, String> {
+pub fn boot_many_cloning(s: &mut Session, p: &Value, hook: &dyn crate::progress::BootHook, clones: &ClonePlan) -> Result<Value, String> {
     boot_many_planned(s, p, hook, Some(clones))
 }
 

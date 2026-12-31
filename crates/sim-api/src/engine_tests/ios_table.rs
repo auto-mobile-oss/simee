@@ -4,14 +4,26 @@ mod ios {
     #![allow(unused_imports)]
     mod of_source {
         #![allow(unused_imports)]
-        pub(super) use sim_api_engine::ios::*;
-        pub(super) use std::path::Path;
-        pub(super) use std::sync::Arc;
-        pub(super) use std::sync::atomic::{AtomicU64, Ordering};
-        pub(super) use std::thread::sleep;
-        pub(super) use std::time::{Duration, Instant};
+        pub(super) use crate::inspect::with_proxies;
+        pub(super) use crate::ios_logs::{LogPipe, LogSource, LogStreams};
+        pub(super) use crate::params::{
+            PointerRequest, button, crown_delta, display, err, image_result, need_bool, need_str, opt_bool, opt_edge, opt_form_factor,
+            opt_orientation, opt_u64, pairs, pencil_request, pointer_request, remote_swipe_samples, screenshot_result, scroll_params,
+            shot_shape, str_param, strings, swipe_samples, tap_samples, touch_sample,
+        };
+        pub(super) use crate::pointer_mark::{self, PointerMark};
+        pub(super) use crate::refuse_early::{
+            Route, TypeRequest, ca_debug_request, carplay_edge, exec_request, gesture_screen, key_usage, no_stock_keys, open_url_route,
+            opt_panel, select_request, type_request, vision_command,
+        };
+        pub(super) use crate::settle::options as settle_options;
+        pub(super) use crate::settle::{Settled, put_load, round, rule as settle_rule};
         pub(super) use base64::Engine as _;
+        #[cfg(test)]
+        pub(super) use golden::options_text as golden_options_text;
+        pub(super) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_empty as golden_registry};
         pub(super) use serde_json::{Value, json};
+        pub(super) use sim_api_engine::ios::*;
         pub(super) use sim_core::already::StoppedCleanup;
         pub(super) use sim_core::boot_watch::{self, Budget, Seen, Stage};
         pub(super) use sim_core::debug;
@@ -33,30 +45,18 @@ mod ios {
         pub(super) use sim_core::vision::{self, VisionCommand, VisionState};
         pub(super) use sim_core::worker::Workers;
         pub(super) use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, WatchGesture};
-        pub(super) use crate::ios_logs::{LogPipe, LogSource, LogStreams};
-        pub(super) use crate::params::{
-            PointerRequest, button, crown_delta, display, err, image_result, need_bool, need_str, opt_bool, opt_edge, opt_form_factor,
-            opt_orientation, opt_u64, pairs, pencil_request, pointer_request, remote_swipe_samples, screenshot_result, scroll_params, shot_shape,
-            str_param, strings, swipe_samples, tap_samples, touch_sample,
-        };
-        pub(super) use crate::pointer_mark::{self, PointerMark};
-        pub(super) use crate::refuse_early::{
-            Route, TypeRequest, ca_debug_request, carplay_edge, exec_request, gesture_screen, key_usage, no_stock_keys, open_url_route, opt_panel,
-            select_request, type_request, vision_command,
-        };
-        pub(super) use crate::settle::options as settle_options;
-        pub(super) use crate::settle::{Settled, put_load, round, rule as settle_rule};
-        #[cfg(test)]
-        pub(super) use golden::options_text as golden_options_text;
-        pub(super) use golden::{ClonePlan, clones_for_boot, discard_clones, registry_or_empty as golden_registry};
-        pub(super) use crate::inspect::with_proxies;
         pub(super) use sim_prefs_links::{Opener, PerSet};
+        pub(super) use std::path::Path;
+        pub(super) use std::sync::Arc;
+        pub(super) use std::sync::atomic::{AtomicU64, Ordering};
+        pub(super) use std::thread::sleep;
+        pub(super) use std::time::{Duration, Instant};
     }
+    use crate::ios_service::{NO_SERVICE, WHEN_SIMULATORS_RUN};
     use of_source::*;
     use sim_api_engine::ios::testing::*;
     use sim_api_engine::ios::{profile, service};
     use std::time::Duration;
-    use crate::ios_service::{NO_SERVICE, WHEN_SIMULATORS_RUN};
 
     /// Every iOS method on a session whose service is [`fake_service`]: the sets each one opened.
     fn opened_by_every_method(p: &Value, env: Option<&str>) -> Vec<(&'static str, Vec<Option<String>>, String)> {
@@ -594,9 +594,9 @@ mod ios {
 
 mod ctrlproxy {
     #![allow(unused_imports)]
-    use sim_core::platform::Platform;
     use serde_json::{Value, json};
     use sim_api_engine::ios::ctrlproxy::*;
+    use sim_core::platform::Platform;
 
     #[test]
     fn ctrlproxy_has_both_paths_on_android_and_ios() {
@@ -610,9 +610,9 @@ mod ctrlproxy {
 
 mod keychain {
     #![allow(unused_imports)]
-    use sim_core::platform::Platform;
     use serde_json::{Value, json};
     use sim_api_engine::ios::keychain::*;
+    use sim_core::platform::Platform;
 
     #[test]
     fn keychain_items_is_ios_only_with_two_paths() {
@@ -623,9 +623,9 @@ mod keychain {
 
 mod shake {
     #![allow(unused_imports)]
-    use sim_core::platform::Platform;
     use serde_json::{Value, json};
     use sim_api_engine::ios::shake::*;
+    use sim_core::platform::Platform;
 
     #[test]
     fn shake_has_both_paths_on_ios_and_android_keeps_one() {
@@ -636,9 +636,9 @@ mod shake {
 
 mod siri {
     #![allow(unused_imports)]
-    use sim_core::platform::Platform;
     use serde_json::{Value, json};
     use sim_api_engine::ios::siri::*;
+    use sim_core::platform::Platform;
 
     #[test]
     fn siri_is_ios_only_with_a_native_path() {

@@ -2,19 +2,18 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::android_park::*;
-    pub(super) use std::path::PathBuf;
-    pub(super) use std::time::{Duration, Instant};
+    pub(super) use crate::params::opt_bool;
+    pub(super) use crate::park::{BOARD, Flight, Prior, ms};
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_android::{Android, Device};
+    pub(super) use sim_api_engine::android_park::*;
     pub(super) use sim_core::device_system::ClockRequest;
     pub(super) use sim_core::park_emu::{self, ANDROID_DIR, MIN_STEP_MS, Record};
     pub(super) use sim_core::platform::Platform;
-    pub(super) use crate::params::opt_bool;
-    pub(super) use crate::park::{BOARD, Flight, Prior, ms};
+    pub(super) use std::path::PathBuf;
+    pub(super) use std::time::{Duration, Instant};
 }
 use of_source::*;
-
 
 #[test]
 fn records_are_one_json_file_per_avd_and_any_sees_only_them() {
@@ -124,13 +123,7 @@ fn a_park_with_balloon_mib_inflates_first_and_the_unpark_lets_it_go() {
     let emu = fake_emulator(&android, n);
     let d = android.device(n).expect(n);
     let memory = |emu: &FakeEmulator| -> Vec<String> {
-        emu.console
-            .lock()
-            .expect("console")
-            .iter()
-            .filter(|c| c.starts_with("memory") || c.starts_with("clock freeze"))
-            .cloned()
-            .collect()
+        emu.console.lock().expect("console").iter().filter(|c| c.starts_with("memory") || c.starts_with("clock freeze")).cloned().collect()
     };
     let r = park_in(&records, &android, &d, &json!({"force": true, "balloon_mib": 1024}), unsettled).expect("park");
     assert_eq!((&r["balloon"]["target_mib"], &r["balloon"]["balloon_bytes"]), (&json!(1024), &json!(1u64 << 30)), "{r}");
@@ -252,15 +245,7 @@ fn a_record_of_another_emu_is_stale_and_unparks_nothing() {
     let d = android.device(n).expect(n);
     let lock = records.lock(n).expect("lock");
     records
-        .write(&Record {
-            avd: n.into(),
-            pid: 1,
-            since_s: 1,
-            lead_ns: 0,
-            wall_skew_ms: None,
-            wall_skew_s: None,
-            balloon_before_mib: None,
-        })
+        .write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0, wall_skew_ms: None, wall_skew_s: None, balloon_before_mib: None })
         .expect("write");
     drop(lock);
     // A method that needs the device finds the record stale and drops it.
@@ -268,15 +253,7 @@ fn a_record_of_another_emu_is_stale_and_unparks_nothing() {
     assert_eq!(records.read(n).expect("read"), None);
     let lock = records.lock(n).expect("lock");
     records
-        .write(&Record {
-            avd: n.into(),
-            pid: 1,
-            since_s: 1,
-            lead_ns: 0,
-            wall_skew_ms: None,
-            wall_skew_s: None,
-            balloon_before_mib: None,
-        })
+        .write(&Record { avd: n.into(), pid: 1, since_s: 1, lead_ns: 0, wall_skew_ms: None, wall_skew_s: None, balloon_before_mib: None })
         .expect("write");
     drop(lock);
     let u = unpark_device(&records, &android, &d, true, Duration::from_secs(5)).expect("unpark");
@@ -318,8 +295,7 @@ fn a_call_naming_the_device_any_way_is_busy_not_just_by_its_avd_name() {
     let _emu = fake_emulator(&android, n);
     let d = android.device(n).expect(n);
     android.rename_avd(&d, "Pretty Spare").expect("rename");
-    let flight =
-        |q: &str| Flight { method: "tap".into(), query: q.into(), avd_home: android.avd_home().to_owned(), ..Flight::default() };
+    let flight = |q: &str| Flight { method: "tap".into(), query: q.into(), avd_home: android.avd_home().to_owned(), ..Flight::default() };
     let serial = d.running.as_ref().expect("running").serial();
     for q in [n, "booted", "Pretty Spare", serial.as_str()] {
         assert!(names(&android, &flight(q), n), "{q}");

@@ -2,14 +2,14 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::forward::*;
+    pub(super) use crate::Client;
+    pub(super) use crate::table::methods;
     pub(super) use crate::transport::{self, Stream};
+    pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_engine::forward::*;
     pub(super) use std::path::Path;
     pub(super) use std::sync::OnceLock;
     pub(super) use std::time::{Duration, Instant};
-    pub(super) use serde_json::{Value, json};
-    pub(super) use crate::Client;
-    pub(super) use crate::table::methods;
 }
 use of_source::*;
 
@@ -58,6 +58,7 @@ fn a_matching_server_is_used() {
 /// `--log-dir` gives an auto-started server a log directory its clients don't name.
 #[test]
 fn a_server_whose_logs_are_elsewhere_is_used() {
+    crate::table::register_table();
     let ours = identity();
     let mut theirs = ours.clone();
     theirs["directories"].as_array_mut().expect("rows").push(json!({"name": "logs", "path": "/l", "set_by": "SIMEE_LOG_DIR"}));
@@ -68,6 +69,7 @@ fn a_server_whose_logs_are_elsewhere_is_used() {
 
 #[test]
 fn another_build_or_an_old_server_is_not_used() {
+    crate::table::register_table();
     let other = answering("other", |_| {
         let mut id = identity().clone();
         id["build"] = json!("0.0.0+0000000000000000");
@@ -84,6 +86,7 @@ fn another_build_or_an_old_server_is_not_used() {
 
 #[test]
 fn a_server_that_never_answers_times_out() {
+    crate::table::register_table();
     // Accepts and never replies (wedged), and never accepts (suspended: the kernel's backlog
     // completes the connection).
     let wedged = socket("wedged");

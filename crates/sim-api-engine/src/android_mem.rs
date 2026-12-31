@@ -656,4 +656,3 @@ fn path_json(p: &sim_trace::hprof::LeakPath) -> Value {
         "hops": p.hops, "elided": p.elided, "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
             "shallow_bytes": s.shallow_bytes, "reference": s.reference})).collect::<Vec<_>>()})
 }
-

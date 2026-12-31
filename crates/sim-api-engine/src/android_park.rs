@@ -186,12 +186,7 @@ pub fn names(android: &Android, f: &Flight, avd: &str) -> bool {
 /// `park`: refuses a device that isn't booted under simee's emu, or (without `force`) one that
 /// doesn't settle within 30 s (`settle`), or one a call in this process is using (busy); then
 /// freezes its guest's clock and records it. A device parked already is left as it is.
-pub fn park(
-    android: &Android,
-    d: &Device,
-    p: &Value,
-    settle: impl FnOnce(&Value) -> Result<Value, String>,
-) -> Result<Value, String> {
+pub fn park(android: &Android, d: &Device, p: &Value, settle: impl FnOnce(&Value) -> Result<Value, String>) -> Result<Value, String> {
     park_in(&Records::default_records()?, android, d, p, settle)
 }
 

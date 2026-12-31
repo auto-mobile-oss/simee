@@ -2,23 +2,23 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::recommend::*;
-    pub(super) use std::collections::BTreeMap;
-    pub(super) use std::path::{Path, PathBuf};
-    pub(super) use std::process::Command;
-    pub(super) use std::sync::Arc;
+    pub(super) use crate::bounded;
+    pub(super) use crate::session::Session;
     pub(super) use emu_avd::Avd;
     pub(super) use emu_avd::pick::{self, Drivers};
     pub(super) use emu_avd::recommend::{Facts, Fit, Image, OVERRIDES, Place, Renderer, Source, decided_by, recommend};
     pub(super) use serde_json::Value;
+    pub(super) use sim_api_engine::recommend::*;
     pub(super) use sim_core::android_pins::{self, Pinned};
     pub(super) use sim_core::form_factor::FormFactor;
     pub(super) use sim_core::host_class::HostClass;
     pub(super) use sim_core::platform::Platform;
     pub(super) use sim_core::support::Kvm;
     pub(super) use sim_host::admission::{Item, Profile};
-    pub(super) use crate::bounded;
-    pub(super) use crate::session::Session;
+    pub(super) use std::collections::BTreeMap;
+    pub(super) use std::path::{Path, PathBuf};
+    pub(super) use std::process::Command;
+    pub(super) use std::sync::Arc;
 }
 use of_source::*;
 
@@ -124,10 +124,7 @@ fn installed_images_get_their_guest_driver() {
         std::fs::write(dir.join("source.properties"), format!("AndroidVersion.ApiLevel={api}\nSystemImage.TagId=google_apis\n"))
             .expect("props");
         std::fs::write(dir.join("advancedFeatures.ini"), features).expect("features");
-        found.push(sim_core::doctor::Image {
-            id: format!("system-images;android-{api};google_apis;arm64-v8a"),
-            abi: "arm64-v8a".into(),
-        });
+        found.push(sim_core::doctor::Image { id: format!("system-images;android-{api};google_apis;arm64-v8a"), abi: "arm64-v8a".into() });
     }
     let known = Known { sdk: Some(&sdk), images: &found, emu: None, kvm: None, whpx: None, cpus: None, pinned: None };
     for (class, lacks) in [(HostClass::MacosArm64, false), (HostClass::LinuxArm64, true)] {
@@ -140,6 +137,7 @@ fn installed_images_get_their_guest_driver() {
 /// On this host, whatever it has: the block is whole, and its class is this one's.
 #[test]
 fn this_host_gets_a_block() {
+    crate::table::register_table();
     let r = here(&Session::default(), &Known { sdk: None, images: &[], emu: None, kvm: None, whpx: None, cpus: Some(4), pinned: None })
         .expect("block");
     assert!(r["host_class"].as_str().is_some_and(|c| c.starts_with(HostClass::HOST.as_str())), "{r:#}");

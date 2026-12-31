@@ -3,20 +3,19 @@
 #![allow(clippy::unwrap_used)]
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::compare::*;
+    pub(super) use crate::params::{need_str, opt_bool, str_param, strings};
+    pub(super) use crate::session::Session;
     pub(super) use base64::Engine as _;
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_a11y::Bounds;
     pub(super) use sim_a11y::wire::{ObserveFrame, Window};
+    pub(super) use sim_api_engine::compare::*;
     pub(super) use sim_core::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_THRESHOLD, MAX_GAP, Metric};
     pub(super) use sim_core::diff::screen;
     pub(super) use sim_core::frame::{Frame, decode_png, png_size};
-    pub(super) use crate::params::{need_str, opt_bool, str_param, strings};
-    pub(super) use crate::session::Session;
 }
 use of_source::*;
 use sim_api_engine::compare::testing::*;
-
 
 use std::path::{Path, PathBuf};
 

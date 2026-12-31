@@ -516,12 +516,7 @@ pub enum DefaultsFailure {
 /// helper has gone, finds the kept helper (started reporting when no read started it, restarted
 /// when it doesn't answer a ping) through [`IOS_CONNS`] as a read does; a request a cached
 /// connection couldn't send tries a fresh one once.
-pub fn defaults(
-    set: Option<String>,
-    udid: &str,
-    args: &[String],
-    within: Duration,
-) -> Result<sim_a11y::ios_ax::Defaults, DefaultsFailure> {
+pub fn defaults(set: Option<String>, udid: &str, args: &[String], within: Duration) -> Result<sim_a11y::ios_ax::Defaults, DefaultsFailure> {
     let slot = PREFS.lock().unwrap_or_else(PoisonError::into_inner).entry(udid.to_owned()).or_default().clone();
     let mut conn = slot.lock().unwrap_or_else(PoisonError::into_inner);
     let reader = IosReader { set };

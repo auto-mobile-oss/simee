@@ -395,7 +395,6 @@ fn images_are_found_by_api_with_default_first() {
     assert!(find_image(&d.join("sdk"), host_art::MACOS_ARM64.profile).is_none());
 }
 
-
 #[test]
 fn a_project_and_a_module_are_dexed_and_run_on_host_art() {
     let d = dir("prepare");

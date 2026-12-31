@@ -2,14 +2,13 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::backend::*;
     pub(super) use serde_json::{Value, json};
+    pub(super) use sim_api_base::parity::parity_ignored;
+    pub(super) use sim_api_engine::backend::*;
     pub(super) use sim_core::backend::{Declared, Requested, Support};
     pub(super) use sim_core::platform::Platform;
-    pub(super) use sim_api_base::parity::parity_ignored;
 }
 use of_source::*;
-
 
 /// The method table's parameters of `method`.
 fn params_of(method: &str) -> &'static str {
@@ -39,47 +38,47 @@ fn every_declared_method_takes_backend_and_every_method_that_takes_it_is_declare
 fn every_declared_method_dispatches_through_run() {
     for (m, platform, _, _) in &rows().collect::<Vec<_>>() {
         let source = match platform {
-            Platform::Ios => {
-                [
-                    sim_api_engine::SOURCE_IOS_RS,
-                    sim_api_engine::SOURCE_IOS_TEXT_RS,
-                    sim_api_engine::SOURCE_IOS_READY_RS,
-                    sim_api_engine::SOURCE_IOS_RELOCATE_RS,
-                    sim_api_engine::SOURCE_IOS_SHAKE_RS,
-                    sim_api_engine::SOURCE_IOS_SIRI_RS,
-                    sim_api_engine::SOURCE_IOS_CTRLPROXY_RS,
-                    sim_api_engine::SOURCE_IOS_KEYCHAIN_RS,
-                    sim_api_engine::SOURCE_IOS_STOCK_APPS_RS,
-                    sim_api_engine::SOURCE_IOS_STOCK_LIFECYCLE_RS,
-                    sim_api_engine::SOURCE_IOS_STOCK_SETTINGS_RS,
-                    sim_api_engine::SOURCE_IOS_STOCK_TOOLS_RS,
-                    sim_api_engine::SOURCE_OBSERVE_RS,
-                    sim_api_engine::SOURCE_FOCUS_NAVIGATE_RS,
-                    sim_api_engine::SOURCE_SCREEN_READER_NAV_RS,
-                    sim_api_engine::SOURCE_SDK_EVENTS_RS,
-                    sim_api_engine::SOURCE_SYSTEM_ALERT_IOS_RS,
-                    sim_api_engine::SOURCE_IOS_RESOURCES_RS,
-                    sim_api_engine::SOURCE_IOS_PUSH_READINESS_RS,
-                    sim_api_engine::SOURCE_HOST_APP_IOS_RS,
-                    sim_api_engine::SOURCE_PROTOTYPE_RS].concat()
-            }
-            Platform::Android => {
-                [
-                    sim_api_engine::SOURCE_OBSERVE_RS,
-                    sim_api_engine::SOURCE_FOCUS_NAVIGATE_RS,
-                    sim_api_engine::SOURCE_SCREEN_READER_NAV_RS,
-                    sim_api_engine::SOURCE_SDK_EVENTS_RS,
-                    sim_api_engine::SOURCE_ANDROID_RS,
-                    sim_api_engine::SOURCE_PROTOTYPE_RS,
-                    sim_api_engine::SOURCE_BLE_PERIPHERAL_RS,
-                    sim_api_engine::SOURCE_ADD_FILES_RS,
-                    sim_api_engine::SOURCE_CONTENT_SEED_RS,
-                    include_str!("../android_widgets.rs"),
-                    sim_api_engine::SOURCE_HOST_APP_RS,
-                    sim_api_engine::SOURCE_HOST_TEST_RS,
-                    include_str!("../android_test.rs"),
-                    sim_api_engine::SOURCE_SYSTEM_ALERT_RS].concat()
-            }
+            Platform::Ios => [
+                sim_api_engine::SOURCE_IOS_RS,
+                sim_api_engine::SOURCE_IOS_TEXT_RS,
+                sim_api_engine::SOURCE_IOS_READY_RS,
+                sim_api_engine::SOURCE_IOS_RELOCATE_RS,
+                sim_api_engine::SOURCE_IOS_SHAKE_RS,
+                sim_api_engine::SOURCE_IOS_SIRI_RS,
+                sim_api_engine::SOURCE_IOS_CTRLPROXY_RS,
+                sim_api_engine::SOURCE_IOS_KEYCHAIN_RS,
+                sim_api_engine::SOURCE_IOS_STOCK_APPS_RS,
+                sim_api_engine::SOURCE_IOS_STOCK_LIFECYCLE_RS,
+                sim_api_engine::SOURCE_IOS_STOCK_SETTINGS_RS,
+                sim_api_engine::SOURCE_IOS_STOCK_TOOLS_RS,
+                sim_api_engine::SOURCE_OBSERVE_RS,
+                sim_api_engine::SOURCE_FOCUS_NAVIGATE_RS,
+                sim_api_engine::SOURCE_SCREEN_READER_NAV_RS,
+                sim_api_engine::SOURCE_SDK_EVENTS_RS,
+                sim_api_engine::SOURCE_SYSTEM_ALERT_IOS_RS,
+                sim_api_engine::SOURCE_IOS_RESOURCES_RS,
+                sim_api_engine::SOURCE_IOS_PUSH_READINESS_RS,
+                sim_api_engine::SOURCE_HOST_APP_IOS_RS,
+                sim_api_engine::SOURCE_PROTOTYPE_RS,
+            ]
+            .concat(),
+            Platform::Android => [
+                sim_api_engine::SOURCE_OBSERVE_RS,
+                sim_api_engine::SOURCE_FOCUS_NAVIGATE_RS,
+                sim_api_engine::SOURCE_SCREEN_READER_NAV_RS,
+                sim_api_engine::SOURCE_SDK_EVENTS_RS,
+                sim_api_engine::SOURCE_ANDROID_RS,
+                sim_api_engine::SOURCE_PROTOTYPE_RS,
+                sim_api_engine::SOURCE_BLE_PERIPHERAL_RS,
+                sim_api_engine::SOURCE_ADD_FILES_RS,
+                sim_api_engine::SOURCE_CONTENT_SEED_RS,
+                include_str!("../android_widgets.rs"),
+                sim_api_engine::SOURCE_HOST_APP_RS,
+                sim_api_engine::SOURCE_HOST_TEST_RS,
+                include_str!("../android_test.rs"),
+                sim_api_engine::SOURCE_SYSTEM_ALERT_RS,
+            ]
+            .concat(),
         };
         // The Android modules below this crate hand over their own source.
         let source = match platform {
@@ -127,7 +126,8 @@ fn every_declared_method_dispatches_through_run() {
         let highlight =
             crate::highlight::is_method(m) && sim_api_engine::SOURCE_HIGHLIGHT_RS.contains("crate::backend::run(\n        \"highlight\",");
         // `sdk_request` and `sdk_capabilities` run through one call, given the method's name.
-        let sdk = crate::sdk_request::is_method(m) && sim_api_engine::SOURCE_SDK_REQUEST_RS.contains("crate::backend::run(\n        method,");
+        let sdk =
+            crate::sdk_request::is_method(m) && sim_api_engine::SOURCE_SDK_REQUEST_RS.contains("crate::backend::run(\n        method,");
         // `trace` and `trace_start` run through one call per platform, given the method's name.
         let trace = crate::trace::is_method(m) && sim_api_engine::SOURCE_TRACE_RS.contains("crate::backend::run(\n        method,");
         // iOS's clipboard methods run through one call (`ios.rs`'s `clipboard`), given the method's name.
@@ -153,19 +153,14 @@ fn mutating_is_the_catalogs_effect() {
 
 #[test]
 fn a_bypass_refuses_backend() {
-    assert!(
-        refuse_on_bypass("screenshot", &json!({"backend": "stock"}), "on display car").expect_err("refused").contains("display car")
-    );
+    assert!(refuse_on_bypass("screenshot", &json!({"backend": "stock"}), "on display car").expect_err("refused").contains("display car"));
     assert_eq!(refuse_on_bypass("screenshot", &json!({}), "on display car"), Ok(()));
     assert_eq!(refuse_on_bypass("scroll", &json!({"backend": "stock"}), "x"), Ok(()), "check_param refuses that one");
 }
 
 #[test]
 fn help_lists_each_path_per_platform() {
-    assert_eq!(
-        help("screenshot"),
-        Some(json!({"android": {"native": "all", "stock": "all"}, "ios": {"native": "all", "stock": "all"}}))
-    );
+    assert_eq!(help("screenshot"), Some(json!({"android": {"native": "all", "stock": "all"}, "ios": {"native": "all", "stock": "all"}})));
     assert_eq!(help("scroll"), None, "one path: no backends");
 }
 

@@ -28,7 +28,10 @@ pub(crate) use sim_api_base::pointer_mark;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 #[cfg(not(target_os = "macos"))]
 pub(crate) use sim_api_base::ios_hang;
-pub(crate) use sim_api_base::{audio_permission, build_app, call_spans, call_trace, devtools, drives, in_set, ios_logs, ios_memory, mcp_front, places, shrink, swipe_edge, synthesize};
+pub(crate) use sim_api_base::{
+    audio_permission, build_app, call_spans, call_trace, devtools, drives, in_set, ios_logs, ios_memory, mcp_front, places, shrink,
+    swipe_edge, synthesize,
+};
 pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
 // The drivers, in the crate below this one.
 use sim_api_engine::act_around;
@@ -106,10 +109,10 @@ use sim_api_engine::undo;
 use sim_api_engine::wait_for;
 #[cfg(test)]
 mod android_table_tests;
-#[cfg(test)]
-mod engine_tests;
 mod android_test;
 mod audio_wait;
+#[cfg(test)]
+mod engine_tests;
 pub(crate) use sim_api_camera as camera;
 // Host tooling and storage, below the table (#3425).
 pub use sim_api_tooling::tooling::stores_runtime;
@@ -134,34 +137,34 @@ mod farm;
 mod farm_metrics;
 mod finish;
 mod gym_check;
+/// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use ios::helpers::write_all as write_ios_helpers;
 pub(crate) use sim_api_engine::*;
 pub use sim_api_engine::{
     Client, NO_SERVER, PrivateStateDir, WITHIN, connect_error, default_device_set, default_socket, desktop_socket, no_server_error,
     private_state_dir, process_alive, set_long_lived, state_dir, use_state_dir, user_state_dir,
 };
-/// Builds a release's prebuilt simulator helpers (`examples/ios_helpers.rs`).
-#[cfg(target_os = "macos")]
-#[doc(hidden)]
-pub use ios::helpers::write_all as write_ios_helpers;
+#[cfg(test)]
+mod ios_service;
 mod last_action;
+mod methods;
+pub mod metrics;
+mod observe_shot;
+mod outputs;
 mod plan_run;
 mod plan_runs;
 mod plan_suite;
 mod pool_runner;
 mod pool_timer;
+#[cfg(test)]
+mod prefs_tests;
 mod prototype_run;
 mod ready;
 mod record_calls;
 mod record_touches;
 mod session_broker;
-#[cfg(test)]
-mod ios_service;
-mod methods;
-pub mod metrics;
-#[cfg(test)]
-mod prefs_tests;
-mod observe_shot;
-mod outputs;
 pub(crate) use sim_api_core::params;
 mod android_widgets;
 pub mod physical;
@@ -661,6 +664,7 @@ pub fn stop_streams() {
 /// Puts back what this process holds devices at (`screen_awake`, and what the leases ending with it
 /// changed), before a long-lived process that isn't [`serve`] exits on a signal.
 pub fn restore_devices() {
+    table::register_table();
     #[cfg(unix)]
     awake::restore_on_exit(methods::Session::default);
 }
@@ -1277,6 +1281,7 @@ mod tests {
 
     #[test]
     fn a_client_keeps_its_connection_across_calls() {
+        crate::table::register_table();
         let shot = json!({"width": 2, "height": 1, "png": "x".repeat(200_000)});
         let (path, stop) = fixed_server_stoppable("client", shot.clone(), false);
         let mut client = Client::connect(&path).expect("connect");
@@ -1609,6 +1614,7 @@ mod tests {
 
     #[test]
     fn binary_is_asked_per_request_and_other_servers_answer_as_before() {
+        crate::table::register_table();
         // A server from before binary replies ignores the field: base64 comes back, no bytes.
         let shot = json!({"width": 2, "height": 1, "png": "iVBOR"});
         let path = fixed_server("binary-old", shot.clone(), true);

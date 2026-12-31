@@ -2,11 +2,14 @@
 
 mod of_source {
     #![allow(unused_imports)]
-    pub(super) use sim_api_engine::android::*;
-    pub(super) use std::thread::sleep;
-    pub(super) use std::time::Duration;
+    pub(super) use crate::ime_typing::ImeTyping;
+    pub(super) use crate::params::{
+        button, image_result, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_screen_result,
+        shot_path_ready, shot_shape, str_param, swipe_samples, swipe_samples_every, tap_samples, touch_sample, vehicle_area, vehicle_value,
+    };
     pub(super) use serde_json::{Value, json};
     pub(super) use sim_android::Android;
+    pub(super) use sim_api_engine::android::*;
     pub(super) use sim_core::backend::Requested;
     pub(super) use sim_core::error_detail::app_failure;
     pub(super) use sim_core::fold::StockPosture;
@@ -14,11 +17,8 @@ mod of_source {
     pub(super) use sim_core::hid::Direction;
     pub(super) use sim_core::textedit::{self, Extent, TypeMode};
     pub(super) use sim_core::xr::XrCommand;
-    pub(super) use crate::ime_typing::ImeTyping;
-    pub(super) use crate::params::{
-        button, image_result, need_f64, need_str, opt_bool, opt_u64, reading_json, scroll_params, shaped_png_result, shaped_screen_result,
-        shot_path_ready, shot_shape, str_param, swipe_samples, swipe_samples_every, tap_samples, touch_sample, vehicle_area, vehicle_value,
-    };
+    pub(super) use std::thread::sleep;
+    pub(super) use std::time::Duration;
 }
 
 use std::thread::sleep;
@@ -68,7 +68,10 @@ fn the_balloon_is_off_by_default_and_a_target_implies_it() {
 /// The holds `tap` and `button` use without `hold_ms` (#3015), and that `hold_ms` still wins.
 #[test]
 fn tap_and_button_hold_their_defaults_and_hold_ms_overrides_them() {
-    assert_eq!((sim_api_engine::android::TAP_HOLD, sim_api_engine::android::BUTTON_HOLD), (Duration::from_millis(8), Duration::from_millis(8)));
+    assert_eq!(
+        (sim_api_engine::android::TAP_HOLD, sim_api_engine::android::BUTTON_HOLD),
+        (Duration::from_millis(8), Duration::from_millis(8))
+    );
     let tap_hold = |p: Value| {
         let samples = crate::params::tap_samples(&p, sim_api_engine::android::TAP_HOLD).expect("tap samples");
         (samples.len(), samples[1].delay)
@@ -330,10 +333,7 @@ fn foreign_abi() -> &'static str {
 /// fetches one: Apple silicon and arm64 Linux (arm64 guests), x86_64 Linux (x86_64 guests). An
 /// Intel Mac runs none, so its refusal has no fix to name (#4312).
 fn host_runs_an_image() -> bool {
-    cfg!(any(
-        all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64"),
-        all(target_os = "linux", target_arch = "x86_64")
-    ))
+    cfg!(any(all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))
 }
 
 /// `err` refuses the foreign image, and names the fix where this host has one.
@@ -373,10 +373,9 @@ fn create_and_boot_refuse_an_image_this_host_cant_run_before_starting_emu() {
 
 #[test]
 fn boot_hardware_options_become_emu_flags_and_bad_ones_are_refused() {
-    let hw = crate::android::boot_hw(
-        &json!({"cold": true, "wipe_data": true, "gpu": "swiftshader_indirect", "memory_mb": 3072, "cores": 2}),
-    )
-    .expect("valid");
+    let hw =
+        crate::android::boot_hw(&json!({"cold": true, "wipe_data": true, "gpu": "swiftshader_indirect", "memory_mb": 3072, "cores": 2}))
+            .expect("valid");
     assert_eq!(hw.flags(), ["-no-snapshot", "-wipe-data", "-gpu", "swiftshader_indirect", "-memory", "3072", "-cores", "2"]);
     assert!(crate::android::boot_hw(&json!({"cold": null, "gpu": null})).expect("nulls").is_default());
     for (p, want) in [
@@ -389,9 +388,7 @@ fn boot_hardware_options_become_emu_flags_and_bad_ones_are_refused() {
         assert!(crate::android::boot_hw(&p).expect_err("refused").contains(want), "{p}");
     }
     // iOS is told, not silently given an AVD's options.
-    assert!(
-        crate::android::reject_android_hw("boot", &json!({"cores": 2})).expect_err("ios").contains("`cores` for Android devices only")
-    );
+    assert!(crate::android::reject_android_hw("boot", &json!({"cores": 2})).expect_err("ios").contains("`cores` for Android devices only"));
     assert!(crate::android::reject_android_hw("create", &json!({"lcd": "720x1280"})).is_err());
     assert!(crate::android::reject_android_hw("boot", &json!({"cold": false, "gpu": null})).is_ok());
 }
@@ -399,9 +396,7 @@ fn boot_hardware_options_become_emu_flags_and_bad_ones_are_refused() {
 #[test]
 fn a_running_emulator_refuses_launch_options_and_boot_many_refuses_them_too() {
     let (mut s, root, _adb, _emulator) = session("hw-running");
-    for p in
-        [json!({"cold": true}), json!({"wipe_data": true}), json!({"gpu": "host"}), json!({"memory_mb": 2048}), json!({"cores": 2})]
-    {
+    for p in [json!({"cold": true}), json!({"wipe_data": true}), json!({"gpu": "host"}), json!({"memory_mb": 2048}), json!({"cores": 2})] {
         let err = run(&mut s, "boot", p.clone()).expect_err("running");
         assert!(err.contains("phone is running") && err.contains("`shutdown` it first"), "{p}: {err}");
     }
@@ -439,8 +434,7 @@ fn create_writes_the_hardware_options_into_the_avds_config() {
     }
     assert_eq!(config.lines().filter(|l| l.starts_with("disk.dataPartition.size=")).count(), 1, "{config}");
     // A bad value creates nothing.
-    let err =
-        call(&mut s, "create", &json!({"platform": "android", "name": "bad", "system_image": id, "ram_mb": 1})).expect_err("range");
+    let err = call(&mut s, "create", &json!({"platform": "android", "name": "bad", "system_image": id, "ram_mb": 1})).expect_err("range");
     assert!(err.contains("ram_mb") && !root.join("avd/bad.avd").exists(), "{err}");
     // Without options the defaults stand.
     let made = call(&mut s, "create", &json!({"platform": "android", "name": "plain", "system_image": id})).expect("plain");
@@ -448,10 +442,7 @@ fn create_writes_the_hardware_options_into_the_avds_config() {
     let picked = made["device_picked"].as_str().unwrap_or_default();
     assert!(picked.contains(made["device_type_id"].as_str().unwrap_or("?")) && picked.contains("`device` was omitted"), "{made}");
     let plain = std::fs::read_to_string(root.join("avd/plain.avd/config.ini")).expect("config.ini");
-    assert!(
-        plain.contains("hw.ramSize=2048") && plain.contains("disk.dataPartition.size=4G") && !plain.contains("vm.heapSize"),
-        "{plain}"
-    );
+    assert!(plain.contains("hw.ramSize=2048") && plain.contains("disk.dataPartition.size=4G") && !plain.contains("vm.heapSize"), "{plain}");
 }
 
 /// The parameters a dispatch test calls a two-backend method with (beside `device`).
@@ -580,11 +571,7 @@ fn ime_runs_natively_through_the_guest_agent() {
         "{l}"
     );
     let on = ime(&mut s, json!({"action": "enable", "id": CUSTOM})).expect("enable");
-    assert_eq!(
-        (&on["enabled"], &on["commands"]),
-        (&json!([LATIN, CUSTOM]), &json!([format!("input_method ime enable {CUSTOM}")])),
-        "{on}"
-    );
+    assert_eq!((&on["enabled"], &on["commands"]), (&json!([LATIN, CUSTOM]), &json!([format!("input_method ime enable {CUSTOM}")])), "{on}");
     let set = ime(&mut s, json!({"action": "set", "id": CUSTOM, "user": "current"})).expect("set");
     assert_eq!((&set["current"], &set["previous"]), (&json!(CUSTOM), &json!(LATIN)), "{set}");
     let asked = agent.requests.lock().expect("requests").clone();
@@ -633,8 +620,7 @@ fn app_compat_expands_a_target_and_sets_each_change() {
     assert_eq!(out["changes"][0]["already"], false, "{out}");
     assert_eq!(out["changes"][0]["result"], "Enabled change 300 for com.example.app.", "{out}");
     assert_eq!(out["app_killed"], true);
-    let listed =
-        run(&mut s, "app_compat", json!({"action": "list", "bundle_id": "com.example.app", "backend": "stock"})).expect("list");
+    let listed = run(&mut s, "app_compat", json!({"action": "list", "bundle_id": "com.example.app", "backend": "stock"})).expect("list");
     assert_eq!(listed["changes"][1]["override"], true, "{listed}");
     assert!(listed["changes"][0]["override"].is_null(), "{listed}");
     let bad = run(&mut s, "app_compat", json!({"action": "enable", "bundle_id": "com.example.app"})).expect_err("no change");
@@ -650,10 +636,7 @@ fn app_compat_expands_a_target_and_sets_each_change() {
 fn widgets_run_through_the_backend_seam() {
     let (mut s, root, _adb, _emulator, _agent) = agent_session("widgets-call");
     let listed = run(&mut s, "widgets", json!({"action": "list", "backend": "stock"})).expect("stock list");
-    assert_eq!(
-        (listed["backend_used"].as_str(), listed["count"].as_u64(), listed["skipped"].as_u64()),
-        (Some("stock"), Some(0), Some(0))
-    );
+    assert_eq!((listed["backend_used"].as_str(), listed["count"].as_u64(), listed["skipped"].as_u64()), (Some("stock"), Some(0), Some(0)));
     let bind = run(&mut s, "widgets", json!({"action": "bind", "provider": "com.example/com.example.W", "backend": "stock"}))
         .expect_err("no stock bind");
     assert!(bind.contains("no stock command"), "{bind}");
@@ -703,13 +686,7 @@ fn every_declared_android_method_says_which_backend_ran(shard: usize) {
         // its own tables.
         if matches!(
             *method,
-            "app_ops"
-                | "notification_policy"
-                | "notifications"
-                | "notifications_watch"
-                | "notification_post"
-                | "push_readiness"
-                | "tasks"
+            "app_ops" | "notification_policy" | "notifications" | "notifications_watch" | "notification_post" | "push_readiness" | "tasks"
         ) {
             agent.shell_through(&root.join("sdk/platform-tools/adb"));
         } else {
@@ -979,11 +956,9 @@ fn app_ops_and_notification_policy_run_stock_and_read_back() {
     assert_eq!(out["listeners"], json!(["com.example.app/com.example.app.Svc$Inner"]), "{out}");
     let log = std::fs::read_to_string(tools.join("notif.log")).expect("log");
     assert!(log.contains("allow_listener 'com.example.app/com.example.app.Svc$Inner'"), "{log}");
-    let out =
-        run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Svc$Inner", "listener_access": false})).expect("off");
+    let out = run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Svc$Inner", "listener_access": false})).expect("off");
     assert_eq!(out["listeners"], json!([]), "{out}");
-    let e =
-        run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Gone", "listener_access": true})).expect_err("refused");
+    let e = run(&mut s, "notification_policy", json!({"listener": "com.example.app/.Gone", "listener_access": true})).expect_err("refused");
     assert!(e.contains("Unknown component"), "{e}");
     let e = run(&mut s, "notification_policy", json!({"enabled": true})).expect_err("needs an app");
     assert!(e.contains("bundle_id"), "{e}");
@@ -1367,8 +1342,7 @@ fn jobs_and_alarms_list_and_run_scheduled_work() {
     assert_eq!(named["jobs"][0]["worker_class"], "com.example.SyncWorker", "{named}");
     let workers = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "workers": true})).expect("workers");
     assert_eq!((&workers["count"], &workers["workers"][0]["job_id"]), (&json!(1), &json!(7)), "{workers}");
-    let ran =
-        run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run_worker": "SyncWorker", "force": true})).expect("run worker");
+    let ran = run(&mut s, "jobs", json!({"bundle_id": "com.example.app", "run_worker": "SyncWorker", "force": true})).expect("run worker");
     assert_eq!((&ran["job_id"], &ran["worker"]["state"], &ran["forced"]), (&json!(7), &json!("ENQUEUED"), &json!(true)), "{ran}");
     let calls = adb.calls();
     let want = "shell cmd jobscheduler run -f -n 'androidx.work.systemjobscheduler' com.example.app 7";
@@ -1395,23 +1369,19 @@ fn jobs_and_alarms_list_and_run_scheduled_work() {
 /// written and put back through the agent with no `svc`, which it can't run.
 #[test]
 fn screen_awake_native_writes_the_settings_through_the_agent() {
+    crate::table::register_table();
     let (mut s, root, adb, _emulator, agent) = agent_session_on("awake-native", "awake-native");
     let run = |s: &mut Session, method: &str, p: Value| run_on("awake-native", s, method, p);
     let key = crate::lease::device_key(&mut s, &json!({"device": "awake-native", "platform": "android"})).expect("key");
     crate::awake::own_key_for_test(&key);
-    run(&mut s, "settings", json!({"action": "put", "namespace": "system", "key": "screen_off_timeout", "value": "60000"}))
-        .expect("60 s");
+    run(&mut s, "settings", json!({"action": "put", "namespace": "system", "key": "screen_off_timeout", "value": "60000"})).expect("60 s");
     let on = run(&mut s, "screen_awake", json!({"on": true})).expect("on");
     assert_eq!((&on["backend_used"], &on["on"], &on["stay_on_while_plugged_in"]), (&json!("native"), &json!(true), &json!(15)), "{on}");
     assert_eq!(on["prior"], json!({"stay_on_while_plugged_in": 0, "screen_timeout_ms": 60000}), "{on}");
     let read = run(&mut s, "screen_awake", json!({"backend": "native"})).expect("read");
     assert_eq!((&read["on"], &read["screen_timeout_ms"]), (&json!(true), &json!(2_147_483_647)), "{read}");
     let off = run(&mut s, "screen_awake", json!({"on": false})).expect("off");
-    assert_eq!(
-        (&off["on"], &off["screen_timeout_ms"], &off["backend_used"]),
-        (&json!(false), &json!(60000), &json!("native")),
-        "{off}"
-    );
+    assert_eq!((&off["on"], &off["screen_timeout_ms"], &off["backend_used"]), (&json!(false), &json!(60000), &json!("native")), "{off}");
     assert!(agent.requests.lock().expect("requests").iter().all(|r| r["op"] != "svc"), "settings only");
     assert!(!adb.calls().iter().any(|c| c.contains("svc power")), "{:?}", adb.calls());
     let _ = std::fs::remove_dir_all(root);
@@ -1421,6 +1391,7 @@ fn screen_awake_native_writes_the_settings_through_the_agent() {
 /// under one that outlives it; the `appearance` of a lease that outlives it stays.
 #[test]
 fn an_exit_puts_back_screen_awake_whoever_holds_the_device() {
+    crate::table::register_table();
     let (mut s, root, adb, _emulator, _agent) = agent_session_on("awake-exit", "awake-exit");
     let run = |s: &mut Session, method: &str, p: Value| run_on("awake-exit", s, method, p);
     let key = crate::lease::device_key(&mut s, &json!({"device": "awake-exit", "platform": "android"})).expect("key");
@@ -1458,8 +1429,7 @@ fn settings_native_goes_through_the_agent_with_stocks_shape() {
             .expect("put");
     assert_eq!(put["backend_used"], "native", "auto prefers native: {put}");
     assert_eq!((&put["key"], &put["value"], &put["user"]), (&json!("simee_t"), &json!("a\nb"), &json!("current")), "{put}");
-    let get =
-        run(&mut s, "settings", json!({"action": "get", "namespace": "secure", "key": "simee_t", "backend": "native"})).expect("get");
+    let get = run(&mut s, "settings", json!({"action": "get", "namespace": "secure", "key": "simee_t", "backend": "native"})).expect("get");
     assert_eq!(get["value"], "a\nb", "{get}");
     let list = run(&mut s, "settings", json!({"action": "list", "namespace": "secure"})).expect("list");
     assert_eq!((&list["count"], &list["settings"]["simee_t"]), (&json!(1), &json!("a\nb")), "a multi-line value stays one row: {list}");
@@ -1515,11 +1485,7 @@ fn intent_sends_start_broadcast_and_service_over_adb() {
                 "a": [1, 2], "sa": ["x,y", "z"]}}),
     )
     .expect("broadcast");
-    assert_eq!(
-        (b["kind"].as_str(), b["result"].as_i64(), b["backend_used"].as_str()),
-        (Some("broadcast"), Some(0), Some("stock")),
-        "{b}"
-    );
+    assert_eq!((b["kind"].as_str(), b["result"].as_i64(), b["backend_used"].as_str()), (Some("broadcast"), Some(0), Some("stock")), "{b}");
     let call = &sent("am broadcast")[0];
     for part in [
         "-a 'com.example.PING'",
@@ -1552,10 +1518,7 @@ fn intent_sends_start_broadcast_and_service_over_adb() {
     let starts = sent("am start").len();
     let link = json!({"action": "android.intent.action.VIEW", "data": "https://two.example/", "dry_run": true});
     let dry = run(&mut s, "intent", link).expect("dry run");
-    assert_eq!(
-        (dry["handlers"].as_array().map(Vec::len), &dry["chooser"], &dry["backend_used"]),
-        (Some(2), &json!(true), &json!("stock"))
-    );
+    assert_eq!((dry["handlers"].as_array().map(Vec::len), &dry["chooser"], &dry["backend_used"]), (Some(2), &json!(true), &json!("stock")));
     assert_eq!(sent("am start").len(), starts, "a dry run starts nothing");
     let gone = run(&mut s, "intent", json!({"kind": "service", "component": "com.example.app/.Gone"})).expect_err("no service");
     assert!(gone.contains("no service started"), "{gone}");
@@ -1584,24 +1547,14 @@ fn app_links_get_set_verify_and_reset_over_pm() {
     assert_eq!(links(&got)["users"][0]["link_handling_allowed"], json!(true));
     assert_eq!(got["backend_used"], "stock");
 
-    let set = run(
-        &mut s,
-        "app_links",
-        json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "approved"}),
-    )
-    .expect("set");
+    let set =
+        run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "approved"}))
+            .expect("set");
     assert_eq!(links(&set)["domains"][0]["state"], "2", "{set}");
-    assert!(
-        adb.calls().iter().any(|c| c.contains("pm set-app-links --package 'com.example.app' 2 'example.com'")),
-        "{:?}",
-        adb.calls()
-    );
-    let sel = run(
-        &mut s,
-        "app_links",
-        json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "selected"}),
-    )
-    .expect("select");
+    assert!(adb.calls().iter().any(|c| c.contains("pm set-app-links --package 'com.example.app' 2 'example.com'")), "{:?}", adb.calls());
+    let sel =
+        run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "selected"}))
+            .expect("select");
     assert_eq!(links(&sel)["users"][0]["enabled"], json!(["example.com"]), "{sel}");
     let verify = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "verify"})).expect("verify");
     assert_eq!(links(&verify)["domains"][0]["state"], "verified", "{verify}");
@@ -1613,8 +1566,7 @@ fn app_links_get_set_verify_and_reset_over_pm() {
     assert!(e.contains("unknown package"), "{e}");
     let e = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "set"})).expect_err("state missing");
     assert!(e.contains("needs a `state`"), "{e}");
-    let e =
-        run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "get", "backend": "native"})).expect_err("no agent");
+    let e = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "get", "backend": "native"})).expect_err("no agent");
     assert!(e.contains("settings agent"), "{e}");
     let _ = std::fs::remove_dir_all(root);
 }
@@ -1642,10 +1594,7 @@ fn intent_native_goes_through_the_agent_with_stocks_shape() {
     .expect("service");
     assert_eq!((b["backend_used"].as_str(), b["kind"].as_str()), (Some("native"), Some("service")), "{b}");
     let sent = agent.requests.lock().expect("requests")[0].clone();
-    assert_eq!(
-        (&sent["op"], &sent["user"], &sent["v"]),
-        (&json!("intent"), &json!(-1), &json!(sim_android::settings_agent::version()))
-    );
+    assert_eq!((&sent["op"], &sent["user"], &sent["v"]), (&json!("intent"), &json!(-1), &json!(sim_android::settings_agent::version())));
     assert!(
         sent["extras"].as_array().expect("extras").contains(&json!({"key": "s", "type": "string", "value": "it's; rm -rf /"})),
         "{sent}"
@@ -1699,17 +1648,13 @@ fn app_links_native_reads_through_the_agent_and_falls_back_for_pms_alone() {
     )
     .expect("verified");
     assert_eq!(set["commands"][0], "DomainVerificationManager.setDomainVerificationStatus", "{set}");
-    let sel = run(
-        &mut s,
-        "app_links",
-        json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "selected"}),
-    )
-    .expect("selected");
+    let sel =
+        run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "set", "domains": ["example.com"], "state": "selected"}))
+            .expect("selected");
     assert_eq!(sel["backend_used"], "stock", "{sel}");
     assert!(sel["fallback_reason"].as_str().is_some_and(|r| r.contains("UPDATE_DOMAIN_VERIFICATION_USER_SELECTION")), "{sel}");
     let n = agent.requests.lock().expect("requests").len();
-    let e =
-        run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "reset", "backend": "native"})).expect_err("pm only");
+    let e = run(&mut s, "app_links", json!({"bundle_id": "com.example.app", "action": "reset", "backend": "native"})).expect_err("pm only");
     assert!(e.contains("pm reset-app-links"), "{e}");
     assert_eq!(agent.requests.lock().expect("requests").len(), n, "refused before the device");
     let e = run(&mut s, "app_links", json!({"bundle_id": "com.nope", "action": "get", "backend": "native"})).expect_err("unknown");
@@ -1746,11 +1691,7 @@ fn install_runs_by_either_backend() {
 
     // One app's data cleared by its id, with no build (#5513).
     let out = run(&mut s, "install", json!({"existing": "com.example.app", "reset_data": true, "backend": "stock"})).expect("cleared");
-    assert_eq!(
-        (&out["existing"], &out["reset_data"], &out["skipped"]),
-        (&json!("com.example.app"), &json!(true), &json!(false)),
-        "{out}"
-    );
+    assert_eq!((&out["existing"], &out["reset_data"], &out["skipped"]), (&json!("com.example.app"), &json!(true), &json!(false)), "{out}");
     let calls = adb.calls();
     let at = |c: &str| calls.iter().rposition(|x| x == c).unwrap_or_else(|| panic!("{c}: {calls:?}"));
     assert!(at("shell pm install-existing com.example.app") < at("shell pm clear --user 0 com.example.app"));
@@ -2058,8 +1999,7 @@ fn install_if_changed_skips_the_build_simee_installed_until_it_or_the_device_cha
 #[test]
 fn key_presses_android_keycodes_by_either_path() {
     let (mut s, root, adb, emulator) = session("keycodes");
-    let sent =
-        || emulator.console.lock().expect("log").iter().filter(|l| l.starts_with("event send EV_KEY")).cloned().collect::<Vec<_>>();
+    let sent = || emulator.console.lock().expect("log").iter().filter(|l| l.starts_with("event send EV_KEY")).cloned().collect::<Vec<_>>();
     let out = run(&mut s, "key", json!({"android_keycode": "C", "modifiers": ["CTRL"], "backend": "native"})).expect("native");
     assert_eq!(
         out,
@@ -2328,8 +2268,7 @@ fn tasks_and_window_mode_run_stock_and_read_the_dump_back() {
     std::fs::write(tools.join("activities.mode5"), dump_with("freeform", "[0,0][1080,2400]")).expect("mode5");
     std::fs::write(tools.join("activities.resized"), dump_with("freeform", "[100,200][700,900]")).expect("resized");
     let bounds = json!({"left": 100, "top": 200, "right": 700, "bottom": 900});
-    let out =
-        run(&mut s, "window_mode", json!({"bundle_id": "com.example.app", "mode": "freeform", "bounds": bounds})).expect("freeform");
+    let out = run(&mut s, "window_mode", json!({"bundle_id": "com.example.app", "mode": "freeform", "bounds": bounds})).expect("freeform");
     assert_eq!(
         (out["task"].as_u64(), out["windowing_mode"].as_str(), out["changed"].as_bool()),
         (Some(12), Some("freeform"), Some(true)),
@@ -2382,11 +2321,7 @@ fn users_and_getprop_run_stock_and_read_the_output() {
     let (mut s, root, adb, _emulator) = session("users");
     let tools = root.join("sdk/platform-tools");
     let out = run(&mut s, "users", json!({})).expect("users");
-    assert_eq!(
-        (out["backend_used"].as_str(), out["count"].as_u64(), out["current"].as_u64()),
-        (Some("stock"), Some(2), Some(0)),
-        "{out}"
-    );
+    assert_eq!((out["backend_used"].as_str(), out["count"].as_u64(), out["current"].as_u64()), (Some("stock"), Some(2), Some(0)), "{out}");
     assert_eq!((out["users"][1]["kind"].as_str(), out["users"][1]["running"].as_bool()), (Some("profile"), Some(false)), "{out}");
     assert_eq!(out["users"][0]["current"], true);
     std::fs::write(tools.join("users.current"), "10\n").expect("current");
@@ -2600,11 +2535,7 @@ fn the_app_methods_answer_as_on_ios() {
     assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app", "user": "10"})), Ok(Value::Null));
     assert_eq!(
         adb.calls()[before..],
-        [
-            "shell pidof -s com.example.app",
-            "shell am force-stop --user 10 com.example.app",
-            "shell pm uninstall --user 10 com.example.app"
-        ]
+        ["shell pidof -s com.example.app", "shell am force-stop --user 10 com.example.app", "shell pm uninstall --user 10 com.example.app"]
     );
     assert!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app", "user": "all"})).expect_err("all").contains("user id"));
     assert!(run(&mut s, "terminate", json!({"bundle_id": "com.example.app", "user": "bob"})).is_err());
@@ -2836,9 +2767,7 @@ fn launch_sends_extras_flags_and_a_user_on_the_stock_path() {
     let calls = adb.calls();
     let start = calls.iter().find(|c| c.contains("am start")).expect("an am start");
     assert!(
-        start.contains(
-            "-n 'com.example.app/.MainActivity' --es 'mode' 'it'\\''s' --ei 'n' '3' --ez 'on' 'true' -f '67108864' --user '0'"
-        ),
+        start.contains("-n 'com.example.app/.MainActivity' --es 'mode' 'it'\\''s' --ei 'n' '3' --ez 'on' 'true' -f '67108864' --user '0'"),
         "{start}"
     );
     // A launch that asks for none of them keeps its one path, which names none.
@@ -2984,10 +2913,7 @@ fn kill_signals_stops_an_app_and_guards_the_essential_processes() {
         Err("give `pid` or `bundle_id`, not both".into())
     );
     let err = run(&mut s, "kill", json!({})).expect_err("nothing to kill");
-    assert!(
-        err.starts_with("give `pid` (a signal) or `bundle_id` (an app stop) (on Android, `bundle_id` is the package name"),
-        "{err}"
-    );
+    assert!(err.starts_with("give `pid` (a signal) or `bundle_id` (an app stop) (on Android, `bundle_id` is the package name"), "{err}");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -3081,9 +3007,8 @@ fn stand_ins_lists_each_use_once_and_ordinary_apps_never() {
     assert_eq!((&list[0]["app"], &list[0]["feature"]), (&json!("com.example.maps"), &json!("Google Play services")));
     assert_eq!(list[0]["evidence"], json!(lines[2]));
     assert!(list[0]["at"].as_str().is_some_and(|at| at.ends_with("12-26 21:50:49.001")), "{all}");
-    let one = |s: &mut Session, app: &str| {
-        run(s, "stand_ins", json!({"backend": "stock", "bundle_id": app})).expect("one")["stand_ins"].clone()
-    };
+    let one =
+        |s: &mut Session, app: &str| run(s, "stand_ins", json!({"backend": "stock", "bundle_id": app})).expect("one")["stand_ins"].clone();
     assert_eq!(one(&mut s, "com.example.maps").as_array().map(Vec::len), Some(1));
     assert_eq!(one(&mut s, "com.example.plain"), json!([]));
     assert!(run(&mut s, "stand_ins", json!({"bundle_id": "not a package"})).expect_err("bad").contains("package"));
@@ -3246,8 +3171,7 @@ fn logs_with_a_filter_fall_back_to_the_file_when_there_is_no_adb() {
     }
     let (mut s, root, _adb, _emulator) = session("logsfilternoadb");
     let (dir, _) = phone_logs(&mut s);
-    std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n11-29 09:00:01.000 1 1 W other: not\n")
-        .expect("logcat");
+    std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n11-29 09:00:01.000 1 1 W other: not\n").expect("logcat");
     std::fs::remove_file(root.join("sdk/platform-tools/adb")).expect("no adb");
     assert_eq!(lines_of(run(&mut s, "logs", json!({"tag": "file"}))), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
     let e = run(&mut s, "logs", json!({"min_level": "debug"})).expect_err("below info");
@@ -3295,10 +3219,7 @@ fn exec_runs_an_argv_with_a_timeout_and_a_cap() {
     // capture's grace for a process holding them isn't waited out: `yes` ends on its own
     // (well past the cap) and `sleep` writes nowhere.
     let capped = run(&mut s, "exec", json!({"program": "sh", "args": ["-c", "yes | head -c 4096"], "max_bytes": 10})).expect("capped");
-    assert_eq!(
-        (&capped["stdout"], &capped["truncated"], &capped["exit_code"]),
-        (&json!("y\ny\ny\ny\ny\n"), &json!(true), &Value::Null)
-    );
+    assert_eq!((&capped["stdout"], &capped["truncated"], &capped["exit_code"]), (&json!("y\ny\ny\ny\ny\n"), &json!(true), &Value::Null));
     // The one-second limit is expired the moment the program has started, not waited out.
     let started = root.join("sleep-started");
     let marker = started.clone();
@@ -3425,13 +3346,9 @@ fn mic_source_feeds_the_guests_microphone_through_emus_console() {
     // A path with a space reaches emu whole.
     let wav = root.join("a tone.wav");
     std::fs::write(&wav, sim_core::wav::encode_s16(48_000, 1, &sim_core::wav::tone_s16(440.0, 48_000, 1, 0.1, 0.5))).expect("wav");
-    let set =
-        run(&mut s, "mic_source", json!({"source": "file", "path": wav, "gain": 2, "loop": false, "delay_ms": 100})).expect("set");
+    let set = run(&mut s, "mic_source", json!({"source": "file", "path": wav, "gain": 2, "loop": false, "delay_ms": 100})).expect("set");
     assert_eq!(set["path"], json!(wav.display().to_string()));
-    assert_eq!(
-        (&set["gain"], &set["loop"], &set["delay_ms"], &set["heard_ms"]),
-        (&json!(2.0), &json!(false), &json!(100), &json!(1500))
-    );
+    assert_eq!((&set["gain"], &set["loop"], &set["delay_ms"], &set["heard_ms"]), (&json!(2.0), &json!(false), &json!(100), &json!(1500)));
     assert_eq!(run(&mut s, "mic_source", json!({})).expect("read"), set, "a read says the same");
     let before = emulator.console.lock().expect("console").len();
     for (p, why) in [
@@ -3505,8 +3422,8 @@ fn tap_and_swipe_wait_retry_and_answer_alerts_through_the_dispatcher() {
     assert!(log().is_empty(), "a call that asks nothing reads nothing: {:?}", log());
 
     state.lock().expect("state").alert_up = true;
-    let r = run(&mut s, "tap", json!({"x": 10, "y": 20, "backend": "native", "wait_settled": fast, "system_alerts": "allow"}))
-        .expect("tap");
+    let r =
+        run(&mut s, "tap", json!({"x": 10, "y": 20, "backend": "native", "wait_settled": fast, "system_alerts": "allow"})).expect("tap");
     assert_eq!(r["backend_used"], "native");
     assert_eq!(r["settle"]["settled"], true);
     assert_eq!(r["system_alerts"]["before"]["answered"][0]["button"], "While using the app");
@@ -3516,8 +3433,8 @@ fn tap_and_swipe_wait_retry_and_answer_alerts_through_the_dispatcher() {
     // Stock: the tap is `input`, the wait reads the dump; a swipe takes the alert policy but no wait (AutoMobile settles after taps).
     let r = run(&mut s, "tap", json!({"x": 3, "y": 4, "backend": "stock", "wait_settled": fast})).expect("tap");
     assert_eq!((r["backend_used"].as_str(), r["settle"]["via"].as_str()), (Some("stock"), Some("uiautomator")));
-    let r = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "stock", "system_alerts": "report"}))
-        .expect("swipe");
+    let r =
+        run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "stock", "system_alerts": "report"})).expect("swipe");
     assert_eq!(r["system_alerts"]["before"]["reads"], 1);
     assert!(adb.calls().iter().any(|c| c.starts_with("shell input touchscreen swipe 1 2 3 4")), "{:?}", adb.calls());
     let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "wait_settled": true})).expect_err("swipe takes no wait");
@@ -3804,9 +3721,7 @@ fn wait_idle_waits_on_either_count_and_falls_back_under_the_stock_emulator() {
     let e = run(&mut s, "wait_idle", json!({"quiet_ms": 40, "timeout_ms": 200, "backend": "stock", "bundle_id": "com.example.gone"}))
         .expect_err("no report");
     assert!(e.contains("com.example.gone has no frame report after 200 ms"), "{e}");
-    assert!(
-        run(&mut s, "wait_idle", json!({"quiet_ms": 400, "timeout_ms": 100})).expect_err("options").contains("shorter than quiet_ms")
-    );
+    assert!(run(&mut s, "wait_idle", json!({"quiet_ms": 400, "timeout_ms": 100})).expect_err("options").contains("shorter than quiet_ms"));
     std::fs::remove_dir_all(&root).ok();
 
     let root = sim_core::scratch::Scratch::short("sa-app-idlestock");
@@ -3841,10 +3756,7 @@ fn wait_idle_for_jank_reads_the_same_reports_through_the_agent_and_adb() {
     let native = run(&mut s, "wait_idle", jank(json!({"backend": "native"}))).expect("native");
     let stock = run(&mut s, "wait_idle", jank(json!({"backend": "stock"}))).expect("stock");
     for (r, backend) in [(&native, "native"), (&stock, "stock")] {
-        assert_eq!(
-            (&r["backend_used"], &r["bundle_id"], &r["criterion"]),
-            (&json!(backend), &json!("com.example.app"), &json!("jank"))
-        );
+        assert_eq!((&r["backend_used"], &r["bundle_id"], &r["criterion"]), (&json!(backend), &json!("com.example.app"), &json!("jank")));
         assert!(r["polls"].as_u64().is_some_and(|n| n >= 1) && r["waited_ms"].as_u64().is_some_and(|w| w >= 20), "{r}");
     }
     let asked = agent.requests.lock().expect("requests").clone();
