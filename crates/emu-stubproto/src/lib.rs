@@ -249,8 +249,8 @@ pub fn trapped(signal: i32, info: &[u64; 16], general: &[u64; 34]) -> Trapped {
     Trapped { signal, code: info[1] as i32, address: info[2], syscall, sp: general[31], pc, pstate: general[33] }
 }
 
-/// `pstate` as the guest's kernel may see it as the saved state of EL0. Without this a guest process
-/// could claim to have trapped from EL1 and be returned there.
+/// `pstate` as the guest's kernel sees it as the saved state of EL0: the bits user code owns, so no
+/// exception level and no interrupt mask.
 pub const fn el0_pstate(pstate: u64) -> u64 {
     pstate & PSTATE_USER
 }
