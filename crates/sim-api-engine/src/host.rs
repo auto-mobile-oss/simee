@@ -128,7 +128,7 @@ pub fn isolate_for_tests() -> PathBuf {
 /// never lists, parks or resumes the user's emulators (#3112).
 pub fn host_android() -> sim_android::Android {
     #[cfg(any(test, feature = "testing"))]
-    {
+    if crate::under_test() {
         let root = isolate_for_tests().join("android");
         let (avd_home, running) = (root.join("avd"), root.join("running"));
         for dir in [&avd_home, &running] {
@@ -136,9 +136,8 @@ pub fn host_android() -> sim_android::Android {
         }
         let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: None, avd_home });
         android.running_dir = Some(running);
-        android
+        return android;
     }
-    #[cfg(not(any(test, feature = "testing")))]
     sim_android::Android::from_env()
 }
 

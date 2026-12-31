@@ -553,7 +553,9 @@ fn test_ca_dir() -> Option<PathBuf> {
 /// directory under test).
 pub fn dir() -> Result<PathBuf, String> {
     #[cfg(any(test, feature = "testing"))]
-    if let Some(d) = test_ca_dir() {
+    if crate::under_test()
+        && let Some(d) = test_ca_dir()
+    {
         return Ok(d);
     }
     crate::state_dir()

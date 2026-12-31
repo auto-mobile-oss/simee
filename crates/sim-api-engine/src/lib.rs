@@ -171,6 +171,28 @@ pub use host::*;
 pub use session::Session;
 pub use sim_api_core::progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks, with_client_hooks};
 use table as methods;
+
+/// Set by [`use_real_host`].
+#[cfg(feature = "testing")]
+static REAL_HOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process's drivers stand in for the host: a private state directory, lease table
+/// and Android backend, never the user's. A build with the `testing` feature starts that way, so a
+/// test is private without asking; a shipped build never is.
+pub fn under_test() -> bool {
+    #[cfg(feature = "testing")]
+    return cfg!(test) || !REAL_HOST.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "testing"))]
+    return cfg!(test);
+}
+
+/// A program's `main` says it drives the real host. Cargo builds a package's binaries with the
+/// features its tests ask for, so the `simee` an integration test runs has `testing` on (#2633).
+/// Without that feature this does nothing.
+pub fn use_real_host() {
+    #[cfg(feature = "testing")]
+    REAL_HOST.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 /// `ios.rs`, which a test of the table reads for what each arm takes.
 #[cfg(any(test, feature = "testing"))]
 pub const IOS_DISPATCH_SOURCE: &str = include_str!("ios.rs");

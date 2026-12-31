@@ -141,6 +141,7 @@ mod gym_check;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use ios::helpers::write_all as write_ios_helpers;
+pub use sim_api_engine::use_real_host;
 pub(crate) use sim_api_engine::*;
 pub use sim_api_engine::{
     NO_SERVER, PrivateStateDir, WITHIN, connect_error, default_device_set, default_socket, desktop_socket, no_server_error,

@@ -18,9 +18,10 @@ impl Ctx for Session {
         // Under test the real state directory is never used, so a test that creates devices can't
         // append its temp homes to the user's tooling registry (#951); `None` records nothing.
         #[cfg(any(test, feature = "testing"))]
-        return self.fake_state_dir.clone();
-        #[cfg(not(any(test, feature = "testing")))]
-        return crate::state_dir();
+        if crate::under_test() {
+            return self.fake_state_dir.clone();
+        }
+        crate::state_dir()
     }
 
     fn fake_processes(&self) -> Option<Option<Vec<(i32, String)>>> {

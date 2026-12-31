@@ -83,7 +83,7 @@ impl Host for ApiHost {
     }
 
     fn hermetic(&self) -> bool {
-        cfg!(any(test, feature = "testing"))
+        crate::under_test()
     }
 }
 

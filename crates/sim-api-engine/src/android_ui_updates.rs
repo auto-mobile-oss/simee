@@ -167,12 +167,11 @@ pub fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
 /// The perf store windows are kept in. Tests use a directory of their own.
 fn store() -> Result<Store, String> {
     #[cfg(any(test, feature = "testing"))]
-    {
+    if crate::under_test() {
         static ROOT: std::sync::OnceLock<crate::PrivateStateDir> = std::sync::OnceLock::new();
         let root = ROOT.get_or_init(|| crate::private_state_dir("uiupd-perf").expect("a private dir for the test"));
-        Ok(Store::new(root.path().to_owned()))
+        return Ok(Store::new(root.path().to_owned()));
     }
-    #[cfg(not(any(test, feature = "testing")))]
     crate::perf::host_store()
 }
 

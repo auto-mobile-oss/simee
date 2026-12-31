@@ -81,7 +81,7 @@ fn files_once_mounted(t: &dyn Target) -> Result<Option<BTreeSet<String>>, String
         if files.is_ok() {
             break;
         }
-        std::thread::sleep(if cfg!(any(test, feature = "testing")) { Duration::ZERO } else { Duration::from_secs(1) });
+        std::thread::sleep(if crate::under_test() { Duration::ZERO } else { Duration::from_secs(1) });
         files = t.files();
     }
     files

@@ -139,21 +139,22 @@ pub fn options(method: &str, p: &Value) -> Result<Options, String> {
 /// The perf store dumps are kept in. Tests use a directory of their own.
 pub fn store() -> Result<Store, String> {
     #[cfg(any(test, feature = "testing"))]
-    {
+    if crate::under_test() {
         // A fresh private directory per process (never a name a reused pid would find again); a static
         // is never dropped, so the next process's `private_state_dir` reaps it (#2833).
         static ROOT: std::sync::OnceLock<crate::PrivateStateDir> = std::sync::OnceLock::new();
-        Ok(Store::new(
+        return Ok(Store::new(
             ROOT.get_or_init(|| crate::private_state_dir("sa-mem-perf").expect("a private dir for the test")).path().join("perf"),
-        ))
+        ));
     }
-    #[cfg(not(any(test, feature = "testing")))]
     Store::default_root(|k| std::env::var(k).ok()).map(Store::new).ok_or_else(Store::no_default_root)
 }
 
 /// Free space to leave on the host's disk after a dump is pulled (tests ask for none, so a full CI
 /// disk isn't one).
-const HEADROOM: u64 = if cfg!(any(test, feature = "testing")) { 0 } else { 1 << 30 };
+fn headroom() -> u64 {
+    if crate::under_test() { 0 } else { 1 << 30 }
+}
 
 /// Bytes available to a user on the volume holding `path` (or its nearest parent that exists),
 /// `None` where that isn't known.
@@ -208,9 +209,9 @@ fn capture(android: &Android, d: &Device, target: &Target, opts: &Options, store
     let dir = records.create_dir(&device, &id).map_err(|e| format!("can't make a record for the dump: {e}"))?;
     let file = format!("{id}.hprof");
     let to = dir.join(&file);
-    let dumped = match adb
-        .dump_heap(target.pid, opts.gc, &to, opts.timeout, &|bytes| room(store.root(), bytes, store.retention().records_bytes(), HEADROOM))
-    {
+    let dumped = match adb.dump_heap(target.pid, opts.gc, &to, opts.timeout, &|bytes| {
+        room(store.root(), bytes, store.retention().records_bytes(), headroom())
+    }) {
         Ok(dumped) => dumped,
         Err(e) => {
             // Nothing was committed, so the store doesn't list this directory: it goes.

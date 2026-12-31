@@ -68,7 +68,9 @@ pub struct Session {
 #[cfg(any(test, feature = "testing"))]
 impl Default for Session {
     fn default() -> Session {
-        crate::isolate_for_tests();
+        if crate::under_test() {
+            crate::isolate_for_tests();
+        }
         Session {
             lease: Default::default(),
             ios: Default::default(),

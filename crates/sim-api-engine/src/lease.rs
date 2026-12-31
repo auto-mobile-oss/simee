@@ -40,12 +40,6 @@ pub fn is_method(method: &str) -> bool {
 /// The table this process keeps when the shared one can't be used.
 static LOCAL: Mutex<Leases> = Mutex::new(Leases::new());
 
-#[cfg(not(any(test, feature = "testing")))]
-fn store() -> Option<&'static Store> {
-    static STORE: OnceLock<Option<Store>> = OnceLock::new();
-    STORE.get_or_init(|| crate::state_dir().map(|d| Store::new(d.join("leases")))).as_ref()
-}
-
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// The shared table a test's thread uses; none: the process's own, so a test never touches the
@@ -53,9 +47,13 @@ thread_local! {
     pub static TEST_STORE: std::cell::Cell<Option<&'static Store>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(any(test, feature = "testing"))]
 fn store() -> Option<&'static Store> {
-    TEST_STORE.with(std::cell::Cell::get)
+    #[cfg(any(test, feature = "testing"))]
+    if crate::under_test() {
+        return TEST_STORE.with(std::cell::Cell::get);
+    }
+    static STORE: OnceLock<Option<Store>> = OnceLock::new();
+    STORE.get_or_init(|| crate::state_dir().map(|d| Store::new(d.join("leases")))).as_ref()
 }
 
 /// The table this thread's tests use, for the threads that work for it.
@@ -71,13 +69,11 @@ pub fn use_table_in_test(table: Option<&'static Store>) {
 }
 
 /// Which table this thread uses: one, but for tests.
-#[cfg(any(test, feature = "testing"))]
 pub fn table_id() -> usize {
-    store().map_or(0, |s| std::ptr::from_ref(s).addr())
-}
-
-#[cfg(not(any(test, feature = "testing")))]
-pub fn table_id() -> usize {
+    #[cfg(any(test, feature = "testing"))]
+    if crate::under_test() {
+        return store().map_or(0, |s| std::ptr::from_ref(s).addr());
+    }
     0
 }
 
@@ -162,20 +158,18 @@ fn key_of(s: &mut Session, p: &Value) -> Result<String, String> {
     crate::methods::pick_simulator(&simulators(s)?, &id).map(|u| u.to_ascii_lowercase())
 }
 
-#[cfg(not(any(test, feature = "testing")))]
-fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
-    crate::ios::selection_infos(&mut s.ios)
-}
-
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// The simulators a test's thread has (there is no simulator service on Linux).
     pub static SIMULATORS: std::cell::RefCell<Vec<sim_core::device::DeviceInfo>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[cfg(any(test, feature = "testing"))]
-fn simulators(_: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
-    Ok(SIMULATORS.with(|s| s.borrow().clone()))
+fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+    #[cfg(any(test, feature = "testing"))]
+    if crate::under_test() {
+        return Ok(SIMULATORS.with(|s| s.borrow().clone()));
+    }
+    crate::ios::selection_infos(&mut s.ios)
 }
 
 /// The key a lease on the device `p` names has (#2463: what `awake` records priors under).
