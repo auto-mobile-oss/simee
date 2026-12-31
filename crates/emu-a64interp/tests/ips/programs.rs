@@ -259,14 +259,17 @@ pub const TLBI: &[u32] = &[
     0xd5088361, // tlbi vaae1is, x1
     0xd5033b9f, // dsb ish
     0xd5033fdf, // isb
+    0xd2800105, // mov x5, #8
     0xf94002a2, // ldr x2, [x21]
     0xf94802a3, // ldr x3, [x21, #4096]
-    0xf95002a4, // ldr x4, [x21, #8192]
     0xf9000aa2, // str x2, [x21, #16]
+    0x8b030044, // add x4, x2, x3
     0x914006b5, // add x21, x21, #4096
     0x924056b5, // and x21, x21, #0x3fffff
     0xaa1402b5, // orr x21, x21, x20
+    0xf10004a5, // subs x5, x5, #1
+    0x54ffff01, // b.ne 2b
     0xd1000673, // sub x19, x19, #1
-    0xb5fffe93, // cbnz x19, 1b
+    0xb5fffe33, // cbnz x19, 1b
     0xd4000002, // hvc #0
 ];

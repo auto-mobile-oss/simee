@@ -10,7 +10,7 @@
 //!   computes. A faster interpreter gives the same numbers.
 //! - `--ignored`, on a quiet host and in release, the measurement:
 //!   `cargo test --release -p simee-emu-a64interp --test ips -- --ignored --nocapture`.
-//!   `SIMEE_IPS_ROUNDS` (default 5) and `SIMEE_IPS_STEPS` (guest instructions a round, default
+//!   `SIMEE_IPS_ONLY` names the one program to run, `SIMEE_IPS_ROUNDS` (default 5) and `SIMEE_IPS_STEPS` (guest instructions a round, default
 //!   5 million) change its size. Each line is `ips <program> <median million instructions a second> <best>`.
 
 use std::time::Instant;
@@ -257,7 +257,7 @@ const CHECKED: &[(&str, u64, u64)] = &[
     ("call", 8001, 0x8c6df5bc8217cf11),
     ("atomic", 9507, 0xd94e1972169a621a),
     ("sysreg", 10001, 0xc8fae1ff9024771e),
-    ("tlbi", 6502, 0x4afc8259f56e4a63),
+    ("tlbi", 39502, 0xd490b06ac7c943e7),
     ("svc", 11432, 0xee6007e035796cf0),
     ("mix", 8928, 0x8a47dce556382b95),
 ];
@@ -288,7 +288,8 @@ fn instructions_a_second() {
     let rounds = number("SIMEE_IPS_ROUNDS", 5) as usize;
     let target = number("SIMEE_IPS_STEPS", 5_000_000);
     let mut total = Vec::new();
-    for w in WORKLOADS {
+    let only = std::env::var("SIMEE_IPS_ONLY").ok();
+    for w in WORKLOADS.iter().filter(|w| only.as_deref().is_none_or(|name| name == w.name)) {
         // Iterations that make about `target` instructions, from a short run.
         let probe = Machine::new(w, 100).run();
         let iterations = (target * 100 / probe).max(1);
