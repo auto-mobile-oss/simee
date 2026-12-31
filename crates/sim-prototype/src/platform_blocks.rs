@@ -421,7 +421,29 @@ fn auth_error(root: &Raw) -> Failure {
     if !Requires::of(root).module("auth") {
         return Some(fail("auth", "The auth block requires auth in requires.platform"));
     }
-    duplicate_id(list(auth.get("accounts"))).map(|index| fail(format!("auth.accounts[{index}].id"), "Duplicate account id"))
+    if let Some(index) = duplicate_id(list(auth.get("accounts"))) {
+        return Some(fail(format!("auth.accounts[{index}].id"), "Duplicate account id"));
+    }
+    auth_provider_error(auth)
+}
+
+/// What an `oauth` provider names and the fake one must not.
+const OAUTH_FIELDS: [&str; 5] = ["authorizationEndpoint", "tokenEndpoint", "clientId", "scopes", "tokenAudience"];
+
+/// The fake provider lists accounts and names no server; `oauth` names a server and lists no accounts (#4094).
+fn auth_provider_error(auth: &Raw) -> Failure {
+    let fail_at = |field: &str, message: &str| Some(fail(format!("auth.{field}"), message));
+    if auth.get("provider").and_then(Value::as_str) == Some("oauth") {
+        if auth.contains_key("accounts") {
+            return fail_at("accounts", "The oauth provider lists no accounts");
+        }
+        let missing = ["authorizationEndpoint", "tokenEndpoint", "clientId", "tokenAudience"].into_iter().find(|f| !auth.contains_key(*f));
+        return missing.and_then(|f| fail_at(f, &format!("The oauth provider needs {f}")));
+    }
+    if !auth.contains_key("accounts") {
+        return fail_at("accounts", "The fake provider needs accounts");
+    }
+    OAUTH_FIELDS.into_iter().find(|f| auth.contains_key(*f)).and_then(|f| fail_at(f, &format!("{f} is only for the oauth provider")))
 }
 
 fn commerce_error(root: &Raw) -> Failure {
@@ -828,5 +850,36 @@ mod tests {
     fn private_hosts_are_localhost_or_numeric() {
         assert!(private_host("localhost") && private_host("a.localhost") && private_host("10.0.0.1") && private_host("x.0x"));
         assert!(!private_host("example.com") && !private_host("0x.example"));
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use serde_json::json;
+
+    /// The contract's fields are the same for both providers, so the rules say which takes which (#4094).
+    #[test]
+    fn each_provider_takes_its_own_fields() {
+        let at = |auth: serde_json::Value| {
+            let spec = json!({"id": "a", "window": {"placement": {"type": "fullscreen"}}, "root": {"type": "text", "text": "hi"},
+                "requires": {"platform": ["auth"]}, "auth": auth});
+            crate::validate_value(&spec, &crate::ValidationOptions::default()).err().map(|e| e.path)
+        };
+        let id = "https://id.example.test";
+        let oauth = json!({"provider": "oauth", "clientId": "a", "authorizationEndpoint": id, "tokenEndpoint": id, "tokenAudience": [id]});
+        assert_eq!(at(oauth.clone()), None);
+        let with = |key: &str, value: serde_json::Value| {
+            let mut auth = oauth.clone();
+            auth[key] = value;
+            at(auth)
+        };
+        assert_eq!(with("clientSecret", json!("s")), Some("auth.clientSecret".into()));
+        assert_eq!(with("tokenEndpoint", json!("http://id.example.test/token")), Some("auth.tokenEndpoint".into()));
+        assert_eq!(with("tokenAudience", json!(["http://10.0.2.2:80"])), Some("auth.tokenAudience[0]".into()));
+        let account = json!([{"id": "u", "name": "U", "email": "u@example.test"}]);
+        assert_eq!(with("accounts", account.clone()), Some("auth.accounts".into()));
+        assert_eq!(at(json!({"provider": "oauth"})), Some("auth.authorizationEndpoint".into()));
+        assert_eq!(at(json!({"provider": "fake"})), Some("auth.accounts".into()));
+        assert_eq!(at(json!({"provider": "fake", "accounts": account, "clientId": "a"})), Some("auth.clientId".into()));
     }
 }

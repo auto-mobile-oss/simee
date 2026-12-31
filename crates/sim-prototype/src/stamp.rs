@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::asset::media_cap;
 use crate::bundle::{asset_references, sha256_hex};
-use crate::capability::{Renderer, required_capabilities};
+use crate::capability::{Renderer, required_capabilities, uses_oauth};
 
 /// What every prototype app's package starts with.
 pub const PACKAGE_PREFIX: &str = "dev.jasonpearson.automobile.app.";
@@ -60,6 +60,11 @@ fn needed(spec: &Value, renderer: Renderer) -> BTreeSet<String> {
     let names = |list: &str, name: &str| strings(&spec["requires"][list]).iter().any(|n| n == name);
     if !names("platform", "realtime") && !names("capabilities", REALTIME) {
         all.remove(REALTIME);
+    }
+    // An app that signs in for real has one transport, for the spec's `tokenAudience` origins.
+    if uses_oauth(spec) {
+        all.remove("prototype_network_v1");
+        all.remove("prototype_network_device_v1");
     }
     all
 }
@@ -333,6 +338,28 @@ mod tests {
     fn app(spec: &Value) -> App {
         crate::validate_value(spec, &crate::ValidationOptions::default()).unwrap();
         plan(spec, &template(), Options::default()).unwrap()
+    }
+
+    /// A real sign-in is an app's alone (#4094): the shell lists it, and its transport is what a `request` needs.
+    #[test]
+    fn a_real_sign_in_is_an_app_of_its_own() {
+        let all: Value = serde_json::from_str(include_str!("../contract/prototype-capabilities.json")).unwrap();
+        let on_shell = |c: &&Value| c["on"].as_array().unwrap().contains(&json!("app_shell"));
+        let shell: Vec<String> =
+            all["capabilities"].as_array().unwrap().iter().filter(on_shell).map(|c| c["name"].as_str().unwrap().to_owned()).collect();
+        let server = "https://api.example.test";
+        let auth = json!({"provider": "oauth", "clientId": "app", "authorizationEndpoint": format!("{server}/authorize"),
+            "tokenEndpoint": format!("{server}/token"), "tokenAudience": [server]});
+        let button = json!({"type": "button", "label": "Me",
+            "onTap": [{"type": "request", "url": format!("{server}/me"), "via": "device", "into": "/data/me"}]});
+        let signs_in = spec("news", json!({"requires": {"platform": ["auth"]}, "auth": auth, "data": {}, "root": button}));
+        crate::validate_value(&signs_in, &crate::ValidationOptions::default()).unwrap();
+        assert!(plan(&signs_in, &shell, Options::default()).is_ok());
+        let without = spec("news", json!({"data": {}, "root": signs_in["root"].clone()}));
+        assert!(plan(&without, &shell, Options::default()).unwrap_err().contains("prototype_network"));
+        let older: Vec<String> = shell.iter().filter(|c| *c != "prototype_platform_auth_oauth_v1").cloned().collect();
+        assert!(plan(&signs_in, &older, Options::default()).unwrap_err().contains("prototype_platform_auth_oauth_v1"));
+        assert!(plan_ios(&signs_in, Options::default()).unwrap_err().contains("prototype_platform_auth_oauth_v1"));
     }
 
     /// The capabilities the app shell lists: a voice note is an app that asks for the microphone, and a

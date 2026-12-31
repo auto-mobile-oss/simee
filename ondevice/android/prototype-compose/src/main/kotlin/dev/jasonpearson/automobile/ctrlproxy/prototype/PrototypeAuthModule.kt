@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import dev.jasonpearson.automobile.protocol.PrototypeAuthSession
 import dev.jasonpearson.automobile.protocol.PrototypeIdGenerator
+import dev.jasonpearson.automobile.protocol.PrototypeOAuth
 import dev.jasonpearson.automobile.protocol.PrototypePlatformReport
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
 import dev.jasonpearson.automobile.protocol.SystemPrototypeIdGenerator
@@ -48,10 +49,30 @@ internal constructor(
 }
 
 /**
- * The built-in fake identity provider (#4094), one instance per runtime. `auth.signIn` opens a
- * chooser of the spec's accounts, and the session survives a relaunch in [store] until it ends, the
- * user signs out or the host clears the prototype's storage. No real provider is ever asked, and
- * the token never leaves [store].
+ * How an app signs in with a real provider (#4094): the browser, the redirect and the token
+ * request. Only the app stamped from a template has one, so nowhere else can a prototype reach a
+ * provider.
+ */
+@InternalAutoMobilePrototypeApi
+fun interface PrototypeOAuthFlow {
+  /** Asks [config]'s server for a token. Never throws except for cancellation. */
+  suspend fun signIn(config: PrototypeOAuth.Config): PrototypeOAuthResult
+}
+
+@InternalAutoMobilePrototypeApi
+sealed interface PrototypeOAuthResult {
+  class SignedIn(val token: PrototypeOAuth.Token) : PrototypeOAuthResult
+
+  /** [code] and [message] are the call's error: the message quotes nothing the server sent. */
+  data class Failed(val code: PlatformErrorCode, val message: String) : PrototypeOAuthResult
+}
+
+/**
+ * Sign-in (#4094), one instance per runtime, and the session that survives a relaunch in [store]
+ * until it ends, the user signs out or the host clears the prototype's storage. The `fake` provider
+ * opens a chooser of the spec's accounts and asks no one. An `oauth` provider goes to [oauth],
+ * which only a stamped app has; elsewhere the call is `unavailable`. The token goes to [store]
+ * alone.
  */
 @InternalAutoMobilePrototypeApi
 @Suppress(
@@ -63,6 +84,7 @@ class PrototypeAuthModule(
   private val ids: PrototypeIdGenerator = SystemPrototypeIdGenerator,
   private val warn: (String) -> Unit = { Log.w("PrototypeAuth", it) },
   private val scope: CoroutineScope? = null,
+  private val oauth: PrototypeOAuthFlow? = null,
 ) :
   PrototypePerRuntimeModule,
   PrototypeSpecAwareModule,
@@ -72,7 +94,11 @@ class PrototypeAuthModule(
   override val name = "auth"
   override val capability = CAPABILITY
   override val supportsSimulation = true
-  override val platformMode = PrototypePlatformReport.Mode.FAKE
+  // What the spec that is shown signs in with.
+  override val platformMode: PrototypePlatformReport.Mode
+    get() =
+      if (synchronized(lock) { provider?.oauth } != null) PrototypePlatformReport.Mode.REAL
+      else PrototypePlatformReport.Mode.FAKE
 
   private sealed interface Change {
     class SignIn(val session: PrototypeAuthSession.Session) : Change
@@ -99,7 +125,8 @@ class PrototypeAuthModule(
   /** The chooser the runtime's content draws, while `auth.signIn` waits for the user. */
   val chooser: StateFlow<PrototypeSignInChooser?> = open.asStateFlow()
 
-  override fun session(scope: CoroutineScope) = PrototypeAuthModule(store, nowMs, ids, warn, scope)
+  override fun session(scope: CoroutineScope) =
+    PrototypeAuthModule(store, nowMs, ids, warn, scope, oauth)
 
   override fun availability() = PlatformAvailability.Ready
 
@@ -121,7 +148,10 @@ class PrototypeAuthModule(
         restore(spec.id, provider)
       } else
         session?.let {
-          if (provider.account(it.userId) == null) end(spec.id)
+          val kept =
+            if (provider.oauth == null) provider.account(it.userId) != null && it.binding == null
+            else it.binding == provider.oauth?.fingerprint
+          if (!kept) end(spec.id)
         }
     }
   }
@@ -141,7 +171,10 @@ class PrototypeAuthModule(
 
   override suspend fun call(call: PlatformCall): PlatformCallResult =
     when (call.call) {
-      SIGN_IN -> choose(call.callId)
+      SIGN_IN -> {
+        val real = synchronized(lock) { provider?.takeIf { it.oauth != null } }
+        if (real == null) choose(call.callId) else ask(call.callId, real)
+      }
       SIGN_OUT -> signOut(call.callId)
       else -> refused(PlatformErrorCode.UNSUPPORTED, "Unknown auth call ${call.call}")
     }
@@ -156,6 +189,43 @@ class PrototypeAuthModule(
       is PlatformCallResult.Success ->
         if (call.call == SIGN_OUT) signOut(call.callId) else signIn(call.callId, outcome.value)
     }
+
+  private var asking = false
+
+  /** The real provider's sign-in, one at a time. */
+  private suspend fun ask(
+    callId: String,
+    provider: PrototypeAuthSession.Provider,
+  ): PlatformCallResult {
+    val flow =
+      oauth
+        ?: return refused(
+          PlatformErrorCode.UNAVAILABLE,
+          "Real sign-in works only in an app made with prototype_stamp",
+        )
+    val config = checkNotNull(provider.oauth)
+    synchronized(lock) {
+      if (asking) return refused(PlatformErrorCode.TOO_MANY_IN_FLIGHT, "A sign-in is already open")
+      asking = true
+    }
+    val result =
+      try {
+        flow.signIn(config)
+      } finally {
+        synchronized(lock) { asking = false }
+      }
+    return when (result) {
+      is PrototypeOAuthResult.Failed -> refused(result.code, result.message)
+      is PrototypeOAuthResult.SignedIn ->
+        synchronized(lock) {
+          val session =
+            PrototypeAuthSession.signedIn(result.token, provider, nowMs())
+              ?: return refused(PlatformErrorCode.UNAVAILABLE, "The spec has no oauth block")
+          staged[callId] = Change.SignIn(session)
+          PlatformCallResult.Success(JsonObject(mapOf("signedIn" to JsonPrimitive(true))))
+        }
+    }
+  }
 
   /** Asks the user for an account, one sheet at a time, and signs that one in. */
   private suspend fun choose(callId: String): PlatformCallResult {
@@ -181,6 +251,8 @@ class PrototypeAuthModule(
     synchronized(lock) {
       val provider =
         provider ?: return refused(PlatformErrorCode.UNAVAILABLE, "The spec has no auth block")
+      if (provider.oauth != null)
+        return refused(PlatformErrorCode.PLATFORM_ERROR, "a real sign-in can't be simulated")
       when (val answer = PrototypeAuthSession.signIn(result, provider, ids.next(), nowMs())) {
         is PrototypeAuthSession.SignIn.Refused -> failure(answer.failure)
         is PrototypeAuthSession.SignIn.Accepted -> {
@@ -311,6 +383,7 @@ class PrototypeAuthModule(
     fun store(context: Context): PrototypeModuleStore =
       SecurePrototypeModuleStore.keystoreBacked("auth", context)
 
-    fun keystoreBacked(context: Context) = PrototypeAuthModule(store(context))
+    fun keystoreBacked(context: Context, oauth: PrototypeOAuthFlow? = null) =
+      PrototypeAuthModule(store(context), oauth = oauth)
   }
 }
