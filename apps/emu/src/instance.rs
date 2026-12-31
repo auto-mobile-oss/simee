@@ -1462,8 +1462,6 @@ pub struct BootPlan {
     pub java_heap: Option<JavaHeap>,
     /// What a guest on simee's own arm64 CPU is told not to do ([`BootPlan::trim_boot`]). Empty on every other CPU.
     pub trims: Vec<emu_avd::soft_trim::Trim>,
-    /// Where the trims' properties went: the ramdisk's `build.prop`, or why not ([`BootPlan::trim_boot`]).
-    pub trim_props: Option<TrimProps>,
     /// What keeps adb on in an API 36 Wear image (#5275, `emu_avd::watch_adb`): the archive that goes after the ramdisk, or why there is
     /// none (the boot goes on as the image has it). None on other images and for `-debug-boot`, which turns adb on in the framework.
     pub watch_adb: Option<std::result::Result<Vec<u8>, String>>,
@@ -1483,16 +1481,6 @@ pub struct Timeouts {
     archive: std::result::Result<Vec<u8>, String>,
     /// The image's own lines that would win over it, or why they weren't looked for.
     own: std::result::Result<emu_avd::slow_guest::OwnLines, String>,
-}
-
-/// What a boot on simee's own arm64 CPU does with its trims' properties (`emu_avd::soft_trim`).
-#[derive(Clone, Debug)]
-pub enum TrimProps {
-    /// The image's, as they can't be set, and why.
-    Kept(String),
-    /// Ours, in the ramdisk's `build.prop`: what the image's lines said, and what goes after the ramdisk when no archive of the
-    /// timeouts' has the lines.
-    Laid { had: Vec<String>, archive: Option<Vec<u8>> },
 }
 
 /// What a boot on simee's own CPU does about the Java heap (`emu_avd::java_heap`).
@@ -1662,7 +1650,6 @@ impl BootPlan {
             timeouts: None,
             java_heap: None,
             trims: Vec::new(),
-            trim_props: None,
             watch_adb: None,
             ramdisk_props: takes_bootconfig(avd),
             patch_source,
@@ -1819,9 +1806,8 @@ impl BootPlan {
         }
         initrd.extend(balloon.unwrap_or_default());
         // Each has the later ones' lines too: of two such archives the kernel would keep only the last one's file.
-        let heap = match (&self.java_heap, &self.trim_props) {
-            (Some(JavaHeap::Large { archive, .. }), _) => archive.as_ref(),
-            (_, Some(TrimProps::Laid { archive, .. })) => archive.as_ref(),
+        let heap = match &self.java_heap {
+            Some(JavaHeap::Large { archive, .. }) => archive.as_ref(),
             _ => None,
         };
         if let Some(archive) = match (&self.timeouts, heap, &self.watch_adb) {
@@ -1975,9 +1961,6 @@ impl BootPlan {
         if let Some(heap) = &self.java_heap {
             eprintln!("emu: Java heap: {heap}");
         }
-        if let Some(TrimProps::Kept(why)) = &self.trim_props {
-            eprintln!("emu: simee's own CPU boots with the image's own properties, so a trim that sets one is off: {why}");
-        }
         if !self.trims.is_empty() {
             let each: Vec<String> = self.trims.iter().map(|t| format!("{t} (loses {})", t.loses())).collect();
             eprintln!("emu: simee's own CPU boots without: {}; {}=none keeps the image's", each.join(", "), emu_avd::soft_trim::ENV);
@@ -2040,38 +2023,14 @@ impl BootPlan {
             for &(k, v) in trim.bootconfig() {
                 self.bootconfig.set(k, v);
             }
-        }
-        if !emu_avd::soft_trim::props(&trims).is_empty() {
-            self.trim_props = Some(match self.lay_trim_props(&trims) {
-                Ok(laid) => laid,
-                Err(why) => TrimProps::Kept(why),
-            });
+            for (k, v) in trim.props() {
+                if !self.boot_props.iter().any(|(name, _)| name == k) {
+                    self.boot_props.push((k.to_string(), v.to_string()));
+                }
+            }
         }
         self.trims = trims;
         Ok(())
-    }
-
-    /// The trims' properties in the ramdisk's archive and the image's own lines for them turned off: both, or an error and neither.
-    /// Like [`BootPlan::lay_larger_heap`], which this follows after [`BootPlan::stretch_timeouts`].
-    fn lay_trim_props(&mut self, trims: &[emu_avd::soft_trim::Trim]) -> std::result::Result<TrimProps, String> {
-        let ramdisk = std::fs::read(&self.ramdisk).map_err(|e| format!("{}: {e}", self.ramdisk.display()))?;
-        let mut lines = if self.watch_adb.is_some() { emu_avd::watch_adb::LINES.to_string() } else { String::new() };
-        lines.push_str(&emu_avd::soft_trim::lines(trims));
-        let stretched = match &self.timeouts {
-            Some(Timeouts { times, archive: Ok(_), .. }) => emu_avd::slow_guest::archive(&ramdisk, *times, &lines)?,
-            _ => None,
-        };
-        let alone = match stretched {
-            Some(_) => None,
-            None => Some(emu_avd::ramdisk_props::archive(&ramdisk, &lines)?),
-        };
-        let names: Vec<&str> = emu_avd::soft_trim::props(trims).into_iter().map(|(name, _)| name).collect();
-        let own = emu_avd::java_heap::own_lines_of(&self.patch_source, &self.over_system(), &names, "boot trims")?;
-        self.lay_over_system(emu_avd::vendor_fix::Patch { writes: own.writes, fixed: Vec::new() });
-        if let (Some(archive), Some(timeouts)) = (stretched, &mut self.timeouts) {
-            timeouts.archive = Ok(archive);
-        }
-        Ok(TrimProps::Laid { had: own.had, archive: alone })
     }
 
     /// For a guest on simee's own x86-64 CPU: starts Android's Java heap larger (#4837, `emu_avd::java_heap`), `var` being
@@ -2183,19 +2142,6 @@ impl std::fmt::Display for BootPlan {
         }
         if let Some(heap) = &self.java_heap {
             writeln!(f, "java heap {heap}")?;
-        }
-        if !self.trims.is_empty() {
-            let names: Vec<String> = self.trims.iter().map(|t| t.to_string()).collect();
-            write!(f, "trims     {}", names.join(", "))?;
-            match &self.trim_props {
-                None => {}
-                Some(TrimProps::Kept(why)) => write!(f, "; properties not set: {why}")?,
-                Some(TrimProps::Laid { had, .. }) if had.is_empty() => write!(f, "; properties in the ramdisk's build.prop")?,
-                Some(TrimProps::Laid { had, .. }) => {
-                    write!(f, "; properties in the ramdisk's build.prop, the image's {} turned off in memory", had.join(", "))?
-                }
-            }
-            writeln!(f)?;
         }
         match &self.timeouts {
             None => {}
@@ -4820,52 +4766,32 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert_eq!(said(None, true, Some(true)), "", "KVM or no boot");
     }
 
-    /// #6233: a guest on simee's own arm64 CPU is told what to leave out, by bootconfig and by properties in the ramdisk beside the
-    /// longer timeouts, with the image's own lines for them off; other CPUs aren't.
+    /// #6233: a guest on simee's own arm64 CPU is told what to leave out, by bootconfig and boot properties; other CPUs aren't.
     #[test]
     fn a_boot_on_simees_arm_cpu_leaves_out_its_trims() {
         let s = sdk("soft-trims");
-        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
-        let ramdisk = emu_avd::testing::ramdisk("", "");
-        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
-        emu_avd::testing::system_img_props(&dir, "a=1\npm.dexopt.first-boot=verify\n", "ro.product.b=1\n");
-        let avd = s.env.load("x86").expect("load");
         let bc = |p: &BootPlan, k: &str| p.bootconfig.entries().iter().find(|(name, _)| name == k).map(|(_, v)| v.clone());
-        let writes = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone().map_or(0, |w| w.len());
         let key = "androidboot.debug.sf.nobootanimation";
-        let plan = |var: Option<&str>| {
-            let mut p = BootPlan::new(&avd, &Opts::default(), None);
-            p.stretch_timeouts(50, "");
-            p.trim_boot(var).expect("a good value");
-            p
-        };
 
-        let untouched = BootPlan::new(&avd, &Opts::default(), None);
-        assert_eq!((bc(&untouched, key), untouched.trims.len(), writes(&untouched)), (None, 0, 0), "only the arm interpreter trims");
+        let untouched = plan(&s, "phone");
+        assert_eq!((bc(&untouched, key), untouched.trims.len()), (None, 0), "only the arm interpreter trims");
 
-        let default = plan(None);
-        assert_eq!((bc(&default, key).as_deref(), &default.trims[..]), (Some("1"), &emu_avd::soft_trim::DEFAULT[..]));
-        assert!(default.trim_props.is_none() || !emu_avd::soft_trim::props(&default.trims).is_empty());
+        let mut p = plan(&s, "phone");
+        p.trim_boot(None).expect("default");
+        assert_eq!(bc(&p, key).as_deref(), Some("1"));
+        assert_eq!(p.trims, emu_avd::soft_trim::DEFAULT);
 
-        let both = plan(Some("boot-animation,first-boot-dexopt"));
-        let said = both.to_string();
-        assert!(said.contains("trims     boot-animation, first-boot-dexopt; properties in the ramdisk's build.prop, the image's pm.dexopt.first-boot=verify turned off in memory"), "{said}");
-        assert_eq!(writes(&both), 1, "{said}");
-        // One archive after the image's ramdisk, with the trims' lines and the timeouts'.
-        let archive = emu_avd::slow_guest::archive(&ramdisk, 50, &emu_avd::soft_trim::lines(&both.trims)).expect("read").expect("archive");
-        let initrd = both.initrd().expect("initrd");
-        assert!(initrd.windows(archive.len()).any(|w| w == archive), "one archive with every line");
+        let mut none = plan(&s, "phone");
+        none.trim_boot(Some("none")).expect("none");
+        assert_eq!((bc(&none, key), none.trims.len()), (None, 0));
 
-        let none = plan(Some("none"));
-        assert_eq!((bc(&none, key), none.trims.len(), writes(&none), none.trim_props.is_none()), (None, 0, 0, true));
-        assert!(
-            BootPlan::new(&avd, &Opts::default(), None).trim_boot(Some("everything")).expect_err("no such trim").contains("EMU_ARM_TRIMS")
-        );
+        assert!(plan(&s, "phone").trim_boot(Some("everything")).expect_err("no such trim").contains("EMU_ARM_TRIMS"));
 
         // An image that boots as shipped keeps its own.
-        let mut shipped = BootPlan::new(&avd, &Opts { unmodified_image: true, ..Opts::default() }, None);
-        shipped.trim_boot(Some("boot-animation,first-boot-dexopt")).expect("accepted");
-        assert_eq!((bc(&shipped, key), shipped.trims.len(), writes(&shipped)), (None, 0, 0));
+        let mut shipped = plan(&s, "phone");
+        shipped.unmodified = Some("test".into());
+        shipped.trim_boot(None).expect("accepted");
+        assert_eq!((bc(&shipped, key), shipped.trims.len()), (None, 0));
     }
 
     /// A guest reset builds a new machine config; what the boot before it logged (a panic's
