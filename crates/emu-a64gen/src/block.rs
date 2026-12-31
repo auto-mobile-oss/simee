@@ -1,0 +1,738 @@
+//! One block: guest instructions from an address to the first branch, the first that isn't
+//! translated, or the end of their page.
+//!
+//! A block is entered at its first word, which charges its instructions to the run's budget. It
+//! leaves by the way out with the guest's state exact: every check that can fail comes before the
+//! instruction has changed anything, and its way out is a stub behind the block that gives back
+//! what wasn't run.
+
+use alloc::vec::Vec;
+
+use emu_a64dec::{Addr, Args, Feature, Insn, Op, Reg, Size, decode};
+
+use crate::map::{self, SP, T0, T1, T2, ZR};
+use crate::{Mode, Reason, area, asm};
+
+/// The most instructions a block holds.
+pub const LIMIT: usize = 32;
+
+/// The words of a block's head: it takes its instructions from the budget.
+const HEAD: usize = 4;
+
+/// `DC ZVA`'s block, as `DCZID_EL0` tells the guest.
+const ZVA_BYTES: u32 = emu_a64cpu::id::ZVA_BYTES as u32;
+
+/// A translated block.
+#[derive(Debug)]
+pub struct Block {
+    pub code: Vec<u32>,
+    /// The guest instructions it runs when nothing leaves it early.
+    pub instructions: u32,
+}
+
+/// Where a forward branch of the block leads, filled in at its end.
+struct Stub {
+    /// The branch's place in the code.
+    at: usize,
+    /// The branch with no offset.
+    branch: Branch,
+    /// The guest instruction it leaves at, and why.
+    index: usize,
+    reason: Reason,
+}
+
+#[derive(Clone, Copy)]
+enum Branch {
+    Cbnz(u32),
+    Tbnz(u32, u32),
+}
+
+struct Generator {
+    code: Vec<u32>,
+    stubs: Vec<Stub>,
+    pc: u64,
+    mode: Mode,
+    /// The block's place in the cache and the way out's, in words.
+    start: u32,
+    exit: u32,
+}
+
+/// What an instruction did to the block.
+enum Emitted {
+    Next,
+    /// It ended the block, having written the ways out.
+    Ended,
+}
+
+/// A register operand of an instruction that is copied: where its field is in the word.
+#[derive(Clone, Copy)]
+struct Operand {
+    field: u32,
+    reg: Reg,
+    read: bool,
+    write: bool,
+}
+
+const fn reads(field: u32, reg: Reg) -> Operand {
+    Operand { field, reg, read: true, write: false }
+}
+
+const RD: u32 = 0;
+const RN: u32 = 5;
+const RA: u32 = 10;
+const RM: u32 = 16;
+
+/// Translates the block at `pc`, whose words are `words` (no further than the page's end). The
+/// block will be at word `start` of the code cache, whose way out is at word `exit`. `None`: the
+/// first instruction isn't translated.
+pub fn block(pc: u64, words: &[u32], mode: Mode, start: u32, exit: u32) -> Option<Block> {
+    let mut g = Generator { code: Vec::new(), stubs: Vec::new(), pc, mode, start, exit };
+    g.code.resize(HEAD, 0);
+    let mut count = 0;
+    let mut ended = false;
+    let mut refused = false;
+    for &word in words.iter().take(LIMIT) {
+        let (code, stubs) = (g.code.len(), g.stubs.len());
+        match decode(word).and_then(|insn| g.instruction(&insn, word, count)) {
+            Some(Emitted::Next) => count += 1,
+            Some(Emitted::Ended) => {
+                count += 1;
+                ended = true;
+                break;
+            }
+            None => {
+                g.code.truncate(code);
+                g.stubs.truncate(stubs);
+                refused = true;
+                break;
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let next = pc.wrapping_add(4 * count as u64);
+    if refused {
+        g.set_pc(next);
+        g.leave(Reason::Interpret);
+    } else if !ended {
+        g.go(next);
+    }
+    g.finish(count);
+    Some(Block { code: g.code, instructions: count as u32 })
+}
+
+impl Generator {
+    fn push(&mut self, word: u32) {
+        self.code.push(word);
+    }
+
+    /// The head, and the stubs behind the block.
+    fn finish(&mut self, count: usize) {
+        let out_of_budget = self.code.len();
+        self.set_pc(self.pc);
+        self.leave(Reason::Budget);
+        let head = [
+            asm::ldr(T0, SP, area::BUDGET),
+            asm::sub_imm(T0, T0, count as u32, false),
+            asm::test_branch(true, T0, 63, (out_of_budget - 2) as i32),
+            asm::str(T0, SP, area::BUDGET),
+        ];
+        self.code[..HEAD].copy_from_slice(&head);
+        for stub in core::mem::take(&mut self.stubs) {
+            let words = (self.code.len() - stub.at) as i32;
+            self.code[stub.at] = match stub.branch {
+                Branch::Cbnz(rt) => asm::compare_branch(true, true, rt, words),
+                Branch::Tbnz(rt, bit) => asm::test_branch(true, rt, bit, words),
+            };
+            if matches!(stub.reason, Reason::Miss { .. }) {
+                self.push(asm::str(T0, SP, area::DETAIL));
+            }
+            // The head charged the whole block; `After` has run its instruction.
+            let ran = stub.index + usize::from(stub.reason == Reason::Next);
+            if count > ran {
+                self.push(asm::ldr(T1, SP, area::BUDGET));
+                self.push(asm::add_imm(T1, T1, (count - ran) as u32, false));
+                self.push(asm::str(T1, SP, area::BUDGET));
+            }
+            self.set_pc(self.pc.wrapping_add(4 * ran as u64));
+            self.leave(stub.reason);
+        }
+    }
+
+    /// A branch to a stub that leaves at instruction `index`.
+    fn check(&mut self, branch: Branch, index: usize, reason: Reason) {
+        self.stubs.push(Stub { at: self.code.len(), branch, index, reason });
+        self.push(0);
+    }
+
+    fn immediate(&mut self, rd: u32, value: u64) {
+        let halves = [value as u16, (value >> 16) as u16, (value >> 32) as u16, (value >> 48) as u16];
+        let ones = halves.iter().filter(|&&h| h == 0xffff).count();
+        let zeros = halves.iter().filter(|&&h| h == 0).count();
+        let skip = if ones > zeros { 0xffff } else { 0 };
+        let mut first = true;
+        for (i, half) in halves.into_iter().enumerate() {
+            if half == skip {
+                continue;
+            }
+            let shift = 16 * i as u32;
+            self.push(match (first, skip) {
+                (true, 0) => asm::movz(rd, half, shift),
+                (true, _) => asm::movn(rd, !half, shift),
+                (false, _) => asm::movk(rd, half, shift),
+            });
+            first = false;
+        }
+        if first {
+            self.push(if skip == 0 { asm::movz(rd, 0, 0) } else { asm::movn(rd, 0, 0) });
+        }
+    }
+
+    fn set_pc(&mut self, pc: u64) {
+        self.immediate(T1, pc);
+        self.push(asm::str(T1, SP, area::PC));
+    }
+
+    fn leave(&mut self, reason: Reason) {
+        self.push(asm::movz(T1, reason.code(), 0));
+        self.push(asm::str(T1, SP, area::REASON));
+        let here = self.start + self.code.len() as u32;
+        self.push(asm::b(self.exit.wrapping_sub(here) as i32));
+    }
+
+    /// The way to the constant address `target`: in this page a branch the runtime patches to
+    /// the block there, and elsewhere the jump cache, which is emptied when a mapping may have
+    /// changed.
+    fn go(&mut self, target: u64) {
+        if target >> 12 == self.pc >> 12 {
+            let link = self.start + self.code.len() as u32;
+            self.push(asm::b(1));
+            self.set_pc(target);
+            self.immediate(T1, u64::from(link));
+            self.push(asm::str(T1, SP, area::DETAIL));
+            self.leave(Reason::Link);
+        } else {
+            self.immediate(T0, target);
+            self.jump();
+        }
+    }
+
+    /// Goes to the guest address in `T0` by the jump cache.
+    fn jump(&mut self) {
+        self.push(asm::ubfx(T1, T0, 2, area::JUMPS.trailing_zeros()));
+        self.push(asm::add_imm(T1, T1, area::jump_cache(self.mode.view) >> 4, false));
+        self.push(asm::add_extended(T1, SP, T1, 3, 4));
+        self.push(asm::ldp(T1, T2, T1, 0));
+        self.push(asm::eor(T1, T1, T0));
+        self.push(asm::compare_branch(true, true, T1, 2));
+        self.push(asm::br(T2));
+        self.push(asm::str(T0, SP, area::PC));
+        self.leave(Reason::Next);
+    }
+
+    /// The host register that holds guest register `r`, loaded into `scratch` when it has no home.
+    fn value(&mut self, r: Reg, scratch: u32) -> u32 {
+        let Some(guest) = map::guest(r) else { return ZR };
+        match map::home(guest) {
+            Some(host) => host,
+            None => {
+                self.push(asm::ldr(scratch, SP, area::X + 8 * guest as u32));
+                scratch
+            }
+        }
+    }
+
+    /// The host register to leave guest register `r`'s new value in; [`Generator::keep`] puts it
+    /// away.
+    fn destination(r: Reg, scratch: u32) -> u32 {
+        match map::guest(r) {
+            None => ZR,
+            Some(guest) => map::home(guest).unwrap_or(scratch),
+        }
+    }
+
+    fn keep(&mut self, r: Reg, from: u32) {
+        if let Some(guest) = map::guest(r)
+            && map::home(guest).is_none()
+        {
+            self.push(asm::str(from, SP, area::X + 8 * guest as u32));
+        }
+    }
+
+    /// The instruction `word`, with its register fields changed to the guest registers' homes.
+    fn copy(&mut self, mut word: u32, operands: &[Operand]) {
+        let mut scratch = [T0, T1, T2].into_iter();
+        let mut store = None;
+        for operand in operands {
+            let guest = map::guest(operand.reg);
+            let host = match guest.map(map::home) {
+                None => ZR,
+                Some(Some(host)) => host,
+                Some(None) => {
+                    // A register only written takes the first: the instruction reads its sources
+                    // before it writes.
+                    let host = if operand.read { scratch.next().unwrap_or(T2) } else { T0 };
+                    if operand.read {
+                        self.value(operand.reg, host);
+                    }
+                    if operand.write {
+                        store = Some((operand.reg, host));
+                    }
+                    host
+                }
+            };
+            word = (word & !(31 << operand.field)) | (host << operand.field);
+        }
+        self.push(word);
+        if let Some((reg, host)) = store {
+            self.keep(reg, host);
+        }
+    }
+
+    /// One instruction. `None`: it isn't translated.
+    fn instruction(&mut self, insn: &Insn, word: u32, index: usize) -> Option<Emitted> {
+        match insn.feature() {
+            Feature::Base => {}
+            Feature::Crc32 if self.mode.crc32 => {}
+            Feature::Lse if self.mode.lse => {}
+            Feature::Lrcpc | Feature::Lrcpc2 => {}
+            _ => return None,
+        }
+        let pc = self.pc.wrapping_add(4 * index as u64);
+        match insn.args {
+            Args::Adr { rd, offset } => {
+                let base = if insn.op == Op::Adrp { pc & !0xfff } else { pc };
+                if rd != Reg::ZR {
+                    let host = Self::destination(rd, T0);
+                    self.immediate(host, base.wrapping_add_signed(offset));
+                    self.keep(rd, host);
+                }
+            }
+            Args::Imm2 { rd, rn, .. } => {
+                matches!(insn.op, Op::Add | Op::Adds | Op::Sub | Op::Subs | Op::And | Op::Orr | Op::Eor | Op::Ands).then_some(())?;
+                self.copy(word, &[reads(RN, rn), Operand { field: RD, reg: rd, read: false, write: true }]);
+            }
+            Args::MovWide { rd, .. } => {
+                self.copy(word, &[Operand { field: RD, reg: rd, read: insn.op == Op::Movk, write: true }]);
+            }
+            Args::Bitfield { rd, rn, .. } => {
+                let rd = Operand { field: RD, reg: rd, read: insn.op == Op::Bfm, write: true };
+                self.copy(word, &[reads(RN, rn), rd]);
+            }
+            Args::Extr { rd, rn, rm, .. } | Args::Shifted { rd, rn, rm, .. } | Args::Extended { rd, rn, rm, .. } => {
+                self.copy(word, &[reads(RN, rn), reads(RM, rm), Operand { field: RD, reg: rd, read: false, write: true }]);
+            }
+            Args::CondSelect { rd, rn, rm, .. } => {
+                self.copy(word, &[reads(RN, rn), reads(RM, rm), Operand { field: RD, reg: rd, read: false, write: true }]);
+            }
+            Args::CondCompare { rn, rm, .. } => self.copy(word, &[reads(RN, rn), reads(RM, rm)]),
+            Args::CondCompareImm { rn, .. } => self.copy(word, &[reads(RN, rn)]),
+            Args::Regs { rd, rn, rm, ra, .. } => {
+                use Op::*;
+                let d = Operand { field: RD, reg: rd, read: false, write: true };
+                match insn.op {
+                    Madd | Msub | Smaddl | Smsubl | Umaddl | Umsubl => {
+                        self.copy(word, &[reads(RN, rn), reads(RM, rm), reads(RA, ra), d]);
+                    }
+                    // The third source's field should be 31.
+                    Smulh | Umulh => self.copy(word | (31 << RA), &[reads(RN, rn), reads(RM, rm), d]),
+                    Udiv | Sdiv | Lslv | Lsrv | Asrv | Rorv | Adc | Adcs | Sbc | Sbcs | Crc32b | Crc32h | Crc32w | Crc32x | Crc32cb
+                    | Crc32ch | Crc32cw | Crc32cx => self.copy(word, &[reads(RN, rn), reads(RM, rm), d]),
+                    Rbit | Rev16 | Rev | Rev32 | Clz | Cls => self.copy(word, &[reads(RN, rn), d]),
+                    _ => return None,
+                }
+            }
+            Args::Branch { offset } => {
+                if insn.op == Op::Bl {
+                    self.link_register(pc);
+                }
+                self.go(pc.wrapping_add_signed(offset));
+                return Some(Emitted::Ended);
+            }
+            Args::CondBranch { cond, offset } => {
+                self.either(pc, offset, |words| asm::b_cond(cond.0, words));
+                return Some(Emitted::Ended);
+            }
+            Args::CompareBranch { sf, rt, offset } => {
+                let host = self.value(rt, T0);
+                let nonzero = insn.op == Op::Cbnz;
+                self.either(pc, offset, |words| asm::compare_branch(sf, nonzero, host, words));
+                return Some(Emitted::Ended);
+            }
+            Args::TestBranch { rt, bit, offset } => {
+                let host = self.value(rt, T0);
+                let set = insn.op == Op::Tbnz;
+                self.either(pc, offset, |words| asm::test_branch(set, host, u32::from(bit), words));
+                return Some(Emitted::Ended);
+            }
+            Args::BranchReg { rn, .. } => {
+                matches!(insn.op, Op::Br | Op::Blr | Op::Ret).then_some(())?;
+                let host = self.value(rn, T0);
+                if host != T0 {
+                    self.push(asm::mov(T0, host));
+                }
+                if insn.op == Op::Blr {
+                    self.link_register(pc);
+                }
+                self.jump();
+                return Some(Emitted::Ended);
+            }
+            Args::Mem { size, sf, vector: false, rt, addr } => self.load_or_store(insn.op, size, sf, rt, addr, index)?,
+            Args::Pair { size, vector: false, rt, rt2, addr, .. } => self.pair(insn.op, size, rt, rt2, addr, index)?,
+            Args::Exclusive { size, rt, rn, .. } => {
+                matches!(insn.op, Op::Ldar | Op::Stlr).then_some(())?;
+                self.ordered(insn.op == Op::Ldar, size, rt, Addr::Offset { rn, imm: 0 }, index)?;
+            }
+            Args::Atomic { size, rs, rt, rn, .. } => {
+                use Op::*;
+                match insn.op {
+                    // Stronger than it asks for.
+                    Ldapr => self.ordered(true, size, rt, Addr::Offset { rn, imm: 0 }, index)?,
+                    Swp | Ldadd | Ldclr | Ldeor | Ldset | Ldsmax | Ldsmin | Ldumax | Ldumin => {
+                        self.atomic(word, false, size, rs, rt, rn, index)?;
+                    }
+                    Cas => self.atomic(word, true, size, rs, rt, rn, index)?,
+                    _ => return None,
+                }
+            }
+            Args::Prefetch { .. } => {}
+            Args::SysReg { reg, rt } => self.system_register(insn.op == Op::Mrs, reg, rt, index)?,
+            Args::PState { op1, crm, op2 } => {
+                // DAIFSet and DAIFClr; at EL0 SCTLR_EL1.UMA decides.
+                (self.mode.view != 0 && op1 == 3 && matches!(op2, 6 | 7)).then_some(())?;
+                self.push(asm::ldr(T0, SP, area::DAIF));
+                self.push(asm::movz(T1, u16::from(crm & 15) << 6, 0));
+                self.push(if op2 == 6 { asm::orr(T0, T0, T1) } else { asm::bic(T0, T0, T1) });
+                self.push(asm::str(T0, SP, area::DAIF));
+                if op2 == 7 {
+                    self.pending(index);
+                }
+            }
+            Args::Sys { op1, crn, crm, op2, rt } => {
+                // DC ZVA; at EL0 SCTLR_EL1.DZE decides.
+                (self.mode.view != 0 && self.mode.memory && (op1, crn, crm, op2) == (3, 7, 4, 1)).then_some(())?;
+                self.zero(rt, index);
+            }
+            Args::Imm { imm } => match insn.op {
+                Op::Dmb => self.push(asm::dmb(imm)),
+                Op::Isb => self.push(asm::ISB),
+                // BTI's and the hints that mean nothing without their features.
+                Op::Bti | Op::Hint => {}
+                _ => return None,
+            },
+            Args::None => {
+                use Op::*;
+                // The host would sign or authenticate where the guest, without the feature, does
+                // nothing, so none of these is copied.
+                matches!(
+                    insn.op,
+                    Nop | Yield
+                        | Sev
+                        | Sevl
+                        | Csdb
+                        | Esb
+                        | Xpaclri
+                        | Pacia1716
+                        | Pacib1716
+                        | Autia1716
+                        | Autib1716
+                        | Paciaz
+                        | Paciasp
+                        | Pacibz
+                        | Pacibsp
+                        | Autiaz
+                        | Autiasp
+                        | Autibz
+                        | Autibsp
+                )
+                .then_some(())?;
+            }
+            _ => return None,
+        }
+        Some(Emitted::Next)
+    }
+
+    fn link_register(&mut self, pc: u64) {
+        let x30 = Reg::zr(30);
+        let host = Self::destination(x30, T1);
+        self.immediate(host, pc.wrapping_add(4));
+        self.keep(x30, host);
+    }
+
+    /// A conditional branch: `branch` makes it with an offset in words.
+    fn either(&mut self, pc: u64, offset: i64, branch: impl Fn(i32) -> u32) {
+        let at = self.code.len();
+        self.push(0);
+        self.go(pc.wrapping_add(4));
+        self.code[at] = branch((self.code.len() - at) as i32);
+        self.go(pc.wrapping_add_signed(offset));
+    }
+
+    /// Adds `imm`, less than 16 MiB either way, to `from` into `rd`.
+    fn add_signed(&mut self, rd: u32, from: u32, imm: i64) {
+        let size = imm.unsigned_abs();
+        let (low, high) = ((size & 0xfff) as u32, ((size >> 12) & 0xfff) as u32);
+        let op = if imm < 0 { asm::sub_imm } else { asm::add_imm };
+        let mut from = from;
+        if high != 0 {
+            self.push(op(rd, from, high, true));
+            from = rd;
+        }
+        if low != 0 || high == 0 {
+            self.push(op(rd, from, low, false));
+        }
+    }
+
+    /// Puts the address of an access in `T0`, and returns what is added to the base register
+    /// afterwards.
+    fn address(&mut self, addr: Addr, index: usize) -> Option<Option<(Reg, i64)>> {
+        let pc = self.pc.wrapping_add(4 * index as u64);
+        let rn = match addr {
+            Addr::Offset { rn, .. } | Addr::Pre { rn, .. } | Addr::Post { rn, .. } | Addr::Index { rn, .. } => Some(rn),
+            Addr::Literal { .. } => None,
+            Addr::PostReg { .. } => return None,
+        };
+        if rn == Some(Reg::SP) && self.mode.check_sp {
+            let sp = self.value(Reg::SP, T1);
+            self.push(asm::and_low(T1, sp, 4));
+            self.check(Branch::Cbnz(T1), index, Reason::Interpret);
+        }
+        Some(match addr {
+            Addr::Offset { rn, imm } => {
+                let base = self.value(rn, T0);
+                self.add_signed(T0, base, imm);
+                None
+            }
+            Addr::Pre { rn, imm } => {
+                let base = self.value(rn, T0);
+                self.add_signed(T0, base, imm);
+                Some((rn, imm))
+            }
+            Addr::Post { rn, imm } => {
+                let base = self.value(rn, T0);
+                self.add_signed(T0, base, 0);
+                Some((rn, imm))
+            }
+            Addr::Index { rn, rm, extend, amount, .. } => {
+                let base = self.value(rn, T0);
+                let offset = self.value(rm, T1);
+                self.push(asm::add_extended(T0, base, offset, extend as u32, u32::from(amount)));
+                None
+            }
+            Addr::Literal { offset } => {
+                self.immediate(T0, pc.wrapping_add_signed(offset));
+                None
+            }
+            Addr::PostReg { .. } => return None,
+        })
+    }
+
+    /// Turns the guest address in `T0` into the host's, or leaves: `size` bytes of `view`, in one
+    /// page, aligned to `align`.
+    fn translate(&mut self, view: u32, write: bool, size: u32, align: u32, index: usize) {
+        if align > 1 {
+            self.push(asm::and_low(T1, T0, align.trailing_zeros()));
+            self.check(Branch::Cbnz(T1), index, Reason::Interpret);
+        }
+        self.push(asm::ubfx(T1, T0, 12, area::PAGES.trailing_zeros()));
+        self.push(asm::add_imm(T1, T1, area::tlb(view, write) >> 4, false));
+        self.push(asm::add_extended(T1, SP, T1, 3, 4));
+        self.push(asm::ldp(T1, T2, T1, 0));
+        // The offset in the page where the entry is the address's page, and more than a page
+        // where it isn't; no access that crosses a page's end passes.
+        self.push(asm::eor(T1, T1, T0));
+        if size > 1 {
+            self.push(asm::add_imm(T1, T1, size - 1, false));
+        }
+        self.push(asm::lsr(T1, T1, 12));
+        self.check(Branch::Cbnz(T1), index, Reason::Miss { view, write });
+        self.push(asm::add(T0, T0, T2));
+    }
+
+    fn write_back(&mut self, writeback: Option<(Reg, i64)>) {
+        if let Some((rn, imm)) = writeback {
+            let base = self.value(rn, T1);
+            let host = Self::destination(rn, T1);
+            self.add_signed(host, base, imm);
+            self.keep(rn, host);
+        }
+    }
+
+    fn load_or_store(&mut self, op: Op, size: Size, sf: bool, rt: u8, addr: Addr, index: usize) -> Option<()> {
+        use Op::*;
+        self.mode.memory.then_some(())?;
+        let rt = Reg::zr(u32::from(rt));
+        let store = matches!(op, Str | Stur | Sttr | Stlur);
+        match op {
+            Ldapur => return self.ordered(true, size, rt, addr, index),
+            Stlur => return self.ordered(false, size, rt, addr, index),
+            Str | Stur | Sttr | Ldr | Ldur | Ldtr | Ldrs | Ldurs | Ldtrs | Ldrsw => {}
+            _ => return None,
+        }
+        let view = if matches!(op, Ldtr | Ldtrs | Sttr) { 0 } else { self.mode.view };
+        let opc = match op {
+            _ if store => 0,
+            Ldrs | Ldurs | Ldtrs | Ldrsw => {
+                if sf {
+                    2
+                } else {
+                    3
+                }
+            }
+            _ => 1,
+        };
+        // Writing back over the loaded register is CONSTRAINED UNPREDICTABLE.
+        if let Addr::Pre { rn, .. } | Addr::Post { rn, .. } = addr
+            && rn == rt
+        {
+            return None;
+        }
+        let writeback = self.address(addr, index)?;
+        self.translate(view, store, size.bytes(), 1, index);
+        if store {
+            let host = self.value(rt, T1);
+            self.push(asm::access(size.log2(), opc, host, T0));
+        } else {
+            let host = Self::destination(rt, T1);
+            self.push(asm::access(size.log2(), opc, host, T0));
+            self.keep(rt, host);
+        }
+        self.write_back(writeback);
+        Some(())
+    }
+
+    /// `LDAR` and `STLR`, which take an aligned address.
+    fn ordered(&mut self, load: bool, size: Size, rt: Reg, addr: Addr, index: usize) -> Option<()> {
+        self.mode.memory.then_some(())?;
+        self.address(addr, index)?;
+        self.translate(self.mode.view, !load, size.bytes(), size.bytes(), index);
+        if load {
+            // A 64-bit load of less clears the rest, as a 32-bit one does.
+            let host = Self::destination(rt, T1);
+            self.push(asm::ordered(size.log2(), true, host, T0));
+            self.keep(rt, host);
+        } else {
+            let host = self.value(rt, T1);
+            self.push(asm::ordered(size.log2(), false, host, T0));
+        }
+        Some(())
+    }
+
+    fn pair(&mut self, op: Op, size: Size, rt: u8, rt2: u8, addr: Addr, index: usize) -> Option<()> {
+        use Op::*;
+        self.mode.memory.then_some(())?;
+        let load = matches!(op, Ldp | Ldnp | Ldpsw);
+        (load || matches!(op, Stp | Stnp)).then_some(())?;
+        let (rt, rt2) = (Reg::zr(u32::from(rt)), Reg::zr(u32::from(rt2)));
+        // Both CONSTRAINED UNPREDICTABLE.
+        if load && rt == rt2 {
+            return None;
+        }
+        if let Addr::Pre { rn, .. } | Addr::Post { rn, .. } = addr
+            && (rn == rt || rn == rt2)
+        {
+            return None;
+        }
+        let (wide, signed) = (size == Size::D, op == Ldpsw);
+        let writeback = self.address(addr, index)?;
+        self.translate(self.mode.view, !load, 2 * size.bytes(), 1, index);
+        if load {
+            let (a, b) = (Self::destination(rt, T1), Self::destination(rt2, T2));
+            self.push(asm::pair(wide, signed, true, a, b, T0));
+            self.keep(rt, a);
+            self.keep(rt2, b);
+        } else {
+            let (a, b) = (self.value(rt, T1), self.value(rt2, T2));
+            self.push(asm::pair(wide, false, false, a, b, T0));
+        }
+        self.write_back(writeback);
+        Some(())
+    }
+
+    /// An LSE atomic, on the host's own.
+    #[allow(clippy::too_many_arguments)]
+    fn atomic(&mut self, word: u32, swap: bool, size: Size, rs: Reg, rt: Reg, rn: Reg, index: usize) -> Option<()> {
+        self.mode.memory.then_some(())?;
+        self.address(Addr::Offset { rn, imm: 0 }, index)?;
+        self.translate(self.mode.view, true, size.bytes(), size.bytes(), index);
+        // Compare-and-swap reads both and writes `rs`; the others read `rs` and write `rt`.
+        let source = self.value(rs, T1);
+        let other = if swap { self.value(rt, T2) } else { Self::destination(rt, T2) };
+        let word = (word & !((31 << RM) | (31 << RN) | 31)) | (source << RM) | (T0 << RN) | other;
+        self.push(word);
+        if swap {
+            self.keep(rs, source);
+        } else {
+            self.keep(rt, other);
+        }
+        Some(())
+    }
+
+    fn zero(&mut self, rt: Reg, index: usize) {
+        let value = self.value(rt, T0);
+        self.push(asm::movz(T1, (ZVA_BYTES - 1) as u16, 0));
+        self.push(asm::bic(T0, value, T1));
+        self.translate(self.mode.view, true, ZVA_BYTES, 1, index);
+        for at in (0..ZVA_BYTES).step_by(16) {
+            self.push(asm::stp(ZR, ZR, T0, at as i32));
+        }
+    }
+
+    /// Leaves after the instruction when an interrupt waits, which it may have unmasked.
+    fn pending(&mut self, index: usize) {
+        self.push(asm::ldr(T1, SP, area::PENDING));
+        self.check(Branch::Tbnz(T1, 0), index, Reason::Next);
+    }
+
+    /// The system registers kept in the area.
+    fn system_register(&mut self, read: bool, number: u16, rt: Reg, index: usize) -> Option<()> {
+        use emu_a64cpu::reg;
+        let kernel = self.mode.view != 0;
+        if number == reg::NZCV {
+            if read {
+                let host = Self::destination(rt, T0);
+                self.push(asm::mrs_nzcv(host));
+                self.keep(rt, host);
+            } else {
+                let host = self.value(rt, T0);
+                self.push(asm::msr_nzcv(host));
+            }
+            return Some(());
+        }
+        if number == reg::CURRENTEL && read && kernel {
+            let host = Self::destination(rt, T0);
+            self.immediate(host, 1 << 2);
+            self.keep(rt, host);
+            return Some(());
+        }
+        let slot = match number {
+            reg::TPIDR_EL0 => area::TPIDR_EL0,
+            reg::TPIDRRO_EL0 if read || kernel => area::TPIDRRO_EL0,
+            reg::TPIDR_EL1 if kernel => area::TPIDR_EL1,
+            // Translated EL1 code runs on SP_EL1.
+            reg::SP_EL0 if kernel => area::SP_EL0,
+            reg::DAIF if kernel => area::DAIF,
+            _ => return None,
+        };
+        if read {
+            let host = Self::destination(rt, T0);
+            if host != ZR {
+                self.push(asm::ldr(host, SP, slot));
+                self.keep(rt, host);
+            }
+        } else {
+            let value = self.value(rt, T0);
+            if number == reg::DAIF {
+                self.push(asm::and_low(T0, value, 10));
+                self.push(asm::movz(T1, 0x3f, 0));
+                self.push(asm::bic(T0, T0, T1));
+                self.push(asm::str(T0, SP, slot));
+                self.pending(index);
+            } else {
+                self.push(asm::str(value, SP, slot));
+            }
+        }
+        Some(())
+    }
+}
