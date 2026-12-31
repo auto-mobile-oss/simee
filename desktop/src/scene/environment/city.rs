@@ -1,11 +1,9 @@
 //! Night city lights in the 3D view (#1380): packs `sim_body::environment::city`'s lights for
-//! `environment_city.wgsl`, tints the stage for eyes adapted to the dark, and has the scenes. The
-//! parent module calls in at three places: `pack`, `stage` and the HUD's readout.
+//! `environment_city.wgsl`, tints the stage for eyes adapted to the dark, and has the scenes' settings.
+//! The parent module calls in at three places: `pack`, `stage` and the HUD's readout.
 
 use sim_body::environment::city::{City, NAME};
 use sim_body::environment::{Quality, Resolved, Settings};
-
-use crate::State;
 
 /// The shared block's tag in the city (environment_city.wgsl's `CITY_KIND`).
 pub const KIND: u32 = 1;
@@ -39,13 +37,11 @@ pub fn pack(r: &Resolved, u: &mut [f32]) {
 }
 
 /// The stage under the city's sky: its glow seen by a dark-adapted eye, a quarter of the way from
-/// the window's dark (the daylight stage's rule, at the night's exposure).
-pub fn stage(r: &Resolved, _: &City) -> [f32; 3] {
+/// the window's dark, `bg` (the daylight stage's rule, at the night's exposure).
+pub fn stage(r: &Resolved, _: &City, bg: [f32; 3]) -> [f32; 3] {
     let expose = |nits: f32| 1.0 - (-nits / ADAPTED_NITS).exp();
     let sky = [0, 1, 2].map(|i| expose(0.5 * (r.horizon[i] + r.zenith[i])));
-    let base = super::super::background();
-    let b = [base.r, base.g, base.b];
-    [0, 1, 2].map(|i| b[i] + 0.45 * (sky[i] - b[i]))
+    [0, 1, 2].map(|i| bg[i] + 0.45 * (sky[i] - bg[i]))
 }
 
 /// The HUD's line: the screen against the street it is read in.
@@ -53,35 +49,11 @@ pub fn readout(r: &Resolved, c: &City) -> String {
     sim_body::environment::city::readout(r, c)
 }
 
-fn night(f: impl FnOnce(&mut Settings)) -> Settings {
+/// A street at night at quality high, but for what `f` changes.
+pub fn night(f: impl FnOnce(&mut Settings)) -> Settings {
     let mut v = Settings { name: NAME.into(), quality: Some(Quality::High), ..Settings::default() };
     f(&mut v);
     v
-}
-
-/// `--scene night-city`: a phone held at the reading angle on a street at night, the streetlights
-/// and the facades' lights mirrored in its glass as discs.
-pub fn night_city_scene(s: &mut State) {
-    super::scene_with(s, night(|_| {}));
-}
-
-/// Held upright, as when taking a photo or following a map: the glass mirrors the street and the
-/// cars passing on it.
-/// Seen face on, so the glass mirrors what is behind the viewer.
-pub fn night_city_street_scene(s: &mut State) {
-    // Turned a little, so a car in each lane is passing behind the viewer.
-    super::scene_with(s, night(|v| (v.tilt, v.heading) = (Some(-2.0), Some(17.0))));
-    s.scene.view3d.view = super::super::View::new(super::super::Preset::Front);
-}
-
-/// The same night at quality low, for the cost's comparison.
-pub fn night_city_low_scene(s: &mut State) {
-    super::scene_with(s, night(|v| v.quality = Some(Quality::Low)));
-}
-
-/// The same night with the screen at its floor (where Extra Dim takes it): the HUD's ratio settles.
-pub fn night_city_dim_scene(s: &mut State) {
-    super::scene_with(s, night(|v| v.brightness = Some(0.0)));
 }
 
 #[cfg(test)]
@@ -90,10 +62,10 @@ mod tests {
     #[test]
     fn the_shader_adapts_to_the_same_window_as_the_stage() {
         let c = format!("const CITY_ADAPTED: f32 = {:?};", super::ADAPTED_NITS);
-        assert!(crate::scene::gpu::SCENE_WGSL.contains(&c), "environment_city.wgsl should say {c}");
+        assert!(super::super::super::gpu::SCENE_WGSL.contains(&c), "environment_city.wgsl should say {c}");
     }
 
-    use super::super::{Draw, EXTRA_AT as BASE, EXTRA_VEC4, pack as pack_all};
+    use super::super::{Draw, EXTRA_AT as BASE, EXTRA_VEC4, pack_on_dark as pack_all};
     use super::*;
 
     fn resolved(f: impl FnOnce(&mut Settings)) -> Resolved {
@@ -107,7 +79,7 @@ mod tests {
 
     #[test]
     fn the_city_block_is_where_the_shader_reads_it() {
-        let wgsl = crate::scene::gpu::SCENE_WGSL;
+        let wgsl = super::super::super::gpu::SCENE_WGSL;
         assert!(wgsl.contains(&format!("const CITY_KIND: u32 = {KIND}u;")), "environment_city.wgsl's CITY_KIND is KIND");
         assert!(wgsl.contains(&format!("env_extra: array<vec4f, {EXTRA_VEC4}>,")), "scene.wgsl's shared block is EXTRA_VEC4 long");
     }
@@ -150,16 +122,5 @@ mod tests {
         assert!(night.iter().sum::<f32>() < day.iter().sum::<f32>(), "{night:?} {day:?}");
         assert!(night[0] > night[2], "the sky glow is warm: {night:?}");
         assert!(night.iter().all(|c| (0.0..=1.0).contains(c)));
-    }
-
-    #[test]
-    fn the_hud_rates_the_screen_against_the_street() {
-        let mut s = crate::init();
-        night_city_scene(&mut s);
-        let line = s.scene.envfx.readout.clone().expect("a readout");
-        assert!(line.contains("to the street") && line.ends_with("glaring"), "{line}");
-        night_city_dim_scene(&mut s);
-        assert!(s.scene.envfx.readout.as_deref().is_some_and(|l| l.ends_with("balanced")), "{:?}", s.scene.envfx.readout);
-        assert!(super::super::hud(&s, None).is_some());
     }
 }
