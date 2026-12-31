@@ -146,7 +146,58 @@ EMU_ARM_CPU=interpreter /usr/bin/time -l target/dist/examples/boot_kernel \
 `EMU_ARM_NATIVE=1` ([design](../design/arm64-translator.md#native-user-code)): the guest's EL0 runs in stubs, its
 kernel is interpreted. `scripts/soft-arm-bench.sh <image>` runs [a static program](arm64-translator/guest-bench.c) as
 the image kernel's `/init` both ways and on the host, and `soft-arm-boot.yml`'s `native` job is that on a hosted
-`ubuntu-24.04-arm` runner, a shared VM. No numbers yet.
+`ubuntu-24.04-arm` runner. Measured on 2026-12-30 on one such runner (a shared VM: Neoverse-N2, 4 vCPUs, Linux 7.0,
+API 36's `default` arm64 kernel), so not a publishable benchmark. Three alternating rounds, medians; guest times are
+the guest's clock.
+
+| what the guest does | on the host | interpreted | native | native against interpreted |
+|---|---|---|---|---|
+| user code: 2 million rounds of arithmetic over 1 MiB | 21.6 ms | 644 ms | 23.1 ms | 28 times as fast |
+| a system call (`getpid`) | 0.21 µs | 19.5 µs | 30.3 µs | 1.55 times slower |
+| a first touch of a page | 1.39 µs | 249 µs | 297 µs | 1.19 times slower |
+| `mprotect` twice and a write | 3.5 µs | 317 µs | 378 µs | 1.19 times slower |
+| `fork`, `exit`, `wait` | 0.13 ms | 11.4 ms | 14.3 ms | 1.26 times slower |
+| a pipe's round trip between two processes | 14 µs | 908 µs | 979 µs | 1.08 times slower |
+
+- **User code** takes 1.00 to 1.15 times its time on the host, inside the [target](../design/arm64-translator.md#targets)
+  of 1.3.
+- **Every entry to the guest's kernel costs more than interpreting everything.** The kernel is interpreted either way,
+  and native adds the hand-over between two processes: about 11 µs for a system call here, 48 µs for a page. A guest
+  whose time is mostly in its kernel gains nothing and can lose. A translator for the kernel (piece 9) would shrink the
+  kernel's time and leave the hand-over, so its share would grow.
+- A run of the benchmark makes 32,139 system calls and 17,200 faults in 22 stubs, with 18,100 invalidations, 8 of them
+  of everything. No stub was ended for failing.
+
+**Spinning** (`EMU_ARM_NATIVE_SPIN`: how many loads each side makes before it sleeps on a futex), one round each:
+
+| spin | user code | system call | first touch | pipe | host CPU while the guest idles 10 s |
+|---|---|---|---|---|---|
+| 0 | 22.5 ms | 39.3 µs | 326 µs | 1027 µs | 0.05 s |
+| 20,000 (default) | 23.1 ms | 30.3 µs | 297 µs | 979 µs | 0.04 s |
+| 200,000 | 25.0 ms | 22.7 µs | 291 µs | 964 µs | 0.04 s |
+| without end | 22.0 ms | 22.4 µs | 272 µs | 5533 µs | 20.4 s |
+
+Spinning without end burns two host CPUs for an idle guest, makes a pipe's round trip 5.6 times as long and `fork` 8
+times: it is not usable. A longer spin than the default buys back most of a system call's hand-over, and cost 8.2 CPU
+seconds where the default took 4.5 to 5.3 over 5 seconds of user code. The default stays.
+
+**Crowded.** The software CPU has one vCPU, so "four vCPUs" is four guests at once on the runner's four CPUs, each with a
+supervisor thread and a stub thread:
+
+| four guests at once | user code | system call | first touch | pipe |
+|---|---|---|---|---|
+| interpreted | 650 ms | 19.5 µs | 252 µs | 903 µs |
+| native, spin 20,000 | 28.4 ms | 47 µs | 473 µs | 1186 µs |
+| native, spin 0 | 24.3 ms | 47 µs | 377 µs | 1026 µs |
+
+Crowded, native user code is still more than 22 times as fast, and kernel entries are 1.5 to 2.4 times as slow as
+interpreted ones. Sleeping at once is then better than spinning. On one host CPU it is too: with spin 0 against 20,000,
+a system call took 33 µs against 49, a first touch 326 µs against 407.
+
+**The gate.** For guest code that computes, the overhead is nowhere near that of translating everything: it runs at the
+host's speed. For guest code that keeps entering its kernel, native user code is a loss until the hand-over is cheaper.
+What a translator of everything would cost instead is not measured: there is none. Which of the two Android is, its boot
+says, below.
 
 ## Not measured
 
