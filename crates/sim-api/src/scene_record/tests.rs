@@ -1,6 +1,8 @@
 use super::*;
 use crate::methods::dispatch;
 use crate::methods::tests::short_android_session;
+use crate::scene_fold::recording_of;
+use crate::scene_fold::tests::{Copy, decodes};
 use sim_body::scene::record::Pose;
 
 /// The scene and the run are the process's: a test takes both, and starts from the default scene.
@@ -747,7 +749,7 @@ impl GpuTake for FakeTake {
         Ok(())
     }
 
-    fn frame(&mut self, pose: &Pose, secs: f64, screen: Option<&Frame>) -> Result<Frame16, RenderError> {
+    fn frame(&mut self, pose: &Pose, secs: f64, shown: &Shown) -> Result<Frame16, RenderError> {
         if Some(self.drawn) == self.lose_at {
             return Err(RenderError::DeviceLost("adapter removed".into()));
         }
@@ -755,8 +757,12 @@ impl GpuTake for FakeTake {
             "frame {} t={secs:.3} yaw={:.1} screen={}",
             self.drawn,
             pose.camera.yaw,
-            screen.is_some()
+            shown.live.is_some()
         ));
+        if let Some(g) = &shown.glasses {
+            let line = format!("fold {} {:?} {:.0} other={}", self.drawn, g.live.display, g.hinge, shown.other.is_some());
+            self.log.lock().expect("log").push(line);
+        }
         let level = 1000 + self.drawn as u16 * 3000;
         self.drawn += 1;
         Ok(Frame16 { width: self.size.0, height: self.size.1, rgba: vec![level; (self.size.0 * self.size.1 * 4) as usize] })
@@ -996,5 +1002,191 @@ fn a_software_take_has_the_same_pixels_as_the_one_before_the_renderer_seam() {
     let pixels: Vec<_> = frames.iter().map(|f| [&f.width.to_le_bytes()[..], &f.height.to_le_bytes(), &f.rgba].concat()).collect();
     let got = fnv(&pixels);
     assert_eq!(got, SOFTWARE_TAKE_BEFORE_THE_SEAM, "{got:#x}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// A session with a foldable, `p`, and the corpus's Pixel Fold recording as one of it.
+fn folding(tag: &str) -> (Session, sim_core::scratch::Scratch, Copy) {
+    let (mut s, root) = short_android_session(tag);
+    let image = "system-images;android-36;google_apis;arm64-v8a";
+    let new = json!({"platform": "android", "name": "p", "system_image": image, "form_factor": "foldable"});
+    dispatch(&mut s, "create", &new).expect("create");
+    let mut c = Copy::new("fold-pixel");
+    c.change(|m| m.device.id = "p".into());
+    (s, root, c)
+}
+
+/// A take of the recording from its first second on, ten frames a second.
+fn folded_take(s: &mut Session, c: &Copy, dir: &std::path::Path, script: Value, renderer: &str) -> (Value, Vec<Vec<u8>>) {
+    let mut output = small(dir);
+    output["renderer"] = json!(renderer);
+    let source = json!({"recording": c.m.id, "from_ms": 1000});
+    let out = call_with(s, json!({"script": script, "output": output, "source": source})).expect("record");
+    (out, take_pngs(dir))
+}
+
+/// One take of a recorded fold: the pictures are the ones `scene_render` draws at the recording's
+/// times, closed, half open and open.
+#[test]
+fn a_take_of_a_recorded_fold_folds_as_the_device_did() {
+    let _g = fresh();
+    if !decodes() {
+        return;
+    }
+    let (mut s, root, c) = folding("rec-fold");
+    let _served = c.serve();
+    let (out, frames) = folded_take(&mut s, &c, &root.join("a"), json!([{"wait_ms": 2000}]), "software");
+    assert_eq!(out["warnings"], json!([]), "{out}");
+    let render = |s: &mut Session, extra: Value| {
+        let mut p = json!({"device": "p", "platform": "android", "width": 160, "height": 100});
+        p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        let out = dispatch(s, "scene_render", &p).expect("render");
+        assert_eq!((out["frame"].as_bool(), out["source"].as_str(), &out["warnings"]), (Some(true), Some("recording"), &json!([])));
+        crate::scene_view::decode(&out).expect("png")
+    };
+    let at = |ms: u64| json!({"source": {"recording": c.m.id, "at_ms": ms}});
+    let still = |i: usize| sim_core::frame::decode_png(&frames[i]).expect("png");
+    for (i, ms) in [(0, 1000), (10, 2000), (20, 3000)] {
+        assert_eq!(still(i), render(&mut s, at(ms)), "frame {i}");
+    }
+    assert!(still(0) != still(10) && still(10) != still(20));
+    // The angle the scene keeps isn't the recording's; the call's own wins over it.
+    crate::scene::call("scene_set", &json!({"device": "p", "hinge": 30}), Some("p".into())).expect("kept");
+    assert_eq!(render(&mut s, at(2000)), still(10));
+    let mut asked = at(2000);
+    asked["hinge"] = json!(180);
+    assert_ne!(render(&mut s, asked), still(10));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_hinge_step_takes_a_recorded_fold_over_and_a_reset_gives_it_back() {
+    let _g = fresh();
+    if !decodes() {
+        return;
+    }
+    let (mut s, root, c) = folding("rec-fold-step");
+    let _served = c.serve();
+    let (_r, log) = Registered::new(Ok(()), None);
+    let mut folds = |script: Value, dir: &str| {
+        log.lock().expect("log").clear();
+        folded_take(&mut s, &c, &root.join(dir), script, "gpu");
+        let log = log.lock().expect("log");
+        log.iter().filter_map(|l| l.strip_prefix("fold ")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let plain = folds(json!([{"wait_ms": 1000}]), "plain");
+    assert_eq!(plain[..2], ["0 Outer 0 other=false", "1 Outer 9 other=false"], "{plain:?}");
+    assert_eq!((plain[5].as_str(), plain[10].as_str()), ("5 Inner 45 other=true", "10 Inner 90 other=true"), "{plain:?}");
+    let step = folds(
+        json!([{"wait_ms": 500}, {"hinge": 120, "duration_ms": 0}, {"wait_ms": 500}, {"reset": true, "duration_ms": 0}, {"wait_ms": 200}]),
+        "step",
+    );
+    assert_eq!(step[..5], plain[..5]);
+    assert_eq!((step[5].as_str(), step[9].as_str()), ("5 Inner 120 other=true", "9 Inner 120 other=true"), "{step:?}");
+    assert_eq!((step[10].as_str(), step[12].as_str()), ("10 Inner 90 other=true", "12 Inner 108 other=true"), "{step:?}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// Without the track, without the pictures, or with pictures that don't say their screen: one
+/// picture on the glass of the first one's shape, to the byte, with a warning only for the last.
+#[test]
+fn a_recording_without_its_fold_is_drawn_as_one_picture() {
+    let _g = fresh();
+    if !decodes() {
+        return;
+    }
+    let (mut s, root, mut c) = folding("rec-fold-none");
+    let _served = c.serve();
+    let mut take = |c: &Copy, dir: &str| folded_take(&mut s, c, &root.join(dir), json!([{"wait_ms": 600}]), "software");
+    let (_, fold) = take(&c, "fold");
+    let track = c.m.tracks.device_state.clone();
+    c.change(|m| m.tracks.device_state = None);
+    let (out, no_track) = take(&c, "no-track");
+    assert_eq!(out["warnings"], json!([]), "{out}");
+    c.change(|m| {
+        m.tracks.device_state = track;
+        m.video.as_mut().expect("video").pictures.iter_mut().for_each(|p| p.display = None);
+    });
+    let (out, no_names) = take(&c, "no-names");
+    let warning = out["warnings"][0].as_str().expect("a warning");
+    assert!(warning.contains("without its fold") && warning.contains("which of the two screens"), "{warning}");
+    assert!(no_track == no_names, "drawn the same way");
+    assert!(no_track != fold);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_render_of_a_recording_says_what_is_wrong_with_its_source() {
+    let _g = fresh();
+    let (mut s, root) = session("render-src");
+    for (extra, want) in [
+        (json!({"source": "live"}), "`source` is {"),
+        (json!({"source": {"at_ms": 5}}), "`source.recording` is a recording's id"),
+        (json!({"source": {"recording": "rec-1", "from_ms": 5}}), "`source` has no `from_ms`"),
+        (json!({"source": {"recording": "rec-1", "at_ms": -1}}), "`source.at_ms` must be a whole number"),
+        (json!({"source": {"recording": "rec-none"}, "frame": false}), "leave out `frame` false"),
+        (json!({"source": {"recording": "rec-none"}}), "rec-none"),
+    ] {
+        let mut p = json!({"device": "p", "platform": "android", "width": 160, "height": 100});
+        p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        let e = dispatch(&mut s, "scene_render", &p).expect_err("refused");
+        assert!(e.contains(want), "{extra}: {e}");
+    }
+    let body = json!({"body": "pixel_fold", "source": {"recording": "rec-1"}});
+    let e = dispatch(&mut s, "scene_render", &body).expect_err("no device");
+    assert!(e.contains("`source` is a device's"), "{e}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// A call this process hands to the desktop reads nothing of the recording: the desktop does.
+#[test]
+fn a_render_handed_to_the_desktop_reads_no_picture_first() {
+    let _g = fresh();
+    let (mut s, root) = session("render-hand-off");
+    let p = json!({"device": "p", "platform": "android", "renderer": "gpu", "source": {"recording": "rec-none"}});
+    let e = dispatch(&mut s, "scene_render", &p).expect_err("no desktop here");
+    assert!(!e.contains("rec-none") && e.contains("desktop"), "{e}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// A take ended while it looks for a picture keeps the frames before it, as one ended between batches.
+#[test]
+fn a_take_of_a_recorded_fold_ended_mid_batch_keeps_its_frames() {
+    let _g = fresh();
+    if !decodes() {
+        return;
+    }
+    let (mut s, root, c) = folding("rec-fold-cancel");
+    let _served = c.serve();
+    let (_r, _log) = Registered::new(Ok(()), None);
+    // One frame a batch on the GPU: asked before each, and before each decode. Wherever the caller gives up
+    // it is a take that stopped, with the frames drawn by then.
+    for after in 1..=8 {
+        let asked = std::cell::Cell::new(0);
+        let hooks = crate::progress::CallHooks {
+            canceled: Box::new(move || {
+                asked.set(asked.get() + 1);
+                asked.get() > after
+            }),
+            progress: Box::new(|_| {}),
+        };
+        let dir = root.join(format!("after-{after}"));
+        let (out, frames) = crate::progress::with_call_hooks(hooks, || folded_take(&mut s, &c, &dir, json!([{"wait_ms": 3000}]), "gpu"));
+        assert_eq!(out["state"], "stopped", "{after}: {out}");
+        assert_eq!(Some(frames.len() as u64), out["rendered"].as_u64(), "{after}: {out}");
+    }
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// A take the renderer can't draw reads nothing of the recording first, like `scene_render`.
+#[test]
+fn a_take_refused_by_its_renderer_reads_no_picture_first() {
+    let _g = fresh();
+    let (mut s, root) = session("rec-choose");
+    let (_r, _log) = Registered::new(Ok(()), None);
+    let output = json!({"frames_dir": root.join("f"), "fps": 10, "width": 160, "height": 100, "renderer": "gpu"});
+    let p = json!({"script": [{"f_number": 1.4}], "output": output, "source": {"recording": "rec-none"}});
+    let e = call_with(&mut s, p).expect_err("refused");
+    assert!(e.contains("depth of field") && !e.contains("rec-none"), "{e}");
     std::fs::remove_dir_all(root).ok();
 }

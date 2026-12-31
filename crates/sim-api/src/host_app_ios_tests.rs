@@ -25,6 +25,8 @@ fn what_an_ios_app_has_not_got_is_refused_by_name() {
         (json!({"app": "/x.app", "install": true}), "`install` is for Android"),
         (json!({"app": "/x.app", "system_image": "/s"}), "`system_image` is for Android"),
         (json!({"app": "/x.app", "steps": ["back"]}), "back"),
+        (json!({"app": "/x.app", "steps": ["network offline"]}), "`network` is for an Android app"),
+        (json!({"app": "/x.app", "network_shape": {"preset": "offline"}}), "`network_shape` is for Android"),
         (json!({"app": "/x.app", "timeout_s": 0}), "`timeout_s` is whole seconds"),
         (json!({"app": "/x.app", "backend": "stock"}), "no stock path"),
     ] {

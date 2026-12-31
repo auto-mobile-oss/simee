@@ -1,0 +1,29 @@
+[package]
+name = "simee-player-core-web"
+description = "The web player's core module: simee-recording's readers and timeline for JavaScript, without 3D."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "core_web"
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+sim-core.workspace = true
+wasm-bindgen = { workspace = true, features = ["std"] }
+
+# Its file code doesn't build for wasm yet (#6293): move this line up to `[dependencies]` once it does.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+sim-recording.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

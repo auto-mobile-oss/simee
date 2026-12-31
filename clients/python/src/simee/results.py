@@ -3089,6 +3089,13 @@ class HitTestResult(TypedDict):
     window: Optional[int]
 
 
+class Hold(TypedDict):
+    hold: str
+    label: Optional[str]
+    ttl_s: int
+    until_unix_ms: Optional[int]
+
+
 class _HostAppResult(TypedDict):
     backend_used: Literal["native"]
     duration_ms: int
@@ -6611,12 +6618,14 @@ class _RecordStartResult(TypedDict):
 class RecordStartResult(_RecordStartResult, total=False):
     bitrate: int
     bitrate_note: str
+    hold: Hold
     reason: str
     screen_note: str
 
 
 class _RecordStatusResult(TypedDict):
     device: str
+    files_cursor: Optional[int]
     id: str
     keep: bool
     markers: int
@@ -6633,6 +6642,9 @@ class RecordStatusResult(_RecordStatusResult, total=False):
     dir: str
     elsewhere: bool
     error: str
+    holds: List[RecordStatusResultHoldsItem]
+    holds_error: str
+    holds_expired: List[RecordStatusResultHoldsExpiredItem]
     lease_expires_in_s: float
     lease_s: Optional[int]  # None or absent: no value
 
@@ -6644,6 +6656,7 @@ class RecordStatusResult2(TypedDict):
 
 class _RecordStatusResult2TakesItem(TypedDict):
     device: str
+    files_cursor: Optional[int]
     id: str
     keep: bool
     markers: int
@@ -6660,13 +6673,38 @@ class RecordStatusResult2TakesItem(_RecordStatusResult2TakesItem, total=False):
     dir: str
     elsewhere: bool
     error: str
+    holds: List[RecordStatusResult2TakesItemHoldsItem]
+    holds_error: str
+    holds_expired: List[RecordStatusResult2TakesItemHoldsExpiredItem]
     lease_expires_in_s: float
     lease_s: Optional[int]  # None or absent: no value
+
+
+class RecordStatusResult2TakesItemHoldsExpiredItem(TypedDict):
+    ended_unix_ms: int
+    label: Optional[str]
+
+
+class RecordStatusResult2TakesItemHoldsItem(TypedDict):
+    label: Optional[str]
+    ttl_s: int
+    until_unix_ms: Optional[int]
 
 
 class RecordStatusResult2TakesItemSpan(TypedDict):
     t0_ns: int
     t1_ns: int
+
+
+class RecordStatusResultHoldsExpiredItem(TypedDict):
+    ended_unix_ms: int
+    label: Optional[str]
+
+
+class RecordStatusResultHoldsItem(TypedDict):
+    label: Optional[str]
+    ttl_s: int
+    until_unix_ms: Optional[int]
 
 
 class RecordStatusResultSpan(TypedDict):
@@ -6753,6 +6791,54 @@ class RecordingExportResultRows(TypedDict):
     signposts: int
 
 
+class _RecordingFilesResult(TypedDict):
+    cursor: int
+    files: List[RecordingFilesResultFilesItem]
+    final: bool
+    id: str
+    skipped: List[str]
+    state: Literal["recording", "finalizing", "complete", "partial"]
+    superseded: List[RecordingFilesResultSupersededItem]
+    unreadable: List[str]
+
+
+class RecordingFilesResult(_RecordingFilesResult, total=False):
+    holds: List[RecordingFilesResultHoldsItem]
+    holds_error: str
+    holds_expired: List[RecordingFilesResultHoldsExpiredItem]
+    more: bool
+    reset: bool
+    seal_error: str
+
+
+class _RecordingFilesResultFilesItem(TypedDict):
+    bytes: int
+    kind: Literal["manifest", "video", "track", "index", "log", "audio", "attachment"]
+    path: str
+    promise: Literal["sealed", "growing", "provisional"]
+    version: int
+
+
+class RecordingFilesResultFilesItem(_RecordingFilesResultFilesItem, total=False):
+    sha256: str
+
+
+class RecordingFilesResultHoldsExpiredItem(TypedDict):
+    ended_unix_ms: int
+    label: Optional[str]
+
+
+class RecordingFilesResultHoldsItem(TypedDict):
+    label: Optional[str]
+    ttl_s: int
+    until_unix_ms: Optional[int]
+
+
+class RecordingFilesResultSupersededItem(TypedDict):
+    by: Optional[str]
+    path: str
+
+
 class _RecordingFrameResult(TypedDict):
     height: float
     requested_t_ns: int
@@ -6769,6 +6855,24 @@ class RecordingFrameResult(_RecordingFrameResult, total=False):
     jpeg: str
     path: str
     png: str
+
+
+class RecordingHoldResult(TypedDict):
+    hold: str
+    id: str
+    label: Optional[str]
+    ttl_s: int
+    until_unix_ms: Optional[int]
+
+
+class _RecordingReleaseResult(TypedDict):
+    hold: str
+    id: str
+    released: bool
+
+
+class RecordingReleaseResult(_RecordingReleaseResult, total=False):
+    expired_unix_ms: int
 
 
 class RecordingSummary(TypedDict):
@@ -7343,6 +7447,8 @@ class SceneRenderResult(_SceneRenderResult, total=False):
     png: str
     progress: float
     renderer_note: str
+    source: Literal["recording"]
+    warnings: List[str]
 
 
 class _SceneSetResult(TypedDict):

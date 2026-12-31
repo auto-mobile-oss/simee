@@ -193,7 +193,8 @@ pub struct Shown {
     /// The frame to draw now; none is dark glass.
     pub frame: Option<usize>,
     /// The frame whose verdict would settle it, while it isn't known: decode its GOP, note each
-    /// frame's verdict, and ask again. None once `frame` is final.
+    /// frame's verdict, and ask again. Note one for a wanted frame that can't be decoded too (blank,
+    /// so the one before it is looked at), or it stays wanted. None once `frame` is final.
     pub wanted: Option<usize>,
 }
 

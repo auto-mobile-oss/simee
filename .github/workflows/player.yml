@@ -1,0 +1,104 @@
+name: Web player
+
+# The web player for recordings (player/, #6293): its Rust linted, tested and built to wasm, its JavaScript type-checked
+# and compiled, and the size of what a page downloads against player/size.json. Its npm packages come from
+# registry.npmjs.org at the exact versions and hashes of player/js/package-lock.json, and none runs an install script
+# (player/test/packages.test.mjs checks both before anything is installed). Nothing is published and there is no secret.
+#
+# A pull request runs it when it changes the player. A push to main also runs it for the workspace crates the player
+# builds (`scripts/ci-scope.py check` finds one missing here), like website.yml: Rune's checkout and an optimized build
+# are too much for every change to sim-core, which ci.yml's `wasm` job checks. No cache: Actions' is full.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "player/**"
+      - "crates/emu-adbframe/**"
+      - "crates/emu-guestclock/**"
+      - "crates/emu-proto/**"
+      - "crates/sim-a11y/**"
+      - "crates/sim-body/**"
+      - "crates/sim-core/**"
+      - "crates/sim-png/**"
+      - "crates/sim-recording/**"
+      - "crates/sim-trace/**"
+      - ".github/workflows/player.yml"
+      - ".github/actions/chrome/**"
+      - ".github/actions/rust-toolchain/**"
+      - ".cargo/config.toml"
+      - "scripts/chrome-fetch.sh"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+  pull_request:
+    paths:
+      - "player/**"
+      - ".github/workflows/player.yml"
+      - ".github/actions/chrome/**"
+      - ".github/actions/rust-toolchain/**"
+      - ".cargo/config.toml"
+      - "scripts/chrome-fetch.sh"
+  workflow_dispatch:
+
+concurrency:
+  group: player-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner image's own Node; package.json's `engines` says which are new enough, and npm refuses an older one.
+      - name: The package's own checks, before anything is installed
+        run: node --version && node --test 'player/test/*.test.mjs'
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy
+      - run: rustup target add wasm32-unknown-unknown
+      # player/build.sh needs the wasm-bindgen CLI at exactly the version in the lock file.
+      - id: bindgen
+        run: |
+          version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("player/Cargo.lock","rb"))["package"] if p["name"]=="wasm-bindgen"))')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        working-directory: player
+      - run: cargo clippy --locked -p simee-player-core-web -p simee-player-scene-web --target wasm32-unknown-unknown -- -D warnings
+        working-directory: player
+      - run: cargo test --locked --workspace
+        working-directory: player
+      - run: npm ci --ignore-scripts
+        working-directory: player/js
+      - run: player/build.sh
+      - name: The built package loads
+        run: node --test 'player/test/built/*.test.mjs'
+
+  # The runner's headless Chrome draws with WebGPU in software (SwiftShader), which the 3D view's browser tests need: a
+  # page asks for an adapter, draws a triangle and reads it back (player/test/webgpu.mjs).
+  webgpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/chrome
+      - run: node player/test/webgpu.mjs --require

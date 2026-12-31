@@ -251,7 +251,13 @@ const DEFS: &[(&str, &str)] = &[
         "take",
         r#"id: string, device: string, name: string, dir?: string, elsewhere?: boolean, state: "recording"|"finalizing"|"complete"|"partial", t_ns: integer, keep: boolean,
             shared_encoder: boolean, video: @video|null, span: {t0_ns: integer, t1_ns: integer}, markers: integer, lease_s?: integer|null,
-            lease_expires_in_s?: number, warnings: [string], error?: string"#,
+            lease_expires_in_s?: number, warnings: [string], error?: string, files_cursor: integer|null, ...@holding"#,
+    ),
+    ("hold", "{hold: string, label: string|null, ttl_s: integer, until_unix_ms: integer|null}"),
+    // Who holds a recording for a copy (#6298): nothing when nobody ever did.
+    (
+        "holding",
+        "holds?: [{label: string|null, ttl_s: integer, until_unix_ms: integer|null}], holds_expired?: [{label: string|null, ended_unix_ms: integer}], holds_error?: string",
     ),
     (
         "visual_profile",
@@ -602,7 +608,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "scene_render",
-        "{width: number, height: number, png?: string, path?: string, device: string|null, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: integer, progress?: number}",
+        "{width: number, height: number, png?: string, path?: string, device: string|null, body: string, frame: boolean, frame_error?: string, renderer: string, renderer_note?: string, handed_off?: string, scene_revision: integer, progress?: number, source?: \"recording\", warnings?: [string]}",
     ),
     (
         "scene_play",
@@ -807,7 +813,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("streams", "[{...@stream}]"),
     (
         "record_start",
-        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: integer|null, max_duration_s: integer|null, fps: number, max_size: number|null, bitrate?: integer, bitrate_note?: string, dir: string, reason?: string, screen_note?: string}",
+        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: integer|null, max_duration_s: integer|null, fps: number, max_size: number|null, bitrate?: integer, bitrate_note?: string, dir: string, reason?: string, screen_note?: string, hold?: @hold}",
     ),
     ("record_stop", "object"),
     ("record_status", "{...@take} | {ring: string|object, takes: [{...@take}]}"),
@@ -846,6 +852,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "recording_export",
         "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: integer, redacted: boolean, warnings: [string], start_ns?: integer, duration_ns?: integer, copied?: boolean, audio?: boolean, entries?: integer, clipped?: integer, skipped?: integer, rows?: {events: integer, logs: integer, flows: integer, samples: integer, signposts: integer}}",
     ),
+    (
+        "recording_files",
+        r#"{id: string, state: "recording"|"finalizing"|"complete"|"partial", cursor: integer, final: boolean, files: [{path: string,
+            kind: "manifest"|"video"|"track"|"index"|"log"|"audio"|"attachment", bytes: integer, version: integer,
+            promise: "sealed"|"growing"|"provisional", sha256?: string}], superseded: [{path: string, by: string|null}], unreadable: [string],
+            skipped: [string], more?: boolean, reset?: boolean, seal_error?: string, ...@holding}"#,
+    ),
+    ("recording_hold", "{id: string, hold: string, label: string|null, ttl_s: integer, until_unix_ms: integer|null}"),
+    ("recording_release", "{id: string, hold: string, released: boolean, expired_unix_ms?: integer}"),
     ("recording_delete", "{deleted: string}"),
     (
         "contrast_check",

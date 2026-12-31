@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 
 const CONTEXT_CREATE: u32 = 0x1001;
+const CONTEXT_PING: u32 = 0x1002;
 const EINVAL: c_int = -22;
 
 struct Resource {
@@ -27,6 +28,8 @@ struct Books {
     /// Render threads that run, and the ring memory each uses.
     threads: BTreeMap<u32, u32>,
     strays: usize,
+    /// The (context, resource) of each `GFXSTREAM_CONTEXT_PING`.
+    pings: Vec<(u32, u32)>,
 }
 
 impl Books {
@@ -66,6 +69,11 @@ pub fn render_threads() -> usize {
 /// Render threads that still ran when the resource whose memory they use went, so far.
 pub fn stray_render_threads() -> usize {
     books(|b| b.strays)
+}
+
+/// The (context, resource) of each `GFXSTREAM_CONTEXT_PING` so far, in order.
+pub fn pings() -> Vec<(u32, u32)> {
+    books(|b| b.pings.clone())
 }
 
 /// Live contexts, in order.
@@ -210,12 +218,16 @@ extern "C" fn ctx_detach_resource(ctx: c_int, res: c_int) {
     books(|b| b.detach(ctx as u32, res as u32));
 }
 
-/// `GFXSTREAM_CONTEXT_CREATE {resource}` starts a render thread; the rest does nothing.
+/// `GFXSTREAM_CONTEXT_CREATE {resource}` starts a render thread and `GFXSTREAM_CONTEXT_PING` is
+/// kept; the rest does nothing.
 unsafe extern "C" fn submit_cmd(cmd: *mut Command) -> c_int {
     // SAFETY: `Renderer::submit` passes a live command whose pointer and length are one buffer's.
     let (ctx, bytes) = unsafe { ((*cmd).ctx_id, std::slice::from_raw_parts((*cmd).cmd, (*cmd).cmd_size as usize)) };
     let word = |i: usize| bytes.get(i * 4..i * 4 + 4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
     let Some(op) = word(0) else { return EINVAL };
+    if op == CONTEXT_PING {
+        books(|b| b.pings.extend(word(1).map(|res| (ctx, res))));
+    }
     if op != CONTEXT_CREATE {
         return 0;
     }

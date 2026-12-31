@@ -8,10 +8,12 @@
 // No jni.h, which would take a JDK: the few functions used are named by their place in JNI's function table, which
 // the JNI specification fixes.
 #include <dlfcn.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -154,6 +156,48 @@ static int64_t bound_network;
 static uint8_t bind_process(env e, object c, int64_t network) { __atomic_store_n(&bound_network, network, __ATOMIC_RELAXED); return 1; }
 static int64_t bound_process(env e, object c) { return __atomic_load_n(&bound_network, __ATOMIC_RELAXED); }
 static int32_t bind_socket(env e, object c, object fd, int64_t network) { return 0; }
+
+// The network gone for now (`network offline`, issue 6177). Java's java.net sockets go through libcore's Os, which
+// Online.kt wraps; java.nio's connect and send are natives of their own, wrapped here.
+static uint8_t flight;
+static int32_t (*nio_connect)(env, object, uint8_t, object, object, int32_t);
+static int32_t (*nio_send)(env, object, uint8_t, object, int64_t, int32_t, object, int32_t);
+static int32_t no_route(env e) {
+  THROW_NEW(e)(e, FIND_CLASS(e)(e, "java/net/ConnectException"), "Network is unreachable");
+  return 0;
+}
+static int32_t connect_unless_flight(env e, object c, uint8_t v6, object fd, object to, int32_t port) {
+  return __atomic_load_n(&flight, __ATOMIC_RELAXED) ? no_route(e) : nio_connect(e, c, v6, fd, to, port);
+}
+static int32_t send_unless_flight(env e, object c, uint8_t v6, object fd, int64_t at, int32_t n, object to, int32_t port) {
+  return __atomic_load_n(&flight, __ATOMIC_RELAXED) ? no_route(e) : nio_send(e, c, v6, fd, at, n, to, port);
+}
+EXPORT void Java_simee_host_Natives_flightSockets(env e, object c, uint8_t on) { __atomic_store_n(&flight, on, __ATOMIC_RELAXED); }
+// Puts the checks before the natives of sun.nio.ch.Net and DatagramChannelImpl; `connect` and `send` are the functions they had.
+EXPORT uint8_t Java_simee_host_Natives_flightNio(env e, object c, object net, int64_t connect, object datagrams, int64_t send) {
+  nio_connect = (int32_t(*)(env, object, uint8_t, object, object, int32_t))connect;
+  nio_send = (int32_t(*)(env, object, uint8_t, object, int64_t, int32_t, object, int32_t))send;
+  method n[] = {{"connect0", "(ZLjava/io/FileDescriptor;Ljava/net/InetAddress;I)I", (void *)connect_unless_flight}};
+  method d[] = {{"send0", "(ZLjava/io/FileDescriptor;JILjava/net/InetAddress;I)I", (void *)send_unless_flight}};
+  return answer(e, net, n, 1) && answer(e, datagrams, d, 1);
+}
+
+// Ends every internet connection this process has open, whoever opened it (java.net, java.nio, a TLS library, the app's
+// own): a read of one then sees the end of the stream, and a write fails. A listening socket is left as it is.
+EXPORT void Java_simee_host_Natives_cutSockets(env e, object c) {
+  int limit = getdtablesize();
+  if (limit > 65536) limit = 65536;
+  // A write after this must answer an error, not end the process.
+  struct sigaction pipe;
+  if (!sigaction(SIGPIPE, 0, &pipe) && pipe.sa_handler == SIG_DFL) signal(SIGPIPE, SIG_IGN);
+  for (int fd = 0; fd < limit; fd++) {
+    struct sockaddr_storage at;
+    socklen_t size = sizeof at;
+    if (getsockname(fd, (struct sockaddr *)&at, &size) || (at.ss_family != AF_INET && at.ss_family != AF_INET6)) continue;
+    size = sizeof at;
+    if (!getpeername(fd, (struct sockaddr *)&at, &size)) shutdown(fd, SHUT_RDWR);
+  }
+}
 
 // DnsResolver's questions, which Kotlin answers (Online.kt's Resolver).
 static object resolver;

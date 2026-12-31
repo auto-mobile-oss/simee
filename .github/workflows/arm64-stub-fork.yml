@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [work/6234-fork]
-    paths: [crates/emu-arm64stub/**, .github/workflows/arm64-stub-fork.yml]
+    paths: [crates/emu-arm64stub/**, crates/emu-stubproto/**, .github/workflows/arm64-stub-fork.yml]
 
 permissions:
   contents: read

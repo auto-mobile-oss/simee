@@ -481,6 +481,41 @@ impl Safety {
         Ok(())
     }
 
+    /// Whether `client` may touch the device of the recording a call names. It is named by its id, and judged by
+    /// the device it records, which its manifest says. One that can't be read can't be checked, so the call is refused.
+    fn permit_recording(
+        &self,
+        backend: &dyn Backend,
+        client: &str,
+        policy: &ClientPolicy,
+        method: &str,
+        params: &Value,
+    ) -> Result<(), String> {
+        let names_one = matches!(
+            method,
+            "record_status"
+                | "record_stop"
+                | "record_mark"
+                | "record_track_append"
+                | "recording"
+                | "recording_events"
+                | "recording_frame"
+                | "recording_attach"
+                | "recording_track_import"
+                | "recording_export"
+                | "recording_files"
+                | "recording_hold"
+                | "recording_release"
+                | "recording_delete"
+        );
+        let Some(id) = params.get("id").and_then(Value::as_str).filter(|_| names_one) else { return Ok(()) };
+        // Before every append a client makes: not the time to count a running track's rows.
+        let manifest = backend.call("recording", &json!({"id": id, sim_api::UNCOUNTED: true}))?;
+        let query = manifest["device"]["id"].as_str().unwrap_or("");
+        let device = resolve_in(backend, query, call_set(params), None).map_err(|e| unresolved_refusal(method, &e))?;
+        if self.may_touch(client, policy, &device) { Ok(()) } else { Err(device_refusal(policy, method, query, Some(&device))) }
+    }
+
     /// Looks at a call before it runs.
     pub fn check(&self, backend: &dyn Backend, client: &str, tool: &str, args: &Value) -> Verdict {
         if LIFECYCLE.contains(&tool) {
@@ -585,6 +620,12 @@ impl Safety {
             {
                 return Verdict::Refuse(refusal);
             }
+            // Before the question, which says who holds the recording.
+            if policy.limited()
+                && let Err(refusal) = self.permit_recording(backend, client, &policy, tool, args)
+            {
+                return Verdict::Refuse(refusal);
+            }
         }
         let known: Vec<Resolved> = resolved.iter().filter_map(|(_, r)| r.as_ref().ok().cloned()).collect();
         let mut prepared = Prepared { args: changed, resolved: known, preauthorized: None };
@@ -647,7 +688,11 @@ impl Safety {
             }
             reclaim_what(args, Some(preview))
         } else {
-            what_it_does(tool, args, &resolved, sometimes, &pair)
+            let mut what = what_it_does(tool, args, &resolved, sometimes, &pair);
+            if tool == "recording_delete" {
+                what.push_str(&who_holds(backend, args));
+            }
+            what
         };
         let sent = prepared.args.as_ref().unwrap_or(args);
         let state = self.seal_state(client, tool, sent);
@@ -1089,6 +1134,32 @@ fn linked_members(backend: &dyn Backend, method: &str, params: &Value) -> Result
         .collect())
 }
 
+/// Who holds the recording a `recording_delete` names to copy it, now, for its confirmation; empty when nobody does.
+fn who_holds(backend: &dyn Backend, args: &Value) -> String {
+    let unread = "; whether a program holds it to copy it couldn't be read";
+    let Ok(status) = backend.call("record_status", &json!({"id": args["id"]})) else { return unread.to_owned() };
+    if !status["holds_error"].is_null() {
+        return unread.to_owned();
+    }
+    let holds: Vec<String> = status["holds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|h| {
+            let who = h["label"].as_str().map_or_else(|| "a program that gave no label".to_owned(), |l| format!("`{l}`"));
+            match h["until_unix_ms"].as_i64() {
+                Some(ms) => format!("{who} until {} UTC", sim_core::cert::datetime_ms(ms)),
+                None => format!("{who} until {} s after it ends", h["ttl_s"]),
+            }
+        })
+        .collect();
+    if holds.is_empty() {
+        return String::new();
+    }
+    let refused = if args.get("force") == Some(&Value::Bool(true)) { "" } else { ", so without `force` it is refused" };
+    format!("; it is held now by {}{refused}", holds.join(", "))
+}
+
 /// How many of a reclaim's items a confirmation names before "and N more".
 const RECLAIM_NAMED: usize = 5;
 
@@ -1474,6 +1545,10 @@ fn what_it_does(
             text("id"),
             text("path")
         ),
+        "recording_delete" => {
+            let held = if args.get("force") == Some(&Value::Bool(true)) { ", even if a program holds it to copy it" } else { "" };
+            format!("delete recording `{}` and its files{held}", text("id"))
+        }
         "network_har" => {
             let what = match (args.get("bodies") == Some(&Value::Bool(true)), args.get("reveal") == Some(&Value::Bool(true))) {
                 (true, true) => "request and response bodies, bearer tokens, cookies and API keys",
@@ -1827,28 +1902,7 @@ impl Guard {
                 None => limit.judge("perf_record", &json!({"id": id})).map_err(|e| e.replace("`perf_record`", "`trace_stop`"))?,
             }
         }
-        // A recording is named by its id too, and judged by the device it records, which its manifest
-        // says. One that can't be read can't be checked, so the call is refused.
-        if matches!(
-            method,
-            "record_status"
-                | "record_stop"
-                | "record_mark"
-                | "record_track_append"
-                | "recording"
-                | "recording_events"
-                | "recording_frame"
-                | "recording_attach"
-                | "recording_track_import"
-                | "recording_export"
-                | "recording_delete"
-        ) && let Some(id) = params.get("id").and_then(Value::as_str)
-        {
-            // Before every append a client makes: not the time to count a running track's rows.
-            let manifest = self.inner.call("recording", &json!({"id": id, sim_api::UNCOUNTED: true}))?;
-            let device = manifest["device"]["id"].as_str().unwrap_or("");
-            self.permit(method, device, set, None, false)?;
-        }
+        self.safety.permit_recording(&*self.inner, &self.client, &self.policy, method, params)?;
         Ok(())
     }
 }

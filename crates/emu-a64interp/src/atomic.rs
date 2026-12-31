@@ -67,6 +67,8 @@ fn exclusive<E: Env>(cx: &mut Cx<'_, E>, op: Op, size: Size, [rs, rt, rt2, rn]: 
     }
     if !exclusive {
         cx.store(span, value)?;
+        // A later load-acquire is ordered after this store, and the host's plain store and fenced load aren't.
+        fence();
         return Ok(Done::Next);
     }
     let held = cx.cpu.monitor.filter(|m| m.address == span.first && m.size == bytes);
@@ -133,7 +135,12 @@ fn atomic<E: Env>(cx: &mut Cx<'_, E>, op: Op, size: Size, acquire: bool, release
     let old = loop {
         let old = cx.load(span)?;
         if compare && old != expected {
-            break old;
+            // A pair is read in two halves, which another vCPU may write in between: it is
+            // answered only if the 16 bytes were those, which storing them back says.
+            if bytes < 16 || cx.env.compare_exchange(span.first, bytes, old, old) != Some(false) {
+                break old;
+            }
+            continue;
         }
         let new = if compare { operand } else { combine(op, size, old, operand) };
         match cx.env.compare_exchange(span.first, bytes, old, new) {

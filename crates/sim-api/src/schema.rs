@@ -202,9 +202,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
         // scene_record: where the video and frames go (an object, typed by `scene_output`), and what
-        // the screen shows (a name or a recording)
+        // the screen shows (a name or a recording; scene_render's is a recording)
         "output" if method == "scene_record" => Obj,
-        "source" if method == "scene_record" => Doc,
+        "source" if matches!(method, "scene_record" | "scene_render") => Doc,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how
@@ -358,7 +358,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
         "runtime" if method == "host_app" => Str,
         "network" if method == "host_app" => Bool,
-        "dns" if method == "host_app" => Obj,
+        "dns" | "network_shape" if method == "host_app" => Obj,
         "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
@@ -420,6 +420,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "keep" => Bool,
         // recording_attach (#1045): a perf record to take in, and the range it covers on the recording clock.
         "record_id" => Str,
+        // recording_hold and record_start (#6298): how long a program holds a recording for its copy.
+        "ttl_s" if method == "recording_hold" => Int,
+        "hold_s" => Int,
         "t0_ns" | "t1_ns" => Int,
         // recording_export (#1069): `range` is {from_ns?, to_ns?}.
         "range" => Obj,
@@ -1669,6 +1672,7 @@ mod tests {
             (_, "device_snapshot") => text(crate::device_snapshot::params(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
+            (_, "recording_hold") => text(crate::record::hold_ttl_s(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, m) if crate::scene_view::METHODS.contains(&m) => text(crate::scene_view::options(p)),
             (_, "plan_runs") => text(crate::plan_runs::parse(p)),

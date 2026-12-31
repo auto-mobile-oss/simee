@@ -42,7 +42,10 @@ pub fn segment_pictures(dir: &Path, manifest: &Manifest) -> Result<Vec<Picture>,
     let runs = runs(dir, manifest)?;
     // A track that can't be read costs the screens' names, not the sizes.
     let states = super::read_device_states(dir, &manifest.tracks).ok().flatten();
-    Ok(pictures(&runs, &manifest.device.displays, states.as_ref().map_or(&[], |s| s.rows())))
+    // `screenrecord` fits whatever shows into the size it began with, so a stock take's shape is no screen's.
+    let stock = manifest.video.as_ref().is_some_and(|v| v.extra.get("backend").and_then(|b| b.as_str()) == Some("stock"));
+    let displays = if stock { &[] } else { manifest.device.displays.as_slice() };
+    Ok(pictures(&runs, displays, states.as_ref().map_or(&[], |s| s.rows())))
 }
 
 /// The stretches of one size in `video/`, by the init segments its index names.
@@ -65,7 +68,7 @@ fn runs(dir: &Path, manifest: &Manifest) -> Result<Vec<Run>, String> {
             }
             if runs.last().is_none_or(|r| r.size != size) {
                 let name = format!("seg-{seq:06}.m4s");
-                let segment = fmp4_read::read_segment(&read(&name)?).map_err(|e| format!("video/{name}: {e}"))?;
+                let segment = super::sample_table(&video, &name)?;
                 if runs.is_empty() {
                     base_ns = segments_base(base_ns, &segment, init.timescale, line["t_ns"].as_u64());
                 }

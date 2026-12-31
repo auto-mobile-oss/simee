@@ -141,6 +141,7 @@ fn there_is_a_tool_for_every_method_in_the_table() {
 fn descriptions_say_what_a_method_does_where_and_in_what_units() {
     let tools = all();
     let find = |m: &str| tool(&tools, m)["description"].as_str().expect(m).to_owned();
+    assert!(find("scene_render").contains("source {recording: <id>, at_ms}"), "a picture of a recording");
     assert!(find("tap").contains("Platforms: Android, iOS."));
     assert!(find("xr").contains("Platforms: Android."));
     assert!(!find("xr").contains("iOS."));
@@ -680,6 +681,9 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
         "recording_attach",
         "recording_track_import",
         "recording_export",
+        "recording_files",
+        "recording_hold",
+        "recording_release",
         "recording_delete",
     ];
     for method in record {
@@ -703,6 +707,8 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
     let by = |n: &str| both.iter().find(|t| t["name"] == n).expect(n)["annotations"].clone();
     assert_eq!(by("recording_delete")["destructiveHint"], true);
     assert_eq!(by("record_status")["readOnlyHint"], true);
+    assert_eq!(by("recording_files")["readOnlyHint"], true);
+    assert_eq!((&by("recording_hold")["readOnlyHint"], &by("recording_hold")["destructiveHint"]), (&json!(false), &json!(false)));
     assert_eq!(by("record_start")["readOnlyHint"], false);
     assert_eq!(by("record_start")["destructiveHint"], false);
 }

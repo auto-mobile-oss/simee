@@ -234,6 +234,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "reclaim",
     // A recording's export may transcode or copy a long recording (design: record-playback.md, section 6).
     "recording_export",
+    // Waits up to 30 s for a file after its cursor; the first listing of a long recording may hash gigabytes (#6298).
+    "recording_files",
     // A replay waits up to its timeout_s (30 s by default) for the server's answer.
     "network_replay",
     // A recording or replay of the motion sensors runs up to 60 s (#191).
@@ -544,7 +546,9 @@ const WITHHELD: &[(&str, &str, &str)] = &[
          the result: the device's body in its finish under the scene's camera and turn (scene_get, scene_set) in a slot of width x \
          height pixels (1280 x 800), with the device's screenshot on its screen while it runs (frame false, or a device that isn't \
          running: dark glass, and frame_error says why), on the stage's color or transparent. hinge draws a foldable's hinge at \
-         that angle. Studio light only: none of environment's glare or weather, and not the desktop's GPU pixels",
+         that angle. source {recording: <id>, at_ms} draws a recording of the device in place of its screen, at that time (ms) of the \
+         recording: a foldable's body folds as it did then, each screen with its own picture, and hinge still wins; a parked device \
+         stays parked. Studio light only: none of environment's glare or weather, and not the desktop's GPU pixels",
     ),
     (
         "contrast_check",

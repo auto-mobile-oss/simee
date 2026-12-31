@@ -130,12 +130,13 @@ it is not requeued.
   own: if still over quota, `record_start`, `record_ring`'s saves and `record_save` fail with
   `quota: <used> of <limit>; delete a recording or raise SIMEE_RECORDINGS_QUOTA`. `recording
   {id, keep}` (a Set when `keep` is given) pins or unpins one.
-- **Holds** (#6298, `sim_recording::recording::hold`; no method takes one yet). simee promises no retention: whoever
+- **Holds** (#6298, `sim_recording::recording::hold`; `recording_hold`, `recording_release`, `record_start {hold_s}`). simee promises no retention: whoever
   wants a recording for longer copies it. A hold is what lets the copy finish. It is a random id with a label, lasts
   1 hour unless the client says otherwise and 7 days at most, and can be renewed. On a take that still runs its time
-  counts from the end of the take. Several clients can hold one recording.
+  counts from the end of the take. Several clients can hold one recording. Only who takes a hold is told its id, which
+  is what releases it: everyone else sees its label and end.
   - Under a hold the recording isn't pruned, `reclaim` passes it over, and `recording_delete` is refused with the
-    hold's id, label and end. A transcode runs and commits, but `video/` and `audio/` stay. They go with the last
+    hold's label and end, unless `force` is true. A transcode runs and commits, but `video/` and `audio/` stay. They go with the last
     release, or once the hold has ended at the next prune or the next start of a transcode worker, which also
     remove what a crash between the commit and the removal left.
   - A hold keeps files from being removed, not from being replaced by a newer version: the WebM when a retry gets its
@@ -199,7 +200,7 @@ recordings/<device>/<id>/
   is an *export*) and over the perf store's Gorilla blocks (numeric series only).
   `perf/samples.jsonl` is a copy, not a replacement: the perf store keeps its own retention, and a
   recording must outlive it.
-- **Device state** (`device_state.jsonl`, #6295; read from Android foldables and the iPhone Duo; not in a stock take). Each line is the whole
+- **Device state** (`device_state.jsonl`, #6295; read from Android foldables and the iPhone Duo). Each line is the whole
   state, so one row answers "how was it at `t`":
   `{"t":1100000000,"angle":9.0,"display":"outer","moving":true,"posture":"closed","rotation":0,"screen":"on","src":{"angle":"console","display":"console"}}`.
   - `angle` is the hinge in degrees, 0 closed and 180 flat. `posture` is `closed`, `half_open`,
@@ -213,11 +214,17 @@ recordings/<device>/<id>/
   - A row of `{"t":…,"unknown":true}` says the device couldn't be read from there to the next row.
     The recording then warns `gap:device_state`. Where only the screen or the rotation couldn't be read, rows keep
     the last known one and the recording warns `stale:device_state`.
+  - The same source says the device's two screens (`device.displays`), whose shapes name the video's pictures.
+  - A stock take has the screens and no track. `screenrecord`'s first frame is put at 0, however long after the
+    recording's start it was drawn, and the time between two of its files is left out, so the video isn't on
+    the recording clock and nothing measures by how much. It also fits both screens into one size.
   - The first row may come a moment after `t` 0. A ring's save starts with the state in force.
   - In 3D (`sim_body::scene::glasses`) the body's hinge takes the track's angle, and each screen has
     its own picture: the live one its frame at `t`, the other its last one, fading as the hinge
     reaches the end where that screen is off. `sim_body::screen_hold::Replay` names the frames: a
-    black frame during a posture change gives way to the one before it, and a screen that is off is dark. No method draws this yet.
+    black frame during a posture change gives way to the one before it, and a screen that is off is dark.
+    `scene_record` and `scene_render` of a recording draw it so (`sim-api`'s `scene_fold`). A recording
+    without the track or without `video.pictures`, or whose pictures don't say their screen, is one picture on the body.
 - **Seek index** (`*.idx`): fixed 16-byte little-endian entries `(t_ns: i64, byte_offset: u64)`,
   appended every 256 lines or 1 s of recording time, whichever comes first. A reader binary-searches
   `t_ns`, seeks, and reads forward. A torn tail entry is ignored, and the index is rebuilt by one
@@ -226,7 +233,8 @@ recordings/<device>/<id>/
   "src": "api|desktop|display|guest|mcp", "args": {...}, "ok"?: bool}`. `d` is the call's span,
   so a `swipe` is a range. `guest` is a change the device made itself: Android's `EMUO` rotation
   records, read by a display connection the owner holds while it records the device (#1344). `args` are raw locally and redacted on export ([section 8](#8-redaction)).
-- **Copying a recording** (#6298, `sim_recording::recording::files`): `files.jsonl` gets a line for each
+- **Copying a recording** (#6298, `sim_recording::recording::files`, listed by `recording_files`; the copy loop is in
+  [recording-format.md](../recording-format.md#copying-a-recording)): `files.jsonl` gets a line for each
   file that is written and won't change: a sound segment as it closes, an attachment, the tracks and logs
   after the stop, the video once in its final form (`video.webm`, or the segments where no transcode will
   come), and the manifest last. A WebM whose sound couldn't be read is final as it is, and gets a new
@@ -565,7 +573,9 @@ into `video.webm` and removes them.
 | Browser MediaRecorder or WebCodecs in the desktop | No VP9 two-pass; a headless host (CLI, MCP, a farm) has no window. Not chosen. |
 
 **Finding it.** An explicit path (`SIMEE_FFMPEG`) wins and is the only one tried; else the first
-`ffmpeg` on `PATH` by `sim_core::exe`'s rules (`ffmpeg.exe` on Windows). It is probed (each command bounded to 10 s, so a hung ffmpeg can't hang the API)
+`ffmpeg` on `PATH` by `sim_core::exe`'s rules (`ffmpeg.exe` on Windows), then in the folders package managers
+install it in, since cron and launchd give a short `PATH`. One that is there and can't be run, or doesn't answer, is
+`Unanswered` and not `Missing`: the queue waits for it (#6298). It is probed (each command bounded to 10 s, so a hung ffmpeg can't hang the API)
 and the answer cached per path until the file's modification time or size changes (an in-place upgrade is seen): the version from `-version` and, from `-hide_banner -encoders`, whether
 `libvpx-vp9` and an Opus encoder (`libopus`, else `opus`) exist. ffmpeg's own `opus` encoder is
 experimental: the transcode passes `-strict experimental` with it (`Report::audio_args`) and the inventory item notes it. `tooling_inventory`'s `kind:
