@@ -133,6 +133,22 @@ The rate moves with the host's load; cycles per instruction much less. What is l
 translations' lookup, the memory `Env` and the integer unit, about 80 cycles together: an interpreter's ceiling is close,
 and a translator is the next large step.
 
+**Which extensions the guest is offered (2026-12-31).** `emu-a64cpu`'s `ID_AA64ISAR0_EL1` already offers AES with PMULL,
+SHA-1, SHA-2 with SHA-512, CRC32, LSE, RDM, SHA-3, SM3, SM4, DotProd and FHM, and `ISAR1` LRCPC2, SB, BF16 and I8MM, each
+decoded and run by `emu-a64interp` and compared with the host's CPU by `emu-a64diff` on arm64. A guest that reads these
+registers (the kernel derives `/proc/cpuinfo`'s `Features` and the hwcaps from them) takes its hardware paths: one
+instruction for a SHA-256 block step, an AES round or a CRC32 of eight bytes, not a table or bit loop in guest code. What
+the guest doesn't get is FEAT_MOPS (`CPYF*`, `CPY*`, `SET*`), which the decoder refuses on purpose (above); no guest boot
+log was read for this note, so which of those paths the image takes is not measured here.
+
+What each of those instructions costs the host is the remaining lever. Host time per instruction in `--release`, on a
+shared x86-64 Linux VM (not a publishable benchmark), from the `--ignored` tests `crc_speed` and `aesmc_speed`:
+
+| instruction | before | after |
+|---|---|---|
+| `CRC32CX` | 89 ns (eight shifts a byte) | 20 ns (a table lookup a byte) |
+| `AESMC` | 182 ns (GF(2^8) multiply loops) | 25 ns (product tables) |
+
 To reproduce:
 
 ```bash

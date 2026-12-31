@@ -16,6 +16,7 @@
 extern crate std;
 
 mod atomic;
+mod crc;
 mod crypto;
 mod float;
 mod fp;
