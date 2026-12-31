@@ -24,6 +24,10 @@ impl Backend for Resolving {
         }
         self.0.call(method, params)
     }
+
+    fn recording_file(&self, id: &str, path: &str, reveal: bool) -> Result<Option<sim_api::ReadableFile>, String> {
+        self.0.recording_file(id, path, reveal)
+    }
 }
 
 struct Farm {
@@ -676,4 +680,51 @@ fn a_token_reads_only_its_own_session_in_the_sessions_resource() {
     farm.fake.answer("sessions", Ok(json!({"sessions": [row("s-one", "phone-a"), row("s-two", "phone-b")]})));
     let read = client.call("resources/read", json!({"uri": "simee://sessions"})).to_string();
     assert!(read.contains("s-one") && !read.contains("s-two") && !read.contains("phone-b"), "{read}");
+}
+
+/// A client that may touch one device gets no ticket for another's recording, and its own ticket ends with
+/// its session.
+#[test]
+fn a_scoped_token_gets_a_ticket_for_its_own_devices_recordings_only() {
+    use sim_recording::recording::{Clock as RecordingClock, Device, Origin, RecordingStore, State};
+    let mut farm = Farm::new("scope-recording");
+    let (_, token) = farm.open("s-one", "phone-a", json!({"toolsets": ["all"]}));
+    let store = RecordingStore::new(farm.scratch.0.join("recordings"));
+    *farm.fake.recordings.lock().expect("recordings") = Some(store.clone());
+    let recorded = |device: &str| {
+        let device = Device { id: device.into(), ..Device::default() };
+        let made = store.create(device, Origin::default(), RecordingClock::start("CLOCK_MONOTONIC", 0, 1)).expect("create");
+        store.update(&made.manifest.device.id, &made.manifest.id, |m| m.state = State::Complete).expect("update");
+        made.manifest.id
+    };
+    let mut client = farm.scoped(&token);
+    let mut ask = |device: &str| {
+        let id = recorded(device);
+        farm.fake.answer("recording", Ok(json!({"id": id, "device": {"id": device}})));
+        farm.fake.answer("recording_files", Ok(json!({"id": id, "files": []})));
+        client.call("tools/call", json!({"name": "recording_files", "arguments": {"id": id}}))
+    };
+    let refused = ask("phone-b");
+    assert!(is_error(&refused) && !refused.to_string().contains("/recording/"), "{refused}");
+    let own = ask("phone-a");
+    let id = own["result"]["structuredContent"]["id"].as_str().expect("id").to_owned();
+    let url = own["result"]["structuredContent"]["url"].as_str().unwrap_or_else(|| panic!("no url: {own}")).to_owned();
+    let manifest = format!("{}manifest.json", &url[url.find("/recording/").expect("path")..]);
+    let addr = farm.running.addr();
+    let get = || raw_exchange(addr, format!("GET {manifest} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(), WAIT);
+    let got = get();
+    assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+    // The policy is asked again for every file.
+    farm.fake.answer("recording", Ok(json!({"device": {"id": "phone-b"}})));
+    let got = get();
+    assert!(got.starts_with("HTTP/1.1 403") && !got.contains("phone-b"), "{got}");
+    // Deleted: gone, and not to be asked for again soon.
+    farm.fake.answer("recording", Err(sim_api::no_recording(&id)));
+    let got = get();
+    assert!(got.starts_with("HTTP/1.1 404"), "{got}");
+    farm.fake.answer("recording", Ok(json!({"device": {"id": "phone-a"}})));
+    farm.fake.answer("session_close", Ok(json!({"session": "s-one"})));
+    farm.admin.call("tools/call", json!({"name": "session_close", "arguments": {"session": "s-one", "confirm": true}}));
+    let got = get();
+    assert!(got.starts_with("HTTP/1.1 403"), "the session's end ends its ticket: {got}");
 }

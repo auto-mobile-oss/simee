@@ -1365,7 +1365,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_files",
-        "id, since?, wait_ms?",
+        "id, since?, wait_ms?, reveal?",
         "What of a recording can be copied now, for a program that copies it while it records or after (docs/recording-format.md, \"Copying a recording\"). You have the whole recording \
          when an answer says `final: true` and you have copied what it and the answers before it listed: until then call again with the `cursor` it gave as since, and only what is new comes back. \
          Answers {id, state, cursor, final, files, superseded, unreadable, skipped}. Each file is {path (in the recording's directory), kind, bytes, version, promise, sha256?}, where promise says what a copy of its first \
@@ -1375,7 +1375,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `video.webm` when the transcode is done, or the segments where none will come. superseded ({path, by}) are files, or directories with a `/` at the end, that are no longer part of it: delete your copies. unreadable are files the host can't read, \
          which `final` doesn't wait for; skipped are links and names it never lists. wait_ms (at most 30000) waits for something after since. more: true says that the answer is full (1000 files): call again with its cursor at once. \
          reset: true says that since is past the end, so this is a whole listing again. The first listing of a finished recording whose files aren't sealed yet reads them all, which takes longer the longer it is; seal_error says why that failed, and the recording isn't final \
-         until it works. `holds` and `holds_expired` are as in record_status. The files are raw: they hold typed text, URLs and headers that only recording_export redacts. Hold a finished recording (recording_hold) while you copy it",
+         until it works. `holds` and `holds_expired` are as in record_status. The files are raw: they hold typed text, URLs and headers that only recording_export redacts. Hold a finished recording (recording_hold) while you copy it. \
+         Over `simee mcp --http` an answer to a call without since also has `url`: a page can GET each file under it, by its path, for up to an hour (docs/mcp.md, \"A recording's files\"). \
+         That opens the video, the sound, the manifest (redacted, so not of the bytes and sha256 listed), the device states and the samples; with reveal: true, which a read-only client can't ask for and everyone else confirms, it opens every file",
     ),
     (
         "recording_hold",

@@ -838,6 +838,10 @@ fn output(tool: &str) -> Value {
         properties.insert("mime_type".into(), json!({"type": "string"}));
         properties.insert("bytes".into(), number.clone());
     }
+    if tool == "recording_files" {
+        // Over HTTP (`crate::recording_files`).
+        schema["properties"]["url"] = json!({"type": "string"});
+    }
     match paged(tool) {
         Some(None) => {
             // A page's items are the list itself, not a union's other answers (`logs`' stop answer pages its `lines`).
