@@ -23,6 +23,7 @@ use crate::container_hal;
 /// The program's messages: a kind, the length of the rest (big-endian) and the rest.
 const LISTEN: u8 = 1;
 const HEAR: u8 = 2;
+const FEED: u8 = 3;
 const PLAYED: u8 = 1;
 const RECORDING: u8 = 2;
 const NOTE: u8 = 3;
@@ -124,17 +125,22 @@ fn heard((kind, data): (u8, Vec<u8>), tap: &Tap, recording: &AtomicBool) {
 #[derive(Default)]
 struct Feed {
     listening: bool,
+    feeding: bool,
     reader: Option<(u64, Reader)>,
 }
 
 impl Feed {
-    /// The messages that are due: whether anything listens, when that changed, and while an app records the next
-    /// `frames` of what is injected. With nothing injected the app hears silence without any.
+    /// The messages that are due: whether anything listens and whether anything is injected, when that changed, and
+    /// while an app records the next `frames` of the injection.
     fn step(&mut self, listening: bool, recording: bool, inject: &Inject, frames: usize) -> Vec<u8> {
         let mut out = Vec::new();
         if listening != self.listening {
             self.listening = listening;
             message(LISTEN, &[u8::from(listening)], &mut out);
+        }
+        if inject.is_busy() != self.feeding {
+            self.feeding = !self.feeding;
+            message(FEED, &[u8::from(self.feeding)], &mut out);
         }
         if recording
             && frames > 0
@@ -186,6 +192,7 @@ mod tests {
         assert!(feed.step(false, true, &inject, 480).is_empty(), "silence needs no message");
         let mut claim = inject.claim().expect("claim");
         claim.queue(48_000, &vec![[0.5; 2]; 4_800]);
+        assert_eq!(feed.step(false, false, &inject, 480), [FEED, 0, 0, 0, 1, 1]);
         assert!(feed.step(false, false, &inject, 480).is_empty());
         assert_eq!(claim.queued(), 4_800, "it waits for an app");
         let sent = feed.step(false, true, &inject, 480);
@@ -194,6 +201,8 @@ mod tests {
         let sample = i16::from_le_bytes([data[1_000], data[1_001]]);
         assert!((16_000..=16_384).contains(&sample), "{sample}");
         assert!(claim.queued() < 4_800);
+        drop(claim);
+        assert_eq!(feed.step(false, true, &inject, 480), [FEED, 0, 0, 0, 1, 0]);
     }
 
     #[test]

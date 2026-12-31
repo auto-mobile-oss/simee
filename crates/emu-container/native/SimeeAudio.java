@@ -3,12 +3,13 @@
 // `CLASSPATH=<dex> app_process /system/bin SimeeAudio <socket>`.
 //
 // What plays is Android's own mix (the remote submix a screen recorder reads), recorded only while emu listens. An app
-// that records gets its audio from here instead of the image's silent microphone, by an audio policy: silence, unless
-// emu sends some.
+// that records hears the image's silent microphone, and while emu feeds it, what emu sends, by an audio policy. Android
+// has that policy's microphone only while a track plays into it, so one does for as long as emu feeds: silence until
+// an app records.
 //
 // Messages on the socket, both ways: a kind, the length of the rest in four bytes (big-endian), and the rest. PCM is
 // 48000 Hz, two channels, 16 bits, little-endian.
-// From emu: LISTEN (one byte, 1 or 0) and HEAR (PCM). To emu: PLAYED (PCM), RECORDING (one byte, whether an app
+// From emu: LISTEN and FEED (one byte, 1 or 0) and HEAR (PCM). To emu: PLAYED (PCM), RECORDING (one byte, whether an app
 // records) and NOTE (what went wrong).
 //
 // For a check from a shell: `SimeeAudio play <hz> <ms>` plays a tone as an app does, and `SimeeAudio record <ms>` says
@@ -38,9 +39,11 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 public final class SimeeAudio {
-    private static final int LISTEN = 1, HEAR = 2, PLAYED = 1, RECORDING = 2, NOTE = 3;
+    private static final int LISTEN = 1, HEAR = 2, FEED = 3, PLAYED = 1, RECORDING = 2, NOTE = 3;
     private static final int RATE = 48000, FRAME = 4;
     /** 10 ms. */
     private static final int CHUNK = RATE / 100 * FRAME;
@@ -58,10 +61,11 @@ public final class SimeeAudio {
 
     private final Context context;
     private final DataOutputStream out;
-    private final Object listening = new Object();
-    private boolean listen;
-    /** What apps record, while one does. */
-    private AudioTrack heard;
+    private final Object asked = new Object();
+    private boolean listen, feed;
+    /** What an app is to hear next. */
+    private final ArrayBlockingQueue<byte[]> heard = new ArrayBlockingQueue<>(20);
+    private volatile boolean recording;
     private AudioPolicy policy;
     private AudioMix mix;
 
@@ -88,15 +92,20 @@ public final class SimeeAudio {
         // The framework restarted: init starts this again, and it registers with the new one.
         service.linkToDeath(() -> System.exit(1), 0);
         try {
-            audio.feedApps();
+            audio.register();
+            start("heard", audio::feedApps);
         } catch (Exception | LinkageError e) {
             audio.note("apps can't record: " + why(e));
         }
-        Thread recorder = new Thread(audio::recordWhatPlays, "played");
-        recorder.setDaemon(true);
-        recorder.start();
+        start("played", audio::recordWhatPlays);
         audio.serve(new DataInputStream(new BufferedInputStream(socket.getInputStream(), MAX_MESSAGE)));
         System.exit(0);
+    }
+
+    private static void start(String name, Runnable work) {
+        Thread thread = new Thread(work, name);
+        thread.setDaemon(true);
+        thread.start();
     }
 
     /** Waits for Android's audio service. */
@@ -143,22 +152,15 @@ public final class SimeeAudio {
                 if (length < 0 || length > MAX_MESSAGE) throw new IOException("a message of " + length + " bytes");
                 byte[] data = new byte[length];
                 in.readFully(data);
-                if (kind == LISTEN && length == 1) {
-                    synchronized (listening) {
-                        listen = data[0] != 0;
-                        listening.notifyAll();
+                if ((kind == LISTEN || kind == FEED) && length == 1) {
+                    synchronized (asked) {
+                        if (kind == LISTEN) listen = data[0] != 0;
+                        else feed = data[0] != 0;
+                        asked.notifyAll();
                     }
                 } else if (kind == HEAR) {
-                    AudioTrack to;
-                    synchronized (this) {
-                        to = heard;
-                    }
-                    // Waits when the app is behind; what comes after it stopped recording is dropped.
-                    try {
-                        if (to != null) to.write(data, 0, length);
-                    } catch (IllegalStateException e) {
-                        // It stopped just now.
-                    }
+                    // The oldest goes when the app is behind.
+                    while (!heard.offer(data)) heard.poll();
                 }
             }
         } catch (IOException e) {
@@ -194,14 +196,14 @@ public final class SimeeAudio {
         String told = "";
         while (true) {
             try {
-                synchronized (listening) {
-                    while (!listen) listening.wait();
+                synchronized (asked) {
+                    while (!listen) asked.wait();
                 }
                 AudioRecord from = recorder(context, MediaRecorder.AudioSource.REMOTE_SUBMIX, AudioFormat.CHANNEL_IN_STEREO);
                 try {
                     from.startRecording();
                     byte[] data = new byte[CHUNK];
-                    for (int n; wanted(); send(PLAYED, data, n)) {
+                    for (int n; asked(LISTEN); send(PLAYED, data, n)) {
                         n = from.read(data, 0, CHUNK);
                         if (n < 0) throw new IOException("reading what plays: error " + n);
                     }
@@ -221,9 +223,9 @@ public final class SimeeAudio {
         }
     }
 
-    private boolean wanted() {
-        synchronized (listening) {
-            return listen;
+    private boolean asked(int what) {
+        synchronized (asked) {
+            return what == LISTEN ? listen : feed;
         }
     }
 
@@ -239,8 +241,52 @@ public final class SimeeAudio {
         return from;
     }
 
-    /** From now on, apps record what emu sends. */
-    private void feedApps() throws Exception {
+    /** Plays into the policy's microphone, for as long as emu feeds. */
+    private void feedApps() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+        byte[] silence = new byte[CHUNK];
+        String told = "";
+        while (true) {
+            try {
+                synchronized (asked) {
+                    while (!feed) asked.wait();
+                }
+                AudioTrack to = policy.createAudioTrackSource(mix);
+                if (to == null) throw new IllegalStateException("no way in");
+                try {
+                    to.play();
+                    // Two messages ahead, so that a late one leaves no gap.
+                    boolean ahead = false;
+                    while (asked(FEED)) {
+                        if (!recording) heard.clear();
+                        ahead = ahead || heard.size() >= 2;
+                        byte[] next = ahead ? heard.poll(15, TimeUnit.MILLISECONDS) : null;
+                        if (next == null) {
+                            ahead = false;
+                            next = silence;
+                        }
+                        // Waits as long as it plays.
+                        int n = to.write(next, 0, next.length);
+                        if (n < 0) throw new IOException("feeding apps: error " + n);
+                    }
+                } finally {
+                    to.release();
+                }
+            } catch (InterruptedException e) {
+                return;
+            } catch (Exception e) {
+                if (!told.equals(why(e))) note("apps can't be fed: " + (told = why(e)));
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException stop) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Has apps record what {@link #feedApps} plays, while it does. */
+    private void register() throws Exception {
         AudioMixingRule.Builder rule = new AudioMixingRule.Builder();
         for (int source : SOURCES) {
             AudioAttributes.Builder attributes = new AudioAttributes.Builder();
@@ -258,11 +304,8 @@ public final class SimeeAudio {
         builder.setAudioPolicyStatusListener(new AudioPolicy.AudioPolicyStatusListener() {
             @Override
             public void onMixStateUpdate(AudioMix changed) {
-                try {
-                    recorded(changed.getMixState() == AudioMix.MIX_STATE_MIXING);
-                } catch (RuntimeException e) {
-                    note("feeding an app that records: " + why(e));
-                }
+                recording = changed.getMixState() == AudioMix.MIX_STATE_MIXING;
+                send(RECORDING, new byte[] {(byte) (recording ? 1 : 0)}, 1);
             }
         });
         policy = builder.build();
@@ -270,22 +313,6 @@ public final class SimeeAudio {
         register.setAccessible(true);
         Object result = register.invoke(null, policy);
         if (!result.equals(0)) throw new IllegalStateException("the audio policy was refused: " + result);
-    }
-
-    /** An app started to record, or the last one stopped. */
-    private void recorded(boolean on) {
-        AudioTrack old, now = null;
-        if (on) {
-            now = policy.createAudioTrackSource(mix);
-            if (now == null) throw new IllegalStateException("no way in");
-            now.play();
-        }
-        synchronized (this) {
-            old = heard;
-            heard = now;
-        }
-        send(RECORDING, new byte[] {(byte) (on ? 1 : 0)}, 1);
-        if (old != null) old.release();
     }
 
     private static void play(double hz, int ms) {

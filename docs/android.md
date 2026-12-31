@@ -1680,7 +1680,8 @@ data: the network is the container's Ethernet, which `gsm data off` cuts all the
 
 **Sound.** The image has no sound card, so a program of simee's in the container (`crates/emu-container/native/SimeeAudio.java`,
 run by Android's init as the shell user once Android has booted) records Android's own mix while something listens, and an audio
-policy of its own gives apps that record what emu sends, or silence. In emu both ends are a virtual machine's
+policy of its own gives apps that record what emu sends. (Android has that policy's microphone only while a track plays into
+it, so one plays for as long as something is injected; otherwise apps hear the image's silent microphone.) In emu both ends are a virtual machine's
 (`apps/emu/src/container_audio.rs`), so gRPC's `streamAudio` and `injectAudio` (`-grpc`) and the console's `audio` work as they do
 there. Two differences: a capture holds the silence between sounds too, and nothing plays on the host.
 
