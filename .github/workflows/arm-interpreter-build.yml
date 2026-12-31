@@ -1,0 +1,136 @@
+name: arm64 interpreter build settings
+
+# What build settings alone do for simee's arm64 interpreter on a hosted arm64 runner: `dist`'s thin LTO against fat LTO,
+# each with and without a profile of a kernel boot (scripts/release/pgo-arm.sh), compared round by round on one runner
+# (scripts/soft-arm-build-bench.sh). The write-up is docs/research/arm64-build-settings.md. Never a required check.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: How many alternating rounds the comparison runs
+        default: "5"
+  pull_request:
+    paths:
+      - .github/workflows/arm-interpreter-build.yml
+      - scripts/release/pgo-arm.sh
+      - scripts/release/profile-dropped.py
+      - scripts/soft-arm-build-bench.sh
+
+concurrency:
+  group: arm-interpreter-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+
+jobs:
+  build:
+    name: build (${{ matrix.lto }}, ${{ matrix.pgo && 'profile' || 'plain' }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        lto: [thin, fat]
+        pgo: [false, true]
+    env:
+      PGO_LTO: ${{ matrix.lto }}
+      ANDROID_HOME: ${{ github.workspace }}/target/sdk
+      ANDROID_SDK_ROOT: ${{ github.workspace }}/target/sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
+      - name: The host
+        run: |
+          lscpu
+          rustc -vV
+      - name: Build without a profile
+        if: ${{ !matrix.pgo }}
+        run: scripts/release/pgo-arm.sh plain | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build that counts
+        if: matrix.pgo
+        run: |
+          rustup component add llvm-tools
+          scripts/release/pgo-arm.sh counters | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The image
+        if: matrix.pgo
+        run: target/pgo-arm-${{ matrix.lto }}/counters/aarch64-unknown-linux-gnu/dist/emu -provision 36 -tag default -abi arm64-v8a -no-renderer
+      - name: Train
+        if: matrix.pgo
+        run: scripts/release/pgo-arm.sh train "$ANDROID_HOME/system-images/android-36/default/arm64-v8a" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build with the profile
+        if: matrix.pgo
+        run: scripts/release/pgo-arm.sh build | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Gather
+        run: |
+          kind=${{ matrix.pgo && 'use' || 'plain' }}
+          mkdir -p out
+          cp "target/pgo-arm-$PGO_LTO/$kind/aarch64-unknown-linux-gnu/dist/emu" "target/pgo-arm-$PGO_LTO/$kind/aarch64-unknown-linux-gnu/dist/examples/boot_kernel" out/
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.lto }}-${{ matrix.pgo && 'profile' || 'plain' }}
+          path: out/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.pgo
+        with:
+          name: profile-${{ matrix.lto }}
+          path: |
+            target/pgo-arm-${{ matrix.lto }}/train.log
+            target/pgo-arm-${{ matrix.lto }}/interpreter.profdata
+          if-no-files-found: ignore
+
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      ANDROID_HOME: ${{ github.workspace }}/target/sdk
+      ANDROID_SDK_ROOT: ${{ github.workspace }}/target/sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: builds
+      - name: The host, and whether BOLT is installed
+        run: |
+          lscpu
+          uname -r
+          chmod 755 builds/*/emu builds/*/boot_kernel
+          command -v llvm-bolt perf2bolt || ls /usr/lib/llvm-*/bin/*bolt* || echo "no BOLT on this runner"
+          apt-cache policy bolt-18 llvm-bolt 2>/dev/null | head -8 || true
+      - name: The image
+        run: builds/build-thin-plain/emu -provision 36 -tag default -abi arm64-v8a -no-renderer
+      - name: Compare
+        run: |
+          rounds=${{ inputs.rounds || '3' }}
+          scripts/soft-arm-build-bench.sh "$ANDROID_HOME/system-images/android-36/default/arm64-v8a" "$rounds" \
+            thin=builds/build-thin-plain/boot_kernel fat=builds/build-fat-plain/boot_kernel \
+            thin-profile=builds/build-thin-profile/boot_kernel fat-profile=builds/build-fat-profile/boot_kernel | tee results.txt
+      - name: Binary sizes
+        run: stat -c '%s %n' builds/*/emu builds/*/boot_kernel | tee -a results.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: compare
+          path: |
+            results.txt
+            target/soft-arm-boot/build-bench/bench.s
+            target/soft-arm-boot/build-bench/*.out
+          if-no-files-found: ignore
