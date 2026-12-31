@@ -1,6 +1,8 @@
 //! Translated code against the interpreter: the same program from the same state, on two copies
 //! of the same memory, compared register by register and byte by byte.
 
+#![allow(clippy::unwrap_used)]
+
 use std::sync::Arc;
 
 use emu_a64cpu::{CpuState, sctlr};

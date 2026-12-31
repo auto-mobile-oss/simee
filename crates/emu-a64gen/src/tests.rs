@@ -1,6 +1,8 @@
 //! What can be said of the generated words without running them. `emu-a64run`'s tests run them
 //! against the interpreter.
 
+#![allow(clippy::unwrap_used)]
+
 use std::vec::Vec;
 
 use emu_a64dec::{Args, Op, decode};
