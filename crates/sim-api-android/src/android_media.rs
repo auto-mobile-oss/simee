@@ -20,7 +20,7 @@ use crate::android_locale::{Clock, HostClock};
 use crate::params::str_param;
 
 /// The methods this module serves.
-pub(crate) const METHODS: [&str; 1] = ["add_media"];
+pub const METHODS: [&str; 1] = ["add_media"];
 
 /// How long one `adb push` may take (a long video over a slow adb).
 const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
@@ -31,7 +31,7 @@ const INDEX_POLL: Duration = Duration::from_millis(500);
 
 /// One host file `add_media` was given, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HostFile {
+pub struct HostFile {
     pub path: PathBuf,
     pub media: Media,
 }
@@ -39,7 +39,7 @@ pub(crate) struct HostFile {
 /// The files `p.paths` names, each an absolute path to a photo or video `platform` (at API level
 /// `api` on Android, when known) takes, checked on the host before any device is touched: the
 /// first that isn't is an error naming it.
-pub(crate) fn host_files(p: &Value, platform: Platform, api: Option<u32>) -> Result<Vec<HostFile>, String> {
+pub fn host_files(p: &Value, platform: Platform, api: Option<u32>) -> Result<Vec<HostFile>, String> {
     let paths = match p.get("paths") {
         Some(Value::Array(a)) => {
             a.iter().map(|v| v.as_str().ok_or("`paths` holds a value that isn't a string")).collect::<Result<Vec<_>, _>>()?
@@ -80,7 +80,7 @@ fn host_file(path: &Path, platform: Platform, api: Option<u32>) -> Result<HostFi
 /// iOS `add_media` refuses `album`: both its paths add to the Photos library and can neither pick
 /// an album nor create one, so a named album would silently not exist (#4208).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn refuse_ios_album(p: &Value) -> Result<(), String> {
+pub fn refuse_ios_album(p: &Value) -> Result<(), String> {
     match str_param(p, "album") {
         Some(name) => Err(format!(
             "no album `{name}` on iOS: media goes into the Photos library, and neither CoreSimulator nor `simctl addmedia` can pick or create an album (`album` is Android's)"
@@ -90,25 +90,25 @@ pub(crate) fn refuse_ios_album(p: &Value) -> Result<(), String> {
 }
 
 /// Whether `p.replace` asks for a file of the same name to be overwritten (#5585).
-pub(crate) fn replace(p: &Value) -> Result<bool, String> {
+pub fn replace(p: &Value) -> Result<bool, String> {
     Ok(crate::params::opt_bool(p, "replace")?.unwrap_or(false))
 }
 
 /// iOS refuses `replace`: Photos has no file names to go by, and the Files app's folder isn't swept yet.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn refuse_ios_replace(p: &Value) -> Result<(), String> {
+pub fn refuse_ios_replace(p: &Value) -> Result<(), String> {
     if replace(p)? { Err("`replace` is Android's: on iOS a file added again is another item".into()) } else { Ok(()) }
 }
 
 /// The album `p.album` names, or the default.
-pub(crate) fn album(p: &Value) -> Result<String, String> {
+pub fn album(p: &Value) -> Result<String, String> {
     media::album(str_param(p, "album"))
 }
 
 /// A device files are pushed to and whose shell runs the scans: adb in production, a fake in tests.
 /// The media scan and the media store read run the stock `content` commands through the shell
 /// unless a path overrides them (`add_files`' native path asks simee's guest agent).
-pub(crate) trait Target: Shell {
+pub trait Target: Shell {
     fn push(&self, local: &Path, remote: &str) -> Result<(), String>;
 
     /// Asks the media provider to scan the file at `path` (under `/sdcard`): what ran, and
@@ -133,7 +133,7 @@ impl Target for Adb {
 }
 
 /// Dispatches [`METHODS`].
-pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
+pub fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     crate::backend::refuse_on_bypass(method, p, "on Android")?;
     let known = d.avd.as_ref().and_then(|a| a.api_level());
     // Checked on the host first, with what the AVD says of the API level, so a bad file is named
@@ -145,7 +145,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
 }
 
 /// The device's API level: the AVD's image's, else the guest's own `ro.build.version.sdk`.
-pub(crate) fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
+pub fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, String> {
     if let Some(api) = known {
         return Ok(api);
     }
@@ -155,7 +155,7 @@ pub(crate) fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, Stri
 }
 
 /// One file on its way into shared storage.
-pub(crate) struct Placed {
+pub struct Placed {
     /// It took the place of a file of that name (`replace`).
     pub replaced: bool,
     /// What the call reports of the host file.
@@ -171,7 +171,7 @@ pub(crate) struct Placed {
 /// media store to list them: what was placed, and the commands that ran. With `replace` a file of
 /// the same name is overwritten instead, though never one this call put there. `add_media` and
 /// `add_files` both put files here.
-pub(crate) fn place(
+pub fn place(
     t: &impl Target,
     api: u32,
     dir: &str,
@@ -221,7 +221,7 @@ pub(crate) fn place(
 
 /// The names of the placed files the media store didn't list, and the note that says what that
 /// means for pickers (`listed` when it listed every one).
-pub(crate) fn index_note(added: &[Placed], listed: String) -> String {
+pub fn index_note(added: &[Placed], listed: String) -> String {
     let missing: Vec<&str> = added.iter().filter(|a| a.uri.is_none()).map(|a| a.name.as_str()).collect();
     if missing.is_empty() {
         return listed;
@@ -235,7 +235,7 @@ pub(crate) fn index_note(added: &[Placed], listed: String) -> String {
 }
 
 /// Pushes `files` into `album`, scans each and waits for the media store to list them.
-pub(crate) fn add(
+pub fn add(
     t: &impl Target,
     known: Option<u32>,
     files: &[HostFile],
@@ -263,7 +263,7 @@ pub(crate) fn add(
 }
 
 /// What a call reports of one placed file: its description, and where it went and how.
-pub(crate) fn entry(a: &Placed) -> Value {
+pub fn entry(a: &Placed) -> Value {
     let mut v = a.described.clone();
     v["name"] = json!(a.name);
     if a.replaced {
@@ -287,7 +287,7 @@ fn partial(added: &[Placed], e: String) -> String {
 }
 
 /// What `add_media` reports for a file on any platform: its host path and kind.
-pub(crate) fn describe(f: &HostFile) -> Value {
+pub fn describe(f: &HostFile) -> Value {
     json!({"path": f.path.display().to_string(), "kind": f.media.kind.name(), "format": f.media.format.name()})
 }
 
@@ -436,11 +436,6 @@ mod tests {
     fn go(g: &Guest, known: Option<u32>, p: Value) -> Result<Value, String> {
         let files = host_files(&p, Platform::Android, known.or(Some(g.sdk)))?;
         add(g, known, &files, &album(&p)?, replace(&p)?, &Fake::default())
-    }
-
-    #[test]
-    fn add_media_is_on_both_platforms() {
-        assert_eq!(crate::platforms("add_media"), Platform::ALL);
     }
 
     #[test]

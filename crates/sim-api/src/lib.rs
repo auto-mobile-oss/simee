@@ -19,9 +19,10 @@
 
 // The Android modules below this crate, under their old paths.
 pub(crate) use sim_api_android::{
-    android_app_ops, android_app_state, android_audio_event, android_background, android_compat, android_connectivity, android_content,
-    android_crash, android_display_profile, android_fault, android_hang, android_haptics, android_ime, android_intent, android_keystore,
-    android_logs, android_media_session, android_method_trace, android_motion, android_push_readiness, android_resources,
+    android_app_ops, android_app_state, android_audio_event, android_background, android_car, android_car_prepare, android_clipboard,
+    android_compat, android_connectivity, android_content, android_controls, android_crash, android_ctrlproxy, android_display_profile,
+    android_fault, android_hang, android_haptics, android_ime, android_intent, android_keystore, android_locale, android_logs,
+    android_media, android_media_session, android_method_trace, android_motion, android_push_readiness, android_resources,
     android_screen_lock, android_settings, android_settings_provider, android_stand_ins, android_system, android_transfer, android_users,
     android_vm_profile, android_wake_unlock, integrity,
 };
@@ -41,21 +42,16 @@ pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
 mod act_around;
 mod add_files;
 mod android;
-mod android_car;
-mod android_car_prepare;
-mod android_clipboard;
-mod android_controls;
-mod android_ctrlproxy;
 mod android_displays;
 mod android_files;
 mod android_fingerprint;
-mod android_locale;
-mod android_media;
 mod android_mem;
 mod android_net;
 mod android_notify;
 mod android_park;
 mod android_state;
+#[cfg(test)]
+mod android_table_tests;
 mod android_test;
 mod android_ui_updates;
 mod apk_check;
