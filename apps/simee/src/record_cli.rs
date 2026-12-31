@@ -985,7 +985,7 @@ mod tests {
                 "recording" => json!({"id": "rec-1"}),
                 "recording_events" => json!({"rows": [{"t": 1, "type": "tap"}, {"t": 2, "type": "swipe"}], "next_cursor": "2:0"}),
                 "recording_attach" => {
-                    json!({"id": "rec-1", "attached": {"name": "t.perfetto", "path": "attachments/t.perfetto", "kind": "perfetto", "t0_ns": 1_000_000_000u64, "t1_ns": 4_500_000_000u64}, "attachments": []})
+                    json!({"id": "rec-1", "attached": {"name": "t.perfetto", "path": "attachments/t.perfetto", "kind": "perfetto", "t0_ns": 1_000_000_000u64, "t1_ns": 4_500_000_000u64}, "attachment_count": 1})
                 }
                 "record_track_append" => {
                     json!({"id": "rec-1", "track": "agent", "written": 2, "moved": 1, "redacted_fields": 0, "count": 5, "bytes": 90, "repeated": false})

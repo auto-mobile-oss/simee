@@ -62,6 +62,7 @@ pub(crate) fn allocated_bytes(file: &File) -> io::Result<u64> {
 }
 
 /// The serial number of the volume `file` is on, and its index there: what `st_dev` and `st_ino` are on unix.
+/// On ReFS and some network drives the index may not be unique.
 #[allow(unsafe_code)]
 pub(crate) fn file_id(file: &File) -> io::Result<(u64, u64)> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();

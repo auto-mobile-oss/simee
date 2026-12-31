@@ -147,6 +147,10 @@ pub struct Model {
     /// The row being renamed, and its text.
     pub editing: Option<String>,
     pub rename: TextEdit,
+    /// The name the field began with: the recorded one, which a listing may show with `~`.
+    rename_from: String,
+    /// The recording whose recorded name was asked for, to rename it.
+    pub naming: Option<String>,
     /// The search box.
     pub query: TextEdit,
     /// The row menu (#2021), opened on a recording: its id.
@@ -301,6 +305,18 @@ impl Model {
         Ok(Op::Attach { id: id.clone(), path: path.to_owned(), kind: kind.to_owned() })
     }
 
+    /// Whether the listing shortened a home directory in the name of `id` to `~`: its editor needs the recorded one.
+    fn name_is_shortened(&self, id: &str) -> bool {
+        self.name_of(id).contains('~')
+    }
+
+    /// The recorded name asked for has come ([`Self::naming`]): its field opens with it.
+    pub fn recorded_name(&mut self, manifest: &Value) {
+        if let Some(id) = self.naming.take_if(|id| manifest["id"] == json!(id)) {
+            self.rename_as(&id, manifest["label"].as_str().unwrap_or_default());
+        }
+    }
+
     /// The name of `id`, as listed; empty when it has none.
     fn name_of(&self, id: &str) -> String {
         self.row(id).filter(|r| r.is_named()).map(|r| r.title().to_owned()).unwrap_or_default()
@@ -308,17 +324,23 @@ impl Model {
 
     /// Starts renaming `id`, the field holding its name now.
     pub fn begin_rename(&mut self, id: &str) {
-        self.rename = TextEdit::new(self.name_of(id));
+        let name = self.name_of(id);
+        self.rename_as(id, &name);
+    }
+
+    fn rename_as(&mut self, id: &str, name: &str) {
+        self.naming = None;
+        self.rename_from = name.to_owned();
+        self.rename = TextEdit::new(name.to_owned());
         self.editing = Some(id.to_owned());
         self.select(id);
     }
 
-    /// The rename the field says, ending the edit: `None` when nothing is being renamed, or the name is the one listed
-    /// (whose home directory is `~`: sent back, it would replace the recorded one).
+    /// The rename the field says, ending the edit: `None` when nothing is being renamed, or the name is as it was.
     pub fn commit_rename(&mut self) -> Option<Op> {
         let id = self.editing.take()?;
         let name = self.rename.text.trim();
-        (name != self.name_of(&id)).then(|| Op::Rename(id, name.to_owned()))
+        (name != self.rename_from).then(|| Op::Rename(id, name.to_owned()))
     }
 
     pub fn cancel_rename(&mut self) {
@@ -379,6 +401,15 @@ fn open(s: &mut State, id: &str) {
 
 fn keep(s: &mut State, id: &str, on: bool) {
     s.actions.push(Action::Debug(DebugAction::Recordings(Op::Keep(id.to_owned(), on))));
+}
+
+/// Starts renaming `id`, at once or when its recorded name has come.
+fn rename(s: &mut State, id: &str) {
+    if s.debug.recordings.name_is_shortened(id) {
+        s.debug.read_recorded_name(id);
+    } else {
+        s.debug.recordings.begin_rename(id);
+    }
 }
 
 fn commit(s: &mut State) {
@@ -452,7 +483,7 @@ fn pick(s: &mut State, id: &'static str, _: &mut Tx) {
     let rec = menu.target;
     match id {
         "open" => open(s, &rec),
-        "rename" => s.debug.recordings.begin_rename(&rec),
+        "rename" => rename(s, &rec),
         "export" => s.debug.recordings.show_export(&rec),
         "delete" => ask_delete(s, &rec),
         _ => {}
@@ -577,9 +608,7 @@ fn row_el(r: &Row, place: (usize, usize), now_ms: u64, m: &Model, dark: bool, t:
                 .child(icon_button(key("keep"), &icons::STAR, if on { "Unpin" } else { "Keep" }, true, t, move |s: &mut State| {
                     keep(s, &keep_id, !on)
                 }))
-                .child(icon_button(key("rename"), &icons::PEN, "Rename", false, t, move |s: &mut State| {
-                    s.debug.recordings.begin_rename(&rename_id)
-                }))
+                .child(icon_button(key("rename"), &icons::PEN, "Rename", false, t, move |s: &mut State| rename(s, &rename_id)))
                 .child(icon_button(key("export"), &icons::EXPORT, "Export…", false, t, move |s: &mut State| {
                     s.debug.recordings.toggle_export(&export_id)
                 }))
@@ -860,6 +889,7 @@ mod tests {
         CALLS.lock().expect("calls").push((method.to_owned(), params.clone()));
         match method {
             "recordings" => ANSWER.lock().expect("answer").clone().ok_or_else(|| "no recordings store".to_owned()),
+            "recording" if params["reveal"] == json!(true) => Ok(json!({"id": params["id"], "label": "demo in /Users/zelda/x"})),
             "recording" | "recording_delete" | "recording_export" | "recording_attach" => Ok(json!({})),
             other => Err(format!("unexpected {other}")),
         }
@@ -1497,6 +1527,36 @@ mod tests {
         press(&mut rt, &format!("{MENU}-open"));
         assert_eq!(rt.state.actions, [Action::OpenRecording("20261201-100000".into())]);
         assert_eq!(menu_target(&rt), None, "a pick closes the menu");
+    }
+
+    /// A name listed with `~` is edited as it was recorded.
+    #[test]
+    fn a_name_with_a_home_directory_is_renamed_from_the_recorded_one() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = fixture();
+        list["recordings"][1]["label"] = json!("demo in ~/x");
+        let id = list["recordings"][1]["id"].as_str().expect("id").to_owned();
+        let mut rt = live(list);
+        rt.update(|s, _| {
+            s.debug.perform("A", DebugAction::Showing(Some(PaneId::Recordings)));
+            pump(s);
+        });
+        settle(&mut rt);
+        CALLS.lock().expect("calls").clear();
+        let open = |rt: &mut rune::Runtime<State>| {
+            press(rt, &format!("recording-{id}-rename"));
+            rt.update(|s, _| pump(s));
+            settle(rt);
+            assert_eq!(rt.state.debug.recordings.rename.text, "demo in /Users/zelda/x");
+        };
+        open(&mut rt);
+        assert_eq!(CALLS.lock().expect("calls")[0], ("recording".to_owned(), json!({"id": id, "reveal": true})));
+        press(&mut rt, "recording-rename-save");
+        assert!(rt.state.actions.is_empty(), "as it was: nothing is sent");
+        open(&mut rt);
+        rt.state.debug.recordings.rename = TextEdit::new("demo in /Users/zelda/x, again");
+        press(&mut rt, "recording-rename-save");
+        assert_eq!(rt.state.actions, [Action::Debug(DebugAction::Recordings(Op::Rename(id, "demo in /Users/zelda/x, again".into())))]);
     }
 
     /// Rename turns the row's name into its field; Return sends the trimmed name through the API.

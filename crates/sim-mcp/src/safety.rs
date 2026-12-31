@@ -1543,11 +1543,16 @@ fn what_it_does(
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
         }
         "recording" => {
-            let also = match (args.get("keep").and_then(Value::as_bool), args.get("label").and_then(Value::as_str)) {
-                (None, None) => "",
-                (Some(false), _) => ", and let it be pruned",
-                _ => ", and change its label or its pin",
+            let mut also = match args.get("keep").and_then(Value::as_bool) {
+                Some(true) => ", and pin it against pruning".to_owned(),
+                Some(false) => ", and let it be pruned".to_owned(),
+                None => String::new(),
             };
+            match args.get("label").and_then(Value::as_str).map(str::trim) {
+                Some("") => also.push_str(", and clear its label"),
+                Some(label) => also.push_str(&format!(", and set its label to {label:?}")),
+                None => {}
+            }
             format!(
                 "read the manifest of recording `{}` unredacted: its attachments, and its labels, warnings and paths as they were recorded{also}",
                 text("id")

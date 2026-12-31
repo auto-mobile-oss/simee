@@ -1937,7 +1937,8 @@ impl Exchange<'_> {
         };
         let within = self.shared.config.limits.stall * viewer::UNIT_STALLS;
         if conn.set_write_timeout(self.shared.config.limits.stall).is_err()
-            || recording_files::write_within(start.as_bytes(), &mut out, within, &|| stopping().is_some())
+            // Without `stopping`: a stream that ends here has its 200, and `pump` says why.
+            || recording_files::write_within(start.as_bytes(), &mut out, within, &|| false)
                 .and_then(|()| out.flush())
                 .is_err()
         {

@@ -327,13 +327,17 @@ impl Walk {
     }
 }
 
+/// How often [`open_own`] looks again at a file that another took the place of. A writer replaces a file whole (`replace_file`),
+/// which can fall between the look and the open: the next look finds the new one.
+const LOOKS: u32 = 20;
+
 /// Opens the file at `path` in `dir` when it is a regular one reached through no link.
 pub(super) fn open_own(dir: &Path, path: &str) -> io::Result<File> {
     open_own_after(dir, path, || {})
 }
 
-/// [`open_own`], which calls `looked` between its look at the file and the open, for a test to change the file there.
-fn open_own_after(dir: &Path, path: &str, looked: impl FnOnce()) -> io::Result<File> {
+/// [`open_own`], which calls `looked` between each look at the file and the open, for a test to change the file there.
+fn open_own_after(dir: &Path, path: &str, mut looked: impl FnMut()) -> io::Result<File> {
     let refused = || io::Error::new(io::ErrorKind::InvalidInput, format!("{path:?} isn't a file of the recording"));
     if !valid_relative_path(path) {
         return Err(refused());
@@ -350,20 +354,22 @@ fn open_own_after(dir: &Path, path: &str, looked: impl FnOnce()) -> io::Result<F
         }
         Ok(())
     };
-    parents()?;
     let full = dir.join(path);
-    if !fs::symlink_metadata(&full)?.is_file() {
-        return Err(refused());
+    for _ in 0..LOOKS {
+        parents()?;
+        let (named, id) = hostfs::look(&full)?;
+        if !named.is_file() {
+            return Err(refused());
+        }
+        looked();
+        let file = File::open(&full)?;
+        let same = file.metadata()?.is_file() && hostfs::file_id(&file)? == id;
+        parents()?;
+        if same {
+            return Ok(file);
+        }
     }
-    let named = hostfs::path_id(&full)?;
-    looked();
-    let file = File::open(&full)?;
-    let opened = hostfs::file_id(&file)?;
-    parents()?;
-    if opened != named {
-        return Err(refused());
-    }
-    Ok(file)
+    Err(refused())
 }
 
 /// The checksum of the file at `path` in the recording's directory `dir`, read once in pieces.

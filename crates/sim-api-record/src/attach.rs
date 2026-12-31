@@ -86,7 +86,7 @@ impl Recorders {
         let request =
             Request { kind, name: str_param(p, "name").map(str::to_owned), t0: opt_int(p, "t0_ns")?, t1: opt_int(p, "t1_ns")?, source };
         let (attached, all) = attach(&self.store, &device, &manifest, request)?;
-        Ok(json!({"id": id, "attached": attached, "attachments": all}))
+        Ok(json!({"id": id, "attached": attached, "attachment_count": all.len()}))
     }
 }
 
@@ -270,11 +270,10 @@ pub(super) fn open_plain(src: &Path) -> Result<(fs::File, u64), String> {
 /// [`open_plain`], which calls `looked` between its look at the file and the open, for a test to change the file there.
 pub(super) fn open_plain_after(src: &Path, looked: impl FnOnce()) -> Result<(fs::File, u64), String> {
     let named = || format!("{}: a regular file or a directory is attached, not a link, a pipe or a device", src.display());
-    let path = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let (path, seen) = hostfs::look(src).map_err(|e| format!("{}: {e}", src.display()))?;
     if !path.is_file() {
         return Err(named());
     }
-    let seen = hostfs::path_id(src).map_err(|e| format!("{}: {e}", src.display()))?;
     looked();
     let mut open = fs::OpenOptions::new();
     open.read(true);
@@ -305,9 +304,9 @@ pub(super) fn copy_file(src: &Path, dest: &Path, budget: &mut Budget) -> Result<
     to.flush().map_err(|e| e.to_string())
 }
 
-/// Whether the directory at `src` is still the one with this [`hostfs::path_id`].
+/// Whether the directory at `src` is still the one with this id ([`hostfs::look`]).
 pub(super) fn still_the_dir(src: &Path, id: (u64, u64)) -> std::io::Result<bool> {
-    Ok(fs::symlink_metadata(src)?.is_dir() && hostfs::path_id(src)? == id)
+    hostfs::look(src).map(|(now, now_id)| now.is_dir() && now_id == id)
 }
 
 fn copy_tree(src: &Path, dest: &Path, depth: usize, budget: &mut Budget) -> Result<(), String> {
@@ -315,10 +314,10 @@ fn copy_tree(src: &Path, dest: &Path, depth: usize, budget: &mut Budget) -> Resu
         return Err("a directory nested more than 16 levels".into());
     }
     budget.entries = budget.entries.checked_sub(1).ok_or_else(|| format!("more than {MAX_ENTRIES} files and directories"))?;
-    if !fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.is_dir() {
+    let (dir, before) = hostfs::look(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if !dir.is_dir() {
         return Err(format!("{}: a regular file or a directory is attached, not a link or a device", src.display()));
     }
-    let before = hostfs::path_id(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let entries: Vec<_> =
         fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
     // The directory is still the one that was checked, not a link put in its place meanwhile.

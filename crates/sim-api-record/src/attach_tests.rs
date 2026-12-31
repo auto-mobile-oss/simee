@@ -105,7 +105,7 @@ fn an_attached_signpost_collection_is_drawn_in_the_perfetto_export() {
     let fields = crate::format_tests::check_file(&rig.rec.store.dir(&m.device.id, &m.id).unwrap(), crate::format_tests::MANIFEST);
     assert!(fields.contains("attachments[].source"));
     let answer = export();
-    assert_eq!((&answer["rows"]["signposts"], &answer["warnings"]), (&json!(1), &json!([])));
+    assert_eq!((&answer["rows"]["signposts"], &answer["warnings"]), (&json!(1), &json!([crate::export_bundle::attachments_omitted(2)])));
     let merged = sim_core::perfetto::read(&std::fs::read(&out).unwrap()).unwrap();
     // The host's clock, as in the collection's own trace.
     assert!(merged.track_events.iter().any(|e| &*e.name == "fetch" && e.ts == 3_000_000_000), "{:?}", merged.track_events);
@@ -162,7 +162,7 @@ fn a_file_is_copied_in_under_its_own_name_with_the_whole_recording_as_its_range(
     assert_eq!((&a["t0_ns"], &a["t1_ns"]), (&json!(0), &json!(9_000_000_000u64)));
     assert_eq!(a.get("record_id"), None);
     assert_eq!(std::fs::read_to_string(dir.join("attachments/trace.perfetto")).unwrap(), "PERFETTO");
-    assert_eq!(out["attachments"].as_array().unwrap().len(), 1);
+    assert_eq!((&out["attachment_count"], out.get("attachments")), (&json!(1), None));
     assert_eq!(manifest(&rig, &id).attachments.len(), 1, "the manifest has it");
     assert!(file.exists(), "the caller's file stays");
     #[cfg(unix)]
@@ -182,6 +182,8 @@ fn a_file_is_copied_in_under_its_own_name_with_the_whole_recording_as_its_range(
     // The same file again takes the next free name; a name asked for that is taken is refused.
     let third = rig.call("recording_attach", json!({"id": id, "path": file, "kind": "perfetto"})).unwrap();
     assert_eq!(third["attached"]["name"], "trace-2.perfetto");
+    assert_eq!(third["attachment_count"], 3);
+    assert!(!third.to_string().contains("mine.bin"), "only its own: {third}");
     let err = rig.call("recording_attach", json!({"id": id, "path": file, "kind": "perfetto", "name": "mine.bin"})).unwrap_err();
     assert!(err.contains("already"), "{err}");
     assert_eq!(manifest(&rig, &id).attachments.len(), 3);
@@ -264,7 +266,7 @@ fn a_perf_record_is_attached_with_its_range_mapped_through_the_clock_and_the_sto
     }
     // Asked for twice, or by the automatic attach after it, it is the one attachment; a range given wins.
     let again = rig.call("recording_attach", json!({"id": id, "record_id": r.id, "t0_ns": 1})).unwrap();
-    assert_eq!(again["attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(again["attachment_count"], 1);
     records(&rig).delete(&r.id).unwrap();
     assert!(copy.exists());
 }
@@ -606,7 +608,7 @@ fn a_file_or_directory_replaced_after_it_was_looked_at_is_another() {
     let (dir, new) = (rig.root.join("tree"), rig.root.join("new"));
     std::fs::create_dir(&dir).unwrap();
     std::fs::create_dir(&new).unwrap();
-    let id = sim_core::hostfs::path_id(&dir).unwrap();
+    let id = sim_core::hostfs::look(&dir).unwrap().1;
     assert!(attach::still_the_dir(&dir, id).unwrap());
     std::fs::rename(&dir, rig.root.join("tree-was")).unwrap();
     std::fs::rename(&new, &dir).unwrap();

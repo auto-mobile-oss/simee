@@ -750,7 +750,17 @@ fn a_revealed_manifest_is_confirmed_and_not_a_read() {
     assert!(c.message.contains("unredacted") && c.message.contains(id) && !c.message.contains("pruned"), "{}", c.message);
     let unpin = json!({"id": id, "reveal": true, "keep": false});
     let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording", &unpin) else { panic!("reveal must be confirmed") };
-    assert!(c.message.contains("let it be pruned"), "{}", c.message);
+    assert!(c.message.contains("let it be pruned") && !c.message.contains("label to"), "{}", c.message);
+    for (more, said) in [
+        (json!({"keep": false, "label": "crash"}), &["let it be pruned", "set its label to \"crash\""][..]),
+        (json!({"keep": true, "label": ""}), &["pin it against pruning", "clear its label"][..]),
+        (json!({"label": "crash"}), &["set its label to \"crash\""][..]),
+    ] {
+        let mut args = revealed.clone();
+        args.as_object_mut().expect("an object").extend(more.as_object().expect("an object").clone());
+        let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording", &args) else { panic!("reveal must be confirmed") };
+        assert!(said.iter().all(|s| c.message.contains(s)), "{more}: {}", c.message);
+    }
     assert!(may_confirm("recording") && confirm_sentence("recording").contains("reveal: true"));
     assert!(tools::read_only("recording") && !tools::read_only_call("recording", &revealed));
     let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "recording", &revealed) else { panic!("refused") };

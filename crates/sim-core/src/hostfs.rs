@@ -146,8 +146,9 @@ pub fn os_from_bytes(bytes: Vec<u8>) -> std::ffi::OsString {
     return String::from_utf8_lossy(&bytes).into_owned().into();
 }
 
-/// Which file `file` is: the same for two handles of one file, and different for two files. `st_dev` and `st_ino` on unix,
-/// the volume's serial number and the file's index on it on Windows, where [`MetadataExt`] has neither.
+/// Which file `file` is: the same for two handles of one file. `st_dev` and `st_ino` on unix, the volume's serial number and
+/// the file's index on it on Windows, where [`MetadataExt`] has neither. NTFS gives every file its own index; ReFS and some
+/// network drives may give two files one, so there different files may look the same.
 #[cfg(any(unix, windows))]
 pub fn file_id(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
     #[cfg(unix)]
@@ -156,11 +157,15 @@ pub fn file_id(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
     return emu_sparse::file_id(file);
 }
 
-/// [`file_id`] of what is at `path`: a link's own, not that of the file it leads to.
+/// What is at `path` and its [`file_id`], from one look, so both are of the same file. Of a link, the link itself, as
+/// `symlink_metadata` has it.
 #[cfg(any(unix, windows))]
-pub fn path_id(path: &std::path::Path) -> std::io::Result<(u64, u64)> {
+pub fn look(path: &std::path::Path) -> std::io::Result<(Metadata, (u64, u64))> {
     #[cfg(unix)]
-    return std::fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()));
+    return std::fs::symlink_metadata(path).map(|m| {
+        let id = (m.dev(), m.ino());
+        (m, id)
+    });
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt as _;
@@ -169,7 +174,8 @@ pub fn path_id(path: &std::path::Path) -> std::io::Result<(u64, u64)> {
         // As std's `symlink_metadata` opens it: no access to its contents, a directory too, and the link itself.
         let mut open = std::fs::OpenOptions::new();
         open.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-        file_id(&open.open(path)?)
+        let file = open.open(path)?;
+        Ok((file.metadata()?, file_id(&file)?))
     }
 }
 
@@ -357,21 +363,27 @@ mod tests {
         std::fs::write(&one, "same").expect("write");
         std::fs::write(&other, "same").expect("write");
         let id = |p: &std::path::Path| file_id(&std::fs::File::open(p).expect("open")).expect("id");
-        assert_eq!((id(&one), path_id(&one).expect("id")), (id(&one), id(&one)));
+        let path_id = |p: &std::path::Path| look(p).expect("look").1;
+        assert_eq!((id(&one), path_id(&one)), (id(&one), id(&one)));
+        assert!(look(&one).expect("look").0.is_file() && look(&dir).expect("look").0.is_dir());
         assert_ne!(id(&one), id(&other));
-        assert_ne!(path_id(&dir).expect("a directory's"), id(&one));
+        assert_ne!(path_id(&dir), id(&one));
         std::fs::hard_link(&one, &name).expect("a second name");
-        assert_eq!(path_id(&name).expect("id"), id(&one));
+        assert_eq!(path_id(&name), id(&one));
         // A link is itself. Windows lets only some accounts make one.
         std::fs::remove_file(&name).expect("remove");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&one, &name).expect("link");
         #[cfg(windows)]
-        if std::os::windows::fs::symlink_file(&one, &name).is_err() {
+        if let Err(e) = std::os::windows::fs::symlink_file(&one, &name) {
+            eprintln!("files_are_told_apart: skipped the part about links: this account can't make one ({e})");
+            std::fs::remove_dir_all(&dir).ok();
             return;
         }
         assert_eq!(id(&name), id(&one));
-        assert_ne!(path_id(&name).expect("id"), id(&one));
+        assert_ne!(path_id(&name), id(&one));
+        let link = look(&name).expect("look").0;
+        assert!(link.is_symlink() && !link.is_file());
         std::fs::remove_dir_all(&dir).ok();
     }
 

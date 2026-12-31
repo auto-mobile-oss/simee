@@ -305,6 +305,11 @@ pub fn is_plain_file(path: &str) -> bool {
     }
 }
 
+/// The warning of an export without `reveal` that left `n` attachments out.
+pub(super) fn attachments_omitted(n: usize) -> String {
+    format!("attachments_omitted: {n} attachment(s) can't be redacted; `reveal: true` includes them")
+}
+
 /// Takes out of `m` what a bundle without `reveal` doesn't say. Paths under a home directory go in [`manifest_bytes`].
 fn redact_manifest(m: &mut Manifest) {
     m.attachments.clear();
@@ -631,7 +636,7 @@ fn attachment_items(dir: &Path, top: &str, name: &str, items: &mut Vec<Item>, sk
     {
         let path = inside(dir, name)?;
         // The attachment's own path is simee's: a missing one fails, naming it.
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
+        let (meta, id) = hostfs::look(&path).map_err(|e| format!("{name}: {e}"))?;
         if meta.is_dir() {
             if !tar::fits(&format!("{top}/{name}")) {
                 skipped.push(name.to_owned());
@@ -640,7 +645,7 @@ fn attachment_items(dir: &Path, top: &str, name: &str, items: &mut Vec<Item>, sk
             items.push(Item::Dir(name.to_owned()));
             walk(&path, top, name, 1, items, skipped).map_err(|e| format!("{name}: {e}"))
         } else if meta.is_file() && meta.len() <= tar::MAX_SIZE && tar::fits(&format!("{top}/{name}")) {
-            items.push(Item::File(name.to_owned(), hostfs::path_id(&path).map_err(|e| format!("{name}: {e}"))?));
+            items.push(Item::File(name.to_owned(), id));
             Ok(())
         } else {
             skipped.push(name.to_owned());
@@ -663,7 +668,7 @@ fn walk(path: &Path, top: &str, name: &str, depth: usize, items: &mut Vec<Item>,
             continue;
         };
         let rel = format!("{name}/{leaf}");
-        // `file_type` and `metadata` here are the entry's own (lstat): a link is neither.
+        // `file_type` and `look` here are the entry's own (lstat): a link is neither.
         let kind = e.file_type()?;
         if !tar::fits(&format!("{top}/{rel}")) {
             skipped.push(rel);
@@ -671,10 +676,11 @@ fn walk(path: &Path, top: &str, name: &str, depth: usize, items: &mut Vec<Item>,
             items.push(Item::Dir(rel.clone()));
             walk(&e.path(), top, &rel, depth + 1, items, skipped)?;
         } else if kind.is_file()
-            && let meta = e.metadata()?
+            && let (meta, id) = hostfs::look(&e.path())?
+            && meta.is_file()
             && meta.len() <= tar::MAX_SIZE
         {
-            items.push(Item::File(rel, hostfs::path_id(&e.path())?));
+            items.push(Item::File(rel, id));
         } else {
             skipped.push(rel);
         }
@@ -694,7 +700,7 @@ fn open_item(recording: &Path, name: &str, id: (u64, u64)) -> io::Result<(File, 
         let path = inside(recording, name).map_err(io::Error::other)?;
         let (file, len) = open_plain(&path).map_err(io::Error::other)?;
         if hostfs::file_id(&file)? != id {
-            return Err(io::Error::other("the file changed while the recording was read"));
+            return Err(io::Error::other(format!("{name}: the file changed while the recording was read")));
         }
         Ok((file, len))
     }
@@ -954,7 +960,7 @@ pub(super) fn write_bundle(job: &Job<'_>) -> Result<Report, String> {
         }
         if !m.attachments.is_empty() {
             let n = m.attachments.len();
-            warnings.push(format!("attachments_omitted: {n} attachment(s) can't be redacted; `reveal: true` includes them"));
+            warnings.push(attachments_omitted(n));
         }
     }
     // The files of the bundle that are known by now: all but the video and the sound.

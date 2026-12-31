@@ -579,7 +579,7 @@ impl StockTake {
         if let Some(e) = failed {
             v["error"] = json!(e);
         }
-        v
+        super::status::without_home(v)
     }
 }
 

@@ -3069,7 +3069,8 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   newer simee's tracks aren't named, a client track's label has no tokens or passwords, and home directories are `~`.
   `recording {id, reveal: true}` (CLI: `simee recording show <id> --reveal`) answers it as recorded and is `Danger`: a
   read-only MCP client is refused it and every other confirms it. `recordings` and a finished recording's
-  `record_status` have home directories as `~` too. The file on disk stays as recorded.
+  `record_status` have home directories as `~` too, and so has a running take's but for `dir`, which is where its files are.
+  `recording_attach` answers what it attached and `attachment_count`, how many there are. The file on disk stays as recorded.
 - **Leases.** `record_start` answers with a random `lease_token`. Only `record_status {id,
   lease_token}` renews the lease (`lease_s`, default 120, at most 86400; 0 is no lease): a status by
   `device`, or by `id` without the token, only reads, so a poller can't keep an abandoned recording
@@ -3327,14 +3328,14 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   counts), `logs <source>` (lines per second, a counter) and `errors <source>` (an instant per `E`
   or `F` line), `perf <metric>` (a counter per metric, its unit from the name: `cpu.pct` is `%`,
   `mem.footprint_mb` is `MB`), `client <name>` (a track a program added: spans and calls to their end, nested, and
-  other rows as instants), `attachments` (a slice over each capture's range; its name, kind and
-  path, never its contents) and `video` and `video keyframes` (a slice per sealed segment and an
+  other rows as instants), `attachments` (only with `reveal: true`: a slice over each capture's range; its name, kind and
+  path, never its contents; without it `attachments_omitted` in `warnings` counts them) and `video` and `video keyframes` (a slice per sealed segment and an
   instant per IDR, from `video/index.jsonl`; none once the video is a WebM). Slices that overlap on
   one lane go to `<lane> #2`, `#3`. Timestamps are on a clock of the recording's own whose zero is
   the recording's origin, so a row's `t` is its timestamp, and the first packet is a
   `ClockSnapshot` tying that clock to the host's `BOOTTIME`, `MONOTONIC` and `REALTIME` clocks (one
   more per wall-clock step the manifest recorded). `range` keeps the rows in it and the spans that
-  overlap it. Events, logs, flows and a client's rows are redacted as `recording_events` redacts them unless
+  overlap it. The device's name has its home directory as `~`, and events, logs, flows and a client's rows are redacted as `recording_events` redacts them unless
   `reveal: true`. A recording still being made is refused, a track over two million rows is cut
   (`warnings: ["truncated:<track>"]`), and the answer adds `rows` (counts per track). `bodies`
   joins when the recording keeps bodies.

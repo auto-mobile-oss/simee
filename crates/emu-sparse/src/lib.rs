@@ -43,7 +43,7 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<()> {
 }
 
 /// The serial number of the volume `file` is on, and its index there, which std has only in unstable functions: the same for
-/// two open handles of one file. `sim_core::hostfs::file_id` is this and unix's `st_dev` and `st_ino`.
+/// two open handles of one file (on ReFS and some network drives two files may have one too). `sim_core::hostfs::file_id` is this and unix's `st_dev` and `st_ino`.
 #[cfg(windows)]
 pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
     windows::file_id(file)

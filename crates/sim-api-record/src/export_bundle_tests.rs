@@ -937,6 +937,35 @@ fn recording_answers_the_redacted_manifest_unless_revealed() {
     assert!(err.contains("reveal"), "{err}");
 }
 
+/// The timeline as a trace has the attachments, and the device's name as recorded, only with `reveal`.
+#[test]
+fn a_perfetto_export_names_the_attachments_only_when_revealed() {
+    let rig = Rig::new();
+    let (id, _) = fixture(&rig);
+    rig.rec.store.update("pixel", &id, |m| m.device.name = "copy of /Users/zelda/avd/pixel".into()).unwrap();
+    let export = |reveal: bool| {
+        let out = rig.root.join(format!("{reveal}.pftrace"));
+        let answer =
+            rig.call("recording_export", json!({"id": id, "format": "perfetto", "path": out.to_str().unwrap(), "reveal": reveal})).unwrap();
+        (std::fs::read(out).unwrap(), answer["warnings"].to_string())
+    };
+    let (trace, warnings) = export(false);
+    assert!(!contains(&trace, "app.perfetto-trace") && !contains(&trace, "zelda") && contains(&trace, "copy of ~/avd/pixel"));
+    assert!(warnings.contains("attachments_omitted: 1 "), "{warnings}");
+    let (trace, warnings) = export(true);
+    assert!(contains(&trace, "app.perfetto-trace") && contains(&trace, "copy of /Users/zelda/avd/pixel"));
+    assert!(!warnings.contains("attachments_omitted"), "{warnings}");
+}
+
+/// A running take says where its files are as it is, and has no other home directory.
+#[test]
+fn a_status_keeps_only_the_directory_whole() {
+    let said =
+        json!({"name": "a", "dir": "/Users/zelda/perf/rec-1", "warnings": ["gap: /Users/zelda/x"], "error": "/home/zelda/y: denied"});
+    let shown = crate::status::without_home(said);
+    assert_eq!(shown, json!({"name": "a", "dir": "/Users/zelda/perf/rec-1", "warnings": ["gap: ~/x"], "error": "~/y: denied"}));
+}
+
 #[test]
 fn a_plain_file_is_one_that_simee_names_and_holds_no_text() {
     for plain in [
