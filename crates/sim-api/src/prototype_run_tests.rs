@@ -149,7 +149,8 @@ fn a_screenshot_and_a_tap_by_coordinates_in_an_installed_browser() {
     ]);
     let out = api(&mut Session::default(), "prototype_run", &json!({"spec": spec, "steps": steps})).expect("ran");
     let steps = out["steps"].as_array().expect("steps");
-    assert!(steps[..8].iter().all(|s| s["ok"] == true), "{out:#}");
+    // A run stops at the step that fails, so the count comes first, and the answer with that step's error is printed (#6303).
+    assert!(steps.len() == 9 && steps[..8].iter().all(|s| s["ok"] == true), "{out:#}");
     assert!(steps[8]["error"].as_str().is_some_and(|e| e.contains("nothing under the tap")), "{out:#}");
     assert_eq!(out["screen"]["state"]["count"], 1);
     assert_eq!(out["screen"]["stacks"]["nav"], json!(["home"]));
