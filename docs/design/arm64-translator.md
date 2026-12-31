@@ -396,6 +396,10 @@ blocks drops that page's blocks and empties the jump caches: blocks are linked o
 leads into them. Their code stays in the cache until it is full. `IC IALLU` empties the whole cache. No write is
 watched. `CTR_EL0` must keep `DIC` clear.
 
+Between a store and the `DSB` that completes its `IC`, a vCPU may run the old instruction or the new, and here it can
+run the new one and then the old: the interpreter reads RAM, a block made earlier doesn't. A guest, a test's included,
+may rely on the new code only once the writer's `DSB` has returned and the runner has made an `ISB`.
+
 ### Interrupts
 
 Each block takes its length from a budget and leaves when it isn't covered, so a run returns within its budget, to

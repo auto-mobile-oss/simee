@@ -15,6 +15,8 @@ mod console;
 #[cfg(all(unix, boots))]
 mod container;
 #[cfg(all(unix, boots))]
+mod container_hal;
+#[cfg(all(unix, boots))]
 mod container_net;
 #[cfg(all(unix, boots))]
 mod container_screen;

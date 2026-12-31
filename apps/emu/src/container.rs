@@ -18,7 +18,7 @@ use emu_container::{ImageRequest, image, probe::FsView, select};
 
 use crate::container_net::Net;
 use crate::container_screen::Screen;
-use crate::{args, console, container_sensors, display_server, instance};
+use crate::{args, console, container_hal, container_sensors, display_server, instance};
 
 /// `emu`'s hidden first argument: it is the container's helper then (`emu_container::helper`).
 const HELPER: &str = "__container-helper";
@@ -46,7 +46,7 @@ struct Console {
     sensors: Arc<emu_vmm::pipe::sensors::Sensors>,
 }
 
-const COMMANDS: [(&str, &str); 13] = [
+const COMMANDS: [(&str, &str); 14] = [
     ("help|h|?", "print a list of commands"),
     ("kill", "kill the emulator instance"),
     ("quit|exit", "quit control session"),
@@ -57,7 +57,8 @@ const COMMANDS: [(&str, &str); 13] = [
     ("sensor", "manage emulator sensors"),
     ("rotate", "rotate the screen clockwise by 90 degrees"),
     ("network", "manage network settings"),
-    ("gsm", "GSM related commands (data on|off only)"),
+    ("gsm", "GSM related commands"),
+    ("sms", "SMS related commands"),
     ("proxy", "manage network proxy server settings"),
     ("redir", "manage port redirections"),
 ];
@@ -84,6 +85,9 @@ impl console::Served for Console {
             ["event", event @ ..] => answered(self.screen.event(event)),
             ["sensor", sensor @ ..] => console::sensor(&self.sensors, None, sensor),
             ["rotate", ..] => console::rotate(&self.sensors),
+            ["sms", sms @ ..] => console::sms(self.net.telephony(), sms),
+            // The network's part, which it has only with a NAT.
+            ["gsm", gsm @ ..] if gsm.first() != Some(&"data") => console::gsm(self.net.telephony(), gsm),
             ["geo", geo @ ..] => answered(self.screen.geo(geo)),
             [name, ..] if console::is_command(name) => self.net.command(words).unwrap_or_else(|| {
                 format!("KO: '{name}' isn't available on a device in a container (docs/android.md, \"Container backend\")")
@@ -279,6 +283,7 @@ pub fn boot(
     let keys = emu_avd::adbkey::android_dir().context("no home directory for adb's key")?;
     let screen = Arc::new(Screen::create(&state, display(&avd))?);
     let sensors = container_sensors::of(&avd);
+    let net = Arc::new(Net::new(opts)?);
     let spec = Spec {
         dir: state.join("container"),
         rootfs: paths.rootfs,
@@ -292,6 +297,13 @@ pub fn boot(
         nat: std::env::var("EMU_NET").as_deref() != Ok("pasta"),
         screen: Some(screen.file().to_owned()),
         sensors: Some(container_sensors::serve(&state, sensors.clone())?),
+        radio: Some(container_hal::serve(
+            &state,
+            "radio",
+            launch::RADIO_PROGRAM,
+            "qemud:gsm",
+            emu_vmm::pipe::gsm::GsmService { telephony: net.telephony().clone() },
+        )?),
         vulkan,
         limits: Limits { memory: opts.memory_mb.map(|mb| mb.saturating_mul(1 << 20)), cpus: opts.cores },
     };
@@ -302,7 +314,6 @@ pub fn boot(
     if opts.verbose {
         eprintln!("emu: container network: {:?}\nemu: container init: {}", plan.net.uplink, plan.init.join(" "));
     }
-    let net = Arc::new(Net::new(opts)?);
     let console = Console {
         avd_name: avd.name.clone(),
         instance_id: opts.instance_id.clone(),
@@ -413,10 +424,13 @@ mod tests {
         assert_eq!((c.command(&["avd", "name"]), c.command(&["avd", "id"])), ("Test_AVD\r\nOK".into(), "Test_AVD\r\nOK".into()));
         let named = Console { instance_id: Some("farm-7".into()), ..console() };
         assert_eq!(named.command(&["avd", "id"]), "farm-7\r\nOK");
-        for hardware in ["fold", "gsm", "sms", "power", "finger"] {
+        for hardware in ["fold", "power", "finger"] {
             let reply = c.command(&[hardware, "x"]);
             assert!(reply.starts_with("KO: ") && reply.contains("in a container"), "{hardware}: never a false OK: {reply}");
         }
+        assert!(c.command(&["gsm", "status"]).starts_with("gsm voice state: home"));
+        assert!(c.command(&["gsm", "call", "5551234"]).starts_with("KO: "), "the guest hasn't turned its radio on");
+        assert_eq!(c.command(&["sms", "send", "5551234", "hello"]), "OK");
         assert_eq!(c.command(&["network", "delay", "50"]), "OK");
         let snapshot = c.command(&["avd", "snapshot", "save", "x"]);
         assert!(snapshot.starts_with("KO: 'avd snapshot'") && snapshot.contains("in a container"), "{snapshot}");

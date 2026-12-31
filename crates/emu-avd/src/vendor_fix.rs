@@ -131,6 +131,13 @@ pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path, laid: &[Write]) -> Re
     if fixes.peek().is_none() { Ok(Patch::default()) } else { patch_by(system_img, laid, fixes, true) }
 }
 
+/// The writes that keep the guest's Vulkan driver from telling a thread of a half-filled list of extensions (`vendor_fix::EXTENSION_LISTS`), over
+/// `system_img` with `laid` over it. Empty as [`sleeping_waits`] is, and on an EROFS vendor changed where the file is, like them.
+pub fn extension_lists(avd: &crate::Avd, system_img: &Path, laid: &[Write]) -> Result<Patch, String> {
+    let mut fixes = vendor_fix::EXTENSION_LISTS.iter().filter(|f| avd.is_x86_64() && Some(f.api) == avd.api_level()).peekable();
+    if fixes.peek().is_none() { Ok(Patch::default()) } else { patch_by(system_img, laid, fixes, true) }
+}
+
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`
 /// holds `vendor`), over what is `laid` over it already. A fix whose file is missing or is another build, as the
 /// image has it, is skipped, and so is every fix when the vendor is neither ext4 nor EROFS or the disk's layout isn't

@@ -3,6 +3,9 @@
 
   profile-dropped.py <llvm-profdata show --all-functions --counts> <cargo's --message-format=json>
 
+$PROFILE_DROPPED_CRATE names the crate that must have run in the profile (default: the x86 translator's, `simee_emu_x86gen`;
+`pgo-arm.sh` sets the arm64 interpreter's).
+
 The compiler warns of two things (`-pgo-warn-missing-function`, `-no-pgo-warn-mismatch-comdat-weak=false`):
 
 - "function control flow change detected (hash mismatch)": the function isn't the one that was counted. Its counts are lost.
@@ -18,6 +21,7 @@ What counts is the share of all counts that was lost, not the number of function
 """
 
 import json
+import os
 import re
 import sys
 
@@ -74,8 +78,9 @@ def main(profile, messages):
     total = sum(ran.values())
     if not total:
         sys.exit("profile-dropped: nothing ran in this profile")
-    if not any("simee_emu_x86gen" in name and n for name, n in ran.items()):
-        sys.exit("profile-dropped: the translator didn't run in this profile")
+    ran_crate = os.environ.get("PROFILE_DROPPED_CRATE", "simee_emu_x86gen")
+    if not any(ran_crate in name and n for name, n in ran.items()):
+        sys.exit(f"profile-dropped: {ran_crate} didn't run in this profile")
     gone = lost(ran, changed, missing)
     percent = 100 * sum(gone.values()) / total
     print(

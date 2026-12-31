@@ -145,7 +145,8 @@ it is not requeued.
     `.gone-*` name before they are deleted. A hold that was granted finds all the segments, or a manifest that names the WebM.
   - `hold.json` is apart from the manifest, whose sealed bytes a hold must not change. Its times are wall time: set
     back, the clock doesn't make a hold longer than its length from then on; set forward, it ends holds early. A damaged
-    file counts as one hold of 7 days from its last change. On a full disk a release changes one byte of the file in place.
+    file counts as one hold of 7 days from its last change. On a full disk a release changes one byte of the file in place,
+    and so does the end of a hold: the file then stays until a look at the holds can write it and log that end.
   - A take whose process died has ended: `storage` and `reclaim` mark a held one `partial`, as `recordings` does, so that
     its holds run out.
   - Held bytes count toward the quota. A take refused for it is told how many bytes only holds keep.
