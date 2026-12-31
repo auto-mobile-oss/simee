@@ -5,30 +5,20 @@
 //! The words aren't written by hand. Random words that decode are grouped by operation, shape and
 //! size; each group then runs with its operand bits and the registers random, floating point values
 //! at the edges often. A form whose feature the host lacks is left out and named (SM3 and SM4 on
-//! Apple's CPUs; `emu-a64interp` tests those against their standards).
+//! Apple's CPUs; `emu-a64interp` tests those against their standards). The groups are the same every
+//! time; `A64DIFF_SEED` changes each group's cases.
 //!
-//! `A64DIFF_ROUNDS` sets the runs for each group (default 200), `A64DIFF_SEED` the start.
-#![cfg(all(target_arch = "aarch64", target_os = "macos"))]
+//! `A64DIFF_ROUNDS` sets the runs for each group (default 200).
+#![cfg(all(target_arch = "aarch64", unix))]
 #![allow(unsafe_code)]
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, c_char, c_int, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
 
+use common::{BASE, CODE, Code, DATA, Guest, Random, TABLE, host_has, take_refused};
 use emu_a64dec::{Addr, Args, Feature, Insn, Op, decode};
-use emu_a64interp::{CpuState, Env, Mmu, Step, step};
-
-unsafe extern "C" {
-    fn mmap(at: *mut c_void, len: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
-    fn pthread_jit_write_protect_np(enabled: c_int);
-    fn sys_icache_invalidate(start: *mut c_void, len: usize);
-    fn sigaction(signal: c_int, action: *const Action, old: *mut Action) -> c_int;
-    fn sysctlbyname(name: *const c_char, old: *mut c_void, len: *mut usize, new: *mut c_void, new_len: usize) -> c_int;
-}
-
-const MEMORY: usize = 0x4_0000;
-/// Where X1, the base of every load and store, points into the memory.
-const BASE: usize = 0x2_0000;
+use emu_a64interp::{CpuState, Mmu, Step, step};
 
 #[derive(Clone)]
 #[repr(C)]
@@ -40,158 +30,59 @@ struct Registers {
     nzcv: u64,
 }
 
-/// `struct sigaction`.
-#[repr(C)]
-struct Action {
-    handler: extern "C" fn(c_int, *mut c_void, *mut u8),
-    mask: u32,
-    flags: c_int,
-}
-
-/// Set when the host took the instruction as undefined.
-static UNDEFINED: AtomicBool = AtomicBool::new(false);
-
-/// Steps over an instruction the host doesn't have, to the `RET` after it.
-extern "C" fn skip(_: c_int, _: *mut c_void, context: *mut u8) {
-    UNDEFINED.store(true, Ordering::SeqCst);
-    // SAFETY: the kernel hands a `ucontext_t`: its `uc_mcontext` pointer is at byte 48, and the
-    // saved PC at byte 272 of what that points to.
+/// Runs the instruction at the start of the page on the host.
+fn run(code: &Code, r: &mut Registers) {
+    let (fpsr, nzcv): (u64, u64);
+    // SAFETY: the page holds one data processing instruction or one load or store whose base
+    // and offset registers the caller has pointed well inside its buffer, then `ret`. Every
+    // register such an instruction can write here is an output or a clobber, and `FPCR` is put
+    // back before the block ends.
     unsafe {
-        let machine = context.add(48).cast::<*mut u8>().read();
-        let pc = machine.add(272).cast::<u64>();
-        pc.write(pc.read() + 4);
+        core::arch::asm!(
+            ".arch_extension fp16",
+            "mrs {saved}, fpcr",
+            "msr fpcr, {fpcr}",
+            "msr fpsr, {fpsr_in}",
+            "msr nzcv, {nzcv_in}",
+            "ldp q0, q1, [x9, #0]", "ldp q2, q3, [x9, #32]", "ldp q4, q5, [x9, #64]", "ldp q6, q7, [x9, #96]",
+            "ldp q8, q9, [x9, #128]", "ldp q10, q11, [x9, #160]", "ldp q12, q13, [x9, #192]", "ldp q14, q15, [x9, #224]",
+            "ldp q16, q17, [x9, #256]", "ldp q18, q19, [x9, #288]", "ldp q20, q21, [x9, #320]", "ldp q22, q23, [x9, #352]",
+            "ldp q24, q25, [x9, #384]", "ldp q26, q27, [x9, #416]", "ldp q28, q29, [x9, #448]", "ldp q30, q31, [x9, #480]",
+            "blr x10",
+            "stp q0, q1, [x9, #0]", "stp q2, q3, [x9, #32]", "stp q4, q5, [x9, #64]", "stp q6, q7, [x9, #96]",
+            "stp q8, q9, [x9, #128]", "stp q10, q11, [x9, #160]", "stp q12, q13, [x9, #192]", "stp q14, q15, [x9, #224]",
+            "stp q16, q17, [x9, #256]", "stp q18, q19, [x9, #288]", "stp q20, q21, [x9, #320]", "stp q22, q23, [x9, #352]",
+            "stp q24, q25, [x9, #384]", "stp q26, q27, [x9, #416]", "stp q28, q29, [x9, #448]", "stp q30, q31, [x9, #480]",
+            "mrs {fpsr_out}, fpsr",
+            "mrs {nzcv_out}, nzcv",
+            "msr fpcr, {saved}",
+            saved = out(reg) _,
+            fpcr = in(reg) r.fpcr,
+            fpsr_in = in(reg) r.fpsr,
+            nzcv_in = in(reg) r.nzcv,
+            fpsr_out = lateout(reg) fpsr,
+            nzcv_out = lateout(reg) nzcv,
+            in("x9") r.v.as_mut_ptr(),
+            in("x10") code.address(0),
+            inout("x0") r.x[0], inout("x1") r.x[1], inout("x2") r.x[2], inout("x3") r.x[3],
+            inout("x4") r.x[4], inout("x5") r.x[5], inout("x6") r.x[6], inout("x7") r.x[7],
+            out("x30") _,
+            out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+            out("v8") _, out("v9") _, out("v10") _, out("v11") _, out("v12") _, out("v13") _, out("v14") _, out("v15") _,
+            out("v16") _, out("v17") _, out("v18") _, out("v19") _, out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+            out("v24") _, out("v25") _, out("v26") _, out("v27") _, out("v28") _, out("v29") _, out("v30") _, out("v31") _,
+            options(nostack),
+        );
     }
-}
-
-fn catch_undefined() {
-    // SIGILL with SA_SIGINFO.
-    let action = Action { handler: skip, mask: 0, flags: 0x40 };
-    // SAFETY: the handler only stores a flag and moves the saved PC, and only `Code::run` makes
-    // this process execute a word the CPU may not have.
-    assert_eq!(unsafe { sigaction(4, &action, std::ptr::null_mut()) }, 0);
-}
-
-/// A page that holds one instruction and a `RET`.
-struct Code(*mut u32);
-
-impl Code {
-    fn new() -> Code {
-        // SAFETY: a new anonymous mapping (read, write and execute; private, anonymous, JIT).
-        let page = unsafe { mmap(std::ptr::null_mut(), 0x4000, 7, 0x2 | 0x1000 | 0x800, -1, 0) };
-        assert!(page as isize > 0, "mmap of a JIT page");
-        Code(page.cast())
-    }
-
-    fn set(&mut self, word: u32) {
-        // SAFETY: the page is this thread's JIT mapping, writable between the two calls, and
-        // holds at least two words; the cache is made coherent before it runs.
-        unsafe {
-            pthread_jit_write_protect_np(0);
-            self.0.write_volatile(word);
-            self.0.add(1).write_volatile(0xd65f_03c0); // ret
-            pthread_jit_write_protect_np(1);
-            sys_icache_invalidate(self.0.cast(), 8);
-        }
-    }
-
-    /// Runs the instruction on the host.
-    fn run(&self, r: &mut Registers) {
-        let (fpsr, nzcv): (u64, u64);
-        // SAFETY: the page holds one data processing instruction or one load or store whose base
-        // and offset registers the caller has pointed well inside its buffer, then `ret`. Every
-        // register such an instruction can write here is an output or a clobber, and `FPCR` is put
-        // back before the block ends.
-        unsafe {
-            core::arch::asm!(
-                ".arch_extension fp16",
-                "mrs {saved}, fpcr",
-                "msr fpcr, {fpcr}",
-                "msr fpsr, {fpsr_in}",
-                "msr nzcv, {nzcv_in}",
-                "ldp q0, q1, [x9, #0]", "ldp q2, q3, [x9, #32]", "ldp q4, q5, [x9, #64]", "ldp q6, q7, [x9, #96]",
-                "ldp q8, q9, [x9, #128]", "ldp q10, q11, [x9, #160]", "ldp q12, q13, [x9, #192]", "ldp q14, q15, [x9, #224]",
-                "ldp q16, q17, [x9, #256]", "ldp q18, q19, [x9, #288]", "ldp q20, q21, [x9, #320]", "ldp q22, q23, [x9, #352]",
-                "ldp q24, q25, [x9, #384]", "ldp q26, q27, [x9, #416]", "ldp q28, q29, [x9, #448]", "ldp q30, q31, [x9, #480]",
-                "blr x10",
-                "stp q0, q1, [x9, #0]", "stp q2, q3, [x9, #32]", "stp q4, q5, [x9, #64]", "stp q6, q7, [x9, #96]",
-                "stp q8, q9, [x9, #128]", "stp q10, q11, [x9, #160]", "stp q12, q13, [x9, #192]", "stp q14, q15, [x9, #224]",
-                "stp q16, q17, [x9, #256]", "stp q18, q19, [x9, #288]", "stp q20, q21, [x9, #320]", "stp q22, q23, [x9, #352]",
-                "stp q24, q25, [x9, #384]", "stp q26, q27, [x9, #416]", "stp q28, q29, [x9, #448]", "stp q30, q31, [x9, #480]",
-                "mrs {fpsr_out}, fpsr",
-                "mrs {nzcv_out}, nzcv",
-                "msr fpcr, {saved}",
-                saved = out(reg) _,
-                fpcr = in(reg) r.fpcr,
-                fpsr_in = in(reg) r.fpsr,
-                nzcv_in = in(reg) r.nzcv,
-                fpsr_out = lateout(reg) fpsr,
-                nzcv_out = lateout(reg) nzcv,
-                in("x9") r.v.as_mut_ptr(),
-                in("x10") self.0,
-                inout("x0") r.x[0], inout("x1") r.x[1], inout("x2") r.x[2], inout("x3") r.x[3],
-                inout("x4") r.x[4], inout("x5") r.x[5], inout("x6") r.x[6], inout("x7") r.x[7],
-                out("x30") _,
-                out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _, out("v7") _,
-                out("v8") _, out("v9") _, out("v10") _, out("v11") _, out("v12") _, out("v13") _, out("v14") _, out("v15") _,
-                out("v16") _, out("v17") _, out("v18") _, out("v19") _, out("v20") _, out("v21") _, out("v22") _, out("v23") _,
-                out("v24") _, out("v25") _, out("v26") _, out("v27") _, out("v28") _, out("v29") _, out("v30") _, out("v31") _,
-                options(nostack),
-            );
-        }
-        r.fpsr = fpsr;
-        r.nzcv = nzcv;
-    }
-}
-
-const TABLE: u64 = 0x20_0000;
-const DATA: u64 = 0x10_0000;
-
-/// The word at address 0, the memory at `DATA`, and a translation table that maps the first
-/// gigabyte to itself as Normal memory, so that unaligned accesses are allowed.
-struct Guest {
-    word: u32,
-    memory: Vec<u8>,
-}
-
-impl Guest {
-    fn range(&self, address: u64, len: usize) -> Option<std::ops::Range<usize>> {
-        let start = usize::try_from(address.checked_sub(DATA)?).ok()?;
-        (start + len <= self.memory.len()).then(|| start..start + len)
-    }
-}
-
-impl Env for Guest {
-    fn read(&mut self, address: u64, into: &mut [u8]) -> bool {
-        if address == 0 && into.len() == 4 {
-            into.copy_from_slice(&self.word.to_le_bytes());
-        } else if address == TABLE && into.len() == 8 {
-            // A block: valid, the access flag, attribute 0.
-            into.copy_from_slice(&0x401u64.to_le_bytes());
-        } else if let Some(range) = self.range(address, into.len()) {
-            into.copy_from_slice(&self.memory[range]);
-        } else {
-            return false;
-        }
-        true
-    }
-    fn write(&mut self, address: u64, from: &[u8]) -> bool {
-        let Some(range) = self.range(address, from.len()) else { return false };
-        self.memory[range].copy_from_slice(from);
-        true
-    }
-    fn compare_exchange(&mut self, _: u64, _: u8, _: u128, _: u128) -> Option<bool> {
-        None
-    }
-    fn read_register(&mut self, _: u16) -> Option<u64> {
-        None
-    }
-    fn write_register(&mut self, _: u16, _: u64) -> bool {
-        false
-    }
+    r.fpsr = fpsr;
+    r.nzcv = nzcv;
 }
 
 fn interpret(cpu: &mut CpuState, mmu: &mut Mmu, guest: &mut Guest, r: &mut Registers) -> Step {
-    cpu.pc = 0;
+    // EL0, as the host runs them; an exception leaves it at EL1.
+    cpu.pstate.el = 0;
+    cpu.pstate.sp_sel = false;
+    cpu.pc = CODE;
     cpu.x[..8].copy_from_slice(&r.x);
     cpu.fp.v = r.v;
     cpu.fp.fpcr = r.fpcr;
@@ -205,22 +96,12 @@ fn interpret(cpu: &mut CpuState, mmu: &mut Mmu, guest: &mut Guest, r: &mut Regis
     ran
 }
 
-/// SplitMix64.
-struct Random(u64);
+trait Values {
+    fn element(&mut self, bits: u32) -> u64;
+    fn registers(&mut self, bits: Option<u32>) -> Registers;
+}
 
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
-    }
-
+impl Values for Random {
     /// A floating point number of `bits` bits, or an integer: the edges often.
     fn element(&mut self, bits: u32) -> u64 {
         let (exponent, fraction): (u32, u32) = match bits {
@@ -295,34 +176,6 @@ impl Random {
         });
         Registers { v, x, fpcr, fpsr, nzcv: self.below(16) << 28 }
     }
-}
-
-/// Which optional features the host has.
-fn host_has(feature: Feature) -> bool {
-    let name: &CStr = match feature {
-        Feature::Simd => return true,
-        Feature::Fp16 => c"hw.optional.arm.FEAT_FP16",
-        Feature::Aes => c"hw.optional.arm.FEAT_AES",
-        Feature::Pmull => c"hw.optional.arm.FEAT_PMULL",
-        Feature::Sha1 => c"hw.optional.arm.FEAT_SHA1",
-        Feature::Sha256 => c"hw.optional.arm.FEAT_SHA256",
-        Feature::Sha512 => c"hw.optional.arm.FEAT_SHA512",
-        Feature::Sha3 => c"hw.optional.arm.FEAT_SHA3",
-        Feature::Rdm => c"hw.optional.arm.FEAT_RDM",
-        Feature::DotProd => c"hw.optional.arm.FEAT_DotProd",
-        Feature::Fhm => c"hw.optional.arm.FEAT_FHM",
-        Feature::Fcma => c"hw.optional.arm.FEAT_FCMA",
-        Feature::Jscvt => c"hw.optional.arm.FEAT_JSCVT",
-        Feature::Frintts => c"hw.optional.arm.FEAT_FRINTTS",
-        Feature::I8mm => c"hw.optional.arm.FEAT_I8MM",
-        Feature::Bf16 => c"hw.optional.arm.FEAT_BF16",
-        _ => return false,
-    };
-    let mut value = 0u32;
-    let mut len = size_of::<u32>();
-    // SAFETY: the name is a C string and `value` has room for the `len` bytes asked for.
-    let status = unsafe { sysctlbyname(name.as_ptr(), (&raw mut value).cast(), &mut len, std::ptr::null_mut(), 0) };
-    status == 0 && value != 0
 }
 
 /// Whether this comparison is about the instruction: it uses the V registers, and needs no address
@@ -510,19 +363,16 @@ fn show(before: &Registers, host: &Registers, ours: &Registers, word: u32) -> St
     out
 }
 
-fn setting(name: &str, default: u64) -> u64 {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
-}
-
 #[test]
 fn floating_point_and_vectors_match_the_host() {
-    let mut random = Random(setting("A64DIFF_SEED", 0x6230));
-    let rounds = setting("A64DIFF_ROUNDS", 200);
-    let groups = groups(&mut random);
+    let (seed, rounds) = common::run_of("floating point and vectors", 200);
+    // The same groups whatever the seed.
+    let groups = groups(&mut Random(0x6230));
     let mut code = Code::new();
-    catch_undefined();
-    let mut host_memory: Vec<u8> = (0..MEMORY).map(|_| random.next() as u8).collect();
-    let mut guest = Guest { word: 0, memory: host_memory.clone() };
+    common::catch_undefined();
+    let mut random = Random(seed);
+    let host_memory = common::host_memory(&mut random);
+    let mut guest = Guest::new(host_memory.to_vec());
     let mut cpu = CpuState::new(0);
     cpu.sys.cpacr = 3 << 20;
     // 4 KiB pages, a 39-bit space from TTBR0, Normal memory.
@@ -540,12 +390,13 @@ fn floating_point_and_vectors_match_the_host() {
             continue;
         }
         let loads_or_stores = memory(&insn);
+        let mut random = Random::of(seed, name);
         let rounds = if loads_or_stores { rounds.div_ceil(4) } else { rounds };
         for _ in 0..rounds {
             let word = vary(&mut random, word, name);
             let insn = decode(word).expect("varied words decode");
-            code.set(word);
-            guest.word = word;
+            code.set(0, &[word, 0xd65f_03c0]); // ret
+            guest.words = vec![word];
             let mut before = random.registers(element_bits(&insn));
             if loads_or_stores {
                 before.x[1] = DATA + BASE as u64 + random.below(64);
@@ -558,9 +409,9 @@ fn floating_point_and_vectors_match_the_host() {
                 // The host's X1 points at the same place in its own copy.
                 host.x[1] = host_memory.as_mut_ptr() as u64 + (before.x[1] - DATA);
             }
-            UNDEFINED.store(false, Ordering::SeqCst);
-            code.run(&mut host);
-            let undefined = UNDEFINED.load(Ordering::SeqCst);
+            take_refused();
+            run(&code, &mut host);
+            let undefined = take_refused();
             if loads_or_stores {
                 host.x[1] = DATA + (host.x[1].wrapping_sub(host_memory.as_ptr() as u64));
             }
@@ -571,7 +422,7 @@ fn floating_point_and_vectors_match_the_host() {
             if undefined {
                 if !matches!(outcome, Step::Exception(e) if e.syndrome >> 26 == 0) {
                     failures.push(format!("{name}: undefined on the host, {outcome:?} here: {word:08x} {insn:?}\n"));
-                    guest.memory.copy_from_slice(&host_memory);
+                    guest.memory.copy_from_slice(host_memory);
                     break;
                 }
                 continue;
@@ -584,12 +435,17 @@ fn floating_point_and_vectors_match_the_host() {
                 || memory_differs
             {
                 failures.push(format!("{name}: {outcome:?} memory differs: {memory_differs}\n{}", show(&before, &host, &ours, word)));
-                guest.memory.copy_from_slice(&host_memory);
+                guest.memory.copy_from_slice(host_memory);
                 break;
             }
         }
     }
-    println!("{} groups, {ran} instructions compared; host lacks {left_out:?}", groups.len());
-    assert!(failures.is_empty(), "{} groups differ:\n{}", failures.len(), failures.iter().take(40).cloned().collect::<String>());
+    println!("A64DIFF_SEED={seed}: {} groups, {ran} instructions compared; host lacks {left_out:?}", groups.len());
+    assert!(
+        failures.is_empty(),
+        "A64DIFF_SEED={seed} A64DIFF_ROUNDS={rounds}: {} groups differ:\n{}",
+        failures.len(),
+        failures.iter().take(40).cloned().collect::<String>()
+    );
     assert!(groups.len() > 2400, "{}", groups.len());
 }

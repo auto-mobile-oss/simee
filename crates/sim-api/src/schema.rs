@@ -700,6 +700,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // Device settings (#4779): light Doze, the clock back on the host's time, no simulated location.
         "light" if method == "fault" => Bool,
         "host" if method == "clock" => Bool,
+        // record_track_append and recording_track_import (#6296): a client's own rows on a recording.
+        "rows" => Objects,
+        "color" | "batch" | "clock" if matches!(method, "record_track_append" | "recording_track_import") => Str,
         // swipe's way back and its place along an edge (#4781).
         "return" if method == "swipe" => Bool,
         "return_pause_ms" | "return_speed" | "inset" | "at" if method == "swipe" => Num,
@@ -1060,6 +1063,7 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("plan_runs", &[crate::WITHIN]),
     ("prototype_export", &[crate::WITHIN]),
     ("farm_status", &[crate::WITHIN]),
+    ("recording", &[crate::UNCOUNTED]),
 ];
 
 /// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),
@@ -1081,6 +1085,10 @@ pub fn check_params(method: &str, p: &Value) -> Result<(), String> {
     let Some(given) = p.as_object() else { return Ok(()) };
     for (key, value) in given.iter().filter(|(_, v)| !v.is_null()) {
         if let Some(want) = schema["properties"].get(key).and_then(|prop| mistyped(prop, value)) {
+            // What someone typed, or marked secret: an error is shown and logged.
+            if sim_core::redact::is_content_field(method, key) {
+                return Err(format!("`{key}` must be {want}"));
+            }
             let quoted = if value.is_number() && want == "a string" { format!(" (write it as \"{value}\")") } else { String::new() };
             return Err(format!("`{key}` must be {want}, not {value}{quoted}"));
         }
@@ -1376,6 +1384,14 @@ mod tests {
         assert!(said("wait_idle", json!({"timeout_ms": "banana"})).contains("number"));
         assert!(said("exec", json!({"program": "id", "args": [1]})).contains("a list of strings"));
         assert_eq!(check_params("wait_idle", &json!({"timeout_ms": null})), Ok(()));
+        assert_eq!(check_params("recording", &json!({"id": "r", crate::UNCOUNTED: true})), Ok(()), "the MCP server's");
+        // What was typed or marked secret isn't quoted back.
+        assert_eq!(said("type", json!({"text": 4321})), "`text` must be a string");
+        for method in ["record_track_append", "recording_track_import"] {
+            for rows in [json!("hunter2"), json!([{"kind": "point"}, "hunter2"])] {
+                assert_eq!(said(method, json!({"rows": rows})), "`rows` must be a list of objects");
+            }
+        }
         // Every form a handler reads is let through to it.
         for (method, p) in [
             ("tap", json!({"x": 1, "y": 2, "frame": {"epoch": "e", "seq": 3}})),
@@ -1780,6 +1796,7 @@ mod tests {
     /// export and a plan's record ([`sim_core::redact::content_fields`]) or listed with its reason in
     /// [`sim_core::redact::REVIEWED`], so a new one can't ship unredacted by accident (#4625).
     const TEXTY: &[&str] = &[
+        "rows",
         "text",
         "title",
         "body",

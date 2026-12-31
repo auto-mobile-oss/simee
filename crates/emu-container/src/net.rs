@@ -11,6 +11,9 @@
 //!
 //! The uplink, in the order [`Uplink::choose`] tries them:
 //!
+//! - **simee's own network stack** (`emu_vmm::net`, the one its virtual machines have), when the launcher serves
+//!   it: `eth0` is a TAP device whose other end it holds ([`crate::tap`]). Needs `/dev/net/tun` and no tool. The
+//!   guest reaches the host's loopback at 10.0.2.2, as on the stock emulator.
 //! - **pasta** (passt): user-mode networking that works unprivileged and as root. Run attached to
 //!   the container's namespaces, it copies the host's address and routes into `eth0` (the name
 //!   Redroid's init expects) and forwards the loopback port. Everything else is switched off: no
@@ -32,6 +35,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -42,6 +46,7 @@ use std::time::{Duration, Instant};
 
 use crate::launch::{Error, Helper, Result, supervised};
 use crate::probe::HostView;
+use crate::tap::Guest;
 
 /// The guest's interface name: what Redroid's init configures Android's ethernet on.
 pub const GUEST_IFNAME: &str = "eth0";
@@ -55,6 +60,8 @@ pub const READY_DEADLINE: Duration = Duration::from_secs(10);
 /// How the container reaches anything outside its namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Uplink {
+    /// A TAP device the launcher serves with simee's own network stack ([`crate::tap`]).
+    Nat,
     Pasta,
     Slirp4netns,
     /// A veth pair with a loopback proxy: root only, no uplink.
@@ -71,6 +78,7 @@ pub struct Missing {
 impl Uplink {
     pub fn name(self) -> &'static str {
         match self {
+            Uplink::Nat => "simee's own network stack",
             Uplink::Pasta => "pasta",
             Uplink::Slirp4netns => "slirp4netns",
             Uplink::Veth => "a veth pair",
@@ -78,8 +86,8 @@ impl Uplink {
     }
 
     /// The uplink for the host `view` describes. `ip` is needed whichever it is (it brings the
-    /// namespace's loopback up).
-    pub fn choose(view: &dyn HostView) -> std::result::Result<Uplink, Missing> {
+    /// namespace's loopback up). `nat`: the caller serves [`Uplink::Nat`].
+    pub fn choose(view: &dyn HostView, nat: bool) -> std::result::Result<Uplink, Missing> {
         if !view.on_path("ip") {
             return Err(Missing {
                 why: "ip (iproute2) isn't on PATH, and the container's loopback is brought up with it".into(),
@@ -87,6 +95,9 @@ impl Uplink {
             });
         }
         let tun = view.exists("/dev/net/tun");
+        if tun && nat {
+            return Ok(Uplink::Nat);
+        }
         if tun {
             for (tool, uplink) in [("pasta", Uplink::Pasta), ("slirp4netns", Uplink::Slirp4netns)] {
                 if view.on_path(tool) {
@@ -105,7 +116,7 @@ impl Uplink {
             }
         } else {
             Missing {
-                why: "/dev/net/tun is missing, which pasta and slirp4netns need for an unprivileged container network".into(),
+                why: "/dev/net/tun is missing, which an unprivileged user's container needs for its network".into(),
                 fix: "sudo modprobe tun (CONFIG_TUN), or run as root for a veth pair".into(),
             }
         })
@@ -450,8 +461,9 @@ impl NetPlan {
     }
 
     /// The plan for the host `view` describes; the error says what to install.
-    pub fn for_host(view: &dyn HostView, adb_port: u16) -> Result<NetPlan> {
-        let uplink = Uplink::choose(view).map_err(|m| Error::Net(format!("{} (fix: {})", m.why, m.fix)))?;
+    /// `nat` as in [`Uplink::choose`].
+    pub fn for_host(view: &dyn HostView, adb_port: u16, nat: bool) -> Result<NetPlan> {
+        let uplink = Uplink::choose(view, nat).map_err(|m| Error::Net(format!("{} (fix: {})", m.why, m.fix)))?;
         // Routes are only read for a pair: the other uplinks don't take an address from the host.
         let mut routes = Vec::new();
         if uplink == Uplink::Veth {
@@ -484,6 +496,8 @@ impl NetPlan {
         let loopback = Ipv4Addr::LOCALHOST;
         let log = dir.join("net.log");
         match self.uplink {
+            // [`Session::start`]'s, through `crate::tap`: nothing outside the namespaces to run.
+            Uplink::Nat => Attach::default(),
             Uplink::Pasta => {
                 let pid_file = dir.join("net-pasta.pid");
                 let mut argv = [
@@ -569,7 +583,7 @@ impl NetPlan {
     }
 }
 
-/// A TCP proxy from a loopback port to one address, on a thread that stops when this is dropped
+/// A TCP proxy from a loopback port to the guest, on a thread that stops when this is dropped
 /// (connections already open end when either side closes them).
 pub struct Forwarder {
     stop: Arc<AtomicBool>,
@@ -580,6 +594,11 @@ pub struct Forwarder {
 impl Forwarder {
     /// Listens on `listen`, which must be a loopback address, and forwards each connection to `to`.
     pub fn start(listen: SocketAddr, to: SocketAddr) -> std::io::Result<Forwarder> {
+        Forwarder::through(listen, move || TcpStream::connect_timeout(&to, Duration::from_secs(2)))
+    }
+
+    /// [`Forwarder::start`], each connection to what `connect` returns; one it fails for is closed.
+    pub fn through(listen: SocketAddr, connect: impl Fn() -> std::io::Result<TcpStream> + Send + 'static) -> std::io::Result<Forwarder> {
         if !listen.ip().is_loopback() {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{listen} isn't a loopback address")));
         }
@@ -591,7 +610,11 @@ impl Forwarder {
         let thread = std::thread::Builder::new().name("adb-forward".into()).spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((client, _)) => proxy(client, to),
+                    Ok((client, _)) => {
+                        if let Ok(guest) = connect() {
+                            proxy(client, guest);
+                        }
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
                     Err(_) => std::thread::sleep(Duration::from_millis(100)),
                 }
@@ -614,11 +637,10 @@ impl Drop for Forwarder {
     }
 }
 
-/// Connects `client` to `to` and copies both ways on two threads.
-fn proxy(client: TcpStream, to: SocketAddr) {
-    let Ok(upstream) = TcpStream::connect_timeout(&to, Duration::from_secs(2)) else { return };
+/// Copies between `client` and `upstream`, both ways, on two threads.
+fn proxy(client: TcpStream, upstream: TcpStream) {
     // `accept` on a nonblocking listener can hand back a nonblocking stream.
-    if client.set_nonblocking(false).is_err() {
+    if client.set_nonblocking(false).is_err() || upstream.set_nonblocking(false).is_err() {
         return;
     }
     let (Ok(mut c_in), Ok(mut u_out)) = (client.try_clone(), upstream.try_clone()) else { return };
@@ -638,6 +660,7 @@ fn proxy(client: TcpStream, to: SocketAddr) {
 pub struct Session {
     daemons: Vec<Child>,
     forwarder: Option<Forwarder>,
+    tap: Option<OwnedFd>,
     /// The pair's /30 stays held until the container's network is gone.
     _reservation: Option<Arc<Reservation>>,
 }
@@ -693,10 +716,24 @@ impl Session {
         if let Some((socket, call)) = &attach.api_call {
             api_call(socket, call)?;
         }
+        if plan.uplink == Uplink::Nat {
+            let helper = helper.ok_or_else(|| Error::Invalid("simee's network needs the container's helper".into()))?;
+            let (child, guest, tap) = Guest::start(helper, pid, &dir.join("net.log"))?;
+            session.daemons.push(child);
+            session.tap = Some(tap);
+            let listen = SocketAddr::from((Ipv4Addr::LOCALHOST, plan.adb_port));
+            let forwarder = Forwarder::through(listen, move || guest.connect());
+            session.forwarder = Some(forwarder.map_err(|e| Error::Net(format!("listening on {listen}: {e}")))?);
+        }
         if let Some((listen, to)) = attach.proxy {
             session.forwarder = Some(Forwarder::start(listen, to).map_err(|e| Error::Net(format!("listening on {listen}: {e}")))?);
         }
         Ok(session)
+    }
+
+    /// The container's `eth0`, once: its frames are the caller's to carry. Only with [`Uplink::Nat`].
+    pub fn take_tap(&mut self) -> Option<OwnedFd> {
+        self.tap.take()
     }
 
     /// Whether every daemon is still running.
@@ -715,7 +752,7 @@ impl Drop for Session {
 }
 
 /// The last few hundred bytes of a daemon's log, for an error message.
-fn log_tail(log: &Path) -> String {
+pub(crate) fn log_tail(log: &Path) -> String {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     let tail: String = text.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
     tail.trim().to_string()
@@ -782,26 +819,39 @@ mod tests {
 
     #[test]
     fn pasta_is_preferred_then_slirp_then_a_veth_pair_for_root() {
-        assert_eq!(Uplink::choose(&view(&["ip", "pasta", "slirp4netns"], true, 1000)), Ok(Uplink::Pasta));
-        assert_eq!(Uplink::choose(&view(&["ip", "slirp4netns"], true, 1000)), Ok(Uplink::Slirp4netns));
+        assert_eq!(Uplink::choose(&view(&["ip", "pasta", "slirp4netns"], true, 1000), false), Ok(Uplink::Pasta));
+        assert_eq!(Uplink::choose(&view(&["ip", "slirp4netns"], true, 1000), false), Ok(Uplink::Slirp4netns));
         // Root takes user-mode networking over the veth pair: it has an uplink and leaves the
         // host's firewall alone.
-        assert_eq!(Uplink::choose(&view(&["ip", "pasta"], true, 0)), Ok(Uplink::Pasta));
-        assert_eq!(Uplink::choose(&view(&["ip"], true, 0)), Ok(Uplink::Veth));
+        assert_eq!(Uplink::choose(&view(&["ip", "pasta"], true, 0), false), Ok(Uplink::Pasta));
+        assert_eq!(Uplink::choose(&view(&["ip"], true, 0), false), Ok(Uplink::Veth));
         // Without /dev/net/tun neither tool works, whoever runs them.
-        assert_eq!(Uplink::choose(&view(&["ip", "pasta", "slirp4netns"], false, 0)), Ok(Uplink::Veth));
+        assert_eq!(Uplink::choose(&view(&["ip", "pasta", "slirp4netns"], false, 0), false), Ok(Uplink::Veth));
+    }
+
+    #[test]
+    fn simees_own_network_comes_first_where_it_is_served() {
+        for euid in [0, 1000] {
+            assert_eq!(Uplink::choose(&view(&["ip", "pasta"], true, euid), true), Ok(Uplink::Nat), "no tool needed, or used");
+        }
+        assert_eq!(Uplink::choose(&view(&["ip", "pasta"], false, 0), true), Ok(Uplink::Veth), "no TAP without the tun driver");
+        assert!(Uplink::choose(&view(&["ip"], false, 1000), true).expect_err("no tun").fix.contains("modprobe tun"));
+        let plan = NetPlan::for_host(&view(&["ip"], true, 1000), 5557, true).expect("plan");
+        assert_eq!(plan.attach(1, Path::new("/d"), None), Attach::default(), "the helper does it all");
+        let e = Session::start(&plan, 1, Path::new("/d"), None, None).err().expect("no helper").to_string();
+        assert!(e.contains("helper"), "{e}");
     }
 
     #[test]
     fn an_unprivileged_user_without_a_tool_or_tun_is_refused_with_the_fix() {
-        let no_tool = Uplink::choose(&view(&["ip"], true, 1000)).expect_err("no tool");
+        let no_tool = Uplink::choose(&view(&["ip"], true, 1000), false).expect_err("no tool");
         assert!(no_tool.why.contains("neither pasta nor slirp4netns"), "{no_tool:?}");
         assert!(no_tool.fix.contains("apt install passt") && no_tool.fix.contains("slirp4netns"), "{no_tool:?}");
-        let no_tun = Uplink::choose(&view(&["ip", "pasta"], false, 1000)).expect_err("no tun");
+        let no_tun = Uplink::choose(&view(&["ip", "pasta"], false, 1000), false).expect_err("no tun");
         assert!(no_tun.why.contains("/dev/net/tun") && no_tun.fix.contains("modprobe tun"), "{no_tun:?}");
-        let no_ip = Uplink::choose(&view(&["pasta"], true, 0)).expect_err("no ip");
+        let no_ip = Uplink::choose(&view(&["pasta"], true, 0), false).expect_err("no ip");
         assert!(no_ip.fix.contains("iproute2"), "{no_ip:?}");
-        let e = NetPlan::for_host(&view(&["ip"], true, 1000), 5557).expect_err("refused").to_string();
+        let e = NetPlan::for_host(&view(&["ip"], true, 1000), 5557, false).expect_err("refused").to_string();
         assert!(e.contains("fix: sudo apt install passt"), "{e}");
     }
 
@@ -967,7 +1017,7 @@ tailscale0\t00004064\t00000000\t0001\t0\t0\t0\t0000C0FF\t0\t0\t0\n";
     #[test]
     fn the_plan_reads_the_hosts_routes() {
         let on_tailscale = view(&["ip"], true, 0).file("/proc/net/route", ROUTES);
-        let plan = NetPlan::for_host(&on_tailscale, 5557).expect("plan");
+        let plan = NetPlan::for_host(&on_tailscale, 5557, false).expect("plan");
         assert_eq!(plan.uplink, Uplink::Veth);
         assert_eq!(plan.veth.expect("addresses").host, Ipv4Addr::new(10, 233, 86, 213));
         // A host that routes every candidate can't have the pair: refused at plan time.
@@ -975,11 +1025,11 @@ tailscale0\t00004064\t00000000\t0001\t0\t0\t0\t0000C0FF\t0\t0\t0\n";
 eth0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\n\
 eth0\t000010AC\t00000000\t0001\t0\t0\t0\t0000F0FF\n\
 eth0\t0000A8C0\t00000000\t0001\t0\t0\t0\t0000FFFF\n";
-        let e = NetPlan::for_host(&view(&["ip"], true, 0).file("/proc/net/route", all), 5557).expect_err("all routed").to_string();
+        let e = NetPlan::for_host(&view(&["ip"], true, 0).file("/proc/net/route", all), 5557, false).expect_err("all routed").to_string();
         assert!(e.contains("every /30 in the ranges"), "{e}");
         // User-mode uplinks don't use the pair's addresses, whatever the routes.
         let pasta = view(&["ip", "pasta"], true, 1000).file("/proc/net/route", all);
-        assert_eq!(NetPlan::for_host(&pasta, 5557).expect("plan").veth, None);
+        assert_eq!(NetPlan::for_host(&pasta, 5557, false).expect("plan").veth, None);
     }
 
     /// `ip -4 route show table all` on a host with Tailscale (table 52) and Docker: the main table,
@@ -1032,12 +1082,15 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
             .file("/proc/net/route", ROUTES)
             .ip_output("-4 rule show", IP_RULES)
             .ip_output("-4 route show table all", IP_ROUTES);
-        let plan = NetPlan::for_host(&host, 5557).expect("plan");
+        let plan = NetPlan::for_host(&host, 5557, false).expect("plan");
         let h = plan.veth.expect("addresses").host;
         // 10.233 block 5557 is 10.233.86.213, inside table 52's /24: the next free block is used.
         assert_eq!(h, Ipv4Addr::new(10, 233, 87, 1), "{h}");
         let main_only = view(&["ip"], true, 0).file("/proc/net/route", ROUTES);
-        assert_eq!(NetPlan::for_host(&main_only, 5557).expect("plan").veth.expect("addresses").host, Ipv4Addr::new(10, 233, 86, 213));
+        assert_eq!(
+            NetPlan::for_host(&main_only, 5557, false).expect("plan").veth.expect("addresses").host,
+            Ipv4Addr::new(10, 233, 86, 213)
+        );
         // The rule's range is avoided even with table 52 unreadable.
         let rule_only = view(&["ip"], true, 0).file("/proc/net/route", ROUTES).ip_output("-4 rule show", IP_RULES);
         let routes = host_routes(&rule_only);
@@ -1053,14 +1106,14 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
             .file("/proc/net/route", ROUTES)
             .ip_output("-4 rule show", IP_RULES)
             .ip_output("-4 route show table all", &routes);
-        let e = NetPlan::for_host(&host, 5557).expect_err("refused").to_string();
+        let e = NetPlan::for_host(&host, 5557, false).expect_err("refused").to_string();
         assert!(e.contains("table 52") && e.contains("exit node") && e.contains("pasta or slirp4netns"), "{e}");
         // Read table by table, the same.
         let by_table = view(&["ip"], true, 0)
             .file("/proc/net/route", ROUTES)
             .ip_output("-4 rule show", IP_RULES)
             .ip_output("-4 route show table 52", exit);
-        assert!(NetPlan::for_host(&by_table, 5557).is_err());
+        assert!(NetPlan::for_host(&by_table, 5557, false).is_err());
         // Pins: no default in table 52 (IP_ROUTES), a default in main only, a default in a table
         // looked up after main, a rule with a selector, a throw default: all plan.
         assert_eq!(early_default_tables(IP_RULES, IP_ROUTES, None), Vec::<String>::new());
@@ -1074,7 +1127,7 @@ fe80::/64 dev eth0 proto kernel metric 256 pref medium\n";
         assert!(early_default_tables(IP_RULES, "throw default table 52\n", None).is_empty());
         // A user-mode uplink never looks.
         let pasta = view(&["ip", "pasta"], true, 1000).ip_output("-4 rule show", IP_RULES).ip_output("-4 route show table all", &routes);
-        assert_eq!(NetPlan::for_host(&pasta, 5557).expect("plan").veth, None);
+        assert_eq!(NetPlan::for_host(&pasta, 5557, false).expect("plan").veth, None);
     }
 
     #[test]

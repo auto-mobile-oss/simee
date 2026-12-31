@@ -1272,6 +1272,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Append a marker with label to a running recording's events at the recording clock's now (the device's newest running recording with \
          `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns",
     ),
+    crate::record::CLIENT_TRACK_METHODS[0],
     (
         "record_ring",
         "device, seconds?, bytes?, logs?; iOS: set?",
@@ -1331,6 +1332,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is one attachment. Works on a running recording too, and the perf store's own data is never changed. Records the perf store commits while a recording of the same device is \
          running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachments}",
     ),
+    crate::record::CLIENT_TRACK_METHODS[1],
     (
         "recording_export",
         "id, format(har|perfetto|automobile_plan|webm|mp4|bundle), path?, range?, redact?, reveal?, replace?",
@@ -1345,11 +1347,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. \
          `mp4` is the same video as one H.264 file that QuickTime, browsers and pull request comments play, its index in front: while the recording holds its H.264 segments they are copied as they are, without ffmpeg (copied: true), and its sound is encoded as AAC by the host's ffmpeg (without one the file is silent and warnings has audio_dropped); once the transcode has made the WebM, or when the picture changed size, ffmpeg encodes the video again (copied: false). A range starts at the keyframe at or before its start, as webm's. \
          `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), \
-         every track (events, logs, network flows, perf samples) bounded by range, redacted, the video as it is (video_unredacted is always in warnings) and the attachments only with reveal, \
-         else named in redaction.omitted; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
+         the tracks (events, logs, network flows, perf samples, how the device was held) bounded by range, redacted, the video and the sound as they are (video_unredacted is always in warnings, audio_unredacted when there is sound) and the attachments only with reveal; \
+         what isn't in it (client tracks aren't yet) is named in redaction.omitted, with the reason in redaction.omitted_why; a part that can't be read fails the export; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
          and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] and home directories ~ \
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
-         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted)",
+         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted, omitted_why)",
     ),
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (
@@ -4640,6 +4642,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "record_stop",
     "record_status",
     "record_mark",
+    "record_track_append",
     "record_ring",
     "record_save",
     "recordings",
@@ -4647,6 +4650,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "recording_events",
     "recording_frame",
     "recording_attach",
+    "recording_track_import",
     "recording_export",
     "recording_delete",
     "contrast_check",

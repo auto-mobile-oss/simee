@@ -2929,3 +2929,165 @@ mod audio_tap {
         assert_eq!(audio::read_index(&rig.dir("pixel", &id)).unwrap().len(), 1);
     }
 }
+
+/// #6298: the seal points of a real take: its sound and attachments while it runs, the rest off the stop's
+/// thread, and the manifest after its last write, again after each edit.
+mod sealed {
+    use std::sync::mpsc::channel;
+
+    use sim_audio::stream::Buffer;
+    use sim_core::clock::MonotonicPair;
+    use sim_recording::recording::files::{Listing, Promise, Settled};
+
+    use super::*;
+
+    fn files(rig: &Rig, id: &str) -> Listing {
+        rig.rec.store.files("pixel", id).unwrap()
+    }
+
+    fn is_sealed(listing: &Listing, path: &str) -> bool {
+        listing.files.iter().any(|f| f.path == path && matches!(f.promise, Promise::Sealed { .. }))
+    }
+
+    #[test]
+    fn a_takes_files_seal_as_they_close_and_its_manifest_after_its_last_write() {
+        let rig = Rig::new();
+        let (tx, rx) = channel();
+        let (slot, rx) = (Arc::new(Mutex::new(Some(tx))), Mutex::new(Some(rx)));
+        let feed = slot.clone();
+        rig.rec.set_audio_sources(Arc::new(move |_, _| {
+            let (rx, stop) = (rx.lock().unwrap().take().unwrap(), slot.clone());
+            Ok(crate::audio::AudioSource {
+                next: Box::new(move || Ok(rx.recv().ok())),
+                stop: Box::new(move || drop(stop.lock().unwrap().take())),
+            })
+        }));
+        // The pair at the stop waits for the test: the take's last write is after it.
+        let (answer, asked) = channel::<()>();
+        let asked = Mutex::new(asked);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let n = reads.clone();
+        rig.rec.set_guest_pairs(Arc::new(move |_, _| {
+            let nth = n.fetch_add(1, Ordering::SeqCst) as u64;
+            if nth > 0 {
+                let _ = asked.lock().unwrap().recv();
+            }
+            Ok(Some(MonotonicPair { guest_ns: 1 + nth, host_mono_ns: 1 + nth, bracket_ns: 1, reads: 1 }))
+        }));
+        rig.rec.set_stop_waits(ms(10), Duration::from_secs(60));
+
+        let id = id_of(&rig.start(json!({"audio": true, "video": {"transcode": "off"}})));
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        for i in 0..2 {
+            let b = Buffer { t_mono_ns: origin + i * 2_000_000_000, sample_rate: 48_000, pcm: vec![1; 960], discontinuity: false };
+            feed.lock().unwrap().as_ref().unwrap().send(b.into()).unwrap();
+        }
+        wait_until("the first sound to seal", || is_sealed(&files(&rig, &id), "audio/seg-000000.pcm"));
+        let trace = rig.root.0.join("trace.bin");
+        std::fs::write(&trace, b"a trace").unwrap();
+        let attach = |name: &str| {
+            rig.call("recording_attach", json!({"id": id, "path": trace, "kind": "perfetto", "name": name})).unwrap();
+        };
+        attach("first");
+        let live = files(&rig, &id);
+        assert!(live.state.is_live() && !live.complete && is_sealed(&live, "attachments/first"), "{live:#?}");
+        assert!(!live.files.iter().any(|f| f.path.starts_with("video")), "{live:#?}");
+
+        std::thread::scope(|scope| {
+            let stop = scope.spawn(|| rig.call("record_stop", json!({"id": id})).unwrap());
+            wait_until("the take to finish", || !files(&rig, &id).state.is_live());
+            wait_until("the pair to be asked for", || reads.load(Ordering::SeqCst) == 2);
+            assert_eq!(rig.rec.store.settle("pixel", &id).unwrap(), Settled::Busy, "the take has a pair to write");
+            assert!(!files(&rig, &id).complete);
+            answer.send(()).unwrap();
+            stop.join().unwrap();
+        });
+        wait_until("the recording to seal", || files(&rig, &id).complete);
+        let done = files(&rig, &id);
+        for path in ["events.jsonl", "audio/index.jsonl", "audio/seg-000001.pcm", "video/init.mp4", "video/index.jsonl", "manifest.json"] {
+            assert!(is_sealed(&done, path), "{path}: {done:#?}");
+        }
+        assert!(rig.manifest(&id).clock.guest.unwrap().stop_pair.is_some());
+
+        // Whole again as soon as each edit is answered, with a later line.
+        let mut cursor = done.cursor;
+        let mut edited = || {
+            let now = files(&rig, &id);
+            assert!(now.complete && now.cursor > cursor, "{now:#?}");
+            cursor = now.cursor;
+        };
+        rig.call("recording", json!({"id": id, "label": "kept"})).unwrap();
+        edited();
+        attach("second");
+        edited();
+        assert!(is_sealed(&files(&rig, &id), "attachments/second"));
+    }
+
+    /// An encoder that ends by itself leaves nobody to stop the take for as long as its caller likes: its
+    /// files seal then, and again after a marker.
+    #[test]
+    fn a_take_that_ended_by_itself_is_sealed_before_its_stop() {
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({"video": {"transcode": "off"}})));
+        rig.call("record_mark", json!({"id": id, "label": "while it runs"})).unwrap();
+        rig.rec.take(&id).unwrap().fail_tick.store(true, Ordering::SeqCst);
+        wait_until("the take to seal", || files(&rig, &id).complete);
+        let version = |l: &Listing| l.files.iter().find(|f| f.path == "events.jsonl").unwrap().version;
+        let before = files(&rig, &id);
+        // A caller that hasn't heard of the end can still mark, as it could before there were seals.
+        rig.call("record_mark", json!({"id": id, "label": "after"})).unwrap();
+        wait_until("the marker to be sealed", || files(&rig, &id).complete);
+        assert!(version(&files(&rig, &id)) > version(&before));
+        let events = std::fs::read_to_string(rig.dir("pixel", &id).join("events.jsonl")).unwrap();
+        assert!(events.contains("while it runs") && events.contains("after"), "{events}");
+        assert_eq!(rig.manifest(&id).markers, 2);
+
+        // By device it is still the newest, and an armed ring gets the marker too.
+        rig.call("record_ring", json!({"seconds": 60})).unwrap();
+        let both = rig.call("record_mark", json!({"device": "pixel", "label": "both"})).unwrap();
+        assert!(both["marked"][0]["id"] == json!(id) && both["ring_t_ns"].is_u64(), "{both}");
+
+        // Sound and logs that come only now are not read into files that are sealed.
+        wait_until("that marker to be sealed", || files(&rig, &id).complete);
+        let stops = Arc::new(AtomicUsize::new(0));
+        let stop = || {
+            let stops = stops.clone();
+            Box::new(move || {
+                stops.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let take = rig.rec.take(&id).unwrap();
+        take.start_audio(crate::audio::AudioSource { next: Box::new(|| panic!("it was read")), stop: stop() });
+        take.start_logs(vec![crate::logs::LogSource {
+            name: "logcat".into(),
+            clock: "host-wall".into(),
+            format: crate::logs::Format::Logcat(sim_core::logline::LogcatFormat::Epoch),
+            timebase: None,
+            lines: Box::new(std::io::empty()),
+            stop: stop(),
+        }]);
+        assert_eq!(stops.load(Ordering::SeqCst), 2);
+        let dir = rig.dir("pixel", &id);
+        assert!(!dir.join("audio").exists() && !dir.join("logs").exists() && files(&rig, &id).complete);
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        wait_until("it to be whole after the stop", || files(&rig, &id).complete);
+    }
+
+    #[test]
+    fn a_ring_save_is_sealed_too() {
+        let rig = Rig::new();
+        rig.call("record_ring", json!({"seconds": 60})).unwrap();
+        let mut saved = json!({});
+        // A save ends with the last whole segment: one with a marker in it has an events track.
+        wait_until("a save with a marker", || {
+            let _ = rig.call("record_mark", json!({"device": "pixel", "label": "here"}));
+            saved = rig.call("record_save", json!({})).unwrap_or_default();
+            saved["markers"].as_u64() > Some(0)
+        });
+        let id = id_of(&saved);
+        wait_until("its events to be sealed", || is_sealed(&files(&rig, &id), "events.jsonl"));
+        // Its video waits for the transcode.
+        let listing = files(&rig, &id);
+        assert!(!listing.complete && !listing.files.iter().any(|f| f.path.starts_with("video")), "{listing:#?}");
+    }
+}

@@ -3994,6 +3994,7 @@ fn real_main() -> Result<()> {
             return Ok(());
         }
         Cmd::Call { method, params, socket } => {
+            sim_api::check_once(method, params.as_bytes()).map_err(anyhow::Error::msg)?;
             let params: Value = serde_json::from_str(params).context("params must be JSON")?;
             let params = with_owner(with_set(params, set.as_deref()), cli.owner.as_deref());
             let params = one_shot(method, params);

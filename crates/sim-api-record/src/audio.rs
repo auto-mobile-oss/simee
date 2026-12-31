@@ -8,6 +8,7 @@
 //! the device's first audio client for as long as the take runs, so an idle device doesn't hold
 //! `record_start` up: the audio track begins at its first buffer, whose time says so.
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,7 @@ use std::time::Duration;
 use sim_audio::stream::{Buffer, Item, Status};
 use sim_core::platform::Platform;
 use sim_recording::recording::audio::{Summary, Writer};
+use sim_recording::recording::files::Sealed;
 
 /// One running audio source of a device.
 pub struct AudioSource {
@@ -126,17 +128,18 @@ pub(super) struct AudioTap {
 
 impl AudioTap {
     /// Reads `source` into `<take_dir>/audio/` on its own thread; `first` hears the rate when the
-    /// first buffer has made the directory.
+    /// first buffer has made the directory, `seal` of the segments as they close.
     pub fn start(
         source: AudioSource,
         take_dir: PathBuf,
         origin_mono_ns: u64,
         first: impl FnOnce(u32) + Send + 'static,
+        seal: impl Fn(Vec<Sealed>) -> io::Result<()> + Send + 'static,
     ) -> Result<AudioTap, String> {
         let AudioSource { mut next, stop } = source;
         let thread = std::thread::Builder::new()
             .name("simee-record-audio".into())
-            .spawn(move || read(&mut next, &take_dir, origin_mono_ns, first))
+            .spawn(move || read(&mut next, &take_dir, origin_mono_ns, first, seal))
             .map_err(|e| format!("audio thread: {e}"))?;
         Ok(AudioTap { stop: Mutex::new(Some(stop)), thread: Mutex::new(Some(thread)) })
     }
@@ -158,6 +161,7 @@ fn read(
     take_dir: &std::path::Path,
     origin_mono_ns: u64,
     first: impl FnOnce(u32),
+    seal: impl Fn(Vec<Sealed>) -> io::Result<()>,
 ) -> Ended {
     let mut writer: Option<Writer> = None;
     // The manifest's rate is the first; the index says each segment's.
@@ -167,6 +171,8 @@ fn read(
     // A suspected missing permission, until a sample other than zero proves it wrong.
     let mut silent = None;
     let mut dropped = 0u32;
+    // The first segment that couldn't be sealed: the audio goes on, and is sealed at the stop.
+    let mut unsealed = None;
     let error = loop {
         let buffer = match next() {
             Ok(Some(Item::Buffer(b))) => b,
@@ -210,7 +216,14 @@ fn read(
         if let Err(e) = w.push(buffer.t_mono_ns, buffer.sample_rate, &buffer.pcm, buffer.discontinuity) {
             break Some(format!("audio/: {e}"));
         }
+        let closed = w.take_closed();
+        if !closed.is_empty()
+            && let Err(e) = seal(closed)
+        {
+            unsealed.get_or_insert(format!("no copy of the sound while it recorded: files.jsonl: {e}"));
+        }
     };
+    warnings.extend(unsealed);
     warnings.extend(silent);
     if dropped > 0 {
         warnings.push(Status::Dropped { frames: dropped }.message(None));

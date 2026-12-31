@@ -19,6 +19,7 @@ use sim_core::clock::{GuestClock, GuestKind, MonotonicPair, Snapshot, Timebase, 
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::{AndroidOs, AppleOs, Platform, SubPlatform};
 use simee_recording::recording::attach::PERF_METRICS;
+use simee_recording::recording::client::ClientRow;
 use simee_recording::recording::device_state;
 use simee_recording::recording::events::{Event, Flow, LogLine, Sample};
 use simee_recording::recording::{
@@ -370,6 +371,27 @@ fn format() -> Format {
             unknown: true,
         },
     };
+    let client = ClientRow {
+        t: 1,
+        kind: "call".into(),
+        id: Some("i".into()),
+        parent: Some("p".into()),
+        d_ns: Some(1),
+        open: true,
+        title: Some("t".into()),
+        role: Some("r".into()),
+        level: Some("info".into()),
+        source: Some("s".into()),
+        body: Some("b".into()),
+        ok: Some(true),
+        args: Some(json!({})),
+        result: Some(json!({})),
+        error: Some("e".into()),
+        data: Some(json!({})),
+        at: Some(1),
+        redacted: vec!["/args/a".into()],
+        extra: Extra::new(),
+    };
     let sound = audio::IndexLine { seq: 1, t_ns: 1, samples: 1, rate: 1 };
     let metrics = PERF_METRICS.map(|name| {
         let (_, about) =
@@ -386,6 +408,7 @@ fn format() -> Format {
             ("logs/<source>.jsonl".into(), probe(line(json!(log)), &read_line::<LogLine>, about::LOG)),
             ("network/flows.jsonl".into(), probe(line(json!(flow)), &read_line::<Flow>, about::FLOW)),
             ("device_state.jsonl".into(), probe(line(json!(held)), &read_line::<device_state::Row>, about::STATE)),
+            ("client/<name>.jsonl".into(), probe(line(json!(client)), &read_line::<ClientRow>, about::CLIENT)),
             ("perf/samples.jsonl".into(), probe(line(json!(sample)), &read_line::<Sample>, about::SAMPLE)),
             ("audio/index.jsonl".into(), probe(line(json!(sound)), &read_line::<audio::IndexLine>, about::SOUND)),
         ]),

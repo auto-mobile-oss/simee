@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::net::{NetPlan, Session};
+use crate::net::{NetPlan, Session, Uplink};
 use crate::probe::{HostView, pick_range, subid_fix, subordinate_ranges};
 
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +86,8 @@ pub struct Spec {
     /// The host's loopback port that reaches the guest's adbd (`127.0.0.1:<adb_port>` only).
     pub adb_port: u16,
     pub adb_auth: AdbAuth,
+    /// The caller carries the frames of the guest's `eth0` ([`Container::take_tap`]), where the host can make one.
+    pub nat: bool,
     /// A file of the launching user's that the guest finds, and may write, as [`SCREEN`]: where its frames go.
     pub screen: Option<PathBuf>,
     /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
@@ -415,7 +417,7 @@ impl Spec {
 /// The plan for `spec` on the host `view` describes (which optional device nodes it has).
 pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> Result<Plan> {
     spec.validate()?;
-    let net = NetPlan::for_host(view, spec.adb_port)?;
+    let net = NetPlan::for_host(view, spec.adb_port, spec.nat)?;
     let scope =
         Scope::for_host(view).map_err(|m| Error::Invalid(format!("no control group for the container: {} (fix: {})", m.why, m.fix)))?;
     let root = spec.dir.join("merged");
@@ -613,6 +615,9 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
 
     let mut init = vec!["/init".to_string()];
     init.extend(spec.init_args());
+    if net.uplink == Uplink::Nat {
+        init.extend(["androidboot.redroid_net_ndns=1".into(), format!("androidboot.redroid_net_dns1={}", crate::tap::RESOLVER)]);
+    }
     Ok(Plan {
         root,
         state_dir: spec.dir.clone(),
@@ -1162,6 +1167,11 @@ impl Container {
         self.attached.net.healthy()
     }
 
+    /// [`Session::take_tap`].
+    pub fn take_tap(&mut self) -> Option<std::os::fd::OwnedFd> {
+        self.attached.net.take_tap()
+    }
+
     /// Waits for the container to exit.
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         let status = self.child.wait()?;
@@ -1219,6 +1229,7 @@ mod tests {
             props: vec![],
             adb_port: 5557,
             adb_auth: AdbAuth::Disabled,
+            nat: false,
             screen: None,
             vulkan: None,
             limits: Limits::default(),
@@ -1566,6 +1577,15 @@ mod tests {
         assert_eq!(user_mode.net.uplink, crate::net::Uplink::Pasta);
         assert_eq!(steps(&user_mode), ["ip link set lo up"]);
         assert_eq!(user_mode.net.adb_port, 5557);
+        assert!(!user_mode.init.iter().any(|a| a.contains("net_dns")), "its image's own resolver");
+        // The helper configures it when the frames are the caller's, whose resolver Android is told of.
+        let own = plan(&Spec { nat: true, ..spec() }, &host().path("/dev/net/tun"), root_map(), helper()).expect("plan");
+        assert_eq!((own.net.uplink, steps(&own)), (Uplink::Nat, vec!["ip link set lo up".to_string()]));
+        assert!(
+            own.init.ends_with(&["androidboot.redroid_net_ndns=1".into(), "androidboot.redroid_net_dns1=10.0.2.3".into()]),
+            "{:?}",
+            own.init
+        );
     }
 
     #[test]
