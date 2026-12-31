@@ -1460,6 +1460,59 @@ fn a_retry_cut_off_after_its_rename_is_made_up_for() {
     }
 }
 
+/// #6298: a client that takes a hold while ffmpeg runs keeps the segments and the sound past the commit, until
+/// it releases it; and what a hold that ran out left goes with the next worker, which has nothing else to do.
+#[test]
+fn a_hold_taken_during_a_transcode_keeps_what_it_replaces() {
+    for released in [true, false] {
+        let rig = Rig::new();
+        let (id, dir) = with_audio(&rig, 48_000, 1);
+        rig.flag("gate");
+        let hold = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| drain(&rig.store, &rig.env).unwrap());
+            wait_until("ffmpeg", || fs::exists(format!("{}.waiting", rig.script.display())).unwrap());
+            let hold = rig.store.hold("dev", &id, Some(if released { 3600 } else { 5 }), None).unwrap();
+            fs::write(format!("{}.go", rig.script.display()), b"").unwrap();
+            assert_eq!(worker.join().unwrap(), 1);
+            hold
+        });
+        let left = || (dir.join("video/seg-000000.m4s").is_file(), dir.join("audio/seg-000000.pcm").is_file());
+        assert_eq!(rig.manifest("dev", &id).video.unwrap().state, VideoState::Webm);
+        if released {
+            assert_eq!(left(), (true, true));
+            assert!(rig.store.files("dev", &id).unwrap().complete);
+            assert!(rig.store.release("dev", &id, &hold.id).unwrap());
+        } else {
+            wait_until("the hold's end", || rig.store.holds("dev", &id).unwrap().active.is_empty());
+            assert!(!has_work(&rig.store).unwrap());
+            assert_eq!(drain(&rig.store, &rig.env).unwrap(), 0);
+        }
+        assert_eq!(left(), (false, false));
+        assert!(dir.join(WEBM).is_file() && rig.store.files("dev", &id).unwrap().complete);
+    }
+}
+
+/// #6298: a retry that gets the sound in leaves `audio/` to whoever holds the recording. A host without ffmpeg
+/// clears up after a crash too.
+#[test]
+fn a_retry_under_a_hold_keeps_the_audio_and_a_host_without_ffmpeg_sweeps() {
+    let rig = Rig::new();
+    let (id, dir, repair) = kept_take(&rig);
+    repair();
+    let hold = rig.store.hold("dev", &id, None, None).unwrap();
+    assert_eq!(drain(&rig.store, &rig.env).unwrap(), 1);
+    assert_eq!(rig.manifest("dev", &id).audio.map(|a| a.state), Some(VideoState::Webm));
+    assert!(dir.join("audio/seg-000000.pcm").is_file());
+    rig.store.release("dev", &id, &hold.id).unwrap();
+    assert!(!dir.join("audio").exists());
+
+    // What a crash between the commit and the removal leaves.
+    fs::create_dir(dir.join("video")).unwrap();
+    assert!(rig.store.needs_sweep().unwrap());
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 0);
+    assert!(!dir.join("video").exists());
+}
+
 #[test]
 fn drain_jobs_runs_the_given_job_once_per_pending_recording_and_skips_a_live_owner() {
     let rig = Rig::new();

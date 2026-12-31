@@ -750,3 +750,69 @@ fn a_home_scanned_only_for_protection_has_no_stubs_removed() {
     ]});
     assert_eq!(stub_homes(&inv), ["/env", "/reg"]);
 }
+
+/// What `recordings` asks of its session, over a store in `root`; `live` is the recording being written.
+struct Recorder {
+    root: std::path::PathBuf,
+    live: String,
+}
+
+impl sim_api_core::Methods for Recorder {
+    fn call(&mut self, method: &str, _params: &Value) -> Result<Value, String> {
+        Err(format!("unexpected {method}"))
+    }
+
+    fn resolve(&mut self, _params: &Value) -> Result<(Platform, String), String> {
+        Err("no device".into())
+    }
+}
+
+impl crate::Ctx for Recorder {
+    fn android_env(&mut self) -> emu_avd::Env {
+        unreachable!("recordings need no Android tools")
+    }
+
+    fn state_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    fn recordings_root(&self) -> Result<std::path::PathBuf, String> {
+        Ok(self.root.clone())
+    }
+
+    fn has_live_owner(&self, _: &sim_recording::recording::RecordingStore, _: &str, id: &str) -> bool {
+        id == self.live
+    }
+}
+
+/// #6298: a recording a client holds is protected and says by whom; released, it can go.
+#[test]
+fn a_held_recording_is_not_selected_and_names_its_hold() {
+    use sim_recording::recording::{Clock, Device, Origin, RecordingStore, State};
+    let root = temp("held");
+    let store = RecordingStore::new(root.path());
+    let make = || {
+        let device = Device { id: "pixel".into(), ..Device::default() };
+        let made = store.create(device, Origin::default(), Clock::start("CLOCK_MONOTONIC", 0, 1_795_000_000_000_000_000)).expect("create");
+        let id = made.manifest.id;
+        let done = |m: &mut sim_recording::recording::Manifest| {
+            m.state = State::Complete;
+            m.keep = false;
+        };
+        store.update("pixel", &id, done).expect("update");
+        id
+    };
+    let (held, live) = (make(), make());
+    let hold = store.hold("pixel", &held, None, Some("web player")).expect("hold");
+    store.hold("pixel", &live, None, None).expect("hold");
+    let s = Recorder { root: root.path().to_owned(), live: live.clone() };
+    let why = |id: &str| {
+        let items = recordings(&s, true).expect("recordings");
+        model::protection(items.iter().find(|i| i.id == id).expect("item"))
+    };
+    let text = why(&held).expect("protected");
+    assert!(text.contains(&format!("in use by hold `{}` (web player) until 20", hold.id)), "{text}");
+    assert_eq!(why(&live).as_deref(), Some("in use"), "it is being written, which is what counts");
+    store.release("pixel", &held, &hold.id).expect("release");
+    assert_eq!(why(&held), None);
+}

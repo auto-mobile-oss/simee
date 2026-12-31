@@ -443,8 +443,8 @@ fn links(s: &mut dyn crate::Ctx, sets: &[String]) -> Result<BTreeMap<String, Vec
     Ok(out)
 }
 
-/// The recordings on this host, one item each: in use while a process writes it, kept as its
-/// manifest says; `bytes` only when `sizes`.
+/// The recordings on this host, one item each: in use while a process writes it or a client holds
+/// it, kept as its manifest says; `bytes` only when `sizes`.
 fn recordings(s: &dyn crate::Ctx, sizes: bool) -> Result<Vec<Item>, String> {
     let root = s.recordings_root()?;
     if !root.is_dir() {
@@ -456,12 +456,15 @@ fn recordings(s: &dyn crate::Ctx, sizes: bool) -> Result<Vec<Item>, String> {
         .into_iter()
         .map(|u| {
             let dir = store.dir(&u.device, &u.id).ok();
+            let live = s.has_live_owner(&store, &u.device, &u.id);
             Item {
                 platform: None,
                 kind: Some(Kind::Recording),
                 source: "recording".into(),
                 name: format!("{} on {}", u.id, u.device),
-                in_use: Some(s.has_live_owner(&store, &u.device, &u.id)),
+                in_use: Some(live || !u.holds.is_empty()),
+                // Empty while it is written: the holds aren't the reason then.
+                in_use_by: if live { Vec::new() } else { u.holds.iter().map(|h| format!("hold {h}")).collect() },
                 last_used_unix: dir.as_deref().and_then(mtime),
                 last_used_from: dir.as_ref().map(|_| "mtime".into()),
                 path: dir.map(|d| d.display().to_string()),
