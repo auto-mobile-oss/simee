@@ -1302,9 +1302,37 @@ emu -avd phone -accel off   # simee's own CPU even where KVM is usable (-accel o
   fills. Against 256, apps open sooner with 512, three in turn in 0.82 and 0.85 of the time, and `emu` takes some 440 MiB more
   ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52695589319), two hosted runners): set 256 where several
   devices share a host. `emu -code-cache-mb N` sets it for one start and wins; `simee boot --lower-memory yes` is 256. A value out of range ends the start. On KVM nothing reads it.
+- **The Java heap starts larger on simee's own CPU** ([#4837](https://github.com/auto-mobile-oss/simee/issues/4837)): see
+  [A larger Java heap](#a-larger-java-heap-on-simees-own-cpu). `EMU_GUEST_HEAP=stock` keeps the image's values.
 - **A host that can run neither** gets an error with both reasons, before anything starts. simee's own CPU needs a host CPU with
   SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT and CMPXCHG16B, and a system that lets a process run code from a memory file.
   [install.md](install.md#hosts-that-cant-run-android) has the fix for each.
+
+### A larger Java heap on simee's own CPU
+
+On simee's own CPU emu changes three of the image's Java heap properties, in memory:
+
+| Property | Images' value (API 36 `default`) | On simee's own CPU |
+| --- | --- | --- |
+| `dalvik.vm.heapstartsize` | `8m` | `32m` |
+| `dalvik.vm.heapminfree` | `512k` | `8m` |
+| `dalvik.vm.heapmaxfree` | `8m` | `32m` |
+
+- **The garbage collector runs on another schedule than on a stock image.** ART collects less often while an app's heap is small, and an
+  app's heap may hold more memory that it doesn't use. A test of allocation, GC timing or memory use sees that. `EMU_GUEST_HEAP=stock`
+  boots with the image's values.
+- **Only this CPU.** A guest on KVM, Hypervisor.framework, the Windows Hypervisor Platform or in a container, and `-unmodified-image`,
+  keep the image's values.
+- **What was measured: synthetic Java loads, not apps.** Four loads (maps, sorting, arithmetic, garbage) on the API 36 `default`
+  image took 0.72 and 0.64 of the time with the image's values, as the geometric mean on two hosted runners
+  ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52770843714), [run](https://github.com/auto-mobile-oss/simee/actions/runs/52809544719)).
+  Scroll frame times of two apps, cold starts and `emu`'s memory showed no change outside the runs' noise. Those runs set the properties
+  with `setprop` after the boot and restarted the framework; emu sets them as the guest boots.
+- **How.** The values go into the ramdisk's `build.prop`, which init loads first, and the image's own lines in `vendor`'s `build.prop` are
+  made comments over the system disk's copy in memory. The image files aren't written. The start says which values it used
+  (`emu: Java heap: ...`), and `-dry-run` shows them.
+- **Android 12 and later.** init of API 30 and older doesn't read the ramdisk's properties: those keep their own values, and emu says so.
+  If a property file can't be changed, all three stay as the image has them.
 
 ### Limits of simee's own CPU
 
