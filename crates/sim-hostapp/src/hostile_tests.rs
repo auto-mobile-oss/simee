@@ -69,6 +69,8 @@ fn plain_command(dir: &Path, with: &Plain<'_>) -> (Command, PathBuf) {
         program: &program,
         library: &library,
         compiler_library: &library,
+        trust_library: &library,
+        trust_home: &run,
         run: &run,
         compiler_tmp: &run,
         shader_cache: &run,
@@ -79,7 +81,7 @@ fn plain_command(dir: &Path, with: &Plain<'_>) -> (Command, PathBuf) {
     let compiler = [p.compiler, own("allow process-exec"), own("allow file-read*")].concat();
     assert!(p.app.contains(with.profile.0));
     let app = p.app.replacen(with.profile.0, with.profile.1, 1);
-    for (name, text) in [("app.sb", app), ("compiler.sb", compiler), ("gpu.sb", p.gpu)] {
+    for (name, text) in [("app.sb", app), ("compiler.sb", compiler.clone()), ("trustd.sb", compiler), ("gpu.sb", p.gpu)] {
         std::fs::write(control.join(name), text).expect("a profile");
     }
     let mut c = Command::new(launcher);
@@ -88,6 +90,10 @@ fn plain_command(dir: &Path, with: &Plain<'_>) -> (Command, PathBuf) {
         .arg(&control)
         .arg(&compiler_program)
         .arg(&library)
+        // The same program stands in for trustd.
+        .arg(&compiler_program)
+        .arg(&library)
+        .arg(&run)
         .args(["0", "A=b", "--"])
         .arg(&program)
         .args(with.app.2);

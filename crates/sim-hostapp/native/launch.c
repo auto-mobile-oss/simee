@@ -1,9 +1,9 @@
 // The Mac half of host_app for iOS: serves the GPU to one app built for the simulator, and starts it with no way to reach the
 // Mac's own daemons. Nothing is registered with launchd: the app gets the services' ports as registered Mach ports.
 //
-//   launch CONTROL COMPILER COMPILER_LIBRARY NETWORK K=V... -- PROGRAM [ARG...]
+//   launch CONTROL COMPILER COMPILER_LIBRARY TRUSTD TRUSTD_LIBRARY TRUSTD_HOME NETWORK K=V... -- PROGRAM [ARG...]
 //
-// CONTROL is a directory the app can't read, with the three profiles (app.sb, compiler.sb, gpu.sb). This writes there, in
+// CONTROL is a directory the app can't read, with the four profiles (app.sb, compiler.sb, trustd.sb, gpu.sb). This writes there, in
 // `ended`, how it went: `exit N`, `signal N`, `unavailable NAME`, `unconfined WHY` or `failed WHY`; and in `app`, the app's PID
 // and when it started, which name it together. It ends the app and itself when the process that started it is gone.
 //
@@ -31,7 +31,7 @@
 #include <xpc/xpc.h>
 
 static int ended = -1; // CONTROL/ended, open before this process confines itself
-static pid_t app, compiler;
+static pid_t app, compiler, trust;
 static pthread_mutex_t starting = PTHREAD_MUTEX_INITIALIZER; // held from before a child starts until its PID is above
 
 static void tell(const char *format, ...) {
@@ -43,6 +43,7 @@ static void tell(const char *format, ...) {
 __attribute__((noreturn)) static void stop(const char *kind, const char *what) {
   tell("%s %s\n", kind, what);
   if (compiler > 0) kill(compiler, SIGKILL);
+  if (trust > 0) kill(trust, SIGKILL);
   if (app > 0) kill(app, SIGKILL);
   _exit(1);
 }
@@ -228,29 +229,39 @@ static void said(int report) {
   line[n] = 0;
   tell("%s", line);
   if (compiler > 0) kill(compiler, SIGKILL);
+  if (trust > 0) kill(trust, SIGKILL);
   if (app > 0) kill(app, SIGKILL);
   _exit(1);
 }
 
-// The runtime's shader compiler. It has no launchd to listen with either: the library put into it sends its port here.
-// It takes as long to load as an app, so nothing waits for it here: await_compiler does, on a thread of its own.
+// The runtime's shader compiler and its trustd. Neither has launchd to listen with: the library put into each sends its port
+// here. They take as long to load as an app, so nothing waits for them here: await_services does, on a thread of its own.
 #define COMPILER_MS 20000
-static mach_port_t inbox;
-static int compiler_report;
-static void start_compiler(const char *self, const char *control, char *program, const char *library, char **env) {
-  mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &inbox);
-  mach_port_insert_right(mach_task_self(), inbox, inbox, MACH_MSG_TYPE_MAKE_SEND);
-  char *own[256], *run[] = {program, NULL}, *profile;
+struct service {
+  const char *silent; // how a run ends that asks for one that didn't come
+  mach_port_t inbox, port;
+  int report;
+};
+static struct service services[2] = {{.silent = "the runtime's shader compiler didn't answer"}, {.silent = "the runtime's trustd didn't answer"}};
+static void start_service(struct service *it, pid_t *pid, const char *self, const char *profile, char *program,
+                          const char *library, const char *home, const char *network, char **env) {
+  mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &it->inbox);
+  mach_port_insert_right(mach_task_self(), it->inbox, it->inbox, MACH_MSG_TYPE_MAKE_SEND);
+  char *own[256], *run[] = {program, NULL};
   int n = 0;
-  for (char **e = env; *e && n < 250; e++)
-    if (strncmp(*e, "DYLD_INSERT_LIBRARIES=", 22)) own[n++] = *e;
+  for (char **e = env; *e && n < 240; e++)
+    if (strncmp(*e, "DYLD_INSERT_LIBRARIES=", 22) && !(home && (!strncmp(*e, "HOME=", 5) || !strncmp(*e, "CFFIXED_USER_HOME=", 18) || !strncmp(*e, "TMPDIR=", 7))))
+      own[n++] = *e;
   asprintf(&own[n++], "DYLD_INSERT_LIBRARIES=%s", library);
+  if (home) {
+    asprintf(&own[n++], "HOME=%s", home);
+    asprintf(&own[n++], "CFFIXED_USER_HOME=%s", home);
+    asprintf(&own[n++], "TMPDIR=%s", home);
+  }
   own[n] = NULL;
-  asprintf(&profile, "%s/compiler.sb", control);
   pthread_mutex_lock(&starting);
-  compiler =
-      start(self, (struct child){.profile = profile, .network = "0", .env = own, .run = run, .ports = &inbox, .port_count = 1},
-            &compiler_report);
+  *pid = start(self, (struct child){.profile = profile, .network = network, .env = own, .run = run, .ports = &it->inbox, .port_count = 1},
+               &it->report);
   pthread_mutex_unlock(&starting);
 }
 struct message {
@@ -259,44 +270,49 @@ struct message {
   mach_msg_port_descriptor_t port;
   char room[256];
 };
-// The port that the compiler sent, or none within `ms`.
-static mach_port_t compiler_port(mach_msg_timeout_t ms) {
+// The port that a service sent, or none within `ms`.
+static mach_port_t port_of(struct service *it, mach_msg_timeout_t ms) {
   struct message m = {0};
-  return mach_msg(&m.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, inbox, ms, 0) ? MACH_PORT_NULL : m.port.name;
+  return mach_msg(&m.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, it->inbox, ms, 0) ? MACH_PORT_NULL : m.port.name;
 }
-// Waits for the compiler's port, then names it to whoever asks at `asked`, for as long as the app runs. The app is the one that
-// asks: whatever it sends is thrown away, and it gets that one port. A compiler that doesn't come ends a run only when the app
-// asks for it: most apps build no shader.
-static void await_compiler(mach_port_t asked) {
-  said(compiler_report);
-  mach_port_t it = compiler_port(COMPILER_MS);
+// Waits for the services' ports, then names one to whoever asks at `asked`, for as long as the app runs. The app is the one that
+// asks: of what it sends only which service it means is read, and it gets that one port. A service that doesn't come ends a run
+// only when the app asks for it: most apps build no shader and check no certificate.
+static void await_services(mach_port_t asked) {
+  for (int i = 0; i < 2; i++) {
+    if (!services[i].inbox) continue; // not started
+    said(services[i].report);
+    services[i].port = port_of(&services[i], COMPILER_MS);
+  }
   struct message m;
   for (;;) {
     memset(&m, 0, sizeof m);
     if (mach_msg(&m.head, MACH_RCV_MSG, 0, sizeof m, asked, MACH_MSG_TIMEOUT_NONE, 0)) continue; // too large: it is gone
     mach_port_t to = m.head.msgh_remote_port;
     int once = MACH_MSGH_BITS_REMOTE(m.head.msgh_bits) == MACH_MSG_TYPE_PORT_SEND_ONCE;
+    int which = m.head.msgh_id;
     if (once) m.head.msgh_remote_port = MACH_PORT_NULL;
     mach_msg_destroy(&m.head);
     if (!once) continue;
-    if (!it && !(it = compiler_port(0))) stop("failed", "the runtime's shader compiler didn't answer");
+    struct service *it = &services[which == 1];
+    if (it->inbox && !it->port && !(it->port = port_of(it, 0))) stop("failed", it->silent);
     m.head = (mach_msg_header_t){.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0, 0, MACH_MSGH_BITS_COMPLEX),
                                  .msgh_size = offsetof(struct message, room),
                                  .msgh_remote_port = to};
     m.body.msgh_descriptor_count = 1;
-    m.port = (mach_msg_port_descriptor_t){.name = it, .disposition = MACH_MSG_TYPE_COPY_SEND, .type = MACH_MSG_PORT_DESCRIPTOR};
+    m.port = (mach_msg_port_descriptor_t){.name = it->port, .disposition = MACH_MSG_TYPE_COPY_SEND, .type = MACH_MSG_PORT_DESCRIPTOR};
     if (mach_msg(&m.head, MACH_SEND_MSG | MACH_SEND_TIMEOUT, m.head.msgh_size, 0, 0, 0, 0)) mach_msg_destroy(&m.head);
   }
 }
 
 int main(int argc, char **argv) {
   if (argc > 6 && !strcmp(argv[1], "--confine")) return confine(argv + 2);
-  if (argc < 7) {
-    fprintf(stderr, "usage: launch CONTROL COMPILER COMPILER_LIBRARY NETWORK K=V... -- PROGRAM [ARG...]\n");
+  if (argc < 10) {
+    fprintf(stderr, "usage: launch CONTROL COMPILER COMPILER_LIBRARY TRUSTD TRUSTD_LIBRARY TRUSTD_HOME NETWORK K=V... -- PROGRAM [ARG...]\n");
     return 2;
   }
-  const char *self = argv[0], *control = argv[1], *network = argv[4];
-  char path[1024], **env = argv + 5, **run = env, *profile, why[1024];
+  const char *self = argv[0], *control = argv[1], *network = argv[7];
+  char path[1024], **env = argv + 8, **run = env, *profile, why[1024];
   while (*run && strcmp(*run, "--")) run++;
   if (!*run || !run[1]) return 2;
   *run++ = NULL;
@@ -313,7 +329,13 @@ int main(int argc, char **argv) {
   listener_port = need(RTLD_DEFAULT, "xpc_endpoint_copy_listener_port_4sim");
   need(RTLD_DEFAULT, "sandbox_init"); // for `confined`, here and in each child
   watch_parent();
-  start_compiler(self, control, argv[2], argv[3], env);
+  char *compiler_profile, *trust_profile;
+  asprintf(&compiler_profile, "%s/compiler.sb", control);
+  asprintf(&trust_profile, "%s/trustd.sb", control);
+  start_service(&services[0], &compiler, self, compiler_profile, argv[2], argv[3], NULL, "0", env);
+  // Only an app with the network has connections to check. trustd gets the network with it: that is how it hears that a
+  // certificate was revoked.
+  if (atoi(network)) start_service(&services[1], &trust, self, trust_profile, argv[4], argv[5], argv[6], network, env);
   mach_port_t asked;
   mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &asked);
   mach_port_insert_right(mach_task_self(), asked, asked, MACH_MSG_TYPE_MAKE_SEND);
@@ -332,7 +354,7 @@ int main(int argc, char **argv) {
   const char *hole = leaks(path, 0);
   if (hole) stop("unconfined", hole);
   dispatch_async(dispatch_queue_create("compiler", NULL), ^{
-    await_compiler(asked);
+    await_services(asked);
   });
   if (kill(app, SIGCONT)) stop("failed", "the app couldn't be let go");
   said(report);
@@ -340,6 +362,7 @@ int main(int argc, char **argv) {
   while (waitpid(app, &status, 0) < 0 && errno == EINTR) {
   }
   if (compiler > 0) kill(compiler, SIGKILL);
+  if (trust > 0) kill(trust, SIGKILL);
   if (WIFSIGNALED(status)) tell("signal %d\n", WTERMSIG(status));
   else tell("exit %d\n", WEXITSTATUS(status));
   return 0;

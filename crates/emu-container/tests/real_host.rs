@@ -107,6 +107,9 @@ fn plan_in(dir: &Path, rootfs: PathBuf) -> (Plan, IdMap, bool) {
         adb_port: free_port(),
         adb_auth: AdbAuth::Disabled,
         screen: None,
+        vulkan: None,
+        // The launch itself fails when the host doesn't set them.
+        limits: simee_emu_container::cgroup::Limits { memory: Some(1 << 30), cpus: Some(2) },
     };
     match launch::plan(&spec, &FsView, idmap.clone(), helper()) {
         Ok(p) => (p, idmap, true),
