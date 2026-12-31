@@ -167,23 +167,86 @@ impl HostView {
             2 => exchange!(AtomicU16, u16),
             4 => exchange!(AtomicU32, u32),
             8 => exchange!(AtomicU64, u64),
-            16 if offset.is_multiple_of(16) => {
-                let _held = WIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut now = [0; 16];
-                self.read(offset, &mut now);
-                let same = u128::from_le_bytes(now) == current;
-                if same {
-                    self.write(offset, &new.to_le_bytes());
-                }
-                same
-            }
+            // SAFETY: 16 bytes of the range (checked), aligned (checked).
+            16 if p.cast::<u128>().is_aligned() => unsafe { exchange_16(p, current, new) },
             _ => return None,
         })
     }
 }
 
-/// What makes 16-byte compare-and-exchanges one step against each other.
-static WIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Stores `new` at `p` if its 16 bytes hold `current`, as one step against every other access
+/// to them, and says whether it did.
+///
+/// # Safety
+/// `p` is 16-byte aligned, and its 16 bytes are mapped, readable and writable.
+#[cfg(target_arch = "aarch64")]
+unsafe fn exchange_16(p: *mut u8, current: u128, new: u128) -> bool {
+    let failed: u32;
+    // SAFETY: the caller's `p`. The exclusive pair and the store-release to the same address are
+    // the architecture's 16-byte atomic, with no instruction between them that touches memory.
+    unsafe {
+        std::arch::asm!(
+            "2:",
+            "ldaxp {low}, {high}, [{p}]",
+            "cmp {low}, {was_low}",
+            "ccmp {high}, {was_high}, #0, eq",
+            "b.ne 3f",
+            "stlxp {failed:w}, {new_low}, {new_high}, [{p}]",
+            "cbnz {failed:w}, 2b",
+            "b 4f",
+            "3:",
+            "clrex",
+            "mov {failed:w}, #1",
+            "4:",
+            p = in(reg) p,
+            was_low = in(reg) current as u64,
+            was_high = in(reg) (current >> 64) as u64,
+            new_low = in(reg) new as u64,
+            new_high = in(reg) (new >> 64) as u64,
+            low = out(reg) _,
+            high = out(reg) _,
+            failed = out(reg) failed,
+            options(nostack),
+        );
+    }
+    failed == 0
+}
+
+/// As on arm64.
+///
+/// # Safety
+/// As on arm64.
+#[cfg(target_arch = "x86_64")]
+unsafe fn exchange_16(p: *mut u8, current: u128, new: u128) -> bool {
+    if std::arch::is_x86_feature_detected!("cmpxchg16b") {
+        // SAFETY: the caller's `p`, and the CPU has the instruction.
+        return unsafe { core::arch::x86_64::cmpxchg16b(p.cast(), current, new, Ordering::SeqCst, Ordering::SeqCst) } == current;
+    }
+    // SAFETY: the caller's.
+    unsafe { exchange_16_locked(p, current, new) }
+}
+
+/// Where there is no such instruction: one step only against other calls of this.
+///
+/// # Safety
+/// As [`exchange_16`].
+#[cfg(not(target_arch = "aarch64"))]
+unsafe fn exchange_16_locked(p: *mut u8, current: u128, new: u128) -> bool {
+    static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut now = [0; 16];
+    // SAFETY: the caller's `p`; `now` is a local of 16 bytes.
+    unsafe { std::ptr::copy_nonoverlapping(p, now.as_mut_ptr(), 16) };
+    let same = u128::from_le_bytes(now) == current;
+    if same {
+        // SAFETY: as above, the other way.
+        unsafe { std::ptr::copy_nonoverlapping(new.to_le_bytes().as_ptr(), p, 16) };
+    }
+    same
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+use exchange_16_locked as exchange_16;
 
 /// A contiguous block of guest RAM.
 ///
@@ -947,8 +1010,9 @@ impl GuestRam {
 impl GuestRam {
     /// Stores `new` if the `size` bytes (1, 2, 4, 8 or 16) at `addr`, aligned to their size, hold
     /// `current`, and says whether it did: the atomics of a CPU that emu runs itself. 16 bytes are
-    /// one step only against other calls of this, not against a plain write. `None` outside the RAM,
-    /// misaligned or of another size.
+    /// one step where the host has a compare-and-exchange of that size (arm64, and x86-64 with
+    /// `cmpxchg16b`, which every one this runs on has). `None` outside the RAM, misaligned or of
+    /// another size.
     pub fn compare_exchange(&self, addr: u64, size: u8, current: u128, new: u128) -> Option<bool> {
         use std::sync::atomic::AtomicU8;
         const O: Ordering = Ordering::SeqCst;
@@ -965,14 +1029,10 @@ impl GuestRam {
             4 => exchange!(AtomicU32, u32),
             8 => exchange!(AtomicU64, u64),
             16 if addr.is_multiple_of(16) => {
-                let _held = WIDE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut now = [0; 16];
-                self.read(addr, &mut now).ok()?;
-                let same = u128::from_le_bytes(now) == current;
-                if same {
-                    self.write(addr, &new.to_le_bytes()).ok()?;
-                }
-                same
+                let p = self.host_range(addr, 16)?.as_ptr();
+                // SAFETY: 16 bytes of the RAM, at a guest address that is a multiple of 16, which
+                // the host address is too: the RAM begins at a page in both.
+                unsafe { exchange_16(p, current, new) }
             }
             _ => return None,
         };
