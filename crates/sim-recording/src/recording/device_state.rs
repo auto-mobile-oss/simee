@@ -14,6 +14,7 @@
 //! - [`Coalescer`] makes the rows from a source's readings: late ones put in order, repeats left out.
 //! - [`DeviceStates`] is a track read back. Its [`DeviceStates::parse`] needs no file.
 
+#[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -327,6 +328,7 @@ impl DeviceStates {
     }
 
     /// The track in the file at `path`.
+    #[cfg(not(target_family = "wasm"))]
     pub fn read(path: &Path) -> std::io::Result<DeviceStates> {
         Ok(DeviceStates::parse(&std::fs::read(path)?))
     }
