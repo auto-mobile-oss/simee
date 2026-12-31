@@ -56,7 +56,7 @@ dpkg-deb -x "$dir/$kernel_deb" "$dir/kernel"
 # The guest host's userland: the libraries the renderer and lavapipe need (docs/android.md).
 docker build -q -t simee-kvm-android - <<'DOCKER'
 FROM ubuntu:24.04
-RUN apt-get update -q && apt-get install -yq --no-install-recommends adb iproute2 libvulkan1
+RUN apt-get update -q && apt-get install -yq --no-install-recommends iproute2 libvulkan1
 DOCKER
 id=$(docker create simee-kvm-android)
 docker export "$id" | sudo tar -x -C "$dir/rootfs"
@@ -77,18 +77,21 @@ mount -t tmpfs tmpfs /dev/shm
 mount -t tmpfs tmpfs /tmp
 ip link set lo up
 export HOME=/root ANDROID_HOME=$dir/sdk ANDROID_SDK_ROOT=$dir/sdk ANDROID_AVD_HOME=$dir/avd
-# simee publishes no arm64 Linux adb yet (#2238), so the distro's.
-adb=adb
 ls -l /dev/kvm || echo "kvm-android host: no /dev/kvm"
 emu -accel-check
-emu -avd kvm -no-window -no-audio -no-snapshot -cores 4 -memory 2048 -show-kernel &
+emu -avd kvm -no-window -no-audio -no-snapshot -cores 4 -memory 2048 -show-kernel > >(tee /tmp/emu.log) 2>&1 &
 pid=\$!
 verdict=FAIL
 n=0
 while [ -d /proc/\$pid ]; do
-  if [ "\$(timeout 60 \$adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
-    echo "kvm-android host: sys.boot_completed=1 after \$SECONDS s"
-    \$adb -s emulator-5554 exec-out screencap -p >/tmp/screen.png && echo "kvm-android host: screenshot \$(stat -c %s /tmp/screen.png) bytes"
+  # emu reports boot completion itself and its console takes the screenshot: no adb.
+  if grep -q 'emu: boot completed in ' /tmp/emu.log; then
+    echo "kvm-android host: boot completed after \$SECONDS s"
+    exec 3<>/dev/tcp/127.0.0.1/5554
+    printf 'auth %s\\nscreenshot /tmp/screen.png\\nquit\\n' "\$(cat /root/.emulator_console_auth_token)" >&3
+    timeout 60 cat <&3
+    exec 3<&-
+    [ -s /tmp/screen.png ] && echo "kvm-android host: screenshot \$(stat -c %s /tmp/screen.png) bytes"
     verdict=PASS
     break
   fi
