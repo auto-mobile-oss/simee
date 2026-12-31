@@ -46,4 +46,12 @@ structure Entry where
   size : Std.U64
   kind : Kind
 
+/-- [simee_emu_rammap::Windows]
+    Source: 'crates/emu-rammap/src/lib.rs', lines 179:0-183:1
+    Visibility: public -/
+structure Windows where
+  low_top : Std.U64
+  high_bottom : Std.U64
+  high_top : Std.U64
+
 end simee.rammap

@@ -183,6 +183,7 @@ internal object PrototypeBundleCapabilities {
   private fun platform(refs: PrototypeBundleReferences, caps: MutableSet<String>) {
     val declared = ((refs.spec["requires"] as? JsonObject)?.get("platform") as? JsonArray).orEmpty()
     if (declared.isNotEmpty() || "platform" in refs.spec) caps.add("prototype_platform_v1")
+    if (PrototypeOAuth.isOAuth(refs.spec["auth"])) caps.add(PrototypeOAuth.CAPABILITY)
     for (name in declared) {
       text(name)
         ?.let { text(PrototypePlatformModules.module(it)?.get("capability")) }

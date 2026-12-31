@@ -440,6 +440,9 @@ wherever a link or an `#include` of the app leads.
 - HTTPS needs `--network` or `--no-sandbox`. The runtime's own `trustd` then checks certificates, as on a simulator: an expired, self-signed or
   wrong-name certificate fails (`NSURLErrorDomain` -1202). No certificate you added to a device is there. Plain HTTP works too, but an app
   that keeps App Transport Security on refuses it itself.
+- `dns` (`--dns` as JSON) works as on Android: `hosts` answers a name before anyone is asked, and `servers` are asked over UDP for every other
+  name but `localhost` and `.local`. `URLSession`, `NWConnection`, `getaddrinfo` and `DNSServiceGetAddrInfo` go by it. There is no TCP
+  retry for an answer that is cut off, and an app that sends its own DNS packets is not redirected.
 - The keychain. Its calls fail; with `--network` they answer `errSecUnimplemented` (-4).
 - One screen: light theme, portrait, one window.
 - An `observe` or `screenshot` as the very first step may miss an element that the app names late, a moment after iOS's accessibility libraries

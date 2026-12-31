@@ -164,6 +164,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-api]
 opt-level = 0
+[profile.ci.package.simee-api-android]
+opt-level = 0
 [profile.ci.package.simee-api-base]
 opt-level = 0
 [profile.ci.package.simee-api-camera]

@@ -120,7 +120,7 @@ const jobs = [
     packages: ["simee-netshape", "simee-mcp", "simee-api", "simee-api-record", "simee-api-stream", "simee-camera"],
   }),
   // wasm
-  check({ report: "wasm", when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
+  check({ report: "wasm", when: rust && (has("simee-core") || has("simee-body") || has("simee-recording")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body", "simee-recording"] }),
   // mac-cross-lint (root workspace, then the desktop's)
   lint({ report: "mac-lint", when: rust, ...mac }),
   // `docs`, not `rustdoc`: with a `cfg`, mek's `rustdoc` takes its own `with-cfg` for rustdoc and fails (2026-12-26).
@@ -152,6 +152,7 @@ const MAC_CRATES = [
   "simee",
   "simee-android",
   "simee-api",
+  "simee-api-android",
   "simee-api-base",
   "simee-api-camera",
   "simee-api-core",

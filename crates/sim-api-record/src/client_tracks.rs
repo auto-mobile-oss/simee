@@ -579,7 +579,7 @@ impl Running<'_> {
         let unwritten = |e: io::Error| format!("the rows weren't written: manifest: {e}");
         if track.listed.as_ref().is_some_and(|look| named.is(look)) {
             let _held = Held::of(self.dir).map_err(unwritten)?;
-            self.recording(&self.store.open(self.device, self.id).map_err(unwritten)?.manifest)?;
+            self.recording(&self.store.open_held(self.device, self.id).map_err(unwritten)?.manifest)?;
             return Ok((self.write(track, named, rows)?, None));
         }
         let mut written = None;

@@ -105,6 +105,22 @@ fn segments_are_copied_into_one_file_without_ffmpeg() {
 }
 
 #[test]
+fn a_ring_save_with_a_rebuilt_manifest_has_its_frames() {
+    let rig = Rig::new();
+    let id = recording(&rig, 650_000 * MS);
+    let dir = rig.rec.store.dir("pixel", &id).unwrap();
+    let list: String = (0..3u64).map(|seq| format!("{{\"seq\":{seq},\"t_ns\":{}}}\n", (100 + seq * 2_000) * MS)).collect();
+    std::fs::write(dir.join("video/index.jsonl"), list).unwrap();
+    // What the rebuilt manifest doesn't know.
+    rig.rec.store.update("pixel", &id, |m| m.video.as_mut().unwrap().tfdt_base_ns = 0).unwrap();
+    let path = rig.root.join("save.mp4");
+    let r = export(&rig, &id, &path, json!({})).unwrap();
+    assert_eq!((r["start_ns"].as_u64(), r["duration_ns"].as_u64()), (Some(100 * MS), Some(6_900 * MS)), "{r}");
+    let frames: Vec<u8> = (1..=12).flat_map(|n| stored(n, n % 2 == 1)).collect();
+    assert_eq!(media(&std::fs::read(&path).unwrap()), frames);
+}
+
+#[test]
 fn a_range_starts_at_the_keyframe_before_it_and_ends_where_asked() {
     let rig = Rig::new();
     let id = recording(&rig, 0);

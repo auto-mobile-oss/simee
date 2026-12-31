@@ -9,7 +9,7 @@ use rustix::fs::{MemfdFlags, Mode, OFlags};
 use crate::attr::{self, Attr};
 use crate::caller::Caller;
 use crate::errno::{Errno, Result};
-use crate::filter::{CLOCK_REALTIME_ALARM, HOST, SO_RCVBUFFORCE};
+use crate::filter::{CLOCK_REALTIME_ALARM, HEAP_ALLOC, HOST, SO_RCVBUFFORCE};
 use crate::loops::{self, Loops};
 use crate::table::{Object, Table};
 use crate::{mounts, sys};
@@ -74,6 +74,8 @@ impl Supervisor {
         let (nr, a) = (call.nr as u32, &call.args);
         if nr == HOST.mount {
             mounts::on_mount(caller, &self.loops, a)
+        } else if nr == HOST.ioctl && a[1] as u32 == HEAP_ALLOC {
+            self.on_heap(caller, call.id, a[0] as i32, a[2])
         } else if nr == HOST.ioctl {
             self.on_loop(caller, a[0] as i32, a[1] as u32, a[2])
         } else if nr == HOST.bpf {
@@ -123,6 +125,28 @@ impl Supervisor {
             // Block sizes, direct I/O and the like: there is no device to set them on.
             _ => {}
         }
+        Ok(Some(0))
+    }
+
+    /// A buffer from the stand-in for the host's DMA-BUF heap, which only host root may open: shared memory, all that
+    /// programs which draw and encode on the CPU ask of one. A real heap's answer is the kernel's.
+    fn on_heap(&self, caller: &Caller, id: u64, fd: i32, at: u64) -> Result<Option<i64>> {
+        let heap = rustix::fs::fstat(caller.descriptor(fd)?)?;
+        if !rustix::fs::FileType::from_raw_mode(heap.st_mode).is_file() || !caller.path_of(fd)?.starts_with("/dev/dma_heap/") {
+            return Ok(None);
+        }
+        // `struct dma_heap_allocation_data`: the length, then the descriptor and its flags.
+        let mut request = [0; 16];
+        caller.read(at, &mut request)?;
+        let len = u64::from_ne_bytes(std::array::from_fn(|i| request[i]));
+        let flags = OFlags::from_bits_retain(u32::from_ne_bytes(std::array::from_fn(|i| request[12 + i])) as _);
+        if len == 0 || i64::try_from(len).is_err() {
+            return Err(Errno::INVAL);
+        }
+        let buffer = rustix::fs::memfd_create("simee-buffer", MemfdFlags::CLOEXEC)?;
+        rustix::fs::ftruncate(&buffer, len)?;
+        let theirs = sys::give(self.listener(), id, buffer.as_fd(), flags.contains(OFlags::CLOEXEC))?;
+        caller.write(at + 8, &(theirs as u32).to_ne_bytes())?;
         Ok(Some(0))
     }
 

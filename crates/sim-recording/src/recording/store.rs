@@ -197,7 +197,15 @@ impl RecordingStore {
     }
 
     /// Reads one recording's manifest. A manifest from a newer simee is `Unsupported`, naming it.
+    /// The caller must not hold `manifest.lock` ([`Self::open_held`]).
     pub fn open(&self, device: &str, id: &str) -> io::Result<Recording> {
+        let dir = self.dir(device, id)?;
+        let manifest = read_settled(&dir)?;
+        Ok(Recording { manifest, dir })
+    }
+
+    /// [`Self::open`] for a caller that holds the recording's `manifest.lock`.
+    pub fn open_held(&self, device: &str, id: &str) -> io::Result<Recording> {
         let dir = self.dir(device, id)?;
         let manifest = read_manifest(&dir)?;
         Ok(Recording { manifest, dir })
@@ -206,7 +214,7 @@ impl RecordingStore {
     /// Every readable recording (of `device`, or all), newest first. A directory with no readable
     /// manifest is skipped here; [`Self::recover`] rebuilds it.
     pub fn list(&self, device: Option<&str>) -> io::Result<Vec<Manifest>> {
-        let mut out: Vec<Manifest> = self.entries(device)?.into_iter().filter_map(|(_, _, dir)| read_manifest(&dir).ok()).collect();
+        let mut out: Vec<Manifest> = self.entries(device)?.into_iter().filter_map(|(_, _, dir)| read_settled(&dir).ok()).collect();
         out.sort_by(|a, b| b.id.cmp(&a.id));
         Ok(out)
     }
@@ -330,7 +338,7 @@ impl RecordingStore {
             .entries(device)?
             .into_iter()
             .map(|(device, id, dir)| {
-                let manifest = read_manifest(&dir).ok();
+                let manifest = read_settled(&dir).ok();
                 let bytes = dir_bytes(&dir);
                 let holds = hold::active(&dir, hold::now_ms());
                 let held_bytes = match &manifest {
@@ -511,6 +519,19 @@ fn is_empty_husk(dir: &Path) -> bool {
 
 pub(super) fn read_manifest(dir: &Path) -> io::Result<Manifest> {
     Manifest::parse(&fs::read(dir.join(MANIFEST))?)
+}
+
+/// [`read_manifest`] for a caller that doesn't hold `manifest.lock`: a manifest that isn't there is
+/// looked for once more under the lock, where no writer is halfway. Windows has been seen to say "not
+/// found" of a recording that was being written.
+pub(super) fn read_settled(dir: &Path) -> io::Result<Manifest> {
+    match read_manifest(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let _lock = open_lock(dir, false)?;
+            read_manifest(dir)
+        }
+        read => read,
+    }
 }
 
 /// Writes `manifest.json` atomically. Private to this module: callers hold `manifest.lock`.
@@ -732,6 +753,67 @@ mod tests {
         assert_eq!(store.delete("dev-a", &a.manifest.id).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(store.update("dev-a", &a.manifest.id, |_| ()).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(store.list(None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_holder_of_the_lock_is_told_at_once_that_a_manifest_is_missing() {
+        let tmp = Tmp::new("held");
+        let store = tmp.store();
+        let made = make(&store, "d", 1_795_000_000, OriginKind::Manual);
+        let _lock = open_lock(&made.dir, false).unwrap();
+        fs::remove_file(made.dir.join(MANIFEST)).unwrap();
+        assert_eq!(store.open_held("d", &made.manifest.id).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_manifest_missing_while_its_writer_holds_the_lock_is_waited_for() {
+        let tmp = Tmp::new("settled");
+        let store = tmp.store();
+        let made = make(&store, "d", 1_795_000_000, OriginKind::Manual);
+        let (file, away) = (made.dir.join(MANIFEST), made.dir.join("away"));
+        let lock = open_lock(&made.dir, false).unwrap();
+        fs::rename(&file, &away).unwrap();
+        thread::scope(|s| {
+            let open = s.spawn(|| store.open("d", &made.manifest.id));
+            let list = s.spawn(|| store.list(Some("d")));
+            thread::sleep(std::time::Duration::from_millis(100));
+            fs::rename(&away, &file).unwrap();
+            drop(lock);
+            assert_eq!(open.join().unwrap().unwrap().manifest, made.manifest);
+            assert_eq!(list.join().unwrap().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_manifest_being_rewritten_can_be_read_all_the_time() {
+        let tmp = Tmp::new("reread");
+        let store = tmp.store();
+        let id = make(&store, "d", 1_795_000_000, OriginKind::Manual).manifest.id;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        thread::scope(|s| {
+            let readers: Vec<_> = (0..3)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut failed = Vec::new();
+                        while !done.load(Ordering::Relaxed) {
+                            failed.extend(store.open("d", &id).err());
+                        }
+                        failed
+                    })
+                })
+                .collect();
+            let written: Vec<_> = (0..100).filter_map(|_| store.update("d", &id, |m| m.keep = !m.keep).err()).collect();
+            done.store(true, Ordering::Relaxed);
+            let read: Vec<_> = readers.into_iter().flat_map(|r| r.join().unwrap()).collect();
+            assert!(
+                written.is_empty() && read.is_empty(),
+                "{} writes failed: {:?}; {} reads failed: {:?}",
+                written.len(),
+                written.first(),
+                read.len(),
+                read.first()
+            );
+        });
     }
 
     #[test]
