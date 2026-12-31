@@ -96,18 +96,6 @@ fn bitfield(op: Op, sf: bool, old: u64, source: u64, immr: u8, imms: u8) -> u64 
     }
 }
 
-/// CRC32 of `count` bytes of `value` into `sum`, bit-reflected.
-fn crc(polynomial: u32, sum: u32, value: u64, count: u32) -> u32 {
-    let mut sum = sum;
-    for byte in value.to_le_bytes().iter().take(count as usize) {
-        sum ^= u32::from(*byte);
-        for _ in 0..8 {
-            sum = (sum >> 1) ^ (polynomial & 0u32.wrapping_sub(sum & 1));
-        }
-    }
-    sum
-}
-
 fn divide(sf: bool, signed: bool, x: u64, y: u64) -> u64 {
     if y == 0 {
         0
@@ -279,14 +267,14 @@ fn registers(cpu: &mut CpuState, op: Op, sf: bool, rn: Reg, rm: Reg, ra: Reg) ->
         Smulh => ((i128::from(x as i64) * i128::from(y as i64)) >> 64) as u64,
         Umulh => ((u128::from(x) * u128::from(y)) >> 64) as u64,
         Crc32b | Crc32h | Crc32w | Crc32x | Crc32cb | Crc32ch | Crc32cw | Crc32cx => {
-            let polynomial = if matches!(op, Crc32b | Crc32h | Crc32w | Crc32x) { 0xedb8_8320 } else { 0x82f6_3b78 };
+            let polynomial = if matches!(op, Crc32b | Crc32h | Crc32w | Crc32x) { crate::crc::IEEE } else { crate::crc::CASTAGNOLI };
             let count = match op {
                 Crc32b | Crc32cb => 1,
                 Crc32h | Crc32ch => 2,
                 Crc32w | Crc32cw => 4,
                 _ => 8,
             };
-            u64::from(crc(polynomial, read(cpu, false, rn) as u32, read(cpu, count == 8, rm), count))
+            u64::from(crate::crc::crc(polynomial, read(cpu, false, rn) as u32, read(cpu, count == 8, rm), count))
         }
         _ => return Err(Exception::undefined()),
     })

@@ -9,6 +9,7 @@ software TLB, floating point and Advanced SIMD with the extensions the ID regist
 watchpoints and single step, SError.
 
 - `atomic.rs` (exclusives, ordered accesses, compare-and-swap and the other atomics)
+- `crc.rs` (CRC32 and CRC32C of a register's bytes, by table)
 - `crypto.rs` (AES, SHA-1, SHA-2, SHA-3, SM3 and SM4)
 - `float.rs` (IEEE arithmetic in integers as the manual's pseudocode has it: `FPCR`'s modes, `FPSR`'s flags, BFloat16)
 - `fp.rs` (`CPACR_EL1`'s trap, where each floating point and Advanced SIMD instruction goes, and the scalar ones)
