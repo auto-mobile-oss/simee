@@ -1,0 +1,329 @@
+//! `-backend container` (#210): Android's own programs in a container on the host's kernel, with no
+//! virtual machine (`emu_container`; docs/android.md "Container backend"). The device is an AVD like any
+//! other to the outside: its serial is `emulator-<console port>`, it is in the running instances, and a
+//! console answers. What it runs is the pinned container image, not the AVD's system image. The hardware
+//! emu gives a virtual machine (sensors, modem, battery, camera) isn't there, and its commands say so.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result};
+use emu_container::launch::{self, AdbAuth, Display, GpuMode, Helper, IdMap, Spec};
+use emu_container::{ImageRequest, image, probe::FsView, select};
+
+use crate::container_screen::Screen;
+use crate::{args, console, display_server, instance};
+
+/// `emu`'s hidden first argument: it is the container's helper then (`emu_container::helper`).
+const HELPER: &str = "__container-helper";
+
+/// Runs the helper when this process was started as one.
+pub fn helper(args: &[String]) -> Option<ExitCode> {
+    let [first, request @ ..] = args else { return None };
+    (first == HELPER).then(|| {
+        // It inherits the shutdown signals emu blocks, and Android would inherit them from it.
+        crate::on_signal::unblock();
+        emu_container::helper::main(request)
+    })
+}
+
+/// The Android version of the pinned images, and its API level.
+const ANDROID: (u32, u32) = (15, 35);
+
+/// The console of a device in a container.
+struct Console {
+    avd_name: String,
+    instance_id: Option<String>,
+    stop: Arc<AtomicBool>,
+}
+
+const COMMANDS: [(&str, &str); 5] = [
+    ("help|h|?", "print a list of commands"),
+    ("kill", "kill the emulator instance"),
+    ("quit|exit", "quit control session"),
+    ("ping", "check if the emulator is alive"),
+    ("avd", "control virtual device execution"),
+];
+
+impl console::Served for Console {
+    fn command(&self, words: &[&str]) -> String {
+        match words {
+            [] => String::new(),
+            ["help" | "h" | "?" | "help-verbose", ..] => {
+                let lines: String = COMMANDS.iter().map(|(name, what)| format!("    {name:<16} {what}\r\n")).collect();
+                format!("Android console commands:\r\n\r\n{lines}\r\nOK")
+            }
+            ["ping", ..] => "I am alive!\r\nOK".into(),
+            ["avd", "name", ..] => format!("{}\r\nOK", self.avd_name),
+            ["avd", "id", ..] => format!("{}\r\nOK", self.instance_id.as_ref().unwrap_or(&self.avd_name)),
+            ["avd", "status", ..] => "virtual device is running\r\nOK".into(),
+            [name, ..] if console::is_command(name) => {
+                format!("KO: '{name}' isn't available on a device in a container (docs/android.md, \"Container backend\")")
+            }
+            _ => "KO: unknown command, try 'help'".into(),
+        }
+    }
+
+    fn kill(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Where unpacked images are kept: beside the SDK's own, for every AVD.
+fn images(sdk_root: Option<&Path>) -> Result<PathBuf> {
+    Ok(sdk_root
+        .context("-backend container keeps its image in the Android SDK's directory, and there is none (set ANDROID_HOME)")?
+        .join("simee/container"))
+}
+
+/// Whether the guest draws with lavapipe instead of its image's SwiftShader: only when `-gpu` or, without it, the AVD
+/// names lavapipe. A container has software drivers alone, so every other mode is SwiftShader.
+fn wants_lavapipe(flag: Option<&str>, config: Option<&str>) -> bool {
+    flag.or(config).is_some_and(|mode| matches!(mode, "lavapipe" | "swangle" | "angle_indirect"))
+}
+
+/// simee's lavapipe for Android, installed now when `fetch` allows it and it isn't there.
+fn lavapipe(sdk_root: Option<&Path>, fetch: image::Fetch) -> Result<PathBuf> {
+    let root = sdk_root.context("-gpu lavapipe keeps its driver in the Android SDK's directory, and there is none (set ANDROID_HOME)")?;
+    let pin = emu_sdk::fork::guest_lavapipe_pin()?;
+    if let Some(driver) = emu_sdk::fork::guest_lavapipe(root, &pin) {
+        return Ok(driver);
+    }
+    if fetch == image::Fetch::Denied {
+        anyhow::bail!(
+            "Android's lavapipe isn't installed and downloading is off: pass -container-pull to fetch {} (about 21 MB)",
+            pin.release
+        );
+    }
+    let sdk = emu_sdk::Sdk::new(root.to_path_buf())?;
+    Ok(sdk.install_guest_lavapipe(&pin, emu_sdk::renderer::host(), &emu_sdk::fork::lavapipe_base_url())?)
+}
+
+/// Why this AVD can't be what the container runs.
+fn refuse(avd: &emu_avd::Avd) -> Result<()> {
+    let (android, api) = ANDROID;
+    match avd.api_level() {
+        Some(level) if level == api => Ok(()),
+        level => anyhow::bail!(
+            "-backend container runs Android {android} (API {api}), and {} is {}: use an API {api} AVD",
+            avd.name,
+            level.map_or("of an unknown API level".into(), |l| format!("API {l}"))
+        ),
+    }
+}
+
+/// `-accel-check -backend container`: whether this host can, and each thing it needs.
+pub fn check() -> (bool, String) {
+    let report = emu_container::probe::probe(&FsView);
+    let head =
+        if report.usable() { "a container can run Android on this host's kernel" } else { "this host can't run Android in a container" };
+    (report.usable(), std::iter::once(head.to_owned()).chain(report.lines()).collect::<Vec<_>>().join("\n"))
+}
+
+/// The AVD's screen, as the container's display.
+fn display(avd: &emu_avd::Avd) -> Display {
+    let (width, height, dpi) = avd.lcd();
+    Display { width, height, dpi, fps: Some(avd.vsync_hz()) }
+}
+
+/// Boots the AVD in a container and runs it until it ends, the console's `kill` or a signal.
+pub fn boot(
+    env: &emu_avd::Env,
+    name: &str,
+    opts: &args::Opts,
+    signals: std::sync::mpsc::Receiver<i32>,
+    launched: Instant,
+) -> Result<ExitCode> {
+    let avd = opts.load(env, name)?;
+    let abi = avd.get("abi.type").unwrap_or("");
+    let other = || Err("another backend".to_owned());
+    select::choose(Some(select::Backend::Container), abi, other(), other())?;
+    refuse(&avd)?;
+    opts.warn_ignored();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        std::thread::Builder::new().name("stop-watch".into()).spawn(move || {
+            let asked = || stop.store(true, Ordering::SeqCst);
+            if let Some((sig, _)) = crate::on_signal::watch(&signals, Duration::from_secs(10), asked, || false) {
+                // The container goes with this process (`emu_container::helper`).
+                eprintln!("emu: exiting without waiting for the container");
+                std::process::exit(crate::on_signal::exit_code(sig));
+            }
+        })?;
+    }
+
+    instance::ensure_adb_key();
+    let state = emu_avd::private::private_state_dir(&avd.dir)?;
+    let (console_port, _claim) = instance::claim_ports(opts, &state)?;
+    let adb_port = opts.adb_port.unwrap_or(console_port + 1);
+    let idmap = IdMap::for_host(&FsView, rustix::process::getegid().as_raw())?;
+    let helper = Helper { program: std::env::current_exe().context("finding emu's own file")?, prefix: vec![HELPER.into()] };
+    let arch = std::env::consts::ARCH;
+    let cache = images(avd.sdk_root.as_deref())?;
+    let fetch = if opts.container_pull { image::Fetch::Allowed } else { image::Fetch::Denied };
+    if opts.gpu.as_deref() == Some("host") {
+        eprintln!("emu: a container has no host GPU yet: it draws in software");
+    }
+    let vulkan =
+        wants_lavapipe(opts.gpu.as_deref(), avd.get("hw.gpu.mode")).then(|| lavapipe(avd.sdk_root.as_deref(), fetch)).transpose()?;
+    let at = Instant::now();
+    let paths =
+        emu_container::ensure_image(&ImageRequest { cache: &cache, android: ANDROID.0, arch, fetch, idmap: &idmap, helper: &helper })?;
+    if opts.verbose || at.elapsed() > Duration::from_secs(2) {
+        eprintln!("emu: the container's image is ready ({:.1}s)", at.elapsed().as_secs_f64());
+    }
+    let (img, _) = image::pinned(ANDROID.0, arch).context("no container image for this host")?;
+    let keys = emu_avd::adbkey::android_dir().context("no home directory for adb's key")?;
+    let screen = Screen::create(&state, display(&avd))?;
+    let spec = Spec {
+        dir: state.join("container"),
+        rootfs: paths.rootfs,
+        entrypoint: img.entrypoint.iter().map(|s| (*s).to_owned()).collect(),
+        display: display(&avd),
+        gpu: GpuMode::Guest,
+        props: vec![],
+        adb_port,
+        adb_auth: AdbAuth::host_keys(&keys)?,
+        screen: Some(screen.file().to_owned()),
+        vulkan,
+    };
+    if opts.wipe_data {
+        launch::remove_tree(&idmap, Some(&helper), &spec.dir)?;
+    }
+    let plan = launch::plan(&spec, &FsView, idmap, helper)?;
+    if opts.verbose {
+        eprintln!("emu: container network: {:?}\nemu: container init: {}", plan.net.uplink, plan.init.join(" "));
+    }
+    let console = Console { avd_name: avd.name.clone(), instance_id: opts.instance_id.clone(), stop: stop.clone() };
+    console::serve(console_port, console)?;
+    if let Some(spec) = &opts.report_console {
+        crate::report_console::report(spec, console_port).map_err(anyhow::Error::msg)?;
+    }
+    let log = state.join("container.log");
+    let mut container = launch::start(&plan, &log)?;
+    // Removed as it goes out of scope, on every way out of here.
+    let _advert =
+        console::Advertisement::write(&avd.name, &avd.dir, console_port, adb_port, opts.instance_id.as_deref(), "backend=container\n");
+    let screen = Arc::new(screen);
+    let _display = display_server::start(&avd.dir, screen.frames(), screen.clone(), stop.clone());
+    // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
+    println!("emu: {} on emulator-{console_port} (adb port {adb_port}), in a container", avd.name);
+    let _ = std::thread::Builder::new().name("adb-announce".into()).spawn(move || {
+        loop {
+            crate::adb_announce_turn(
+                || emu_vmm::pipe::adb::AdbService::follow_listing(console_port),
+                || std::thread::sleep(crate::ADB_REANNOUNCE),
+                || emu_vmm::pipe::adb::AdbService::announce_port(adb_port),
+            );
+        }
+    });
+    {
+        let (stop, adb) = (stop.clone(), adb(avd.sdk_root.as_deref()));
+        std::thread::Builder::new().name("boot-watch".into()).spawn(move || {
+            let serial = format!("emulator-{console_port}");
+            while !stop.load(Ordering::SeqCst) {
+                if booted(&adb, &serial) {
+                    println!("emu: boot completed in {:.1}s", launched.elapsed().as_secs_f64());
+                    screen.run(&adb, &serial, &stop);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        })?;
+    }
+    let ended = loop {
+        if stop.load(Ordering::SeqCst) {
+            container.kill()?;
+            break None;
+        }
+        if !container.running() {
+            break Some(container.wait()?);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    stop.store(true, Ordering::SeqCst);
+    match ended {
+        // Android's own power-off ends its pid 1 with the container.
+        Some(status) if !status.success() => {
+            eprintln!("emu: the container ended: {status} (its log is {})", log.display());
+            Ok(ExitCode::FAILURE)
+        }
+        _ => Ok(ExitCode::from(u8::try_from(crate::on_signal::stopped_code()).unwrap_or(u8::MAX))),
+    }
+}
+
+/// Whether Android says it has booted.
+fn booted(adb: &Path, serial: &str) -> bool {
+    let args = ["-s", serial, "shell", "getprop", "sys.boot_completed"];
+    crate::authorize::run(adb, &args, Duration::from_secs(5)).is_ok_and(|out| out.trim() == "1")
+}
+
+/// The SDK's adb, else the one on `PATH`.
+fn adb(sdk_root: Option<&Path>) -> PathBuf {
+    let sdk = sdk_root.map(|r| sim_core::exe::in_dir(&r.join("platform-tools"), "adb", sim_core::exe::Os::HOST));
+    sdk.filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("adb"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use console::Served as _;
+
+    fn console() -> Console {
+        Console { avd_name: "Test_AVD".into(), instance_id: None, stop: Arc::default() }
+    }
+
+    #[test]
+    fn the_console_names_the_device_and_says_what_a_container_lacks() {
+        let c = console();
+        assert_eq!(c.command(&["ping"]), "I am alive!\r\nOK");
+        assert_eq!((c.command(&["avd", "name"]), c.command(&["avd", "id"])), ("Test_AVD\r\nOK".into(), "Test_AVD\r\nOK".into()));
+        let named = Console { instance_id: Some("farm-7".into()), ..console() };
+        assert_eq!(named.command(&["avd", "id"]), "farm-7\r\nOK");
+        for hardware in ["sensor", "gsm", "sms", "geo", "power", "event", "finger", "network"] {
+            let reply = c.command(&[hardware, "x"]);
+            assert!(reply.starts_with("KO: ") && reply.contains("in a container"), "{hardware}: never a false OK: {reply}");
+        }
+        assert_eq!(c.command(&["frobnicate"]), "KO: unknown command, try 'help'");
+        let help = c.command(&["help"]);
+        assert!(help.contains("avd") && !help.contains("sensor"), "{help}");
+        c.kill();
+        assert!(c.stop.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn only_the_hidden_argument_is_the_helper() {
+        for args in [vec![], vec!["-avd".to_owned(), HELPER.to_owned()], vec!["-help".to_owned()]] {
+            assert!(helper(&args).is_none(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_named_lavapipe_replaces_the_images_driver() {
+        for (flag, config, want) in [
+            (None, None, false),
+            (None, Some("auto"), false),
+            (None, Some("lavapipe"), true),
+            (Some("lavapipe"), Some("host"), true),
+            (Some("swiftshader_indirect"), Some("lavapipe"), false),
+            (Some("host"), None, false),
+        ] {
+            assert_eq!(wants_lavapipe(flag, config), want, "{flag:?} {config:?}");
+        }
+        let empty = std::env::temp_dir().join(format!("emu-no-lavapipe-{}", std::process::id()));
+        let refused = lavapipe(Some(&empty), image::Fetch::Denied).expect_err("nothing there").to_string();
+        assert!(refused.contains("-container-pull") && refused.contains("android-lavapipe-"), "{refused}");
+    }
+
+    #[test]
+    fn images_need_an_sdk() {
+        assert_eq!(images(Some(Path::new("/sdk"))).expect("dir"), Path::new("/sdk/simee/container"));
+        assert!(images(None).expect_err("none").to_string().contains("ANDROID_HOME"));
+    }
+}

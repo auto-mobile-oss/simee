@@ -9,6 +9,7 @@ use crate::launch::{Error, IdMap, quote, run_admin};
 use crate::probe::HostView;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 const ROOT: &str = "/sys/fs/cgroup";
 /// The files a delegated group's owner writes, beside the directory itself (cgroups(7)).
@@ -129,6 +130,25 @@ impl Group {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+
+    /// Waits until no process is left in the group: the kernel takes a moment to end a whole Android after its
+    /// `/init`, and until then its files are in use. False when some are left after `limit`.
+    pub fn wait_empty(&self, limit: Duration) -> bool {
+        let start = Instant::now();
+        // A group that is gone has nobody in it.
+        while std::fs::read_to_string(self.dir.join("cgroup.events")).is_ok_and(|text| populated(&text)) {
+            if start.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+}
+
+/// Whether `cgroup.events` says a process is in the group or one below it.
+fn populated(text: &str) -> bool {
+    text.lines().any(|l| l == "populated 1")
 }
 
 impl Drop for Group {
@@ -159,6 +179,19 @@ mod tests {
     use crate::probe::fake::FakeView;
 
     const RANGE: (u32, u32) = (165_536, 65_536);
+
+    #[test]
+    fn a_group_is_waited_for_until_its_last_process_is_gone() {
+        let dir = crate::image::fixture::tmp("cgroup-events");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let events = dir.join("cgroup.events");
+        let group = Group { dir: dir.to_path_buf(), idmap: IdMap::Root { uid: (1, 1), gid: (1, 1) } };
+        std::fs::write(&events, "populated 1\nfrozen 0\n").expect("write");
+        assert!(!group.wait_empty(Duration::from_millis(20)));
+        std::fs::write(&events, "populated 0\nfrozen 0\n").expect("write");
+        assert!(group.wait_empty(Duration::ZERO));
+        assert!(Group::nowhere().wait_empty(Duration::ZERO), "systemd removed it already");
+    }
 
     fn words(argv: Vec<String>) -> String {
         argv.join(" ")

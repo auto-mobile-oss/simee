@@ -86,7 +86,21 @@ pub struct Spec {
     /// The host's loopback port that reaches the guest's adbd (`127.0.0.1:<adb_port>` only).
     pub adb_port: u16,
     pub adb_auth: AdbAuth,
+    /// A file of the launching user's that the guest finds, and may write, as [`SCREEN`]: where its frames go.
+    pub screen: Option<PathBuf>,
+    /// A Vulkan driver (an Android HAL module) in place of the image's SwiftShader.
+    pub vulkan: Option<PathBuf>,
 }
+
+/// The driver the image's `ro.hardware.vulkan=pastel` names.
+const VULKAN: &str = "vendor/lib64/hw/vulkan.pastel.so";
+
+/// Where the guest finds [`Spec::screen`].
+pub const SCREEN: &str = "/dev/simee-screen";
+
+/// The program that puts the guest's frames there and injects input, `native/SimeeScreen.java` as
+/// `crates/sim-android/native/build.sh` builds it.
+pub static SCREEN_PROGRAM: &[u8] = include_bytes!("../native/SimeeScreen.dex");
 
 /// Whether the guest's adbd asks for an authorized key. The pinned image ships with it off
 /// (`ro.adb.secure=0`), which is safe only because the port is on loopback; with keys, other users
@@ -295,6 +309,10 @@ pub struct Plan {
     pub state_dir: PathBuf,
     /// The unpacked image, the overlay's lower layer.
     pub rootfs: PathBuf,
+    /// [`Spec::screen`].
+    pub screen: Option<PathBuf>,
+    /// [`Spec::vulkan`].
+    pub vulkan: Option<PathBuf>,
     pub idmap: IdMap,
     pub helper: Helper,
     pub steps: Vec<Step>,
@@ -359,6 +377,12 @@ impl Spec {
     fn validate(&self) -> Result<()> {
         check_path("the device directory", &self.dir)?;
         check_path("the root filesystem", &self.rootfs)?;
+        if let Some(screen) = &self.screen {
+            check_path("the screen's file", screen)?;
+        }
+        if let Some(driver) = &self.vulkan {
+            check_path("the Vulkan driver", driver)?;
+        }
         if self.entrypoint.first().map(String::as_str) != Some("/init") {
             return Err(Error::Invalid(format!("the image's entrypoint must start with /init, not {:?}", self.entrypoint.first())));
         }
@@ -434,6 +458,17 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     steps.push(Step::Mkdir(ueventd.parent().expect("the file has a directory").to_path_buf()));
     steps.push(Step::Write { path: ueventd, content: format!("{own}\nuevent_socket_rcvbuf_size 64K\n"), mode: 0o644 });
 
+    if let Some(driver) = &spec.vulkan {
+        // The user's own file: container root is another user and can only read it.
+        steps.push(Step::Mount(Mount {
+            fstype: None,
+            source: driver.display().to_string(),
+            target: at(VULKAN),
+            options: vec![],
+            recursive: false,
+        }));
+    }
+
     // The container's own network namespace is empty (loopback only, and down) until the parent
     // attaches the uplink; this brings the guest's end up.
     steps.extend(net.guest_commands().into_iter().map(Step::Run));
@@ -441,6 +476,11 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
     // /dev: a tmpfs holding the nodes Redroid's init expects to find (it only chmods them).
     steps.push(Step::Mkdir(at("dev")));
     steps.push(mount(Some("tmpfs"), "tmpfs", at("dev"), &["mode=755", "nosuid"]));
+    if let Some(screen) = &spec.screen {
+        let target = at(SCREEN.trim_start_matches('/'));
+        steps.push(Step::Touch(target.clone()));
+        steps.push(Step::Mount(Mount { fstype: None, source: screen.display().to_string(), target, options: vec![], recursive: false }));
+    }
     for node in DEVICE_NODES {
         steps.push(Step::Touch(at(&format!("dev/{node}"))));
         steps.push(Step::Mount(Mount {
@@ -570,7 +610,19 @@ pub fn plan(spec: &Spec, view: &dyn HostView, idmap: IdMap, helper: Helper) -> R
 
     let mut init = vec!["/init".to_string()];
     init.extend(spec.init_args());
-    Ok(Plan { root, state_dir: spec.dir.clone(), rootfs: spec.rootfs.clone(), idmap, helper, steps, init, net, scope })
+    Ok(Plan {
+        root,
+        state_dir: spec.dir.clone(),
+        rootfs: spec.rootfs.clone(),
+        screen: spec.screen.clone(),
+        vulkan: spec.vulkan.clone(),
+        idmap,
+        helper,
+        steps,
+        init,
+        net,
+        scope,
+    })
 }
 
 /// Files under `/proc` that expose the host kernel: bound over with `/dev/null`.
@@ -702,7 +754,10 @@ impl Plan {
 
     /// What the setup uses on the host ([`unshare_command`]'s `reach`).
     fn reach(&self) -> Vec<&Path> {
-        vec![&self.state_dir, &self.rootfs, &self.helper.program]
+        let mut reach: Vec<&Path> = vec![&self.state_dir, &self.rootfs, &self.helper.program];
+        reach.extend(self.screen.as_deref());
+        reach.extend(self.vulkan.as_deref());
+        reach
     }
 
     /// Creates the state directory and hands it to container root (see [`prepare_dir`]), so the
@@ -1105,16 +1160,21 @@ impl Container {
 
     /// Waits for the container to exit.
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.child.wait()
+        let status = self.child.wait()?;
+        self.attached.group.wait_empty(GONE);
+        Ok(status)
     }
 
     /// Stops the container hard: `unshare --kill-child` takes the pid namespace's init and
     /// everything under it down. (Android shuts down gracefully through `adb reboot -p`.)
     pub fn kill(&mut self) -> std::io::Result<()> {
         self.child.kill()?;
-        self.child.wait().map(drop)
+        self.wait().map(drop)
     }
 }
+
+/// How long the last of a container's processes may take to end after its `/init`.
+const GONE: Duration = Duration::from_secs(10);
 
 impl Drop for Container {
     fn drop(&mut self) {
@@ -1155,6 +1215,8 @@ mod tests {
             props: vec![],
             adb_port: 5557,
             adb_auth: AdbAuth::Disabled,
+            screen: None,
+            vulkan: None,
         }
     }
 
@@ -1392,6 +1454,29 @@ mod tests {
         let mount = at(&|s| matches!(s, Step::Mount(m) if m.fstype == Some("binder")));
         let require = at(&|s| matches!(s, Step::Require { .. }));
         assert!(mount < require);
+    }
+
+    #[test]
+    fn the_screens_file_is_the_guests_only_when_there_is_one() {
+        let file = PathBuf::from("/home/u/avd/simee/screen");
+        let p = plan_of(&Spec { screen: Some(file.clone()), ..spec() }, &host());
+        assert!(p.script().contains("step 'mount' '--bind' '/home/u/avd/simee/screen' "), "{}", p.script());
+        assert!(p.reach().contains(&file.as_path()), "in a home directory closed to others too");
+        assert!(!plan_of(&spec(), &host()).script().contains("simee-screen"));
+        let bad = Spec { screen: Some("relative".into()), ..spec() };
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn a_vulkan_driver_takes_the_place_of_the_images() {
+        let driver = PathBuf::from("/home/u/sdk/simee/vulkan.lvp.so");
+        let p = plan_of(&Spec { vulkan: Some(driver.clone()), ..spec() }, &host());
+        let target = p.root.join("vendor/lib64/hw/vulkan.pastel.so");
+        let bind = format!("step 'mount' '--bind' '{}' '{}'", driver.display(), target.display());
+        assert!(p.script().contains(&bind), "{}", p.script());
+        assert!(p.reach().contains(&driver.as_path()));
+        assert!(!plan_of(&spec(), &host()).script().contains("vulkan"));
+        assert!(Spec { vulkan: Some("relative".into()), ..spec() }.validate().is_err());
     }
 
     #[test]

@@ -12,6 +12,10 @@ mod authorize;
 // Hypervisor.framework on Apple silicon, KVM on arm64 Linux); elsewhere `emu` still lists,
 // creates and provisions AVDs. The renderer is Apple silicon only so far.
 mod console;
+#[cfg(all(unix, boots))]
+mod container;
+#[cfg(all(unix, boots))]
+mod container_screen;
 // Builds and tests everywhere; only a boot serves it.
 #[cfg_attr(not(hv), allow(dead_code))]
 mod display_server;
@@ -43,6 +47,8 @@ mod profile;
 mod provision;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod quit_after_boot;
+#[cfg(test)]
+mod recording_doc;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod refresh_rate;
 #[cfg(boots)]
@@ -382,6 +388,10 @@ impl Exiting for Forced<'_> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(all(unix, boots))]
+    if let Some(code) = container::helper(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        return code;
+    }
     // Before any thread has a heap of its own.
     #[cfg(target_os = "linux")]
     emu_hvf::host::share_heaps();
@@ -617,12 +627,22 @@ fn real_main() -> Result<ExitCode> {
         println!("deleted {name}");
         return Ok(ExitCode::SUCCESS);
     }
+    #[cfg(target_os = "linux")]
+    if opts.accel_check && opts.container {
+        let (ok, what) = container::check();
+        println!("{what}");
+        return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+    }
     if opts.accel_check {
         let (ok, what) = accel_check(opts.accel);
         println!("accel:\n{}\n{what}\naccel", if ok { 0 } else { 1 });
         return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     let name = opts.avd.clone().context("no AVD given (use -avd NAME, or -list-avds)")?;
+    #[cfg(target_os = "linux")]
+    if opts.container {
+        return container::boot(&env, &name, &opts, signals, launched);
+    }
     pin(&env, &name, &mut opts)?;
     // An override that can't work is an error, never a quiet other renderer.
     emu_sdk::renderer::check_env_override().map_err(anyhow::Error::msg)?;
@@ -716,6 +736,9 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     }
     let (times, when) = instance::dry_run_timeouts(opts)?;
     plan.stretch_timeouts(times, when);
+    if plan.x86_board == Some(instance::X86Board::Soft) {
+        plan.larger_heap(instance::java_heap_var().as_deref()).map_err(anyhow::Error::msg)?;
+    }
     print!("{plan}");
     if let Some(why) = &no_board {
         eprintln!("emu: {why}");
