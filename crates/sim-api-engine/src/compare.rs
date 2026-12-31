@@ -26,7 +26,7 @@ pub fn is_method(method: &str) -> bool {
 }
 
 /// The largest file read as a source: a PNG or a saved observe frame.
-const MAX_SOURCE_BYTES: u64 = 64 << 20;
+pub const MAX_SOURCE_BYTES: u64 = 64 << 20;
 /// The most pixels an image may have (8K is 33 million): the diff keeps several buffers per pixel.
 const MAX_PIXELS: u64 = 40_000_000;
 /// The most mask rectangles taken.
@@ -57,7 +57,7 @@ impl Live<'_> {
 }
 
 /// The parameters of a capture of `device` (the booted one when none) in the iOS device set `set`.
-fn capture_params(device: Option<&str>, set: Option<&str>) -> Value {
+pub fn capture_params(device: Option<&str>, set: Option<&str>) -> Value {
     let mut p = json!({});
     if let Some(d) = device {
         p["device"] = d.into();
@@ -110,7 +110,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     run(&mut Live { session: s, device, set }, method, p)
 }
 
-fn run(capture: &mut dyn Capture, method: &str, p: &Value) -> Result<Value, String> {
+pub fn run(capture: &mut dyn Capture, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "screenshot_compare" => screenshot_compare(capture, p),
         "screen_compare" => screen_compare(capture, p),
@@ -161,7 +161,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 
 /// Decodes a PNG once its header says it has at most [`MAX_PIXELS`] pixels: the decoder allocates
 /// the whole image, and a few bytes of header can claim gigabytes.
-fn decode_capped(png: &[u8]) -> Result<Frame, String> {
+pub fn decode_capped(png: &[u8]) -> Result<Frame, String> {
     let (width, height) = png_size(png).ok_or("not a PNG")?;
     small_enough(width, height)?;
     decode_png(png)
@@ -217,7 +217,7 @@ fn number(p: &Value, key: &str, default: f64, lo: f64, hi: f64) -> Result<f64, S
     Ok(n)
 }
 
-fn metric(p: &Value) -> Result<Metric, String> {
+pub fn metric(p: &Value) -> Result<Metric, String> {
     match str_param(p, "metric") {
         None | Some("pixel") => Ok(Metric::Pixel),
         Some("ssim") => Ok(Metric::Ssim),
@@ -237,15 +237,15 @@ fn metric_name(m: Metric) -> &'static str {
 /// `screenshot_compare`'s parameters, apart from the two sources.
 #[derive(Debug, PartialEq)]
 pub struct ShotOptions {
-    metric: Metric,
-    threshold: f64,
-    delta_e: f64,
-    gap: u32,
-    masks: Vec<Bounds>,
-    mask_nodes: Vec<String>,
-    system_masks: bool,
+    pub metric: Metric,
+    pub threshold: f64,
+    pub delta_e: f64,
+    pub gap: u32,
+    pub masks: Vec<Bounds>,
+    pub mask_nodes: Vec<String>,
+    pub system_masks: bool,
     /// The most of the compared pixels that may differ, in place of the regions' verdict (#4772).
-    pixel_ratio: Option<f64>,
+    pub pixel_ratio: Option<f64>,
 }
 
 impl ShotOptions {
@@ -302,7 +302,7 @@ fn sources<'a>(p: &'a Value) -> Result<(Source<'a>, Source<'a>), String> {
 ///
 /// iOS's windows of that kind are each the size of the whole screen, whatever they draw: there it is
 /// the band the status bar and the Dynamic Island are in (the safe area's top), and the keyboard's keys.
-fn system_masks(frame: &ObserveFrame) -> Vec<Bounds> {
+pub fn system_masks(frame: &ObserveFrame) -> Vec<Bounds> {
     let system = |w: &&Window| matches!(w.kind.as_str(), "system" | "status_bar" | "keyboard");
     let screen =
         |w: &&Window| frame.displays.iter().find(|d| d.id == w.display).map(|d| Bounds { x: 0, y: 0, width: d.width, height: d.height });
@@ -423,6 +423,7 @@ fn screen_compare(capture: &mut dyn Capture, p: &Value) -> Result<Value, String>
 #[path = "compare_baseline.rs"]
 pub mod baseline;
 
-#[cfg(test)]
-#[path = "compare_tests.rs"]
-mod tests;
+
+#[cfg(any(test, feature = "testing"))]
+#[path = "compare_testing.rs"]
+pub mod testing;

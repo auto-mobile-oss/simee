@@ -207,7 +207,7 @@ pub fn add(
 
 /// Whether the read-backs of two runs agree: the same files, by name, MIME type and whether the
 /// media store listed each. What each path ran and the rows' ids differ by design.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 fn read_back(r: &Value) -> Vec<(String, String, bool)> {
     let added = r["added"].as_array().cloned().unwrap_or_default();
     added

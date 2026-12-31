@@ -590,6 +590,3 @@ pub fn run_on(
     Ok(result)
 }
 
-#[cfg(test)]
-#[path = "act_around_tests.rs"]
-pub mod tests;

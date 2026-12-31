@@ -20,7 +20,7 @@ use crate::prefs::SessionExt as _;
 use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, client_gone, has_call_hooks, interruptible_watching};
 pub use crate::session::Session;
 #[cfg(all(test, unix))]
-pub(crate) use crate::session::{FakeBoot, FakeBoots};
+pub(crate) use crate::session::FakeBoots;
 pub(crate) use sim_api_engine::table::{path_bytes, pick_simulator};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
@@ -8547,36 +8547,7 @@ pub(crate) mod tests {
         (android_session_at(&root), root)
     }
 
-    /// [`android_session`] under `/tmp`, for a fake emulator: its display socket's path must fit
-    /// a unix socket address (104 bytes on macOS).
-    pub(crate) fn short_android_session(tag: &str) -> (Session, sim_core::scratch::Scratch) {
-        let root = sim_core::scratch::Scratch::short(&format!("sim-api-android-{tag}"));
-        (android_session_at(&root), root)
-    }
-
-    /// [`android_session`]'s SDK and AVD home under `root`: sessions made over the same `root`
-    /// share its files.
-    pub(crate) fn android_session_at(root: &std::path::Path) -> Session {
-        // `delete` and `erase` forget the device's saved state (reset baselines, finishes,
-        // highlights): in this process's own state dir, never the user's (#3107).
-        crate::isolate_for_tests();
-        let sdk = root.join("sdk");
-        for (dir, image_tag) in [
-            ("android-36/google_apis/arm64-v8a", "google_apis"),
-            ("android-34/android-wear/arm64-v8a", "android-wear"),
-            ("android-34/google-xr/arm64-v8a", "android-xr"),
-        ] {
-            let d = sdk.join("system-images").join(dir);
-            std::fs::create_dir_all(&d).expect("image dir");
-            std::fs::write(d.join("system.img"), b"s").expect("system.img");
-            std::fs::write(d.join("source.properties"), format!("AndroidVersion.ApiLevel=36\nSystemImage.TagId={image_tag}\n"))
-                .expect("props");
-        }
-        let env = emu_avd::Env { sdk_root: Some(sdk), avd_home: root.join("avd") };
-        let mut android = sim_android::Android::new(env);
-        android.running_dir = Some(root.join("running"));
-        Session::with_android(android)
-    }
+    pub(crate) use sim_api_engine::session::{android_session_at, short_android_session};
 
     /// What `devices` costs in the server with each device's links (#427), over a home made by
     /// `scripts/bench/android-resolve.py --make-home DIR` (docs/benchmarks.md "Android device
@@ -12839,7 +12810,7 @@ pub(crate) mod tests {
         }
 
         // The iOS dispatcher's reads, from its source.
-        let source = include_str!("ios.rs");
+        let source = crate::IOS_DISPATCH_SOURCE;
         let mut scanned = 0;
         for (method, ..) in METHODS {
             if !platforms(method).contains(&Platform::Ios) {

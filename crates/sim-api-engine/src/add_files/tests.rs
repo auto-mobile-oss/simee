@@ -156,13 +156,6 @@ impl Target for &Guest {
     }
 }
 
-#[test]
-fn add_files_is_on_both_platforms_with_its_backends() {
-    assert_eq!(crate::platforms("add_files"), Platform::ALL);
-    let help = crate::backend::help("add_files").expect("declared");
-    assert_eq!(help["android"]["native"]["since"], 30);
-    assert_eq!(help["ios"]["stock"], "missing");
-}
 
 #[test]
 fn a_pdf_and_a_text_file_land_in_download_and_the_media_store() {

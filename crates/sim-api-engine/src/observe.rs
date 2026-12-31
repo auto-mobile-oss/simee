@@ -1995,3 +1995,7 @@ fn parse_cursor(cursor: &str) -> Option<(u64, u64)> {
 
 #[cfg(test)]
 mod tests;
+
+/// A reader both this module's tests and the table's drive.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;

@@ -171,3 +171,119 @@ pub use android_logs::end_all as end_android_log_streams;
 pub use forward::HANDSHAKE_TIMEOUT;
 pub use session::Session;
 pub use sim_api_core::progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks, with_client_hooks};
+/// `ios.rs`, which a test of the table reads for what each arm takes.
+#[cfg(any(test, feature = "testing"))]
+pub const IOS_DISPATCH_SOURCE: &str = include_str!("ios.rs");
+/// `add_files.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_ADD_FILES_RS: &str = include_str!("add_files.rs");
+/// `android.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_ANDROID_RS: &str = include_str!("android.rs");
+/// `ble_peripheral.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_BLE_PERIPHERAL_RS: &str = include_str!("ble_peripheral.rs");
+/// `content_seed.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_CONTENT_SEED_RS: &str = include_str!("content_seed.rs");
+/// `focus_navigate.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_FOCUS_NAVIGATE_RS: &str = include_str!("focus_navigate.rs");
+/// `highlight.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_HIGHLIGHT_RS: &str = include_str!("highlight.rs");
+/// `host_app_ios.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_HOST_APP_IOS_RS: &str = include_str!("host_app_ios.rs");
+/// `host_app.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_HOST_APP_RS: &str = include_str!("host_app.rs");
+/// `host_test.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_HOST_TEST_RS: &str = include_str!("host_test.rs");
+/// `ios/app_state.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_APP_STATE_RS: &str = include_str!("ios/app_state.rs");
+/// `ios/ctrlproxy.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_CTRLPROXY_RS: &str = include_str!("ios/ctrlproxy.rs");
+/// `ios/keychain.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_KEYCHAIN_RS: &str = include_str!("ios/keychain.rs");
+/// `ios/push_readiness.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_PUSH_READINESS_RS: &str = include_str!("ios/push_readiness.rs");
+/// `ios/ready.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_READY_RS: &str = include_str!("ios/ready.rs");
+/// `ios/relocate.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_RELOCATE_RS: &str = include_str!("ios/relocate.rs");
+/// `ios/resources.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_RESOURCES_RS: &str = include_str!("ios/resources.rs");
+/// `ios.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_RS: &str = include_str!("ios.rs");
+/// `ios/shake.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_SHAKE_RS: &str = include_str!("ios/shake.rs");
+/// `ios/siri.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_SIRI_RS: &str = include_str!("ios/siri.rs");
+/// `ios/stock_apps.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_STOCK_APPS_RS: &str = include_str!("ios/stock_apps.rs");
+/// `ios/stock_lifecycle.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_STOCK_LIFECYCLE_RS: &str = include_str!("ios/stock_lifecycle.rs");
+/// `ios/stock_settings.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_STOCK_SETTINGS_RS: &str = include_str!("ios/stock_settings.rs");
+/// `ios/stock_tools.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_STOCK_TOOLS_RS: &str = include_str!("ios/stock_tools.rs");
+/// `ios/text.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_IOS_TEXT_RS: &str = include_str!("ios/text.rs");
+/// `keyboard.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_KEYBOARD_RS: &str = include_str!("keyboard.rs");
+/// `observe.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_OBSERVE_RS: &str = include_str!("observe.rs");
+/// `prototype.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_PROTOTYPE_RS: &str = include_str!("prototype.rs");
+/// `refuse_early_later.txt`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_REFUSE_EARLY_LATER_TXT: &str = include_str!("refuse_early_later.txt");
+/// `screen_reader_nav.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_SCREEN_READER_NAV_RS: &str = include_str!("screen_reader_nav.rs");
+/// `sdk_events.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_SDK_EVENTS_RS: &str = include_str!("sdk_events.rs");
+/// `sdk_request.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_SDK_REQUEST_RS: &str = include_str!("sdk_request.rs");
+/// `system_alert_ios.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_SYSTEM_ALERT_IOS_RS: &str = include_str!("system_alert_ios.rs");
+/// `system_alert.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_SYSTEM_ALERT_RS: &str = include_str!("system_alert.rs");
+/// `trace.rs`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_TRACE_RS: &str = include_str!("trace.rs");
+/// `../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_LOGICAL_DISPLAYS_TXT: &[u8] = include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-logical-displays.txt");
+/// `../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_______SIM_CORE_TESTDATA_DISPLAY_INVENTORY_APP_DISPLAYS_API36_SURFACEFLINGER_DISPLAYS_TXT: &[u8] = include_bytes!("../../sim-core/testdata/display-inventory/app-displays/api36-surfaceflinger-displays.txt");
+#[cfg(all(test, unix))]
+mod android_locale_tests;
+/// `../../sim-a11y/testdata/a11y-observe-android-api36.jsonl`, for a test above the table that reads it.
+#[cfg(any(test, feature = "testing"))]
+pub const SOURCE_______SIM_A11Y_TESTDATA_A11Y_OBSERVE_ANDROID_API36_JSONL: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");

@@ -99,7 +99,7 @@ impl Host {
     }
 
     /// One that reaches the server at `at` under `name`.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     pub fn knowing(name: &str, at: std::net::SocketAddr) -> Host {
         let mut net = Net::new(Mocks::default());
         net.known.insert(name.to_owned(), at);

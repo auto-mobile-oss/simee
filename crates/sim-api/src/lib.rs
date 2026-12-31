@@ -18,14 +18,7 @@
 //! macOS hosts; elsewhere they fail with a clear reason.
 
 // The Android modules below this crate, under their old paths.
-pub(crate) use sim_api_android::{
-    android_app_ops, android_app_state, android_audio_event, android_background, android_car, android_car_prepare, android_clipboard,
-    android_compat, android_connectivity, android_content, android_controls, android_crash, android_ctrlproxy, android_display_profile,
-    android_fault, android_hang, android_haptics, android_ime, android_intent, android_keystore, android_locale, android_logs,
-    android_media, android_media_session, android_method_trace, android_motion, android_push_readiness, android_resources,
-    android_screen_lock, android_settings, android_settings_provider, android_stand_ins, android_system, android_transfer, android_users,
-    android_vm_profile, android_wake_unlock, integrity,
-};
+pub(crate) use sim_api_android::{android_fault, android_ime, android_logs};
 // The modules of `simee-api-base`, below this crate (#2633), under their old paths.
 // Only the iOS backend waits on the mark.
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
@@ -33,42 +26,23 @@ pub(crate) use sim_api_base::pointer_mark;
 // Off macOS only tests name it.
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub(crate) use sim_api_base::ios_hang;
-pub(crate) use sim_api_base::{
-    a11y, a11y_audit, app_state, audio_permission, build_app, call_spans, call_trace, contrast, device_queue, devtools, drives, ime_typing,
-    in_set, install_guard, ios_failures, ios_logs, ios_memory, manufacturer_profile, mcp_front, memtools, mic_source, places, shrink,
-    startup, swipe_edge, synthesize, ui_symbols, wear, work_dir,
-};
+pub(crate) use sim_api_base::{audio_permission, build_app, call_spans, call_trace, devtools, drives, in_set, ios_logs, ios_memory, mcp_front, places, shrink, swipe_edge, synthesize};
 pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
 // The drivers, in the crate below this one.
 use sim_api_engine::act_around;
-use sim_api_engine::add_files;
 use sim_api_engine::android;
-use sim_api_engine::android_displays;
-use sim_api_engine::android_files;
-use sim_api_engine::android_fingerprint;
 use sim_api_engine::android_mem;
 use sim_api_engine::android_net;
 use sim_api_engine::android_notify;
 use sim_api_engine::android_park;
 use sim_api_engine::android_state;
-use sim_api_engine::android_ui_updates;
 use sim_api_engine::apk_check;
-use sim_api_engine::app_bundle;
-use sim_api_engine::app_info;
-use sim_api_engine::app_list;
-use sim_api_engine::app_series;
-use sim_api_engine::app_shim;
 use sim_api_engine::awake;
 pub use sim_api_engine::backend;
-use sim_api_engine::ble_peripheral;
 use sim_api_engine::by_selector;
-use sim_api_engine::camera_host;
-use sim_api_engine::carplay_shim;
 pub use sim_api_engine::catalog;
 use sim_api_engine::certs;
 use sim_api_engine::compare;
-use sim_api_engine::containers;
-use sim_api_engine::content_seed;
 use sim_api_engine::db;
 use sim_api_engine::device_reset;
 use sim_api_engine::device_sampler;
@@ -81,47 +55,33 @@ use sim_api_engine::focus_navigate;
 use sim_api_engine::forward;
 pub use sim_api_engine::frames;
 use sim_api_engine::highlight;
-use sim_api_engine::host;
 use sim_api_engine::host_app;
-use sim_api_engine::host_app_ios;
 use sim_api_engine::host_test;
-use sim_api_engine::icon_drag_shim;
 use sim_api_engine::idle;
 use sim_api_engine::inspect;
-use sim_api_engine::install_check;
 use sim_api_engine::ios;
-use sim_api_engine::ios_links;
 use sim_api_engine::journal;
-use sim_api_engine::journal_facets;
 use sim_api_engine::keyboard;
 #[cfg(target_os = "macos")]
 use sim_api_engine::launchctl_helper;
-use sim_api_engine::launchctl_slot;
 use sim_api_engine::lease;
-use sim_api_engine::left;
 use sim_api_engine::links;
 use sim_api_engine::lower_memory;
-use sim_api_engine::mem_artifacts;
-use sim_api_engine::nav_reader;
 use sim_api_engine::navigation;
 use sim_api_engine::node_text;
 use sim_api_engine::notification;
 use sim_api_engine::observe;
-use sim_api_engine::observe_handoff;
 #[cfg(target_os = "macos")]
 use sim_api_engine::observe_ios;
 use sim_api_engine::park;
 use sim_api_engine::part_of_screen;
 use sim_api_engine::perf;
-use sim_api_engine::perf_query;
-use sim_api_engine::perf_watch;
 pub use sim_api_engine::prefs;
 use sim_api_engine::prototype;
 use sim_api_engine::prototype_export;
 use sim_api_engine::prototype_stamp;
 use sim_api_engine::push_host;
 use sim_api_engine::reader_press;
-use sim_api_engine::recommend;
 use sim_api_engine::record;
 use sim_api_engine::refuse_early;
 use sim_api_engine::relocate;
@@ -131,26 +91,18 @@ use sim_api_engine::sdk_request;
 use sim_api_engine::session;
 use sim_api_engine::share_sheet;
 pub use sim_api_engine::shutdown;
-use sim_api_engine::signposts;
-#[cfg(unix)]
-use sim_api_engine::stock_stream;
-use sim_api_engine::stream_host;
 use sim_api_engine::system_alert;
 use sim_api_engine::system_alert_ios;
 use sim_api_engine::system_alert_policy;
-use sim_api_engine::talkback_stock;
-use sim_api_engine::tasks;
-use sim_api_engine::tooling_host;
 use sim_api_engine::touch_latency;
 use sim_api_engine::trace;
 use sim_api_engine::ui_state;
-use sim_api_engine::ui_trace;
-use sim_api_engine::ui_uikit;
 use sim_api_engine::undo;
 use sim_api_engine::wait_for;
-use sim_api_engine::xctrace;
 #[cfg(test)]
 mod android_table_tests;
+#[cfg(test)]
+mod engine_tests;
 mod android_test;
 mod audio_wait;
 pub(crate) use sim_api_camera as camera;
@@ -159,8 +111,6 @@ pub use sim_api_tooling::tooling::stores_runtime;
 pub(crate) use sim_api_tooling::{storage, tooling};
 #[cfg(all(test, unix))]
 mod camera_tests;
-// Only the iOS backend injects it; the injection is tested on every host.
-pub(crate) use sim_api_core::bounded;
 pub use sim_api_core::browser;
 mod call_log;
 mod environment;
@@ -201,7 +151,6 @@ mod record_touches;
 mod session_broker;
 #[cfg(test)]
 mod ios_service;
-pub(crate) use sim_api_core::launchd_env;
 mod methods;
 pub mod metrics;
 #[cfg(test)]
@@ -211,7 +160,6 @@ mod outputs;
 pub(crate) use sim_api_core::params;
 mod android_widgets;
 pub mod physical;
-pub(crate) use sim_api_core::procgroup;
 pub(crate) use sim_api_core::progress;
 #[cfg(test)]
 mod record_tests;

@@ -1,10 +1,27 @@
+//! `simee-api-engine`'s `android_mem/tests.rs`: what calls through the table (#2633).
+
+mod of_source {
+    #![allow(unused_imports)]
+    pub(super) use sim_api_engine::android_mem::*;
+    pub(super) use std::path::{Path, PathBuf};
+    pub(super) use std::time::Duration;
+    pub(super) use serde_json::{Map, Value, json};
+    pub(super) use sim_android::mem::{Scan, Target};
+    pub(super) use sim_android::mem_wedge::{self, Recovery, WedgeLog};
+    pub(super) use sim_android::{Android, Device};
+    pub(super) use sim_core::perf::record::{Manifest, Records};
+    pub(super) use sim_core::perf::store::{Store, wall_ms};
+    pub(super) use sim_core::platform::Platform;
+    pub(super) use sim_trace::androidmem::{meminfo, native_heap, smaps, unreachable};
+    pub(super) use crate::params::{opt_bool, str_param};
+}
+use of_source::*;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
-
-use super::*;
 use crate::methods::{Session, call};
 
 thread_local! {
@@ -150,7 +167,7 @@ fn leak_hprof() -> Vec<u8> {
 }
 
 fn records_of(name: &str) -> PathBuf {
-    super::store().expect("store").root().join("records").join(name)
+    sim_api_engine::android_mem::store().expect("store").root().join("records").join(name)
 }
 
 fn device() -> String {
@@ -725,7 +742,7 @@ fn a_record_that_isnt_there_or_isnt_ours_is_refused() {
     assert!(run(&mut s, "mem_heap", json!({"record": id})).is_err_and(|e| e.contains("is gone")));
     // A record of another kind or platform is not an Android hprof. It is dated now: the tests of one
     // process share the store, and each record they add prunes the ones past their retention (#5038).
-    let store = super::store().expect("store");
+    let store = sim_api_engine::android_mem::store().expect("store");
     let records = store.records();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_millis() as i64;
     let foreign = sim_core::perf::record::Records::new_id("memgraph", now);
@@ -828,7 +845,7 @@ fn the_perf_store_lists_and_deletes_what_mem_heap_keeps() {
     let r = run(&mut s, "mem_heap", json!({"pid": 4321})).expect("heap");
     let id = r["record"]["id"].as_str().expect("id").to_owned();
     // `perf_records` is `Records::list`: the record is in the store's index with the manifest mem_heap answered.
-    let records = super::store().expect("store").records();
+    let records = sim_api_engine::android_mem::store().expect("store").records();
     let listed = records.list(&Filter { kind: Some("hprof"), device: Some(&device()), ..Filter::default() }).expect("list");
     assert_eq!(listed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
     let m = &listed[0];
@@ -848,11 +865,11 @@ fn the_perf_store_lists_and_deletes_what_mem_heap_keeps() {
 #[test]
 fn a_dump_the_disk_cant_hold_is_refused_with_where_and_what_to_do() {
     let dir = PathBuf::from("/tmp").join(format!("sa-room-{}", std::process::id()));
-    let e = super::room(&dir, u64::MAX / 2, u64::MAX, 0).expect_err("no room");
+    let e = sim_api_engine::android_mem::room(&dir, u64::MAX / 2, u64::MAX, 0).expect_err("no room");
     assert!(e.contains("free where simee keeps records") && e.contains("SIMEE_PERF_DIR") && e.contains(&dir.display().to_string()), "{e}");
-    assert!(super::room(&dir, 1, u64::MAX, 0).is_ok(), "a root that doesn't exist yet is judged by its nearest parent");
+    assert!(sim_api_engine::android_mem::room(&dir, 1, u64::MAX, 0).is_ok(), "a root that doesn't exist yet is judged by its nearest parent");
     // The headroom is kept free too.
-    assert!(super::room(&dir, u64::MAX / 4, u64::MAX, u64::MAX / 2).is_err());
+    assert!(sim_api_engine::android_mem::room(&dir, u64::MAX / 4, u64::MAX, u64::MAX / 2).is_err());
 }
 
 #[test]
@@ -866,7 +883,7 @@ fn a_dump_over_the_stores_record_budget_is_refused_before_it_is_pulled() {
     own.set_retention(&Retention { records_gb: 1e-7, ..Retention::default() }).expect("retention");
     let android = s.android.backend().clone();
     let d = android.device(&device()).expect("device");
-    let e = super::heap(&android, &d, &json!({"pid": 4321}), &super::options("mem_heap", &json!({})).expect("options"), &own)
+    let e = sim_api_engine::android_mem::heap(&android, &d, &json!({"pid": 4321}), &sim_api_engine::android_mem::options("mem_heap", &json!({})).expect("options"), &own)
         .expect_err("over budget");
     assert!(e.contains("records_gb") && e.contains("perf_retention") && e.contains("deleted as it is added"), "{e}");
     assert!(!adb.calls().iter().any(|c| c.starts_with("pull ")), "nothing was pulled");
@@ -874,16 +891,16 @@ fn a_dump_over_the_stores_record_budget_is_refused_before_it_is_pulled() {
     // The same dump under the default budget is kept.
     own.set_retention(&Retention::default()).expect("retention");
     let kept =
-        super::heap(&android, &d, &json!({"pid": 4321}), &super::options("mem_heap", &json!({})).expect("options"), &own).expect("kept");
+        sim_api_engine::android_mem::heap(&android, &d, &json!({"pid": 4321}), &sim_api_engine::android_mem::options("mem_heap", &json!({})).expect("options"), &own).expect("kept");
     assert_eq!(kept["record"]["kind"], "hprof");
     // The budget is the store's `records_gb`, in bytes; a dump of exactly that fits.
-    assert!(super::room(&root, 100, 100, 0).is_ok() && super::room(&root, 101, 100, 0).is_err());
+    assert!(sim_api_engine::android_mem::room(&root, 100, 100, 0).is_ok() && sim_api_engine::android_mem::room(&root, 101, 100, 0).is_err());
     std::fs::remove_dir_all(root).ok();
 }
 
 /// A memory artifact method on the tests' store (`call` would open the host's).
 fn art(method: &str, p: &Value) -> Result<Value, String> {
-    crate::perf::call_in(&super::store()?, method, p, 0, &mut |_| Ok(()))
+    crate::perf::call_in(&sim_api_engine::android_mem::store()?, method, p, 0, &mut |_| Ok(()))
 }
 
 #[test]

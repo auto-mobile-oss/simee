@@ -1,75 +1,33 @@
+//! `simee-api-engine`'s `compare_tests.rs`: what calls through the table (#2633).
+
 #![allow(clippy::unwrap_used)]
+mod of_source {
+    #![allow(unused_imports)]
+    pub(super) use sim_api_engine::compare::*;
+    pub(super) use base64::Engine as _;
+    pub(super) use serde_json::{Value, json};
+    pub(super) use sim_a11y::Bounds;
+    pub(super) use sim_a11y::wire::{ObserveFrame, Window};
+    pub(super) use sim_core::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_THRESHOLD, MAX_GAP, Metric};
+    pub(super) use sim_core::diff::screen;
+    pub(super) use sim_core::frame::{Frame, decode_png, png_size};
+    pub(super) use crate::params::{need_str, opt_bool, str_param, strings};
+    pub(super) use crate::session::Session;
+}
+use of_source::*;
+use sim_api_engine::compare::testing::*;
+
 
 use std::path::{Path, PathBuf};
 
 use sim_core::frame::encode_png;
 use sim_core::scratch::Scratch;
 
-use super::*;
-
-const API36: &str = include_str!("../../sim-core/testdata/observe/android-settings-api36.json");
-
-/// Answers from fixed frames and says what was asked.
-#[derive(Default)]
-pub(super) struct Fake {
-    pub(super) shot: Option<Frame>,
-    pub(super) frame: Option<Value>,
-    pub(super) asked: Vec<(&'static str, Option<String>)>,
-    pub(super) look: (Option<f64>, Option<String>),
-}
-
-impl Capture for Fake {
-    fn shot(&mut self, device: Option<&str>) -> Result<Frame, String> {
-        self.asked.push(("screenshot", device.map(str::to_owned)));
-        self.shot.clone().ok_or_else(|| "no device".to_owned())
-    }
-
-    fn observe(&mut self, device: Option<&str>) -> Result<ObserveFrame, String> {
-        self.asked.push(("observe", device.map(str::to_owned)));
-        ObserveFrame::from_value(self.frame.as_ref().ok_or("no device")?)
-    }
-
-    fn look(&mut self, _: Option<&str>) -> (Option<f64>, Option<String>) {
-        self.look.clone()
-    }
-}
-
 fn call(method: &str, p: Value) -> Result<Value, String> {
     run(&mut Fake::default(), method, &p)
 }
 
 // The fixture images: 64x64, a glyph-like edge, text-like stripes, a blue button and a gray panel.
-
-const WHITE: [u8; 4] = [255, 255, 255, 255];
-const BLACK: [u8; 4] = [0, 0, 0, 255];
-const BLUE: [u8; 4] = [30, 100, 220, 255];
-pub(super) const GRAY: [u8; 4] = [120, 120, 120, 255];
-
-fn fill(f: &mut Frame, x: u32, y: u32, w: u32, h: u32, c: [u8; 4]) {
-    for yy in y..y + h {
-        for xx in x..x + w {
-            let i = ((yy * f.width + xx) * 4) as usize;
-            f.rgba[i..i + 4].copy_from_slice(&c);
-        }
-    }
-}
-
-/// The screen: `edge` is the gray of every third row's anti-aliased glyph edge, `button_x` where the
-/// button is, `panel` the panel's color.
-pub(super) fn screen_image(edge: u8, button_x: u32, panel: [u8; 4]) -> Frame {
-    let mut f = Frame { width: 64, height: 64, rgba: WHITE.iter().copied().cycle().take(64 * 64 * 4).collect() };
-    for y in 0..24 {
-        fill(&mut f, 0, y, 8 + y / 3, 1, BLACK);
-        let shade = if y % 3 == 0 { edge } else { 128 };
-        fill(&mut f, 8 + y / 3, y, 1, 1, [shade, shade, shade, 255]);
-    }
-    for y in (28..36).step_by(4) {
-        fill(&mut f, 0, y, 64, 2, BLACK);
-    }
-    fill(&mut f, button_x, 44, 16, 12, BLUE);
-    fill(&mut f, 44, 44, 16, 16, panel);
-    f
-}
 
 /// Each fixture file and the image it holds.
 fn fixtures() -> Vec<(&'static str, Frame)> {
@@ -262,43 +220,6 @@ fn images_of_different_sizes_say_how_to_scale_them() {
     assert!(e.starts_with("`a`:"), "{e}");
     let e = call("screenshot_compare", json!({"a": "base64:!!", "b": fixture("screen.png")})).expect_err("base64");
     assert!(e.contains("not base64"), "{e}");
-}
-
-// An observe frame at the size of the fixture images: a status bar over the glyph block and a node
-// where the panel is.
-pub(super) fn small_frame() -> Value {
-    let mut v: Value = serde_json::from_str(API36).unwrap();
-    let mut bar = v["windows"][0].clone();
-    bar["kind"] = json!("status_bar");
-    bar["id"] = json!(90);
-    bar["focused"] = json!(false);
-    bar["bounds"] = json!({"x": 0, "y": 0, "width": 64, "height": 26});
-    bar["root"] = Value::Null;
-    v["windows"][0]["bounds"] = json!({"x": 0, "y": 0, "width": 64, "height": 64});
-    // Only the root is on screen, and the panel is the list: the deepest node that holds the panel.
-    for_each_node(&mut v["windows"][0]["root"], &mut |n| {
-        n["bounds"] = json!({"x": -100, "y": -100, "width": 1, "height": 1});
-    });
-    v["windows"][0]["root"]["bounds"] = json!({"x": 0, "y": 0, "width": 64, "height": 64});
-    for_each_node(&mut v["windows"][0]["root"], &mut |n| {
-        if n["identifier"] == "com.android.settings:id/recycler_view" {
-            n["bounds"] = json!({"x": 44, "y": 44, "width": 16, "height": 16});
-            for c in n["children"].as_array_mut().unwrap() {
-                for_each_node(c, &mut |d| d["bounds"] = json!({"x": -100, "y": -100, "width": 1, "height": 1}));
-            }
-        }
-    });
-    v["windows"].as_array_mut().unwrap().push(bar);
-    v
-}
-
-pub(super) fn for_each_node(n: &mut Value, f: &mut impl FnMut(&mut Value)) {
-    f(n);
-    if let Some(cs) = n["children"].as_array_mut() {
-        for c in cs {
-            for_each_node(c, f);
-        }
-    }
 }
 
 #[test]

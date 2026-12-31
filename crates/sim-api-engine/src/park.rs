@@ -425,6 +425,12 @@ pub struct Board {
 /// This process's board.
 pub static BOARD: Board = Board::new();
 
+impl Default for Board {
+    fn default() -> Board {
+        Board::new()
+    }
+}
+
 impl Board {
     pub const fn new() -> Board {
         Board { flights: Mutex::new(Flights { next: 0, aboard: BTreeMap::new(), parking: 0 }), changed: Condvar::new() }
@@ -494,7 +500,7 @@ impl Board {
         Ok(Parking { board: self })
     }
 
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     fn aboard(&self) -> usize {
         self.lock().aboard.len()
     }
@@ -571,6 +577,12 @@ pub struct Probes {
 /// This process's probes.
 pub static PROBES: Probes = Probes::new();
 
+impl Default for Probes {
+    fn default() -> Probes {
+        Probes::new()
+    }
+}
+
 impl Probes {
     pub const fn new() -> Probes {
         Probes { running: Mutex::new(BTreeMap::new()) }
@@ -618,13 +630,13 @@ impl Probes {
         }
     }
 
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     fn running(&self, key: &str) -> bool {
         self.lock().contains_key(key)
     }
 
     /// What holds `key`'s probe: the map and its thread, and one more for each wait on it.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     fn holders(&self, key: &str) -> usize {
         self.lock().get(key).map_or(0, Arc::strong_count)
     }

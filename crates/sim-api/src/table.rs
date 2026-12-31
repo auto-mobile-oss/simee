@@ -3,13 +3,11 @@
 use sim_api_engine::table::{Table, register};
 
 use crate::methods;
-use crate::session_broker::alerts;
-
-pub(crate) use methods::{call, resolve};
+use crate::session_broker::alerts as policies;
 
 // What the drivers' tests name as `crate::table`, for the ones that run up here.
 #[cfg(test)]
-pub(crate) use methods::dispatch;
+pub(crate) use methods::{call, resolve};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use sim_api_engine::table::{alerts, methods, platforms};
@@ -30,8 +28,8 @@ pub(crate) fn register_table() {
         environment_set: methods::environment_set,
         host_admission: methods::host_admission,
         serve_stream: |stream, canned, call| crate::serve_stream(stream, canned, call),
-        alerts_of: alerts::of,
-        alerts_any: alerts::any,
-        alerts_set: alerts::set,
+        alerts_of: policies::of,
+        alerts_any: policies::any,
+        alerts_set: policies::set,
     });
 }

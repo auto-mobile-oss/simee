@@ -3,7 +3,7 @@
 use sim_core::scratch::Scratch;
 
 use super::super::shot_options;
-use super::super::tests::{Fake, GRAY, for_each_node, screen_image, small_frame};
+use super::super::testing::{Fake, GRAY, for_each_node, screen_image, small_frame};
 use super::*;
 
 const PANEL: &str = "com.android.settings:id/recycler_view";

@@ -14,15 +14,26 @@ use crate::transport::Stream;
 /// Answers one request of a stream.
 pub type Answer<'a> = &'a mut dyn FnMut(&str, &Value) -> Result<Value, String>;
 
+/// One method of the table, by name.
+pub type Method = fn(&mut Session, &str, &Value) -> Result<Value, String>;
+
+/// The device `params` name, and its platform.
+pub type Resolve = fn(&mut Session, &Value) -> Result<(Platform, String), String>;
+
+/// (name, parameters, help) of every method.
+pub type Rows = &'static [(&'static str, &'static str, &'static str)];
+
+/// How a stream's requests are answered.
+pub type ServeStream = fn(Stream, bool, Answer<'_>);
+
 /// What the drivers call of the table.
 pub struct Table {
-    pub call: fn(&mut Session, &str, &Value) -> Result<Value, String>,
-    pub resolve: fn(&mut Session, &Value) -> Result<(Platform, String), String>,
-    pub dispatch: fn(&mut Session, &str, &Value) -> Result<Value, String>,
+    pub call: Method,
+    pub resolve: Resolve,
+    pub dispatch: Method,
     pub apart: fn(&mut Session) -> Option<sim_api_core::Apart>,
     pub platforms: fn(&str) -> &'static [Platform],
-    /// (name, parameters, help) of every method.
-    pub methods: &'static [(&'static str, &'static str, &'static str)],
+    pub methods: Rows,
     pub ios_state_id: fn(&mut Session, Platform, &str) -> Result<String, String>,
     pub ios_device_exists: fn(&mut Session, Platform, &str) -> Result<(), String>,
     pub simulators: fn(&mut Session) -> Result<Vec<DeviceInfo>, String>,
@@ -30,7 +41,7 @@ pub struct Table {
     pub environment_set: fn(&Session) -> Result<Option<String>, String>,
     pub host_admission: fn(&Session, &[Item], usize) -> Admission,
     /// Answers a stream's requests as the API's connections are answered.
-    pub serve_stream: fn(Stream, bool, Answer<'_>),
+    pub serve_stream: ServeStream,
     /// A broker session's `system_alert_policy` on a device (`session_broker::alerts`).
     pub alerts_of: fn(&str) -> Option<Option<Value>>,
     pub alerts_any: fn() -> bool,
@@ -64,7 +75,7 @@ pub fn platforms(method: &str) -> &'static [Platform] {
     (table().platforms)(method)
 }
 
-pub fn methods() -> &'static [(&'static str, &'static str, &'static str)] {
+pub fn methods() -> Rows {
     table().methods
 }
 

@@ -395,11 +395,6 @@ fn images_are_found_by_api_with_default_first() {
     assert!(find_image(&d.join("sdk"), host_art::MACOS_ARM64.profile).is_none());
 }
 
-#[test]
-fn the_catalog_classes_it_as_code_run_on_the_host_for_android_only() {
-    assert_eq!(crate::catalog::effect("host_test"), Some(crate::catalog::Effect::Danger));
-    assert!(crate::methods::platforms("host_test") == [Platform::Android]);
-}
 
 #[test]
 fn a_project_and_a_module_are_dexed_and_run_on_host_art() {

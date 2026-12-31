@@ -248,10 +248,3 @@ fn backend_stock_is_unsupported_and_says_what_is_missing() {
     let native = call_on(Platform::Android, "none-ev", &json!({"backend": "native"}), &Fake::new(Duration::ZERO)).unwrap();
     assert_eq!(native["backend_used"], "native");
 }
-
-#[test]
-fn the_dispatcher_serves_the_method_with_its_row() {
-    let row = crate::METHODS.iter().find(|(m, ..)| *m == "sdk_events").expect("a METHODS row");
-    assert!(row.1.contains("bundle_id?") && row.1.contains("wait_ms?") && row.1.contains("kinds?"));
-    assert_eq!(crate::methods::platforms("sdk_events"), [Platform::Android, Platform::Ios]);
-}

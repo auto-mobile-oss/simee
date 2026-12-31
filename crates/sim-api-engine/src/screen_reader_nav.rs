@@ -264,7 +264,7 @@ impl Refused {
     }
 
     /// [`Refused::of`] from what the reader kept of the read after the refusal (`IosActed::refused_in`).
-    #[cfg(any(target_os = "macos", any(test, feature = "testing")))]
+    #[cfg(any(target_os = "macos", test))]
     fn kept(refused_in: Option<&(Value, Option<String>)>, window: i64, key: &str) -> Result<Self, String> {
         let (frame, element) = refused_in.ok_or("the read after the refusal wasn't kept")?;
         Self::of(&ObserveFrame::from_value(frame)?, window, key, element.as_deref())

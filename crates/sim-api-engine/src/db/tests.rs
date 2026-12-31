@@ -881,14 +881,6 @@ fn the_android_scripts_run_under_a_posix_shell() {
     assert_eq!(outcome(&ran, None), Err("path escapes the container".into()));
 }
 
-#[test]
-fn help_lists_both_platforms_for_the_database_methods() {
-    let help = crate::methods::call(&mut crate::methods::Session::default(), "help", &Value::Null).expect("help");
-    for method in METHODS {
-        let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == *method)).expect(method);
-        assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
-    }
-}
 
 #[test]
 fn root_reads_a_copy_and_only_reads() {

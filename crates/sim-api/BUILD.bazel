@@ -47,8 +47,10 @@ simee_library(
         "//:simee_api_repo_files",
         "//crates/emu-sdk:testdata",
         "//crates/sim-a11y:testdata",
+        "//crates/sim-android:testdata",
         "//crates/sim-core:testdata",
         "//crates/sim-recording:testdata",
+        "//crates/sim-trace:testdata",
     ],
     test_skip = [
         "demo_list::tests::a_relative_dir_and_no_dir_resolve_from_the_working_directory",

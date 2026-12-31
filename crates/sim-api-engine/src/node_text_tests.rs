@@ -334,24 +334,6 @@ fn secure_text_is_typed_as_a_secret() {
     assert_eq!(fake.log.last().map(String::as_str), Some("type pw"));
 }
 
-#[test]
-fn the_worst_case_waits_within_the_documented_bound() {
-    let mut fake = Fake::new("abc");
-    fake.deaf_taps = 1;
-    fake.ignores_select_all = true;
-    fake.max_len = Some(0);
-    let start = fake.now();
-    let out = edit(&mut fake, &req("set_text", json!({"text": "xyz"}))).expect("set");
-    assert_eq!(out["verified"], false);
-    let waited = fake.now() - start;
-    assert!(waited <= super::MAX_WAIT, "{waited:?} > {:?}", super::MAX_WAIT);
-    // `act`'s help states the bound to a tenth of a second, which is exact (10200 ms).
-    let help = crate::methods::METHODS.iter().find(|m| m.0 == "act").expect("act").2;
-    let ms = super::MAX_WAIT.as_millis();
-    assert_eq!(ms % 100, 0, "the bound has to be a whole number of tenths");
-    let said = format!("at most {}.{} s in all", ms / 1000, ms % 1000 / 100);
-    assert!(help.contains(&said), "act's help should say `{said}`");
-}
 
 #[test]
 fn with_voiceover_on_the_field_is_pressed_once_and_then_typed_into() {
@@ -370,4 +352,17 @@ fn with_voiceover_on_the_field_is_pressed_once_and_then_typed_into() {
         let e = edit(&mut fake, &set()).expect_err("not pressed");
         assert!(e.starts_with(says) && e.contains("a banner is over it") && fake.log == ["click 5/field"], "{e}");
     }
+}
+
+#[test]
+fn the_worst_case_waits_within_the_documented_bound() {
+    let mut fake = Fake::new("abc");
+    fake.deaf_taps = 1;
+    fake.ignores_select_all = true;
+    fake.max_len = Some(0);
+    let start = fake.now();
+    let out = edit(&mut fake, &req("set_text", json!({"text": "xyz"}))).expect("set");
+    assert_eq!(out["verified"], false);
+    let waited = fake.now() - start;
+    assert!(waited <= super::MAX_WAIT, "{waited:?} > {:?}", super::MAX_WAIT);
 }

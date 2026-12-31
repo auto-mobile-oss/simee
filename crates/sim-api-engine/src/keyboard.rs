@@ -614,7 +614,7 @@ fn ios_brought_up(reader: &mut dyn Reader, keys: &mut dyn Keys, device: &str, ac
 const LEFT_AS_FOUND: &str = "left as found";
 
 /// The native path whole: [`native_look`], then [`native_act`].
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 fn native(reader: &mut dyn Reader, keys: Option<&mut dyn Keys>, platform: Platform, device: &str, req: Request) -> Result<Value, String> {
     let look = native_look(reader, platform, device, req)?;
     native_act(reader, keys, platform, device, req, look)
@@ -706,7 +706,7 @@ fn stock_act(sh: &impl Shell, req: Request, before: Editor) -> Result<Value, Str
 }
 
 /// The stock path whole: [`stock_look`], then [`stock_act`].
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 fn stock(sh: &impl Shell, req: Request) -> Result<Value, String> {
     let before = stock_look(sh, req)?;
     stock_act(sh, req, before)

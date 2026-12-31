@@ -130,7 +130,7 @@ impl FakeBoots {
         self.running.lock().expect("running").clone()
     }
 
-    fn one(&self, id: &str) -> Result<(), String> {
+    pub fn one(&self, id: &str) -> Result<(), String> {
         crate::lease::use_table_in_test(Some(self.leases));
         crate::undo::refuse(Platform::Android, id)?;
         crate::progress::launching()?;
@@ -140,7 +140,7 @@ impl FakeBoots {
     }
 
     /// `boot_many` of `p`'s devices, `concurrency` at once.
-    fn many(&self, p: &Value, hook: &dyn BootHook) -> Value {
+    pub fn many(&self, p: &Value, hook: &dyn BootHook) -> Value {
         let ids = crate::params::strings(p, "devices");
         let next = std::sync::atomic::AtomicUsize::new(0);
         let entries = std::sync::Mutex::new(vec![Value::Null; ids.len()]);
@@ -162,4 +162,37 @@ impl FakeBoots {
         let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
         json!({"devices": devices, "failed": failed, "unsettled": 0})
     }
+}
+
+/// A made-up under `/tmp`, for a fake emulator: its display socket's path must fit
+/// a unix socket address (104 bytes on macOS).
+#[cfg(any(test, feature = "testing"))]
+pub fn short_android_session(tag: &str) -> (Session, sim_core::scratch::Scratch) {
+    let root = sim_core::scratch::Scratch::short(&format!("sim-api-android-{tag}"));
+    (android_session_at(&root), root)
+}
+
+/// A made-up's SDK and AVD home under `root`: sessions made over the same `root`
+/// share its files.
+#[cfg(any(test, feature = "testing"))]
+pub fn android_session_at(root: &std::path::Path) -> Session {
+    // `delete` and `erase` forget the device's saved state (reset baselines, finishes,
+    // highlights): in this process's own state dir, never the user's (#3107).
+    crate::isolate_for_tests();
+    let sdk = root.join("sdk");
+    for (dir, image_tag) in [
+        ("android-36/google_apis/arm64-v8a", "google_apis"),
+        ("android-34/android-wear/arm64-v8a", "android-wear"),
+        ("android-34/google-xr/arm64-v8a", "android-xr"),
+    ] {
+        let d = sdk.join("system-images").join(dir);
+        std::fs::create_dir_all(&d).expect("image dir");
+        std::fs::write(d.join("system.img"), b"s").expect("system.img");
+        std::fs::write(d.join("source.properties"), format!("AndroidVersion.ApiLevel=36\nSystemImage.TagId={image_tag}\n"))
+            .expect("props");
+    }
+    let env = emu_avd::Env { sdk_root: Some(sdk), avd_home: root.join("avd") };
+    let mut android = sim_android::Android::new(env);
+    android.running_dir = Some(root.join("running"));
+    Session::with_android(android)
 }

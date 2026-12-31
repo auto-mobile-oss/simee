@@ -1,6 +1,6 @@
 //! `prototype_export {id}` (#2533): shown prototypes found by id, on fake CtrlProxies.
 
-use crate::methods::{Session, call as api};
+use crate::session::Session;
 
 use super::*;
 
@@ -25,7 +25,7 @@ fn a_shown_prototype_is_exported_by_its_id() {
     let export = |more: Value| {
         let mut p = json!({"id": "home", "format": "embed", crate::WITHIN: within(&[DEVICE])});
         p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        api(&mut Session::default(), "prototype_export", &p)
+        crate::prototype_export::call(&mut Session::default(), &p)
     };
     assert!(export(json!({})).unwrap_err().contains("Known prototypes: none"));
     show(DEVICE, "First words");
@@ -58,7 +58,7 @@ fn an_id_on_several_devices_needs_one_named_and_one_out_of_reach_was_never_shown
     show(MINE, "Mine");
     show(OTHER, "Theirs");
     let export = |device: Option<&str>, within: Value| {
-        api(&mut Session::default(), "prototype_export", &json!({"id": "home", "format": "embed", "device": device, crate::WITHIN: within}))
+        crate::prototype_export::call(&mut Session::default(), &json!({"id": "home", "format": "embed", "device": device, crate::WITHIN: within}))
     };
     let e = export(None, within(&[MINE, OTHER])).unwrap_err();
     assert!(e.contains("name one with `device`") && e.contains(MINE) && e.contains(OTHER), "{e}");

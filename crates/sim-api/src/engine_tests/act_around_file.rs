@@ -1,6 +1,22 @@
-//! `act_around`'s tests: a fake UI reader whose screen the test scripts, and a fake gesture that
-//! says what it does to that screen. The wait, the retry and the alert policy run on real clocks
-//! with short settings; the defaults' own cost is measured by `default_wait_cost`.
+//! `simee-api-engine`'s `act_around_tests.rs`: what calls through the table (#2633).
+
+mod of_source {
+    #![allow(unused_imports)]
+    pub(super) use sim_api_engine::act_around::*;
+    pub(super) use std::time::{Duration, Instant};
+    pub(super) use serde_json::{Map, Value, json};
+    pub(super) use sim_core::act_retry::{self, Clock, TapIo};
+    pub(super) use sim_core::act_settle::{self, Options};
+    pub(super) use sim_core::alert_policy::{self, Mode, Phase, Policy};
+    pub(super) use sim_core::backend::Requested;
+    pub(super) use sim_core::frame_stamp::{Stamp, stale_message};
+    pub(super) use sim_core::platform::Platform;
+    pub(super) use crate::observe::{Automation, HELD, Reader, code, coded};
+    pub(super) use crate::params::str_param;
+    pub(super) use crate::session::Session;
+}
+use of_source::*;
+
 
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -9,14 +25,12 @@ use serde_json::{Value, json};
 use sim_a11y::act::{Act, Acted};
 use sim_core::act_retry::Clock;
 use sim_core::act_settle;
-
-use super::*;
 use crate::observe::{Reader, Stream, code, coded};
 
 const PIXEL: Target = Target { platform: Platform::Android, udid: "pixel" };
 const IPHONE: Target = Target { platform: Platform::Ios, udid: "00000000-0000-0000-0000-00000000000F" };
 
-const ANDROID: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+const ANDROID: &str = sim_api_engine::SOURCE_______SIM_A11Y_TESTDATA_A11Y_OBSERVE_ANDROID_API36_JSONL;
 
 /// What the fake device shows and was asked, shared by its reader and the gesture.
 #[derive(Default)]
@@ -1077,7 +1091,7 @@ fn no_wait_asked_for_a_cut_read_ends_the_call_at_1_5_s() {
 
 // ---- judged against the frame the target was found in (#4649) ------------------------------------------
 
-use super::Found;
+use sim_api_engine::act_around::Found;
 
 /// A case: its name, the call's `backend`, how the frame was found, and whether the reader can start.
 type Case = (&'static str, Option<&'static str>, fn(&Shared) -> Found, bool);
@@ -1098,7 +1112,7 @@ fn tapped_against(found: Option<Found>, backend: Option<&str>, state: &Shared, e
         p["backend"] = json!(b);
     }
     let mut s = session(state);
-    super::with_found(found, || run_on(&mut FakeClock(state.clone()), &mut s, PIXEL, "tap", &p, &gesture(state, effect))).expect("tap")
+    sim_api_engine::act_around::with_found(found, || run_on(&mut FakeClock(state.clone()), &mut s, PIXEL, "tap", &p, &gesture(state, effect))).expect("tap")
 }
 
 /// For each path a target can be found by, an unchanged screen is `unchanged` and tapped once more, with no
@@ -1179,7 +1193,7 @@ fn a_judging_read_by_another_path_than_the_frame_is_unavailable_not_a_silent_cha
     let found = found_by_stock(&st);
     let p = json!({"x": 1, "retry_if_no_change": true, "wait_settled": true});
     let mut s = session(&st);
-    let r = super::with_found(Some(found), || run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing)));
+    let r = sim_api_engine::act_around::with_found(Some(found), || run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing)));
     assert_eq!(r.expect("tap")["settle"]["settled"], true);
 }
 
@@ -1192,7 +1206,7 @@ fn an_alert_answered_before_the_tap_is_not_the_taps_change() {
     let found = found_on(&st, READER);
     let p = json!({"x": 1, "retry_if_no_change": true, "system_alerts": "allow"});
     let mut s = session(&st);
-    let r = super::with_found(Some(found), || run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing)));
+    let r = sim_api_engine::act_around::with_found(Some(found), || run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing)));
     assert_eq!(r.expect("tap")["retry"], json!({"judged": "unchanged", "retried": true}), "{:?}", log(&st));
 }
 

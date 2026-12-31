@@ -137,7 +137,7 @@ pub fn options(method: &str, p: &Value) -> Result<Options, String> {
 }
 
 /// The perf store dumps are kept in. Tests use a directory of their own.
-fn store() -> Result<Store, String> {
+pub fn store() -> Result<Store, String> {
     #[cfg(any(test, feature = "testing"))]
     {
         // A fresh private directory per process (never a name a reused pid would find again); a static
@@ -172,7 +172,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 /// Fails a dump of `incoming` bytes that the store would delete as it is added (a record over
 /// `budget`, the store's `records_gb`), or unless the host's disk, where the store keeps records,
 /// would keep `headroom` free after it.
-fn room(root: &Path, incoming: u64, budget: u64, headroom: u64) -> Result<(), String> {
+pub fn room(root: &Path, incoming: u64, budget: u64, headroom: u64) -> Result<(), String> {
     if incoming > budget {
         return Err(format!(
             "the dump is {incoming} bytes, more than the {budget} the performance store keeps for records together (`records_gb`): it \
@@ -464,7 +464,7 @@ fn alloc_sites(t: &Target, dump: &native_heap::Dump, limit: usize) -> Map<String
 /// `mem_leaks`' answer from a report: iOS's `leak_count`, `leaks` (each `count`, `bytes`,
 /// `instances` and `stack`, as many instances as the count), `stacks` and `note`, plus the report's
 /// own `truncated` and, for a leak the report folded others into, `similar_count` and `similar_bytes`.
-fn leaks(t: &Target, report: &unreachable::Report) -> Map<String, Value> {
+pub fn leaks(t: &Target, report: &unreachable::Report) -> Map<String, Value> {
     let mut m = header(t);
     let listed: u64 = report.leaks.iter().map(|l| 1 + l.similar_count).sum();
     let groups: Vec<Value> = unreachable::group_by_stack(report)
@@ -530,7 +530,7 @@ fn leaks(t: &Target, report: &unreachable::Report) -> Map<String, Value> {
 }
 
 /// `mem_heap`: a fresh dump of the app (kept as a record), or with `record` a kept one.
-fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store) -> Result<Value, String> {
+pub fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store) -> Result<Value, String> {
     let mut kept = None;
     let (mut m, manifest, artifact, raw) = match str_param(p, "record") {
         Some(id) => {
@@ -657,5 +657,3 @@ fn path_json(p: &sim_trace::hprof::LeakPath) -> Value {
             "shallow_bytes": s.shallow_bytes, "reference": s.reference})).collect::<Vec<_>>()})
 }
 
-#[cfg(all(test, unix))]
-mod tests;
