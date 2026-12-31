@@ -360,10 +360,11 @@ fn a_block_looked_up_before_is_not_run_once_the_tables_no_longer_lead_to_it() {
     let mut ours = machine(&[0xd280_0020, HVC]);
     let mut translator = Translator::new().unwrap();
     translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
-    let mut mmu = Box::new(Mmu::new());
     let mut run = |table: u64| {
         let mut cpu = cpu(&mut Random(7));
         cpu.sys.ttbr0 = table;
+        // The interpreter's TLB may keep what no TLBI has taken.
+        let mut mmu = Box::new(Mmu::new());
         let step = loop {
             let came = translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step;
             if came != Step::Next {
