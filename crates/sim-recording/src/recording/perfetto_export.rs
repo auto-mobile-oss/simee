@@ -20,6 +20,10 @@
 //!   name) as the counter's `unit_name`.
 //! - `signposts pid <n>`: the intervals and events of a signpost collection attached to the
 //!   recording (#3305), read from its own trace by [`signposts`], one track per process.
+//! - `client <name>` (and its label): a track the client added (#6296). A span or call is a slice from its
+//!   start to its end, an open one joined to its `end` row, or to the recording's end when it has none
+//!   (`open` in its annotations); any other row is an instant. A slice inside another nests in it, and
+//!   one that overlaps another goes to a `#2`, `#3`… lane.
 //! - `attachments`: a slice per attached capture, `video`: a slice per sealed video segment with
 //!   an instant for each of its IDRs, so a frame's place on the timeline is visible.
 //!
@@ -37,6 +41,7 @@ use serde_json::Value;
 use sim_core::perfetto::{Phase, Trace};
 
 use super::Clock;
+use super::client::{ClientRow, Joined};
 use super::events::{Event, Flow, LogLine, Sample};
 use super::manifest::Attachment;
 
@@ -158,6 +163,8 @@ pub struct Input {
     pub flows: Vec<Flow>,
     pub samples: Vec<Sample>,
     pub signposts: Vec<Signpost>,
+    /// Each client track's name, its label among it, and rows ([`super::client::join`]).
+    pub client: Vec<(String, Vec<Joined>)>,
     pub attachments: Vec<Attachment>,
     pub segments: Vec<Segment>,
 }
@@ -457,6 +464,9 @@ pub fn write(input: &Input, range: Range) -> Vec<u8> {
     }
     perf(&mut p, root, &input.samples, range);
     signpost_tracks(&mut p, root, &input.signposts, range);
+    for (name, rows) in &input.client {
+        client(&mut p, root, name, rows, range);
+    }
     attachments(&mut p, root, &input.attachments, range);
     video(&mut p, root, &input.segments, range);
 
@@ -587,6 +597,61 @@ fn signpost_tracks(p: &mut Packets, root: u64, rows: &[Signpost], range: Range) 
                 None => p.instant(ns(s.t), tracks[lane], "signpost", &short(&s.name), args),
             }
         }
+    }
+}
+
+/// What a client's row is called: its title, or what it says.
+fn client_title(row: &ClientRow) -> String {
+    let said = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let body = || match (&row.role, said(&row.body)) {
+        (Some(role), Some(body)) => Some(format!("{role}: {body}")),
+        (_, body) => body,
+    };
+    short(&said(&row.title).or_else(body).unwrap_or_else(|| row.kind.clone()))
+}
+
+fn client(p: &mut Packets, root: u64, name: &str, rows: &[Joined], range: Range) {
+    let rows: Vec<&Joined> = rows.iter().filter(|j| range.overlaps(j.t, j.end.unwrap_or(j.t))).collect();
+    if rows.is_empty() {
+        return;
+    }
+    let base = format!("client {name}");
+    let mut tracks = vec![p.track(&base, Some(root), None)];
+    // The ends of the slices open on each lane at the time reached, the innermost last.
+    let mut lanes: Vec<Vec<u64>> = vec![Vec::new()];
+    // By start, and of two that start together the longer first: it is the outer one.
+    let mut order: Vec<(u64, u64, &Joined)> = rows
+        .iter()
+        .map(|j| {
+            let from = ns(j.t);
+            (from, j.end.map_or(from, |end| ns(end).max(from.saturating_add(1))), *j)
+        })
+        .collect();
+    order.sort_by_key(|(from, to, _)| (*from, std::cmp::Reverse(*to)));
+    for (from, to, j) in order {
+        let Ok(Value::Object(mut fields)) = serde_json::to_value(&j.row) else { continue };
+        for place in ["t", "at", "d"] {
+            fields.remove(place);
+        }
+        let args = fields.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let title = client_title(&j.row);
+        if j.end.is_none() {
+            p.instant(from, tracks[0], "client", &title, args);
+            continue;
+        }
+        let fits = |open: &mut Vec<u64>| {
+            while open.last().is_some_and(|&end| end <= from) {
+                open.pop();
+            }
+            open.last().is_none_or(|&end| to <= end)
+        };
+        let lane = lanes.iter_mut().position(fits).unwrap_or_else(|| {
+            lanes.push(Vec::new());
+            tracks.push(p.track(&lane_name(&base, tracks.len()), Some(root), None));
+            lanes.len() - 1
+        });
+        lanes[lane].push(to);
+        p.slice(from, to, tracks[lane], "client", &title, args);
     }
 }
 

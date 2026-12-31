@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::dirs::address_shown;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 12;
+pub const RULES: u32 = 13;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -615,6 +615,32 @@ pub fn redact_log_row(row: &Value) -> Value {
     if let Some(Value::String(s)) = out.get_mut("msg") {
         *s = scrub_string(s);
     }
+    mask_home_in(&mut out, Home::host());
+    out
+}
+
+/// One line of a recording's `client/<name>.jsonl` (#6296) as it leaves the host: at any depth, the value of
+/// a secret key removed and every other string through [`scrub_string`] (not cut: a transcript is
+/// text to read), and home folders masked. What the client marked secret was never written.
+pub fn redact_client_row(row: &Value) -> Value {
+    fn mask(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, v) in map.iter_mut() {
+                    if is_secret_key(key) {
+                        *v = REDACTED.into();
+                    } else {
+                        mask(v);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(mask),
+            Value::String(s) => *s = scrub_string(s),
+            _ => {}
+        }
+    }
+    let mut out = row.clone();
+    mask(&mut out);
     mask_home_in(&mut out, Home::host());
     out
 }

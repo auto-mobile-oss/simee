@@ -216,6 +216,7 @@ fn input() -> Input {
             Sample { t: 30, m: "mem.footprint_mb".into(), v: 256.0 },
         ],
         signposts: Vec::new(),
+        client: Vec::new(),
         attachments: vec![Attachment {
             name: "trace.perfetto".into(),
             path: "attachments/trace.perfetto".into(),
@@ -489,4 +490,63 @@ fn a_span_that_would_overflow_is_clamped_not_a_panic() {
     };
     assert!(!write(&i, Range::default()).is_empty());
     assert!(!write(&i, Range { from_ns: 5, to_ns: i64::MAX }).is_empty());
+}
+
+/// A client's track (#6296): open rows joined to their ends, slices nested in the one around them, and a
+/// lane of its own for one that only overlaps.
+#[test]
+fn a_clients_rows_are_slices_that_nest_and_instants() {
+    let rows = [
+        json!({"t": 10, "kind": "span", "id": "run", "title": "run", "open": true}),
+        json!({"t": 10, "kind": "call", "id": "c1", "parent": "run", "title": "tap", "open": true, "args": {"x": 5}}),
+        json!({"t": 20, "kind": "text", "role": "assistant", "body": "Saving."}),
+        json!({"t": 30, "kind": "end", "id": "c1", "ok": false, "error": "no such button"}),
+        json!({"t": 30, "kind": "call", "title": "next", "d": 10}),
+        json!({"t": 35, "kind": "span", "title": "crosses", "d": 500}),
+        json!({"t": 90, "kind": "end", "id": "run", "ok": true}),
+        json!({"t": 95, "kind": "hologram", "depth": 3}),
+        json!({"t": 96, "kind": "span", "id": "w", "title": "never closed", "open": true}),
+    ];
+    let rows = super::super::client::join(rows.into_iter().map(|v| serde_json::from_value(v).unwrap()), 1_000);
+    let i = Input { client: vec![("agent: The agent".into(), rows)], ..Input::default() };
+    let d = decode(&write(&i, Range::default()));
+    let names: Vec<_> = d.tracks.iter().skip(1).map(|t| t.1.as_str()).collect();
+    assert_eq!(names, ["client agent: The agent", "client agent: The agent #2"]);
+    // Read back as a viewer does: an end closes the innermost slice of its track.
+    let mut open: BTreeMap<u64, Vec<(&str, u64)>> = BTreeMap::new();
+    let (mut slices, mut instants) = (Vec::new(), Vec::new());
+    for e in &d.events {
+        let stack = open.entry(e.track).or_default();
+        match e.kind {
+            TYPE_BEGIN => stack.push((&e.name, e.ts)),
+            TYPE_END => {
+                let (name, from) = stack.pop().unwrap();
+                slices.push((name, from, e.ts, stack.len(), e.track == d.tracks[1].0));
+            }
+            _ => instants.push((e.name.as_str(), e.ts)),
+        }
+    }
+    slices.sort_by_key(|s| (s.1, s.3));
+    assert_eq!(
+        slices,
+        [
+            ("run", 10, 90, 0, true),
+            ("tap", 10, 30, 1, true),
+            ("next", 30, 40, 1, true),
+            ("crosses", 35, 535, 0, false),
+            ("never closed", 96, 1_000, 0, true),
+        ]
+    );
+    assert_eq!(instants, [("assistant: Saving.", 20), ("hologram", 95)]);
+    let args = |name: &str| &d.events.iter().find(|e| e.name == name).unwrap().args;
+    let tap = args("tap");
+    assert_eq!([&tap["args.x"], &tap["parent"], &tap["ok"], &tap["error"]], ["5", "run", "0", "no such button"]);
+    assert_eq!((args("never closed")["open"].as_str(), args("run").contains_key("open")), ("1", false));
+
+    // A range keeps what overlaps it, and draws no track that has nothing in it.
+    let cut = decode(&write(&i, Range { from_ns: 40, to_ns: 50 }));
+    let mut names: Vec<_> = cut.events.iter().filter(|e| e.kind != TYPE_END).map(|e| e.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["crosses", "run"]);
+    assert_eq!(decode(&write(&i, Range { from_ns: 0, to_ns: 5 })).tracks.len(), 1);
 }

@@ -6638,6 +6638,7 @@ type RecordingExportResult struct {
 
 // RecordingExportResultRows is part of a result.
 type RecordingExportResultRows struct {
+	Client    int64 `json:"client"`
 	Events    int64 `json:"events"`
 	Flows     int64 `json:"flows"`
 	Logs      int64 `json:"logs"`

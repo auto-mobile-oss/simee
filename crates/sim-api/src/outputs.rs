@@ -828,7 +828,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("recording", "object"),
     (
         "recording_events",
-        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\"|\"signposts\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean, warnings?: [string]}",
+        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\"|\"signposts\"|\"client\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean, warnings?: [string]}",
     ),
     (
         "recording_frame",
@@ -844,7 +844,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_export",
-        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: integer, redacted: boolean, warnings: [string], start_ns?: integer, duration_ns?: integer, copied?: boolean, audio?: boolean, entries?: integer, clipped?: integer, skipped?: integer, rows?: {events: integer, logs: integer, flows: integer, samples: integer, signposts: integer}}",
+        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: integer, redacted: boolean, warnings: [string], start_ns?: integer, duration_ns?: integer, copied?: boolean, audio?: boolean, entries?: integer, clipped?: integer, skipped?: integer, rows?: {events: integer, logs: integer, flows: integer, samples: integer, signposts: integer, client: integer}}",
     ),
     ("recording_delete", "{deleted: string}"),
     (

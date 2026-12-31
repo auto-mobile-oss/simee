@@ -3468,12 +3468,13 @@ const (
 	RecordingEventsResultTrackNetwork   RecordingEventsResultTrack = "network"
 	RecordingEventsResultTrackPerf      RecordingEventsResultTrack = "perf"
 	RecordingEventsResultTrackSignposts RecordingEventsResultTrack = "signposts"
+	RecordingEventsResultTrackClient    RecordingEventsResultTrack = "client"
 )
 
 // IsKnown reports whether v is one of the constants above.
 func (v RecordingEventsResultTrack) IsKnown() bool {
 	switch v {
-	case RecordingEventsResultTrackEvents, RecordingEventsResultTrackLogs, RecordingEventsResultTrackNetwork, RecordingEventsResultTrackPerf, RecordingEventsResultTrackSignposts:
+	case RecordingEventsResultTrackEvents, RecordingEventsResultTrackLogs, RecordingEventsResultTrackNetwork, RecordingEventsResultTrackPerf, RecordingEventsResultTrackSignposts, RecordingEventsResultTrackClient:
 		return true
 	}
 	return false

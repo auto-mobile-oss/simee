@@ -33,7 +33,7 @@
 - `network.rs` (The capture proxy's tap on a recording (#1044): each flow the proxy completes becomes a line of `network/flows.jsonl`, through [`super::feed_line`] so one path serves a recorder in this process and one in another (`record_feed`; design: "Flows"))
 - `owner.rs` (the device's recorder owner, #1064 (`owner.lock`, `owner.json`, `owner.sock`, who owns a device, the owner cache))
 - `perf_window.rs` (`perf/samples.jsonl`: the 1 Hz frame samples of a take, and the perf store's gaps filled at stop)
-- `read.rs` (`recording_events` (pages of a track, `q`, redaction, `reveal`))
+- `read.rs` (`recording_events` (pages of a track, a client's by its name, `q`, redaction, `reveal`))
 - `read_tests.rs` (`recording_events` and `recording_frame` on fixture recordings: tracks written through [`TrackWriter`], and H.264 segments muxed from fake access units (the decoder is injected, so what is under test is which samples are asked for and what time comes back))
 - `ring.rs` (`record_ring` and `record_save` (#1049: the ring's worker in the owner, saves rebased through `tfdt_base_ns`, admission's reservation))
 - `ring_tests.rs` (`record_ring` and `record_save` (#1049) on fake media: the hub's real loop on a fake source and encoder (an IDR every second), cut by the take's own cutter into the ring)

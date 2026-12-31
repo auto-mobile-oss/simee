@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sim_core::redact;
 use sim_recording::recording::Manifest;
+use sim_recording::recording::client::{self, ClientRow};
 use sim_recording::recording::events::{Event, Flow, LogLine, Sample};
 use sim_recording::recording::har;
 use sim_recording::recording::manifest::Attachment;
@@ -25,10 +26,11 @@ use sim_recording::recording::plan_export;
 use sim_recording::recording::track::TrackReader;
 
 use super::attach::{MAX_BYTES, SIGNPOSTS, SOURCE};
+use super::client_tracks::end_of;
 use super::export_bundle::write_bundle;
 use super::export_mp4::write_mp4;
 use super::export_webm::write_webm;
-use super::read::{inside, redact_flow_row};
+use super::read::{client_tracks, inside, redact_flow_row};
 use super::{Recorders, need_id};
 use crate::params::{need_str, opt_bool, str_param};
 use crate::stream::opt_int;
@@ -304,9 +306,24 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         warnings.push(format!("truncated:perf: only the first {} rows of the range are in the file", max_rows()));
     }
     let m = job.manifest;
+    let mut client = Vec::new();
+    for track in client_tracks(m) {
+        let path = inside(dir, &track.file)?;
+        // The whole track: an open row and the `end` that closes it may be on either side of the range.
+        let (rows, cut) = typed_rows::<ClientRow>(&path, |_| true, |v| if redacted { redact::redact_client_row(v) } else { keep(v) })?;
+        if cut {
+            warnings.push(format!("truncated:client: only the first {} rows of `{}` are in the file", max_rows(), track.name));
+        }
+        let (from, to) = job.range.unwrap_or((i64::MIN, i64::MAX));
+        let mut rows = client::join(rows, i64::try_from(end_of(m)).unwrap_or(i64::MAX));
+        rows.retain(|j| sim_recording::recording::events::overlaps(j.t, j.end.unwrap_or(j.t), from, to));
+        let label = track.label.as_ref().map(|l| format!(": {l}")).unwrap_or_default();
+        let name = format!("{}{label}", track.name);
+        client.push((if redacted { redact::mask_home(&name, redact::Home::host()) } else { name }, rows));
+    }
     let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
     let signposts = signposts(dir, m, range, &mut warnings);
-    let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len(), "signposts": signposts.len()});
+    let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len(), "signposts": signposts.len(), "client": client.iter().map(|c| c.1.len()).sum::<usize>()});
     let input = Input {
         device: if m.device.name.is_empty() { m.device.id.clone() } else { m.device.name.clone() },
         recording_id: m.id.clone(),
@@ -316,6 +333,7 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         flows,
         samples,
         signposts,
+        client,
         attachments: m.attachments.clone(),
         segments: segments(dir),
     };

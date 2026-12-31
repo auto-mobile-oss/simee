@@ -527,6 +527,8 @@ and `recording_track_import` ([api.md](api.md)). Each entry of `tracks.client` i
   was a little after the recording's now or end.
 - A value the program marked secret was never written. The same text elsewhere in the line, unmarked, was.
 - Skip a `kind` you don't know, or show its line as it is.
+- In a bundle or a page of rows an `end` may have no open line before it, or an open line no `end` after it: the other is
+  outside the range. Skip that `end`.
 
 While a recording runs, `count` and `redacted_fields` may be behind the file. `client/.*.jsonl`, `.idx` and `.lock` are an
 import's work files: ignore them.
@@ -566,7 +568,7 @@ How simee handles its versions today, which is no promise for later ones:
 `recording_export {format: "bundle"}` writes a tar file (ustar) with the recording under `<id>/`. It is a recording as
 described here, with these differences:
 
-- In `events.jsonl`, `logs/` and `network/flows.jsonl`, typed text, tokens, passwords, cookies and secret URL parameters
+- In `events.jsonl`, `logs/`, `network/flows.jsonl` and `client/`, typed text, tokens, passwords, cookies and secret URL parameters
   are replaced, and `redaction` says so: `state` `redacted`, the version of the `rules`, and the `tracks`. With
   `reveal: true` nothing is replaced and `state` stays `raw`.
 - Home folders are `~`, unless `reveal: true`.
@@ -578,8 +580,9 @@ described here, with these differences:
 - `network.bodies` is `false`.
 - There are no `.idx` files, and none of simee's own files. Of `video/` and `audio/` it has the index, `init*.mp4`,
   `seg-*.m4s` and `seg-*.pcm`.
-- A range or a very long track leaves lines out (`device_state.jsonl` keeps the last line from before the range),
-  and `count` is what the bundle holds. That lines were cut, and that the video and the sound aren't redacted, is in the
+- A range or a very long track leaves lines out (`device_state.jsonl` keeps the last line from before the range,
+  and a `client/` track the line that opens a `span` or `call` together with its `end` when any of it is in the range),
+  and `count` and `redacted_fields` are what the bundle holds. That lines were cut, and that the video and the sound aren't redacted, is in the
   `warnings` of the export's answer, not in the bundle.
 
 ### Left out, or missing
@@ -594,7 +597,7 @@ reason for each path:
 | `not_redactable` | An attachment, which may hold secrets. With `reveal: true` it is in |
 | `not_storable` | A part of an attachment that is a link or a pipe, or has too long a name or too many bytes for the tar file |
 | `duplicate` | The same video or sound is in the bundle in its other form. Nothing is lost |
-| `unsupported` | A track that simee doesn't put in a bundle yet: `client/` and `network/bodies/` |
+| `unsupported` | A track that simee doesn't put in a bundle yet: `network/bodies/`, and `client/` in a bundle of an older simee |
 | `unknown` | A track of a newer simee, or a file that the manifest doesn't name |
 | `missing` | The recording's manifest, or the index of its video or sound, named it, but the recording hadn't got it either: it was lost before the export |
 

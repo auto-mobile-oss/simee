@@ -71,9 +71,27 @@ fn a_log_rows_msg_is_scrubbed_and_the_rest_kept() {
 }
 
 #[test]
+fn a_client_rows_secrets_go_at_any_depth_and_its_text_is_not_cut() {
+    let long = "x".repeat(1000);
+    let row = json!({
+        "t": 3, "kind": "call", "id": "c1", "title": "log_in token=tok-1", "body": long, "ok": true, "error": "Bearer tok-2 was refused",
+        "args": {"user": "ann", "Password": 1234, "form": [{"api_key": {"v": "tok-3"}, "note": "password: tok-4"}]},
+        "result": "opened /Users/ann/notes.txt", "data": {"n": 2}, "redacted": ["/args/password"], "hologram": "secret=tok-5",
+    });
+    let out = redact_client_row(&row);
+    assert!(!out.to_string().contains("tok-") && !out.to_string().contains("1234"), "{out}");
+    assert_eq!((&out["args"]["Password"], &out["args"]["form"][0]["api_key"]), (&json!(REDACTED), &json!(REDACTED)));
+    assert_eq!((&out["title"], &out["result"]), (&json!("log_in token=[redacted]"), &json!("opened ~/notes.txt")));
+    for kept in ["t", "kind", "id", "body", "ok", "data", "redacted"] {
+        assert_eq!(out[kept], row[kept], "{kept}");
+    }
+    assert_eq!(out["args"]["user"], "ann");
+}
+
+#[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
-    assert_eq!(RULES, 12);
+    assert_eq!(RULES, 13);
 }
 
 #[test]

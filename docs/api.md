@@ -3178,7 +3178,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `warnings`, sealing the segment it holds.
 - **Events.** `recording_events {id, track, ...}` pages one track (#1050): `events` (`events.jsonl`),
   `logs` (`source` names the file when the recording has several), `network` (flows), `perf`
-  (samples) or `signposts` (iOS, #3305: the intervals and events of every `signposts` collection stopped
+  (samples), `client` (rows a program added, below; `source` names the track when there are several) or `signposts` (iOS, #3305: the intervals and events of every `signposts` collection stopped
   while it recorded, `{t, end, name, category, pid, open?}`, `end` null for an event and for an interval
   still `open` at the stop), through the track's seek index, so a page is a binary search and a short
   read, not a scan; signposts are read from the attached traces, and one that can't be is named in
@@ -3186,13 +3186,14 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`<t_ns>:<line>`: the row's time and its place among rows of that time) or `null` at the end;
   `from_ns` is inclusive, `to_ns` exclusive, both on the recording clock. `q` is a
   case-insensitive substring of the row's text (an event's type, source and arguments; a log's tag
-  and message; a flow's method, URL and status; a sample's metric; a signpost's name and category), applied before `limit`
+  and message; a flow's method, URL and status; a sample's metric; a signpost's name and category; any text of a client's row), applied before `limit`
   (default 100, at most 1000), so a page holds that many matches whenever the track has them.
   `reverse: true` returns the newest `limit` rows before `cursor` (or `to_ns`), still oldest
   first, with a `next_cursor` that goes further back: a pane pages both ways from the playhead.
   Rows are redacted as they leave (`redacted: true`): an event's arguments through
   `sim_core::redact`, a log's message, a flow's credential headers and secret query values (as
-  `network_har` writes them); `q` searches what is returned, so it can't confirm a secret's value.
+  `network_har` writes them), and in a client's row the value of any key such as `token` and secrets inside its
+  text; `q` searches what is returned, so it can't confirm a secret's value.
   `reveal: true` returns them as recorded and is `Danger`: a read-only MCP client is refused it and
   every other confirms it, as with `network_flows {reveal}`. A track the recording doesn't have is
   an error naming it; a recording being written is read as far as it has been flushed.
@@ -3292,25 +3293,26 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   arguments are annotations), `network` (a slice per flow, `METHOD url`, with status and byte
   counts), `logs <source>` (lines per second, a counter) and `errors <source>` (an instant per `E`
   or `F` line), `perf <metric>` (a counter per metric, its unit from the name: `cpu.pct` is `%`,
-  `mem.footprint_mb` is `MB`), `attachments` (a slice over each capture's range; its name, kind and
+  `mem.footprint_mb` is `MB`), `client <name>` (a track a program added: spans and calls to their end, nested, and
+  other rows as instants), `attachments` (a slice over each capture's range; its name, kind and
   path, never its contents) and `video` and `video keyframes` (a slice per sealed segment and an
   instant per IDR, from `video/index.jsonl`; none once the video is a WebM). Slices that overlap on
   one lane go to `<lane> #2`, `#3`. Timestamps are on a clock of the recording's own whose zero is
   the recording's origin, so a row's `t` is its timestamp, and the first packet is a
   `ClockSnapshot` tying that clock to the host's `BOOTTIME`, `MONOTONIC` and `REALTIME` clocks (one
   more per wall-clock step the manifest recorded). `range` keeps the rows in it and the spans that
-  overlap it. Events, logs and flows are redacted as `recording_events` redacts them unless
+  overlap it. Events, logs, flows and a client's rows are redacted as `recording_events` redacts them unless
   `reveal: true`. A recording still being made is refused, a track over two million rows is cut
   (`warnings: ["truncated:<track>"]`), and the answer adds `rows` (counts per track). `bodies`
   joins when the recording keeps bodies.
   `bundle` (#1051, `record/export_bundle.rs`) is a new copy of the whole recording as one POSIX tar
   archive (`sim_recording::recording::tar`) whose files are under `<id>/`: `manifest.json`, the tracks
-  (`events.jsonl`, each `logs/<source>.jsonl`, `network/flows.jsonl`, `perf/samples.jsonl`, `t`
+  (`events.jsonl`, each `logs/<source>.jsonl`, `network/flows.jsonl`, `perf/samples.jsonl`, each `client/<name>.jsonl`, `t`
   first, no `.idx`: a reader rebuilds one), the video as it is (`video.webm`, or `video/`'s
   segments and index), how the device was held (`device_state.jsonl`), the sound the WebM hasn't got
   (`audio/`) and, with `reveal`, `attachments/`. `range` bounds the tracks' rows (the rule `har` and
   `perfetto` use; `device_state.jsonl` keeps the last row from before it too); the video and the
-  sound are whole whatever the range. Events, logs and flows
+  sound are whole whatever the range. Events, logs, flows and a client's rows
   are redacted as `recording_events` redacts them, perf samples are numbers and left as they are,
   and the video and the sound can't be: `warnings` always has `video_unredacted`, and
   `audio_unredacted` when there is sound. Without `reveal` no home
@@ -3371,6 +3373,12 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
     (or a file's row) that names a field twice in one object is refused, since a JSON reader keeps one of
     two `secret` lists and the other's value would be written. On a command line `--rows` shows in the
     host's process list, so pipe rows with a secret in.
+  - **Reading and exporting.** `recording_events {track: "client", source: "agent"}` pages the rows as they
+    were written. A `span` or `call` sent with `open: true` ends at the later `end` row with its `id`, which
+    may be on another page. `recording_export` puts the tracks in a `bundle`, and draws them in a `perfetto`
+    trace: spans and calls as slices to their end, other rows as instants. An export with a `range` keeps
+    a span that began before it or ends after it. Keys and text that look like secrets are redacted as in
+    other tracks, also when nothing marked them; that is by their look, so mark what you know is secret.
   - **Order and times.** A running track only grows, in time order: a row up to 2 s older than the last one
     is written at that one's time, with its own time in `at`, and `moved` counts it; an older one is
     refused. An import sorts its rows, and with `replace: true` it overwrites the track of that name for
