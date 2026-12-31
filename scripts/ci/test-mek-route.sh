@@ -105,10 +105,13 @@ want "a change that reaches nothing is done at once, with no read" 0 ,linux-lint
   fails=$((fails + 1))
 }
 printf 'linux=false\nlint=false\ndesktop=true\ntests=\n' >"$work/s/scopes"
-{ c "mek / mac-lint" neutral Skipped && c "mek / mac-doc" neutral Skipped && c "mek / mac-lint-desktop" success Passed; } | answer
+{ c "mek / mac-lint" neutral Skipped && c "mek / mac-doc" neutral Skipped && c "mek / mac-lint-desktop" success Passed && c "mek / mac-lint-scene" success Passed; } | answer
 route mac-cross-lint
-want "a desktop change needs only the desktop's lint" 0 ,mac-cross-lint,
-{ c "mek / mac-lint" neutral Skipped && c "mek / mac-doc" neutral Skipped && c "mek / mac-lint-desktop" neutral Skipped; } | answer
+want "a desktop change needs only the desktop's lint and its 3D scene's" 0 ,mac-cross-lint,
+{ c "mek / mac-lint" neutral Skipped && c "mek / mac-doc" neutral Skipped && c "mek / mac-lint-desktop" success Passed && c "mek / mac-lint-scene" neutral Skipped; } | answer
+route mac-cross-lint
+want "the 3D scene's lint skipped on a desktop change is no answer" 0 , "runs here"
+{ c "mek / mac-lint" neutral Skipped && c "mek / mac-doc" neutral Skipped && c "mek / mac-lint-desktop" neutral Skipped && c "mek / mac-lint-scene" success Passed; } | answer
 route mac-cross-lint
 want "the desktop's lint skipped on a desktop change is no answer" 0 , "runs here"
 reset
