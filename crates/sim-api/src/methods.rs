@@ -564,7 +564,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `prores_4444_xq` (a .mov), and needs `path` (a PNG sequence has none); ProRes is 12-bit 4:4:4 from the 16-bit picture, with no `bitrate` or `crf`; `hevc_main10` has no encoder yet and answers `unsupported` \
          (give `frames_dir` with `png_depth` 16). A take whose peak memory (the size, `supersample`, the frames drawn at once and the encoder, estimated) is over four fifths of what the host has available is refused before it starts, a dry run too, and the answer says what lowers it. `renderer` (#3888) is `auto` (the default: the GPU renderer this process has registered, which the desktop window does, when it is ready and the take needs nothing it lacks, else software, with a warning and `renderer_note` saying why; a process with none, such as the CLI, just notes it), `gpu` (that renderer, else the call goes to a running desktop's socket with its paths made absolute (the answer says `handed_off`), else it is refused) or `software` (the picture as before, byte for byte). The GPU renderer draws one frame at a time in order, draws `studio`, `environment` and `device_finish` steps (the software renderer refuses them) from the device's saved environment read when the take starts, and a device lost partway fails the take under `gpu` and `auto` alike, never switching renderers mid-video. Depth of field (`f_number`, #3003) isn't on the GPU yet: `auto` renders such a take in software and says so, `gpu` refuses it. `source` is what the screen shows: \
          \"synthetic\" (dark glass, the default), \"live\" (the device's screen as it is when the take starts) or `{recording: <id>, from_ms?}` \
-         (that recording's frames, each the one at or before its time: a recording of `device`). Steps for another device aren't drawn \
+         (that recording's frames, each the one at or before its time: a recording of `device`). A foldable's recording that has its \
+         hinge (`device_state.jsonl`) and its pictures (`video.pictures`) folds as the device did (#6295): the hinge takes the recorded angle, \
+         in a straight line between readings while it moved and the last one known where the device couldn't be read, and each \
+         screen shows its own picture, the one not in use its last. A `hinge` step takes the hinge over from there, and a `reset` gives it back; \
+         the angle `scene_set` keeps isn't used. One without them, or that doesn't say which screen its video shows (a warning says so), is drawn as one picture. Steps for another device aren't drawn \
          (a warning says which). Answers `state` (`finished`, `stopped` or `planned`), `path`, `bytes`, `frames_dir`, `frames`, `rendered`, \
          `fps`, `width`, `height`, `duration_ms`, `renderer` (the one that ran), `renderer_note` (why `auto` fell back), `supersample`, `codec`, `bitrate` or `crf` (as asked, with `path`), `png_depth` (with `frames_dir`) and `warnings`. `dry_run` plans without rendering; `status` \
          says how far the take is, and `stop` ends it at its next batch of frames, keeping the PNGs written. A take moves as the desktop window does: a motion restarts only when its target changes, so overlapping steps land at the same times in both (#2309). \
@@ -588,7 +592,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_render",
-        "device?, body?, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, path?, renderer?(software|auto|gpu); iOS: set?",
+        "device?, body?, width?(1280), height?(800), hinge?, transparent?, frame?(true), at_ms?, source?, path?, renderer?(software|auto|gpu); iOS: set?",
         "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera \
          and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark \
          glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as \
@@ -600,7 +604,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          color; from a process with none it goes to a running desktop's socket, else is refused) or `auto` (the GPU renderer when this process has one \
          that is ready, else software, with `renderer_note` saying why; never another process). `gpu` refuses `transparent`, `at_ms` and an open lens's \
          depth of field (#3003), which `auto` draws in software. Answers `renderer`, the one that ran. `body` (a device type, as in `scene_describe`) draws \
-         that type with no device: upright, in its own color, with dark glass, in software",
+         that type with no device: upright, in its own color, with dark glass, in software. `source` `{recording: <id>, at_ms?}` shows a recording of \
+         `device` in place of its screen, at that time on the recording's clock: a foldable's folds as `scene_record`'s does (#6295), and `hinge` \
+         wins over the recorded angle. Answers `source` and `warnings` with it",
     ),
     (
         "scene_locate",
@@ -5435,7 +5441,7 @@ fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     let searched = set.clone().ok().flatten();
     // A call that needs its device running is aboard while it runs, so a park in this process
     // never freezes it midway (and it waits for a park that is running, then unparks).
-    let _aboard = (sim_core::park::before(method).reaches() && !names_no_device(method, p)).then(|| {
+    let _aboard = (sim_core::park::before(method).reaches() && !runs_without_the_device(method, p)).then(|| {
         let query = str_param(p, "device").unwrap_or("booted");
         let platform = opt_platform(p).ok().flatten();
         crate::park::board_call(method, query, set.clone().ok().flatten(), platform, s.android.backend().avd_home())
@@ -5628,11 +5634,19 @@ fn names_no_device(method: &str, p: &Value) -> bool {
     }
 }
 
+/// Whether the call needs no device to run: it means none ([`names_no_device`]), or it draws a device from a
+/// recording of it (`source {recording}`, #6295), which reads the host's files only.
+fn runs_without_the_device(method: &str, p: &Value) -> bool {
+    let recorded = matches!(method, "scene_render" | "scene_record") && p["source"]["recording"].is_string();
+    recorded || names_no_device(method, p)
+}
+
 /// What a parked device needs before `method` (#653, #2717, `sim_core::park::before`): continued
 /// first for a method that reaches it, left parked for a read the host answers, and a `passive`
 /// call that needs it refused. Costs one directory read when no device is parked.
 fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> Result<Prior, String> {
-    if sim_core::park::before(method) == sim_core::park::Before::Nothing || names_no_device(method, p) || !crate::park::any_parked() {
+    if sim_core::park::before(method) == sim_core::park::Before::Nothing || runs_without_the_device(method, p) || !crate::park::any_parked()
+    {
         return Ok(Prior::Untouched);
     }
     match resolve(s, p) {
@@ -8482,6 +8496,19 @@ pub(crate) mod tests {
         ] {
             assert!(!names_no_device(method, &p), "{method} {p}");
         }
+    }
+
+    #[test]
+    fn a_picture_of_a_recording_leaves_a_parked_device_parked() {
+        let recording = json!({"device": "p", "source": {"recording": "rec-1", "at_ms": 5}});
+        for method in ["scene_render", "scene_record"] {
+            assert!(runs_without_the_device(method, &recording), "{method}");
+            for source in [json!(null), json!("live"), json!("synthetic")] {
+                assert!(!runs_without_the_device(method, &json!({"device": "p", "source": source})), "{method} {source}");
+            }
+        }
+        assert!(!runs_without_the_device("tap", &recording));
+        assert!(runs_without_the_device("scene_render", &json!({"body": "pixel_9"})));
     }
 
     /// `call` boards a call that needs its device running for as long as it runs, on its main

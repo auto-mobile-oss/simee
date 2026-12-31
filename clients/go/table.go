@@ -47,7 +47,7 @@ var methodHashes = [...]uint64{
 	0x69b87e1b40dc89d6, // scene_play
 	0xb830e692c2221454, // scene_record
 	0x34edc3a9a00aa90a, // scene_describe
-	0xb9b702adae8bdf5e, // scene_render
+	0x71621f3f2a247813, // scene_render
 	0xdf2de914d1d38a96, // scene_locate
 	0xe7c68151954fb943, // scene_tap
 	0x3a086e3980bf58ed, // farm_status
