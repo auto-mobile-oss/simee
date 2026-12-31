@@ -67,6 +67,8 @@ fn exclusive<E: Env>(cx: &mut Cx<'_, E>, op: Op, size: Size, [rs, rt, rt2, rn]: 
     }
     if !exclusive {
         cx.store(span, value)?;
+        // A later load-acquire is ordered after this store, and the host's plain store and fenced load aren't.
+        fence();
         return Ok(Done::Next);
     }
     let held = cx.cpu.monitor.filter(|m| m.address == span.first && m.size == bytes);
