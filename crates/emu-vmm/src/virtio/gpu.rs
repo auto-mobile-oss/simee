@@ -121,7 +121,7 @@ pub struct GpuConfig {
     pub verbose: bool,
     /// Every how often each address-space graphics ring's render thread is woken without the guest
     /// asking: for a CPU that can't run anything else while a guest thread waits on one
-    /// ([`Worker::wake_rings`]).
+    /// (`Worker::wake_rings`).
     pub rewake: Option<Duration>,
 }
 
