@@ -3201,9 +3201,10 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   before `t_ns` (the first for an earlier time, the last for a later one): `t_ns` is the frame
   shown, `requested_t_ns` the one asked for and `source` says `segments` or `webm`. `display` in the
   answer is the foldable's screen the frame shows, left out when the recording doesn't say it; asked
-  for (`outer` or `inner`), the frame is the last that screen showed by then, and it is an error when
-  the recording never shows that screen, shows it only later, or doesn't say which screen it shows at
-  that time. Over MCP there
+  for (`outer` or `inner`), the frame is the last that screen showed by then. Once the other screen is
+  in use, it is the last that isn't black: an iPhone Duo's screen goes black just before the other takes
+  over. It is an error when the recording never shows that screen, shows it only later, or doesn't say
+  which screen it shows at that time. Over MCP there
   is no `path`: like `screenshot`'s, it would write a file anywhere the server's user can, so the
   frame comes back as an image block (docs/mcp-safety.md). Frames larger than 128 MiB of RGBA are
   refused, and the names in `video/index.jsonl` and the manifest must stay inside the recording. From segments

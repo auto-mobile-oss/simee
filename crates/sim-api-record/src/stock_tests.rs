@@ -224,6 +224,20 @@ fn a_foldables_stock_take_has_its_screens_and_names_no_picture() {
     assert!(shot.unwrap_err().contains("doesn't say which screen"));
 }
 
+/// The video's first frame is put at the clock's zero, so what is slow comes before it.
+#[test]
+fn a_stock_takes_clock_starts_after_its_screens_were_read() {
+    let rig = Rig::new();
+    let slow = |_: &Target| {
+        crate::skip_ahead(60_000_000_000);
+        Vec::new()
+    };
+    *rig.rec.device_displays.write().unwrap() = Arc::new(slow);
+    let (started, _) = rig.start(json!({"backend": "stock"}));
+    let status = rig.call("record_status", json!({"id": started["id"]})).unwrap();
+    assert!(status["t_ns"].as_u64().unwrap() < 60_000_000_000, "{status}");
+}
+
 #[test]
 fn record_stock_chains_the_next_file_when_one_reaches_the_time_limit() {
     let rig = Rig::new();

@@ -617,6 +617,8 @@ impl Recorders {
     ) -> Result<Value, String> {
         self.recover_dead(&target.udid);
         self.make_room()?;
+        // Reads AVDs, all of them for a phone: before the clock starts, which the video's first frame is put at.
+        let displays = self.displays_of(target);
         let (origin_mono, origin_unix) = ((self.mono)(), (self.wall)());
         let clock = RecordingClock::start(CLOCK_SOURCE, origin_mono, origin_unix);
         let device = Device {
@@ -627,7 +629,7 @@ impl Recorders {
             sub_platform: None,
             runtime: None,
             screen: None,
-            displays: self.displays_of(target),
+            displays,
             ..Default::default()
         };
         let (recording, live) = self

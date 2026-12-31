@@ -318,3 +318,48 @@ fn a_log_ends_when_simee_is_gone_and_only_then() {
     log.kill().unwrap();
     log.wait().unwrap();
 }
+
+/// A built-in screen: its size once it has a surface, and whether it shows anything.
+#[derive(Clone, Copy)]
+struct Panel(Option<(u32, u32)>, bool);
+
+impl Glass for Panel {
+    fn pixels(&self) -> Option<(u32, u32)> {
+        self.0
+    }
+
+    fn seed(&self) -> u32 {
+        1
+    }
+
+    fn lit(&self) -> bool {
+        self.1
+    }
+
+    fn turn(&self) -> Option<Rotation> {
+        Some(Rotation::Deg0)
+    }
+}
+
+/// Just after a boot the service can take the inner screen for the main one: the outer one has no surface yet.
+#[test]
+fn screens_taken_the_wrong_way_round_after_a_boot_are_opened_again() {
+    let (outer, inner) = (Panel(Some(duo::OUTER_PX), true), Panel(Some(duo::INNER_PX), false));
+    let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+    assert!(duo::folds(duo));
+    let mut screens = Screens::new(duo.into(), duo::OUTER_PX, (inner, Panel(None, false)));
+    screens.settle(|| Ok((inner, Panel(None, false))));
+    assert_eq!((screens.look(), screens.panels()), (None, None), "which is which isn't known yet");
+    screens.settle(|| Err("busy".into()));
+    assert_eq!((screens.look(), screens.panels()), (None, None));
+    screens.settle(|| Ok((outer, inner)));
+    assert_eq!(screens.panels(), Some((duo::OUTER_PX, (duo::INNER_PX.1, duo::INNER_PX.0))));
+    assert!(matches!(screens.look(), Some(Change::Shown(Display::Outer, _))));
+    screens.settle(|| panic!("opened again though it is known which is which"));
+
+    // Both have their surfaces by the first look, the wrong way round.
+    let mut screens = Screens::new(duo.into(), duo::OUTER_PX, (inner, outer));
+    screens.settle(|| Ok((outer, inner)));
+    assert_eq!(screens.panels().unwrap().0, duo::OUTER_PX);
+    assert!(matches!(screens.look(), Some(Change::Shown(Display::Outer, _))));
+}

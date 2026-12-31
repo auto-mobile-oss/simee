@@ -123,6 +123,30 @@ fn a_folds_screens_name_its_pictures_unless_the_platforms_recorder_made_it() {
     assert_eq!(named(&bare), [(None, 328), (None, 480), (None, 328)]);
 }
 
+/// The inner screen black in the video's last frame of it, alone in its GOP, and in the last ten of the GOP before.
+fn black_at_the_swap(init: &sim_recording::fmp4_read::Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>, String> {
+    let mut frames = size_alone(init, aus, keep)?;
+    for (n, frame) in frames.iter_mut().enumerate() {
+        let lit = init.width != 480 || (aus.len() > 1 && aus.len() - keep + n < 20);
+        frame.rgba.fill(if lit { 200 } else { 0 });
+    }
+    Ok(frames)
+}
+
+/// An iPhone Duo's screen goes black before the other takes over (#6349).
+#[test]
+fn a_closed_duos_inner_screen_is_its_last_frame_that_isnt_black() {
+    let (rig, all) = corpus();
+    *rig.rec.decode.lock().unwrap() = black_at_the_swap;
+    let id = all.into_iter().find(|e| e.name == "fold-duo-segments").unwrap().m.id;
+    let shown = |t: u64, display: &str| {
+        let out = rig.call("recording_frame", json!({"id": id, "t_ns": t, "display": display})).unwrap();
+        (out["display"].as_str().unwrap().to_owned(), out["t_ns"].as_u64().unwrap() / 1_000_000)
+    };
+    assert_eq!(shown(6_400_000_000, "inner"), ("inner".to_owned(), 5600), "twenty frames into the GOP from 4.967 s");
+    assert_eq!(shown(5_970_000_000, "inner"), ("inner".to_owned(), 5966), "in use, and black");
+}
+
 #[test]
 fn every_export_takes_every_recording() {
     let (rig, all) = corpus();

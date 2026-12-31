@@ -25,7 +25,7 @@
 - `feed.rs` (`record_feed`'s sending queue)
 - `files.rs` (seals a stopped recording's files on a thread of its own, #6298)
 - `format_tests.rs` (what this crate writes beside `sim-recording`'s types, held to the format's snapshot (`crates/sim-recording/testdata/format-v1.json`, #6294): the segment index, log rows, a flow's `seq`, `closed` and `clipped`, `video.backend`)
-- `frame.rs` (`recording_frame` (the segments' GOP decode or the WebM through ffmpeg, the 8-frame cache; `display`: the last frame one screen of a foldable had, #6295))
+- `frame.rs` (`recording_frame` (the segments' GOP decode or the WebM through ffmpeg, the 8-frame cache; `display`: the last frame one screen of a foldable had, black ones at a fold passed over, #6295))
 - `host.rs` (`Host`, what the recordings ask of the process they run in: a session, the build, the wire, the catalog; `simee-api` fills it in, #4336)
 - `lib.rs` (the process's take registry, leases and the methods, #1040, and the routing of the owner's methods)
 - `live.rs` (A device's live log sources and its guest clock pair (#1043; design: docs/design/record-playback.md, "One clock", section 2): what the recorder starts for a take or ring that wants its logs, in place of #1042's empty default)
