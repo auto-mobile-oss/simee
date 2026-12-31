@@ -15,6 +15,14 @@ on:
       cores:
         description: The vCPU counts to boot with, a JSON list
         default: '["4"]'
+      native:
+        description: Guest user code natively (1) or interpreted (0), a JSON list
+        default: '["0","1"]'
+      translate:
+        description: >-
+          EMU_ARM_TRANSLATE values to boot with one after another on one runner, a JSON list of
+          space-separated orders
+        default: '["0 1"]'
   pull_request:
     paths:
       - .github/workflows/soft-arm-boot.yml
@@ -127,8 +135,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        native: ["0", "1"]
+        native: ${{ fromJSON(inputs.native) }}
         cores: ${{ fromJSON(inputs.cores) }}
+        translate: ${{ fromJSON(inputs.translate) }}
     env:
       ANDROID_AVD_HOME: ${{ github.workspace }}/target/avd
     steps:
@@ -136,29 +145,53 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      # The interpreter is about 40 % faster with `dist`'s link time optimization.
+      # The interpreter is about 40 % faster with `dist`'s link time optimization. With symbols, so
+      # that the host profile names them.
       - name: Build emu
         run: cargo build --locked --profile dist -p simee-emu
-      # What the renderer, provisioned below, links to.
+        env:
+          CARGO_PROFILE_DIST_STRIP: "false"
+      # What the renderer, provisioned below, links to; and perf, for where the host's time goes.
       - name: Packages
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
-      - name: The AVD
+          sudo apt-get install -yq "linux-tools-$(uname -r)" || echo "no perf"
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+      - name: The image
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
-          target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd soft -no-golden
+          target/dist/emu -provision 36 -tag default -abi arm64-v8a
+      # Each boot is the first one of its own AVD, so that the boots of a job compare.
       - name: Boot Android
         run: |
           export ANDROID_HOME=$RUNNER_TEMP/sdk ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk
-          scripts/soft-arm-android.sh target/dist/emu soft "$SECONDS_A_BOOT" -cores "$CORES"
+          n=0 status=0
+          for translate in $ORDER; do
+            n=$((n + 1))
+            target/dist/emu -provision 36 -tag default -abi arm64-v8a -create-avd "soft$n" -no-golden
+            boot=$PWD/target/soft-arm-boot/$n-translate-$translate
+            ok=booted
+            EMU_ARM_TRANSLATE=$translate SOFT_ARM_DIR=$boot SOFT_ARM_PERF=1 \
+              scripts/soft-arm-android.sh target/dist/emu "soft$n" "$SECONDS_A_BOOT" -cores "$CORES" | tee out.txt || { ok=FAILED status=1; }
+            ran=$(sed -n 's/^soft-arm-android: ran \([0-9]*\) s$/\1/p' out.txt)
+            echo "boot $n: translate=$translate native=$EMU_ARM_NATIVE cores=$CORES: $ok after $ran s" | tee -a results.txt
+          done
+          { echo '```'; cat results.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          cat results.txt
+          exit "$status"
+        shell: bash
         env:
           CORES: ${{ matrix.cores }}
+          ORDER: ${{ matrix.translate }}
           EMU_ARM_NATIVE: ${{ matrix.native }}
           SECONDS_A_BOOT: ${{ inputs.seconds }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: soft-arm-android-log-native-${{ matrix.native }}-cores-${{ matrix.cores }}
-          path: target/soft-arm-boot/android.log
+          name: soft-arm-android-native-${{ matrix.native }}-cores-${{ matrix.cores }}-order-${{ matrix.translate }}
+          path: |
+            results.txt
+            target/soft-arm-boot/*/android.log
+            target/soft-arm-boot/*/perf.txt
           if-no-files-found: ignore

@@ -21,12 +21,27 @@ EMU_ARM_CPU=interpreter "$emu" -avd "$avd" -port 5580 -no-window -no-audio -no-s
 pid=$!
 echo "soft-arm-android: pid $pid, up to $limit s, log $log"
 start=$SECONDS
+# SOFT_ARM_PERF=1: where the host's time goes, by symbol (Linux with perf; translated code and the
+# guest's own native code show as addresses in no file).
+perf_pid=
+if [ "${SOFT_ARM_PERF:-0}" = 1 ] && command -v perf >/dev/null; then
+  perf record -e cpu-clock -F 99 -o "$dir/perf.data" -p "$pid" >"$dir/perf.log" 2>&1 &
+  perf_pid=$!
+fi
 done_line='emu: boot completed'
-while kill -0 "$pid" 2>/dev/null && ! grep -aq "$done_line" "$log" && [ $((SECONDS - start)) -lt "$limit" ]; do sleep 10; done
+while kill -0 "$pid" 2>/dev/null && ! grep -aq "$done_line" "$log" && [ $((SECONDS - start)) -lt "$limit" ]; do sleep 5; done
 ran=$((SECONDS - start))
 kill -INT "$pid" 2>/dev/null || echo "soft-arm-android: emu had already exited"
 wait "$pid" 2>/dev/null || true
 echo "soft-arm-android: ran $ran s"
+if [ -n "$perf_pid" ]; then
+  wait "$perf_pid" || echo "soft-arm-android: perf failed: $(tail -1 "$dir/perf.log")"
+  {
+    perf report -i "$dir/perf.data" --no-children --sort dso 2>/dev/null | head -40
+    perf report -i "$dir/perf.data" --no-children --sort dso,sym 2>/dev/null | head -150
+  } >"$dir/perf.txt" || true
+  rm -f "$dir/perf.data"
+fi
 # Of each vCPU's running counts, the last.
 grep -aE "starting service '(zygote|surfaceflinger|bootanim)'|software CPU: |native user code: |map blob|$done_line" "$log" |
   awk '/software CPU: vcpu[0-9]+: interrupts/ { next }
