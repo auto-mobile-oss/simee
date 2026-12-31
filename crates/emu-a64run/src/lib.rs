@@ -192,6 +192,14 @@ impl Translator {
         };
         // A block is linked only to blocks of its own page, so a page's go together and leave
         // no way into them but the jump caches. Their code stays until the cache is full.
+        // For the A/B run only: the old behavior.
+        if std::env::var_os("EMU_ARM_FLUSH_ALL").is_some_and(|v| v == "1") {
+            if self.pages.contains_key(&(address & !0xfff)) {
+                self.counts.code_page += 1;
+                self.flush_code();
+            }
+            return;
+        }
         let Some(keys) = self.pages.remove(&(address & !0xfff)) else { return };
         for key in keys {
             self.blocks.remove(&key);
