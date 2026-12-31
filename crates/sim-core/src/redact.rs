@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::dirs::address_shown;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 11;
+pub const RULES: u32 = 12;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -97,6 +97,8 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "biometric" => &["pin"],
         // Whoever has it gets the session back (#5478).
         "session_open" | "session_status" => &["request_id"],
+        // A client's own rows hold what it did and typed, and the values it marks secret (#6296).
+        "record_track_append" | "recording_track_import" => &["rows"],
         _ => &[],
     }
 }
@@ -114,6 +116,8 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("mem_artifact", "content", "a boolean: whether to include contents"),
     ("stream_start", "input", "a boolean: whether the stream takes input"),
     ("record_mark", "label", "a name the caller gives a mark, shown with it"),
+    ("record_track_append", "label", "a name the caller gives a track, shown with it"),
+    ("recording_track_import", "label", "a name the caller gives a track, shown with it"),
     ("session_open", "label", "a name the caller gives a session"),
     ("sessions", "label", "the name that picks sessions"),
     ("record_save", "label", "a name the caller gives a saved recording"),

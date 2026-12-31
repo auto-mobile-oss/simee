@@ -47,6 +47,8 @@ pub enum RecordCmd {
     /// A recording's state, or every recording running on a device. With `--lease-token` it
     /// renews that recording's lease.
     Status(StatusArgs),
+    /// Add rows of your own (a test's steps, an agent's tool calls) to a track of a running recording.
+    Track(TrackArgs),
 }
 
 /// `simee record start`'s arguments (their own types, so clap builds each in a frame of its own).
@@ -112,6 +114,37 @@ pub struct MarkArgs {
     json: bool,
 }
 
+/// What `simee record track` and `simee recording import-track` both say of the track.
+#[derive(clap::Args, Debug)]
+pub struct TrackNames {
+    /// The track's name: 1 to 32 of a-z, 0-9, `-` and `_`.
+    #[arg(long)]
+    track: String,
+    /// The name a player shows for the track.
+    #[arg(long)]
+    label: Option<String>,
+    /// The track's color, `#rrggbb`.
+    #[arg(long)]
+    color: Option<String>,
+}
+
+/// `simee record track`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct TrackArgs {
+    /// The recording's id.
+    id: String,
+    #[command(flatten)]
+    names: TrackNames,
+    /// The rows, as a JSON list or one JSON object a line (default: read from standard input, which keeps a secret out of the process list).
+    #[arg(long)]
+    rows: Option<String>,
+    /// A name of yours for these rows: the same call again writes nothing and gets the first answer.
+    #[arg(long)]
+    batch: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
 /// `simee record status`'s arguments.
 #[derive(clap::Args, Debug)]
 pub struct StatusArgs {
@@ -150,6 +183,8 @@ pub enum RecordingCmd {
     Frame(FrameArgs),
     /// Attach a capture to a recording: a perf record (`--record`) or a file or directory (`--path`), placed on the recording's timeline.
     Attach(AttachArgs),
+    /// Add a whole track of your own rows to a finished recording, from a file with one JSON object a line.
+    ImportTrack(ImportTrackArgs),
     /// Write a recording out in another format (`har`: its network flows; `perfetto`: its timeline; `automobile_plan`: its input as an AutoMobile plan; `webm`: its video, trimmed; `bundle`: a redacted copy of the whole recording, as a tar archive).
     Export(ExportArgs),
     /// What of a recording can be copied now, while it records or after, and whether that is all of it.
@@ -219,6 +254,25 @@ pub struct AttachArgs {
     /// Its file name in the recording (default: the file's own).
     #[arg(long)]
     name: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+/// `simee recording import-track`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct ImportTrackArgs {
+    id: String,
+    /// The file, one row a line as JSON (at most 64 MiB).
+    #[arg(long)]
+    path: std::path::PathBuf,
+    #[command(flatten)]
+    names: TrackNames,
+    /// What the rows' times are: `recording` (`t_ns`, ns from the recording's start; the default) or `unix_ms` (`t_ms`, Unix milliseconds).
+    #[arg(long, value_parser = ["recording", "unix_ms"])]
+    clock: Option<String>,
+    /// Put these rows in place of the track of this name, whose own are then gone for good.
+    #[arg(long)]
+    replace: bool,
     #[arg(long)]
     json: bool,
 }
@@ -425,6 +479,7 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             }
             writeln!(out, "marked at {:.3} s", number(&r["t_ns"]) / 1e9)?;
         }
+        RecordCmd::Track(args) => add_rows(args, api, &mut std::io::stdin().lock(), out)?,
         RecordCmd::Status(StatusArgs { id, device, lease_token, json }) => {
             let mut params = json!({});
             match (id, device) {
@@ -529,6 +584,7 @@ pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) 
         RecordingCmd::Events(args) => events(args, api, out)?,
         RecordingCmd::Frame(args) => frame(args, api, out)?,
         RecordingCmd::Attach(args) => attach(args, api, out)?,
+        RecordingCmd::ImportTrack(args) => import_track(args, api, out)?,
         RecordingCmd::Export(args) => export(args, api, out)?,
         RecordingCmd::Files(args) => files(args, api, out)?,
         RecordingCmd::Hold(args) => hold(args, api, out)?,
@@ -639,6 +695,102 @@ fn attach(args: AttachArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()
         number(&a["t1_ns"]) / 1e9,
     )?;
     Ok(())
+}
+
+/// The parameters both track commands send.
+fn track_params(id: &str, names: TrackNames) -> Value {
+    let mut params = json!({"id": id, "track": names.track});
+    for (key, value) in [("label", names.label), ("color", names.color)] {
+        if let Some(value) = value {
+            params[key] = json!(value);
+        }
+    }
+    params
+}
+
+/// What a track command answers: the rows written, and each count that isn't 0.
+fn track_text(r: &Value, notes: &[(&str, &str)]) -> String {
+    let mut said =
+        format!("{} row(s) written to {} of {} ({} in all)", number(&r["written"]), text(&r["track"]), text(&r["id"]), number(&r["count"]));
+    for (key, what) in notes {
+        let n = number(&r[*key]);
+        if n > 0.0 {
+            said.push_str(&format!("\n{n} {what}"));
+        }
+    }
+    said + "\n"
+}
+
+/// The most `simee record track` reads of its input: rows of 1 MiB, however they are spaced.
+const MAX_INPUT: u64 = 2 << 20;
+
+/// `simee record track`: the rows of `--rows`, else of `input`.
+fn add_rows(args: TrackArgs, api: &mut dyn Api, input: &mut dyn std::io::Read, out: &mut dyn Write) -> Result<()> {
+    let TrackArgs { id, names, rows, batch, json } = args;
+    let rows = match rows {
+        Some(rows) => rows.into_bytes(),
+        None => {
+            // A pipe that never ends isn't read to its end, and one cut short would lose rows without a word.
+            let mut read = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(input, MAX_INPUT + 1), &mut read)?;
+            if read.len() as u64 > MAX_INPUT {
+                anyhow::bail!(
+                    "standard input has over 2 MiB, and a call takes at most 1 MiB of rows: send them in several calls. Nothing was sent"
+                );
+            }
+            read
+        }
+    };
+    let mut params = track_params(&id, names);
+    params["rows"] = sim_api::client_rows(&rows).map_err(anyhow::Error::msg)?.into();
+    if let Some(batch) = batch {
+        params["batch"] = json!(batch);
+    }
+    let r = api.call("record_track_append", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    if r["repeated"] == true {
+        return Ok(writeln!(out, "already written: {} row(s) in {}", number(&r["count"]), text(&r["track"]))?);
+    }
+    write!(
+        out,
+        "{}",
+        track_text(&r, &[("moved", "moved to where the track or the recording was"), ("redacted_fields", "secret value(s) taken out")])
+    )?;
+    if let Some(warning) = r["warning"].as_str() {
+        writeln!(out, "{warning}")?;
+    }
+    Ok(())
+}
+
+/// `simee recording import-track`: the file is read by the server, so its path is made absolute.
+fn import_track(args: ImportTrackArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let ImportTrackArgs { id, path, names, clock, replace, json } = args;
+    let path = if path.is_absolute() { path } else { std::env::current_dir()?.join(path) };
+    let mut params = track_params(&id, names);
+    params["path"] = json!(path.to_string_lossy());
+    if let Some(clock) = clock {
+        params["clock"] = json!(clock);
+    }
+    if replace {
+        params["replace"] = json!(true);
+    }
+    let r = api.call("recording_track_import", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    if r["unchanged"] == true {
+        return Ok(writeln!(out, "unchanged: {} has these {} row(s) already", text(&r["track"]), number(&r["count"]))?);
+    }
+    let notes = [
+        ("moved", "moved to the recording's end"),
+        ("skipped", "left out: after the recording's end"),
+        ("ambiguous", "at a time that happened twice (the clock was set back): taken as the later one"),
+        ("jumped", "at a time the clock jumped over: placed at the recording's next clock reading"),
+        ("redacted_fields", "secret value(s) taken out"),
+    ];
+    Ok(write!(out, "{}", track_text(&r, &notes))?)
 }
 
 /// `simee recording export`: the file is written by the server, so its path is made absolute.
@@ -826,6 +978,12 @@ mod tests {
                 "recording_events" => json!({"rows": [{"t": 1, "type": "tap"}, {"t": 2, "type": "swipe"}], "next_cursor": "2:0"}),
                 "recording_attach" => {
                     json!({"id": "rec-1", "attached": {"name": "t.perfetto", "path": "attachments/t.perfetto", "kind": "perfetto", "t0_ns": 1_000_000_000u64, "t1_ns": 4_500_000_000u64}, "attachments": []})
+                }
+                "record_track_append" => {
+                    json!({"id": "rec-1", "track": "agent", "written": 2, "moved": 1, "redacted_fields": 0, "count": 5, "bytes": 90, "repeated": false})
+                }
+                "recording_track_import" => {
+                    json!({"id": "rec-1", "track": "steps", "written": 3, "moved": 0, "skipped": 2, "ambiguous": 0, "jumped": 1, "redacted_fields": 0, "count": 3, "bytes": 90, "replaced": false, "unchanged": false})
                 }
                 "recording_export" => json!({"bytes": 321, "redacted": true, "warnings": [], "entries": 2}),
                 "recording_frame" => {
@@ -1166,5 +1324,63 @@ mod tests {
         };
         recording(RecordingCmd::Attach(args), &mut api, &mut Vec::new()).unwrap();
         assert_eq!(api.calls[1].2, json!({"id": "rec-1", "record_id": "trace-1-a"}));
+    }
+
+    fn names(track: &str) -> TrackNames {
+        TrackNames { track: track.into(), label: Some("Agent".into()), color: None }
+    }
+
+    #[test]
+    fn track_sends_the_rows_of_its_flag_or_of_its_input() {
+        let two = json!([{"kind": "point", "title": "a"}, {"kind": "point", "title": "b"}]);
+        let args =
+            |rows: Option<String>| TrackArgs { id: "rec-1".into(), names: names("agent"), rows, batch: Some("7".into()), json: false };
+        let mut api = Fake::default();
+        let mut out = Vec::new();
+        add_rows(args(Some(two.to_string())), &mut api, &mut std::io::empty(), &mut out).unwrap();
+        add_rows(args(None), &mut api, &mut format!("{}\n{}\n", two[0], two[1]).as_bytes(), &mut Vec::new()).unwrap();
+        for (_, method, sent) in &api.calls {
+            assert_eq!(method, "record_track_append");
+            assert_eq!(sent, &json!({"id": "rec-1", "track": "agent", "label": "Agent", "batch": "7", "rows": two}));
+        }
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "2 row(s) written to agent of rec-1 (5 in all)\n1 moved to where the track or the recording was\n"
+        );
+        // Whole rows up to the limit are cut there without a trace: the input is refused.
+        let row = format!("{}\n", two[0]);
+        let fits = MAX_INPUT as usize / row.len();
+        let long = row.repeat(fits) + &" ".repeat(MAX_INPUT as usize - fits * row.len()) + &row;
+        let e = add_rows(args(None), &mut api, &mut long.as_bytes(), &mut Vec::new()).unwrap_err().to_string();
+        assert!(e.contains("over 2 MiB") && api.calls.len() == 2, "{e}");
+        add_rows(args(None), &mut Fake::default(), &mut &long.as_bytes()[..MAX_INPUT as usize], &mut Vec::new()).unwrap();
+        // Of two `secret` lists one would be lost: nothing is sent, and the value isn't shown.
+        let twice = r#"[{"kind":"point","title":"hunter2","secret":["/title"],"secret":[]}]"#.to_owned();
+        let e = add_rows(args(Some(twice)), &mut api, &mut std::io::empty(), &mut Vec::new()).unwrap_err().to_string();
+        assert!(e.contains("twice") && !e.contains("hunter2") && api.calls.len() == 2, "{e}");
+    }
+
+    #[test]
+    fn import_track_sends_an_absolute_path_and_says_what_was_left_out_or_placed_elsewhere() {
+        let mut api = Fake::default();
+        let mut out = Vec::new();
+        let path = std::env::temp_dir().join("steps.jsonl");
+        let args = ImportTrackArgs {
+            id: "rec-1".into(),
+            path: path.clone(),
+            names: names("steps"),
+            clock: Some("unix_ms".into()),
+            replace: true,
+            json: false,
+        };
+        recording(RecordingCmd::ImportTrack(args), &mut api, &mut out).unwrap();
+        let sent =
+            json!({"id": "rec-1", "track": "steps", "label": "Agent", "path": path.to_string_lossy(), "clock": "unix_ms", "replace": true});
+        assert_eq!((api.calls[0].1.as_str(), &api.calls[0].2), ("recording_track_import", &sent));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "3 row(s) written to steps of rec-1 (3 in all)\n2 left out: after the recording's end\n\
+             1 at a time the clock jumped over: placed at the recording's next clock reading\n"
+        );
     }
 }

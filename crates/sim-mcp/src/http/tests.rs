@@ -1006,6 +1006,19 @@ fn a_foreign_origin_or_host_is_refused() {
     assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
 }
 
+/// The server reads a message written out again, so its text is checked where it comes in (#6296).
+#[test]
+fn rows_with_a_field_twice_are_refused_with_the_calls_id() {
+    let rig = Rig::new();
+    let mut client = rig.client();
+    let body = r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"record_track_append","arguments":{"id":"r","track":"t",
+        "rows":[{"kind":"point","title":"hunter2","secret":["/title"],"secret":[]}]}}}"#;
+    let reply = client.post_raw(body.as_bytes(), &[]);
+    let refused = reply.json();
+    assert_eq!((reply.status, &refused["id"], &refused["error"]["code"]), (200, &json!(77), &json!(rpc::INVALID_PARAMS)), "{refused}");
+    assert!(refused.to_string().contains("twice") && !refused.to_string().contains("hunter2"), "{refused}");
+}
+
 #[test]
 fn oversized_and_malformed_requests_are_refused() {
     let rig = Rig::new();

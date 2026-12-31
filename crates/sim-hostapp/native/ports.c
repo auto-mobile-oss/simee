@@ -85,4 +85,11 @@ static xpc_connection_t xc(const char *n, dispatch_queue_t q) {
   }
   return xpc_connection_create(n, q);
 }
+// libxpc finds no launchd here (no XPC_SIMULATOR_LAUNCHD_NAME) and takes the process for one without a bootstrap, so it
+// turns libinfo's mDNS module off: getaddrinfo then reads /etc/hosts alone, while URLSession resolves. A simulator's app
+// has the module on. The sandbox still decides whether mDNSResponder is reachable.
+__attribute__((constructor)) static void resolve_as_an_app(void) {
+  int (*set)(const char *, int) = dlsym(RTLD_DEFAULT, "si_search_module_set_flags");
+  if (set) set("mdns", 0);
+}
 INTERPOSE(xm, create_mach_service) INTERPOSE(xc, xpc_connection_create)

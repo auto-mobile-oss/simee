@@ -595,6 +595,8 @@ fn a_recording_is_judged_by_the_device_it_records() {
         ("record_status", json!({"id": id})),
         ("record_stop", json!({"id": id})),
         ("record_mark", json!({"id": id, "label": "x"})),
+        ("record_track_append", json!({"id": id, "track": "t", "rows": []})),
+        ("recording_track_import", json!({"id": id, "track": "t", "rows": []})),
         ("recording_events", json!({"id": id, "track": "events"})),
         ("recording_frame", json!({"id": id, "t_ns": 0})),
         ("recording_files", json!({"id": id, "since": 4})),
@@ -611,6 +613,8 @@ fn a_recording_is_judged_by_the_device_it_records() {
         ("record_status", json!({"id": id})),
         ("record_stop", json!({"id": id})),
         ("record_mark", json!({"id": id, "label": "x"})),
+        ("record_track_append", json!({"id": id, "track": "t", "rows": []})),
+        ("recording_track_import", json!({"id": id, "track": "t", "rows": []})),
         ("recording_events", json!({"id": id, "track": "events"})),
         ("recording_frame", json!({"id": id, "t_ns": 0})),
         ("recording_files", json!({"id": id, "since": 4})),
@@ -619,6 +623,8 @@ fn a_recording_is_judged_by_the_device_it_records() {
     ] {
         assert!(!is_error(&call(&rig, tool, args)), "{tool}");
     }
+    // The guard asks for the device alone: a count of a running track's rows reads its whole file, for every append.
+    assert!(rig.fake.called("recording").iter().all(|p| p[sim_api::UNCOUNTED] == true));
     // A listing shows only the recordings of devices the client may touch.
     rig.fake.answer(
         "recordings",
@@ -1028,6 +1034,11 @@ fn the_audit_log_records_every_call_and_keeps_secrets_out_of_it() {
     );
     call(&rig, "type", json!({"device": "ci-2", "text": secret}));
     call(&rig, "stream_start", json!({"device": "ci-2", "whip_url": "https://example.com/whip", "token": secret}));
+    // A client's own rows on a recording, whether the call works or fails (#6296).
+    let rows = json!([{"kind": "call", "title": secret, "args": {"pin": secret}, "secret": ["/args/pin", "/title"]}]);
+    call(&rig, "record_track_append", json!({"id": "r", "track": "agent", "rows": rows}));
+    rig.fake.answer("recording_track_import", Err("`rows[0]`: `title` is text".into()));
+    call(&rig, "recording_track_import", json!({"id": "r", "track": "agent", "rows": rows}));
     call(&rig, "erase", json!({"device": "ci-1"}));
     call(&rig, "erase", json!({"device": "ci-1", "confirm": true}));
     call(&rig, "tap", json!({"device": "prod-1-doesnt-exist", "x": 1, "y": 1}));
@@ -1049,6 +1060,8 @@ fn the_audit_log_records_every_call_and_keeps_secrets_out_of_it() {
             ("claude-code", "exec", "ok"),
             ("agent", "type", "ok"),
             ("agent", "stream_start", "ok"),
+            ("agent", "record_track_append", "ok"),
+            ("agent", "recording_track_import", "error"),
             ("agent", "erase", "refused"),
             ("agent", "erase", "ok"),
             ("agent", "tap", "ok"),
@@ -1068,9 +1081,10 @@ fn the_audit_log_records_every_call_and_keeps_secrets_out_of_it() {
     assert!(exec["args"][1].as_str().is_some_and(|a| a.starts_with("https://[redacted]@example.com/x?token=[redacted]")), "{exec}");
     assert!(log[2]["args"]["text"].as_str().is_some_and(|t| t.starts_with("[redacted] (16 bytes)")), "{}", log[2]);
     assert_eq!(log[3]["args"]["token"], "[redacted]");
-    assert!(log[4]["detail"].as_str().is_some_and(|d| d.contains("needs the user's confirmation")));
-    assert_eq!(log[5]["args"], json!({"device": "ci-1", "confirm": true}), "the arguments are the client's");
-    assert!(log[8]["detail"].as_str().is_some_and(|d| d.contains("device is gone")));
+    assert_eq!((&log[4]["args"]["id"], &log[4]["args"]["track"]), (&json!("r"), &json!("agent")));
+    assert!(log[6]["detail"].as_str().is_some_and(|d| d.contains("needs the user's confirmation")));
+    assert_eq!(log[7]["args"], json!({"device": "ci-1", "confirm": true}), "the arguments are the client's");
+    assert!(log[10]["detail"].as_str().is_some_and(|d| d.contains("device is gone")));
 }
 
 #[test]

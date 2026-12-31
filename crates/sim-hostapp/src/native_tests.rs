@@ -128,7 +128,7 @@ fn the_compilers_get_none_of_simees_environment() {
     assert!(env.contains("DEVELOPER_DIR=/X/Contents/Developer"));
 }
 
-/// No option, and no text in the source, builds a launcher that confines less.
+/// Nothing at build time and nothing in the environment makes a launcher confine less: only its MODE argument, which simee gives.
 #[test]
 fn the_launchers_source_has_no_switch() {
     let launcher = SOURCES.iter().find(|(n, _)| *n == "launch.c").expect("the launcher").1;

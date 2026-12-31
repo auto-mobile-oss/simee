@@ -121,7 +121,8 @@ fn a_row_that_is_not_understood_is_refused_with_what_would_be() {
         (json!({"kind": "point"}), "needs `title`"),
         (json!({"kind": "point", "title": " "}), "needs `title`"),
         (json!({"kind": "point", "title": null}), "needs `title`"),
-        (json!({"kind": "point", "title": "x", "caption": 1}), "\"caption\" isn't a field"),
+        (json!({"kind": "point", "title": "x", "caption": 1}), "it has a field that a `point` doesn't; it takes `t_ns`, `title`"),
+        (json!({"kind": "point", "title": "x", "caption": 1, "x": 2}), "it has 2 fields"),
         (json!({"kind": "point", "title": "x", "t": 1}), "is `t_ns`"),
         (json!({"kind": "point", "title": "x", "t_ns": -1}), "0 or more"),
         (json!({"kind": "point", "title": "x", "t_ns": 1.5}), "0 or more"),
@@ -136,7 +137,7 @@ fn a_row_that_is_not_understood_is_refused_with_what_would_be() {
         (json!({"kind": "call", "title": "x", "id": "é".repeat(33)}), "`id` is 1 to 64"),
         (json!({"kind": "call", "title": "x", "ok": "yes"}), "true or false"),
         (json!({"kind": "end"}), "needs `id`"),
-        (json!({"kind": "end", "id": "a", "title": "x"}), "isn't a field"),
+        (json!({"kind": "end", "id": "a", "title": "x"}), "`title` isn't a field of a `end`"),
     ] {
         let e = refused(bad.clone());
         assert!(e.contains(says) && e.starts_with("`rows[0]`: "), "{bad}: {e}");
@@ -207,6 +208,8 @@ fn a_secret_pointer_that_cannot_be_followed_is_refused_and_no_error_quotes_the_v
         json!({"kind": "call", "title": "x", "t_ns": "hunter2"}),
         json!({"kind": "log", "body": "x", "level": "hunter2"}),
         json!({"kind": "hunter2"}),
+        json!({"kind": "point", "title": "x", "hunter2": 1}),
+        json!({"kind": "point", "title": "x", "hunter2": 1, "role": "hunter2"}),
     ] {
         assert!(!refused(bad.clone()).contains("hunter2"), "{bad}");
     }
@@ -359,6 +362,21 @@ fn a_wall_time_from_before_the_sleep_was_seen_is_not_an_hour_late() {
     let at = |s: u64| json!({"kind": "point", "title": "x", "t_ms": start + s * 1000});
     let b = imported(&[at(9), at(3610), at(3615)], Stamps::UnixMs, &on).unwrap();
     assert_eq!((b.lines.iter().map(|l| l.0 / S).collect::<Vec<_>>(), b.skipped, b.ambiguous), (vec![9, 11, 15], 0, 0));
+    assert_eq!(b.jumped, 1, "the one from the hour nobody saw");
+    // Its first moment too, however little that is past the last time known.
+    let b = imported(&[json!({"kind": "point", "title": "x", "t_ms": start + 11_001})], Stamps::UnixMs, &on).unwrap();
+    assert_eq!((b.lines[0].0 / S, b.jumped), (11, 1));
+}
+
+/// Two readings that disagree by a few milliseconds are a clock being trimmed: nothing jumped.
+#[test]
+fn a_trimmed_clock_is_no_jump() {
+    let start = 1_700_000_000_000u64;
+    let read = |mono_ms: u64, unix_ms: u64| Snapshot { mono_ns: mono_ms * 1_000_000, unix_ns: (start + unix_ms) * 1_000_000 };
+    let mut on = Timeline { map: ClockMap::new(read(0, 0)), origin_mono_ns: 0, end_ns: 20 * S as u64 };
+    on.map.add_snapshot(read(10_000, 10_020));
+    let b = imported(&[json!({"kind": "point", "title": "x", "t_ms": start + 10_010})], Stamps::UnixMs, &on).unwrap();
+    assert_eq!((b.lines[0].0, b.jumped, b.moved), (10 * S, 0, 0));
 }
 
 /// A JSON reader keeps the last of two `secret` lists, and the first one's value would be written.
@@ -369,11 +387,39 @@ fn a_line_with_a_field_twice_is_refused_and_no_value_is_quoted() {
         r#"{"kind":"call","title":"x","t_ns":1,"args":{"pin":"hunter2","n":1},"secret":["/args/pin"],"secret":["/args/n"]}"#,
         r#"{"kind":"call","title":"x","t_ns":1,"args":{"pin":"hunter2"},"\u0073ecret":["/args/pin"],"secret":null}"#,
         r#"{"kind":"point","title":"hunter2","title":"x","t_ns":1}"#,
+        r#"{"kind":"call","title":"x","t_ns":1,"args":[{"pin":"hunter2","pin":"1"}],"secret":["/args/0/pin"]}"#,
     ] {
         let e = read(line).unwrap_err();
         assert!(e.starts_with("line 1: ") && e.contains("twice") && !e.contains("hunter2"), "{e}");
     }
     assert!(read(r#"{"kind":"call","title":"x","t_ns":1,"args":{"pin":"1"},"secret":["/args/pin"]}"#).is_ok());
+}
+
+#[test]
+fn a_field_twice_is_found_at_any_depth_and_the_same_name_elsewhere_is_not_one() {
+    for twice in
+        [r#"{"a":1,"a":1}"#, r#"[1,{"a":[{"b":{"c":null,"\u0063":2.5}}]}]"#, r#"{"":true,"":"x"}"#, "{", "[1] [2]", &"[".repeat(200)]
+    {
+        assert!(names_twice(twice.as_bytes()), "{twice}");
+    }
+    for once in [r#"{"a":{"a":[{"a":1},{"a":-1}]},"b":18446744073709551615}"#, "3", "[]"] {
+        assert!(!names_twice(once.as_bytes()), "{once}");
+    }
+}
+
+#[test]
+fn typed_rows_are_a_list_or_one_a_line() {
+    let two = vec![json!({"kind": "point", "title": "a"}), json!({"kind": "point", "title": "b"})];
+    assert_eq!(rows_of(json!(two).to_string().as_bytes()).unwrap(), two);
+    assert_eq!(rows_of(format!("{}\n\n{}\n", two[0], two[1]).as_bytes()).unwrap(), two);
+    assert_eq!(rows_of(b" \n").unwrap(), Vec::<Value>::new());
+    let row = r#"{"title":"hunter2","secret":["/title"],"secret":[]}"#;
+    for (bad, says) in
+        [(format!("[{row}]"), "twice"), (row.to_owned(), "line 1: it has a field twice"), ("{}\nhunter2".into(), "line 2 isn't")]
+    {
+        let e = rows_of(bad.as_bytes()).unwrap_err();
+        assert!(e.contains(says) && !e.contains("hunter2"), "{e}");
+    }
 }
 
 #[test]

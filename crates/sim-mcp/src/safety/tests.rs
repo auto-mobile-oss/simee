@@ -717,6 +717,27 @@ fn revealing_a_recordings_rows_is_confirmed_and_not_a_read() {
     assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
 }
 
+/// An import only adds a track, or with `replace` deletes the one there: that is asked about, with
+/// the track and the recording named (#6296).
+#[test]
+fn replacing_a_track_is_confirmed_and_adding_one_is_not() {
+    let safety = Arc::new(Safety::default());
+    let import = |more: Value| {
+        let mut args =
+            json!({"id": "rec-20261130T121500-a3f9", "track": "agent", "rows": [{"kind": "point", "title": "hunter2", "t_ns": 0}]});
+        if let Some(replace) = more.get("replace") {
+            args["replace"] = replace.clone();
+        }
+        safety.check(&TwoSets, "agent", "recording_track_import", &args)
+    };
+    assert!(matches!(import(json!({})), Verdict::Go(..)));
+    assert!(matches!(import(json!({"replace": false})), Verdict::Go(..)));
+    let Verdict::Confirm(c, _) = import(json!({"replace": true})) else { panic!("a replace must be confirmed") };
+    assert!(c.message.contains("`agent`") && c.message.contains("rec-20261130T121500-a3f9"), "{}", c.message);
+    assert!(c.message.contains("can't be brought back") && !c.message.contains("hunter2"), "{}", c.message);
+    assert!(may_confirm("recording_track_import") && confirm_sentence("recording_track_import").contains("replace: true"));
+}
+
 /// `recording_export` writes a file, so a read-only client is refused it, and above all its
 /// `reveal: true` (secrets as recorded, written out, a bundle's attachments too); any other client
 /// confirms a reveal, and its guard refuses whatever reaches it (#1051).

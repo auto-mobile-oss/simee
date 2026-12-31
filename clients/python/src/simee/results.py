@@ -6702,6 +6702,21 @@ class RecordStatusResultSpan(TypedDict):
     t1_ns: int
 
 
+class _RecordTrackAppendResult(TypedDict):
+    bytes: int
+    count: int
+    id: str
+    moved: int
+    redacted_fields: int
+    repeated: bool
+    track: str
+    written: int
+
+
+class RecordTrackAppendResult(_RecordTrackAppendResult, total=False):
+    warning: str
+
+
 class RecordingAttachResult(TypedDict):
     attached: RecordingAttachResultAttached
     attachments: List[Dict[str, Any]]
@@ -6864,6 +6879,21 @@ class RecordingSummary(TypedDict):
 class RecordingSummarySpan(TypedDict):
     t0_ns: int
     t1_ns: int
+
+
+class RecordingTrackImportResult(TypedDict):
+    ambiguous: int
+    bytes: int
+    count: int
+    id: str
+    jumped: int
+    moved: int
+    redacted_fields: int
+    replaced: bool
+    skipped: int
+    track: str
+    unchanged: bool
+    written: int
 
 
 class RecordingsResult(TypedDict):

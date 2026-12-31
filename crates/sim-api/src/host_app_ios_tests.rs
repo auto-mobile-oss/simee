@@ -18,8 +18,6 @@ fn refused(p: &Value) -> String {
 #[test]
 fn what_an_ios_app_has_not_got_is_refused_by_name() {
     for (p, wants) in [
-        (json!({"app": "/x.app", "sandbox": false}), "always runs in the sandbox"),
-        (json!({"app": "/x.app", "sandbox": false, "force": true}), "always runs in the sandbox"),
         (json!({"app": "/x.app", "apk": "/x.apk"}), "give one of them"),
         (json!({"app": "/x.app", "strict": true}), "`strict` is for Android"),
         (json!({"app": "/x.app", "activity": "a.B"}), "`activity` is for Android"),
@@ -97,4 +95,18 @@ fn an_app_that_crashes_before_its_first_screen_didnt_start() {
     let v = answer(&req, &found(), &outcome("", Some(End::Signal(6))), &|_| Err("none".into())).expect("an answer");
     assert_eq!(v["ok"], json!(false));
     assert!(v.get("start_ms").is_none() && v["error"].is_string(), "{v}");
+}
+
+#[test]
+fn an_app_without_its_sandbox_has_the_network_unless_told_not_to() {
+    for (p, sandbox, network) in [
+        (json!({"app": "/x.app"}), true, false),
+        (json!({"app": "/x.app", "network": true}), true, true),
+        (json!({"app": "/x.app", "sandbox": false}), false, true),
+        (json!({"app": "/x.app", "sandbox": false, "network": false}), false, false),
+    ] {
+        let req = Request::parse(&p).expect("parses");
+        let v = answer(&req, &found(), &outcome("", Some(End::Exit(0))), &|_| Ok(vec![])).expect("an answer");
+        assert_eq!((v["sandboxed"].as_bool(), v["network"].as_bool()), (Some(sandbox), Some(network)), "{p}");
+    }
 }

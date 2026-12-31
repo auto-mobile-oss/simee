@@ -1405,3 +1405,23 @@ fn observe_duplicate_cost() {
         );
     }
 }
+
+/// A parser keeps one of two `secret` lists in a row (#6296). The answer has the call's id: a client waits for that.
+#[test]
+fn rows_with_a_field_twice_are_refused_before_they_are_parsed() {
+    let rig = Rig::new();
+    let line = |id: u64, tool: &str| {
+        let row = r#"{"kind":"point","title":"hunter2","secret":["/title"],"secret":[]}"#;
+        let meta = Rig::meta(false);
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"_meta":{meta},"name":"{tool}","arguments":{{"id":"r","track":"t","rows":[{row}]}}}}}}"#
+        )
+    };
+    for (id, tool) in [(901, "record_track_append"), (902, "recording_track_import")] {
+        rig.server.handle_line(&line(id, tool));
+        let refused = rig.response(id);
+        assert_eq!(refused["error"]["code"], rpc::INVALID_PARAMS, "{refused}");
+        assert!(refused.to_string().contains("twice") && !refused.to_string().contains("hunter2"), "{refused}");
+        assert!(rig.fake.called(tool).is_empty(), "never reaches the API");
+    }
+}

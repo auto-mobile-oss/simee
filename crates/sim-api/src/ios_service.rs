@@ -71,11 +71,13 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "stream_stop",
     // Recordings named by their id, and the listing of what is on disk (#1040). (`record_stop`
     // with `device` looks the device up to name its takes, #1049, so it connects.)
+    "record_track_append",
     "recordings",
     "recording",
     "recording_events",
     "recording_frame",
     "recording_attach",
+    "recording_track_import",
     "recording_export",
     "recording_files",
     "recording_hold",
