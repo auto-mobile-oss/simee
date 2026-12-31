@@ -112,16 +112,27 @@ fn a_retry_waits_for_the_open_under_way_and_gets_its_outcome() {
     let dir = state_dir("underway");
     let request = Request::read(&asked(json!({}))).expect("a good id").expect("an id");
     let hour = |clock| Deadline { clock, at_ms: 3_600_000, limit_s: 3_600 };
+    // A retry that says when it is waiting: an open asks whether it was canceled each time it finds the open ahead still under way, and
+    // on a busy host a thread only just started may not have come that far after any pause (#6316).
     let retry = |p: Value| {
         let dir = dir.to_path_buf();
-        std::thread::spawn(move || Fake::new(&[("a", "Booted")]).open(&dir, &p))
+        let (says, waits) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let canceled = move || {
+                let _ = says.send(());
+                false
+            };
+            let hooks = crate::CallHooks { canceled: Box::new(canceled), progress: Box::new(|_| {}) };
+            crate::with_call_hooks(hooks, || Fake::new(&[("a", "Booted")]).open(&dir, &p))
+        });
+        waits.recv_timeout(std::time::Duration::from_secs(60)).expect("it waits for the open under way");
+        thread
     };
     let while_held = |end: &dyn Fn(Underway)| {
         let first = Underway::take(&dir, &request, &hour(&|| 0)).expect("takes");
         let mut t = Fake::new(&[]);
         assert_eq!(status(&mut t, &dir, &json!({"request_id": ID}), 0).expect("reads"), json!({"state": "opening"}));
         let waiting = [retry(asked(json!({}))), retry(asked(json!({"timeout_s": 5})))];
-        std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(waiting.iter().all(|w| !w.is_finished()), "both wait");
         end(first);
         waiting.map(|w| w.join().expect("joins"))
@@ -138,7 +149,6 @@ fn a_retry_waits_for_the_open_under_way_and_gets_its_outcome() {
     {
         let first = Underway::take(&dir, &request, &hour(&|| 0)).expect("takes");
         let waiting = retry(asked(json!({})));
-        std::thread::sleep(std::time::Duration::from_millis(50));
         canceled(first);
         let opened = waiting.join().expect("joins").expect("opens for itself");
         assert!(opened.get("replayed").is_none(), "{opened}");
