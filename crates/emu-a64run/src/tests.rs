@@ -326,6 +326,34 @@ fn code_that_is_written_over_runs_anew_after_ic() {
 }
 
 #[test]
+fn ic_of_a_page_drops_that_pages_blocks_and_no_others() {
+    // Here: `b there`, and `back: hvc`. A page on, `there: mov x0, #1; b back`.
+    let program = [0x1400_0400, HVC];
+    let mut ours = machine(&program);
+    let there = CODE + 0x1000;
+    let write = |ram: &GuestRam, value: u32| {
+        for (i, word) in [0xd280_0000 | value << 5, 0x17ff_fc00].into_iter().enumerate() {
+            ram.write(there + 4 * i as u64, &u32::to_le_bytes(word)).unwrap();
+        }
+    };
+    write(&ours.ram, 1);
+    let mut translator = Translator::new().unwrap();
+    translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
+    let mut mmu = Box::new(Mmu::new());
+    let mut run = |translator: &mut Translator| {
+        let mut cpu = cpu(&mut Random(6));
+        while translator.run(&mut cpu, &mut mmu, &mut ours, None, 100).step == Step::Next {}
+        cpu.x[0]
+    };
+    assert_eq!(run(&mut translator), 1);
+    let blocks = translator.stats().blocks;
+    write(&ours.ram, 2);
+    translator.code_changed(Some(there));
+    assert_eq!(run(&mut translator), 2);
+    assert_eq!((translator.stats().blocks, translator.stats().flushes), (blocks + 1, 0), "{}", translator.report());
+}
+
+#[test]
 fn system_registers_in_the_area_and_dc_zva_agree() {
     let program = [
         0xd53b_d040, // mrs x0, tpidr_el0

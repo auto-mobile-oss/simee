@@ -13,7 +13,7 @@
 //! The guest controls every input. Translated code reaches memory only through its TLB, whose
 //! entries are pages of the guest RAM given to [`Translator::map`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -97,8 +97,8 @@ pub struct Translator {
     exit: u32,
     /// Where each block is; `None` where the first instruction isn't translated.
     blocks: HashMap<Key, Option<usize>>,
-    /// The physical pages `blocks` has something of.
-    pages: HashSet<u64>,
+    /// The physical pages `blocks` has something of, and the keys of each.
+    pages: HashMap<u64, Vec<Key>>,
     ram: Vec<Ram>,
     /// The registers the TLB's entries came from.
     registers: [u64; 5],
@@ -123,7 +123,7 @@ impl Translator {
             first,
             exit,
             blocks: HashMap::new(),
-            pages: HashSet::new(),
+            pages: HashMap::new(),
             ram: Vec::new(),
             registers: [0; 5],
             lse: has_lse(),
@@ -165,11 +165,17 @@ impl Translator {
         self.empty_tlb();
     }
 
-    fn empty_tlb(&mut self) {
+    fn empty_jumps(&mut self) {
         for view in 0..area::VIEWS {
             for entry in 0..area::JUMPS {
                 self.area.set(area::jump_cache(view) + 16 * entry, area::empty_jump(entry));
             }
+        }
+    }
+
+    fn empty_tlb(&mut self) {
+        self.empty_jumps();
+        for view in 0..area::VIEWS {
             for write in [false, true] {
                 for slot in 0..area::PAGES {
                     self.area.set(area::tlb(view, write) + 16 * slot, area::empty_page(slot));
@@ -180,14 +186,18 @@ impl Translator {
 
     /// The guest says code at this physical address, or anywhere, may have changed.
     pub fn code_changed(&mut self, address: Option<u64>) {
-        // Blocks are linked to each other, so one can't go by itself.
-        if address.is_none_or(|a| self.pages.contains(&(a & !0xfff))) {
-            match address {
-                Some(_) => self.counts.code_page += 1,
-                None => self.counts.code_all += 1,
-            }
-            self.flush_code();
+        let Some(address) = address else {
+            self.counts.code_all += 1;
+            return self.flush_code();
+        };
+        // A block is linked only to blocks of its own page, so a page's go together and leave
+        // no way into them but the jump caches. Their code stays until the cache is full.
+        let Some(keys) = self.pages.remove(&(address & !0xfff)) else { return };
+        for key in keys {
+            self.blocks.remove(&key);
         }
+        self.counts.code_page += 1;
+        self.empty_jumps();
     }
 
     fn flush_code(&mut self) {
@@ -334,7 +344,7 @@ impl Translator {
             at
         });
         self.counts.making_ns += began.elapsed().as_nanos() as u64;
-        self.pages.insert(key.page);
+        self.pages.entry(key.page).or_default().push(key);
         self.blocks.insert(key, at);
         at
     }

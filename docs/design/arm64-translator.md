@@ -391,8 +391,10 @@ The TLB and jump caches are emptied by every `TLBI` and by a change of `TCR_EL1`
 
 ### Changing code
 
-A guest that writes code must run `IC` before the new code runs, so only `IC` matters: `IC IVAU` of a page that has
-blocks, or `IC IALLU`, empties the whole code cache. No write is watched. `CTR_EL0` must keep `DIC` clear.
+A guest that writes code must run `IC` before the new code runs, so only `IC` matters. `IC IVAU` of a page that has
+blocks drops that page's blocks and empties the jump caches: blocks are linked only within a page, so nothing else
+leads into them. Their code stays in the cache until it is full. `IC IALLU` empties the whole cache. No write is
+watched. `CTR_EL0` must keep `DIC` clear.
 
 ### Interrupts
 
