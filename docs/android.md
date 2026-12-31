@@ -1670,7 +1670,7 @@ The research, environment matrix and the cited Redroid numbers are in
   root: the container's process runs unprivileged), and, for an unprivileged user, `newuidmap` and
   `newgidmap` with a 65,536-id range in `/etc/subuid` and `/etc/subgid`; overlayfs on Linux 5.11
   or newer (`userxattr`); and a way to give the container a network namespace of its own: `ip`,
-  plus `pasta` or `slirp4netns` with `/dev/net/tun`, or root for a veth pair. Reported but not blocking: cgroup memory/cpu/pids controllers, DMA-BUF
+  plus `/dev/net/tun`, or root for a veth pair. Reported but not blocking: cgroup memory/cpu/pids controllers, DMA-BUF
   heaps. Each missing piece prints its fix.
 - **Image.** One pinned image: `redroid/redroid:15.0.0_64only-250627`, by per-architecture
   manifest digest and layer digest (`image.rs`). It is downloaded only when asked (`skopeo copy` of
@@ -1710,7 +1710,15 @@ The research, environment matrix and the cited Redroid numbers are in
   `ro.debuggable=1`; read from the pinned layer, 2026-11-28), and Redroid's own docs say never to
   expose the port on a public network. So the container's namespace is its own and the host
   reaches adb through `127.0.0.1:<port>` only, with nothing in the host's namespace listening on a
-  non-loopback address. Uplink, in order: `pasta` (attached to the container's namespaces by pid,
+  non-loopback address. `eth0` is a TAP device that `emu` holds the other end of, and the NAT of its
+  virtual machines (`crates/emu-vmm/src/net`) carries its frames: the guest is 10.0.2.15, reaches the
+  host's loopback at 10.0.2.2 and the host's resolver at 10.0.2.3, and the console's `network`,
+  `gsm data`, `proxy` and `redir` and the flags `-netspeed`, `-netdelay`, `-dns-server`, `-http-proxy` and
+  `-tcpdump` work as they do there. A helper (`tap.rs`) enters the container's user and network
+  namespaces, makes the device, sends its descriptor back and stays to connect adb to the guest's
+  adbd over the guest's own loopback, so a slow, lossy or offline network never takes adb with it.
+  Without `/dev/net/tun`, or with `EMU_NET=pasta` (to compare), the network is another program's and
+  those commands say they aren't available: `pasta` (attached to the container's namespaces by pid,
   `eth0` named as Redroid's init expects, one `-t 127.0.0.1/<port>:5555` rule and every other
   direction off: `-T none -U none -u none --no-map-gw`, because pasta's defaults forward every port the
   guest binds on every host address and splice the guest's loopback to the host's), then

@@ -37,7 +37,9 @@ mod start;
 mod sys;
 
 #[cfg(target_os = "linux")]
-pub use start::{hand_over, start, supervise};
+pub use start::{hand_over, receive, send, start, supervise};
+#[cfg(target_os = "linux")]
+pub use sys::tap;
 
 /// Where in the container the images of its APEXes are unpacked, each under the path of its file.
 pub const APEX_ROOT: &str = "/simee/apex";
