@@ -170,7 +170,7 @@ impl Offscreen {
             self.second = None;
         }
         let readback = submitted?;
-        errors.map(|()| readback)
+        errors.map(|()| readback).map_err(|e| format!("the GPU couldn't draw the take: {e}"))
     }
 
     /// Draws `take` and submits it, with its copy into a readback.
@@ -273,7 +273,7 @@ impl Offscreen {
 
 /// A target no larger than the device allows, with the limit in the message. Tiling a larger one is
 /// #3004's.
-fn check_size((w, h): (u32, u32), max_side: u32) -> Result<(), String> {
+pub(super) fn check_size((w, h): (u32, u32), max_side: u32) -> Result<(), String> {
     if w == 0 || h == 0 {
         return Err(format!("a {w}x{h} target has no pixels"));
     }
@@ -300,7 +300,7 @@ fn check_readback((w, h): (u32, u32), bytes: u32, max_buffer: u64) -> Result<(),
 
 /// Where the flat screen `rect` (`[x, y, w, h]`) lies in a target of `size`, as the camera frames
 /// it: its center off the target's center, and its height.
-fn flat_center([x, y, w, h]: [f32; 4], size: (u32, u32)) -> [f32; 3] {
+pub(super) fn flat_center([x, y, w, h]: [f32; 4], size: (u32, u32)) -> [f32; 3] {
     [x + w / 2.0 - size.0 as f32 / 2.0, y + h / 2.0 - size.1 as f32 / 2.0, h]
 }
 
@@ -400,24 +400,25 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, max_side: u
     Ok((texture, view))
 }
 
-/// The device's error scopes around one take. An allocation or a submit that fails says so only here: its
-/// calls return as if it had worked, and the readback then maps and holds zeros, a black picture.
-struct Scopes([wgpu::ErrorScopeGuard; 3]);
+/// A device's error scopes around some work, a take or the making of a view. An allocation, a pipeline or a submit
+/// that fails says so only here: its calls return as if it had worked, and a readback then maps and holds zeros, a
+/// black picture.
+pub struct Scopes([wgpu::ErrorScopeGuard; 3]);
 
 impl Scopes {
-    fn open(device: &wgpu::Device) -> Scopes {
+    pub fn open(device: &wgpu::Device) -> Scopes {
         use wgpu::ErrorFilter::{Internal, OutOfMemory, Validation};
         Scopes([Validation, OutOfMemory, Internal].map(|filter| device.push_error_scope(filter)))
     }
 
     /// Closes all three at once, the last opened first; the future says what they caught, memory before what
     /// follows from it.
-    fn close(self) -> impl Future<Output = Result<(), String>> {
+    pub fn close(self) -> impl Future<Output = Result<(), String>> + use<> {
         let [validation, memory, internal] = self.0;
         let (internal, memory, validation) = (internal.pop(), memory.pop(), validation.pop());
         async move {
             let caught = [memory.await, internal.await, validation.await];
-            caught.into_iter().flatten().next().map_or(Ok(()), |e| Err(format!("the GPU couldn't draw the take: {e}")))
+            caught.into_iter().flatten().next().map_or(Ok(()), |e| Err(e.to_string()))
         }
     }
 }
@@ -582,7 +583,9 @@ fn block_on<F: Future>(future: F) -> F::Output {
 mod tests {
     use super::super::super::environment::{DARK, pack_on_dark};
     use super::super::Slot;
+    use super::super::view::{Look, View};
     use super::*;
+    use sim_body::body::Display;
     use sim_body::environment::Settings;
     use sim_body::scene::camera::{Camera, Turn};
     use sim_body::scene::describe::{self, Ask};
@@ -781,7 +784,6 @@ mod tests {
     /// (never the live one's, as the window's placeholder is).
     #[test]
     fn both_glasses_of_a_foldable_show_their_own_picture() {
-        use sim_body::body::Display;
         let Some(mut gpu) = gpu() else { return };
         const OUTER: [u8; 4] = [220, 30, 30, 255];
         const INNER: [u8; 4] = [30, 60, 220, 255];
@@ -835,7 +837,6 @@ mod tests {
     /// too: the same colors in the same places.
     #[test]
     fn a_faded_and_turned_second_picture_is_the_software_renderers() {
-        use sim_body::body::Display;
         let Some(mut gpu) = gpu() else { return };
         // The cover's last picture was landscape: red over green.
         let (w, h) = (480, 246);
@@ -879,7 +880,6 @@ mod tests {
 
     #[test]
     fn a_second_picture_is_uploaded_once_and_never_in_the_dark() {
-        use sim_body::body::Display;
         let Some(mut gpu) = gpu() else { return };
         let (cover, inner) = (plain((246, 480), [220, 30, 30, 255]), plain((480, 400), [30, 60, 220, 255]));
         let body = sim_body::body::get("pixel_fold").unwrap();
@@ -965,6 +965,183 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `view` drawn at `look` into a texture of a browser canvas's format: its RGBA bytes.
+    fn draw_view(gpu: &Offscreen, view: &mut View, size: (u32, u32), look: &Look) -> Vec<u8> {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("simee scene canvas"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let scopes = Scopes::open(&gpu.device);
+        view.draw(&target.create_view(&Default::default()), format, size, look).expect("drawn");
+        block_on(scopes.close()).expect("the GPU takes it");
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("simee scene canvas") });
+        let readback = Readback::copy(&gpu.device, &mut encoder, &target, size, 4);
+        gpu.queue.submit([encoder.finish()]);
+        readback.rows(&gpu.device).expect("read back")
+    }
+
+    /// Puts `frame` on `display` as a decoder's frame is.
+    fn show(view: &mut View, display: Display, frame: &Frame) {
+        let size = (frame.width, frame.height);
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.0 * 4), rows_per_image: Some(size.1) };
+        let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
+        view.write(display, size, |queue, texture| {
+            queue.write_texture(texture.as_image_copy(), &frame.rgba, layout, extent);
+            Ok(())
+        })
+        .expect("uploaded");
+    }
+
+    /// The player's view of a foldable shut, half open and open is the take of the same pose with the same pictures
+    /// (#6293), and depends only on the pictures on the glasses: one that played through others draws the same bytes.
+    #[test]
+    fn a_players_view_is_the_take_and_a_pause_is_the_seek() {
+        let Some(mut gpu) = gpu() else { return };
+        let size = (420, 360);
+        let (outer, inner) = (picture((328, 480)), picture((480, 336)));
+        let body = sim_body::body::get("iPhone-Duo").expect("a foldable");
+        let new = |gpu: &Offscreen| {
+            let mut v = View::new(gpu.device.clone(), gpu.queue.clone(), body.clone(), Detail::High);
+            v.background = DARK;
+            v
+        };
+        let mut played = new(&gpu);
+        for (live, hinge, yaw) in
+            [(Display::Outer, 0.0, -24.0f32), (Display::Outer, 80.0, -40.0), (Display::Inner, 90.0, 10.0), (Display::Inner, 180.0, 20.0)]
+        {
+            let camera = Camera { yaw: yaw.to_radians(), pitch: 0.17, ..Camera::default() };
+            let look = Look { live, hinge: Some(hinge), on: true, pose: pose(camera, None) };
+            // Other pictures, other sizes and the dark on the way here.
+            show(&mut played, Display::Inner, &plain((64, 48), [9, 200, 9, 255]));
+            played.darken(Display::Outer);
+            draw_view(&gpu, &mut played, (200, 100), &look);
+            let mut sought = new(&gpu);
+            for v in [&mut played, &mut sought] {
+                show(v, Display::Outer, &outer);
+                show(v, Display::Inner, &inner);
+            }
+            let drawn = draw_view(&gpu, &mut played, size, &look);
+            assert_eq!(drawn, draw_view(&gpu, &mut sought, size, &look), "{live:?} at {hinge}: a pause and a seek");
+            sought.destroy();
+
+            let (first, second) = if live == Display::Outer { (&outer, &inner) } else { (&inner, &outer) };
+            let g = Glasses::new(&body, (live, (first.width, first.height)), Some((second.width, second.height)), Some(hinge), true)
+                .expect("two glasses");
+            let take = Take { quality: None, glasses: Some((&g, Some(second))), ..take("iPhone-Duo", &look.pose, size, Some(first), None) };
+            let want = gpu.draw(&take).expect("a take").srgb;
+            let apart = |k: usize| (0..3).map(|c| want[k * 4 + c].abs_diff(drawn[k * 4 + c])).max().unwrap_or(0);
+            let pixels = (size.0 * size.1) as usize;
+            let (off, total) =
+                (0..pixels).fold((0, 0u64), |(off, total), k| (off + usize::from(apart(k) > 4), total + u64::from(apart(k))));
+            // Eight bits against half floats at the body's outline, and the GPU's mips against the CPU's.
+            let mean = total as f64 / pixels as f64;
+            assert!(
+                off * 100 < pixels * 3 && mean < 0.7,
+                "{live:?} at {hinge}: {off} of {pixels} pixels differ by more than 4, {mean:.3} on average"
+            );
+        }
+        let before = played.gpu_bytes();
+        assert!(before > 420 * 360 * 36, "{before}");
+        played.destroy();
+    }
+
+    /// With the screen off both glasses are dark, whatever pictures they keep, and a glass without a picture is dark.
+    #[test]
+    fn a_players_view_is_dark_when_the_screen_is() {
+        let Some(gpu) = gpu() else { return };
+        let body = sim_body::body::get("iPhone-Duo").expect("a foldable");
+        let mut view = View::new(gpu.device.clone(), gpu.queue.clone(), body, Detail::Low);
+        let look = |on| Look { live: Display::Inner, hinge: Some(120.0), on, pose: pose(Camera::preset(Preset::Front), None) };
+        let red = |p: &[u8]| p.chunks(4).filter(|p| p[0] > 150 && p[1] < 90).count();
+        let size = (200, 160);
+        assert_eq!(red(&draw_view(&gpu, &mut view, size, &look(true))), 0, "no picture yet");
+        show(&mut view, Display::Inner, &plain((480, 336), [220, 30, 30, 255]));
+        assert!(red(&draw_view(&gpu, &mut view, size, &look(true))) > 2000);
+        assert_eq!(red(&draw_view(&gpu, &mut view, size, &look(false))), 0, "the screen is off");
+        view.darken(Display::Inner);
+        assert_eq!(red(&draw_view(&gpu, &mut view, size, &look(true))), 0, "the picture was taken off");
+        show(&mut view, Display::Inner, &plain((480, 336), [220, 30, 30, 255]));
+        assert!(view.write(Display::Main, (8, 8), |_, _| Ok(())).is_err(), "it has no such display");
+        assert!(view.write(Display::Inner, (0, 8), |_, _| Ok(())).is_err(), "a picture with no pixels");
+        assert_eq!(red(&draw_view(&gpu, &mut view, size, &look(true))), 0, "it isn't shown, and the one before isn't either");
+        view.write(Display::Inner, (8, 8), |_, _| Err("closed".into())).expect_err("the upload's own error");
+        assert_eq!(red(&draw_view(&gpu, &mut view, size, &look(true))), 0, "a failed one leaves it dark");
+    }
+
+    /// A point of either glass picks that display and its place on it, where the picture is drawn there.
+    #[test]
+    fn a_point_picks_the_display_and_the_place_drawn_there() {
+        let Some(gpu) = gpu() else { return };
+        let body = sim_body::body::get("iPhone-Duo").expect("a foldable");
+        let mut view = View::new(gpu.device.clone(), gpu.queue.clone(), body, Detail::High);
+        view.background = DARK;
+        // Red alternates across and green down, an even number of cells each way: a shift by a cell, a mirrored picture
+        // and one upside down all show other colors at a place, and the light on the glass doesn't change on from off.
+        let cell = |uv: [f32; 2]| [uv[0] * 8.0, uv[1] * 6.0];
+        let checks = |(w, h): (u32, u32), blue: u8| Frame {
+            width: w,
+            height: h,
+            rgba: (0..w * h)
+                .flat_map(|i| {
+                    let on = cell([((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32]).map(|c| c as u32 % 2 == 1);
+                    [u8::from(on[0]) * 255, u8::from(on[1]) * 255, blue, 255]
+                })
+                .collect(),
+        };
+        show(&mut view, Display::Outer, &checks((328, 480), 0));
+        show(&mut view, Display::Inner, &checks((480, 336), 255));
+        let size = (400, 320);
+        for (live, yaw, want) in [
+            (Display::Inner, 30.0f32, Display::Inner),
+            (Display::Outer, 30.0, Display::Inner),
+            (Display::Inner, -60.0, Display::Outer),
+            (Display::Outer, -60.0, Display::Outer),
+        ] {
+            let camera = Camera { yaw: yaw.to_radians(), pitch: 0.1, ..Camera::default() };
+            let look = Look { live, hinge: Some(90.0), on: true, pose: pose(camera, None) };
+            let drawn = draw_view(&gpu, &mut view, size, &look);
+            let (mut hits, mut wrong) = (0, Vec::new());
+            for y in (4..size.1).step_by(4) {
+                for x in (4..size.0).step_by(4) {
+                    let Some((display, uv)) = view.pick([x as f32 + 0.5, y as f32 + 0.5]) else { continue };
+                    assert!(uv.iter().all(|c| (0.0..=1.0).contains(c)), "{uv:?}");
+                    // A cell's edge is a mix of both colors.
+                    let at = cell(uv);
+                    if display != want || at.iter().any(|c| !(0.2..=0.8).contains(&c.fract())) {
+                        continue;
+                    }
+                    hits += 1;
+                    let p = &drawn[((y * size.0 + x) * 4) as usize..][..3];
+                    let on = [at[0] as u32 % 2 == 1, at[1] as u32 % 2 == 1, want == Display::Inner];
+                    if (0..3).any(|k| (p[k] > 110) != on[k]) {
+                        wrong.push(((x, y), uv, p.to_vec()));
+                    }
+                }
+            }
+            let few = &wrong[..wrong.len().min(8)];
+            assert!(
+                hits > 60 && wrong.len() * 100 <= hits * 3,
+                "{live:?} live from {yaw}: {} of {hits} points of {want:?} are wrong: {few:?}",
+                wrong.len()
+            );
+        }
+        let front = Look { live: Display::Inner, hinge: Some(180.0), on: true, pose: pose(Camera::default(), None) };
+        draw_view(&gpu, &mut view, size, &front);
+        assert_eq!(view.pick([1.0, 1.0]), None, "beside the body");
+        let middle = view.pick([200.0, 160.0]);
+        assert_eq!(middle.map(|(d, _)| d), Some(Display::Inner));
+        // Another picture lies otherwise, and is only drawn later.
+        show(&mut view, Display::Inner, &plain((336, 480), [1, 2, 3, 255]));
+        assert_eq!(view.pick([200.0, 160.0]), middle, "a pick is of what is drawn");
     }
 
     /// Whether `p` is within `reach` pixels of an edge of the quad `corners`.

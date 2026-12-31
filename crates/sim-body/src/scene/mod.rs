@@ -26,6 +26,7 @@ pub mod frame;
 pub mod glasses;
 pub mod layout;
 pub mod motion;
+pub mod params;
 pub mod pick;
 pub mod pointer;
 pub mod post;
@@ -34,6 +35,7 @@ pub mod record;
 pub mod rig;
 pub mod studio;
 pub mod timeline;
+pub mod viewer;
 
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
