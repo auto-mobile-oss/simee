@@ -2134,6 +2134,8 @@ With no log at all, by the same calculation, the time to quiet changed by -8.8% 
 
 ### Linux with KVM: Android's graphics driver sleeps while it waits (#5470)
 
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
+
 One build of emu (dd99aad09) on its own x86 board: the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`), against the default. What the
 default changes: [android.md](android.md#what-emu-changes-in-the-android-image). The SDK emulator was not in the run. API 36 `default` x86_64,
 720x1280@320, 4 vCPUs and 2 GB, `lavapipe-26.2.8-12`, warm boots, 2026-12-26. 36 pairs: 6 on each of 6 `ubuntu-24.04` runners (4 vCPUs; 3 with a Xeon
@@ -2234,6 +2236,8 @@ failed and no pair was dropped.
 
 ### Linux with KVM: longer sleeps in the graphics driver's waits (#5582)
 
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
+
 One build of emu on its own x86 board: the driver's sleeps of 1 and then 2 µs, as [above](#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)
 (a switch only the bench branch has), against the default of 50 and then 100 µs. These changes come on top of that section's. The SDK emulator was not in the run. x86_64 images, 720x1280@320, 4 vCPUs and 2 GB,
 `lavapipe-26.2.8-12`, warm boots, 2026-12-27. 24 pairs an image: 4 on each of 6 `ubuntu-24.04` runners (4 vCPUs), the order alternating. No boot failed and no pair was dropped.
@@ -2328,6 +2332,8 @@ without them, each time with `subscriptionId 1 is not in the list of valid subsc
 
 ### Linux with KVM: the graphics driver's sleeps on API 37 and 36.1 (#5623)
 
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
+
 One build of emu on its own x86 board: the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`) against the default, which has the 50 and 100 µs sleeps of
 [the section above](#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582). The SDK emulator was not in the runs. x86_64 images, 720x1280@320, 4 vCPUs and 2 GB,
 `lavapipe-26.2.8-12`, warm boots, 2026-12-27. 24 pairs an image: 4 on each of 6 `ubuntu-24.04` runners (4 vCPUs), the order alternating, by
@@ -2398,6 +2404,8 @@ per-frame numbers and frame times are left out.
 | RSS of the process tree, MB | 2518 | 2513 | no clear change (-0.5 to +0.1) | 24 |
 
 ### Linux with KVM: the graphics driver's sleeps with 16 KiB pages (#5623)
+
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
 
 [The section above](#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623)'s comparison and method on the `google_apis_ps16k` images, whose guests have 16 KiB pages: 24 pairs an image, 4 on each of 6 `ubuntu-24.04`
 runners, 2026-12-27 to 28 (UTC), [run 52186037237](https://github.com/auto-mobile-oss/simee/actions/runs/52186037237). All devices booted and no pair was dropped. The SDK emulator was not in the run.
@@ -2481,6 +2489,8 @@ so their launcher rows are CPU over the same swipes, not the same frames.
 | RSS of the process tree, MB | 2768 | 2784 | no clear change (-0.4 to +0.7) | 24 |
 
 ### Linux with KVM: the graphics driver's sleeps on watches and TV (#5623)
+
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
 
 [The sections above](#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623)' comparison and method, with scenes for these devices: 24 pairs an image, 4 on each of 6 `ubuntu-24.04` runners, 2026-12-28 (UTC). All devices booted and no pair was dropped.
 The SDK emulator was not in the runs.
@@ -2591,6 +2601,8 @@ TV: 1920x1080@320, driven by arrow keys (`adb shell input keyevent`), [run 52269
 | RSS of the process tree, MB | 2429 | 2428 | no clear change (-0.4 to +0.3) | 24 |
 
 ### Linux with KVM: the graphics driver's sleeps on Play Store images (#5968)
+
+The sleeps aren't the default since 2026-12-31: apps crashed more with them ([#6310](https://github.com/auto-mobile-oss/simee/issues/6310)). A boot has them only with `EMU_GUEST_WAITS=sleep`, and a default boot now waits as the image ships. In the text and tables below, "default" and the longer sleeps mean a boot with the change, as emu booted when they were measured.
 
 [The sections above](#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623)' comparison on the Play Store phones of API 35 and 36, whose driver emu changes in place in the compressed `/vendor`:
 one build of emu, the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`) against the default. The SDK emulator was not in the runs. 720x1280@320, 4 vCPUs and 2 GB, `lavapipe-26.2.8-12`,
@@ -2751,6 +2763,8 @@ are one configuration measured twice. 2026-12-26, simee 4a5d33d, 18 pairs on 6 o
 Worse on simee's board: about half again as many halt and host interrupt exits during the Compose scroll, inside a total that is 62% lower.
 
 #### Both on SwiftShader
+
+Measured when emu made the guest's graphics driver sleep while it waits by default, which it no longer does (#6310): emu's CPU and exit counts while Android draws, the halt exits among them, aren't those of a default boot now.
 
 The same comparison with both emulators told to draw with SwiftShader (`-gpu swiftshader_indirect`), so that the renderer is no longer what differs most
 ([#3286](https://github.com/auto-mobile-oss/simee/issues/3286)). simee 0c1837b (main's e056f46dd and this suite) and the SDK emulator 37.3.10, 2026-12-29,
