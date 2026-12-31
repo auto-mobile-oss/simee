@@ -181,3 +181,63 @@ fn rewritten_code_is_what_runs() {
     m.step();
     assert_eq!(m.cpu.x[1], 2);
 }
+
+/// Tables for 4 KiB pages: 0x20000 (level 1), 0x21000 (level 2) and 0x22000 (level 3, which maps
+/// the first 16 pages onto themselves).
+fn small_pages(m: &mut Machine) {
+    m.ram.poke(0x20000, 0x21000 | 3);
+    m.ram.poke(0x21000, 0x22000 | 3);
+    for page in 0..16u64 {
+        m.ram.poke(0x22000 + 8 * page, (page << 12) | 0x403);
+    }
+    m.cpu.sys.tcr = 25 | (1 << 23) | (2 << 32);
+    m.cpu.sys.ttbr0 = 0x20000;
+    m.cpu.sys.mair = 0xff;
+    m.cpu.sys.sctlr |= 1;
+}
+
+#[test]
+fn a_tlbi_by_address_drops_that_page_and_leaves_the_others() {
+    let mut m = Machine::new(&[
+        0xf9400041, // ldr x1, [x2]
+        0xf9400081, // ldr x1, [x4]
+        0xd5088366, // tlbi vaae1is, x6
+        0xf9400087, // ldr x7, [x4]
+        0xf9400048, // ldr x8, [x2]
+    ]);
+    small_pages(&mut m);
+    (m.cpu.x[2], m.cpu.x[4], m.cpu.x[6]) = (0x4000, 0x5000, 0x4);
+    assert_eq!([m.step(), m.step()], [Step::Next; 2]);
+    // Both pages unmapped in the tables: the TLB still has them.
+    m.ram.poke(0x22000 + 8 * 4, 0);
+    m.ram.poke(0x22000 + 8 * 5, 0);
+    assert_eq!([m.step(), m.step()], [Step::Next; 2]);
+    // The other page was kept, this one is walked again.
+    m.step();
+    assert_eq!(m.syndrome(), Some((0x25, 0x07)));
+}
+
+#[test]
+fn a_tlbi_by_address_drops_a_block_from_any_address_in_it() {
+    let mut m = Machine::new(&[
+        0xf9400041, // ldr x1, [x2]
+        0xf9400041, // ldr x1, [x2]
+        0xd5088366, // tlbi vaae1is, x6
+        0xf9400041, // ldr x1, [x2]
+    ]);
+    // One 1 GiB block, identity.
+    m.ram.poke(0x20000, 0x401);
+    m.cpu.sys.tcr = 25 | (1 << 23) | (2 << 32);
+    m.cpu.sys.ttbr0 = 0x20000;
+    m.cpu.sys.mair = 0xff;
+    m.cpu.sys.sctlr |= 1;
+    (m.cpu.x[2], m.cpu.x[6]) = (0x4000, 0x7_0000 >> 12);
+    assert_eq!(m.step(), Step::Next);
+    m.ram.poke(0x20000, 0);
+    // A page of the block that nothing touched finds it too.
+    m.cpu.x[2] = 0x8000;
+    assert_eq!([m.step(), m.step()], [Step::Next; 2]);
+    // Gone: the fetch walks the tables, which say nothing now.
+    m.step();
+    assert_eq!(m.syndrome(), Some((0x21, 0x05)));
+}
