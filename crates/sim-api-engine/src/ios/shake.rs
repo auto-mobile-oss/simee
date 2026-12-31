@@ -65,3 +65,18 @@ fn refuse_android_params(p: &Value) -> Result<(), String> {
         p.as_object().map(|o| o.iter().filter(|(_, v)| !v.is_null()).map(|(k, _)| k.as_str()).collect()).unwrap_or_default();
     debug::ios_shake_refusal(&given).map_or(Ok(()), Err)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn androids_swing_parameters_are_refused() {
+        assert_eq!(refuse_android_params(&json!({"device": "x", "backend": "stock", "set": null})), Ok(()));
+        // A null is a parameter left out.
+        assert_eq!(refuse_android_params(&json!({"device": "x", "intensity": null})), Ok(()));
+        let why = refuse_android_params(&json!({"device": "x", "duration_ms": 500})).expect_err("refused");
+        assert!(why.contains("`duration_ms` is Android's"), "{why}");
+    }
+
+}

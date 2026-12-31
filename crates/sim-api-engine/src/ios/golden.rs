@@ -165,7 +165,7 @@ fn kept_mid_boot(udid: &str, watchdog: &Watchdog) -> Option<String> {
 const KEPT: &str = "kept";
 
 /// What a golden's build does to devices: the simulator service ([`Service`]), or a test's fake.
-trait Devices {
+pub trait Devices {
     /// Makes a device: its UDID.
     fn create(&self, name: &str, device_type: &str, runtime: &str) -> Result<String, String>;
     /// Boots it with `golden_ensure`'s params until it settles, runs out of time or is canceled;
@@ -373,7 +373,7 @@ pub(super) fn ensure(s: &mut Session, p: &Value) -> Result<Value, String> {
 }
 
 /// The golden a `golden_ensure` asks for, its names resolved.
-struct Want {
+pub struct Want {
     name: String,
     device_type: String,
     runtime: String,
@@ -386,7 +386,7 @@ struct Want {
 }
 
 /// [`ensure`] on `devices`, under the build lock in `state`, which every way out frees.
-fn ensure_in(devices: &dyn Devices, state: &Path, want: &Want, p: &Value) -> Result<Value, String> {
+pub fn ensure_in(devices: &dyn Devices, state: &Path, want: &Want, p: &Value) -> Result<Value, String> {
     let _building = reg::hold_build(state, lock_deadline(), &crate::progress::call_canceled)?;
     let now = reg::read(state)?;
     let judge = |g: &Golden| reg::validity(g, devices.is_off(&g.udid).is_some(), Some(&want.runtime_build));
@@ -779,7 +779,7 @@ fn clones_discarded(outcomes: &[String], made: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use super::testing::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -838,139 +838,6 @@ mod tests {
         assert!(text.contains("name: \"slim\""), "{text}");
     }
 
-    /// Simulators by UDID, on or off, whose boots come up at once and settle or never do. The
-    /// settle wait is the real one, on [`never_quiet`](crate::settle::testing::never_quiet)'s tree.
-    #[derive(Clone, Default)]
-    struct Fake {
-        on: Arc<Mutex<BTreeMap<String, bool>>>,
-        log: Arc<Mutex<Vec<String>>>,
-        settles: Arc<AtomicBool>,
-        /// A shutdown takes until this ends, and `go_on` tells it.
-        slow: Arc<Mutex<bool>>,
-        go_on: Arc<std::sync::Condvar>,
-        /// Another call boots the device just before this one would.
-        taken: bool,
-    }
-
-    impl Fake {
-        const EVERY: Duration = Duration::from_millis(400);
-
-        fn did(&self, what: &str, udid: &str) {
-            self.log.lock().expect("log").push(format!("{what} {udid}"));
-        }
-
-        fn log(&self) -> Vec<String> {
-            std::mem::take(&mut self.log.lock().expect("log"))
-        }
-    }
-
-    impl Devices for Fake {
-        fn create(&self, _: &str, _: &str, _: &str) -> Result<String, String> {
-            let mut on = self.on.lock().expect("on");
-            let udid = format!("U-{}", on.len() + 1);
-            on.insert(udid.clone(), false);
-            self.did("create", &udid);
-            Ok(udid)
-        }
-
-        fn boot(&self, udid: &str, p: &Value, launched: &Cell<bool>) -> Result<Value, String> {
-            if !self.taken {
-                crate::progress::launching()?;
-                launched.set(true);
-            }
-            self.on.lock().expect("on").insert(udid.to_owned(), true);
-            self.did("boot", udid);
-            if self.settles.load(Ordering::SeqCst) {
-                return Ok(json!({"settled": true, "settle_s": 1.0}));
-            }
-            let timeout = Duration::from_millis(p["settle_timeout_ms"].as_u64().unwrap_or(600_000));
-            let settled = crate::settle::testing::beside_busy(Self::EVERY, timeout).finish(&crate::progress::call_canceled)?;
-            let rule = crate::settle::Rule::default();
-            if settled.canceled {
-                return Err(settled.canceled_after(rule, 1.0, 3.0));
-            }
-            let mut r = json!({});
-            crate::settle::put_unsettled(&mut r, &settled.settler, rule, timeout);
-            crate::settle::put_load(&mut r, &settled.settler);
-            Ok(r)
-        }
-
-        fn is_off(&self, udid: &str) -> Option<bool> {
-            self.on.lock().expect("on").get(udid).map(|on| !on)
-        }
-
-        fn shut_down(&self, udid: &str) -> Result<(), String> {
-            assert!(!crate::progress::call_canceled(), "a canceled call's shutdown must run");
-            let slow = self.slow.lock().expect("slow");
-            if *slow {
-                self.did("shutting down", udid);
-                drop(self.go_on.wait_while(slow, |slow| *slow).expect("slow"));
-            }
-            self.on.lock().expect("on").insert(udid.to_owned(), false);
-            self.did("shutdown", udid);
-            Ok(())
-        }
-
-        fn delete(&self, udid: &str) -> Result<(), String> {
-            self.on.lock().expect("on").remove(udid);
-            self.did("delete", udid);
-            Ok(())
-        }
-
-        fn stuck(&self, _: &str) -> Option<String> {
-            None
-        }
-
-        fn apart(&self) -> Apart {
-            let devices = self.clone();
-            Box::new(move |f| {
-                f(&devices);
-                Ok(())
-            })
-        }
-    }
-
-    fn want(keep: bool) -> Want {
-        Want {
-            name: "golden".into(),
-            device_type: "phone".into(),
-            runtime: "ios".into(),
-            runtime_build: "1".into(),
-            set: None,
-            profile: None,
-            rebuild: false,
-            keep,
-        }
-    }
-
-    fn state_dir(tag: &str) -> sim_core::scratch::Scratch {
-        let dir = sim_core::scratch::Scratch::new(&format!("simee-golden-{tag}"));
-        // A lease table of its own too: other tests' devices have the same UDIDs.
-        let table = sim_core::device_lease_store::Store::new(dir.join("leases"));
-        crate::lease::use_table_in_test(Some(Box::leak(Box::new(table))));
-        dir
-    }
-
-    /// Nobody holds the build lock in `state`.
-    fn assert_lock_free(state: &Path) {
-        drop(reg::hold_build(state, Instant::now(), &|| false).expect("the build lock is free"));
-    }
-
-    /// Waits until `fake` has booted a device, and a little into its settle wait.
-    fn settling(fake: &Fake) {
-        let end = Instant::now() + Duration::from_secs(10);
-        while !fake.log.lock().expect("log").iter().any(|l| l.starts_with("boot")) {
-            assert!(Instant::now() < end, "nothing booted");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-
-    /// One sample interval, and slack for a loaded host: nowhere near the wait's 600 s.
-    fn within_a_sample(canceled: Instant) {
-        assert!(canceled.elapsed() < Fake::EVERY + Duration::from_secs(5), "{:?} after the cancel", canceled.elapsed());
-    }
-
     #[test]
     fn a_golden_canceled_while_it_settles_stops_within_a_sample_and_frees_everything() {
         let (state, fake) = (state_dir("canceled"), Fake::default());
@@ -989,39 +856,6 @@ mod tests {
         assert!(e.contains("building the golden golden (U-1) stopped after ") && e.ends_with("the device was deleted"), "{e}");
         assert_eq!(fake.log(), ["create U-1", "boot U-1", "shutdown U-1", "delete U-1"]);
         assert!(reg::read(&state).expect("registry").goldens.is_empty());
-        assert_lock_free(&state);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_golden_whose_client_goes_while_it_settles_is_canceled_too() {
-        use std::io::Write as _;
-        let (state, fake) = (state_dir("dropped"), Fake::default());
-        let (mut client, server) = std::os::unix::net::UnixStream::pair().expect("a pair");
-        let answer = Mutex::new(None);
-        std::thread::scope(|scope| {
-            let served = scope.spawn(|| {
-                crate::serve_waiting(server, |method, p| {
-                    assert_eq!(method, "golden_ensure");
-                    let r = ensure_in(&fake, &state, &want(false), p);
-                    *answer.lock().expect("answer") = Some(r.clone());
-                    r
-                });
-            });
-            client.write_all(b"{\"id\": 1, \"method\": \"golden_ensure\", \"params\": {}}\n").expect("sends");
-            settling(&fake);
-            // Done sending is not gone.
-            client.shutdown(std::net::Shutdown::Write).expect("half-closes");
-            std::thread::sleep(Fake::EVERY * 2);
-            assert!(answer.lock().expect("answer").is_none(), "its client still waits");
-            let gone = Instant::now();
-            drop(client);
-            served.join().expect("no panic");
-            within_a_sample(gone);
-        });
-        let e = answer.lock().expect("answer").take().expect("answered").expect_err("canceled");
-        assert!(e.starts_with("canceled while it settled (") && e.ends_with("the device was deleted"), "{e}");
-        assert_eq!(fake.log(), ["create U-1", "boot U-1", "shutdown U-1", "delete U-1"]);
         assert_lock_free(&state);
     }
 
@@ -1228,3 +1062,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(any(test, feature = "testing"))]
+#[path = "golden_testing.rs"]
+pub mod testing;

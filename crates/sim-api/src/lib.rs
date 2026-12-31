@@ -22,9 +22,11 @@ pub(crate) use sim_api_android::{android_fault, android_ime, android_logs};
 // The modules of `simee-api-base`, below this crate (#2633), under their old paths.
 // Only the iOS backend waits on the mark.
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+#[cfg(not(target_os = "macos"))]
 pub(crate) use sim_api_base::pointer_mark;
 // Off macOS only tests name it.
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+#[cfg(not(target_os = "macos"))]
 pub(crate) use sim_api_base::ios_hang;
 pub(crate) use sim_api_base::{audio_permission, build_app, call_spans, call_trace, devtools, drives, in_set, ios_logs, ios_memory, mcp_front, places, shrink, swipe_edge, synthesize};
 pub use sim_api_base::{host_codecs, sdk_arm_ios, sdk_host, settle};
@@ -49,6 +51,7 @@ use sim_api_engine::device_sampler;
 use sim_api_engine::device_snapshot;
 use sim_api_engine::doctor;
 #[cfg(target_os = "macos")]
+#[cfg(not(target_os = "macos"))]
 use sim_api_engine::duo;
 use sim_api_engine::failure;
 use sim_api_engine::focus_navigate;
@@ -63,6 +66,7 @@ use sim_api_engine::ios;
 use sim_api_engine::journal;
 use sim_api_engine::keyboard;
 #[cfg(target_os = "macos")]
+#[cfg(not(target_os = "macos"))]
 use sim_api_engine::launchctl_helper;
 use sim_api_engine::lease;
 use sim_api_engine::links;
@@ -72,6 +76,7 @@ use sim_api_engine::node_text;
 use sim_api_engine::notification;
 use sim_api_engine::observe;
 #[cfg(target_os = "macos")]
+#[cfg(not(target_os = "macos"))]
 use sim_api_engine::observe_ios;
 use sim_api_engine::park;
 use sim_api_engine::part_of_screen;

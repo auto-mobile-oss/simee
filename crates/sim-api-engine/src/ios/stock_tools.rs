@@ -96,7 +96,7 @@ pub(super) fn cert_remove(s: &mut Session, p: &Value) -> Result<Value, String> {
 }
 
 /// How many rows of the store at `db` hold the root whose SHA-256 is `hex`.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 pub(super) fn count(via: Via, db: &Path, hex: &str) -> Result<i64, String> {
     match via {
         Via::Native => trust_store::count(db, hex),

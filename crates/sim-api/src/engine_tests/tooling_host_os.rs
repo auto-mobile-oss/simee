@@ -39,7 +39,7 @@ const CHILD: &str = "SIMEE_TEST_APPLE_OSES_CHILD";
 fn a_call_reads_the_hosts_setting_and_its_own_os_wins() {
     if std::env::var_os(CHILD).is_none() {
         let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args(["--exact", "tooling_host::os_tests::a_call_reads_the_hosts_setting_and_its_own_os_wins", "--nocapture"])
+            .args(["--exact", "engine_tests::tooling_host_os::a_call_reads_the_hosts_setting_and_its_own_os_wins", "--nocapture"])
             .env(CHILD, "1")
             .env("SIMEE_APPLE_OSES", "ios")
             .output()

@@ -39,9 +39,9 @@ pub fn is_method(method: &str) -> bool {
 /// and (iOS) the device set the call that named it used, `None` for the default set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
-    platform: Platform,
-    id: String,
-    set: Option<String>,
+    pub platform: Platform,
+    pub id: String,
+    pub set: Option<String>,
 }
 
 /// The ledger, and each device key's [`Target`].

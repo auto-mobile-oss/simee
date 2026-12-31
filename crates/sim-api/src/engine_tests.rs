@@ -31,16 +31,6 @@ mod frames;
 mod highlight;
 mod host_test_file;
 mod inspect;
-#[cfg(target_os = "macos")]
-mod ios;
-#[cfg(target_os = "macos")]
-mod ios_ctrlproxy;
-#[cfg(target_os = "macos")]
-mod ios_keychain;
-#[cfg(target_os = "macos")]
-mod ios_shake;
-#[cfg(target_os = "macos")]
-mod ios_siri;
 #[cfg(unix)]
 mod journal;
 mod lease;
@@ -59,3 +49,7 @@ mod tooling_host_os;
 mod undo;
 mod act_around_file;
 mod compare_file;
+#[cfg(target_os = "macos")]
+mod ios_golden;
+#[cfg(target_os = "macos")]
+mod ios_table;

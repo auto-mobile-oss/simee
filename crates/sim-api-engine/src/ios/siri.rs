@@ -90,3 +90,21 @@ fn no_stock() -> String {
             .to_owned(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stock_is_unsupported_and_says_why() {
+        let why = no_stock();
+        assert!(why.starts_with("unsupported: "), "{why}");
+        assert!(why.contains("simctl"), "{why}");
+    }
+
+    #[test]
+    fn the_tool_carries_the_entitlement_assistantd_checks() {
+        assert!(ENTITLEMENTS.contains("<key>com.apple.assistant.settings</key>"));
+        assert!(SOURCE.contains("startUIRequestWithText:") && SOURCE.contains("respondsToSelector"));
+    }
+}

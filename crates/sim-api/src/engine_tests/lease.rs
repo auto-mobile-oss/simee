@@ -440,7 +440,7 @@ fn two_processes_share_one_lease() {
     share(dir.path());
     let spawn = || {
         std::process::Command::new(std::env::current_exe().expect("exe"))
-            .args(["--exact", "lease::tests::lease_holder_child", "--test-threads=1"])
+            .args(["--exact", "engine_tests::lease::lease_holder_child", "--test-threads=1"])
             .env("SIMEE_LEASE_CHILD_DIR", dir.path())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

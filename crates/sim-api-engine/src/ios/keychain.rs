@@ -108,3 +108,15 @@ fn built(sdk: sim_netshape::Sdk, groups: &[String]) -> Result<PathBuf, String> {
     let name = format!("keychaintool-{:016x}", sim_netshape::fnv1a(&entitlements));
     sim_netshape::entitled_tool(sdk, &name, SOURCE, &entitlements, &["-framework", "Foundation", "-framework", "Security"])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tool_never_asks_for_a_secret() {
+        let code: String = SOURCE.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+        assert!(code.contains("kSecReturnAttributes") && code.contains("kSecReturnPersistentRef"));
+        assert!(!code.contains("kSecReturnData") && !code.contains("kSecReturnRef"));
+    }
+}
