@@ -285,8 +285,10 @@ fn glass_time(pictures: &[Picture], display: &str, t_ns: u64, step_ns: u64) -> R
     let its = |p: &&Picture| p.display.as_deref() == Some(display);
     Err(match pictures.iter().find(its) {
         Some(first) => format!("the {display} screen showed nothing yet at {t_ns} ns: its first picture is at {} ns", first.t_ns),
-        None if pictures.iter().any(|p| p.display.is_some()) => format!("the {display} screen never shows in this recording"),
-        None => "the recording doesn't say which screen its video shows: leave out `display`".to_owned(),
+        None if !pictures.is_empty() && pictures.iter().all(|p| p.display.is_some()) => {
+            format!("the {display} screen never shows in this recording")
+        }
+        None => "the recording doesn't say which screen its video shows at every time: leave out `display`".to_owned(),
     })
 }
 
@@ -591,6 +593,8 @@ mod tests {
         assert_eq!((glass_time(&named, "outer", 89, 10), glass_time(&named, "outer", 60, 10)), (Ok(80), Ok(60)), "just before a change");
         assert!(glass_time(&named, "inner", 50, 10).unwrap_err().contains("its first picture is at 90 ns"));
         assert!(glass_time(&named[..1], "inner", 50, 10).unwrap_err().contains("never shows in this recording"));
+        let later = glass_time(&[picture(5, Some("outer")), picture(90, None)], "inner", 50, 10).unwrap_err();
+        assert!(later.contains("doesn't say which screen"), "the picture without a name may be it: {later}");
         let gap = [picture(5, Some("outer")), picture(40, None), picture(90, Some("inner")), picture(95, Some("outer"))];
         assert!(glass_time(&gap, "outer", 50, 10).unwrap_err().contains("which screen its video shows at 50 ns"));
         assert!(glass_time(&gap, "outer", 92, 10).unwrap_err().contains("at 92 ns"), "the gap may be its last picture");

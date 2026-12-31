@@ -568,9 +568,6 @@ fn a_recording_of_another_device_is_refused_and_no_recording_is_an_error() {
     std::fs::remove_dir_all(root).ok();
 }
 
-/// A take's MP4 is written as it is encoded: one keyframe's run at a time, on disk before the
-/// take ends, never the whole stream in memory.
-#[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), feature = "openh264")))]
 #[test]
 fn a_recorded_frame_of_another_shape_than_the_glass_keeps_its_own_with_bars_around_it() {
     let frame = |width: u32, height: u32| Frame { width, height, rgba: [9, 9, 9, 255].repeat((width * height) as usize) };
@@ -588,6 +585,9 @@ fn a_recorded_frame_of_another_shape_than_the_glass_keeps_its_own_with_bars_arou
     }
 }
 
+/// A take's MP4 is written as it is encoded: one keyframe's run at a time, on disk before the
+/// take ends, never the whole stream in memory.
+#[cfg(any(target_os = "macos", all(any(target_os = "linux", target_os = "windows"), feature = "openh264")))]
 #[test]
 fn an_mp4_streams_to_its_file_one_keyframe_run_at_a_time() {
     let dir = sim_core::scratch::Scratch::new("sim-api-rec-sink");
