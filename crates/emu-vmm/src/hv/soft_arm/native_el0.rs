@@ -156,7 +156,7 @@ impl Memory for Tables<'_> {
 
 impl Tables<'_> {
     /// The tables of the address space whose table is at `ttbr`.
-    fn of(mem: &GuestRam, cpu: &CpuState, ttbr: u64, windows: Windows) -> Tables<'_> {
+    fn of<'a>(mem: &'a GuestRam, cpu: &CpuState, ttbr: u64, windows: Windows) -> Tables<'a> {
         let s = &cpu.sys;
         let translation = Translation::new(id::PHYSICAL_BITS, s.tcr, ttbr, s.ttbr1, s.sctlr, false);
         Tables { mem, translation, windows }
