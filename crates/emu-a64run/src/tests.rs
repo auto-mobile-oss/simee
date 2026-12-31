@@ -336,7 +336,8 @@ fn ic_of_a_page_drops_that_pages_blocks_and_no_others() {
             ram.write(there + 4 * i as u64, &u32::to_le_bytes(word)).unwrap();
         }
     };
-    write(&ours.ram, 1);
+    let ram = ours.ram.clone();
+    write(&ram, 1);
     let mut translator = Translator::new().unwrap();
     translator.map(BASE, Arc::new(RamRange::new(ours.ram.clone(), BASE, SIZE as usize).unwrap()));
     let mut mmu = Box::new(Mmu::new());
@@ -347,7 +348,7 @@ fn ic_of_a_page_drops_that_pages_blocks_and_no_others() {
     };
     assert_eq!(run(&mut translator), 1);
     let blocks = translator.stats().blocks;
-    write(&ours.ram, 2);
+    write(&ram, 2);
     translator.code_changed(Some(there));
     assert_eq!(run(&mut translator), 2);
     assert_eq!((translator.stats().blocks, translator.stats().flushes), (blocks + 1, 0), "{}", translator.report());
