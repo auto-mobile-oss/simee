@@ -152,8 +152,39 @@ timeout 10 adb -s "$s" emu sensor set acceleration 0:9.81:0 >/dev/null
 turned 0
 echo "the screen turns with gravity"
 
-# The radio: in service, a call from outside and one from here, and a message.
+# The sound: emu hears what an app plays, and an app that records hears what emu gives the microphone.
+# Before the calls: when one starts or ends, Android switches its audio mode and every track that plays is interrupted.
 emu() { timeout 10 adb -s "$s" emu "$@" | tr -d '\r'; }
+sound() { ash CLASSPATH=/vendor/etc/simee/audio.dex app_process /system/bin SimeeAudio "$@"; }
+for _ in $(seq 40); do
+  [ "$(emu audio mic tone hz=660 gain=0.5 | tail -1)" = OK ] && break
+  sleep 0.5
+done
+sound record 2000 | tee "$out/recorded.txt"
+emu audio mic status | tee -a "$out/recorded.txt"
+emu audio mic off >/dev/null
+sound record 1000 | tee "$out/silence.txt"
+# An app that records already when the microphone starts to be fed hears it too: the second half of its recording counts.
+sound record 6000 >"$out/switched.txt" &
+recorder=$!
+sleep 2
+emu audio mic tone hz=660 gain=0.5 >/dev/null
+wait "$recorder" || true
+cat "$out/switched.txt"
+emu audio mic off >/dev/null
+# What plays is captured at full volume, whatever the device's (which starts at a third).
+emu audio capture start "$(realpath "$out")/played.raw" raw
+sleep 1
+sound play 440 2000
+sleep 1
+emu audio capture stop | tee "$out/played.txt"
+{ ! grep '^emu: audio: ' "$out/launcher.txt" && python3 -I scripts/ci/container-sound.py "$out"; } || {
+  ash dumpsys media.audio_policy >"$out/audio-policy.txt"
+  timeout 30 adb -s "$s" logcat -d | grep -iE 'audio|simee|AndroidRuntime' | tail -60
+  exit 1
+}
+
+# The radio: in service, a call from outside and one from here, and a message.
 radio() { # WHAT COMMAND... prints a line that says it
   local what=$1
   shift
@@ -185,36 +216,6 @@ radio 'Ordered broadcast completed for android.provider.Telephony.SMS_RECEIVED' 
 ash service call isms 5 i32 1 s16 com.android.shell i32 -1 s16 5550100 i32 -1 s16 hello i32 0 i32 0 i32 0 i64 0
 radio 'to \+?5550100: hello' emu sms list
 echo "calls and messages go both ways"
-
-# The sound: emu hears what an app plays, and an app that records hears what emu gives the microphone.
-sound() { ash CLASSPATH=/vendor/etc/simee/audio.dex app_process /system/bin SimeeAudio "$@"; }
-for _ in $(seq 40); do
-  [ "$(emu audio mic tone hz=660 gain=0.5 | tail -1)" = OK ] && break
-  sleep 0.5
-done
-sound record 2000 | tee "$out/recorded.txt"
-emu audio mic status | tee -a "$out/recorded.txt"
-emu audio mic off >/dev/null
-sound record 1000 | tee "$out/silence.txt"
-# An app that records already when the microphone starts to be fed hears it too: the second half of its recording counts.
-sound record 6000 >"$out/switched.txt" &
-recorder=$!
-sleep 2
-emu audio mic tone hz=660 gain=0.5 >/dev/null
-wait "$recorder" || true
-cat "$out/switched.txt"
-emu audio mic off >/dev/null
-# What plays is captured at full volume, whatever the device's (which starts at a third).
-emu audio capture start "$(realpath "$out")/played.raw" raw
-sleep 1
-sound play 440 2000
-sleep 1
-emu audio capture stop | tee "$out/played.txt"
-{ ! grep '^emu: audio: ' "$out/launcher.txt" && python3 -I scripts/ci/container-sound.py "$out"; } || {
-  ash dumpsys media.audio_policy >"$out/audio-policy.txt"
-  timeout 30 adb -s "$s" logcat -d | grep -iE 'audio|simee|AndroidRuntime' | tail -60
-  exit 1
-}
 
 # The console, with adb's own client: the device's name, and no false OK for hardware that isn't there.
 [ "$(timeout 10 adb -s "$s" emu avd name | tr -d '\r' | head -1)" = box ] || { echo "::error::the console doesn't name the AVD" && exit 1; }

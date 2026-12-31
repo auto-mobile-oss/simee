@@ -1689,7 +1689,8 @@ run by Android's init as the shell user once Android has booted) records Android
 policy of its own gives apps that record what emu sends. (Android has that policy's microphone only while a track plays into
 it, so one plays for as long as something is injected; otherwise apps hear the image's silent microphone.) In emu both ends are a virtual machine's
 (`apps/emu/src/container_audio.rs`), so gRPC's `streamAudio` and `injectAudio` (`-grpc`) and the console's `audio` work as they do
-there. Three differences: a capture is at full volume whatever the device's, it holds the silence between sounds too, and nothing plays on the host.
+there. Three differences: a capture is at full volume whatever the device's, it holds the silence between sounds too, and nothing plays on the host. When a call starts or ends, Android
+switches its audio mode, and what is injected can have a gap of a few hundred milliseconds.
 
 **Graphics** are drawn on the CPU by a Vulkan driver inside the guest: the image's SwiftShader, or with `-gpu lavapipe`
 simee's own build of Mesa's lavapipe for Android, which `-container-pull` downloads (about 21 MB, pinned by
