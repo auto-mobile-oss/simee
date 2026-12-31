@@ -194,8 +194,9 @@ one not yet traced) and 1 for liveness; 1 or 2 mapper requests to a stub.
 `scripts/check-specs.sh` runs every config above, each against its expected exit code: a passing config passes, a
 seeded-gap config must still fail. Name specs to run only those. It uses [tlala](https://github.com/tinkworks/tlala),
 a checker that answers as TLC does and needs no Java: `scripts/tlala-fetch.sh` downloads its binary, pinned by version
-and SHA-256 (Linux x86_64 and arm64, macOS arm64; elsewhere, build tlala and set `TLALA` to it). The `models` workflow
-runs it when a spec or the code it names changes; it isn't part of `ci-ok`.
+and SHA-256 (Linux x86_64 and arm64, macOS arm64; elsewhere, build tlala and set `TLALA` to it). CI runs it on every
+change, in the `repo` lane of `scripts/ci/checks.sh` (`ci.yml`'s `checks` job, or `checks-host` when mek answers
+`checks`), so `ci-ok` waits for it.
 
 By hand, each check is one command (`--no-deadlock` because the bounds make terminal states expected):
 
@@ -203,8 +204,8 @@ By hand, each check is one command (`--no-deadlock` because the bounds make term
 "$(scripts/tlala-fetch.sh)" check docs/specs/BrokerLease.tla --config docs/specs/BrokerLease.cfg --no-deadlock
 ```
 
-Last run (tlala 0.1.2, a hosted Linux x86_64 runner, 2026-12-30): every config gave its expected result, about 10 s in
-all. `BrokerLease.cfg` found 556,474 distinct states (TLC's count), `VcpuLifecycle.cfg` 1,321 and `ObserveDiff.cfg` 817,512.
+Last run (`scripts/check-specs.sh`, tlala 0.1.7, a shared Apple M3 Max, 2026-12-31): every config gave its expected
+result, about 5 s in all. `BrokerLease.cfg` found 556,474 distinct states (TLC's count), `VcpuLifecycle.cfg` 1,321 and `ObserveDiff.cfg` 817,512.
 
 `NativeStub` was run later (tlala 0.1.2, an Apple silicon Mac, 2026-12-31): each config gave its expected result,
 and TLC (1.8.0 tools, build 2026.12.15) gave the same exit codes and, for the passing configs, the same distinct

@@ -84,6 +84,7 @@ mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod compare;
+mod containers;
 mod content_seed;
 mod db;
 mod doctor;
@@ -141,6 +142,7 @@ mod prototype;
 mod prototype_export;
 mod prototype_run;
 mod prototype_stamp;
+mod push_host;
 mod reader_press;
 mod ready;
 mod recommend;
@@ -484,7 +486,7 @@ impl<S> std::ops::Deref for TestStore<S> {
 pub fn default_device_set() -> Result<Option<String>, String> {
     params::device_set(&serde_json::Value::Null)
 }
-pub use farm::sets_limits as sets_farm_limits;
+pub use catalog::sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};

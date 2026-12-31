@@ -455,7 +455,7 @@ impl<P: crate::android_settings_provider::Provider> AndroidTarget<'_, P> {
 /// metadata, so the app finds a fresh install's layout. No container is nothing to clear.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn clear_ios_container(data: &Path, bundle_id: &str) -> Result<(), String> {
-    let Some(container) = crate::db::find_container(&data.join("Containers/Data/Application"), bundle_id) else { return Ok(()) };
+    let Some(container) = crate::containers::find_container(&data.join("Containers/Data/Application"), bundle_id) else { return Ok(()) };
     let entries = |dir: &Path| -> Result<Vec<std::fs::DirEntry>, String> {
         Ok(std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten().collect())
     };
@@ -485,7 +485,7 @@ pub(crate) fn clear_ios_container(data: &Path, bundle_id: &str) -> Result<(), St
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn ios_user_apps(data: &Path) -> BTreeSet<String> {
     let Ok(dirs) = std::fs::read_dir(data.join("Containers/Bundle/Application")) else { return BTreeSet::new() };
-    dirs.flatten().filter_map(|e| crate::db::container_id(&e.path())).collect()
+    dirs.flatten().filter_map(|e| crate::containers::container_id(&e.path())).collect()
 }
 
 /// `apps` without `all` on iOS (#4207): only the user's apps (those `ios_user_apps` found), the

@@ -134,7 +134,7 @@ fn run() {
         let Some(state) = crate::state_dir() else { return };
         let store = Store::new(&state);
         let now = unix_now_ms();
-        let found = scans.scan(&store, now, &crate::lease::keep_session);
+        let found = scans.scan(&store, now, &super::keep_lease);
         let none = found.as_ref().is_ok_and(|f| f.open == 0);
         // While this process shuts down it refuses the heartbeats itself: nobody is gone for that.
         let due = found.is_ok_and(|f| f.lapsed) && crate::long_lived() && !crate::shutdown::shutting_down();

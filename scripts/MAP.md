@@ -76,7 +76,7 @@
 - `check-new-crates.sh` (lists publishable workspace crates crates.io has never heard of and stops with the steps (a first version is published by hand), #1430; `--strict` also fails when the index can't be asked)
 - `check-package-files.py`: fails a published crate whose `include` leaves out a file it compiles in, a module or its build script, which otherwise shows only when a release builds the packages; reads the sources and `cargo package --list`, compiles nothing; CI's `checks` job runs it
 - `check-porting-map.py`: fails when a simee method named in docs/automobile-tool-matrix.md's porting map is not in `METHODS` (#2537); CI's `checks` job runs it
-- `check-specs.sh` (tlala over every config in `docs/specs`, each with its expected exit code: a passing config passes, a seeded-gap config still fails; `models.yml` runs it, #2286, #2792, #5163)
+- `check-specs.sh` (tlala over every config in `docs/specs`, each with its expected exit code: a passing config passes, a seeded-gap config still fails; the `repo` lane of `ci/checks.sh` runs it, so `ci-ok` needs it, #2286, #2792, #5163)
 - `check-tmp-leaks.sh` (runs the workspace tests with a private `$TMPDIR` and fails when they leave `simee-*`, `sa-*`, `tlc-*`, `emu-*` or `sim-*` directories behind; the tests step of the pre-push checks, #2754)
 - `check-volumes.sh` (mounts ext4, XFS, Btrfs, exFAT, tmpfs, overlayfs and NFS, or APFS and exFAT disk images on a Mac, and runs emu-avd's file system probe and a device's clone, write and move on each, #5614)
 - `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in)

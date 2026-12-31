@@ -3,6 +3,8 @@
 //! [`Farm`], kept in `<state dir>/farm`, so every simee process of one user
 //! (a server, the CLI, `simee mcp`, the desktop) shares one queue and one ceiling.
 
+#[cfg(test)]
+use crate::catalog::sets_farm_limits;
 use serde_json::{Value, json};
 use sim_core::device::DeviceState;
 use sim_core::form_factor::FormFactor;
@@ -387,13 +389,6 @@ fn caps_param(p: &Value, mut caps: Caps) -> Result<Option<Caps>, String> {
     Ok(given.then_some(caps))
 }
 
-/// Whether `farm_ceiling` with these parameters sets a limit; with none given it only reads them.
-pub fn sets_limits(p: &Value) -> bool {
-    ["ceiling", "android", "ios", "android_vcpus", "android_boots", "ios_boots", "by_form_factor", "sleep_hold"]
-        .iter()
-        .any(|k| p.get(k).is_some_and(|v| !v.is_null()))
-}
-
 fn caps_json(c: &Caps) -> Value {
     json!({"android": c.android, "ios": c.ios, "android_vcpus": c.android_vcpus,
         "android_boots": c.android_boots, "ios_boots": c.ios_boots,
@@ -617,6 +612,6 @@ mod tests {
                 "bad_request: sleep_hold must be auto or never"
             );
         }
-        assert!(sets_limits(&json!({"sleep_hold": "auto"})) && !sets_limits(&json!({"sleep_hold": null})));
+        assert!(sets_farm_limits(&json!({"sleep_hold": "auto"})) && !sets_farm_limits(&json!({"sleep_hold": null})));
     }
 }

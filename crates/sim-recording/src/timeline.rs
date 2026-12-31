@@ -7,8 +7,10 @@
 //! millisecond, a tap's down and up), which is why the cursor also carries an [`Anchor`].
 //!
 //! [`lanes`] is the timeline's render model: what each lane draws for the span on screen.
+//! [`list`] is that as shapes, which the desktop and the web player paint.
 
 pub mod lanes;
+pub mod list;
 
 /// The lanes of a recording's timeline, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

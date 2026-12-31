@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use emu_a64cpu::{CpuState, class};
 use emu_a64interp::{Mmu, Step, step};
+use emu_a64run::Translator;
 use emu_gicv3::{Cpu, DIST_SIZE, Distributor, GenericTimers, REDIST_STRIDE, SPI_COUNT};
-use emu_hvf::{GuestRam, HostMemory, HostView};
+use emu_hvf::{GuestRam, HostMemory, HostView, RamRange};
 use emu_shootdown::Shootdown;
 
 use super::GicInfo;
@@ -35,7 +36,7 @@ mod smp;
 use board::{Board, TAKEN};
 use native_el0::{Native, NativeRam, Ran};
 pub use native_options::{NATIVE_VAR, Options, SPIN_VAR};
-use smp::Inbox;
+use smp::{Caches, Inbox};
 
 /// What `EMU_ARM_NATIVE` and its companion say: `None` to interpret all of the guest.
 #[cfg_attr(not(hv), allow(dead_code))]
@@ -53,8 +54,21 @@ const TICK_NS: u64 = 16;
 const MAX_CPUS: u32 = 16;
 /// How many instructions pass between looks at the clock and at a stop.
 const LOOK_EVERY: u64 = 0x100;
+/// The same for translated code, whose instructions are cheap beside coming out of it.
+const LOOK_EVERY_TRANSLATED: u64 = 0x1000;
+/// `1`: translate the guest's code, what of it can be (#6235).
+pub const TRANSLATE_VAR: &str = "EMU_ARM_TRANSLATE";
 /// How often a running vCPU says what it has done.
 const REPORT_EVERY: Duration = Duration::from_secs(30);
+
+/// Whether [`TRANSLATE_VAR`] asks for translation.
+fn translation_asked() -> anyhow::Result<bool> {
+    match std::env::var(TRANSLATE_VAR).as_deref().map(str::trim) {
+        Err(_) | Ok("" | "0") => Ok(false),
+        Ok("1") => Ok(true),
+        Ok(other) => anyhow::bail!("{TRANSLATE_VAR}={other}: use 1 or 0"),
+    }
+}
 
 /// The guest's counter. With native user code it is the host's own, which that code reads with no
 /// trap; else it starts at 0 with the machine.
@@ -195,6 +209,8 @@ pub struct Hypervisor {
     /// Guest user code runs natively: how, and the RAM its stubs map.
     native: Option<Options>,
     native_ram: OnceLock<(Arc<NativeRam>, Arc<GuestRam>)>,
+    /// Whether the guest's code is translated: what [`TRANSLATE_VAR`] says, unless set before.
+    translate: OnceLock<bool>,
 }
 
 impl Hypervisor {
@@ -207,6 +223,7 @@ impl Hypervisor {
             gic_at: OnceLock::new(),
             native,
             native_ram: OnceLock::new(),
+            translate: OnceLock::new(),
         }
     }
 
@@ -267,15 +284,45 @@ impl Hypervisor {
         if let Some(options) = self.native {
             eprintln!("emu: guest user code runs natively (spin {})", options.spin);
         }
+        let translate = match self.translate.get() {
+            Some(&translate) => translate,
+            None => {
+                let asked = translation_asked()?;
+                *self.translate.get_or_init(|| asked)
+            }
+        };
+        let mut translators = Vec::with_capacity(count);
+        for _ in 0..count {
+            translators.push(if translate { Some(self.translator(self.native.is_some())?) } else { None });
+        }
+        if translate {
+            eprintln!("emu: the guest's code is translated");
+        }
         // One counter for all of them.
         let clock = Clock::new(self.native.is_some());
         let mut natives = natives.into_iter();
+        let mut translators = translators.into_iter();
         crate::vcpu::spawn_vcpus(cpus, |idx| {
             let (hv, cpus) = (self.clone(), cpus.clone());
             let native = natives.next().flatten();
+            let translator = translators.next().flatten();
             let boot = (idx == 0).then_some((entry, dtb));
-            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || hv.thread(idx, &cpus, clock, boot, native))
+            std::thread::Builder::new().name(format!("vcpu{idx}")).spawn(move || hv.thread(idx, &cpus, clock, boot, native, translator))
         })
+    }
+
+    /// One vCPU's translator, over the machine's RAM.
+    fn translator(&self, native: bool) -> anyhow::Result<Translator> {
+        let mut translator = Translator::new()?;
+        for ram in self.ram.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            let len = usize::try_from(ram.len())?;
+            let range = RamRange::new(ram.clone(), ram.base(), len).ok_or_else(|| anyhow::anyhow!("guest RAM in pieces"))?;
+            translator.map(ram.base(), Arc::new(range));
+        }
+        if native {
+            translator.leave_at_el0();
+        }
+        Ok(translator)
     }
 
     fn board<'a>(&'a self, idx: usize, cpus: &'a Cpus, clock: Clock, native: bool) -> Board<'a> {
@@ -289,6 +336,7 @@ impl Hypervisor {
             clock,
             touched: true,
             native,
+            translates: self.translate.get() == Some(&true),
             invalidations: Vec::new(),
             code: Vec::new(),
             outgoing: Inbox::default(),
@@ -298,18 +346,27 @@ impl Hypervisor {
     }
 
     /// vCPU `idx`'s thread: it runs while the vCPU is on, and waits to be turned on while it is off.
-    fn thread(&self, idx: usize, cpus: &Cpus, clock: Clock, mut boot: Option<(u64, u64)>, mut native: Option<Native>) {
+    fn thread(
+        &self,
+        idx: usize,
+        cpus: &Cpus,
+        clock: Clock,
+        mut boot: Option<(u64, u64)>,
+        mut native: Option<Native>,
+        mut translator: Option<Translator>,
+    ) {
         let mut done = Done::default();
         let mut at = (0, 1);
         let start = clock.count();
-        // Off unless `EMU_ARM_SAMPLE` names a file (`sample.rs`).
-        let mut sampler = sample::Sampler::from_env(idx);
+        // Off unless `EMU_ARM_SAMPLE` names a file (`sample.rs`), and with translation, whose
+        // instructions aren't stepped one by one.
+        let mut sampler = translator.is_none().then(|| sample::Sampler::from_env(idx)).flatten();
         while let Some((entry, x0)) = boot.take().or_else(|| self.shared.turned_on(idx, cpus)) {
             let mut board = self.board(idx, cpus, clock, native.is_some());
             let mut cpu = CpuState::new(idx as u64);
             cpu.pc = entry;
             cpu.x[0] = x0;
-            let off = self.run(&mut board, &mut cpu, &mut native, &mut done, &mut sampler, start);
+            let off = self.run(&mut board, &mut cpu, &mut native, &mut translator, &mut done, &mut sampler, start);
             self.shared.shootdown.leave(idx);
             at = (cpu.pc, cpu.pstate.el);
             if !off {
@@ -328,6 +385,9 @@ impl Hypervisor {
         if let Some(native) = &native {
             eprintln!("emu: {}", native.line(idx));
         }
+        if let Some(translator) = &translator {
+            eprintln!("emu: software CPU: vcpu{idx}: {:?}", translator.stats());
+        }
     }
 
     /// Runs `cpu` until the machine stops, or the guest turns it off: then `true`.
@@ -336,6 +396,7 @@ impl Hypervisor {
         board: &mut Board<'_>,
         cpu: &mut CpuState,
         native: &mut Option<Native>,
+        translator: &mut Option<Translator>,
         done: &mut Done,
         sampler: &mut Option<sample::Sampler>,
         start: u64,
@@ -353,12 +414,14 @@ impl Hypervisor {
         shared.shootdown.enter(idx);
         // The instruction count of the next sample; never, without a sampler.
         let mut sample_at = sampler.as_mut().map_or(u64::MAX, |s| done.instructions + s.interval());
+        // The count of instructions at which the clock is read next.
+        let mut look = done.instructions.saturating_add(LOOK_EVERY);
         while !cpus.is_stopping() {
             if board.touched || this.changed.load(Ordering::Relaxed) {
                 board.touched = false;
                 // A read and a write at once: what set it since is seen, or sets it again.
                 this.changed.swap(false, Ordering::AcqRel);
-                shared.serve(idx, cpu, &mut mmu, native);
+                shared.serve(idx, cpu, &mut Caches { mmu: &mut mmu, native: &mut *native, translator: &mut *translator });
                 (pending, due) = board.sample();
             }
             if let Some(native) = native
@@ -387,13 +450,33 @@ impl Hypervisor {
                     Ran::Interpret(more) => interpret = more,
                 }
             }
-            if let Some(vector) = pending
-                && cpu.interrupt(vector)
-            {
-                done.interrupts += 1;
-            }
-            done.instructions += 1;
-            if done.instructions.is_multiple_of(LOOK_EVERY) {
+            // The time of the step being sampled, to be closed once what it asked of others is done.
+            let mut sampled = None;
+            let (came, ran) = match translator {
+                Some(translator) => {
+                    let ran = translator.run(cpu, &mut mmu, board, pending, LOOK_EVERY_TRANSLATED);
+                    done.interrupts += u64::from(ran.interrupted);
+                    (ran.step, ran.instructions)
+                }
+                None => {
+                    if let Some(vector) = pending
+                        && cpu.interrupt(vector)
+                    {
+                        done.interrupts += 1;
+                    }
+                    if done.instructions >= sample_at
+                        && let Some(sampler) = sampler
+                    {
+                        sample_at = done.instructions + sampler.interval();
+                        sampled = Some(sampler.before(cpu, &mut mmu, board, interpret > 0));
+                    }
+                    (step(cpu, &mut mmu, board), 1)
+                }
+            };
+            done.instructions += ran;
+            interpret = interpret.saturating_sub(ran);
+            if done.instructions >= look {
+                look = done.instructions + LOOK_EVERY;
                 let now = board.count();
                 board.touched |= now >= due;
                 if now >= report {
@@ -403,17 +486,11 @@ impl Hypervisor {
                     if let Some(native) = native {
                         eprintln!("emu: {}", native.line(idx));
                     }
+                    if let Some(translator) = translator {
+                        eprintln!("emu: software CPU: vcpu{idx}: {:?}", translator.stats());
+                    }
                 }
             }
-            let mut sampled = None;
-            if done.instructions == sample_at
-                && let Some(sampler) = sampler
-            {
-                sample_at += sampler.interval();
-                sampled = Some(sampler.before(cpu, &mut mmu, board, interpret > 0));
-            }
-            interpret = interpret.saturating_sub(1);
-            let came = step(cpu, &mut mmu, board);
             if let Some(native) = native {
                 for (what, broadcast) in board.invalidations.drain(..) {
                     native.invalidate(cpu, what, broadcast);
@@ -425,7 +502,13 @@ impl Hypervisor {
             if std::mem::take(&mut board.barrier) && !board.outgoing.is_empty() {
                 let asked = std::mem::take(&mut board.outgoing);
                 let began = board.count();
-                shared.shoot_down(idx, &asked, cpus, cpu, &mut mmu, native);
+                shared.shoot_down(
+                    idx,
+                    &asked,
+                    cpus,
+                    cpu,
+                    &mut Caches { mmu: &mut mmu, native: &mut *native, translator: &mut *translator },
+                );
                 done.shootdowns += 1;
                 done.shooting += board.count() - began;
             }

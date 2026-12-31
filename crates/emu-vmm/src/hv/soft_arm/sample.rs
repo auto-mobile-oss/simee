@@ -1,5 +1,5 @@
 //! A sampling profiler of what the interpreter runs, off unless `EMU_ARM_SAMPLE` names a file
-//! (docs/research/arm64-boot-profile.md). About one instruction in `EMU_ARM_SAMPLE_EVERY` (16384),
+//! (docs/research/arm64-boot-profile.md), and with `EMU_ARM_TRANSLATE`, which runs blocks. About one instruction in `EMU_ARM_SAMPLE_EVERY` (16384),
 //! at random distances so that no loop of the guest's keeps step with it, is recorded with its
 //! exception level, its word, the kernel's frame-pointer chain and the host time its `step` took.
 //! Samples are summed by stack and written every 30 s, so a boot's phases can be told apart.
