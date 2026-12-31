@@ -883,8 +883,9 @@ split panes in a square-ish grid) in the 3D view, the hand's sway running.
 
 **Adding an environment** is a module of its own (#1766): `sim_body::environment::<preset>` with
 its `PRESET` (its time, weather, coating, lamps and motion) and a test, one sorted line in
-`PRESETS`; `desktop/src/scene/environment/<preset>.rs` with its scenes, readout and, if it needs
-uniforms of its own, a `KIND` and a `pack` that tags and fills the shared block (`fr.env_extra`,
+`PRESETS`; its headless scenes in `desktop/src/scene/envfx/scenes.rs`, one sorted line each in `SCENES`;
+if it needs uniforms of its own, `desktop/src/scene/environment/<preset>.rs` with its readout, a `KIND`
+and a `pack` that tags and fills the shared block (`fr.env_extra`,
 `EXTRA_VEC4` vec4s; one preset applies at a time, so no other preset's slots move), one sorted line
 in `pack`; and its shading in `scene/environment_<preset>.wgsl`, one sorted line in gpu.rs's
 `SCENE_WGSL`, read only under its `<PRESET>_KIND`. The glass every environment shares is

@@ -138,8 +138,8 @@ replays it, with no device.
 Without a model of the code so far: vCPU start and stop (its design is in the TLA+ specs below), the machine's timer threads, WHPX partition setup and the restore of a
 vhost ring. Each needs its locks and atomics behind a shim first.
 
-The designs of three protocols are modeled in TLA+ instead: a device's lease, a machine's vCPU threads and the watch
-feed. They model the design, not the code: [docs/specs/README.md](specs/README.md), `scripts/check-specs.sh`.
+The designs of four protocols are modeled in TLA+ instead: a device's lease, a machine's vCPU threads, the watch
+feed and the events between the supervisor and its native stubs. They model the design, not the code: [docs/specs/README.md](specs/README.md), `scripts/check-specs.sh`.
 
 ## Next targets
 

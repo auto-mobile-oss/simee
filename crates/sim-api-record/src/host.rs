@@ -13,13 +13,14 @@ use crate::stream::Target;
 use crate::transport::Stream;
 
 /// Reads the frame rollup of each device named, once: the time (Unix ms), the window in seconds, the
-/// devices, and where their samples go.
-pub type FrameSampler = dyn FnMut(u64, f64, &[String], &dyn SeriesSink);
+/// devices, the iOS device set they are in (`None`: the default one), and where their samples go.
+pub type FrameSampler = dyn FnMut(u64, f64, &[String], Option<&str>, &dyn SeriesSink);
 
 /// The process the recordings run in. It is `'static`: takes, rings and the owner's socket outlive
 /// the call that started them.
 pub trait Host: Send + Sync {
-    /// Finds the device `p` names, with its screen when `screen` asks, for a request with no caller's session.
+    /// Finds the device `p` names, in the iOS device set it names, with its screen when `screen` asks, for a
+    /// request with no caller's session.
     fn lookup(&self, p: &Value, screen: bool) -> Result<Target, String>;
 
     /// A sampler with a session of its own, made on the thread that calls it and kept there.

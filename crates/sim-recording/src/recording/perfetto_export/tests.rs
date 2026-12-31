@@ -216,6 +216,7 @@ fn input() -> Input {
             Sample { t: 30, m: "mem.footprint_mb".into(), v: 256.0 },
         ],
         signposts: Vec::new(),
+        client: Vec::new(),
         attachments: vec![Attachment {
             name: "trace.perfetto".into(),
             path: "attachments/trace.perfetto".into(),
@@ -489,4 +490,121 @@ fn a_span_that_would_overflow_is_clamped_not_a_panic() {
     };
     assert!(!write(&i, Range::default()).is_empty());
     assert!(!write(&i, Range { from_ns: 5, to_ns: i64::MAX }).is_empty());
+}
+
+/// A client's track (#6296): open rows joined to their ends, slices nested in the one around them, and a
+/// lane of its own for one that only overlaps.
+#[test]
+fn a_clients_rows_are_slices_that_nest_and_instants() {
+    let rows = [
+        json!({"t": 10, "kind": "span", "id": "run", "title": "run", "open": true}),
+        json!({"t": 10, "kind": "call", "id": "c1", "parent": "run", "title": "tap", "open": true, "args": {"x": 5}}),
+        json!({"t": 20, "kind": "text", "role": "assistant", "body": "Saving."}),
+        json!({"t": 30, "kind": "end", "id": "c1", "ok": false, "error": "no such button"}),
+        json!({"t": 30, "kind": "call", "title": "next", "d": 10}),
+        json!({"t": 35, "kind": "span", "title": "crosses", "d": 500}),
+        json!({"t": 90, "kind": "end", "id": "run", "ok": true}),
+        json!({"t": 95, "kind": "hologram", "depth": 3}),
+        json!({"t": 96, "kind": "span", "id": "w", "title": "never closed", "open": true}),
+    ];
+    let rows = super::super::client::join(rows.into_iter().map(|v| serde_json::from_value(v).unwrap()), 1_000);
+    let i = Input { client: vec![("agent: The agent".into(), rows)], ..Input::default() };
+    let d = decode(&write(&i, Range::default()));
+    let names: Vec<_> = d.tracks.iter().skip(1).map(|t| t.1.as_str()).collect();
+    assert_eq!(names, ["client agent: The agent", "client agent: The agent #2"]);
+    // Read back as a viewer does: an end closes the innermost slice of its track.
+    let mut open: BTreeMap<u64, Vec<(&str, u64)>> = BTreeMap::new();
+    let (mut slices, mut instants) = (Vec::new(), Vec::new());
+    for e in &d.events {
+        let stack = open.entry(e.track).or_default();
+        match e.kind {
+            TYPE_BEGIN => stack.push((&e.name, e.ts)),
+            TYPE_END => {
+                let (name, from) = stack.pop().unwrap();
+                slices.push((name, from, e.ts, stack.len(), e.track == d.tracks[1].0));
+            }
+            _ => instants.push((e.name.as_str(), e.ts)),
+        }
+    }
+    slices.sort_by_key(|s| (s.1, s.3));
+    assert_eq!(
+        slices,
+        [
+            ("run", 10, 90, 0, true),
+            ("tap", 10, 30, 1, true),
+            ("next", 30, 40, 1, true),
+            ("crosses", 35, 535, 0, false),
+            ("never closed", 96, 1_000, 0, true),
+        ]
+    );
+    assert_eq!(instants, [("assistant: Saving.", 20), ("hologram", 95)]);
+    let args = |name: &str| &d.events.iter().find(|e| e.name == name).unwrap().args;
+    let tap = args("tap");
+    assert_eq!([&tap["args.x"], &tap["parent"], &tap["ok"], &tap["error"]], ["5", "run", "0", "no such button"]);
+    assert_eq!((args("never closed")["open"].as_str(), args("run").contains_key("open")), ("1", false));
+
+    // A range keeps what overlaps it, and draws no track that has nothing in it.
+    let cut = decode(&write(&i, Range { from_ns: 40, to_ns: 50 }));
+    let mut names: Vec<_> = cut.events.iter().filter(|e| e.kind != TYPE_END).map(|e| e.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["crosses", "run"]);
+    assert_eq!(decode(&write(&i, Range { from_ns: 0, to_ns: 5 })).tracks.len(), 1);
+}
+
+fn joined(rows: impl IntoIterator<Item = Value>) -> Input {
+    let rows = super::super::client::join(rows.into_iter().map(|v| serde_json::from_value(v).unwrap()), i64::MAX);
+    Input { client: vec![("a".into(), rows)], ..Input::default() }
+}
+
+/// Flat keys repeat their path, so a small row could fill a trace: what doesn't fit is one string.
+#[test]
+fn a_rows_annotations_stay_in_proportion_to_it() {
+    let key = "k".repeat(3_000);
+    let row = |data: Value| json!({"t": 1, "kind": "point", "title": "p", "body": "said", "data": data});
+    let ones = vec![1; 6_000];
+    let many: serde_json::Map<String, Value> = (0..2_000).map(|n| (format!("{n}"), json!(n))).collect();
+    let cases = [
+        json!({key.clone(): ones}),
+        json!({"list": ones, "n": 7}),
+        json!({key.clone(): {key.clone(): [[1, 2], [3]]}}),
+        json!({"k".repeat(200): many}),
+        json!("é".repeat(100_000)),
+    ];
+    for data in cases {
+        let size = data.to_string().len();
+        let trace = write(&joined([row(data)]), Range::default());
+        assert!(trace.len() <= (4 * size).min(MAX_ARGS) + 1_000, "{size} bytes became {}", trace.len());
+        let d = decode(&trace);
+        assert_eq!(d.events[0].args["body"], "said", "the rest of the row stays");
+    }
+    let d = decode(&write(&joined([row(json!({"list": ones, "n": 7}))]), Range::default()));
+    let args = &d.events[0].args;
+    assert_eq!((args["data.list"].as_str(), args["data.n"].as_str()), (json!(ones).to_string().as_str(), "7"));
+    // A row that fits is as flat as before.
+    let d = decode(&write(&joined([row(json!({"list": [1, {"x": true}]}))]), Range::default()));
+    assert_eq!((d.events[0].args["data.list.0"].as_str(), d.events[0].args["data.list.1.x"].as_str()), ("1", "1"));
+}
+
+#[test]
+fn spans_that_all_cross_share_a_bounded_number_of_lanes() {
+    let count = 20_000;
+    let spans = (0..count).map(|n| json!({"t": n, "kind": "span", "title": "s", "d": count}));
+    let mut warnings = Vec::new();
+    let d = decode(&write_noting(&joined(spans), Range::default(), &mut warnings));
+    assert_eq!(d.tracks.len(), 1 + MAX_LANES);
+    let instants: Vec<_> = d.events.iter().filter(|e| e.kind == TYPE_INSTANT).collect();
+    let begins = d.events.iter().filter(|e| e.kind == TYPE_BEGIN).count();
+    assert_eq!((begins, instants.len()), (MAX_LANES, count as usize - MAX_LANES), "every span is drawn");
+    assert_eq!(instants[0].args["end"], (MAX_LANES as i64 + count).to_string());
+    assert!(warnings.len() == 1 && warnings[0].starts_with("crowded:client: 19936 spans of `a`"), "{warnings:?}");
+}
+
+#[test]
+fn a_joined_span_shows_the_data_of_both_its_rows() {
+    let rows = [
+        json!({"t": 1, "kind": "call", "id": "c", "title": "x", "open": true, "data": {"n": 1}}),
+        json!({"t": 5, "kind": "end", "id": "c", "data": {"n": 2}}),
+    ];
+    let d = decode(&write(&joined(rows), Range::default()));
+    assert_eq!((d.events[0].args["data.n"].as_str(), d.events[0].args["end.data.n"].as_str()), ("1", "2"));
 }

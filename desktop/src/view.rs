@@ -50,7 +50,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
     let (reduced, stage) = (cx.is_reduced_motion(), on_layer(&host, t, stage(s, &tools, t, clock, leading, stage_w)));
     // The 3D view's environment holds its motion still under reduced motion (#1383).
-    crate::scene::environment::note_reduced_motion(s, reduced);
+    crate::scene::envfx::note_reduced_motion(s, reduced);
     s.ripple.note_reduced_motion(reduced);
     // A page of the left pane's bottom group takes the stage's place (#1348, #1349).
     let stage = match crate::placement::open_page(s).filter(|_| !s.presenting) {
@@ -1187,7 +1187,7 @@ const HEAD_UNIT_GLASS: Color = Color::BLACK;
 const HEAD_UNIT_BEZEL_RADIUS: f32 = 6.0;
 
 /// The stage's right margin, which in a pair holds the second device's flat screen (#506): the
-/// scene samples it for the head unit's screen ([`crate::scene::companion_rect`] is where it
+/// scene samples it for the head unit's screen (`scene::companion_rect` is where it
 /// lies), and the scene's slot hides it like the first.
 fn right_margin(s: &State, margin: El) -> El {
     match (s.selected.as_deref().and_then(|d| crate::scene::companion_for(s, d)), crate::scene::active(s)) {

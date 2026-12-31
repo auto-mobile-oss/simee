@@ -13,6 +13,8 @@
 # clippy and unit tests run here with cargo, for this machine. Both go through the owner's build scheduler (`waaagh build run`) where it is
 # installed; WAAAGH_WAIT is how long to wait for a turn (default 60m). Inside a turn already (WAAAGH_BUILD_CORES) they ask for none.
 #
+# A run on grotz where nothing finishes for SIMEE_GROTZ_STILL seconds (default 1200) is ended: grotz failed, nothing was judged.
+#
 # Exit: the tests' own code; 90 with --no-fallback when grotz can't run them; 69 or 75 when the scheduler ran nothing.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -122,11 +124,14 @@ else
   [[ $rc == "$root/user.bazelrc" ]] || startup=("--bazelrc=$rc") # .bazelrc reads the checkout's own
   # First in line for a turn: it takes a tenth of a core here for minutes, where a build beside it takes them all.
   # The output filter hides the warnings of code that compiles; an error is printed all the same.
-  priority=review turn 1 4000 "$bazel" ${startup[@]+"${startup[@]}"} test --config=rbe-rust --config=clippy --noshow_progress --output_filter=NONE \
+  # grotz-watch.py reads the progress and shows none of it.
+  still=${SIMEE_GROTZ_STILL:-1200}
+  priority=review turn 1 4000 python3 scripts/grotz-watch.py "$still" -- "$bazel" ${startup[@]+"${startup[@]}"} test --config=rbe-rust --config=clippy \
+    --show_progress --curses=no --color=no --show_progress_rate_limit=10 --output_filter=NONE \
     --keep_going -- "${targets[@]}"
   status=$?
-  # Bazel's exit codes for a remote service that failed or can't be reached, or lost a file.
-  if [[ ! $status =~ ^(32|34|39)$ ]]; then
+  # Bazel's exit codes for a remote service that failed or can't be reached, or lost a file, and grotz-watch.py's.
+  if [[ ! $status =~ ^(32|34|39|91)$ ]]; then
     case $status in
       0) echo "rust tests: PASSED on grotz (Linux x86_64)" ;;
       69 | 75) echo "rust tests: NOT RUN, the build scheduler gave no turn (exit $status)" ;;
@@ -136,6 +141,7 @@ else
     exit "$status"
   fi
   why="grotz failed, Bazel's exit code $status"
+  [[ $status != 91 ]] || why="nothing finished on grotz for $still s, and nothing was judged"
 fi
 
 if [[ -z $fallback ]]; then

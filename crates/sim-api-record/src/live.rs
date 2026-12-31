@@ -23,6 +23,7 @@ use sim_core::logline::LogcatFormat;
 use sim_core::platform::Platform;
 
 use super::logs::{Format, LogSource};
+use crate::stream::Target;
 
 /// What reads a device's guest clock pair, by its id and platform: `None` for a device whose log
 /// stamps need none (iOS's are the host's own clock).
@@ -51,11 +52,11 @@ fn adb_of(device: &str) -> Result<Adb, String> {
     android.device(device)?.adb(&android)
 }
 
-/// The host's log sources for `device`.
-pub(crate) fn host_sources(device: &str, platform: Platform) -> Result<Vec<LogSource>, String> {
-    match platform {
-        Platform::Android => Ok(vec![logcat(&adb_of(device)?)?]),
-        Platform::Ios => ios::sources(device),
+/// The host's log sources for `target`.
+pub(crate) fn host_sources(target: &Target) -> Result<Vec<LogSource>, String> {
+    match target.platform {
+        Platform::Android => Ok(vec![logcat(&adb_of(&target.udid)?)?]),
+        Platform::Ios => ios::sources(&target.udid, target.set.as_deref()),
     }
 }
 
@@ -145,9 +146,10 @@ mod ios {
 
     use super::{Format, LogSource};
 
-    /// `log stream --style ndjson` in the device's launchd namespace.
-    pub(super) fn sources(udid: &str) -> Result<Vec<LogSource>, String> {
-        let ctx = sim_coresim::Context::open(None).map_err(|e| e.to_string())?;
+    /// `log stream --style ndjson` in the launchd namespace of the simulator `udid` of the device set
+    /// `set` (`None`: the default one).
+    pub(super) fn sources(udid: &str, set: Option<&str>) -> Result<Vec<LogSource>, String> {
+        let ctx = sim_coresim::Context::open(set).map_err(|e| e.to_string())?;
         let device = ctx.device(udid).map_err(|e| e.to_string())?;
         let args: Vec<String> = ["stream", "--style", "ndjson"].iter().map(|a| (*a).to_owned()).collect();
         let (pid, reader) = device.exec_stream("log", &args, &[]).map_err(|e| e.to_string())?;
@@ -171,7 +173,7 @@ mod ios {
 mod ios {
     use super::LogSource;
 
-    pub(super) fn sources(_: &str) -> Result<Vec<LogSource>, String> {
+    pub(super) fn sources(_: &str, _: Option<&str>) -> Result<Vec<LogSource>, String> {
         Err("unsupported: an iOS device's log is read only on macOS".into())
     }
 }
@@ -232,6 +234,25 @@ mod tests {
         (source.stop)();
         let mut rest = String::new();
         assert_eq!(source.lines.read_line(&mut rest).unwrap(), 0);
+    }
+
+    /// #6350: the reader looked every simulator up in the default device set. A set that isn't there is
+    /// refused by its path before the simulator service is asked, so this needs no simulator.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_simulators_log_is_read_in_its_own_device_set() {
+        let set = tmp("set").join("not-made").display().to_string();
+        let target = Target {
+            platform: Platform::Ios,
+            udid: "00000000-0000-0000-0000-000000006350".into(),
+            name: "phone".into(),
+            state: sim_core::device::DeviceState::Booted,
+            avd_dir: None,
+            screen: None,
+            set: Some(set.clone()),
+        };
+        let err = host_sources(&target).err().unwrap();
+        assert!(err.contains(&set), "looked in the device's set: {err}");
     }
 
     #[test]

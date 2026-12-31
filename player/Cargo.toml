@@ -1,0 +1,43 @@
+# simee's web player for recordings (docs/recording-format.md): Rust compiled to wasm under a React and shadcn
+# interface (#6293). A workspace of its own, like desktop/ and website/: the 3D scene draws with Rune's GPU layer,
+# a large git dependency the root workspace never fetches. Nothing here is published to crates.io.
+[workspace]
+members = ["core-web", "scene", "scene-web"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+simee-scene = { path = "scene", default-features = false }
+sim-body = { package = "simee-body", path = "../crates/sim-body" }
+sim-core = { package = "simee-core", path = "../crates/sim-core" }
+sim-recording = { package = "simee-recording", path = "../crates/sim-recording" }
+# One Rune rev in desktop/, website/ and here (repo-rules.toml's `rune-rev`). `rune::wgpu` is this `rune-gpu`, so the
+# desktop and the player share the scene's types.
+rune = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0" }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0", default-features = false }
+rune-wgsl-gpu = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0" }
+js-sys = { version = "0.3", default-features = false }
+# build.sh needs the wasm-bindgen CLI at exactly the version in Cargo.lock.
+wasm-bindgen = { version = "0.2", default-features = false }
+wasm-bindgen-futures = { version = "0.4", default-features = false }
+web-sys = { version = "0.3", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# What the browser downloads: small before fast. player/size.json holds the limits.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.dev.package."*"]
+debug = false
