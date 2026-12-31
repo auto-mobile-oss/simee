@@ -6634,6 +6634,7 @@ type RecordingExportResultRows struct {
 
 // RecordingFrameResult is part of a result.
 type RecordingFrameResult struct {
+	Display      *string                    `json:"display,omitzero"`
 	Format       *string                    `json:"format,omitzero"`
 	Height       float64                    `json:"height"`
 	ImageHeight  *float64                   `json:"image_height,omitzero"`

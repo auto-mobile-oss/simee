@@ -37,9 +37,10 @@ use std::time::{Duration, Instant};
 
 use sim_core::ffmpeg::{self, Report};
 use sim_recording::fmp4_read;
+use sim_recording::playback::{same_shape, segment_pictures};
 use sim_recording::recording::audio as pcm;
 use sim_recording::recording::queue::{self, TranscodeLock};
-use sim_recording::recording::{Audio, Manifest, RecordingStore, Transcode, VideoState, host_text};
+use sim_recording::recording::{Audio, Manifest, Picture, RecordingStore, Rect, Transcode, Video, VideoState, host_text};
 use sim_recording::webm;
 
 /// The host-wide lock's file name, in `recordings/`.
@@ -200,7 +201,7 @@ pub(crate) struct Plan<'a> {
     pub sync: &'a str,
     /// The last frame held to the span's end ([`hold_for`]).
     pub hold: Option<Hold>,
-    /// The size every picture is fitted in, for a recording whose picture changed size ([`fit_for`]).
+    /// The size every picture is placed in, for a recording whose picture changed size ([`Layout::fit`]).
     pub fit: Option<(u32, u32)>,
 }
 
@@ -232,25 +233,86 @@ impl Hold {
     }
 }
 
-/// The size a video of `video/`'s segments has when its picture changed size on the way (the device
-/// turned, or was folded): the first picture's, which the manifest names. `None` when it never did.
-pub(crate) fn fit_for(video: &Path) -> Option<(u32, u32)> {
-    let size = |init: &str| {
-        let init = fmp4_read::read_init(&fs::read(video.join(init)).ok()?).ok()?;
-        (init.width > 0 && init.height > 0).then_some((init.width, init.height))
+/// Where the pictures of a recording lie in a video of one size (#6295).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Layout {
+    /// As the segments have them ([`segment_pictures`]).
+    pictures: Vec<Picture>,
+    /// The video's size when its picture changes size on the way (the device turned, or was folded);
+    /// `None` when it never does.
+    pub fit: Option<(u32, u32)>,
+}
+
+impl Layout {
+    /// The layout for the segments of the recording in `dir`; the empty one when they can't be read.
+    ///
+    /// A foldable's video is as wide and as high as its widest and highest picture, so neither screen is
+    /// shrunk. A phone that turned keeps its first picture's size, as ever: a player that knows nothing of
+    /// [`Picture::rect`] then shows most recordings without bars.
+    pub fn of(dir: &Path, m: &Manifest) -> Layout {
+        let pictures = segment_pictures(dir, m).unwrap_or_default();
+        let size = |p: &Picture| (p.width, p.height);
+        let Some(first) = pictures.first().map(size) else { return Layout::default() };
+        if pictures.iter().all(|p| size(p) == first) {
+            return Layout { pictures, fit: None };
+        }
+        let two_screens = m.device.displays.len() > 1 || pictures.iter().any(|p| p.display.is_some() || !same_shape(size(p), first));
+        let largest = pictures.iter().map(size).fold(first, |(w, h), s| (w.max(s.0), h.max(s.1)));
+        Layout { fit: Some(if two_screens { largest } else { first }), pictures }
+    }
+
+    /// The pictures in the finished `webm` of a recording whose first frame is at `offset_ns`: each with its
+    /// place, from the time of its first frame there. A WebM's times are whole milliseconds, so that time is
+    /// up to half a one from the segments'.
+    fn in_webm(self, webm: &Path, offset_ns: u64) -> Layout {
+        let from = self.pictures.first().map_or(0, |p| p.t_ns);
+        let frames = match self.pictures.len() {
+            0 | 1 => Vec::new(),
+            _ => File::open(webm).ok().and_then(|f| webm::video_frames(BufReader::new(f)).ok()).unwrap_or_default(),
+        };
+        let mut pictures: Vec<Picture> = Vec::new();
+        for mut p in self.pictures {
+            let pts = p.t_ns.saturating_sub(from);
+            let shown = frames.iter().map(|(t, _)| *t).min_by_key(|t| t.abs_diff(pts)).unwrap_or(pts);
+            p.t_ns = webm::recording_time(shown, offset_ns);
+            p.rect = Some(rect_in((p.width, p.height), self.fit));
+            // Of two that start at one frame, only the later is seen.
+            pictures.pop_if(|last| last.t_ns >= p.t_ns);
+            pictures.push(p);
+        }
+        Layout { pictures, fit: self.fit }
+    }
+
+    /// Puts it in the manifest of a recording whose WebM is in place.
+    fn write(self, video: &mut Video) {
+        // Without a known picture the manifest keeps what it says.
+        if let Some(first) = self.pictures.first() {
+            (video.width, video.height) = self.fit.unwrap_or((first.width, first.height));
+            video.pictures = self.pictures;
+        }
+    }
+}
+
+/// Where [`fit_filter`] puts a picture of this size: the same arithmetic. With no `fit` the picture is the video.
+fn rect_in((width, height): (u32, u32), fit: Option<(u32, u32)>) -> Rect {
+    let Some((w, h)) = fit else { return Rect { width, height, ..Rect::default() } };
+    let scaled = |side: u32, other: u32, most: u32, other_most: u32| {
+        let kept = u64::from(side) * u64::from(other_most) / u64::from(other.max(1));
+        (u64::from(side.min(most)).min(kept).max(2) & !1) as u32
     };
-    let mut sizes = index_runs(video).ok()?.into_iter().filter_map(|(init, _)| size(&init));
-    let first = sizes.next()?;
-    sizes.any(|s| s != first).then_some(first)
+    let (rw, rh) = (scaled(width, height, w, h), scaled(height, width, h, w));
+    let middle = |room: u32, side: u32| room.saturating_sub(side) / 4 * 2;
+    Rect { x: middle(w, rw), y: middle(h, rh), width: rw, height: rh, ..Rect::default() }
 }
 
 /// The filter that shows each picture whole and in its own shape, centered on black: a video has one
-/// size, and ffmpeg stretches a later picture of another shape to it.
-pub(crate) fn fit_filter((width, height): (u32, u32)) -> String {
-    format!(
-        "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,\
-         pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
-    )
+/// size, and ffmpeg stretches a later picture of another shape to it. A picture that fits keeps its
+/// pixels; a larger one is scaled down. Sides and margins are even, as the chroma's half resolution
+/// needs, by [`rect_in`]'s sums and not by options whose rounding ffmpeg could change.
+pub(crate) fn fit_filter((w, h): (u32, u32)) -> String {
+    let side = |a: &str, b: &str, most: u32, other_most: u32| format!("2*floor(max(2\\,min(min({a}\\,{most})\\,{a}*{other_most}/{b}))/2)");
+    let (width, height) = (side("iw", "ih", w, h), side("ih", "iw", h, w));
+    format!("scale=w={width}:h={height},pad={w}:{h}:2*floor((ow-iw)/4):2*floor((oh-ih)/4),setsar=1")
 }
 
 /// The hold a take needs: none while its last sample is within a frame of the end (what the check
@@ -722,7 +784,8 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
     }
     store.update(device, id, |m| set_state(m, VideoState::Transcoding)).map_err(|e| e.to_string())?;
     let started = Instant::now();
-    let result = encode(env, &dir, &m, preset, id);
+    let layout = Layout::of(&dir, &m);
+    let result = encode(env, &dir, &m, preset, id, layout.fit);
     progress_map().remove(id);
     let _ = fs::remove_file(dir.join(PART));
     let _ = fs::remove_dir_all(dir.join(WORK));
@@ -730,9 +793,11 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
         Ok((bytes, fate)) => {
             let seconds = started.elapsed().as_secs_f64();
             let tool = format!("ffmpeg {}", env.ffmpeg.version);
+            let layout = layout.in_webm(&dir.join(WEBM), m.video.as_ref().map_or(0, |v| v.offset_ns));
             store
                 .update(device, id, |m| {
                     if let Some(v) = m.video.as_mut() {
+                        layout.write(v);
                         v.state = VideoState::Webm;
                         v.codec = "vp9".into();
                         v.file = Some(WEBM.into());
@@ -973,7 +1038,7 @@ fn assemble_audio(dir: &Path, m: &Manifest, work: &Path, from_ns: u64, to_ns: u6
 
 /// Builds the inputs, runs the passes, checks and renames the output: the committed file's size,
 /// and whether it carries the recording's audio.
-fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Result<(u64, AudioFate), Stop> {
+fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str, fit: Option<(u32, u32)>) -> Result<(u64, AudioFate), Stop> {
     reap_stale(dir);
     let _ = fs::remove_file(dir.join(PART));
     let _ = fs::remove_dir_all(dir.join(WORK));
@@ -1003,7 +1068,7 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
         fate = AudioFate::Kept("audio_kept:no Opus encoder".into());
     }
     let audio = audio_pcm.as_ref().filter(|_| !encoder.is_empty()).map(|(pcm, rate)| AudioIn { pcm, rate: *rate, encoder: &encoder });
-    let plan = Plan { preset, input, out: &out, pass_log: &log, audio, sync, hold, fit: fit_for(&dir.join("video")) };
+    let plan = Plan { preset, input, out: &out, pass_log: &log, audio, sync, hold, fit };
     let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
     for pass in 1..=preset.passes() {
         let argv = command_line(env, args(&plan, pass));

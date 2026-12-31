@@ -288,6 +288,22 @@ fn the_pictures_follow_the_device_states_display() {
     }
 }
 
+/// `t_ns` is a frame's own time, so a reader finds a frame's picture without any room, and what simee works out
+/// from the segments is what the manifest says.
+#[test]
+fn a_picture_begins_at_its_first_frame_exactly() {
+    for name in ["fold-duo", "fold-duo-segments", "fold-pixel"] {
+        let (m, _) = manifest(name);
+        let video = m.video.as_ref().unwrap();
+        let index = playback::read_index(&dir(name), video).unwrap();
+        for p in &video.pictures {
+            assert!(index.times().contains(&p.t_ns), "{name}: no frame at {}", p.t_ns);
+        }
+    }
+    let (m, _) = manifest("fold-duo-segments");
+    assert_eq!(playback::segment_pictures(&dir("fold-duo-segments"), &m).unwrap(), m.video.unwrap().pictures);
+}
+
 #[test]
 fn a_segment_run_starts_with_an_init_of_its_own_picture_size() {
     let video = dir("fold-duo-segments").join("video");
@@ -301,7 +317,9 @@ fn a_segment_run_starts_with_an_init_of_its_own_picture_size() {
     for ((name, t), p) in inits.iter().zip(pictures) {
         let init = fmp4_read::read_init(&fs::read(video.join(name)).unwrap()).unwrap();
         assert_eq!((init.width, init.height), (p["width"].as_u64().unwrap() as u32, p["height"].as_u64().unwrap() as u32), "{name}");
-        assert_eq!(*t, p["t_ns"], "{name}");
+        // The index has the frame's own time, the file and so the picture that time cut down to a tick of 90 kHz.
+        let (own, in_file) = (t.as_u64().unwrap(), p["t_ns"].as_u64().unwrap());
+        assert!(in_file <= own && own - in_file < 11_112, "{name}: {in_file} for {own}");
     }
 }
 
