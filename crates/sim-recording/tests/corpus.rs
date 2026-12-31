@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use sim_core::duo;
 use sim_core::fold::pixel_fold;
+use simee_recording::recording::client::{self, ClientRow};
 use simee_recording::recording::device_state::{DeviceStates, Display, Posture, Row, Screen};
 use simee_recording::recording::events::{Event, Flow, LogLine, Sample};
 use simee_recording::recording::track::{TrackReader, index_path, rebuild_index};
@@ -246,10 +247,48 @@ fn every_whole_line_reads_as_its_type() {
             assert!(read::<Sample>(name, &perf.file) > 0, "{name}");
         }
     }
+    let clients = manifest("webm").0.tracks.client;
+    let read: Vec<_> = clients.iter().map(|t| (t.name.as_str(), read::<ClientRow>("webm", &t.file) == t.count)).collect();
+    assert_eq!(read, [("agent", true), ("steps", true)]);
     let events = lines(&dir("unknown-fields").join("events.jsonl"));
     assert!(events.iter().all(|e| e.get("future").is_some()) && events.iter().any(|e| e["track"] == "weather"));
     let heart = &manifest("unknown-fields").0.tracks.extra["heart"];
     assert_eq!(lines(&dir("unknown-fields").join(heart["file"].as_str().unwrap())).len(), 2);
+}
+
+/// What a program that drove the phone added: every kind of row, joined as a reader draws them, and nothing of the
+/// value it marked secret.
+#[test]
+fn the_clients_tracks_join_and_hold_no_marked_secret() {
+    let (m, _) = manifest("webm");
+    let mut kinds = std::collections::BTreeSet::new();
+    let mut spans = Vec::new();
+    for track in &m.tracks.client {
+        let rows: Vec<ClientRow> = lines(&dir("webm").join(&track.file)).into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+        assert_eq!(rows.iter().map(|r| r.redacted.len() as u64).sum::<u64>(), track.redacted_fields, "{}", track.name);
+        assert!(rows.iter().any(|r| r.at.is_some()), "{}: one was written at another time than its own", track.name);
+        kinds.extend(rows.iter().map(|r| r.kind.clone()));
+        let text = fs::read_to_string(dir("webm").join(&track.file)).unwrap();
+        assert!(!text.contains("open-sesame"), "{text}");
+        let ms = |t: i64| t / 1_000_000;
+        let joined = client::join(rows, m.span.t1_ns as i64);
+        spans.extend(joined.into_iter().filter_map(|j| Some((j.row.title?, ms(j.t), ms(j.end?), j.unclosed))));
+    }
+    assert_eq!(kinds.iter().map(String::as_str).collect::<Vec<_>>(), ["call", "end", "log", "point", "span", "text"]);
+    let spans: Vec<_> = spans.iter().map(|(title, from, to, open)| (title.as_str(), *from, *to, *open)).collect();
+    assert_eq!(
+        spans,
+        [
+            ("Save the settings", 150, 2_050, false),
+            ("tap", 690, 715, false),
+            ("type", 1_000, 1_040, false),
+            ("get", 1_490, 1_600, false),
+            ("Wait for the next task", 2_100, m.span.t1_ns as i64 / 1_000_000, true),
+            ("1: open the app", 100, 400, false),
+            ("2: save", 600, 2_100, false),
+            ("type the password", 990, 1_050, false),
+        ]
+    );
 }
 
 /// The picture changes display at the first frame at or after the row that says so, there and back.

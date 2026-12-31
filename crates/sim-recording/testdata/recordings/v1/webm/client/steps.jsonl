@@ -1,0 +1,5 @@
+{"t":100000000,"kind":"span","id":"s1","d":300000000,"title":"1: open the app","ok":true}
+{"t":600000000,"kind":"span","id":"s2","d":1500000000,"title":"2: save","ok":false}
+{"t":990000000,"kind":"span","parent":"s2","d":60000000,"title":"type the password","ok":true}
+{"t":2100000000,"kind":"point","title":"failed","data":{"expected":200,"got":404}}
+{"t":2633333333,"kind":"point","title":"report written","at":2833333333}
