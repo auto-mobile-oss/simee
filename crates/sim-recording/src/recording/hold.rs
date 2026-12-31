@@ -16,7 +16,9 @@
 //!   doesn't outlive it. A start in the future means that the clock was set back: the hold then starts now, so it
 //!   never lasts longer than its length from when it is looked at. One that ended stays ended.
 //! - **A full disk** stops no release, since a release may be what makes room: where
-//!   no new `hold.json` can be written, one byte of the old one is changed in place.
+//!   no new `hold.json` can be written, one byte of the old one is changed in place. A hold that runs out
+//!   meanwhile is marked the same way: it holds nothing back, and the file stays until a look at the holds can
+//!   write it and log the end.
 //! - **Races.** `hold.json` changes only under `manifest.lock`, and whoever removes something looks at the
 //!   holds under the same hold of that lock as it takes the files away. So a hold that was granted either finds
 //!   everything there, or a recording whose manifest already names the WebM. What is removed is first renamed
@@ -59,8 +61,13 @@ const MAX_ENDED: usize = 16;
 const MAX_FILE: u64 = 256 * 1024;
 /// What a directory is called between being taken out of the recording and being deleted.
 const GONE: &str = ".gone-";
-/// What [`mark_released`] puts in place of an id's first letter; [`new_id`] never begins with it.
+/// What every id begins with.
+const ID: &str = "hold-";
+/// What [`mark`] puts in place of the first letter of a released hold's id.
 const RELEASED: u8 = b'-';
+/// The same for one that ran out, until its end is logged. An older simee takes the id for another one, and the
+/// hold still ends by its time.
+const ENDED: u8 = b'+';
 
 /// One client's hold on a recording.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +135,28 @@ pub struct Holds {
     pub extra: Extra,
 }
 
+/// What a look at the holds under `manifest.lock` found.
+struct Look {
+    holds: Holds,
+    /// Those that ran out and whose end isn't logged: `hold.json` still has them among the active ones.
+    unlogged: Vec<Hold>,
+}
+
+impl Look {
+    /// Writes the holds, and once that is done logs what ran out: so each end is logged once.
+    fn save(&mut self, dir: &Path) -> io::Result<()> {
+        write(dir, &self.holds)?;
+        self.log(dir);
+        Ok(())
+    }
+
+    fn log(&mut self, dir: &Path) {
+        for h in self.unlogged.drain(..) {
+            serve_log::warn("sim_recording", &format!("simee: {}: the hold of {h} ended without a release", dir.display()));
+        }
+    }
+}
+
 /// What [`RecordingStore::clear_superseded`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cleared {
@@ -183,7 +212,7 @@ fn unknown(id: String, start_unix_ms: Option<u64>) -> Hold {
 }
 
 fn new_id() -> io::Result<String> {
-    Ok(format!("hold-{}", entropy::hex(8)?))
+    Ok(format!("{ID}{}", entropy::hex(8)?))
 }
 
 fn damaged(why: impl std::fmt::Display) -> io::Error {
@@ -203,62 +232,80 @@ fn read_bytes(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     if bytes.len() as u64 > MAX_FILE { Err(damaged("too long")) } else { Ok(Some(bytes)) }
 }
 
-/// `hold.json` as it is, empty when there is none. `InvalidData` when it is damaged.
-fn read(dir: &Path) -> io::Result<Holds> {
-    let Some(bytes) = read_bytes(dir)? else { return Ok(Holds::default()) };
+/// `hold.json` as it is, empty when there is none, and the holds that ran out without a line in the log.
+/// `InvalidData` when it is damaged.
+fn read_all(dir: &Path) -> io::Result<(Holds, Vec<Hold>)> {
+    let Some(bytes) = read_bytes(dir)? else { return Ok((Holds::default(), Vec::new())) };
     let mut holds: Holds = serde_json::from_slice(&bytes).map_err(damaged)?;
-    holds.active.retain(|h| !h.id.as_bytes().starts_with(&[RELEASED]));
+    let marked = |h: &Hold, with: u8| h.id.as_bytes().first() == Some(&with);
+    holds.active.retain(|h| !marked(h, RELEASED));
     for h in &mut holds.active {
         h.ttl_ms = h.ttl_ms.min(MAX_TTL_S * 1000);
     }
-    Ok(holds)
+    let (mut over, active): (Vec<Hold>, Vec<Hold>) = holds.active.into_iter().partition(|h| marked(h, ENDED));
+    for h in &mut over {
+        h.id.replace_range(..1, &ID[..1]);
+    }
+    holds.active = active;
+    Ok((holds, over))
+}
+
+/// [`read_all`]'s first half.
+fn read(dir: &Path) -> io::Result<Holds> {
+    read_all(dir).map(|(holds, _)| holds)
+}
+
+fn remove(dir: &Path) -> io::Result<()> {
+    match fs::remove_file(dir.join(HOLDS)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn write(dir: &Path, holds: &Holds) -> io::Result<()> {
-    let path = dir.join(HOLDS);
-    let remove = || match fs::remove_file(&path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    };
     if holds.active.is_empty() && holds.ended.is_empty() && holds.extra.is_empty() {
-        return remove();
+        return remove(dir);
     }
-    match replace_file(&path, &serde_json::to_vec(holds)?) {
-        // On a full disk the last hold must still be able to go: that is what frees it.
-        Err(_) if holds.active.is_empty() => remove(),
-        written => written,
-    }
+    replace_file(&dir.join(HOLDS), &serde_json::to_vec(holds)?)
 }
 
-/// Records the release of the hold `id` in the `hold.json` that is there, for when no new one can be written: one
-/// byte of it changes in place. That takes no new space (but on a file system that never writes in place), and it
-/// can't be cut off half way. [`read`] leaves the hold out from then on, and the next [`write()`] drops it.
-fn mark_released(dir: &Path, id: &str) -> io::Result<()> {
+/// Records in the `hold.json` that is there that the hold `id` is [`RELEASED`] or [`ENDED`], for when no new one can
+/// be written: one byte of it changes in place. That takes no new space (but on a file system that never writes in
+/// place), and it can't be cut off half way. [`read_all`] tells it from the others, and the next [`write()`] drops it.
+fn mark(dir: &Path, id: &str, with: u8) -> io::Result<()> {
     let bytes = read_bytes(dir)?.unwrap_or_default();
     // No label can look like this: its quotes are escaped.
     let field = format!("\"id\":\"{id}\"");
     let at = bytes.windows(field.len()).position(|w| w == field.as_bytes()).ok_or(io::ErrorKind::NotFound)?;
     let file = private_file().write(true).open(dir.join(HOLDS))?;
-    file.write_all_at(&[RELEASED], (at + field.len() - id.len() - 1) as u64)?;
+    file.write_all_at(&[with], (at + field.len() - id.len() - 1) as u64)?;
     file.sync_all()
+}
+
+/// How a hold that ran out is remembered.
+fn ended(h: &Hold, now: u64) -> Ended {
+    // The clock may have been set back since.
+    let at = h.until_unix_ms().map_or(now, |until| until.min(now));
+    Ended { id: h.id.clone(), label: h.label.clone(), ended_unix_ms: at, extra: Extra::new() }
 }
 
 /// Brings `dir`'s holds up to `now` and returns them: a recording that isn't `live` any more starts the
 /// time of those that waited for its end, a start in the future becomes now, and those that ran out are ended.
 /// The caller holds `manifest.lock`. That the file can't be written changes nothing in the answer, nor in the next
-/// one: a time that begins here begins at the last change of a file, not at this look.
-fn refresh(dir: &Path, live: bool, now: u64) -> io::Result<Holds> {
-    let (was, mut holds) = match read(dir) {
-        Ok(holds) => (Some(holds.clone()), holds),
+/// one: a time that begins here begins at the last change of a file, not at this look, and a hold that ran out
+/// is marked so in place, to be logged by the first look that can write.
+fn refresh(dir: &Path, live: bool, now: u64) -> io::Result<Look> {
+    let (was, mut holds, mut unlogged) = match read_all(dir) {
+        Ok((holds, over)) => (Some(holds.clone()), holds, over),
         // Somebody may be copying: it is held as long as they could have asked for.
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             serve_log::warn("sim_recording", &format!("simee: {}: {e}; it counts as a hold of 7 days from its last change", dir.display()));
             let start = if live { None } else { modified_ms(&dir.join(HOLDS)) };
-            (None, Holds { active: vec![unknown(new_id()?, start)], ..Holds::default() })
+            (None, Holds { active: vec![unknown(new_id()?, start)], ..Holds::default() }, Vec::new())
         }
         Err(e) => return Err(e),
     };
-    for h in &mut holds.active {
+    for h in holds.active.iter_mut().chain(&mut unlogged) {
         h.start_unix_ms = match h.start_unix_ms {
             None if live => None,
             // The manifest that says the recording has ended.
@@ -268,19 +315,18 @@ fn refresh(dir: &Path, live: bool, now: u64) -> io::Result<Holds> {
     }
     let (over, active): (Vec<Hold>, Vec<Hold>) = std::mem::take(&mut holds.active).into_iter().partition(|h| h.is_over(now));
     holds.active = active;
-    holds.ended.extend(over.iter().map(|h| Ended {
-        id: h.id.clone(),
-        label: h.label.clone(),
-        ended_unix_ms: h.until_unix_ms().unwrap_or(now),
-        extra: Extra::new(),
-    }));
+    unlogged.extend(over.iter().cloned());
+    holds.ended.extend(unlogged.iter().map(|h| ended(h, now)));
     holds.ended.drain(..holds.ended.len().saturating_sub(MAX_ENDED));
-    if was.as_ref() != Some(&holds) && write(dir, &holds).is_ok() {
+    let changed = was.as_ref() != Some(&holds);
+    let mut look = Look { holds, unlogged };
+    if changed && look.save(dir).is_err() {
         for h in &over {
-            serve_log::warn("sim_recording", &format!("simee: {}: the hold of {h} ended without a release", dir.display()));
+            // Not marked, it still ends by its time, but for a clock that is set back.
+            let _ = mark(dir, &h.id, ENDED);
         }
     }
-    Ok(holds)
+    Ok(look)
 }
 
 /// A recording's manifest just said it has ended: the holds that waited for that begin. The caller holds
@@ -304,10 +350,12 @@ pub(super) fn active(dir: &Path, now: u64) -> Vec<Hold> {
 }
 
 /// Whether nobody holds the recording, or why it can't go. The caller holds `manifest.lock` until the
-/// files are gone.
+/// files are gone, `hold.json` among them: what ran out is logged here, written or not.
 pub(super) fn check_unheld(dir: &Path, live: bool, now: u64) -> io::Result<()> {
-    let holds = refresh(dir, live, now)?.active;
+    let mut look = refresh(dir, live, now)?;
+    let holds = &look.holds.active;
     if holds.is_empty() {
+        look.log(dir);
         return Ok(());
     }
     let names: Vec<String> = holds.iter().map(Hold::to_string).collect();
@@ -325,7 +373,7 @@ fn gone_dirs(dir: &Path) -> Vec<std::path::PathBuf> {
 fn clear(dir: &Path, now: u64, at: &dyn Fn(Step)) -> io::Result<Cleared> {
     let lock = lock_present(dir)?;
     let m = read_manifest(dir)?;
-    let held = !refresh(dir, m.state.is_live(), now)?.active.is_empty();
+    let held = !refresh(dir, m.state.is_live(), now)?.holds.active.is_empty();
     let left = superseded_dirs(dir, &m);
     let mut renamed = Ok(());
     if !held && !left.is_empty() {
@@ -349,10 +397,11 @@ fn clear(dir: &Path, now: u64, at: &dyn Fn(Step)) -> io::Result<Cleared> {
 /// Whether a [`clear`] at `now` would change something, read without the lock.
 fn has_leftovers(dir: &Path, now: u64) -> bool {
     let Ok(m) = read_settled(dir) else { return false };
-    let stale = match read(dir) {
-        Ok(holds) => {
+    let stale = match read_all(dir) {
+        Ok((holds, unlogged)) => {
             let live = m.state.is_live();
-            holds.active.iter().any(|h| h.is_over(now) || h.start_unix_ms.map_or(!live, |s| s > now))
+            !unlogged.is_empty()
+                || holds.active.iter().any(|h| h.is_over(now) || h.start_unix_ms.map_or(!live, |s| s > now))
                 || (holds.active.is_empty() && !superseded_dirs(dir, &m).is_empty())
         }
         Err(e) => e.kind() == io::ErrorKind::InvalidData,
@@ -374,13 +423,14 @@ impl RecordingStore {
         let dir = self.dir(device, id)?;
         let _lock = lock_present(&dir)?;
         let live = read_manifest(&dir)?.state.is_live();
-        let mut holds = refresh(&dir, live, now)?;
+        let mut look = refresh(&dir, live, now)?;
+        let holds = &mut look.holds;
         if holds.active.len() >= MAX_HOLDS {
             return Err(invalid(format!("the recording has {MAX_HOLDS} holds already: release one, or renew yours")));
         }
         let hold = Hold { id: new_id()?, label, ttl_ms, start_unix_ms: (!live).then_some(now), extra: Extra::new() };
         holds.active.push(hold.clone());
-        write(&dir, &holds)?;
+        look.save(&dir)?;
         Ok(hold)
     }
 
@@ -396,7 +446,8 @@ impl RecordingStore {
         let dir = self.dir(device, id)?;
         let _lock = lock_present(&dir)?;
         let live = read_manifest(&dir)?.state.is_live();
-        let mut holds = refresh(&dir, live, now)?;
+        let mut look = refresh(&dir, live, now)?;
+        let holds = &mut look.holds;
         let Some(found) = holds.active.iter_mut().find(|h| h.id == hold) else {
             let why = match holds.ended.iter().find(|e| e.id == hold) {
                 Some(e) => format!("ended at {} UTC", datetime_ms(i64::try_from(e.ended_unix_ms).unwrap_or(i64::MAX))),
@@ -410,7 +461,7 @@ impl RecordingStore {
             found.label = label;
         }
         let renewed = found.clone();
-        write(&dir, &holds)?;
+        look.save(&dir)?;
         Ok(renewed)
     }
 
@@ -424,12 +475,21 @@ impl RecordingStore {
         let dir = self.dir(device, id)?;
         let released = {
             let _lock = lock_present(&dir)?;
-            let mut holds = refresh(&dir, read_manifest(&dir)?.state.is_live(), now)?;
-            let had = holds.active.len();
-            holds.active.retain(|h| h.id != hold);
-            let released = holds.active.len() < had;
-            if released {
-                write(&dir, &holds).or_else(|e| mark_released(&dir, hold).map_err(|_| e))?;
+            let mut look = refresh(&dir, read_manifest(&dir)?.state.is_live(), now)?;
+            let had = look.holds.active.len();
+            look.holds.active.retain(|h| h.id != hold);
+            let released = look.holds.active.len() < had;
+            if released && let Err(e) = look.save(&dir) {
+                let last = look.holds.active.is_empty();
+                // The file goes with the last hold, but not before what ran out is logged.
+                let gone = last && look.unlogged.is_empty() && remove(&dir).is_ok();
+                if !gone && mark(&dir, hold, RELEASED).is_err() {
+                    // Not even a byte in place. The last hold must still be able to go: that is what makes room.
+                    if !last || remove(&dir).is_err() {
+                        return Err(e);
+                    }
+                    look.log(&dir);
+                }
             }
             released
         };
@@ -447,16 +507,10 @@ impl RecordingStore {
     fn holds_at(&self, device: &str, id: &str, now: u64) -> io::Result<Holds> {
         let dir = self.dir(device, id)?;
         read_settled(&dir)?;
-        let mut holds = read(&dir)?;
-        let (over, active) = holds.active.into_iter().partition(|h| h.is_over(now));
+        let (mut holds, unlogged) = read_all(&dir)?;
+        let (over, active): (Vec<Hold>, Vec<Hold>) = holds.active.into_iter().partition(|h| h.is_over(now));
         holds.active = active;
-        let over: Vec<Hold> = over;
-        holds.ended.extend(over.into_iter().map(|h| Ended {
-            ended_unix_ms: h.until_unix_ms().unwrap_or(now),
-            id: h.id,
-            label: h.label,
-            extra: Extra::new(),
-        }));
+        holds.ended.extend(unlogged.iter().chain(&over).map(|h| ended(h, now)));
         Ok(holds)
     }
 
