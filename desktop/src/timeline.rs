@@ -8,7 +8,8 @@
 //!   the hinge's movements and screen changes, app events and crashes,
 //!   network flows (bars colored by status, overlapping flows in rows), logs (density, errors as
 //!   ticks), signposts (an iOS collection's intervals in rows; shown when the recording has one), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`),
-//!   attachments (bars) and markers. Pressing a lane's name hides it; the hidden ones are chips
+//!   attachments (bars), markers and, under them, one lane for each track of the program that drove the
+//!   device (#6296: its label and color, or the timeline's own where it has none). Pressing a lane's name hides it; the hidden ones are chips
 //!   under the lanes that show them again ([`crate::registry::Prefs`]' `timeline_hidden`).
 //! - **Data** is read once on a thread of its own from `recording` and `recording_events` pages
 //!   ([`read`]), the device's states from the recording's file; drawing then costs the width, not the row count: each lane is a bounded number of
@@ -31,6 +32,7 @@ use rune::{Color, Drag, El, LineCap, Phase, Shape, Tx, Waker, canvas, col, el, m
 use serde_json::{Value, json};
 use sim_api::Session;
 use sim_recording::recording::Manifest;
+use sim_recording::recording::client::ClientRow;
 use sim_recording::recording::device_state::DeviceStates;
 use sim_recording::recording::events::{Event, Flow, Sample};
 use sim_recording::recording::perfetto_export::Signpost;
@@ -73,12 +75,16 @@ const PAGE: u64 = 1000;
 
 /// The key of a lane's name, which hides it when pressed.
 pub fn label_key(track: Track) -> String {
-    format!("timeline-label:{}", track.name())
+    format!("timeline-label:{}", key_name(track))
 }
 
 /// The key of a hidden lane's chip, which shows it again.
 pub fn hidden_key(track: Track) -> String {
-    format!("timeline-hidden:{}", track.name())
+    format!("timeline-hidden:{}", key_name(track))
+}
+
+fn key_name(track: Track) -> String {
+    if let Track::Client(i) = track { format!("client:{i}") } else { track.name().to_owned() }
 }
 
 /// The pointer's item and where the pointer is, in the lanes' points.
@@ -226,6 +232,20 @@ pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, states:
             true
         });
     }
+    data.set_clients(&manifest);
+    for i in 0..data.clients.len() {
+        let track = data.clients[i].name.clone();
+        let read = pages(call, id, "client", Some(&track), None, &mut |row| {
+            if let Ok(r) = serde_json::from_value::<ClientRow>(row) {
+                data.push_client(i, &r);
+            }
+            true
+        });
+        // Its lane says so.
+        if let Err(e) = read {
+            data.clients[i].cant_read(&e);
+        }
+    }
     data.finish();
     Ok(Tracks { manifest, data, missing })
 }
@@ -316,9 +336,14 @@ fn theme() -> list::Theme {
     list::Theme { gap: GAP, ..Default::default() }
 }
 
+/// The color of a lane's marks of no particular tone: a client's track may have its own.
+fn own_color(data: &Data, track: Track) -> Color {
+    data.client(track).and_then(|c| c.color).map_or_else(|| lane_color(track), |[r, g, b]| Color::srgb_u8(r, g, b))
+}
+
 /// A shape's color.
-fn color(role: Role, t: Theme) -> Color {
-    let marked = |track, tone| if tone == Tone::Plain { lane_color(track) } else { tone_color(tone) };
+fn color(role: Role, data: &Data, t: Theme) -> Color {
+    let marked = |track, tone| if tone == Tone::Plain { own_color(data, track) } else { tone_color(tone) };
     match role {
         Role::Ruler => t.separator,
         Role::Tick | Role::Video => t.separator.alpha(0.35),
@@ -339,11 +364,11 @@ fn color(role: Role, t: Theme) -> Color {
 }
 
 /// The list's shapes but its texts, which are elements of their own.
-fn paint(list: &List, t: Theme) -> Shape {
+fn paint(list: &List, data: &Data, t: Theme) -> Shape {
     let [w, h] = list.size;
     let mut shape = Shape::with_capacity(list.shapes.len()).view_box(w, h);
     for s in &list.shapes {
-        let color = color(s.role(), t);
+        let color = color(s.role(), data, t);
         shape = match s {
             list::Shape::Rect { at, .. } => shape.rect(*at, color),
             list::Shape::Line { from, to, width, .. } => shape.line(*from, *to, *width, LineCap::Butt, color),
@@ -369,10 +394,15 @@ fn lanes_canvas(tl: &Timeline, layout: &[Lane], t: Theme) -> El {
     let mut list = List::default();
     list.draw(&tl.view, &tl.data, layout, &theme());
     let [w, h] = list.size;
-    let mut out = el().size(w, h).radius(radius::SM).fill(t.hover).child(canvas(paint(&list, t)).size(w, h).inert());
+    let mut out = el().size(w, h).radius(radius::SM).fill(t.hover).child(canvas(paint(&list, &tl.data, t)).size(w, h).inert());
     for s in list.shapes {
-        if let list::Shape::Text { at: [x, y, ..], text: label, role } = s {
-            out = out.child(text(label).font(type_::LABEL).color(color(role, t)).absolute(x, y).inert());
+        if let list::Shape::Text { at: [x, y, room, _], text: label, role } = s {
+            let mut label = text(label).font(type_::LABEL).color(color(role, &tl.data, t)).absolute(x, y).inert();
+            // What a lane says may be longer than there is room; a tick's time never is.
+            if y >= RULER_H {
+                label = label.max_w(room).truncate();
+            }
+            out = out.child(label);
         }
     }
     out
@@ -384,7 +414,7 @@ fn marks_over(tl: &Timeline, cursor: &Cursor, layout: &[Lane], t: Theme) -> Shap
     let mut list = List::default();
     let over = Over { t_ns: cursor.t_ns, range: cursor.range, pointer: tl.hover.as_ref().map(|hv| hv.x) };
     list.draw_over(&tl.view, &over, layout, &theme());
-    paint(&list, t)
+    paint(&list, &tl.data, t)
 }
 
 /// The pointer at `(x, y)` in the lanes' points: the item under it, if it is over a lane.
@@ -448,7 +478,7 @@ pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], 
     let layout = laid_out(tl, hidden);
     let h = list::height(&layout, &theme());
     let w = tl.view.columns() as f32;
-    let hidden_bits: u16 = hidden.iter().fold(0, |b, t| b | 1 << Track::ALL.iter().position(|a| a == t).unwrap_or(0));
+    let hidden_bits = hidden.iter().fold(0u32, |b, t| b | 1u32.checked_shl(t.index() as u32).unwrap_or(0));
     let key = (tl.id.clone(), tl.generation, tl.view.t0(), tl.view.t1(), w.to_bits(), dark, hidden_bits);
     let base = memo(format!("timeline-lanes:{}", tl.id), key, || lanes_canvas(tl, &layout, t));
     let hidden_list = hidden.to_vec();
@@ -500,6 +530,8 @@ pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], 
                 .inert(),
         );
     }
+    // A client's track has its own name; the host names the others.
+    let name_of = |track| if tl.data.client(track).is_some() { tl.data.lane_label(track) } else { (names.label)(track) };
     let mut lane_names = col().w(LABEL_W).pt(RULER_H).gap(GAP);
     for lane in &layout {
         let track = lane.track;
@@ -513,13 +545,15 @@ pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], 
             }
             metrics
         } else {
-            text((names.label)(track).to_owned()).font(type_::LABEL).color(t.text_secondary).h(lane.h).center_y()
+            let name = text(name_of(track).to_owned()).font(type_::LABEL).color(t.text_secondary).h(lane.h).center_y();
+            // A client's label may be longer than the column is wide.
+            if tl.data.client(track).is_some() { name.max_w(LABEL_W - 4.0).truncate() } else { name }
         };
         lane_names = lane_names.child(
             name.key(label_key(track))
                 .role("button")
-                .label(format!("Hide the {} lane", (names.label)(track)))
-                .help(format!("Hide the {} lane", (names.label)(track)))
+                .label(format!("Hide the {} lane", name_of(track)))
+                .help(format!("Hide the {} lane", name_of(track)))
                 .on_press(move |s: &mut S| (hooks.hide)(s, track, true)),
         );
     }
@@ -564,10 +598,10 @@ pub fn view_named<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], 
         let mut chips = row().w_full().gap(6.0).pl(LABEL_W).child(text("Hidden:".to_owned()).font(type_::LABEL).color(t.text_secondary));
         for &track in hidden.iter().filter(|&&t| tl.data.has_lane(t)) {
             chips = chips.child(
-                text(format!("+ {}", (names.label)(track)))
+                text(format!("+ {}", name_of(track)))
                     .key(hidden_key(track))
                     .role("button")
-                    .help(format!("Show the {} lane", (names.label)(track)))
+                    .help(format!("Show the {} lane", name_of(track)))
                     .font(type_::LABEL)
                     .color(tok::accent(0, true))
                     .px(6.0)

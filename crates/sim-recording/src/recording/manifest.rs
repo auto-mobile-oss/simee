@@ -615,6 +615,13 @@ impl Manifest {
         }
     }
 
+    /// Where a finished recording ends on its own clock: rows may come after the last frame, up to the
+    /// clock reading its stop took.
+    pub fn end_ns(&self) -> u64 {
+        let read = self.clock.snapshots.iter().map(|s| s.mono_ns.saturating_sub(self.clock.origin_mono_ns)).max();
+        self.span.t1_ns.max(read.unwrap_or(0))
+    }
+
     /// Reads a manifest, refusing one a newer simee wrote (naming it) so this simee never
     /// rewrites a layout it doesn't know. An unusable entry among the client tracks, the device
     /// state track, the pictures or the displays costs only itself: it is left out with an

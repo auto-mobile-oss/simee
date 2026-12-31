@@ -34,12 +34,19 @@ type Result<T> = std::result::Result<T, Error>;
 /// Rows that are numbered together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lane {
-    /// A lane of the timeline. [`Track::Video`]'s has no rows.
+    /// A lane of the timeline. [`Track::Video`]'s has no rows, and [`Track::Client`]'s are [`Lane::Client`]'s.
     Track(Track),
     /// `device_state.jsonl`. The timeline's device lane has its changes too.
     State,
     /// A client track, by its place in the manifest's `tracks.client`.
     Client(usize),
+}
+
+impl Lane {
+    /// The one name of a client's lane, which a [`Track`] names too.
+    fn plain(self) -> Lane {
+        if let Lane::Track(Track::Client(i)) = self { Lane::Client(i.into()) } else { self }
+    }
 }
 
 /// What a file's lines are.
@@ -201,7 +208,6 @@ impl Loader {
         let out = Rows {
             clients: vec![Vec::new(); t.client.len()],
             client_names: t.client.iter().map(|c| c.name.clone()).collect(),
-            end_ns: i64::try_from(m.span.t1_ns).unwrap_or(i64::MAX),
             ..Rows::default()
         };
         let mut loader = Loader {
@@ -220,6 +226,7 @@ impl Loader {
             origin_mono_ns: m.clock.origin_mono_ns,
             out,
         };
+        loader.out.data.set_clients(m);
         // The attachments are rows of the manifest itself.
         for a in &m.attachments {
             loader.out.data.push_attachment(a);
@@ -296,6 +303,13 @@ impl Loader {
                 if line.len() <= MAX_LINE_BYTES && self.row(kind, line, at).is_some() {
                     done = self.counted();
                 } else {
+                    // One that is no row; an `end` of nothing is one.
+                    if let Kind::Client(i) = kind
+                        && (line.len() > MAX_LINE_BYTES || serde_json::from_slice::<ClientRow>(line).is_err())
+                        && let Some(lane) = self.out.data.clients.get_mut(i)
+                    {
+                        lane.unread += 1;
+                    }
                     self.files[file].skipped += 1;
                 }
             }
@@ -358,6 +372,8 @@ impl Loader {
             Kind::Client(i) => {
                 let r: ClientRow = serde_json::from_slice(line).ok()?;
                 let lane = out.clients.get_mut(i)?;
+                // The timeline's lane joins them the same way, in the same order.
+                out.data.push_client(i, &r);
                 // As `client::join` pairs them; it joins the two when the row is shown.
                 if r.kind == "end" {
                     let started = r.id.and_then(|id| self.open.remove(&(i, id))).and_then(|n| lane.get_mut(n));
@@ -372,7 +388,7 @@ impl Loader {
             }
             Kind::Signposts => return None,
         };
-        out.tracks[track as usize].push(Row { t: ns(t), at });
+        out.tracks[track.index()].push(Row { t: ns(t), at });
         Some(())
     }
 
@@ -383,7 +399,7 @@ impl Loader {
         serde_json::to_writer(&mut self.out.own, row).map_err(|e| Error::Format(e.to_string()))?;
         // They come from a manifest, which is far smaller than what 32 bits count.
         let at = Place { file: OWN, start: start as u32, len: (self.out.own.len() - start) as u32 };
-        self.out.tracks[Track::Attachments as usize].push(Row { t, at });
+        self.out.tracks[Track::Attachments.index()].push(Row { t, at });
         Ok(())
     }
 
@@ -408,7 +424,7 @@ impl Loader {
         for s in signposts {
             self.out.data.push_signpost(&s);
             let at = Place { file: SIGNPOST, start: self.out.signposts.len() as u32, len: 0 };
-            self.out.tracks[Track::Signposts as usize].push(Row { t: ns(s.t), at });
+            self.out.tracks[Track::Signposts.index()].push(Row { t: ns(s.t), at });
             self.out.signposts.push(s);
         }
         Ok(())
@@ -417,7 +433,7 @@ impl Loader {
     /// The rows of what was fed.
     pub fn finish(self) -> Rows {
         let Loader { texts, touches, metrics, metric_ids, mut states, mut out, .. } = self;
-        let mut perf: Vec<(u64, u32)> = out.tracks[Track::Perf as usize].iter().map(|r| r.t).zip(metrics).collect();
+        let mut perf: Vec<(u64, u32)> = out.tracks[Track::Perf.index()].iter().map(|r| r.t).zip(metrics).collect();
         perf.sort_by_key(|(t, _)| *t);
         let mut by_id = vec![Vec::new(); metric_ids.len()];
         for (row, (_, id)) in perf.into_iter().enumerate() {
@@ -435,10 +451,11 @@ impl Loader {
             let unknown = |i: &usize| out.states.rows().get(*i).is_some_and(|r| r.state.unknown);
             let from = row(item.t).filter(unknown).or_else(|| row(item.end));
             if let Some(from) = from.and_then(|i| out.state.get(i)) {
-                out.tracks[Track::Device as usize].push(Row { t: item.t, at: from.at });
+                out.tracks[Track::Device.index()].push(Row { t: item.t, at: from.at });
             }
         }
         out.data.finish();
+        out.end_ns = i64::try_from(out.data.end_ns()).unwrap_or(i64::MAX);
         // Stable, as the lanes' own sort: a lane's items and its rows keep the same numbers.
         out.tracks.iter_mut().for_each(|lane| lane.sort_by_key(|r| r.t));
         out.clients.iter_mut().for_each(|lane| lane.sort_by_key(|r| r.t));
@@ -457,7 +474,7 @@ impl Rows {
 
     /// The lane's name for a program: the track's, `state`, or `client:<name>`.
     pub fn name(&self, lane: Lane) -> String {
-        match lane {
+        match lane.plain() {
             Lane::Track(t) => t.name().to_owned(),
             Lane::State => "state".to_owned(),
             Lane::Client(i) => format!("client:{}", self.client_names.get(i).map_or("", String::as_str)),
@@ -475,24 +492,24 @@ impl Rows {
 
     /// The times of a lane's rows, ascending: what [`crate::timeline::Cursor`] steps through.
     pub fn times(&self, lane: Lane) -> Vec<u64> {
-        match lane {
-            Lane::Track(t) => self.tracks[t as usize].iter().map(|r| r.t).collect(),
+        match lane.plain() {
+            Lane::Track(t) => self.track(t).iter().map(|r| r.t).collect(),
             Lane::State => self.state.iter().map(|r| r.t).collect(),
             Lane::Client(i) => self.clients.get(i).into_iter().flatten().map(|r| r.t).collect(),
         }
     }
 
     pub fn count(&self, lane: Lane) -> usize {
-        match lane {
-            Lane::Track(t) => self.tracks[t as usize].len(),
+        match lane.plain() {
+            Lane::Track(t) => self.track(t).len(),
             Lane::State => self.state.len(),
             Lane::Client(i) => self.clients.get(i).map_or(0, Vec::len),
         }
     }
 
     pub fn time(&self, lane: Lane, row: usize) -> Option<u64> {
-        match lane {
-            Lane::Track(t) => self.tracks[t as usize].get(row).map(|r| r.t),
+        match lane.plain() {
+            Lane::Track(t) => self.track(t).get(row).map(|r| r.t),
             Lane::State => self.state.get(row).map(|r| r.t),
             Lane::Client(i) => self.clients.get(i)?.get(row).map(|r| r.t),
         }
@@ -500,8 +517,8 @@ impl Rows {
 
     /// The last row at or before `t_ns`.
     pub fn row_at(&self, lane: Lane, t_ns: u64) -> Option<usize> {
-        let upto = match lane {
-            Lane::Track(t) => self.tracks[t as usize].partition_point(|r| r.t <= t_ns),
+        let upto = match lane.plain() {
+            Lane::Track(t) => self.track(t).partition_point(|r| r.t <= t_ns),
             Lane::State => self.state.partition_point(|r| r.t <= t_ns),
             Lane::Client(i) => self.clients.get(i)?.partition_point(|r| r.t <= t_ns),
         };
@@ -528,10 +545,13 @@ impl Rows {
 
     /// Everything about one row.
     pub fn detail(&self, lane: Lane, row: usize) -> Option<Detail<'_>> {
-        let (t, at) = match lane {
-            Lane::Track(track) => self.tracks[track as usize].get(row).map(|r| (r.t, r.at))?,
+        let (t, at) = match lane.plain() {
+            Lane::Track(track) => self.track(track).get(row).map(|r| (r.t, r.at))?,
             Lane::State => self.state.get(row).map(|r| (r.t, r.at))?,
-            Lane::Client(i) => return self.client(self.clients.get(i)?.get(row)?),
+            Lane::Client(i) => {
+                let said = self.data.clients.get(i).and_then(|c| c.items.items.get(row));
+                return self.client(self.clients.get(i)?.get(row)?, said.map(|item| item.text.as_str()));
+            }
         };
         let json = match at.file {
             SIGNPOST => serde_json::to_string(self.signposts.get(at.start as usize)?).ok()?.into(),
@@ -552,12 +572,16 @@ impl Rows {
         Some(detail)
     }
 
-    fn client(&self, span: &ClientSpan) -> Option<Detail<'_>> {
+    fn track(&self, track: Track) -> &[Row] {
+        self.tracks.get(track.index()).map_or(&[], Vec::as_slice)
+    }
+
+    fn client<'a>(&'a self, span: &ClientSpan, summary: Option<&'a str>) -> Option<Detail<'a>> {
         let read = |at: Place| serde_json::from_slice::<ClientRow>(self.bytes(at)?).ok();
         let rows = [Some(span.at), span.end].into_iter().flatten().filter_map(read);
         let joined = client::join(rows, self.end_ns).into_iter().next()?;
         let json = serde_json::to_string(&joined.row).ok()?;
-        Some(Detail { t_ns: ns(joined.t), end_ns: joined.end.map(ns), summary: None, json: json.into() })
+        Some(Detail { t_ns: ns(joined.t), end_ns: joined.end.map(ns), summary, json: json.into() })
     }
 
     fn bytes(&self, at: Place) -> Option<&[u8]> {
@@ -645,11 +669,31 @@ mod tests {
         let v: Value = serde_json::from_str(&call.json).unwrap();
         assert_eq!((call.t_ns, call.end_ns), (10, Some(30)));
         assert_eq!((&v["result"], &v["ok"], &v["args"], v.get("open")), (&json!("done"), &json!(true), &json!({"x": 1}), None));
+        assert_eq!(call.summary, Some("tap"));
         assert_eq!(rows.detail(first, 2).unwrap().end_ns, Some(1_000), "never closed: to the recording's end");
         let second = rows.lane("client:c1").unwrap();
         assert_eq!((rows.time(second, 0), rows.detail(second, 0).unwrap().t_ns), (Some(5), 5), "the client's own time");
         assert_eq!((rows.lane("client:c2"), rows.lane("nothing")), (None, None));
         assert!(rows.lanes().all(|l| rows.lane(&rows.name(l)) == Some(l)));
+        // The timeline's lane is the same one.
+        let same = Lane::Track(Track::Client(0));
+        assert_eq!((rows.name(same), rows.times(same), rows.count(same)), ("client:c0".into(), vec![10, 20, 40], 3));
+        assert_eq!((rows.detail(same, 0), rows.time(same, 2)), (rows.detail(first, 0), Some(40)));
+        assert_eq!((rows.row_at(same, 25), rows.nearest(same, 35)), (Some(1), Some(2)));
+        assert_eq!(rows.data.lane_name(Track::Client(1)), rows.name(second));
+        let ends: Vec<_> = rows.data.clients[0].items.items.iter().map(|i| i.end).collect();
+        assert_eq!((ends, &rows.data.clients[0].note), (vec![30, 20, 1_000], &None), "an end of nothing isn't damage");
+    }
+
+    #[test]
+    fn a_clients_lane_says_which_of_its_lines_cant_be_read() {
+        let long = format!("{{\"t\":30,\"kind\":\"text\",\"body\":\"{}\"}}", "x".repeat(MAX_LINE_BYTES));
+        let torn = format!("{{\"t\":10,\"kind\":\"point\",\"title\":\"a\"}}\nnot a row\n{long}\n{{\"t\":40,\"ki");
+        let (rows, files) = load(&[(Kind::Client(0), &torn), (Kind::Client(1), "{\"t\":5,\"kind\":\"point\"}\n")]);
+        assert_eq!(files[0].skipped, 3);
+        let notes: Vec<_> = rows.data.clients.iter().map(|c| c.note.as_deref()).collect();
+        assert_eq!(notes, [Some("Can't read 3 of this track's 4 rows"), None]);
+        assert_eq!(rows.count(Lane::Client(0)), 1);
     }
 
     #[test]
